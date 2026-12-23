@@ -57,4 +57,5 @@
     <string name="workspace_pr_search_placeholder">Filtrer les pull requests…</string>
     <string name="workspace_workflow_pin">Épingler le flux</string>
     <string name="workspace_workflow_unpin">Désépingler le flux</string>
+    <string name="workspace_pr_filter_queued">En file</string>
 </resources>

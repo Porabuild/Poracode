@@ -28,6 +28,7 @@ import { ThreadImagesDock } from "./ThreadImagesDock";
 import { ThreadAgentVisionDock, useThreadAgentVision } from "./ThreadAgentVisionDock";
 import { ThreadContextWindowDock } from "./ThreadContextWindowDock";
 import { ThreadDockSortableScope } from "./ThreadDockUI";
+import { ThreadChangesDock, useHasThreadChangesDock } from "./ThreadChangesDock";
 import {
   ThreadAgentUsageDock,
   ThreadWorkspaceDock,
@@ -102,6 +103,7 @@ function ThreadDocksContent({
   const thread = useThread(threadId);
   const crewBinding = threadCrewBinding(thread?.config);
   const threadExists = thread !== undefined;
+  const hasChangesDock = useHasThreadChangesDock(threadId);
   const usage = useThreadAgentUsage(threadId);
   const focus = usePanelStore((s) => s.threadDocksFocus);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -183,6 +185,7 @@ function ThreadDocksContent({
       artifacts.length > 0 ? (
         <ThreadArtifactsDock key={threadId} artifacts={artifacts} threadId={threadId} />
       ) : null,
+    changes: hasChangesDock ? <ThreadChangesDock key={threadId} threadId={threadId} /> : null,
     info: threadExists ? <ThreadWorkspaceDock key={threadId} threadId={threadId} /> : null,
     context: threadExists ? <ThreadContextWindowDock key={threadId} threadId={threadId} /> : null,
     usage: usage ? <ThreadAgentUsageDock key={threadId} usage={usage} /> : null,

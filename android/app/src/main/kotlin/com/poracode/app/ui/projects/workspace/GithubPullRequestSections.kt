@@ -42,6 +42,7 @@ import com.poracode.app.ui.theme.PoracodeTheme
 import java.net.URI
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 internal fun isSafeExternalUri(rawUrl: String?): Boolean {
@@ -76,6 +77,36 @@ internal fun PullRequestHeader(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+        if (details?.isInMergeQueue == true) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    PoracodeIcons.Schedule,
+                    contentDescription = stringResource(R.string.github_pr_queued),
+                    modifier = Modifier.size(14.dp),
+                    tint = colors.warning,
+                )
+                val position = details.mergeQueue?.position?.takeIf { it > 0L }
+                Text(
+                    if (position != null) {
+                        stringResource(R.string.github_pr_queued_position, position)
+                    } else {
+                        stringResource(R.string.github_pr_queued)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.warning,
+                )
+                details.mergeQueue?.state?.takeIf(String::isNotBlank)?.let { queueState ->
+                    Text(
+                        "· $queueState",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                    )
+                }
+            }
+        }
         Text(
             stringResource(
                 R.string.github_pr_branches,
@@ -129,6 +160,14 @@ internal fun PullRequestOverviewSection(
     modifier: Modifier,
     metadata: ReviewMetadataActions,
     openSheet: (ReviewMetadataSheet) -> Unit,
+    stack: PullRequestStackRow? = null,
+    supportsStacks: Boolean = false,
+    supportsStackActions: Boolean = false,
+    canMutate: Boolean = false,
+    onSelectPr: ((Long) -> Unit)? = null,
+    onLinkStack: (() -> Unit)? = null,
+    onRestack: ((List<JsonObject>) -> Unit)? = null,
+    onMergeStack: ((List<JsonObject>, Long?) -> Unit)? = null,
     bottomClearance: Dp = 16.dp,
 ) {
     if (details == null) {
@@ -140,6 +179,7 @@ internal fun PullRequestOverviewSection(
         return
     }
     val colors = PoracodeTheme.colors
+    var pendingRestackPins by remember(details.number, stack) { mutableStateOf<List<JsonObject>?>(null) }
     LazyColumn(
         modifier,
         contentPadding = PaddingValues(
@@ -150,6 +190,35 @@ internal fun PullRequestOverviewSection(
         ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        val removal = details.mergeQueueRemoval
+        if (removal != null && !details.isInMergeQueue) {
+            item("merge-queue-removal") {
+                val normalizedReason = removal.reason?.trim()?.lowercase()?.replace('_', '-')
+                val messageRes = when (normalizedReason) {
+                    "checks-failed" -> R.string.github_merge_queue_removed_checks_failed
+                    "merge-conflict" -> R.string.github_merge_queue_removed_conflict
+                    else -> R.string.github_merge_queue_removed
+                }
+                PoracodeStatusBanner(
+                    message = stringResource(messageRes),
+                    tone = PoracodeBannerTone.Warning,
+                )
+            }
+        }
+        if (stack != null && stack.layers.size > 1) {
+            pullRequestStackItems(
+                stack = stack,
+                currentPrNumber = details.number,
+                supportsStacks = supportsStacks,
+                supportsStackActions = supportsStackActions,
+                canMutate = canMutate,
+                onSelectPr = onSelectPr,
+                onLinkStack = onLinkStack,
+                onRestack = onRestack,
+                onConfirmRestack = { pendingRestackPins = it },
+                onMergeStack = onMergeStack,
+            )
+        }
         pullRequestLabelItems(details.labels, metadata, openSheet)
         if (details.body.isNotBlank()) {
             item("description") {
@@ -182,6 +251,15 @@ internal fun PullRequestOverviewSection(
                 }
             }
         }
+    }
+    val restackConfirm = pendingRestackPins
+    if (restackConfirm != null && onRestack != null) {
+        RestackConfirmDialog(
+            restackPins = restackConfirm,
+            canMutate = canMutate,
+            onDismiss = { pendingRestackPins = null },
+            onConfirm = onRestack,
+        )
     }
 }
 

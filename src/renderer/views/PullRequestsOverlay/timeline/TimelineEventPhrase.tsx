@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 import {
+  AlertTriangle,
+  Clock,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
@@ -30,6 +32,8 @@ export const EVENT_KIND_META: Record<PrTimelineEventKind, TimelineKindMeta> = {
   closed: { Icon: GitPullRequestClosed, tone: "text-danger" },
   reopened: { Icon: CircleDot, tone: "text-success" },
   merged: { Icon: GitMerge, tone: "text-accent" },
+  queued: { Icon: Clock, tone: "text-warning" },
+  dequeued: { Icon: AlertTriangle, tone: "text-warning" },
   ready: { Icon: GitPullRequest, tone: "text-success" },
   draft: { Icon: GitPullRequestDraft, tone: "text-muted" },
   labeled: { Icon: Tag, tone: "text-muted" },
@@ -94,6 +98,23 @@ export function TimelineEventPhrase(props: { event: PrKnownTimelineEvent }) {
       return (
         <Trans>
           <Actor author={author} /> merged this
+        </Trans>
+      );
+    case "queued":
+      return (
+        <Trans>
+          <Actor author={author} /> added this to the merge queue
+        </Trans>
+      );
+    case "dequeued":
+      return event.text ? (
+        <Trans>
+          <Actor author={author} /> removed this from the merge queue (
+          {event.text.replaceAll(/[-_]/gu, " ")})
+        </Trans>
+      ) : (
+        <Trans>
+          <Actor author={author} /> removed this from the merge queue
         </Trans>
       );
     case "ready":

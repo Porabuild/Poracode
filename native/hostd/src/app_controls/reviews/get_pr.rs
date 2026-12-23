@@ -83,13 +83,26 @@ fn queue_decision(
         ));
     }
     if current["isInMergeQueue"] == false {
-        return Some((
-            true,
-            "removed",
-            Some(
-                "PR is no longer in the merge queue and remains open (ejected due to failed merge-group checks, a merge conflict, or manual removal). Inspect merge-group runs and PR mergeability before re-queueing.",
-            ),
-        ));
+        let reason = current["mergeQueueRemoval"]["reason"]
+            .as_str()
+            .or_else(|| current["details"]["mergeQueueRemoval"]["reason"].as_str())
+            .filter(|s| !s.is_empty());
+        let note = match reason {
+            Some("merge-conflict") => {
+                "PR was ejected from the merge queue due to a merge conflict. Resolve conflicts before re-queueing."
+            }
+            Some("checks-failed") => {
+                "PR was ejected from the merge queue due to failed merge-group checks. Inspect runs before re-queueing."
+            }
+            Some("manual") => "PR was manually removed from the merge queue and remains open.",
+            Some("stale") => {
+                "PR was removed from the merge queue because it became stale. Update and re-queue."
+            }
+            _ => {
+                "PR is no longer in the merge queue and remains open (ejected due to failed merge-group checks, a merge conflict, or manual removal). Inspect merge-group runs and PR mergeability before re-queueing."
+            }
+        };
+        return Some((true, "removed", Some(note)));
     }
     if !initially_queued && current.get("isInMergeQueue").is_none() {
         return Some((
@@ -255,11 +268,18 @@ impl ReviewCall<'_> {
             "prNumber": self.pr_number(),
             "details": observed["details"],
         });
-        for key in ["pr", "isMergeQueueEnabled", "isInMergeQueue"] {
+        for key in [
+            "pr",
+            "isMergeQueueEnabled",
+            "isInMergeQueue",
+            "mergeQueue",
+            "mergeQueueRemoval",
+        ] {
             if let Some(value) = observed.get(key) {
                 out[key] = value.clone();
             }
         }
+        self.sync_pr_snapshot(&observed["pr"], observed.get("details"));
         if let Some(Value::Object(queue)) = queue {
             for (key, value) in queue {
                 out[key] = value;
@@ -291,13 +311,17 @@ impl ReviewCall<'_> {
             out["files"] = self.forge("forgeGetPrFiles", number.clone())?["files"].take();
         }
         if includes("diff") {
-            let result = self.forge("forgeGetPrDiff", number)?;
+            let result = self.forge("forgeGetPrDiff", number.clone())?;
             let mut capped = capped_diff(result["diff"].as_str().unwrap_or_default());
             out["diff"] = capped["diff"].take();
             if capped["truncated"] == true {
                 out["diffTruncated"] = json!(true);
                 out["diffNote"] = capped["note"].take();
             }
+        }
+        if includes("stack") {
+            let stack_result = self.forge("forgeGetPrStack", number)?;
+            out["stack"] = stack_result["stack"].clone();
         }
         Ok(out)
     }

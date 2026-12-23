@@ -45,4 +45,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">运行 #%1$d · 第 %2$d 次尝试 · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">排队中</string>
+    <string name="github_pr_queued_position">排队中 #%1$d</string>
+    <string name="github_merge_queue_add">加入合并队列</string>
+    <string name="github_merge_queue_remove">移出合并队列</string>
+    <string name="github_merge_queue_confirm_notice">将此拉取请求加入合并队列，以便在合并前基于最新基础分支运行检查。</string>
+    <string name="github_merge_queue_removed">已移出合并队列</string>
+    <string name="github_merge_queue_removed_checks_failed">已移出合并队列：检查失败</string>
+    <string name="github_merge_queue_removed_conflict">已移出合并队列：存在合并冲突</string>
+    <string name="github_stack_pill">堆叠 %1$d/%2$d</string>
+    <string name="github_stack_title">堆叠的拉取请求</string>
+    <string name="github_stack_number">堆叠 #%1$d</string>
+    <string name="github_stack_link">在 GitHub 上关联</string>
+    <string name="github_stack_restack">重新堆叠</string>
+    <string name="github_stack_restack_confirm_title">重新堆叠 %1$d 个拉取请求？</string>
+    <string name="github_stack_restack_confirm_message">将在隔离工作区中把每个打开的层级变基到更新后的父分支并带 lease 推送。</string>
+    <string name="github_stack_merge">合并堆叠</string>
+    <string name="github_stack_draft_blocker">下层包含草稿 PR。</string>
+    <string name="github_stack_closed_blocker">下层包含已关闭 PR。</string>
+    <string name="github_stack_missing_sha_blocker">请刷新以加载 head 提交后再合并堆叠。</string>
+    <string name="github_linked_pull_requests">关联的拉取请求</string>
+    <string name="github_unlink_from_thread">从会话取消关联</string>
 </resources>

@@ -123,7 +123,7 @@ function CompactThreadActions(props: {
                   label={t`Git`}
                   isDisabled={worktreePending}
                   onPress={() =>
-                    run(() => showGitReviewPage(thread.projectId, thread.worktreePath))
+                    run(() => showGitReviewPage(thread.projectId, thread.worktreePath, thread.id))
                   }
                 />
               </>

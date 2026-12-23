@@ -24,6 +24,18 @@ enum GitSummaryStrings {
     format("workspace.git.pr.format", "PR #%1$lld", Int64(number))
   }
 
+  static func linkedPullRequests(_ count: Int) -> String {
+    format("workspace.git.pr.linkedCount", "%1$lld PRs", Int64(count))
+  }
+
+  static func queuedPosition(_ position: Int) -> String {
+    format("workspace.git.pr.state.queuedPosition", "Queued #%1$lld", Int64(position))
+  }
+
+  static var queued: String {
+    localized("workspace.git.pr.state.queued", "Queued")
+  }
+
   static func state(_ state: GitThreadSummary.PullRequest.State) -> String {
     switch state {
     case .open: return localized("workspace.git.pr.state.open", "Open")
@@ -59,6 +71,8 @@ struct ThreadGitSummaryPresentation: Sendable, Equatable {
   var deletions: Int?
   var pullRequestLabel: String?
   var pullRequestState: GitThreadSummary.PullRequest.State?
+  var pullRequestQueued: Bool = false
+  var mergeQueuePosition: Int? = nil
 
   var isEmpty: Bool {
     branch == nil && divergence == nil && changes == nil && pullRequestLabel == nil
@@ -85,6 +99,8 @@ struct ThreadGitSummaryPresentation: Sendable, Equatable {
     if let pullRequest = summary.pullRequest {
       pullRequestLabel = GitSummaryStrings.pullRequest(pullRequest.number)
       pullRequestState = pullRequest.state
+      pullRequestQueued = pullRequest.isInMergeQueue == true && pullRequest.state == .open
+      mergeQueuePosition = pullRequest.mergeQueuePosition
     }
   }
 }
@@ -131,8 +147,17 @@ struct ThreadGitSummaryBadge: View {
         }
         if let pullRequest = presentation.pullRequestLabel,
           let state = presentation.pullRequestState {
-          Text(compact ? pullRequest : "\(pullRequest) · \(GitSummaryStrings.state(state))")
-            .foregroundStyle(color(for: state))
+          let stateText: String = {
+            if presentation.pullRequestQueued {
+              if let pos = presentation.mergeQueuePosition, pos > 0 {
+                return GitSummaryStrings.queuedPosition(pos)
+              }
+              return GitSummaryStrings.queued
+            }
+            return GitSummaryStrings.state(state)
+          }()
+          Text(compact ? pullRequest : "\(pullRequest) · \(stateText)")
+            .foregroundStyle(presentation.pullRequestQueued ? Color.orange : color(for: state))
         }
       }
       .font(.caption.weight(.medium))

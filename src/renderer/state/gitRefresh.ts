@@ -22,6 +22,7 @@ import {
   useGitStore,
 } from "@/renderer/state/gitStore";
 import { buildBranchPrKey, resolvePrKey } from "@/renderer/state/gitSelectors";
+import { autoLinkBranchPullRequest } from "@/renderer/actions/threadPrActions";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { isTabBottomDocked } from "@/renderer/state/panelDockSelectors";
 import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
@@ -602,6 +603,19 @@ export async function refreshSinglePr(params: {
     useGitStore.getState().setPrData(params.prKey, pr);
     expectedPr = useGitStore.getState().prData[params.prKey];
     if (!pr) return null;
+    if (params.projectId) {
+      for (const thread of useAppStore.getState().threads) {
+        if (
+          thread.archived ||
+          thread.projectId !== params.projectId ||
+          !thread.worktreePath ||
+          thread.worktreePath !== params.prKey
+        ) {
+          continue;
+        }
+        autoLinkBranchPullRequest(thread, pr, params.branch);
+      }
+    }
     const detailsKey =
       params.detailsCacheKey && pr.number === params.prNumber
         ? params.detailsCacheKey
@@ -1239,8 +1253,10 @@ export async function refreshGitProject(
         const prNumberUpdates = new Map<string, number | undefined>();
         for (const thread of wtThreads) {
           if (!thread.worktreePath || !Object.hasOwn(prUpdates, thread.worktreePath)) continue;
-          const prNumber = prUpdates[thread.worktreePath]?.number;
+          const matchedPr = prUpdates[thread.worktreePath];
+          const prNumber = matchedPr?.number;
           if (prNumber !== thread.prNumber) prNumberUpdates.set(thread.id, prNumber);
+          if (matchedPr) autoLinkBranchPullRequest(thread, matchedPr, thread.worktreeBranch);
         }
         if (prNumberUpdates.size > 0) {
           useAppStore.setState((state) => {

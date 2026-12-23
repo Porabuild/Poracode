@@ -1,21 +1,12 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import {
-  Check,
-  GitBranch,
-  GitFork,
-  GitPullRequest,
-  Globe,
-  MessageSquare,
-  Pin,
-  Star,
-  Trash2,
-} from "lucide-react";
+import { Check, GitBranch, GitFork, Globe, MessageSquare, Pin, Star, Trash2 } from "lucide-react";
 import { Header, Label, ListBox, ListLayout, Tooltip, Virtualizer } from "@heroui/react";
 import type { Thread } from "@/shared/contracts";
 import {
   buildBranchNamePrKey,
   usePrChecksStatus,
+  usePrIsInMergeQueue,
   usePrMergeStateStatus,
   usePrMergeable,
   usePrNumber,
@@ -30,6 +21,7 @@ import {
   VIRTUALIZED_COMPACT_DROPDOWN_ITEM_CLASS,
 } from "../../dropdownVirtualization";
 import { PixelLoader } from "../../PixelLoader";
+import { PrStateIcon } from "../../PrStateIcon";
 import { useResponsiveMenu } from "../../ResponsiveMenuSurface";
 import type { BranchListItem } from "./useBranchList";
 import { localBranchNameFromRef } from "@/shared/worktreeBaseRef";
@@ -350,6 +342,7 @@ function BranchRowBody(props: {
 
   const prKey = worktreePath ?? buildBranchNamePrKey(projectId, branch.name);
   const prState = usePrState(prKey);
+  const prIsInMergeQueue = usePrIsInMergeQueue(prKey);
   const prChecksStatus = usePrChecksStatus(prKey);
   const prReviewDecision = usePrReviewDecision(prKey);
   const prMergeable = usePrMergeable(prKey);
@@ -402,7 +395,7 @@ function BranchRowBody(props: {
               <button
                 type="button"
                 aria-label={t`Review PR #${prNumber} for ${branch.name}`}
-                className={`flex items-center rounded border-0 bg-transparent p-0.5 transition hover:bg-[var(--row-hover)] ${PR_TONE_TEXT_CLASS[getPrStatusTone(prState, prChecksStatus, { reviewDecision: prReviewDecision, mergeable: prMergeable, mergeStateStatus: prMergeStateStatus })]}`}
+                className={`flex items-center rounded border-0 bg-transparent p-0.5 transition hover:bg-[var(--row-hover)] ${PR_TONE_TEXT_CLASS[getPrStatusTone(prState, prChecksStatus, { reviewDecision: prReviewDecision, mergeable: prMergeable, mergeStateStatus: prMergeStateStatus }, prIsInMergeQueue)]}`}
                 onPointerDown={(e) => e.stopPropagation()}
                 onPointerUp={(e) => e.stopPropagation()}
                 onClick={(e) => {
@@ -414,14 +407,29 @@ function BranchRowBody(props: {
                   });
                 }}
               >
-                <GitPullRequest className="size-3.5" />
+                <PrStateIcon
+                  state={prState}
+                  isDraft={prState === "draft"}
+                  isInMergeQueue={prIsInMergeQueue}
+                  tone={getPrStatusTone(
+                    prState,
+                    prChecksStatus,
+                    {
+                      reviewDecision: prReviewDecision,
+                      mergeable: prMergeable,
+                      mergeStateStatus: prMergeStateStatus,
+                    },
+                    prIsInMergeQueue,
+                  )}
+                  size={14}
+                />
               </button>
             </Tooltip.Trigger>
             <Tooltip.Content placement="top" className="max-w-[18rem]">
               <div className="flex min-w-0 flex-col gap-0.5">
                 <span className="truncate font-medium">{prTitle || `PR #${prNumber}`}</span>
                 <span className="text-[10px] text-muted">
-                  #{prNumber} · {prState}
+                  #{prNumber} · {prIsInMergeQueue && prState === "open" ? t`Queued` : prState}
                 </span>
               </div>
             </Tooltip.Content>

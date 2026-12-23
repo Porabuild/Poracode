@@ -472,3 +472,64 @@ fn a_scoped_save_is_checked_against_the_source_host() {
     );
     assert_eq!(host_fork.watch(), None);
 }
+
+#[test]
+fn a_merge_queue_ejection_records_error_instead_of_re_enqueueing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut pr = pull_request("SUCCESS", "CLEAN");
+    pr["isMergeQueueEnabled"] = json!(true);
+    pr["isInMergeQueue"] = json!(false);
+    let pr_for_mock = pr.clone();
+    let (svc, _lease, requests) = launching(dir.path(), move |method| {
+        Ok(match method {
+            "forgeGetPrForBranch" => pr_for_mock.clone(),
+            "forgeGetPrDetails" => json!({
+                "pr": pr_for_mock,
+                "isMergeQueueEnabled": true,
+                "isInMergeQueue": false,
+                "mergeQueueRemoval": { "id": "rem1", "removedAt": AT, "reason": "checks-failed" },
+                "details": {
+                    "title": "Fix it", "baseBranch": "main", "headBranch": "feat/x",
+                    "source": pr_for_mock["source"], "checks": check("SUCCESS", "COMPLETED"),
+                    "reviews": [], "commits": [{"oid": "abc"}],
+                    "mergeQueueRemoval": { "id": "rem1", "removedAt": AT, "reason": "checks-failed" }
+                }
+            }),
+            "forgeGetPrReviewComments" => json!({"threads": []}),
+            _ => json!({}),
+        })
+    });
+    svc.db
+        .upsert_project(
+            &json!({
+                "id": "p", "name": "P", "location": {"kind": "posix", "path": "/repo"},
+                "createdAt": AT
+            }),
+            0,
+            &svc.events,
+        )
+        .expect("project");
+    let mut saved_input = input(false, true);
+    saved_input["reviewScope"] = scope();
+    svc.save_forge_pr_watch(&saved_input).expect("save");
+    svc.patch_pr_watch(
+        &("p".to_owned(), 7),
+        json!({ "lastCheckKey": "forge-merge-v1:abc" }),
+    )
+    .expect("mark submitted");
+
+    let watch = svc.db.pr_watch("p", 7).expect("watch");
+    svc.check_watch(&watch).expect("check");
+    let after = svc.db.pr_watch("p", 7).expect("watch after");
+    assert!(
+        after["lastError"]
+            .as_str()
+            .is_some_and(|s| s.contains("checks-failed")),
+        "{after}"
+    );
+    assert!(
+        requests
+            .try_iter()
+            .all(|(method, _)| method != "forgeMergePrAtHead")
+    );
+}

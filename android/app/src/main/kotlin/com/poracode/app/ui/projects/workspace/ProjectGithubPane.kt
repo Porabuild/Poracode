@@ -188,6 +188,7 @@ internal fun ProjectGithubDetailPane(
         entry.activeMutation != null,
     )
     val source = remember(hostState.selectedPrSource) { hostState.parsedSource }
+    val rows = remember(entry.pullRequests) { entry.pullRequests.pullRequestRows() }
     Column(modifier.fillMaxSize()) {
         if (showBackBar && hostState.hasCompactSelection) {
             PoracodePaneHeader(
@@ -218,6 +219,14 @@ internal fun ProjectGithubDetailPane(
                 source = source,
                 guideWriters = guideWriters,
                 enabled = gate.canMutate && entry.activeMutation == null,
+                onSelectPr = { prNumber ->
+                    val matching = rows.firstOrNull { it.number == prNumber }
+                    val previousSource = hostState.selectedPrSource
+                    hostState.selectPullRequest(prNumber, matching)
+                    if (matching == null && previousSource.isNotEmpty()) {
+                        hostState.selectedPrSource = previousSource
+                    }
+                },
                 openFile = hostState.openPrFile,
                 onOpenFileChange = { hostState.openPrFile = it },
                 bottomClearance = bottomClearance,

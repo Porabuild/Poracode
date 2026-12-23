@@ -97,11 +97,11 @@ fn shared() -> Vec<(
         (
             "gh_get_pr",
             "review_get_pr",
-            "Read one pull request. Returns core pr state, details, and merge-queue flags (isMergeQueueEnabled, isInMergeQueue) when available; pass include to add checks, files, and/or the unified diff (diff is capped at 80000 characters). Checks come with a checksSummary count. Set waitForChecks: true to block until no check is pending or one fails (waitTimeoutSeconds, default 600), instead of polling or watching from a shell; checksSettled reports whether every check finished. Set waitForMergeQueue: true while a PR is queued to block until it merges, closes, leaves the merge queue (e.g. failed merge-group checks or conflict), or changes head, instead of polling or calling `gh event listen`; mergeQueueOutcome reports the terminal or stop reason. Read-only.",
+            "Read one pull request. Returns core pr state, details, and merge-queue metadata (isMergeQueueEnabled, isInMergeQueue, mergeQueue, mergeQueueRemoval) when available; pass include to add checks, files, diff, and/or stack (diff is capped at 80000 characters). Checks come with a checksSummary count. Set waitForChecks: true to block until no check is pending or one fails (waitTimeoutSeconds, default 600), instead of polling or watching from a shell; checksSettled reports whether every check finished. Set waitForMergeQueue: true while a PR is queued to block until it merges, closes, leaves the merge queue (e.g. failed merge-group checks or conflict), or changes head, instead of polling or calling `gh event listen`; mergeQueueOutcome reports the terminal or stop reason. Read-only.",
             vec!["prNumber"],
             json!({
                 "prNumber": id(),
-                "include": { "type": "array", "items": one_of(&["details", "checks", "files", "diff"]) },
+                "include": { "type": "array", "items": one_of(&["details", "checks", "files", "diff", "stack"]) },
                 "waitForChecks": boolean(),
                 "waitForMergeQueue": boolean(),
                 "waitTimeoutSeconds": { "type": "integer", "minimum": 1, "maximum": WAIT_MAX_SECONDS },
@@ -139,11 +139,12 @@ fn shared() -> Vec<(
         (
             "gh_merge_pr",
             "review_merge_pr",
-            "Set auto to enable (may merge immediately) or disable auto-merge, or omit it to merge now. Merge a pull request into its base branch (method: merge, squash, or rebase; defaults to the user's Poracode setting). The user must explicitly request the merge, including by invoking finalize through merge; that request is authorization without another confirmation. Pass expectedHeadSha from the verified head to atomically reject a concurrent push. Never bypass branch protection. Read back pr.state: GitHub may queue a merge instead of completing it immediately.",
+            "Set auto to enable (may merge immediately) or disable auto-merge, set queue to enqueue or dequeue from the merge queue, or omit both to merge now (automatically enqueuing on merge-queue repos). Merge a pull request into its base branch (method: merge, squash, or rebase; defaults to the user's Poracode setting). The user must explicitly request the merge, including by invoking finalize through merge; that request is authorization without another confirmation. Pass expectedHeadSha from the verified head to atomically reject a concurrent push. Never bypass branch protection. Read back pr.state and isInMergeQueue: GitHub may queue a merge instead of completing it immediately.",
             vec!["prNumber"],
             json!({
                 "prNumber": id(),
                 "auto": one_of(&["enable", "disable"]),
+                "queue": one_of(&["enqueue", "dequeue"]),
                 "method": one_of(&["merge", "squash", "rebase"]),
                 "expectedHeadSha": { "type": "string", "pattern": SHA },
             }),
@@ -201,12 +202,21 @@ fn manage_schema() -> Value {
             "body": text(65_536),
         }),
     );
+    let stack_pin = object(
+        &["number", "headBranch", "headSha"],
+        json!({
+            "number": id(),
+            "headBranch": non_empty(),
+            "headSha": { "type": "string", "pattern": SHA },
+        }),
+    );
     json!({
         "type": "object",
         "oneOf": [
             manage_action("list_labels", false, &[], json!({})),
             manage_action("list_reviewers", false, &[], json!({ "query": { "type": "string", "maxLength": 200 } })),
             manage_action("viewed_files", false, &[], json!({})),
+            manage_action("get_stack", false, &[], json!({})),
             manage_action("commit_diff", false, &["commit"], json!({ "commit": { "type": "string", "pattern": SHORT_SHA } })),
             manage_action("set_labels", true, &["add", "remove"], json!({ "add": names, "remove": names })),
             manage_action("request_reviewers", true, &["add", "remove"], json!({ "add": reviewers, "remove": reviewers })),
@@ -226,6 +236,20 @@ fn manage_schema() -> Value {
                 "body": { "type": "string", "maxLength": 65_536 },
                 "expectedHeadSha": { "type": "string", "pattern": SHORT_SHA },
                 "comments": list(comment, 1, 100),
+            })),
+            manage_action("enqueue", true, &[], json!({
+                "expectedHeadSha": { "type": "string", "pattern": SHA },
+            })),
+            manage_action("dequeue", true, &[], json!({})),
+            manage_action("link_stack", true, &[], json!({})),
+            manage_action("restack", true, &["expectedLayers"], json!({
+                "expectedLayers": list(stack_pin.clone(), 1, 30),
+                "targetBaseBranch": non_empty(),
+            })),
+            manage_action("merge_stack", true, &["expectedLayers"], json!({
+                "stackNumber": id(),
+                "expectedLayers": list(stack_pin, 1, 30),
+                "method": one_of(&["merge", "squash", "rebase"]),
             })),
         ],
     })
@@ -367,7 +391,7 @@ pub(in crate::app_controls) fn specs() -> Vec<ToolSpec> {
         tool(
             "review_manage",
             "reviews",
-            "Use the app's account-scoped review controls. Pass the exact forgeAccount and forgeRepository returned by review_repository, plus projectId and prNumber. list_labels and list_reviewers return eligible choices. commit_diff reads one commit. viewed_files returns file marks and current fingerprints. Mutations can set_labels, request_reviewers, convert_to_draft, set_file_viewed, edit_comment, set_reaction, or submit_draft with inline comments and the expected head. Use a null fingerprint to clear a viewed mark. The user's request must authorize published changes. Reuse the same operationKey if a mutation's response is lost.",
+            "Use the app's account-scoped review controls. Pass the exact forgeAccount and forgeRepository returned by review_repository, plus projectId and prNumber. list_labels and list_reviewers return eligible choices. commit_diff reads one commit. viewed_files returns file marks and current fingerprints. get_stack returns the PR's native or branch-chain stack. Mutations can set_labels, request_reviewers, convert_to_draft, set_file_viewed, edit_comment, set_reaction, submit_draft with inline comments and the expected head, enqueue, dequeue, link_stack, restack, or merge_stack. Use a null fingerprint to clear a viewed mark. The user's request must authorize published changes. Reuse the same operationKey if a mutation's response is lost.",
             false,
             false,
             manage_schema(),

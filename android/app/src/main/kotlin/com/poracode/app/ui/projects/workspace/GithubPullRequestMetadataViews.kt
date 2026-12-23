@@ -203,6 +203,10 @@ private fun timelineTitle(event: PullRequestTimelineRow): String {
         "force-pushed" -> stringResource(R.string.forge_review_timeline_force_pushed)
         "base-changed" -> stringResource(R.string.forge_review_timeline_base_changed, event.fromRef ?: none, event.toRef ?: none)
         "renamed" -> stringResource(R.string.forge_review_timeline_renamed, event.fromRef ?: none, event.toRef ?: none)
+        "queued" -> stringResource(R.string.forge_review_timeline_queued)
+        "dequeued" -> event.text?.takeIf(String::isNotBlank)?.let {
+            stringResource(R.string.forge_review_timeline_dequeued_reason, it)
+        } ?: stringResource(R.string.forge_review_timeline_dequeued)
         else -> event.text ?: stringResource(R.string.forge_review_timeline_system)
     }
 }

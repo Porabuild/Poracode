@@ -186,6 +186,8 @@ final class PullRequestReviewTests: XCTestCase {
     XCTAssertFalse(list.contains("ToolbarItemGroup(placement: .topBarTrailing)"))
 
     let review = try source("App/Features/PullRequests/PullRequestReviewPageView.swift")
+      + "\n"
+      + source("App/Features/PullRequests/PullRequestReviewPageActions.swift")
     for token in [
       "ghGetPrDetails", "ghGetPrFiles", "ghGetPrDiff", "ghGetPrReviewComments",
       "ghSubmitPrReview", "ghPostPrComment", "ghMergePr", "ghUpdatePrBranch",

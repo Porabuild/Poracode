@@ -23,6 +23,7 @@ import {
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { PrMergeMethod, PrWatch } from "@/shared/contracts";
 import { PixelLoader } from "@/renderer/components/common";
+import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import type { PrWriteAction } from "@/renderer/hooks/usePrWriteActions";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 import {
@@ -35,7 +36,11 @@ import {
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { usePrMergeReadiness } from "@/renderer/hooks/usePrMergeReadiness";
-import { PR_TONE_BG_CLASS, PR_TONE_TEXT_CLASS } from "@/renderer/utils/prStatus";
+import {
+  normalizeMergeQueueRemovalReason,
+  PR_TONE_BG_CLASS,
+  PR_TONE_TEXT_CLASS,
+} from "@/renderer/utils/prStatus";
 import { GitReviewSection } from "./GitReviewSection";
 import { PrChecksIndicator } from "./PrChecksIndicator";
 import { PrWatchControls } from "./PrWatchControls";
@@ -49,6 +54,8 @@ export function PrSection(props: {
   /** Which write action is in flight, so only its button spins (others stay disabled). */
   pendingAction?: PrWriteAction | null | undefined;
   handleMergePr: (method: PrMergeMethod, admin?: boolean) => Promise<void>;
+  handleEnqueuePr?: (() => Promise<void>) | undefined;
+  handleDequeuePr?: (() => Promise<void>) | undefined;
   handleClosePr: () => Promise<void>;
   handleMarkPrReady: () => Promise<void>;
   handleUpdatePrBranch?: ((rebase?: boolean) => Promise<void>) | undefined;
@@ -66,6 +73,8 @@ export function PrSection(props: {
     prLoading,
     pendingAction,
     handleMergePr,
+    handleEnqueuePr,
+    handleDequeuePr,
     handleClosePr,
     handleMarkPrReady,
     handleUpdatePrBranch,
@@ -88,6 +97,12 @@ export function PrSection(props: {
     mergeMethods,
     preferredMethod: prMergeMethod,
     mergeStateStatus,
+    mergeable,
+    reviewDecision,
+    isMergeQueueEnabled,
+    isInMergeQueue,
+    mergeQueue,
+    mergeQueueRemoval,
     tone,
     statusLabel,
     isPendingChecksBlock,
@@ -97,6 +112,12 @@ export function PrSection(props: {
     blockReason,
     canBypass,
   } = usePrMergeReadiness(prKey, cacheKey, projectId);
+  const supportsMergeQueue = capabilities?.mergeQueue === true;
+  const enqueueDisabled =
+    prLoading ||
+    mergeable === "CONFLICTING" ||
+    mergeStateStatus === "DIRTY" ||
+    reviewDecision === "CHANGES_REQUESTED";
   const requestedDetailsKey = useRef<string | undefined>(undefined);
   const [bypass, setBypass] = useState(false);
 
@@ -117,7 +138,10 @@ export function PrSection(props: {
   }, [cacheKey, details, isRefreshingPr, onRefreshPr, state]);
 
   const indicatorColor = PR_TONE_BG_CLASS[tone];
-
+  const queuePositionSuffix =
+    isInMergeQueue && mergeQueue?.position && mergeQueue.position > 0
+      ? ` #${mergeQueue.position}`
+      : "";
   const stateBadge = state === "draft" ? t`(Draft)` : "";
   const fallbackTitle =
     title ||
@@ -137,10 +161,15 @@ export function PrSection(props: {
   return (
     <GitReviewSection>
       <div className="flex items-center gap-2">
-        <span className={`size-2 shrink-0 rounded-full ${indicatorColor}`} aria-hidden />
+        {isInMergeQueue && state === "open" ? (
+          <PrStateIcon state="open" isInMergeQueue size={13} />
+        ) : (
+          <span className={`size-2 shrink-0 rounded-full ${indicatorColor}`} aria-hidden />
+        )}
         {statusLabel ? (
           <span className={`shrink-0 text-[10px] font-medium ${PR_TONE_TEXT_CLASS[tone]}`}>
             {statusLabel}
+            {queuePositionSuffix}
           </span>
         ) : null}
         <Link
@@ -155,7 +184,7 @@ export function PrSection(props: {
             {stateBadge}
             {fallbackTitle ? ` - ${fallbackTitle}` : ""}
           </span>
-          <ExternalLink className="size-4 shrink-0" />
+          <ExternalLink className="size-3.5 shrink-0" />
         </Link>
         {canRefresh && (
           <Tooltip delay={300}>
@@ -296,7 +325,25 @@ export function PrSection(props: {
       )}
       {state === "open" && (
         <>
-          {isBlocked && (
+          {mergeQueueRemoval && !isInMergeQueue && (
+            <div className="flex flex-col gap-0.5 rounded-3xl border border-warning/25 bg-warning/[0.08] px-2.5 py-2 text-xs text-warning">
+              <div className="flex items-center gap-1.5 font-medium">
+                <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+                <span>
+                  {normalizeMergeQueueRemovalReason(mergeQueueRemoval.reason) ===
+                  "checks-failed" ? (
+                    <Trans>Removed from merge queue: checks failed</Trans>
+                  ) : normalizeMergeQueueRemovalReason(mergeQueueRemoval.reason) ===
+                    "merge-conflict" ? (
+                    <Trans>Removed from merge queue: merge conflict</Trans>
+                  ) : (
+                    <Trans>Removed from merge queue</Trans>
+                  )}
+                </span>
+              </div>
+            </div>
+          )}
+          {isBlocked && !isInMergeQueue && (
             <div className="flex flex-col gap-1 text-xs">
               <div
                 className={`flex items-center gap-2 ${isSoftBlock ? "text-warning" : "text-danger"}`}
@@ -338,7 +385,8 @@ export function PrSection(props: {
               {!isSoftBlock && blockReason && <span className="text-muted">{blockReason}</span>}
             </div>
           )}
-          {mergeStateStatus === "BEHIND" &&
+          {!isInMergeQueue &&
+            mergeStateStatus === "BEHIND" &&
             handleUpdatePrBranch &&
             (!capabilities || capabilities.updateBranch || capabilities.rebaseBranch) && (
               <ButtonGroup className="w-full">
@@ -397,74 +445,157 @@ export function PrSection(props: {
                 </Dropdown>
               </ButtonGroup>
             )}
-          <ButtonGroup className="w-full">
-            <Button
-              variant="tertiary"
-              className="flex-1"
-              isDisabled={prLoading || mergeMethods.length === 0 || (isBlocked && !bypass)}
-              isPending={pendingAction === "merge"}
-              onPress={() => void handleMergePr(prMergeMethod, bypass)}
-            >
-              {({ isPending }) => (
-                <>
-                  {isPending ? <PixelLoader size="xs" /> : <GitMerge className="size-3.5" />}
-                  {prMergeMethod === "merge" ? (
-                    <Trans>Merge PR: Commit</Trans>
-                  ) : prMergeMethod === "rebase" ? (
-                    <Trans>Merge PR: Rebase</Trans>
-                  ) : (
-                    <Trans>Merge PR: Squash</Trans>
-                  )}
-                </>
-              )}
-            </Button>
-            <Dropdown>
+          {isInMergeQueue && handleDequeuePr ? (
+            <ButtonGroup className="w-full">
               <Button
-                isIconOnly
                 variant="tertiary"
-                aria-label={t`Merge options`}
+                className="flex-1"
                 isDisabled={prLoading}
+                isPending={pendingAction === "dequeue"}
+                onPress={() => void handleDequeuePr()}
               >
-                <ButtonGroup.Separator />
-                <ChevronDown className="size-3.5" />
+                {({ isPending }) => (
+                  <>
+                    {isPending ? (
+                      <PixelLoader size="xs" />
+                    ) : (
+                      <PrStateIcon state="open" isInMergeQueue size={14} />
+                    )}
+                    <Trans>Remove from merge queue</Trans>
+                  </>
+                )}
               </Button>
-              <Dropdown.Popover placement="top end">
-                <Dropdown.Menu
-                  aria-label={t`Merge method`}
-                  disabledKeys={["merge", "squash", "rebase"].filter(
-                    (method) =>
-                      (isBlocked && !bypass) || !mergeMethods.includes(method as PrMergeMethod),
-                  )}
-                  onAction={(key) => {
-                    if (key === "close") void handleClosePr();
-                    else void handleMergePr(key as PrMergeMethod, bypass);
-                  }}
+              <Dropdown>
+                <Button
+                  isIconOnly
+                  variant="tertiary"
+                  aria-label={t`More PR actions`}
+                  isDisabled={prLoading}
                 >
-                  <Dropdown.Item id="merge" textValue={t`Merge PR: Commit`}>
-                    <Label>
-                      <Trans>Merge PR: Commit</Trans>
-                    </Label>
-                  </Dropdown.Item>
-                  <Dropdown.Item id="squash" textValue={t`Merge PR: Squash`}>
-                    <Label>
-                      <Trans>Merge PR: Squash</Trans>
-                    </Label>
-                  </Dropdown.Item>
-                  <Dropdown.Item id="rebase" textValue={t`Merge PR: Rebase`}>
-                    <Label>
-                      <Trans>Merge PR: Rebase</Trans>
-                    </Label>
-                  </Dropdown.Item>
-                  <Separator />
-                  <Dropdown.Item id="close" textValue={t`Close PR`} variant="danger">
-                    <Label>
-                      <Trans>Close PR</Trans>
-                    </Label>
-                  </Dropdown.Item>
-                </Dropdown.Menu>
-              </Dropdown.Popover>
-            </Dropdown>
-          </ButtonGroup>
+                  <ButtonGroup.Separator />
+                  <ChevronDown className="size-3.5" />
+                </Button>
+                <Dropdown.Popover placement="top end">
+                  <Dropdown.Menu
+                    aria-label={t`PR actions`}
+                    onAction={(key) => {
+                      if (key === "close") void handleClosePr();
+                    }}
+                  >
+                    <Dropdown.Item id="close" textValue={t`Close PR`} variant="danger">
+                      <Label>
+                        <Trans>Close PR</Trans>
+                      </Label>
+                    </Dropdown.Item>
+                  </Dropdown.Menu>
+                </Dropdown.Popover>
+              </Dropdown>
+            </ButtonGroup>
+          ) : (
+            <ButtonGroup className="w-full">
+              {supportsMergeQueue && isMergeQueueEnabled && handleEnqueuePr && !bypass ? (
+                <Button
+                  variant="tertiary"
+                  className="flex-1"
+                  isDisabled={enqueueDisabled}
+                  isPending={pendingAction === "enqueue"}
+                  onPress={() => void handleEnqueuePr()}
+                >
+                  {({ isPending }) => (
+                    <>
+                      {isPending ? (
+                        <PixelLoader size="xs" />
+                      ) : (
+                        <PrStateIcon state="open" isInMergeQueue size={14} />
+                      )}
+                      <Trans>Add to merge queue</Trans>
+                    </>
+                  )}
+                </Button>
+              ) : (
+                <Button
+                  variant="tertiary"
+                  className="flex-1"
+                  isDisabled={prLoading || mergeMethods.length === 0 || (isBlocked && !bypass)}
+                  isPending={pendingAction === "merge"}
+                  onPress={() => void handleMergePr(prMergeMethod, bypass)}
+                >
+                  {({ isPending }) => (
+                    <>
+                      {isPending ? <PixelLoader size="xs" /> : <GitMerge className="size-3.5" />}
+                      {prMergeMethod === "merge" ? (
+                        <Trans>Merge PR: Commit</Trans>
+                      ) : prMergeMethod === "rebase" ? (
+                        <Trans>Merge PR: Rebase</Trans>
+                      ) : (
+                        <Trans>Merge PR: Squash</Trans>
+                      )}
+                    </>
+                  )}
+                </Button>
+              )}
+              <Dropdown>
+                <Button
+                  isIconOnly
+                  variant="tertiary"
+                  aria-label={t`Merge options`}
+                  isDisabled={prLoading}
+                >
+                  <ButtonGroup.Separator />
+                  <ChevronDown className="size-3.5" />
+                </Button>
+                <Dropdown.Popover placement="top end">
+                  <Dropdown.Menu
+                    aria-label={t`Merge method`}
+                    disabledKeys={[
+                      ...["merge", "squash", "rebase"].filter(
+                        (method) =>
+                          (isBlocked && !bypass) || !mergeMethods.includes(method as PrMergeMethod),
+                      ),
+                      ...(enqueueDisabled ? ["enqueue"] : []),
+                    ]}
+                    onAction={(key) => {
+                      if (key === "close") void handleClosePr();
+                      else if (key === "enqueue") void handleEnqueuePr?.();
+                      else void handleMergePr(key as PrMergeMethod, bypass);
+                    }}
+                  >
+                    {supportsMergeQueue && handleEnqueuePr ? (
+                      <>
+                        <Dropdown.Item id="enqueue" textValue={t`Add to merge queue`}>
+                          <Label>
+                            <Trans>Add to merge queue</Trans>
+                          </Label>
+                        </Dropdown.Item>
+                        <Separator />
+                      </>
+                    ) : null}
+                    <Dropdown.Item id="merge" textValue={t`Merge PR: Commit`}>
+                      <Label>
+                        <Trans>Merge PR: Commit</Trans>
+                      </Label>
+                    </Dropdown.Item>
+                    <Dropdown.Item id="squash" textValue={t`Merge PR: Squash`}>
+                      <Label>
+                        <Trans>Merge PR: Squash</Trans>
+                      </Label>
+                    </Dropdown.Item>
+                    <Dropdown.Item id="rebase" textValue={t`Merge PR: Rebase`}>
+                      <Label>
+                        <Trans>Merge PR: Rebase</Trans>
+                      </Label>
+                    </Dropdown.Item>
+                    <Separator />
+                    <Dropdown.Item id="close" textValue={t`Close PR`} variant="danger">
+                      <Label>
+                        <Trans>Close PR</Trans>
+                      </Label>
+                    </Dropdown.Item>
+                  </Dropdown.Menu>
+                </Dropdown.Popover>
+              </Dropdown>
+            </ButtonGroup>
+          )}
         </>
       )}
     </GitReviewSection>

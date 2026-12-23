@@ -83,6 +83,8 @@ fn effect(name: &str) -> Option<Effect> {
         | "interrupt_thread"
         | "stop_thread"
         | "update_thread"
+        | "link_thread_pr"
+        | "unlink_thread_pr"
         | "rollback_thread"
         | "restore_thread_checkpoint"
         | "import_session"

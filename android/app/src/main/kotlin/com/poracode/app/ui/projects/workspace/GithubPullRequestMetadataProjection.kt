@@ -41,7 +41,8 @@ internal data class PullRequestTimelineRow(
 /** Timeline kinds the client renders; any other kind is skipped. */
 internal val KNOWN_TIMELINE_KINDS = setOf(
     "opened", "closed", "reopened", "merged", "ready", "draft", "labeled", "unlabeled",
-    "review-requested", "review-request-removed", "force-pushed", "base-changed", "renamed", "system",
+    "review-requested", "review-request-removed", "force-pushed", "base-changed", "renamed",
+    "queued", "dequeued", "system",
 )
 
 private val HEX_COLOR = Regex("^[0-9a-fA-F]{6}$")

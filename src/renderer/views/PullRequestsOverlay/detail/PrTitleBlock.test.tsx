@@ -81,4 +81,18 @@ describe("PrTitleBlock", () => {
     expect(screen.getByText("This branch is behind main.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Update branch" })).not.toBeInTheDocument();
   });
+
+  it("hides the behind-base warning while the pull request is in a merge queue", () => {
+    renderInPrDetail(
+      <PrTitleBlock />,
+      {},
+      {
+        details: makeTestDetails({ isInMergeQueue: true }),
+        prData: makeTestPrData({ mergeStateStatus: "BEHIND", isInMergeQueue: true }),
+      },
+    );
+
+    expect(screen.queryByText("This branch is behind main.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update branch" })).not.toBeInTheDocument();
+  });
 });

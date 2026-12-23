@@ -10,4 +10,5 @@
         <item quantity="one">%1$d değişiklik olan konuşma</item>
         <item quantity="other">%1$d değişiklik olan konuşma</item>
     </plurals>
+    <string name="git_summary_pull_request_queued">PR #%1$d · Sırada</string>
 </resources>

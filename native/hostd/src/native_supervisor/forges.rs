@@ -40,6 +40,7 @@ mod rest;
 mod review_diff;
 mod review_store;
 mod runtime;
+mod stacks;
 #[cfg(test)]
 mod tests;
 mod util;
@@ -128,6 +129,12 @@ const ALL_HANDLED_METHODS: &[&str] = &[
     "forgeGetPrCommitDiff",
     "forgeSetPrReaction",
     "forgeSubmitPrReviewDraft",
+    "forgeEnqueuePr",
+    "forgeDequeuePr",
+    "forgeGetPrStack",
+    "forgeLinkPrStack",
+    "forgeRestackPr",
+    "forgeMergePrStack",
 ];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -353,6 +360,12 @@ impl ForgeService {
             "forgeGetPrCommitDiff" => self.get_pr_commit_diff(params),
             "forgeSetPrReaction" => self.set_pr_reaction(params),
             "forgeSubmitPrReviewDraft" => self.submit_pr_review_draft(params),
+            "forgeEnqueuePr" => self.enqueue_pr(params),
+            "forgeDequeuePr" => self.dequeue_pr(params),
+            "forgeGetPrStack" => self.get_pr_stack(params),
+            "forgeLinkPrStack" => self.link_pr_stack(params),
+            "forgeRestackPr" => self.restack_pr(params),
+            "forgeMergePrStack" => self.merge_pr_stack(params),
             _ => Err(format!("Unsupported forge method: {method}")),
         }
     }

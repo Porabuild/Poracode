@@ -109,7 +109,7 @@ typecheck. The `v3` directory name is retained; the current wire protocol
 version is 17. The inventory describes:
 
 - 136 HTTP routes;
-- 195 supervisor procedures;
+- 201 supervisor procedures;
 - 13 client-to-server WebSocket messages; and
 - 14 server-to-client WebSocket messages (including the admission-gated `desktop-event` stream).
 

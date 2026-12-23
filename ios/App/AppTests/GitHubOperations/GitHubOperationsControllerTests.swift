@@ -162,6 +162,7 @@ private actor ForgeControllerGateway: ForgeReviewGateway {
     }
     if operation.scope == .operate { throw GitHubOperationsFailure.ambiguousOutcome }
     if operation == .forgeGetPrDiff { return .init(value: .object(["diff": .string("current diff")])) }
+    if operation == .forgeGetPrStack { return .init(value: .object(["stack": .null])) }
     if operation == .forgeGetPrViewedFiles {
       return .init(value: .object([
         "storage": .string("host"), "diffHash": .string(hash),

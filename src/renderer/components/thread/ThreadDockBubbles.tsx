@@ -98,6 +98,7 @@ export function ThreadDockBubbles({
     images: <ThreadImagesBubble key="images" threadId={threadId} />,
     files: null,
     artifacts: <ThreadArtifactsBubble key="artifacts" threadId={threadId} />,
+    changes: null,
     info: null,
     context: null,
     usage: null,

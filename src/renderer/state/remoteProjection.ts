@@ -90,6 +90,14 @@ export function projectRemoteThread(remoteServerId: string, thread: Thread): Thr
           },
         }
       : {}),
+    ...(thread.pullRequests
+      ? {
+          pullRequests: thread.pullRequests.map((link) => ({
+            ...link,
+            projectId: remoteProjectId(remoteServerId, link.projectId),
+          })),
+        }
+      : {}),
   };
 }
 

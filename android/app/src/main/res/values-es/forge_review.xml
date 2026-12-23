@@ -52,4 +52,7 @@
     <string name="forge_review_timeline_renamed">Renombrada de %1$s a %2$s</string>
     <string name="forge_review_timeline_system">Evento del sistema</string>
     <string name="forge_review_timeline_separator">" · "</string>
+    <string name="forge_review_timeline_queued">Añadido a la cola de fusión</string>
+    <string name="forge_review_timeline_dequeued">Quitado de la cola de fusión</string>
+    <string name="forge_review_timeline_dequeued_reason">Quitado de la cola de fusión: %1$s</string>
 </resources>

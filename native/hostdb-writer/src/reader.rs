@@ -926,10 +926,12 @@ fn thread_value(row: ThreadRow) -> OpResult<Value> {
 /// Read the admin response before releasing the edit transaction.
 pub(crate) fn edited_thread(conn: &Connection, id: &str) -> OpResult<Value> {
     let sql = format!("SELECT {THREAD_COLUMNS} FROM threads WHERE id=?");
-    thread_value(
+    let mut thread = thread_value(
         conn.query_row(&sql, [id], read_thread_row)
             .map_err(sql_failed)?,
-    )
+    )?;
+    crate::writer::thread_pull_requests::attach_for_thread(conn, &mut thread)?;
+    Ok(thread)
 }
 
 /// Full thread catalog, ordered exactly like `dbGetThreads`.
@@ -941,6 +943,7 @@ pub fn op_read_threads(conn: &Connection, _params: &Value) -> OpResult<Value> {
     for row in rows {
         threads.push(thread_value(row.map_err(sql_failed)?)?);
     }
+    crate::writer::thread_pull_requests::attach_for_threads(conn, &mut threads)?;
     Ok(Value::Array(threads))
 }
 
@@ -1568,6 +1571,7 @@ pub fn op_read_threads_page(conn: &Connection, params: &Value) -> OpResult<Value
     for row in rows {
         threads.push(thread_value(row.thread)?);
     }
+    crate::writer::thread_pull_requests::attach_for_threads(conn, &mut threads)?;
     Ok(serde_json::json!({
         "threads": threads,
         "nextCursor": next_cursor.map_or(Value::Null, Value::String),
@@ -1666,6 +1670,7 @@ pub fn op_read_legacy_thread_catalog(conn: &Connection, params: &Value) -> OpRes
     for row in rows {
         threads.push(thread_value(row.thread)?);
     }
+    crate::writer::thread_pull_requests::attach_for_threads(&tx, &mut threads)?;
     tx.commit().map_err(sql_failed)?;
     Ok(serde_json::json!({
         "threads": threads,
@@ -4952,6 +4957,7 @@ fn catalog_threads_by_ids(conn: &Connection, ids: &[String]) -> OpResult<Vec<Val
             threads.push(thread_value(row)?);
         }
     }
+    crate::writer::thread_pull_requests::attach_for_threads(conn, &mut threads)?;
     Ok(threads)
 }
 
@@ -5767,6 +5773,8 @@ pub fn op_read_legacy_shell_catalog(conn: &Connection, params: &Value) -> OpResu
         }
         (read_all_projects(&tx)?, (threads, None))
     };
+    let mut threads = threads;
+    crate::writer::thread_pull_requests::attach_for_threads(&tx, &mut threads)?;
     let summary_ids: Vec<String> = threads
         .iter()
         .filter(|thread| thread.get("archived").and_then(Value::as_bool) != Some(true))

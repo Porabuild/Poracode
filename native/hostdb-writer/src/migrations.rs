@@ -22,10 +22,10 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::base_schema::{BASE_SCHEMA_DDL, BASE_SCHEMA_DDL_SHA256};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 84;
+pub const LATEST_SCHEMA_VERSION: i64 = 85;
 pub const REGISTRY_FORMAT_VERSION: i64 = 1;
 pub const PINNED_REGISTRY_DIGEST: &str =
-    "81c37286e54fe75fd6b94d5221da0fb9bf559d753b8b06b91c7e7f654f2fa096";
+    "46744a590a56db03444360c2fd0f415b8f90b01caab81203e529d3bc2ff3f516";
 const REGISTRY_MAGIC: &str = "poracode-database-registry/v1";
 
 /// `(version, name, rollback)` in `DATABASE_MIGRATIONS` order.
@@ -195,6 +195,7 @@ pub const REGISTRY_MIGRATIONS: &[(i64, &str, &str)] = &[
         "terminal stream write-back ledger",
         "rollback-compatible",
     ),
+    (85, "thread pull request links", "rollback-compatible"),
 ];
 
 /// Canonical registry text (format 1), byte-for-byte matching
@@ -671,23 +672,23 @@ mod tests {
 
     #[test]
     fn registry_digest_matches_pinned_value() {
-        assert_eq!(REGISTRY_MIGRATIONS.len(), 81);
+        assert_eq!(REGISTRY_MIGRATIONS.len(), 82);
         assert_eq!(registry_digest(), PINNED_REGISTRY_DIGEST);
         assert_eq!(
             PINNED_REGISTRY_DIGEST,
-            "81c37286e54fe75fd6b94d5221da0fb9bf559d753b8b06b91c7e7f654f2fa096"
+            "46744a590a56db03444360c2fd0f415b8f90b01caab81203e529d3bc2ff3f516"
         );
         let text = registry_text();
         assert!(text.starts_with("poracode-database-registry/v1\nformatVersion\t1\n"));
         assert!(text.ends_with('\n'));
-        assert_eq!(text.lines().count(), 5 + 81);
+        assert_eq!(text.lines().count(), 5 + 82);
     }
 
     #[test]
-    fn fresh_migration_reaches_schema_84() -> Result<(), String> {
+    fn fresh_migration_reaches_schema_85() -> Result<(), String> {
         let conn = fresh_db()?;
         run_database_migrations(&conn, 0)?;
-        assert_eq!(read_stored_schema_version(&conn), 84);
+        assert_eq!(read_stored_schema_version(&conn), 85);
         // Spot-check objects from across the registry.
         for table in [
             "thread_runtime_gap_notices",
@@ -701,6 +702,7 @@ mod tests {
             "memory_entries",
             "thread_cross_host_read_grants",
             "thread_terminal_stream_ledger",
+            "thread_pull_requests",
         ] {
             let count: i64 = conn
                 .query_row(
@@ -865,8 +867,8 @@ mod tests {
     fn migration_is_idempotent_at_latest_version() -> Result<(), String> {
         let conn = fresh_db()?;
         run_database_migrations(&conn, 0)?;
-        run_database_migrations(&conn, 84)?;
-        assert_eq!(read_stored_schema_version(&conn), 84);
+        run_database_migrations(&conn, 85)?;
+        assert_eq!(read_stored_schema_version(&conn), 85);
         Ok(())
     }
 

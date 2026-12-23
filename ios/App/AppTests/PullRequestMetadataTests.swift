@@ -77,6 +77,90 @@ final class PullRequestMetadataTests: XCTestCase {
     XCTAssertTrue(projected.labels.isEmpty)
     XCTAssertTrue(projected.requestedReviewers.isEmpty)
     XCTAssertTrue(projected.timeline.isEmpty)
+    XCTAssertFalse(projected.isInMergeQueue)
+    XCTAssertFalse(projected.isMergeQueueEnabled)
+    XCTAssertNil(projected.mergeQueue)
+    XCTAssertNil(projected.mergeQueueRemoval)
+    XCTAssertNil(projected.stack)
+  }
+
+  func testDetailsAndTimelineDecodeMergeQueueRemovalAndStack() throws {
+    let details = try document(
+      """
+      {
+        "pr": {
+          "number": 42,
+          "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "isInMergeQueue": true,
+          "isMergeQueueEnabled": true,
+          "mergeQueue": { "state": "QUEUED", "position": 2 }
+        },
+        "details": {
+          \(Self.requiredDetailsFields),
+          "isInMergeQueue": false,
+          "mergeQueueRemoval": { "id": "rem-1", "removedAt": "2026-10-01T10:00:00Z", "reason": "checks-failed" },
+          "stack": {
+            "kind": "native",
+            "number": 9,
+            "base": "main",
+            "layers": [
+              { "number": 41, "title": "Base", "state": "open", "isDraft": false, "headBranch": "feat-1", "baseBranch": "main" },
+              { "number": 42, "title": "Top", "state": "open", "isDraft": false, "isInMergeQueue": true, "headBranch": "feat-2", "baseBranch": "feat-1" }
+            ]
+          },
+          "timeline": [
+            { "id": "q1", "kind": "queued", "createdAt": "2026-10-01T10:00:00Z" },
+            { "id": "q2", "kind": "dequeued", "createdAt": "2026-10-01T10:05:00Z", "text": "checks failed" }
+          ]
+        }
+      }
+      """
+    )
+
+    let projected = try XCTUnwrap(PullRequestReviewProjection.details(details))
+    XCTAssertTrue(projected.isMergeQueueEnabled)
+    XCTAssertEqual(projected.mergeQueue?.position, 2)
+    XCTAssertEqual(projected.mergeQueueRemoval?.id, "rem-1")
+    XCTAssertEqual(projected.mergeQueueRemoval?.removedAt, "2026-10-01T10:00:00Z")
+    XCTAssertEqual(projected.mergeQueueRemoval?.reason, "checks-failed")
+    XCTAssertTrue(PullRequestsStrings.queueRemovalReason("checks-failed").contains("checks failed"))
+    XCTAssertTrue(PullRequestsStrings.queueRemovalReason("merge-conflict").contains("merge conflict"))
+    XCTAssertEqual(projected.stack?.kind, "native")
+    XCTAssertEqual(projected.stack?.number, 9)
+    XCTAssertEqual(projected.stack?.layers.map(\.number), [41, 42])
+    XCTAssertEqual(projected.stack?.layers.last?.isInMergeQueue, true)
+    XCTAssertEqual(projected.timeline.map(\.kind), [.queued, .dequeued])
+    XCTAssertEqual(projected.timeline.last?.text, "checks failed")
+
+    let nullReason = try document(
+      """
+      {
+        "details": {
+          \(Self.requiredDetailsFields),
+          "mergeQueueRemoval": { "id": "rem-2", "removedAt": "2026-10-01T11:00:00Z", "reason": null }
+        }
+      }
+      """
+    )
+    let nullReasonProjected = try XCTUnwrap(PullRequestReviewProjection.details(nullReason))
+    XCTAssertEqual(nullReasonProjected.mergeQueueRemoval?.id, "rem-2")
+    XCTAssertNil(nullReasonProjected.mergeQueueRemoval?.reason)
+  }
+
+  func testMergeQueueAndStackForgeOperationsMatchGeneratedContractMetadata() throws {
+    let ops: [(ForgeReviewOperation, GitHubProcedureScope, Bool)] = [
+      (.forgeEnqueuePr, .operate, false),
+      (.forgeDequeuePr, .operate, false),
+      (.forgeGetPrStack, .read, true),
+      (.forgeLinkPrStack, .operate, true),
+      (.forgeRestackPr, .operate, true),
+      (.forgeMergePrStack, .operate, true),
+    ]
+    for (op, expectedScope, expectedHasResult) in ops {
+      XCTAssertEqual(op.scope, expectedScope)
+      XCTAssertEqual(op.hasResult, expectedHasResult)
+      try ForgeReviewRemoteV3Contract.checkMetadata(op)
+    }
   }
 
   func testPullRequestListRowsCarryLabelsAndAnOlderHostOmitsThem() throws {
@@ -134,7 +218,7 @@ final class PullRequestMetadataTests: XCTestCase {
       XCTAssertNotNil(PullRequestsStrings.timelineText(event), kind.rawValue)
       XCTAssertFalse(kind.symbol.isEmpty, kind.rawValue)
     }
-    XCTAssertEqual(PullRequestTimelineKind.allCases.count, 14)
+    XCTAssertEqual(PullRequestTimelineKind.allCases.count, 16)
   }
 
   func testTimelineTimeParsesWholeAndFractionalSecondsAndRejectsGarbage() {
@@ -213,13 +297,15 @@ final class PullRequestMetadataTests: XCTestCase {
     XCTAssertEqual(
       Set(ForgeReviewOperation.allCases.map(\.rawValue)),
       [
-        "forgeClosePr", "forgeConvertPrToDraft", "forgeCreatePr", "forgeEditPr", "forgeEditPrComment",
-        "forgeGetPrChecks", "forgeGetPrDetails", "forgeGetPrDiff", "forgeGetPrFiles", "forgeGetPrForBranch",
-        "forgeGetPrReviewComments", "forgeGetPrReviewGuide", "forgeGetPrViewedFiles", "forgeGetRepository",
+        "forgeClosePr", "forgeConvertPrToDraft", "forgeCreatePr", "forgeDequeuePr", "forgeEditPr",
+        "forgeEditPrComment", "forgeEnqueuePr", "forgeGetPrChecks", "forgeGetPrDetails", "forgeGetPrDiff",
+        "forgeGetPrFiles", "forgeGetPrForBranch", "forgeGetPrReviewComments", "forgeGetPrReviewGuide",
+        "forgeGetPrStack", "forgeGetPrViewedFiles", "forgeGetRepository", "forgeLinkPrStack",
         "forgeListPrLabelCandidates", "forgeListPrReviewerCandidates", "forgeListPrs",
         "forgeListPullRequests", "forgeMarkPrReady", "forgeMergePr", "forgeMergePrAtHead",
-        "forgePostPrComment", "forgeReopenPr", "forgeRequestPrReviewers", "forgeSetPrFileViewed",
-        "forgeSetPrLabels", "forgeSubmitPrReview", "forgeUpdatePrBranch", "forgeWritePrReviewGuide",
+        "forgeMergePrStack", "forgePostPrComment", "forgeReopenPr", "forgeRequestPrReviewers",
+        "forgeRestackPr", "forgeSetPrFileViewed", "forgeSetPrLabels", "forgeSubmitPrReview",
+        "forgeUpdatePrBranch", "forgeWritePrReviewGuide",
       ]
     )
   }
@@ -478,6 +564,8 @@ final class PullRequestMetadataTests: XCTestCase {
 
   func testReviewPageGatesEveryEditOnCapabilityScopedLiveReviewAndOpenState() throws {
     let page = try sourceText("App/Features/PullRequests/PullRequestReviewPageView.swift")
+      + "\n"
+      + sourceText("App/Features/PullRequests/PullRequestReviewPageActions.swift")
     for token in [
       #"forge.offers("convertToDraft")"#, #"forge.offers("labels")"#, #"forge.offers("reviewRequests")"#,
       "forge.convertToDraft()", "PullRequestLabelsSheet(", "PullRequestReviewersSheet(",
@@ -603,6 +691,8 @@ private actor MetadataGateway: ForgeReviewGateway {
           GitHubJSONValue.self, from: GitHubOperationsSamples.response(for: procedure)))
     case .forgeGetPrDiff:
       return .init(value: .object(["diff": .string("diff")]))
+    case .forgeGetPrStack:
+      return .init(value: .object(["stack": .null]))
     case .forgeListPrLabelCandidates:
       return .init(value: .object([
         "labels": .array([.object(["name": .string("bug"), "color": .string("d73a4a")])]),

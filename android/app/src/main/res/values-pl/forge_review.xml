@@ -52,4 +52,7 @@
     <string name="forge_review_timeline_renamed">Zmieniono nazwę z %1$s na %2$s</string>
     <string name="forge_review_timeline_system">Zdarzenie systemowe</string>
     <string name="forge_review_timeline_separator">" · "</string>
+    <string name="forge_review_timeline_queued">Dodano do kolejki scalania</string>
+    <string name="forge_review_timeline_dequeued">Usunięto z kolejki scalania</string>
+    <string name="forge_review_timeline_dequeued_reason">Usunięto z kolejki scalania: %1$s</string>
 </resources>

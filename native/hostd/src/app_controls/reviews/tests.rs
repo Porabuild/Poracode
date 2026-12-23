@@ -401,3 +401,98 @@ fn a_remote_ref_names_its_branch() {
         assert_eq!(branch_name_from_remote_ref(reference, &branches), expected);
     }
 }
+
+#[test]
+fn create_auto_links_pr_and_supports_queue_and_stack_tools() {
+    let sha = "a".repeat(40);
+    let sha_copy = sha.clone();
+    let host = host(move |method| {
+        Ok(match method {
+            "forgeCreatePr" => json!({"number": 7}),
+            "forgeGetPrDetails" => json!({
+                "pr": {
+                    "number": 7, "state": "open", "headSha": sha_copy,
+                    "baseBranch": "main", "title": "Stacked PR",
+                    "url": "https://github.com/o/r/pull/7", "isDraft": false,
+                    "isInMergeQueue": true,
+                    "mergeQueue": { "state": "queued", "position": 1 },
+                    "source": { "repository": "o/r", "forge": "github", "host": "https://github.com", "account": account(), "capabilities": {} },
+                    "updatedAt": AT
+                },
+                "isMergeQueueEnabled": true,
+                "isInMergeQueue": true,
+                "mergeQueue": { "state": "queued", "position": 1 },
+                "details": { "headBranch": "feature", "additions": 12, "deletions": 3 }
+            }),
+            "forgeGetPrStack" => json!({
+                "stack": {
+                    "kind": "derived",
+                    "base": "main",
+                    "layers": [
+                        { "number": 6, "headBranch": "base", "state": "open" },
+                        { "number": 7, "headBranch": "feature", "state": "open" }
+                    ]
+                }
+            }),
+            _ => json!({}),
+        })
+    });
+
+    host.call(
+        "review_create_pr",
+        json!({"branch": "feature", "baseBranch": "main", "title": "T", "body": "B",
+            "forgeAccount": account(), "forgeRepository": "o/r"}),
+    )
+    .expect("create");
+    let thread = host
+        .server
+        .db
+        .execute_op("read_thread", &json!({"id": "t"}))
+        .expect("thread");
+    assert_eq!(thread["pullRequests"].as_array().unwrap().len(), 1);
+    assert_eq!(thread["pullRequests"][0]["number"], 7);
+    assert_eq!(thread["pullRequests"][0]["source"], "created");
+    assert_eq!(thread["pullRequests"][0]["isInMergeQueue"], true);
+
+    let got = host
+        .call(
+            "review_get_pr",
+            json!({"prNumber": 7, "include": ["stack"], "forgeAccount": account(), "forgeRepository": "o/r"}),
+        )
+        .expect("get_pr with stack");
+    assert_eq!(got["stack"]["kind"], "derived");
+    assert_eq!(got["mergeQueue"]["position"], 1);
+
+    host.call(
+        "review_merge_pr",
+        json!({"prNumber": 7, "queue": "enqueue", "expectedHeadSha": sha, "forgeAccount": account(), "forgeRepository": "o/r"}),
+    )
+    .expect("enqueue");
+    host.call(
+        "review_manage",
+        json!({"action": "get_stack", "projectId": "p", "prNumber": 7, "forgeAccount": account(), "forgeRepository": "o/r"}),
+    )
+    .expect("manage get_stack");
+
+    let methods: Vec<String> = host.sent().into_iter().map(|(m, _)| m).collect();
+    assert!(
+        methods.contains(&"forgeEnqueuePr".to_owned()),
+        "{methods:?}"
+    );
+    assert!(
+        methods.contains(&"forgeGetPrStack".to_owned()),
+        "{methods:?}"
+    );
+
+    host.call(
+        "unlink_thread_pr",
+        json!({"projectId": "p", "repository": "o/r", "prNumber": 7}),
+    )
+    .expect("unlink");
+    let after = host
+        .server
+        .db
+        .execute_op("read_thread", &json!({"id": "t"}))
+        .expect("thread after unlink");
+    assert!(after.get("pullRequests").is_none());
+}

@@ -3,7 +3,7 @@
 //!
 //! Mirrors `src/backend/settings/SettingsAuthority.ts`,
 //! `settingsSubjects.ts`, `settingsDocument.ts`, and `settingsCompatWrites.ts`:
-//! - Preserves `SETTINGS_DOCUMENT_VERSION` compatibility (V3 / V4 / V5) and
+//! - Preserves `SETTINGS_DOCUMENT_VERSION` compatibility (V3 / V4 / V5 / V6) and
 //!   stamps `$poracodeSettingsVersion` + `threadDocksOrder` disk compatibility
 //!   forms identically to the TypeScript authority.
 //! - Maintains per-subject content-hash revisions (`missing` / `s1:<sha256>`)
@@ -31,9 +31,11 @@ use uuid::Uuid;
 
 use crate::events::EventBus;
 
-/// Highest document version stamped by this authority (split agent docks moved
-/// out of their default slots).
-pub const SETTINGS_DOCUMENT_VERSION: u64 = 5;
+/// Highest document version stamped by this authority (the `changes` dock moved
+/// out of its default slot right before `info`).
+pub const SETTINGS_DOCUMENT_VERSION: u64 = 6;
+/// Document version stamped when split agent docks moved out of their default slots.
+pub const SETTINGS_DOCUMENT_SPLIT_DOCKS_VERSION: u64 = 5;
 /// Document version stamped when saved crews exceed pre-v16 limits.
 pub const SETTINGS_DOCUMENT_CREWS_VERSION: u64 = 4;
 /// Base document version stamped for V3-compatible settings documents.
@@ -57,7 +59,7 @@ pub const CREW_BINDING_V2_MAX_PARALLEL: u64 = 4;
 pub const MAX_SETTINGS_TRANSACTION_BYTES: usize = 16 * 1024 * 1024;
 
 /// Canonical thread dock kinds (`THREAD_DOCK_KINDS`).
-pub const THREAD_DOCK_KINDS: [&str; 13] = [
+pub const THREAD_DOCK_KINDS: [&str; 14] = [
     "vision",
     "goal",
     "plan",
@@ -68,6 +70,7 @@ pub const THREAD_DOCK_KINDS: [&str; 13] = [
     "images",
     "files",
     "artifacts",
+    "changes",
     "info",
     "context",
     "usage",
@@ -477,7 +480,7 @@ pub struct SettingsAuthority {
 impl SettingsAuthority {
     /// Open (or initialize in memory if absent) the authority for `root`.
     /// Existing `<root>/settings.json` is validated fail-closed on JSON syntax,
-    /// regular-file status (no symlinks), and document version (`1..=5`).
+    /// regular-file status (no symlinks), and document version (`1..=6`).
     pub fn open(root: impl AsRef<Path>) -> Result<Self, SettingsAuthorityError> {
         Self::open_with_legacy_db(root, None)
     }
@@ -1364,12 +1367,27 @@ pub fn normalize_thread_docks_order(order: &[String]) -> Vec<String> {
     {
         normalized.insert(idx, "info".to_owned());
     }
+    if !normalized.iter().any(|k| k == "changes")
+        && let Some(idx) = normalized.iter().position(|k| k == "info")
+    {
+        normalized.insert(idx, "changes".to_owned());
+    }
     for kind in THREAD_DOCK_KINDS {
         if !normalized.iter().any(|k| k == kind) {
             normalized.push(kind.to_owned());
         }
     }
     normalized
+}
+
+/// Whether `order` places `changes` outside its default slot right before
+/// `info` (requiring V6).
+pub fn thread_docks_order_requires_v6(order: &[String]) -> bool {
+    let normalized = normalize_thread_docks_order(order);
+    let Some(info_idx) = normalized.iter().position(|k| k == "info") else {
+        return true;
+    };
+    !(info_idx > 0 && normalized.get(info_idx - 1).map(String::as_str) == Some("changes"))
 }
 
 /// Whether `order` places `crossagents` or `workflows` outside their default
@@ -1383,11 +1401,19 @@ pub fn thread_docks_order_requires_v5(order: &[String]) -> bool {
         && normalized.get(agents_idx + 2).map(String::as_str) == Some("workflows"))
 }
 
-/// Drops `crossagents` and `workflows` from a normalized order for V3/V4 disk serialization.
+/// Drops `changes` from a normalized order for V5 disk serialization.
+pub fn strip_changes_thread_dock(order: &[String]) -> Vec<String> {
+    normalize_thread_docks_order(order)
+        .into_iter()
+        .filter(|kind| kind != "changes")
+        .collect()
+}
+
+/// Drops `crossagents`, `workflows`, and `changes` from a normalized order for V3/V4 disk serialization.
 pub fn strip_split_agent_thread_docks(order: &[String]) -> Vec<String> {
     normalize_thread_docks_order(order)
         .into_iter()
-        .filter(|kind| !SPLIT_AGENT_THREAD_DOCK_KINDS.contains(&kind.as_str()))
+        .filter(|kind| !SPLIT_AGENT_THREAD_DOCK_KINDS.contains(&kind.as_str()) && kind != "changes")
         .collect()
 }
 
@@ -1411,7 +1437,7 @@ pub fn saved_crews_exceed_legacy_limits(crews: &[Value]) -> bool {
     })
 }
 
-/// Compute the lowest `SETTINGS_DOCUMENT_VERSION` (3, 4, or 5) whose readers
+/// Compute the lowest `SETTINGS_DOCUMENT_VERSION` (3, 4, 5, or 6) whose readers
 /// accept the given settings map (`settingsDocumentVersionFor`).
 pub fn settings_document_version_for(settings: &Map<String, Value>) -> u64 {
     if let Some(order_arr) = settings.get("threadDocksOrder").and_then(Value::as_array) {
@@ -1420,8 +1446,11 @@ pub fn settings_document_version_for(settings: &Map<String, Value>) -> u64 {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        if thread_docks_order_requires_v5(&order) {
+        if thread_docks_order_requires_v6(&order) {
             return SETTINGS_DOCUMENT_VERSION;
+        }
+        if thread_docks_order_requires_v5(&order) {
+            return SETTINGS_DOCUMENT_SPLIT_DOCKS_VERSION;
         }
     }
     if let Some(crews) = settings.get("crews").and_then(Value::as_array)
@@ -1442,7 +1471,8 @@ pub fn settings_document_version_for(settings: &Map<String, Value>) -> u64 {
 }
 
 /// Prepare the disk JSON object with `$poracodeSettingsVersion` stamped and
-/// `threadDocksOrder` downgraded to V3/V4 form when `version < 5`.
+/// `threadDocksOrder` downgraded to V3/V4 form when `version < 5` or V5 form
+/// when `version < 6`.
 pub fn raw_settings_document_for_disk(
     raw: &Map<String, Value>,
     settings: &Map<String, Value>,
@@ -1453,7 +1483,7 @@ pub fn raw_settings_document_for_disk(
         SETTINGS_DOCUMENT_VERSION_KEY.to_owned(),
         Value::from(version),
     );
-    if version < SETTINGS_DOCUMENT_VERSION
+    if version < SETTINGS_DOCUMENT_SPLIT_DOCKS_VERSION
         && let Some(order_arr) = settings.get("threadDocksOrder").and_then(Value::as_array)
     {
         let order: Vec<String> = order_arr
@@ -1462,6 +1492,19 @@ pub fn raw_settings_document_for_disk(
             .map(str::to_owned)
             .collect();
         let stripped = strip_split_agent_thread_docks(&order)
+            .into_iter()
+            .map(Value::String)
+            .collect();
+        out.insert("threadDocksOrder".to_owned(), Value::Array(stripped));
+    } else if version < SETTINGS_DOCUMENT_VERSION
+        && let Some(order_arr) = settings.get("threadDocksOrder").and_then(Value::as_array)
+    {
+        let order: Vec<String> = order_arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let stripped = strip_changes_thread_dock(&order)
             .into_iter()
             .map(Value::String)
             .collect();
@@ -1735,6 +1778,7 @@ fn parse_raw_settings_json(contents: &str) -> Result<Map<String, Value>, Setting
                 1 | 2
                     | SETTINGS_DOCUMENT_BASE_VERSION
                     | SETTINGS_DOCUMENT_CREWS_VERSION
+                    | SETTINGS_DOCUMENT_SPLIT_DOCKS_VERSION
                     | SETTINGS_DOCUMENT_VERSION
             )
         ) && version.is_u64();

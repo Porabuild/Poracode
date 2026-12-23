@@ -45,4 +45,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">Ejecución #%1$d · intento %2$d · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">En cola</string>
+    <string name="github_pr_queued_position">En cola #%1$d</string>
+    <string name="github_merge_queue_add">Añadir a la cola de fusión</string>
+    <string name="github_merge_queue_remove">Quitar de la cola de fusión</string>
+    <string name="github_merge_queue_confirm_notice">Añade esta solicitud de cambios a la cola de fusión para ejecutar comprobaciones sobre la rama base más reciente antes de fusionar.</string>
+    <string name="github_merge_queue_removed">Quitado de la cola de fusión</string>
+    <string name="github_merge_queue_removed_checks_failed">Quitado de la cola de fusión: las comprobaciones fallaron</string>
+    <string name="github_merge_queue_removed_conflict">Quitado de la cola de fusión: conflicto de fusión</string>
+    <string name="github_stack_pill">Pila %1$d/%2$d</string>
+    <string name="github_stack_title">Solicitudes de cambios apiladas</string>
+    <string name="github_stack_number">Pila #%1$d</string>
+    <string name="github_stack_link">Vincular en GitHub</string>
+    <string name="github_stack_restack">Reapilar</string>
+    <string name="github_stack_restack_confirm_title">¿Reapilar %1$d solicitudes de cambios?</string>
+    <string name="github_stack_restack_confirm_message">Esto realiza rebase de cada capa abierta sobre su padre actualizado en un espacio aislado y hace push con lease.</string>
+    <string name="github_stack_merge">Fusionar pila</string>
+    <string name="github_stack_draft_blocker">Las capas inferiores incluyen un PR en borrador.</string>
+    <string name="github_stack_closed_blocker">Las capas inferiores incluyen un PR cerrado.</string>
+    <string name="github_stack_missing_sha_blocker">Actualiza para cargar los commits head antes de fusionar la pila.</string>
+    <string name="github_linked_pull_requests">Solicitudes de cambios vinculadas</string>
+    <string name="github_unlink_from_thread">Desvincular del hilo</string>
 </resources>

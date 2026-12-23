@@ -102,9 +102,31 @@ class GithubPullRequestMetadataProjectionTest {
     fun everyDocumentedTimelineKindIsRendered() {
         val documented = listOf(
             "opened", "closed", "reopened", "merged", "ready", "draft", "labeled", "unlabeled",
-            "review-requested", "review-request-removed", "force-pushed", "base-changed", "renamed", "system",
+            "review-requested", "review-request-removed", "force-pushed", "base-changed", "renamed",
+            "queued", "dequeued", "system",
         )
         assertEquals(documented.toSet(), KNOWN_TIMELINE_KINDS)
+    }
+
+    @Test
+    fun timelineDecodesQueuedAndDequeuedEvents() {
+        val details = legacyDetails().getValue("details") as JsonObject
+        val doc = buildJsonObject {
+            put("details", JsonObject(details + mapOf(
+                "timeline" to buildJsonArray {
+                    add(buildJsonObject {
+                        put("id", "q1"); put("kind", "queued"); put("createdAt", "2026-10-01T10:00:00Z")
+                    })
+                    add(buildJsonObject {
+                        put("id", "q2"); put("kind", "dequeued"); put("createdAt", "2026-10-01T10:05:00Z")
+                        put("text", "checks failed")
+                    })
+                },
+            )))
+        }
+        val timeline = doc.pullRequestDetails()!!.timeline
+        assertEquals(listOf("queued", "dequeued"), timeline.map { it.kind })
+        assertEquals("checks failed", timeline[1].text)
     }
 
     @Test

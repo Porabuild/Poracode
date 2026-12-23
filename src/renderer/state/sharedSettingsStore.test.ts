@@ -405,6 +405,7 @@ describe("sharedSettingsStore", () => {
       "images",
       "files",
       "artifacts",
+      "changes",
       "info",
       "context",
       "usage",

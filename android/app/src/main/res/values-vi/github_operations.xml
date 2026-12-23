@@ -43,4 +43,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">Lần chạy #%1$d · thử %2$d · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">Đang chờ</string>
+    <string name="github_pr_queued_position">Đang chờ #%1$d</string>
+    <string name="github_merge_queue_add">Thêm vào hàng đợi gộp</string>
+    <string name="github_merge_queue_remove">Xóa khỏi hàng đợi gộp</string>
+    <string name="github_merge_queue_confirm_notice">Thêm pull request này vào hàng đợi gộp để chạy kiểm tra trên nhánh cơ sở mới nhất trước khi gộp.</string>
+    <string name="github_merge_queue_removed">Đã xóa khỏi hàng đợi gộp</string>
+    <string name="github_merge_queue_removed_checks_failed">Đã xóa khỏi hàng đợi gộp: kiểm tra thất bại</string>
+    <string name="github_merge_queue_removed_conflict">Đã xóa khỏi hàng đợi gộp: xung đột gộp</string>
+    <string name="github_stack_pill">Ngăn xếp %1$d/%2$d</string>
+    <string name="github_stack_title">Pull request xếp chồng</string>
+    <string name="github_stack_number">Ngăn xếp #%1$d</string>
+    <string name="github_stack_link">Liên kết trên GitHub</string>
+    <string name="github_stack_restack">Xếp lại</string>
+    <string name="github_stack_restack_confirm_title">Xếp lại %1$d pull request?</string>
+    <string name="github_stack_restack_confirm_message">Thao tác này rebase từng lớp đang mở lên nhánh cha mới nhất trong không gian làm việc cô lập và push kèm lease.</string>
+    <string name="github_stack_merge">Gộp ngăn xếp</string>
+    <string name="github_stack_draft_blocker">Các lớp dưới có PR nháp.</string>
+    <string name="github_stack_closed_blocker">Các lớp dưới có PR đã đóng.</string>
+    <string name="github_stack_missing_sha_blocker">Làm mới để tải commit head trước khi gộp ngăn xếp.</string>
+    <string name="github_linked_pull_requests">Pull request đã liên kết</string>
+    <string name="github_unlink_from_thread">Hủy liên kết khỏi luồng</string>
 </resources>
