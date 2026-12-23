@@ -22,6 +22,7 @@ use crate::resolve::{
     resources_roots, target_ids,
 };
 use crate::status::{OwnerState, default_host_root, inspect};
+use crate::up_reachability::{Addresses, has_saved_tls};
 
 const SETTINGS_FILE: &str = "settings.json";
 const SETTINGS_VERSION_KEY: &str = "$poracodeSettingsVersion";
@@ -243,27 +244,45 @@ pub fn run_stop(options: &StopOptions) -> i32 {
 pub fn run_up(options: &UpOptions) -> i32 {
     use std::io::IsTerminal;
     let root = options.root.clone().unwrap_or_else(default_host_root);
+    let addresses = Addresses::detect();
+    let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let planned = saved_remote(&root).and_then(|saved| {
+        let options =
+            choose_reachability(options, &saved, &addresses, interactive, &mut |question| {
+                eprint!("{question}");
+                let mut answer = String::new();
+                std::io::stdin()
+                    .read_line(&mut answer)
+                    .map_err(|error| error.to_string())?;
+                Ok(answer)
+            })?;
+        // A LAN listener is always encrypted here; plaintext needs an
+        // acknowledgement `up` never gives on the user's behalf.
+        let needs_tls = options.bind_mode.as_deref() == Some("lan")
+            && !has_saved_tls(&saved)
+            && non_empty_env("PORACODE_REMOTE_TLS_CERT").is_none();
+        Ok((options, needs_tls))
+    });
+    let (options, needs_tls) = match planned {
+        Ok(planned) => planned,
+        Err(error) => {
+            eprintln!("poracode-cli: {error}");
+            return 1;
+        }
+    };
+    let options = &options;
     let managed = !options.no_service
         && cfg!(any(windows, target_os = "linux", target_os = "macos"))
         && release_root().is_some();
     let mut running = None;
     let service = if managed {
         if options
-            .bind_mode
+            .relay_host
             .as_deref()
-            .is_some_and(|mode| mode != "loopback")
-            || options.host.as_deref().is_some_and(|host| {
-                !host
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-            })
-            || options
-                .relay_host
-                .as_deref()
-                .is_some_and(|value| !valid_relay_url(value))
+            .is_some_and(|value| !valid_relay_url(value))
         {
             eprintln!(
-                "poracode-cli: service activation requires verified network and relay configuration"
+                "poracode-cli: the relay URL must not carry credentials, a query, or a fragment"
             );
             return 1;
         }
@@ -300,9 +319,10 @@ pub fn run_up(options: &UpOptions) -> i32 {
                         return 1;
                     }
                 };
-                if !changed {
+                if !changed && !needs_tls {
                     drop(service_lock);
                     println!("The background service is already running.");
+                    println!("{}", reachability_line(&root, &addresses));
                     return maybe_pair_after_up(options, &root);
                 }
                 if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
@@ -328,6 +348,11 @@ pub fn run_up(options: &UpOptions) -> i32 {
     } else {
         None
     };
+    // After any restart confirmation, so a declined run leaves nothing behind.
+    if needs_tls && let Err(error) = save_profile_tls(&root) {
+        eprintln!("poracode-cli: {error}");
+        return 1;
+    }
     match apply_up_settings(&root, options) {
         Ok(outcome) => {
             if !outcome.saved_flags.is_empty() {
@@ -337,6 +362,7 @@ pub fn run_up(options: &UpOptions) -> i32 {
                 );
             }
             println!("Configured bind mode: {}", outcome.effective_bind_mode);
+            println!("{}", reachability_line(&root, &addresses));
             if let Some((paths, lock)) = service {
                 let (root, executable, definitions) = &paths;
                 if let Err(error) = lock.check() {
@@ -417,9 +443,116 @@ pub fn run_up(options: &UpOptions) -> i32 {
     }
 }
 
-fn up_settings_changed(root: &Path, options: &UpOptions) -> Result<bool, String> {
+/// What `serve` will read from this profile: the saved settings under the
+/// server configuration file.
+fn saved_remote(root: &Path) -> Result<Map<String, Value>, String> {
     let doc = read_settings_object(&root.join(SETTINGS_FILE))?;
-    let remote = doc.get("remoteAccess").and_then(Value::as_object);
+    let mut remote = doc
+        .get("remoteAccess")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let path = crate::server_config::default_config_path(root);
+    let config = crate::server_config::load(&path)?.unwrap_or_default();
+    crate::server_config::apply(&mut remote, &config, false, None);
+    Ok(remote)
+}
+
+/// Save remote access fields where the next `serve` will read them: the server
+/// configuration file when there is one, else the profile's settings.
+fn save_remote_fields(root: &Path, fields: Vec<(&str, Value)>) -> Result<(), String> {
+    let config_path = crate::server_config::default_config_path(root);
+    let in_config = crate::server_config::load(&config_path)?.is_some();
+    let path = if in_config {
+        config_path
+    } else {
+        root.join(SETTINGS_FILE)
+    };
+    let mut doc = read_settings_object(&path)?;
+    let fields = fields
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value));
+    if in_config {
+        doc.extend(fields);
+    } else {
+        doc.entry(SETTINGS_VERSION_KEY)
+            .or_insert_with(|| json!(SETTINGS_DOCUMENT_BASE_VERSION));
+        let mut remote = doc
+            .get("remoteAccess")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        remote.extend(fields);
+        doc.insert("remoteAccess".to_owned(), Value::Object(remote));
+        ensure_private_dir(root)?;
+    }
+    let mut encoded = serde_json::to_string_pretty(&Value::Object(doc))
+        .map_err(|error| format!("could not serialize settings: {error}"))?;
+    encoded.push('\n');
+    write_private_atomic(&path, encoded.as_bytes())
+}
+
+/// Flags win; otherwise an interactive run asks, and a script keeps what is
+/// saved or is told which flag to pass. Nothing is written here.
+fn choose_reachability(
+    options: &UpOptions,
+    saved: &Map<String, Value>,
+    addresses: &Addresses,
+    interactive: bool,
+    ask: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> Result<UpOptions, String> {
+    let mut options = options.clone();
+    if options.bind_mode.is_some() || options.host.is_some() || options.relay_host.is_some() {
+        return Ok(options);
+    }
+    if interactive {
+        let mode = crate::up_reachability::prompt_bind_mode(saved, addresses, ask)?;
+        options.bind_mode = Some(mode.to_owned());
+    } else if options.port.is_none()
+        && !["bindMode", "host", "relayUrl"]
+            .iter()
+            .any(|key| saved.contains_key(*key))
+    {
+        return Err(
+            "Choose how your other devices reach this machine: --tailnet (Tailscale), --lan (the local network, over HTTPS) or --local-only (this machine only); --relay-url URL adds a relay. Nothing was changed."
+                .to_owned(),
+        );
+    }
+    Ok(options)
+}
+
+fn save_profile_tls(root: &Path) -> Result<(), String> {
+    let profile = crate::server_config::profile_directory(root);
+    let tls = crate::up_reachability::ensure_profile_tls(
+        &profile,
+        &crate::up_reachability::run_init_tls,
+    )?;
+    if tls.created {
+        println!("Created self-signed TLS material for the LAN listener.");
+    }
+    let path = |path: &Path| path.to_str().map(str::to_owned).ok_or("invalid TLS path");
+    save_remote_fields(
+        root,
+        vec![
+            ("tlsCert", json!(path(&tls.cert)?)),
+            ("tlsKey", json!(path(&tls.key)?)),
+        ],
+    )
+}
+
+fn reachability_line(root: &Path, addresses: &Addresses) -> String {
+    match saved_remote(root) {
+        Ok(saved) => crate::up_reachability::describe(&saved, addresses),
+        Err(error) => error,
+    }
+}
+
+fn up_settings_changed(root: &Path, options: &UpOptions) -> Result<bool, String> {
+    let mut remote = saved_remote(root)?;
+    // An unsaved bind mode is the loopback default.
+    remote
+        .entry("bindMode")
+        .or_insert_with(|| json!("loopback"));
     Ok([
         (
             "bindMode",
@@ -436,7 +569,7 @@ fn up_settings_changed(root: &Path, options: &UpOptions) -> Result<bool, String>
     .any(|(key, value)| {
         value
             .as_ref()
-            .is_some_and(|value| remote.and_then(|remote| remote.get(*key)) != Some(value))
+            .is_some_and(|value| remote.get(*key) != Some(value))
     }))
 }
 
@@ -496,17 +629,13 @@ fn maybe_pair_after_up(options: &UpOptions, root: &Path) -> i32 {
     if options.no_pair || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return 0;
     }
-    let Ok(doc) = read_settings_object(&root.join(SETTINGS_FILE)) else {
+    let Ok(saved) = saved_remote(root) else {
         return 1;
     };
-    let relay = doc
-        .get("remoteAccess")
-        .and_then(Value::as_object)
-        .and_then(|remote| remote.get("relayUrl"))
-        .is_some();
-    if !relay {
+    if !crate::up_reachability::reachable(&saved, &Addresses::detect()) {
         return 0;
     }
+    println!("Waiting for the service to answer...");
     if wait_for_owner(root, Duration::from_secs(10), |owner| {
         owner.owner == OwnerState::Live
     })
@@ -514,6 +643,19 @@ fn maybe_pair_after_up(options: &UpOptions, root: &Path) -> i32 {
     {
         eprintln!("poracode-cli: service did not become ready for pairing");
         return 1;
+    }
+    println!("Scan the code with the Poracode app, or open the link on your other device.");
+    // The server CLI draws the QR code; the plain link stands in without Node.
+    let profile = crate::server_config::profile_directory(root);
+    let args = ["pairings", "create", "--qr"].map(str::to_owned);
+    let drawn = crate::server_cli::command_for(&args)
+        .and_then(Result::ok)
+        .map(|mut command| {
+            command.env("PORACODE_BASE_DIR", profile);
+            crate::delegate::run_in_foreground(command)
+        });
+    if drawn == Some(0) {
+        return 0;
     }
     run_pair(&PairOptions {
         root: Some(root.to_owned()),
@@ -527,44 +669,15 @@ struct UpOutcome {
 }
 
 fn apply_up_settings(root: &Path, options: &UpOptions) -> Result<UpOutcome, String> {
-    let settings_path = root.join(SETTINGS_FILE);
-    let mut doc = read_settings_object(&settings_path)?;
-
-    let existing_bind_mode = doc
-        .get("remoteAccess")
-        .and_then(Value::as_object)
-        .and_then(|ra| ra.get("bindMode"))
+    let existing_bind_mode = saved_remote(root)?
+        .get("bindMode")
         .and_then(Value::as_str)
         .map(str::to_owned);
 
-    if options.bind_mode.is_none()
-        && options.host.is_none()
-        && options.port.is_none()
-        && options.relay_host.is_none()
-        && existing_bind_mode.is_none()
-    {
-        return Err(
-            "choose how other devices reach this machine: --local-only, --tailnet, --lan, or --bind-mode <mode>"
-                .to_owned(),
-        );
-    }
-
-    if !doc.contains_key(SETTINGS_VERSION_KEY) {
-        doc.insert(
-            SETTINGS_VERSION_KEY.to_owned(),
-            json!(SETTINGS_DOCUMENT_BASE_VERSION),
-        );
-    }
-
-    let mut remote_access = doc
-        .get("remoteAccess")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-
+    let mut remote_access = Vec::new();
     let mut saved_flags = Vec::new();
     let effective_bind_mode = if let Some(mode) = &options.bind_mode {
-        remote_access.insert("bindMode".to_owned(), json!(mode));
+        remote_access.push(("bindMode", json!(mode)));
         saved_flags.push("--bind-mode".to_owned());
         saved_flags.push(mode.clone());
         mode.clone()
@@ -573,26 +686,20 @@ fn apply_up_settings(root: &Path, options: &UpOptions) -> Result<UpOutcome, Stri
     };
 
     if let Some(host) = &options.host {
-        remote_access.insert("host".to_owned(), json!(host));
+        remote_access.push(("host", json!(host)));
         saved_flags.push("--host".to_owned());
     }
     if let Some(port) = options.port {
-        remote_access.insert("port".to_owned(), json!(port));
+        remote_access.push(("port", json!(port)));
         saved_flags.push("--port".to_owned());
         saved_flags.push(port.to_string());
     }
     if let Some(relay) = &options.relay_host {
-        remote_access.insert("relayUrl".to_owned(), json!(relay));
+        remote_access.push(("relayUrl", json!(relay)));
         saved_flags.push("--relay-url".to_owned());
     }
 
-    doc.insert("remoteAccess".to_owned(), Value::Object(remote_access));
-
-    ensure_private_dir(root)?;
-    let mut encoded = serde_json::to_string_pretty(&Value::Object(doc))
-        .map_err(|error| format!("could not serialize settings: {error}"))?;
-    encoded.push('\n');
-    write_private_atomic(&settings_path, encoded.as_bytes())?;
+    save_remote_fields(root, remote_access)?;
 
     Ok(UpOutcome {
         saved_flags,
@@ -3722,6 +3829,31 @@ mod tests {
             maybe_pair_after_up(&options, Path::new("nonexistent-profile")),
             0
         );
+    }
+
+    #[test]
+    fn up_asks_only_an_interactive_run_and_saves_into_the_config_file() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().join("profile.host-v1");
+        let options = UpOptions::default();
+        let addresses = Addresses::default();
+        let mut unasked = |_: &str| Err("asked".to_owned());
+        let refused = choose_reachability(&options, &Map::new(), &addresses, false, &mut unasked)
+            .expect_err("nothing saved");
+        assert!(refused.contains("--tailnet"), "{refused}");
+        let chosen = choose_reachability(&options, &Map::new(), &addresses, true, &mut |_| {
+            Ok("1".to_owned())
+        })
+        .expect("asked");
+        assert_eq!(chosen.bind_mode.as_deref(), Some("tailnet"));
+
+        let config = dir.path().join("profile.server.json");
+        fs::write(&config, r#"{"bindMode":"loopback","port":49300}"#).expect("config");
+        apply_up_settings(&root, &chosen).expect("apply");
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(&config).expect("read")).expect("json");
+        assert_eq!(written, json!({"bindMode":"tailnet","port":49300}));
+        assert_eq!(saved_remote(&root).expect("saved")["bindMode"], "tailnet");
     }
 
     #[test]

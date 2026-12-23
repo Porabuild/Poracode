@@ -27,6 +27,7 @@ use macos_service as service_native;
 mod service_native;
 pub mod standalone;
 pub mod status;
+pub mod up_reachability;
 
 use args::Command;
 
