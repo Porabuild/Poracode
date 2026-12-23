@@ -1977,3 +1977,17 @@ fn read_only_scope_ignores_terminal_input_without_bypassing_validation() {
         "unexpected frame: {text}"
     );
 }
+
+#[test]
+fn an_undeliverable_event_asks_the_client_to_resync() {
+    let (mut client, mut out) = loopback_outbound();
+    let marker = json!({"type": crate::events::OVERSIZED_EVENT});
+    assert!(out.enqueue_bus_event(5, &marker));
+    let mut head = [0_u8; 2];
+    client.read_exact(&mut head).expect("frame head");
+    let mut payload = vec![0; usize::from(head[1])];
+    client.read_exact(&mut payload).expect("frame payload");
+    let frame: Value = serde_json::from_slice(&payload).expect("frame json");
+    assert_eq!(frame["type"], "resync-required");
+    assert_eq!(frame["seq"], 5);
+}

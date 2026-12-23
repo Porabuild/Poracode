@@ -23,6 +23,7 @@ pub mod device_hub;
 pub mod device_launch;
 pub mod device_preview;
 pub mod durable;
+mod event_size;
 pub mod events;
 mod experiment_guard;
 pub mod forward_auth;

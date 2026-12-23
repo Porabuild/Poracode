@@ -17,6 +17,11 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
+use crate::event_size::ClientEvent;
+
+/// Stands in, on the client feed, for an event no bounding can deliver.
+pub(crate) const OVERSIZED_EVENT: &str = "$oversized";
+
 /// Maximum retained events in the replay ring buffer.
 pub const EVENT_LOG_CAPACITY: usize = 256;
 /// Maximum retained serialized bytes in the replay ring buffer (4 MiB).
@@ -480,7 +485,22 @@ impl EventBus {
         let event = Arc::new(event);
         inner.seq += 1;
         let seq = inner.seq;
-        let bytes = inner.log.push(seq, Arc::clone(&event));
+        // WebSocket clients and the replay log get a bounded copy of a large
+        // runtime event; in-process subscribers keep the original.
+        let full_bytes = serialized_json_len(event.as_ref());
+        let (client, bytes, omitted) =
+            match crate::event_size::for_clients(event.as_ref(), full_bytes) {
+                None => (Arc::clone(&event), full_bytes, false),
+                Some(ClientEvent::Projected {
+                    event,
+                    bytes,
+                    omitted,
+                }) => (Arc::new(event), bytes, omitted),
+                Some(ClientEvent::Undeliverable) => {
+                    (Arc::new(json!({ "type": OVERSIZED_EVENT })), 0, true)
+                }
+            };
+        inner.log.push_measured(seq, Arc::clone(&client), bytes);
         // The local administration feed also carries settings, notes and
         // database writes. Those must never consume a remote sequence number.
         let remote = crate::ws_scoping::is_remotely_consumed_event(&event).then(|| {
@@ -488,9 +508,15 @@ impl EventBus {
             let remote_seq = inner.remote_seq;
             inner
                 .remote_log
-                .push_measured(remote_seq, Arc::clone(&event), bytes);
-            observe_thread_history(&mut inner, &event, remote_seq, bytes);
-            BusMessage::Shared(remote_seq, Arc::clone(&event))
+                .push_measured(remote_seq, Arc::clone(&client), bytes);
+            // Withheld fields must not replay as the item's content: observe
+            // the original, which is too large to be retained.
+            if omitted {
+                observe_thread_history(&mut inner, &event, remote_seq, full_bytes);
+            } else {
+                observe_thread_history(&mut inner, &client, remote_seq, bytes);
+            }
+            BusMessage::Shared(remote_seq, Arc::clone(&client))
         });
         let Inner {
             subscribers,
@@ -529,6 +555,7 @@ impl EventBus {
         });
         let sinks = Arc::clone(v3_sinks);
         drop(inner);
+        let msg = BusMessage::Shared(seq, client);
         let bytes = OnceCell::from(bytes);
         for (_, paired, sink) in sinks.values() {
             if !paired {
@@ -1615,5 +1642,53 @@ mod tests {
             v3_received += 1;
         }
         assert_eq!(v3_received, SUBSCRIBER_CHANNEL_CAPACITY);
+    }
+
+    #[test]
+    fn oversized_runtime_events_reach_clients_and_replay_within_budget() {
+        let bus = EventBus::new();
+        let seen: Arc<Mutex<Vec<Arc<Value>>>> = Arc::default();
+        let sink = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |message: &BusMessage, _: &OnceCell<usize>| {
+                let (BusMessage::Shared(_, event)
+                | BusMessage::Desktop(_, event)
+                | BusMessage::TerminalOutput(event)) = message;
+                seen.lock().expect("seen").push(Arc::clone(event));
+            })
+        };
+        bus.subscribe_v3_sink_and_plan(false, None, None, None, sink);
+        let (_, internal) = bus.subscribe_v3(true);
+
+        let image = format!("iVBORw0KGgo{}", "A".repeat(3 * 1024 * 1024));
+        let log = "y".repeat(3 * 1024 * 1024);
+        bus.publish(
+            json!({"type":"thread-runtime-events","threadId":"t","events":[
+                {"type":"item.completed","itemId":"i",
+                 "payload":{"images":[image], "output":log, "name":"shot"}}
+            ]}),
+        );
+
+        let client = Arc::clone(&seen.lock().expect("seen")[0]);
+        let payload = &client["events"][0]["payload"];
+        assert_eq!(payload["name"], "shot");
+        assert_eq!(
+            payload["images"][0]["__poracodeImageRef"],
+            json!({"threadId":"t","itemId":"i","path":["images",0],
+                   "mime":"image/png","bytes":image.len()})
+        );
+        assert_eq!(
+            payload["output"],
+            json!({"__poracodeOmitted":{"bytes":log.len() + 2}})
+        );
+        let ReplayPlan::Replay(missed) = bus.replay_plan(Some(0), Some(&bus.epoch())) else {
+            panic!("capped event must stay replayable");
+        };
+        assert_eq!(missed[0].1, client);
+        // In-process consumers keep the full payload.
+        let BusMessage::Shared(_, full) = internal.recv().expect("internal") else {
+            panic!("shared event");
+        };
+        assert_eq!(full["events"][0]["payload"]["output"], log.as_str());
     }
 }

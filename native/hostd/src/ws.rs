@@ -811,9 +811,7 @@ pub(crate) fn serve_connection_v3(
         match sub.replay_plan {
             ReplayPlan::Replay(missed) => {
                 for (seq, event) in &missed {
-                    if let Some((filtered, omitted)) = out.filter_outbound_event(event)
-                        && !out.enqueue_shared_event(*seq, filtered, omitted)
-                    {
+                    if !out.enqueue_bus_event(*seq, event) {
                         out.close_abort();
                         drop(out);
                         bus.unsubscribe(&connection_id);
@@ -1323,6 +1321,22 @@ impl WsOutbound {
         self.enqueue_frame(OP_TEXT, text.as_bytes())
     }
 
+    /// Queue one shared event as this client may see it.
+    fn enqueue_bus_event(&mut self, seq: u64, event: &Value) -> bool {
+        if event["type"] == crate::events::OVERSIZED_EVENT {
+            let frame = json!({
+                "type": "resync-required",
+                "seq": seq,
+                "reason": "Event too large for the live stream; request a fresh snapshot.",
+            });
+            return self.enqueue_text(&frame.to_string());
+        }
+        match self.filter_outbound_event(event) {
+            Some((filtered, omitted)) => self.enqueue_shared_event(seq, filtered, omitted),
+            None => true,
+        }
+    }
+
     fn enqueue_shared_event(&mut self, seq: u64, event: Value, omitted: Vec<String>) -> bool {
         let mut frame = json!({"type":"event", "seq":seq, "space":"loopback"});
         frame["event"] = event;
@@ -1454,10 +1468,7 @@ impl WsOutbound {
                     };
                     let next_seq = self.events_sent_seq + 1;
                     self.events_sent_seq = next_seq;
-                    let Some((filtered, omitted)) = self.filter_outbound_event(next_event) else {
-                        continue;
-                    };
-                    if !self.enqueue_shared_event(next_seq, filtered, omitted) {
+                    if !self.enqueue_bus_event(next_seq, next_event) {
                         return false;
                     }
                 }
