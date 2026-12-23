@@ -902,7 +902,7 @@ void test("ios-ui HID socket root has one idempotent owner cleaned on the finall
   assert.match(shutdown, /setTimeout\([\s\S]*?SHUTDOWN_WAIT_MS\)/u);
 });
 
-test("a failed iOS run logs the app's crash and the failing screen without secrets", async () => {
+void test("a failed iOS run logs the app's crash and the failing screen without secrets", async () => {
   const root = await mkdtemp(join(tmpdir(), "ios-evidence-"));
   try {
     const crash = {
