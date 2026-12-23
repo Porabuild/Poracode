@@ -26,6 +26,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::git_workspace::GitWorkspaceService;
 use super::providers::one_shot::{
     OneShotLane, OneShotProfiles, OneShotRequest, OneShotSelection, ProviderProfile,
 };
@@ -308,22 +309,6 @@ impl ProjectLocation {
             }
         }
     }
-
-    fn with_worktree_path(&self, worktree_path: &str) -> Self {
-        match self {
-            Self::Posix { .. } => Self::Posix {
-                path: worktree_path.to_owned(),
-            },
-            Self::Windows { .. } => Self::Windows {
-                path: worktree_path.to_owned(),
-            },
-            Self::Wsl { distro, .. } => Self::Wsl {
-                distro: distro.clone(),
-                linux_path: worktree_path.to_owned(),
-                unc_path: super::wsl::location_unc_path(distro, worktree_path),
-            },
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -443,11 +428,6 @@ struct GeneratePrSummaryPayload {
 #[serde(rename_all = "camelCase")]
 struct ExperimentSnapshotCandidateInput {
     thread_id: String,
-    branch: String,
-    #[allow(dead_code)]
-    owner_token: String,
-    #[serde(default)]
-    worktree_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -461,7 +441,6 @@ struct ExperimentResponseCandidateInput {
 #[serde(rename_all = "camelCase")]
 struct JudgeExperimentSnapshotPayload {
     experiment_id: String,
-    project_location: ProjectLocation,
     base_commit: String,
     candidates: Vec<ExperimentSnapshotCandidateInput>,
     agent_kind: String,
@@ -541,6 +520,8 @@ pub struct GenerationService {
     db: Option<Arc<EmbeddedDb>>,
     settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     profiles: Option<Arc<dyn OneShotProfiles>>,
+    experiments: Option<Arc<GitWorkspaceService>>,
+    events: Option<Arc<crate::events::EventBus>>,
     _settings_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     limiter: Arc<ConcurrencyLimiter>,
     extraction_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -603,7 +584,25 @@ impl GenerationService {
         });
         events.watch_settings(&wake);
         self._settings_wake = Some(wake);
+        self.events = Some(events);
         self
+    }
+
+    /// Where experiment candidates are read from.
+    #[must_use]
+    pub(crate) fn with_experiments(mut self, git: Arc<GitWorkspaceService>) -> Self {
+        self.experiments = Some(git);
+        self
+    }
+
+    fn publish_judge_progress(&self, experiment_id: &str, progress: Value) {
+        if let Some(events) = &self.events {
+            events.publish(json!({
+                "type": "experiment-judge-progress",
+                "experimentId": experiment_id,
+                "progress": progress,
+            }));
+        }
     }
 
     fn from_runner(
@@ -618,6 +617,8 @@ impl GenerationService {
             db,
             settings: None,
             profiles: None,
+            experiments: None,
+            events: None,
             _settings_wake: None,
             limiter: Arc::new(ConcurrencyLimiter::new(max_concurrent)),
             extraction_cancels: Mutex::new(HashMap::new()),
@@ -1128,6 +1129,84 @@ impl GenerationService {
         Ok(out)
     }
 
+    /// Each candidate's answer in candidate order; a terminal thread has no
+    /// transcript to send, so its scrollback stands in.
+    fn collect_responses<'a>(
+        &self,
+        parsed: &'a JudgeExperimentSnapshotPayload,
+    ) -> Result<Vec<(&'a str, String)>, String> {
+        const MISMATCH: &str = "Chat response candidates must match experiment candidates";
+        let responses = parsed.responses.as_deref().ok_or(MISMATCH)?;
+        let by_thread: HashMap<&str, &str> = responses
+            .iter()
+            .map(|entry| (entry.thread_id.as_str(), entry.response.as_str()))
+            .collect();
+        if responses.len() != parsed.candidates.len() || by_thread.len() != responses.len() {
+            return Err(MISMATCH.to_owned());
+        }
+        parsed
+            .candidates
+            .iter()
+            .map(|candidate| {
+                let thread_id = candidate.thread_id.as_str();
+                let mut text = by_thread.get(thread_id).ok_or(MISMATCH)?.trim().to_owned();
+                if text.is_empty() {
+                    text = self
+                        .read_scrollback_for_extraction(thread_id)
+                        .trim()
+                        .to_owned();
+                }
+                if text.is_empty() {
+                    return Err(format!(
+                        "No chat response is available for experiment candidate {thread_id}."
+                    ));
+                }
+                self.publish_judge_progress(
+                    &parsed.experiment_id,
+                    json!({
+                        "kind": "captured-response",
+                        "threadId": thread_id,
+                        "characters": text.encode_utf16().count(),
+                    }),
+                );
+                Ok((thread_id, text))
+            })
+            .collect()
+    }
+
+    fn build_change_snapshot(
+        &self,
+        experiment_id: &str,
+        payload: &Value,
+    ) -> Result<(Vec<String>, Vec<DiffStats>, String), String> {
+        let git = self
+            .experiments
+            .as_deref()
+            .ok_or("Experiment worktrees are unavailable.")?;
+        let (hash, candidates) = git.capture_experiment_candidates(payload, |candidate| {
+            let mut progress = json!({
+                "kind": "captured",
+                "threadId": candidate.thread_id,
+                "files": candidate.files,
+                "insertions": candidate.insertions,
+                "deletions": candidate.deletions,
+            });
+            if let Some(omitted) = candidate.omitted_files {
+                progress["omittedFiles"] = json!(omitted);
+            }
+            self.publish_judge_progress(experiment_id, progress);
+        })?;
+        if candidates.iter().all(|c| c.diff.trim().is_empty()) {
+            return Err("The candidates have not made any changes yet.".to_owned());
+        }
+        let stats = candidates
+            .iter()
+            .map(|c| count_unified_diff_stats(&c.diff))
+            .collect();
+        let diffs = candidates.into_iter().map(|c| c.diff).collect();
+        Ok((diffs, stats, hash))
+    }
+
     fn read_scrollback_for_extraction(&self, thread_id: &str) -> String {
         if let Some(pending) = self.scrollback.materialize_pending(thread_id)
             && !pending.trim().is_empty()
@@ -1191,14 +1270,12 @@ impl GenerationService {
         };
 
         let (candidate_payloads, candidate_stats, snapshot_hash) = if judge_mode == "responses" {
-            build_response_snapshot(&parsed.candidates, parsed.responses.as_deref())?
+            let responses = self.collect_responses(&parsed)?;
+            build_response_snapshot(&responses)
         } else {
-            build_change_snapshot(
-                &parsed.project_location,
-                &parsed.base_commit,
-                &parsed.candidates,
-            )?
+            self.build_change_snapshot(&parsed.experiment_id, payload)?
         };
+        self.publish_judge_progress(&parsed.experiment_id, json!({ "kind": "judging" }));
 
         let workspace_dir =
             tempfile::tempdir().map_err(|e| format!("Failed to create judge workspace: {e}"))?;
@@ -2219,81 +2296,17 @@ fn count_unified_diff_stats(diff: &str) -> DiffStats {
     stats
 }
 
-fn build_response_snapshot(
-    candidates: &[ExperimentSnapshotCandidateInput],
-    responses: Option<&[ExperimentResponseCandidateInput]>,
-) -> Result<(Vec<String>, Vec<DiffStats>, String), String> {
-    let responses = responses
-        .ok_or_else(|| "Chat response candidates must match experiment candidates".to_owned())?;
-    if responses.len() != candidates.len() {
-        return Err("Chat response candidates must match experiment candidates".to_owned());
-    }
-    let mut by_thread: HashMap<&str, &str> = HashMap::with_capacity(responses.len());
-    for entry in responses {
-        if by_thread
-            .insert(entry.thread_id.as_str(), entry.response.as_str())
-            .is_some()
-        {
-            return Err("Chat response candidates must match experiment candidates".to_owned());
-        }
-    }
-
-    let mut payloads = Vec::with_capacity(candidates.len());
-    let mut stats = Vec::with_capacity(candidates.len());
+fn build_response_snapshot(responses: &[(&str, String)]) -> (Vec<String>, Vec<DiffStats>, String) {
     let mut hasher = Sha256::new();
-    for cand in candidates {
-        let text = by_thread
-            .get(cand.thread_id.as_str())
-            .copied()
-            .ok_or_else(|| {
-                "Chat response candidates must match experiment candidates".to_owned()
-            })?;
-        hasher.update(cand.thread_id.as_bytes());
+    for (thread_id, text) in responses {
+        hasher.update(thread_id.as_bytes());
         hasher.update(b"\0");
         hasher.update(text.as_bytes());
         hasher.update(b"\0");
-        payloads.push(text.to_owned());
-        stats.push(DiffStats::default());
     }
-    let digest = hex_digest(hasher.finalize());
-    Ok((payloads, stats, digest))
-}
-
-fn build_change_snapshot(
-    project_location: &ProjectLocation,
-    base_commit: &str,
-    candidates: &[ExperimentSnapshotCandidateInput],
-) -> Result<(Vec<String>, Vec<DiffStats>, String), String> {
-    let mut diffs = Vec::with_capacity(candidates.len());
-    let mut stats = Vec::with_capacity(candidates.len());
-    let mut hasher = Sha256::new();
-    let mut any_non_empty = false;
-
-    for cand in candidates {
-        let diff = if let Some(wt_path) = cand.worktree_path.as_deref() {
-            let wt_loc = project_location.with_worktree_path(wt_path);
-            run_git_command(&wt_loc, &["diff", base_commit])?
-        } else {
-            let range = format!("{base_commit}..{}", cand.branch);
-            run_git_command(project_location, &["diff", &range])?
-        };
-        if !diff.trim().is_empty() {
-            any_non_empty = true;
-        }
-        let diff_stats = count_unified_diff_stats(&diff);
-        hasher.update(cand.thread_id.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(diff.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(b"0\0");
-        diffs.push(diff);
-        stats.push(diff_stats);
-    }
-
-    if !any_non_empty {
-        return Err("No changes found across experiment candidates.".to_owned());
-    }
-    Ok((diffs, stats, hex_digest(hasher.finalize())))
+    let payloads: Vec<String> = responses.iter().map(|(_, text)| text.clone()).collect();
+    let stats = vec![DiffStats::default(); payloads.len()];
+    (payloads, stats, hex_digest(hasher.finalize()))
 }
 
 fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
@@ -2865,6 +2878,99 @@ mod tests {
             }),
         );
         assert!(post_shutdown.is_err());
+    }
+
+    #[test]
+    fn judging_compares_the_same_snapshot_that_merging_checks() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        let location = ProjectLocation::Posix {
+            path: repo.to_string_lossy().into_owned(),
+        };
+        let git = |args: &[&str]| run_git_command(&location, args).expect("git");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Test User"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.join("app.txt"), "base\n").expect("file");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        let base = git(&["rev-parse", "HEAD"]).trim().to_owned();
+
+        let events = Arc::new(crate::events::EventBus::new());
+        let workspace = Arc::new(GitWorkspaceService::new(
+            temp.path().join("data"),
+            Arc::clone(&events),
+            |_| Ok(()),
+        ));
+        let project = json!({ "kind": "posix", "path": repo.to_string_lossy() });
+        let created = workspace
+            .dispatch(
+                "createExperimentWorktrees",
+                &json!({
+                    "projectLocation": project,
+                    "sourceBranch": "main",
+                    "baseCommit": base,
+                    "candidates": [
+                        { "threadId": "t-1", "branch": "exp/one", "ownerToken": "tok-1" },
+                        { "threadId": "t-2", "branch": "exp/two", "ownerToken": "tok-2" },
+                    ],
+                }),
+            )
+            .expect("worktrees");
+        let tree = |index: usize| {
+            created["candidates"][index]["path"]
+                .as_str()
+                .expect("path")
+                .to_owned()
+        };
+        std::fs::write(Path::new(&tree(0)).join("app.txt"), "changed\n").expect("edit");
+        // The second candidate only adds a file it never staged.
+        std::fs::write(Path::new(&tree(1)).join("added.txt"), "brand new\n").expect("add");
+
+        let runner = ScriptedRunner::new(|_, cwd, _, _, _, _| {
+            let added = std::fs::read_to_string(Path::new(cwd).join("solution-2.patch"))
+                .expect("second patch");
+            assert!(added.contains("+brand new"), "{added}");
+            Ok(r#"{"winner":2,"winnerRationale":"Adds it.","assessments":[{"solution":1,"rationale":"Edits."},{"solution":2,"rationale":"Adds."}]}"#.to_owned())
+        });
+        let (service, _) = make_test_service(runner, temp.path(), 4);
+        let service = service
+            .with_settings_events(Arc::clone(&events))
+            .with_experiments(Arc::clone(&workspace));
+        let payload = json!({
+            "experimentId": "exp-1",
+            "projectLocation": project,
+            "baseCommit": base,
+            "agentKind": "provider-a",
+            "prompt": "Do the thing",
+            "candidates": [
+                { "threadId": "t-1", "branch": "exp/one", "ownerToken": "tok-1", "worktreePath": tree(0) },
+                { "threadId": "t-2", "branch": "exp/two", "ownerToken": "tok-2", "worktreePath": tree(1) },
+            ],
+        });
+        let (_, frames) = events.subscribe_v3(true);
+        let judged = service
+            .dispatch("judgeExperimentSnapshot", &payload)
+            .expect("judge");
+        let checked = workspace
+            .dispatch("captureExperimentSnapshot", &payload)
+            .expect("capture");
+        assert_eq!(judged["hash"], checked["hash"]);
+        assert_eq!(judged["winnerThreadId"], "t-2");
+
+        let progress: Vec<Value> = std::iter::from_fn(|| frames.try_recv().ok())
+            .filter_map(|message| match message {
+                crate::events::BusMessage::Desktop(_, event) => Some((*event).clone()),
+                _ => None,
+            })
+            .filter(|event| event["type"] == "experiment-judge-progress")
+            .collect();
+        let text = json!(progress).to_string();
+        assert_eq!(progress.len(), 3, "{text}");
+        assert!(text.contains(r#""kind":"captured""#), "{text}");
+        assert!(text.contains(r#""kind":"judging""#), "{text}");
     }
 
     #[test]

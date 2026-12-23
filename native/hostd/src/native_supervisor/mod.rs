@@ -352,7 +352,8 @@ impl NativeSupervisor {
             .with_db(Arc::clone(&generation_db))
             .with_profiles(Arc::clone(&sessions_service) as _)
             .with_settings(generation_settings)
-            .with_settings_events(generation_events);
+            .with_settings_events(generation_events)
+            .with_experiments(Arc::clone(&git_workspace));
 
         Self {
             db: Arc::clone(&generation_db),

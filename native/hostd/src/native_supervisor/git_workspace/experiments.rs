@@ -333,6 +333,17 @@ impl GitWorkspaceService {
         &self,
         payload: &Value,
     ) -> Result<Value, String> {
+        let (hash, candidates) = self.capture_experiment_candidates(payload, |_| {})?;
+        Ok(json!({ "hash": hash, "candidates": candidates }))
+    }
+
+    /// The one snapshot that judging and merging compare: its hash must not
+    /// depend on which of the two asked for it.
+    pub(crate) fn capture_experiment_candidates(
+        &self,
+        payload: &Value,
+        mut on_captured: impl FnMut(&ExperimentSnapshotCandidateResult),
+    ) -> Result<(String, Vec<ExperimentSnapshotCandidateResult>), String> {
         let parsed: CaptureExperimentSnapshotPayload =
             serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
         if !is_full_commit_oid(&parsed.base_commit) {
@@ -387,14 +398,17 @@ impl GitWorkspaceService {
             hasher.update(omitted_files.unwrap_or(0).to_string().as_bytes());
             hasher.update(b"\0");
 
-            results.push(ExperimentSnapshotCandidateResult {
+            let result = ExperimentSnapshotCandidateResult {
                 thread_id: cand.thread_id,
                 head_commit,
                 files,
                 insertions,
                 deletions,
                 omitted_files,
-            });
+                diff,
+            };
+            on_captured(&result);
+            results.push(result);
         }
 
         let digest = hasher
@@ -402,7 +416,7 @@ impl GitWorkspaceService {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-        Ok(json!({ "hash": digest, "candidates": results }))
+        Ok((digest, results))
     }
 
     pub(super) fn handle_get_experiment_candidate_stats(
@@ -529,14 +543,16 @@ pub(super) struct ExperimentWorktreeBatchItemResult {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ExperimentSnapshotCandidateResult {
-    pub(super) thread_id: String,
-    pub(super) head_commit: String,
-    pub(super) files: usize,
-    pub(super) insertions: usize,
-    pub(super) deletions: usize,
+pub(crate) struct ExperimentSnapshotCandidateResult {
+    pub(crate) thread_id: String,
+    head_commit: String,
+    pub(crate) files: usize,
+    pub(crate) insertions: usize,
+    pub(crate) deletions: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) omitted_files: Option<usize>,
+    pub(crate) omitted_files: Option<usize>,
+    #[serde(skip)]
+    pub(crate) diff: String,
 }
 
 pub(super) const NON_CODE_ASSET_EXTENSIONS: &[&str] = &[
