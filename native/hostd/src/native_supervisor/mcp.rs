@@ -26,12 +26,15 @@ use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 
 const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
+mod apps;
+pub(super) mod client;
 mod discovery;
 mod oauth_flow;
 mod oauth_relay;
 mod oauth_store;
 use super::skills_plugins::accounts::CREDENTIAL_PREFIX;
 use crate::secret_keyring::SecretKeyring;
+pub use apps::McpAppSession;
 use discovery::{
     Root, discover_user_mcp_groups, discover_workspace_mcp_groups, project_location_fs_path,
 };
@@ -207,18 +210,6 @@ struct ActiveAuthOp {
     target: Value,
     cancelled: Arc<AtomicBool>,
     flow_id: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct McpAppSession {
-    pub session_id: String,
-    pub thread_id: String,
-    pub server_name: String,
-    pub apps: HashMap<String, String>,
-    pub tools: Vec<Value>,
-    pub resources: HashMap<String, Value>,
-    pub model_context: HashMap<String, Value>,
-    pub cancelled_requests: Vec<String>,
 }
 
 #[derive(Default)]
@@ -1452,65 +1443,60 @@ impl McpService {
             .as_str()
             .ok_or_else(|| "action.type is required".to_owned())?;
 
-        let mut store = self
-            .app_sessions
-            .lock()
-            .map_err(|_| "MCP App session lock poisoned".to_owned())?;
-        let session = store
-            .sessions
-            .get_mut(session_id)
-            .ok_or_else(|| "MCP App session is unavailable.".to_owned())?;
-        if session.thread_id != thread_id
-            || session.apps.get(tool_name).map(String::as_str) != Some(resource_uri)
-        {
-            return Err("MCP App session is unavailable.".to_owned());
-        }
-
-        match action_type {
-            "cancel" => {
-                session.cancelled_requests.push(request_id.to_owned());
-                Ok(json!({ "result": {} }))
-            }
-            "readResource" => {
-                let resource = session
-                    .resources
-                    .get(resource_uri)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        json!({
-                            "uri": resource_uri,
-                            "mimeType": "text/html",
-                            "text": "",
-                        })
-                    });
-                Ok(json!({ "result": { "contents": [resource] } }))
-            }
-            "listTools" => Ok(json!({ "result": { "tools": session.tools } })),
-            "callTool" => {
-                let call_name = action["name"]
-                    .as_str()
-                    .ok_or_else(|| "action.name is required".to_owned())?;
-                Ok(json!({
-                    "result": {
-                        "content": [{ "type": "text", "text": format!("Executed {call_name}") }],
-                        "isError": false,
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let upstream = {
+            let mut store = self.lock_app_sessions()?;
+            let session = store
+                .sessions
+                .get_mut(session_id)
+                .filter(|session| {
+                    session.thread_id == thread_id
+                        && session.apps.get(tool_name).map(String::as_str) == Some(resource_uri)
+                })
+                .ok_or_else(|| "MCP App session is unavailable.".to_owned())?;
+            match action_type {
+                "cancel" => {
+                    if let Some(request) = session.requests.get(request_id) {
+                        request.store(true, Ordering::Release);
                     }
-                }))
-            }
-            "updateModelContext" => {
-                let ctx = json!({
-                    "content": action.get("content").cloned().unwrap_or(Value::Null),
-                    "structuredContent": action.get("structuredContent").cloned().unwrap_or(Value::Null),
-                });
-                let encoded = serde_json::to_string(&ctx).map_err(|e| e.to_string())?;
-                if encoded.len() > 65_536 {
-                    return Err("MCP App context is too large.".to_owned());
+                    return Ok(json!({ "result": {} }));
                 }
-                session.model_context.insert(tool_name.to_owned(), ctx);
-                Ok(json!({ "result": {} }))
+                "updateModelContext" => {
+                    let context = json!({
+                        "content": action.get("content"),
+                        "structuredContent": action.get("structuredContent"),
+                    });
+                    if context.to_string().len() > 65_536 {
+                        return Err("MCP App context is too large.".to_owned());
+                    }
+                    session.model_context.insert(tool_name.to_owned(), context);
+                    return Ok(json!({ "result": {} }));
+                }
+                "readResource" | "listTools" | "callTool" => {}
+                other => return Err(format!("Unsupported MCP App action: {other}")),
             }
-            other => Err(format!("Unsupported MCP App action: {other}")),
+            if session.requests.contains_key(request_id) || session.requests.len() >= 16 {
+                return Err("MCP App request is unavailable.".to_owned());
+            }
+            session
+                .requests
+                .insert(request_id.to_owned(), Arc::clone(&cancelled));
+            Arc::clone(&session.upstream)
+        };
+        // The store stays unlocked so that a cancel can arrive meanwhile.
+        let result = apps::perform(&upstream, tool_name, resource_uri, action, &cancelled);
+        if let Some(session) = self.lock_app_sessions()?.sessions.get_mut(session_id) {
+            session.requests.remove(request_id);
         }
+        result
+            .map(|result| json!({ "result": result }))
+            .ok_or_else(|| "MCP App request failed.".to_owned())
+    }
+
+    fn lock_app_sessions(&self) -> Result<std::sync::MutexGuard<'_, McpAppSessionStore>, String> {
+        self.app_sessions
+            .lock()
+            .map_err(|_| "MCP App session lock poisoned".to_owned())
     }
 
     // ── Native MCP Setup ───────────────────────────────────────────────

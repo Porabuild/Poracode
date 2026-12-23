@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::super::user_mcp::UserMcpTransport;
 use super::*;
 
 /// Answers as an MCP server whose one reading tool returns `answer`.

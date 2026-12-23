@@ -2,9 +2,6 @@
 //! user's Jira CLI, then a lookup tool on one of their MCP servers.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, Stdio};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -12,11 +9,11 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::NativeSupervisor;
-use super::user_mcp::{UserMcpServer, UserMcpTransport};
+use super::mcp::client::McpClient;
+use super::user_mcp::UserMcpServer;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CLI_OUTPUT_BYTES: usize = 256 * 1024;
-const MAX_MCP_LINE_BYTES: u64 = 4 * 1024 * 1024;
 const GENERIC_TOOL_NAMES: [&str; 6] = [
     "link_metadata",
     "get_link_metadata",
@@ -178,16 +175,7 @@ fn parse_jira_output(output: &str, url: &Url) -> Option<LinkMetadata> {
 fn ask_mcp_server(server: &UserMcpServer, url: &str, issue: Option<&str>) -> Option<LinkMetadata> {
     let deadline = Instant::now() + TIMEOUT;
     let mut client = McpClient::start(&server.transport)?;
-    client.request(
-        "initialize",
-        json!({
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": { "name": "poracode-link-metadata", "version": "1.0.0" },
-        }),
-        deadline,
-    )?;
-    client.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
+    client.initialize("poracode-link-metadata", &json!({}), deadline)?;
     let listed = client.request("tools/list", json!({}), deadline)?;
     let tool = select_tool(listed["tools"].as_array()?, server, issue)?;
     let arguments = tool_arguments(tool, url, issue)?;
@@ -281,99 +269,6 @@ fn parse_mcp_result(result: &Value) -> LinkMetadata {
         }
     }
     LinkMetadata::default()
-}
-
-/// A short-lived MCP client over a server's stdin and stdout.
-struct McpClient {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    messages: mpsc::Receiver<Value>,
-    last_id: u64,
-}
-
-impl McpClient {
-    fn start(transport: &UserMcpTransport) -> Option<Self> {
-        let UserMcpTransport::Stdio {
-            command,
-            args,
-            env,
-            cwd,
-        } = transport
-        else {
-            return None;
-        };
-        let mut process = super::binary_exec::hidden_command(command);
-        process
-            .args(args)
-            .envs(env)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if let Some(cwd) = cwd {
-            process.current_dir(cwd);
-        }
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut process, 0);
-        let mut child = process.spawn().ok()?;
-        let stdin = child.stdin.take();
-        let (sender, messages) = mpsc::sync_channel(16);
-        if let Some(stdout) = child.stdout.take() {
-            std::thread::spawn(move || {
-                let mut reader = BufReader::new(stdout);
-                let mut line = Vec::new();
-                while (&mut reader)
-                    .take(MAX_MCP_LINE_BYTES)
-                    .read_until(b'\n', &mut line)
-                    .is_ok_and(|read| read > 0)
-                    && line.ends_with(b"\n")
-                {
-                    if let Ok(message) = serde_json::from_slice(&line)
-                        && sender.send(message).is_err()
-                    {
-                        break;
-                    }
-                    line.clear();
-                }
-            });
-        }
-        Some(Self {
-            child,
-            stdin,
-            messages,
-            last_id: 0,
-        })
-    }
-
-    fn send(&mut self, message: &Value) -> Option<()> {
-        let stdin = self.stdin.as_mut()?;
-        writeln!(stdin, "{message}").ok()?;
-        stdin.flush().ok()
-    }
-
-    fn request(&mut self, method: &str, params: Value, deadline: Instant) -> Option<Value> {
-        self.last_id += 1;
-        let id = self.last_id;
-        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let mut message = self.messages.recv_timeout(left).ok()?;
-            if message["id"] == id && message.get("method").is_none() {
-                return message.get_mut("result").map(Value::take);
-            }
-        }
-    }
-}
-
-impl Drop for McpClient {
-    fn drop(&mut self) {
-        // End of input lets the relay stop the server it started.
-        drop(self.stdin.take());
-        let _ = super::binary_exec::wait_child_with_timeout(
-            &mut self.child,
-            Duration::from_secs(1),
-            true,
-        );
-    }
 }
 
 fn collapse_text(raw: &str, max_len: usize) -> Option<String> {

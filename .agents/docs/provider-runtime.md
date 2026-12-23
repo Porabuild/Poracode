@@ -83,6 +83,16 @@ a stdio `cwd` the client ignores, or SSE for a client that cannot speak it
 relay fails closed on an unknown version. A server already wrapped is never
 wrapped again. MCP probing, OAuth and apps live in `native_supervisor/mcp.rs`.
 
+An inline MCP app's actions run on the upstream connection of its session
+(`mcp/apps.rs`), which enforces tool visibility, disabled tools and the one
+resource the tool declares. Gap: no launch opens such a session, so no result
+carries `com.poracode/mcp-app` and no app renders. Missing: a loopback route per
+server that GUI launches connect through, which advertises the apps extension,
+hides app-only tools from the model, attaches the resource and reference to UI
+tool results and registers them in the session; stdio access to HTTP and SSE
+upstreams (the relay's filter proxy forwards tools only); release on thread
+close; and adding the app's model context to the next prompt.
+
 A proxy in the agent's environment must not catch loopback MCP routes. Gap: only
 the Devin module adds loopback hosts to `NO_PROXY`.
 
