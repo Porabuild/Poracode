@@ -27,6 +27,8 @@ pub(super) struct CanonicalTurnMapper {
     pub(super) acp_tools: HashMap<String, (&'static str, serde_json::Map<String, Value>)>,
     /// ACP calls that are shown some other way, so they get no tool row.
     pub(super) acp_hidden_tools: HashSet<String>,
+    /// Read by approval cards for the same calls.
+    pub(super) acp_call_args: acp_permissions::ReportedArgs,
     pub(super) codex_typed_items: HashMap<String, (String, &'static str, bool)>,
     pub(super) codex_items: CodexItemState,
 }
@@ -46,6 +48,7 @@ impl CanonicalTurnMapper {
             acp_tool_terminals: HashMap::new(),
             acp_tools: HashMap::new(),
             acp_hidden_tools: HashSet::new(),
+            acp_call_args: Default::default(),
             codex_typed_items: HashMap::new(),
             codex_items: CodexItemState::default(),
         }
@@ -399,6 +402,7 @@ impl CanonicalTurnMapper {
         self.acp_tool_terminals.clear();
         self.acp_hidden_tools.clear();
         self.acp_tools.clear();
+        lock_unpoisoned(&self.acp_call_args).clear();
         self.close_assistant(sink);
         self.close_reasoning(sink);
         self.close_plan(sink);

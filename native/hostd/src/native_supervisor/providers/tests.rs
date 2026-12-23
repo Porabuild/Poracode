@@ -2254,6 +2254,7 @@ mod acp_config_options;
 mod acp_config_sync;
 mod acp_errors;
 mod acp_files;
+mod acp_permissions;
 mod acp_questions;
 mod acp_sessions;
 mod acp_terminals;

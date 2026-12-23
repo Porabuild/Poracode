@@ -92,18 +92,24 @@ pub(super) struct SessionActivity {
     plan_calls: PlanModeCalls,
     /// The provider's own reading of updates, for rows the shared mapping cannot fill.
     pub(super) reader: Option<Box<dyn super::acp_profiles::UpdateReader>>,
+    normalize_call: Option<fn(&mut Value)>,
     /// When the self-started turn counts as finished.
     pub(super) quiet_at: Option<Instant>,
 }
 
 impl SessionActivity {
-    pub(super) fn new(bindings: acp_config_sync::ConfigBindings, resumed: bool) -> Self {
+    pub(super) fn new(
+        bindings: acp_config_sync::ConfigBindings,
+        resumed: bool,
+        normalize_call: Option<fn(&mut Value)>,
+    ) -> Self {
         Self {
             bindings,
             replay_until: resumed.then(|| Instant::now() + REPLAY_TAIL),
             muted: false,
             plan_calls: PlanModeCalls::default(),
             reader: None,
+            normalize_call,
             quiet_at: None,
         }
     }
@@ -221,7 +227,23 @@ impl SessionActivity {
         {
             return;
         }
-        map_acp_session_update(update, view.mapper, view.sink, view.terminals);
+        // Arguments read from content never replace ones already reported:
+        // later content is the call's output.
+        let normalized = self.normalize_call.and_then(|normalize| {
+            let id = update.payload["toolCallId"].as_str()?;
+            if lock_unpoisoned(&view.mapper.acp_call_args).contains_key(id) {
+                return None;
+            }
+            let mut normalized = update.clone();
+            normalize(&mut normalized.payload);
+            Some(normalized)
+        });
+        map_acp_session_update(
+            normalized.as_ref().unwrap_or(update),
+            view.mapper,
+            view.sink,
+            view.terminals,
+        );
     }
 }
 

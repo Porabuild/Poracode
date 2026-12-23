@@ -54,6 +54,15 @@ pub(super) fn fast_binding(provider_id: &str) -> Option<FastBinding> {
     }
 }
 
+/// Rewrites one tool call (an update or a permission request's) from the
+/// provider's shape before it is read.
+pub(super) fn tool_call_normalizer(provider_id: &str) -> Option<fn(&mut serde_json::Value)> {
+    match provider_id {
+        "kimi" => Some(super::kimi_acp::arguments_from_content),
+        _ => None,
+    }
+}
+
 pub(super) fn sign_in_check(provider_id: &str) -> Option<SignInCheck> {
     match provider_id {
         "gemini" => Some(super::gemini_acp::rejected_sign_in),

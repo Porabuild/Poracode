@@ -9,6 +9,8 @@ pub(super) struct HostAcpHandler {
     pub(super) auto_approve: bool,
     /// Home-relative folders the provider keeps its own state in.
     pub(super) agent_dirs: &'static [&'static str],
+    pub(super) call_args: acp_permissions::ReportedArgs,
+    pub(super) normalize_call: Option<fn(&mut Value)>,
 }
 
 impl HostAcpHandler {
@@ -37,45 +39,18 @@ impl AcpClientHandler for HostAcpHandler {
         {
             return Ok(json!({ "outcome": { "outcome": "selected", "optionId": option_id } }));
         }
-        let tool_call = params.get("toolCall").unwrap_or(&Value::Null);
-        let title = tool_call
-            .get("title")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let kind = tool_call
-            .get("kind")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let raw_input = tool_call.get("rawInput").cloned();
-
-        let request_type = classify_acp_request_type(kind, title, raw_input.as_ref());
-        let summary = title.or(kind).unwrap_or("Approval requested");
-        let details = json!({
-            "toolName": title.or(kind).unwrap_or("tool"),
-            "input": raw_input.unwrap_or(Value::Null),
-        });
-        let options = params
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|opt| {
-                        let option_id = opt.get("optionId").and_then(Value::as_str)?;
-                        let label = opt.get("name").and_then(Value::as_str).unwrap_or(option_id);
-                        Some(json!({ "optionId": option_id, "label": label }))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-
-        let response = self.broker.ask(
-            request_type,
-            summary,
-            Some(details),
-            Some(Value::Array(options)),
-        );
+        let mut params = params;
+        let reported = params["toolCall"]["toolCallId"]
+            .as_str()
+            .and_then(|id| lock_unpoisoned(&self.call_args).get(id).cloned());
+        if reported.is_none()
+            && let Some(normalize) = self.normalize_call
+            && let Some(tool_call) = params.get_mut("toolCall")
+        {
+            normalize(tool_call);
+        }
+        let (request_type, payload) = acp_permissions::approval(&params, reported.as_ref());
+        let response = self.broker.ask_with(request_type, payload);
         let Some(resp) = response else {
             return Ok(json!({ "outcome": { "outcome": "cancelled" } }));
         };
@@ -205,32 +180,6 @@ impl AcpClientHandler for HostAcpHandler {
     fn terminal_release(&mut self, params: Value) -> Result<Value, RpcError> {
         self.terminals.release(&params)
     }
-}
-
-pub(super) fn classify_acp_request_type(
-    kind: Option<&str>,
-    title: Option<&str>,
-    raw_input: Option<&Value>,
-) -> &'static str {
-    if raw_input
-        .and_then(|v| v.get("command"))
-        .and_then(Value::as_str)
-        .is_some()
-    {
-        return "command_execution_approval";
-    }
-    let k = kind.unwrap_or("").to_ascii_lowercase();
-    let t = title.unwrap_or("").to_ascii_lowercase();
-    if k == "execute" || k == "shell" || t.starts_with("run") || t.starts_with("exec") {
-        return "command_execution_approval";
-    }
-    if k == "edit" || t.contains("edit") || t.contains("patch") {
-        return "apply_patch_approval";
-    }
-    if k == "write" || t.contains("write") {
-        return "file_change_approval";
-    }
-    "tool_call_approval"
 }
 
 pub(super) fn map_acp_session_update(
@@ -779,6 +728,10 @@ pub(super) fn open_acp_session(
         broker: Arc::clone(&broker),
         terminals: Arc::clone(&terminals),
         auto_approve: false,
+        call_args: Arc::default(),
+        normalize_call: acp_profiles::tool_call_normalizer(
+            manifest.map_or(&config.provider_id, |m| &m.id),
+        ),
         agent_dirs: acp_profiles::home_dirs(&config.provider_id),
     };
 
@@ -845,6 +798,7 @@ pub(super) fn open_acp_session(
                 .then(|| model_id.unwrap_or(str::trim as fn(&str) -> &str)),
         },
         config.resume_session_id.is_some(),
+        acp_profiles::tool_call_normalizer(manifest.map_or(&config.provider_id, |m| &m.id)),
     );
     activity.reader = manifest.and_then(|m| acp_profiles::update_reader(&m.id));
     activity.publish_controls(sink.as_ref(), acp_options.as_ref());
@@ -879,6 +833,7 @@ pub(super) fn open_acp_session(
         .filter(|profile| (profile.offered)(&init));
     let oob_waiters = backend.oob_waiters();
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
+    handler.call_args = Arc::clone(&mapper.acp_call_args);
     mapper.emit_session_started(sink.as_ref());
     mcp_delivery::warn_undelivered(
         sink.as_ref(),

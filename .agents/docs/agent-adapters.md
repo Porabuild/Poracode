@@ -60,9 +60,10 @@ Existing extension points built on the same pattern:
 
 Terminal launches compose a `TerminalProvider` per provider
 (`providers/terminal/<kind>.rs`). ACP mode mapping (`ModeProfile`), MCP quirks
-(`McpAssumption`), the native select behind the fast toggle (`fast_binding`) and
-non-standard sign-in errors (`sign_in_check`) are registered in
-`providers/acp_profiles.rs`.
+(`McpAssumption`), the native select behind the fast toggle (`fast_binding`),
+non-standard sign-in errors (`sign_in_check`) and tool calls in a shape of the
+agent's own (`tool_call_normalizer`, read by both transcript rows and approval
+cards) are registered in `providers/acp_profiles.rs`.
 
 Gap: the Node ACP hooks (`AcpSessionBehavior`, `AcpTextStreamExtension`, the
 `acp*` transforms, turn-context and steer-context delivery, prompt-steering

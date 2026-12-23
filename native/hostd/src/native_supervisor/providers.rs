@@ -96,6 +96,7 @@ mod acp_config_sync;
 mod acp_content;
 mod acp_errors;
 mod acp_paths;
+mod acp_permissions;
 mod acp_questions;
 mod acp_steering;
 mod acp_terminals;

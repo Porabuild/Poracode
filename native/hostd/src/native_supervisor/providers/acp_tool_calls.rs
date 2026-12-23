@@ -929,6 +929,12 @@ pub(super) fn map_tool_call(
             "payload": delta,
         }));
     }
+    let mut reported = lock_unpoisoned(&mapper.acp_call_args);
+    match item.get("args") {
+        Some(args) if !done => reported.insert(tool_call_id.to_owned(), args.clone()),
+        _ => reported.remove(tool_call_id),
+    };
+    drop(reported);
     if done {
         mapper.open_tools.remove(tool_call_id);
         mapper.acp_tool_terminals.remove(tool_call_id);

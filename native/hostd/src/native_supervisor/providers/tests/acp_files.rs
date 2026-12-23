@@ -22,6 +22,8 @@ fn handler(state: &Path, project: &Path) -> HostAcpHandler {
         ),
         auto_approve: false,
         agent_dirs: &[],
+        call_args: Default::default(),
+        normalize_call: None,
     }
 }
 
