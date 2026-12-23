@@ -582,27 +582,29 @@ fn resolve_media_file_target(
                 "External media access requires projects:manage scope.",
             ));
         }
+        let mut host_path = raw_path.to_owned();
         if let Some(loc) = body.get("projectLocation") {
             let _ = extract_project_location_path(loc)?;
+            // A Windows host reads a WSL project's Linux paths through the
+            // drive mount or the distro share.
+            if cfg!(windows) && loc["kind"] == "wsl" && raw_path.starts_with('/') {
+                use crate::native_supervisor::wsl;
+                let distro = loc["distro"].as_str().unwrap_or_default();
+                host_path = wsl::wsl_drvf_to_windows_path(raw_path)
+                    .map_or_else(|| wsl::to_wsl_unc_path(distro, raw_path), Ok)
+                    .map_err(|message| {
+                        V3Response::error(400, "invalid_project_location", &message)
+                    })?;
+            }
         }
-        let target_path = Path::new(raw_path);
-        if !target_path.is_absolute() {
+        if !Path::new(&host_path).is_absolute() {
             return Err(V3Response::error(
                 400,
                 "invalid_path",
                 "External media path must be absolute.",
             ));
         }
-        let sym_meta = std::fs::symlink_metadata(target_path)
-            .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
-        if sym_meta.file_type().is_symlink() {
-            return Err(V3Response::error(
-                403,
-                "invalid_path",
-                "Symlinks are not allowed.",
-            ));
-        }
-        std::fs::canonicalize(target_path)
+        std::fs::canonicalize(&host_path)
             .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
     } else {
         let loc = body.get("projectLocation").ok_or_else(|| {
@@ -625,56 +627,32 @@ fn resolve_media_file_target(
             ));
         }
         let candidate = Path::new(raw_path);
-        let canonical_target = if candidate.is_absolute() {
-            let sym_meta = std::fs::symlink_metadata(candidate)
-                .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
-            if sym_meta.file_type().is_symlink() {
-                return Err(V3Response::error(
-                    403,
-                    "invalid_path",
-                    "Symlinks are not allowed.",
-                ));
-            }
-            std::fs::canonicalize(candidate)
-                .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
+        let requested = if candidate.is_absolute() {
+            candidate.to_path_buf()
         } else {
-            let rel = raw_path.trim_start_matches(['/', '\\']);
-            if rel.is_empty() {
+            let rel = Path::new(raw_path.trim_start_matches(['/', '\\']));
+            if rel.as_os_str().is_empty() {
                 return Err(V3Response::error(
                     400,
                     "invalid_path",
                     "A valid file path is required.",
                 ));
             }
-            let mut cur = canonical_root.clone();
-            for comp in Path::new(rel).components() {
-                match comp {
-                    Component::Normal(seg) => {
-                        cur.push(seg);
-                        let step_meta = std::fs::symlink_metadata(&cur).map_err(|_| {
-                            V3Response::error(404, "file_not_found", "File not found.")
-                        })?;
-                        if step_meta.file_type().is_symlink() {
-                            return Err(V3Response::error(
-                                403,
-                                "invalid_path",
-                                "Symlinks are not allowed.",
-                            ));
-                        }
-                    }
-                    Component::CurDir => {}
-                    _ => {
-                        return Err(V3Response::error(
-                            403,
-                            "path_outside_root",
-                            "The file path is outside the project root.",
-                        ));
-                    }
-                }
+            if !rel
+                .components()
+                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+            {
+                return Err(V3Response::error(
+                    403,
+                    "path_outside_root",
+                    "The file path is outside the project root.",
+                ));
             }
-            std::fs::canonicalize(&cur)
-                .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
+            canonical_root.join(rel)
         };
+        // Links are followed first, so containment judges the file served.
+        let canonical_target = std::fs::canonicalize(requested)
+            .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
         if !canonical_target.starts_with(&canonical_root) || canonical_target == canonical_root {
             return Err(V3Response::error(
                 403,

@@ -1246,3 +1246,150 @@ fn download_names_are_safe_in_both_header_forms() {
         "inline; filename=\"preview\"; filename*=UTF-8''preview"
     );
 }
+
+/// The media-ticket status a manager gets for `path` under `location`, with
+/// `root` registered as a project.
+fn media_ticket_status(root: &Path, location: Value, access: &str, path: &str) -> u16 {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let (pairing, _, _) = auth
+        .mint_pairing_with_options(
+            crate::auth::PairingOptions {
+                scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                label: None,
+                ttl_ms: crate::auth::PAIRING_TTL_MS,
+                ephemeral: false,
+                session_ttl_ms: None,
+            },
+            false,
+        )
+        .expect("mint");
+    let token = auth
+        .exchange_pairing(&pairing, None, None)
+        .expect("exchange")["accessToken"]
+        .as_str()
+        .expect("token")
+        .to_owned();
+    db.upsert_project(
+        &json!({
+            "id": "p-links",
+            "name": "Links",
+            "location": { "kind": "posix", "path": root.to_string_lossy() },
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &events,
+    )
+    .expect("register project");
+    let ctx = V3DispatchContext {
+        owner_generation: "gen-1",
+        desktop_id: "desk-1",
+        host_label: "Host",
+        host_mode: "desktop",
+        app_version: "1.0.0",
+        http_base_url: "http://127.0.0.1:8080",
+        ws_base_url: "ws://127.0.0.1:8080/ws",
+        direct_loopback_peer: true,
+        forwards: None,
+        environments: None,
+        db: Some(&db),
+        auth: Some(&auth),
+        events: &events,
+        native_supervisor: None,
+        supervisor_bridge: None,
+        supervisor_sessions: None,
+        provider_dispatcher: None,
+        settings: None,
+        base_dir: None,
+        durable: None,
+        uploads: None,
+        local_images: None,
+        image_store: None,
+        uptime_ms: 0,
+        requests_total: 0,
+        ws_active: 0,
+        helpers: None,
+        service_support: None,
+        native_requests: None,
+        host_capabilities: None,
+        computer_use: None,
+    };
+    let body =
+        serde_json::to_vec(&json!({"access": access, "projectLocation": location, "path": path}))
+            .expect("body");
+    dispatch_v3_api(
+        &V3Request {
+            method: "POST",
+            path: "/api/files/media-ticket",
+            query: &[],
+            headers: &[("authorization".to_owned(), format!("Bearer {token}"))],
+            body: &body,
+        },
+        &ctx,
+    )
+    .expect("matched media-ticket")
+    .status
+}
+
+fn link_directory(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .expect("mklink")
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn media_links_are_followed_only_while_they_stay_in_the_project() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("project");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(root.join("real")).expect("project");
+    std::fs::create_dir_all(&outside).expect("outside");
+    std::fs::write(root.join("real").join("in.png"), b"png").expect("in");
+    std::fs::write(outside.join("out.png"), b"png").expect("out");
+    link_directory(&root.join("real"), &root.join("inner"));
+    link_directory(&outside, &root.join("escape"));
+    let location = json!({"kind": "posix", "path": root.to_string_lossy()});
+    let status =
+        |access: &str, path: &str| media_ticket_status(&root, location.clone(), access, path);
+
+    assert_eq!(status("project", "inner/in.png"), 200);
+    assert_eq!(status("project", "escape/out.png"), 403);
+    let linked = root.join("escape").join("out.png");
+    assert_eq!(status("external", &linked.to_string_lossy()), 200);
+}
+
+#[cfg(windows)]
+#[test]
+fn external_media_resolves_linux_paths_of_a_wsl_project() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let file = tmp.path().join("shot.png");
+    std::fs::write(&file, b"png").expect("png");
+    let linux = crate::native_supervisor::wsl::windows_path_to_wsl_mnt(&file.to_string_lossy())
+        .expect("mnt path");
+    let location = json!({
+        "kind": "wsl", "distro": "Ubuntu",
+        "linuxPath": "/home/me/repo",
+        "uncPath": r"\\wsl.localhost\Ubuntu\home\me\repo"
+    });
+    assert_eq!(
+        media_ticket_status(tmp.path(), location.clone(), "external", &linux),
+        200
+    );
+    let posix = json!({"kind": "posix", "path": tmp.path().to_string_lossy()});
+    assert_eq!(
+        media_ticket_status(tmp.path(), posix, "external", &linux),
+        400,
+        "Linux paths are only mapped for WSL projects"
+    );
+}
