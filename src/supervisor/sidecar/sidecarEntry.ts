@@ -16,7 +16,7 @@ import { StringDecoder } from "node:string_decoder";
 import { win32 } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
-import type { PromptSegment, RuntimeEvent } from "@/shared/contracts";
+import type { AgentSlashCommand, PromptSegment, RuntimeEvent } from "@/shared/contracts";
 import { threadConfigSchema, type ThreadConfig } from "@/shared/contracts/config";
 import { promptSegmentSchema } from "@/shared/contracts/thread";
 import {
@@ -33,8 +33,8 @@ import { runtimeEventLines } from "./runtimeEventFrames";
  * Rust `SIDECAR_PROTOCOL_VERSION`. Version 5 replaces the narrowed text, tool,
  * request and warning events with `runtime_event` carrying any canonical
  * `RuntimeEvent`, so neither side can read the other's version 4 stream.
- * Version 6 adds `start_session.agentSettings`, `invoke_session_action` and the
- * `thinking` and `workflows` prompt settings.
+ * Version 6 adds `start_session.agentSettings`, `invoke_session_action`, the
+ * `thinking` and `workflows` prompt settings and `session_status.slashCommands`.
  */
 export const SIDECAR_PROTOCOL_VERSION = 6;
 
@@ -267,6 +267,8 @@ export interface SidecarSessionStatusEvent {
   readonly status: string;
   readonly attention?: string;
   readonly providerSessionId?: string;
+  /** Present when the session's own command inventory changed. */
+  readonly slashCommands?: readonly AgentSlashCommand[];
 }
 
 /** Correlated response to an interactive or control RPC request. */

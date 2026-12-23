@@ -3040,6 +3040,38 @@ fn sidecar_sessions_run_provider_session_actions() {
     manager.clean_shutdown();
 }
 
+#[test]
+fn sidecar_sessions_report_their_slash_commands() {
+    struct Sink(Mutex<Vec<Value>>, mpsc::Sender<()>);
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, _: Value) {}
+        fn on_slash_commands(&self, commands: Value) {
+            lock_unpoisoned(&self.0).push(commands);
+            let _ = self.1.send(());
+        }
+    }
+    let dir = TempDir::new().expect("tempdir");
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let sink = Arc::new(Sink(Mutex::default(), seen_tx));
+    let (manager, session) = scripted_sidecar_session(
+        &dir,
+        r#"if (frame.type !== "send_prompt") return;
+  send({ type: "session_status", sessionId: frame.sessionId, status: "working",
+    slashCommands: [{ id: "ship", label: "ship" }] });"#,
+        Arc::clone(&sink) as Arc<dyn ProviderEventSink>,
+    );
+    session.send_prompt("turn", "go").expect("send prompt");
+    seen_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("slash commands");
+    assert_eq!(
+        *lock_unpoisoned(&sink.0),
+        [json!([{"id":"ship","label":"ship"}])]
+    );
+    session.close().expect("close");
+    manager.clean_shutdown();
+}
+
 #[cfg(unix)]
 #[test]
 fn node_sidecar_lane_bridges_sidecar_events() {

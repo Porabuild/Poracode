@@ -252,6 +252,34 @@ fn chat_sessions_get_their_own_agent_settings_for_this_machine() {
 }
 
 #[test]
+fn a_sessions_slash_commands_reach_the_thread_state() {
+    let h = Harness::new(vec![]);
+    h.service
+        .dispatch(
+            "startThread",
+            &gui_start_payload("thread", "claude", "hello"),
+        )
+        .expect("start");
+    let handle = Arc::clone(&lock_unpoisoned(&h.backend.opened)[0].1);
+    let commands = json!([{"id":"ship","label":"ship"}]);
+    let published = || {
+        h.drain_events()
+            .into_iter()
+            .filter(|event| event["type"] == "thread-state" && event["threadId"] == "thread")
+            .collect::<Vec<_>>()
+    };
+    h.drain_events();
+
+    handle.sink.on_slash_commands(commands.clone());
+    let states = published();
+    assert_eq!(states.len(), 1, "{states:?}");
+    assert_eq!(states[0]["slashCommands"], commands);
+
+    handle.sink.on_slash_commands(commands);
+    assert!(published().is_empty());
+}
+
+#[test]
 fn saved_secrets_are_opened_before_launch_and_never_passed_on_sealed() {
     let h = Harness::new(vec![]);
     let root = h._dir.path();

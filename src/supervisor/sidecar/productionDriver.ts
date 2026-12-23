@@ -20,13 +20,15 @@ import {
   type SidecarTurnContext,
   type SidecarTurnResult,
 } from "./sidecarEntry";
-import type {
-  ProjectLocation,
-  ProviderRevertAnchor,
-  RuntimeEvent,
-  SessionRef,
-  ThreadConfig,
-  ThreadServerRequestId,
+import {
+  areAgentSlashCommandsEqual,
+  type AgentSlashCommand,
+  type ProjectLocation,
+  type ProviderRevertAnchor,
+  type RuntimeEvent,
+  type SessionRef,
+  type ThreadConfig,
+  type ThreadServerRequestId,
 } from "@/shared/contracts";
 import { attachErrorDetails, msg } from "@/shared/messages";
 import { parseWslUncPath, toWslUncPath } from "@/shared/wsl";
@@ -73,6 +75,7 @@ interface ManagedSession {
   readonly isWsl: boolean;
   readonly supportsWslMcp: boolean;
   relayPath?: string;
+  slashCommands?: AgentSlashCommand[] | undefined;
   readonly sessionId: string;
   readonly launchConfig: ThreadConfig;
   config: ThreadConfig;
@@ -372,6 +375,12 @@ export function createProductionSidecarDriver(
           onUpdate: (update) => {
             if (session.disposed) return;
             const currentRef = activeHandle.getSessionRef?.();
+            const slashCommands =
+              update.slashCommands !== undefined &&
+              !areAgentSlashCommandsEqual(session.slashCommands, update.slashCommands)
+                ? update.slashCommands
+                : undefined;
+            session.slashCommands = slashCommands ?? session.slashCommands;
             if (update.status !== undefined || update.attention !== undefined || currentRef) {
               emitSessionEvent(session, {
                 type: "session_status",
@@ -381,6 +390,7 @@ export function createProductionSidecarDriver(
                 ...(currentRef?.providerSessionId
                   ? { providerSessionId: currentRef.providerSessionId }
                   : {}),
+                ...(slashCommands ? { slashCommands } : {}),
               });
             }
           },

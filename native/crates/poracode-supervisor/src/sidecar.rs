@@ -30,9 +30,10 @@ use serde_json::Value;
 
 /// Version of the request/event contract in this module; keep equal to the
 /// TypeScript `SIDECAR_PROTOCOL_VERSION`. Version 6 adds the provider's saved
-/// agent settings to `start_session`, `invoke_session_action`, and the
-/// `thinking` and `workflows` prompt settings; a version 5 sidecar would start
-/// the session with defaults and refuse the rest.
+/// agent settings to `start_session`, `invoke_session_action`, the `thinking`
+/// and `workflows` prompt settings, and `session_status.slashCommands`; a
+/// version 5 sidecar would start the session with defaults and refuse or omit
+/// the rest.
 pub const SIDECAR_PROTOCOL_VERSION: u32 = 6;
 
 /// A validated WSL location for a provider launched inside a distribution.
@@ -328,6 +329,9 @@ pub enum SidecarEvent {
         /// Vendor session id when discovered or refreshed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_session_id: Option<String>,
+        /// The session's own command inventory, present when it changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slash_commands: Option<Value>,
     },
     /// Correlated reply to an interactive or control RPC (`resolve_server_request`,
     /// `steer_turn`, `rollback`, `create_revert_anchor`, `restore_revert_anchor`).
@@ -1572,6 +1576,7 @@ mod tests {
                 status: "working".into(),
                 attention: Some("needs-input".into()),
                 provider_session_id: Some("sdk-1".into()),
+                slash_commands: Some(json!([{ "id": "ship", "label": "ship" }])),
             },
             SidecarEvent::RpcResult {
                 rpc_id: "rpc-4".into(),

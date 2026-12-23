@@ -801,6 +801,36 @@ describe("createProductionSidecarDriver", () => {
     await driver.shutdown?.();
   });
 
+  it("reports a session's slash commands when they change", async () => {
+    const fake = makeFakeHandle();
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    const slashCommands = [{ id: "ship", label: "ship", description: "Ship it" }];
+    const update = { status: "idle", attention: "none", slashCommands } as const;
+
+    fake.getListener()!.onUpdate(update);
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "session_status",
+      slashCommands,
+    });
+    // Every update repeats the inventory; only a change needs the wire.
+    fake.getListener()!.onUpdate(update);
+    await expect(harness.nextEvent()).resolves.not.toHaveProperty("slashCommands");
+    fake.getListener()!.onUpdate({ ...update, slashCommands: [] });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ slashCommands: [] });
+    harness.close();
+    await harness.loop;
+  });
+
   it("keeps many chat sessions open by default", async () => {
     claudeCreateStructuredSession.mockImplementation(async () => makeFakeHandle().handle);
     const driver = createProductionSidecarDriver();

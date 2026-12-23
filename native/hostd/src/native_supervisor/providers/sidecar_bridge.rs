@@ -100,6 +100,10 @@ impl SidecarSessionSink for SidecarBridgeSink {
         self.sink.on_turn_completed(turn_id, Some(state));
     }
 
+    fn on_slash_commands(&self, _session_id: &str, commands: &Value) {
+        self.sink.on_slash_commands(commands.clone());
+    }
+
     fn on_session_status(
         &self,
         _session_id: &str,

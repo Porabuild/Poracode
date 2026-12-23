@@ -133,6 +133,9 @@ pub trait SidecarSessionSink: Send + Sync {
     /// A turn completed and the session is idle again.
     fn on_turn_completed(&self, session_id: &str, turn_id: &str, stop_reason: Option<&str>);
 
+    /// The session's own slash command inventory changed.
+    fn on_slash_commands(&self, _session_id: &str, _commands: &Value) {}
+
     /// Session status, attention, or vendor resume reference updated.
     fn on_session_status(
         &self,
@@ -1257,6 +1260,7 @@ fn dispatch_sidecar_event(inner: &SidecarInner, generation: u64, event: SidecarE
             status,
             attention,
             provider_session_id,
+            slash_commands,
         } => {
             let Some(state) = event_state(inner, generation) else {
                 return;
@@ -1264,6 +1268,9 @@ fn dispatch_sidecar_event(inner: &SidecarInner, generation: u64, event: SidecarE
             let sink = state.sessions.get(&session_id).cloned();
             drop(state);
             if let Some(sink) = sink {
+                if let Some(commands) = &slash_commands {
+                    sink.on_slash_commands(&session_id, commands);
+                }
                 sink.on_session_status(
                     &session_id,
                     &status,
@@ -2259,6 +2266,7 @@ process.stdin.resume();"#,
                 status: "working".to_owned(),
                 attention: Some("needs-input".to_owned()),
                 provider_session_id: Some("vendor-123".to_owned()),
+                slash_commands: None,
             },
         );
         dispatch_sidecar_event(
