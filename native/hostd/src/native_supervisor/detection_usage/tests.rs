@@ -315,6 +315,12 @@ fn test_service_in(path: &Path) -> DetectionUsageService {
     DetectionUsageService::new(path.to_path_buf(), db, events).with_search_path_override(Vec::new())
 }
 
+/// Recording is only accepted with a helper that has the model.
+fn use_mock_hex(svc: &DetectionUsageService) {
+    let (url, _) = crate::native_supervisor::hex_voice::lifecycle::tests::mock_hex(None);
+    svc.hex_voice.use_mock_daemon(&url);
+}
+
 #[test]
 fn latest_version_cache_expires_and_evicts_oldest_entries() {
     let now = Instant::now();
@@ -1080,6 +1086,7 @@ fn get_latest_agent_version_supports_url_and_npm_window_over_local_http() {
 #[test]
 fn hex_voice_releases_audio_bytes_on_completion_failure_and_cancellation() {
     let (_dir, svc) = test_service();
+    use_mock_hex(&svc);
     let mut wav = Vec::with_capacity(44 + 4096);
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&((36 + 4096) as u32).to_le_bytes());
@@ -1113,6 +1120,13 @@ fn hex_voice_releases_audio_bytes_on_completion_failure_and_cancellation() {
     );
     svc.dispatch("hexVoice", &json!({ "action": "finish", "id": "job-fin" }))
         .unwrap();
+    for _ in 0..30 {
+        if svc.hex_jobs.lock().unwrap()["job-fin"].is_terminal() {
+            break;
+        }
+        svc.dispatch("hexVoice", &json!({ "action": "wait", "id": "job-fin" }))
+            .unwrap();
+    }
     {
         let jobs = svc.hex_jobs.lock().unwrap();
         let job = &jobs["job-fin"];
@@ -1164,6 +1178,7 @@ fn hex_voice_releases_audio_bytes_on_completion_failure_and_cancellation() {
 #[test]
 fn hex_jobs_account_cache_and_acp_auth_ops_are_bounded() {
     let (_dir, svc) = test_service();
+    use_mock_hex(&svc);
 
     // Bound hex_jobs via dispatch and verify TTL pruning
     for i in 0..(HEX_JOBS_MAX_ENTRIES + 8) {

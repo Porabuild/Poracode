@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use super::CollectorContext;
 
 /// Serve `reply` to every request and keep what was asked.
-pub(super) fn server(
+pub(in crate::native_supervisor) fn server(
     reply: impl Fn(&str) -> (u16, &'static str) + Send + 'static,
 ) -> (String, Arc<Mutex<Vec<String>>>) {
     let socket = TcpListener::bind("127.0.0.1:0").expect("bind");

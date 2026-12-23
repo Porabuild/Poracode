@@ -14,7 +14,7 @@ pub(super) mod local_activity;
 pub mod oauth_providers;
 mod opencode_web;
 #[cfg(test)]
-mod test_server;
+pub(in crate::native_supervisor) mod test_server;
 mod token_file;
 mod wsl_signins;
 pub use wsl_signins::WslSignIns;

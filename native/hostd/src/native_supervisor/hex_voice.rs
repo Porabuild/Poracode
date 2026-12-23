@@ -12,7 +12,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -23,6 +23,9 @@ use serde_json::{Map, Value, json};
 use url::Url;
 use uuid::Uuid;
 
+pub(super) mod lifecycle;
+
+use self::lifecycle::DaemonSlot;
 use super::binary_exec;
 use super::detection::binary::{invalidate_binary_caches, resolve_binary};
 use super::detection_usage::{
@@ -514,6 +517,13 @@ impl HexEngineInstaller {
         }
     }
 
+    fn installing(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .installing
+    }
+
     fn cancel_install(&self) {
         let handle = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -698,6 +708,7 @@ pub(super) struct HexDaemonClient {
     http_agent: ureq::Agent,
     child: Mutex<Option<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
+    closed: AtomicBool,
 }
 
 impl HexDaemonClient {
@@ -768,6 +779,7 @@ impl HexDaemonClient {
             http_agent,
             child: Mutex::new(Some(child)),
             stdin: Mutex::new(stdin),
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -793,6 +805,7 @@ impl HexDaemonClient {
             http_agent,
             child: Mutex::new(None),
             stdin: Mutex::new(None),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -962,7 +975,18 @@ impl HexDaemonClient {
         Ok(transcript.to_owned())
     }
 
+    /// Neither closed by us nor gone on its own.
+    pub(super) fn alive(&self) -> bool {
+        !self.closed.load(Ordering::Acquire)
+            && self.child.lock().is_ok_and(|mut child| {
+                child
+                    .as_mut()
+                    .is_none_or(|child| matches!(child.try_wait(), Ok(None)))
+            })
+    }
+
     pub(super) fn shutdown(&self) {
+        self.closed.store(true, Ordering::Release);
         drop(self.stdin.lock().ok().and_then(|mut s| s.take()));
         if let Ok(mut guard) = self.child.lock()
             && let Some(mut child) = guard.take()
@@ -1059,9 +1083,14 @@ fn parse_prepare_sse_data(payload: &str, on_progress: &mut dyn FnMut(u8)) -> Res
 
 pub(super) struct HexVoiceRuntime {
     installer: HexEngineInstaller,
-    daemon: Mutex<Option<Arc<HexDaemonClient>>>,
+    daemon: Arc<Mutex<DaemonSlot>>,
     job_cv: Arc<Condvar>,
     cancellations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    /// The latest preparation's job id.
+    preparation: Mutex<Option<String>>,
+    listing: AtomicUsize,
+    #[cfg(test)]
+    mock_daemon: Mutex<Option<String>>,
 }
 
 struct CancellationRegistration {
@@ -1100,39 +1129,68 @@ impl HexVoiceRuntime {
     pub(super) fn new(base_dir: &Path) -> Self {
         Self {
             installer: HexEngineInstaller::new(base_dir.join("hex-voice")),
-            daemon: Mutex::new(None),
+            daemon: Arc::default(),
             job_cv: Arc::new(Condvar::new()),
             cancellations: Arc::new(Mutex::new(HashMap::new())),
+            preparation: Mutex::new(None),
+            listing: AtomicUsize::new(0),
+            #[cfg(test)]
+            mock_daemon: Mutex::new(None),
         }
     }
 
     pub(super) fn clean_shutdown(&self) {
         self.installer.cancel_install();
-        if let Ok(mut guard) = self.daemon.lock()
-            && let Some(client) = guard.take()
-        {
-            client.shutdown();
-        }
+        self.close_daemon();
+    }
+
+    #[cfg(test)]
+    pub(super) fn use_mock_daemon(&self, url: &str) {
+        *self.mock_daemon.lock().unwrap_or_else(|p| p.into_inner()) = Some(url.to_owned());
     }
 
     fn ensure_daemon(
         &self,
         search_path_override: Option<&[PathBuf]>,
     ) -> Result<Arc<HexDaemonClient>, &'static str> {
-        let Some(exe) = self.installer.active_executable(search_path_override) else {
-            return Err("unavailable");
+        #[cfg(test)]
+        let mock = self
+            .mock_daemon
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        #[cfg(test)]
+        let exe = match &mock {
+            Some(_) => PathBuf::from("mock-hex"),
+            None => self
+                .installer
+                .active_executable(search_path_override)
+                .ok_or("unavailable")?,
         };
-        let mut guard = self.daemon.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(existing) = guard.as_ref()
+        #[cfg(not(test))]
+        let exe = self
+            .installer
+            .active_executable(search_path_override)
+            .ok_or("unavailable")?;
+        let mut slot = self.daemon.lock().unwrap_or_else(|p| p.into_inner());
+        Self::touch(&mut slot);
+        if let Some(existing) = slot.client.as_ref()
             && existing.executable == exe
+            && existing.alive()
         {
             return Ok(Arc::clone(existing));
         }
-        if let Some(old) = guard.take() {
+        if let Some(old) = slot.client.take() {
             old.shutdown();
         }
+        #[cfg(test)]
+        if let Some(url) = mock {
+            let client = Arc::new(HexDaemonClient::from_mock_endpoint(url, "token".to_owned()));
+            slot.client = Some(Arc::clone(&client));
+            return Ok(client);
+        }
         let client = Arc::new(HexDaemonClient::spawn(&exe).map_err(|_| "unavailable")?);
-        *guard = Some(Arc::clone(&client));
+        slot.client = Some(Arc::clone(&client));
         Ok(client)
     }
 
@@ -1142,6 +1200,19 @@ impl HexVoiceRuntime {
         jobs: &Arc<Mutex<HashMap<String, HexVoiceJob>>>,
         search_path_override: Option<&[PathBuf]>,
     ) -> Result<Value, String> {
+        self.expire_stale_uploads(jobs);
+        let response = self.dispatch(params, jobs, search_path_override);
+        lifecycle::watch(&self.daemon, jobs);
+        response
+    }
+
+    fn dispatch(
+        &self,
+        params: &Value,
+        jobs: &Arc<Mutex<HashMap<String, HexVoiceJob>>>,
+        search_path_override: Option<&[PathBuf]>,
+    ) -> Result<Value, String> {
+        let busy = || self.busy(&jobs.lock().unwrap_or_else(|p| p.into_inner()));
         let Some(action) = params["action"].as_str() else {
             return Ok(json!({ "kind": "error", "code": "invalid_request" }));
         };
@@ -1153,41 +1224,41 @@ impl HexVoiceRuntime {
                     "platform": crate::platform_name(),
                     "arch": crate::arch_name(),
                     "engine": self.installer.snapshot(search_path_override),
-                    "preparation": Value::Null,
+                    "preparation": self.preparation_json(jobs),
                 }
             })),
+            "install" | "remove_engine" | "list" if busy() => {
+                Ok(json!({ "kind": "error", "code": "busy" }))
+            }
             "install" => match self.installer.start_install() {
-                Ok(()) => self.handle(&json!({ "action": "setup" }), jobs, search_path_override),
+                Ok(()) => self.dispatch(&json!({ "action": "setup" }), jobs, search_path_override),
                 Err(code) => Ok(json!({ "kind": "error", "code": code })),
             },
             "cancel_install" => {
                 self.installer.cancel_install();
-                self.handle(&json!({ "action": "setup" }), jobs, search_path_override)
+                self.dispatch(&json!({ "action": "setup" }), jobs, search_path_override)
             }
             "remove_engine" => {
-                if let Ok(mut guard) = self.daemon.lock()
-                    && let Some(client) = guard.take()
-                {
-                    client.shutdown();
-                }
+                self.close_daemon();
                 match self.installer.remove_managed() {
                     Ok(()) => {
-                        self.handle(&json!({ "action": "setup" }), jobs, search_path_override)
+                        self.dispatch(&json!({ "action": "setup" }), jobs, search_path_override)
                     }
                     Err(code) => Ok(json!({ "kind": "error", "code": code })),
                 }
             }
             "list" => {
                 let lang = params["language"].as_str().unwrap_or("en");
-                let Ok(daemon) = self.ensure_daemon(search_path_override) else {
-                    return Ok(json!({ "kind": "catalog", "models": [] }));
-                };
-                match daemon.list_models(Some(lang)) {
-                    Ok(models) => Ok(json!({ "kind": "catalog", "models": models })),
-                    Err(_) => {
-                        if let Ok(mut g) = self.daemon.lock() {
-                            *g = None;
-                        }
+                self.listing.fetch_add(1, Ordering::AcqRel);
+                let listed = self
+                    .ensure_daemon(search_path_override)
+                    .map(|daemon| daemon.list_models(Some(lang)));
+                self.listing.fetch_sub(1, Ordering::AcqRel);
+                match listed {
+                    Err(_) => Ok(json!({ "kind": "catalog", "models": [] })),
+                    Ok(Ok(models)) => Ok(json!({ "kind": "catalog", "models": models })),
+                    Ok(Err(_)) => {
+                        self.close_daemon();
                         Ok(json!({ "kind": "error", "code": "unavailable" }))
                     }
                 }
@@ -1199,60 +1270,15 @@ impl HexVoiceRuntime {
                 if model.trim().is_empty() {
                     return Ok(json!({ "kind": "error", "code": "invalid_request" }));
                 }
-                let Some(cancellation) = self.register_cancellation(id) else {
-                    return Ok(json!({ "kind": "error", "code": "busy" }));
-                };
-                let Ok(daemon) = self.ensure_daemon(search_path_override) else {
-                    return Ok(json!({ "kind": "error", "code": "unavailable" }));
-                };
-                if cancellation.flag.load(Ordering::Acquire) {
-                    return Ok(json!({ "kind": "cancelled" }));
-                }
-                let prepared =
-                    daemon.prepare_model(model, Some(lang), |_| {}, Some(&cancellation.flag));
-                if cancellation.flag.load(Ordering::Acquire) {
-                    return Ok(json!({ "kind": "cancelled" }));
-                }
-                match prepared {
-                    Ok(()) => Ok(json!({
-                        "kind": "job",
-                        "job": { "id": id, "phase": "done", "progress": 100 }
-                    })),
-                    Err(_) => Ok(json!({ "kind": "error", "code": "unavailable" })),
-                }
+                Ok(self.prepare(jobs, id, model, lang, search_path_override))
             }
             "begin" => {
                 let id = params["id"]
                     .as_str()
-                    .ok_or_else(|| "id is required".to_owned())?
-                    .to_owned();
-                let model = params["model"].as_str().unwrap_or("default").to_owned();
-                let language = params["language"].as_str().unwrap_or("en").to_owned();
-                let now = now_ms();
-                let job = HexVoiceJob {
-                    id: id.clone(),
-                    model,
-                    language,
-                    phase: "uploading".to_owned(),
-                    progress: None,
-                    error: None,
-                    audio_bytes: Vec::new(),
-                    transcript: None,
-                    cancelled: false,
-                    updated_at_ms: now,
-                };
-                {
-                    let mut map = jobs.lock().unwrap_or_else(|p| p.into_inner());
-                    if map.contains_key(&id) {
-                        return Ok(json!({ "kind": "error", "code": "invalid_request" }));
-                    }
-                    map.insert(id.clone(), job);
-                    prune_hex_jobs(&mut map, now);
-                }
-                Ok(json!({
-                    "kind": "job",
-                    "job": { "id": id, "phase": "uploading", "supportsWait": true }
-                }))
+                    .ok_or_else(|| "id is required".to_owned())?;
+                let model = params["model"].as_str().unwrap_or("default");
+                let language = params["language"].as_str().unwrap_or("en");
+                Ok(self.begin(jobs, id, model, language, search_path_override))
             }
             "append" => {
                 let id = params["id"].as_str().unwrap_or("");
@@ -1433,8 +1459,10 @@ impl HexVoiceRuntime {
                     flag.store(true, Ordering::Release);
                 }
                 let now = now_ms();
+                let mut running = false;
                 let should_trim = if let Ok(mut map) = jobs.lock() {
                     let freed = if let Some(job) = map.get_mut(id) {
+                        running = !job.is_terminal();
                         job.cancelled = true;
                         job.phase = "cancelled".to_owned();
                         job.updated_at_ms = now;
@@ -1447,6 +1475,10 @@ impl HexVoiceRuntime {
                 } else {
                     false
                 };
+                // Also unblocks a worker waiting on the helper.
+                if running {
+                    self.close_daemon();
+                }
                 self.job_cv.notify_all();
                 if should_trim {
                     crate::allocator::trim_memory();
@@ -1474,6 +1506,10 @@ fn format_job_response(job: &HexVoiceJob) -> Value {
     if job.cancelled {
         return json!({ "kind": "cancelled" });
     }
+    // The wire job has no failed phase.
+    if let Some(code) = &job.error {
+        return json!({ "kind": "error", "code": code });
+    }
     let mut obj = Map::new();
     obj.insert("id".into(), json!(job.id));
     obj.insert("phase".into(), json!(job.phase));
@@ -1482,9 +1518,6 @@ fn format_job_response(job: &HexVoiceJob) -> Value {
     }
     if let Some(ref t) = job.transcript {
         obj.insert("transcript".into(), json!(t));
-    }
-    if let Some(ref e) = job.error {
-        obj.insert("error".into(), json!(e));
     }
     obj.insert("supportsWait".into(), json!(true));
     json!({ "kind": "job", "job": Value::Object(obj) })
@@ -1517,6 +1550,7 @@ fn run_transcription_job(
     if let Err(err) = prep_res {
         drop(wav_bytes);
         crate::allocator::trim_memory();
+        daemon.shutdown();
         if let Ok(mut map) = jobs.lock()
             && let Some(job) = map.get_mut(job_id)
             && !job.cancelled
@@ -1557,6 +1591,9 @@ fn run_transcription_job(
     let trans_res = daemon.transcribe(&model, Some(&language), &wav_bytes);
     drop(wav_bytes);
     crate::allocator::trim_memory();
+    if trans_res.is_err() {
+        daemon.shutdown();
+    }
 
     if let Ok(mut map) = jobs.lock()
         && let Some(job) = map.get_mut(job_id)
