@@ -1191,6 +1191,17 @@ pub(super) fn restricted_codex_overrides(response: &Value) -> Result<Value, Stri
     Ok(Value::Object(overrides))
 }
 
+/// Says what to do about a session another Codex client is writing.
+pub(super) fn codex_open_error(message: String) -> String {
+    if !message
+        .to_ascii_lowercase()
+        .contains("already has an active writer")
+    {
+        return message;
+    }
+    "This Codex session is open in another Codex app (Codex Desktop or the CLI). Close it there and try again.".to_owned()
+}
+
 pub(super) fn open_codex_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
@@ -1343,7 +1354,7 @@ pub(super) fn open_codex_session(
     }
     .map_err(|err| {
         let _ = writer_for_handle.close();
-        err.to_string()
+        codex_open_error(err.to_string())
     })?;
 
     let codex_thread_id = outcome.thread_id;

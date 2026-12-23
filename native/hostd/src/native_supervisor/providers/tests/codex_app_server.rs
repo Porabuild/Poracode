@@ -713,3 +713,13 @@ fn stopping_a_codex_turn_ends_the_terminals_it_started() {
     });
     assert_eq!(ended["params"], json!({"threadId":"t1", "processId":"2"}));
 }
+
+#[test]
+fn resuming_a_session_another_codex_app_holds_says_so() {
+    assert_eq!(
+        codex_open_error("-32000: thread t already has an active writer".to_owned()),
+        "This Codex session is open in another Codex app (Codex Desktop or the CLI). \
+         Close it there and try again."
+    );
+    assert_eq!(codex_open_error("boom".to_owned()), "boom");
+}
