@@ -101,6 +101,34 @@ fn read_message_with_limit<E: From<io::Error>>(
     }
 }
 
+/// Read the next line that can be a JSON-RPC object. Agents and their
+/// wrappers print banners and warnings to stdout, which are skipped.
+pub(super) fn read_object_message<E: From<io::Error>>(
+    reader: &mut impl BufRead,
+    closed: E,
+    malformed: impl FnOnce(String, String) -> E,
+) -> Result<Value, E> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let eof = read_bounded_line(reader, &mut line, MAX_JSON_LINE_BYTES)?;
+        let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+        if String::from_utf8_lossy(&line)
+            .trim_start_matches(blank)
+            .starts_with('{')
+        {
+            let text = std::str::from_utf8(&line)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+                .trim_matches(blank);
+            return serde_json::from_str(text)
+                .map_err(|error| malformed(text.to_owned(), error.to_string()));
+        }
+        if eof {
+            return Err(closed);
+        }
+    }
+}
+
 pub(super) fn read_bounded_line(
     reader: &mut impl BufRead,
     out: &mut Vec<u8>,

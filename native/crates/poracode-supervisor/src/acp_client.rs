@@ -1069,7 +1069,7 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     }
 
     fn read_message(&mut self) -> Result<Value, AcpClientError> {
-        crate::json_lines::read_message(
+        crate::json_lines::read_object_message(
             &mut self.reader,
             AcpClientError::Closed,
             |line, message| AcpClientError::MalformedJson { line, message },
@@ -2399,10 +2399,22 @@ mod tests {
     }
 
     #[test]
+    fn text_an_agent_prints_to_stdout_is_skipped() {
+        let input = format!(
+            "Welcome to the agent!\n\n[warn] slow start\n\u{feff}  {}\n",
+            initialize_response(PROTOCOL_VERSION)
+        );
+        let mut client = client_with_raw_input(&input);
+        client
+            .initialize(&ClientInfo::new("poracode", "0.1.0"))
+            .expect("initialize");
+    }
+
+    #[test]
     fn malformed_json_lines_are_reported_with_the_offending_line() {
-        let mut client = client_with_raw_input("not json\n");
+        let mut client = client_with_raw_input("{not json\n");
         match client.initialize(&ClientInfo::new("poracode", "0.1.0")) {
-            Err(AcpClientError::MalformedJson { line, .. }) => assert_eq!(line, "not json"),
+            Err(AcpClientError::MalformedJson { line, .. }) => assert_eq!(line, "{not json"),
             other => panic!("expected a malformed JSON error, got {other:?}"),
         }
     }
