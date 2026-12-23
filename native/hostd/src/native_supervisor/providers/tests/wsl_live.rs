@@ -238,6 +238,7 @@ fn an_acp_agent_in_the_distribution_uses_host_terminals_and_files() {
             Some(target),
         ),
         auto_approve: false,
+        agent_dirs: &[],
     };
 
     let file = format!("{project}/notes/ü.txt");

@@ -7,16 +7,16 @@ pub(super) struct HostAcpHandler {
     pub(super) terminals: Arc<AcpTerminalRegistry>,
     /// Set per turn: answer plain permission requests without asking.
     pub(super) auto_approve: bool,
+    /// Home-relative folders the provider keeps its own state in.
+    pub(super) agent_dirs: &'static [&'static str],
 }
 
 impl HostAcpHandler {
-    /// The file the agent names, as the host opens it.
-    fn host_path(&self, path: &str) -> Result<String, RpcError> {
-        match &self.terminals.wsl {
-            Some(target) => target
-                .host_path(path)
-                .map_err(|err| RpcError::new(-32602, err)),
-            None => Ok(path.to_owned()),
+    fn workspace(&self) -> AcpWorkspace<'_> {
+        AcpWorkspace {
+            root: &self.terminals.default_cwd,
+            wsl: self.terminals.wsl.as_ref(),
+            agent_dirs: self.agent_dirs,
         }
     }
 }
@@ -94,8 +94,22 @@ impl AcpClientHandler for HostAcpHandler {
             .and_then(Value::as_str)
             .filter(|p| !p.trim().is_empty())
             .ok_or_else(|| RpcError::new(-32602, "fs/read_text_file requires path"))?;
-        let text = std::fs::read_to_string(self.host_path(path_str)?)
-            .map_err(|err| RpcError::new(-32000, format!("failed to read {path_str}: {err}")))?;
+        let workspace = self.workspace();
+        let file = workspace.authorize(path_str, AcpAccess::Read)?;
+        let text = match std::fs::read_to_string(&file.host) {
+            Ok(text) => text,
+            Err(error) => {
+                let missing = fs_error(path_str, &error);
+                let Some(skill) = (missing.code == -32002)
+                    .then(|| workspace.global_skill(path_str))
+                    .flatten()
+                else {
+                    return Err(missing);
+                };
+                let skill = workspace.authorize(&skill, AcpAccess::Read)?;
+                std::fs::read_to_string(skill.host).map_err(|_| missing)?
+            }
+        };
         let line_start = params
             .get("line")
             .and_then(Value::as_u64)
@@ -129,19 +143,33 @@ impl AcpClientHandler for HostAcpHandler {
             .get("content")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new(-32602, "fs/write_text_file requires content"))?;
-        let host = self.host_path(path_str)?;
-        let path = Path::new(&host);
+        let file = self.workspace().authorize(path_str, AcpAccess::Write)?;
+        let path = file.host.as_path();
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             let _ = std::fs::create_dir_all(parent);
         }
-        std::fs::write(path, content)
-            .map_err(|err| RpcError::new(-32000, format!("failed to write {path_str}: {err}")))?;
+        std::fs::write(path, content).map_err(|err| fs_error(path_str, &err))?;
         Ok(json!({}))
     }
 
-    fn terminal_create(&mut self, params: Value) -> Result<Value, RpcError> {
+    fn terminal_create(&mut self, mut params: Value) -> Result<Value, RpcError> {
+        let requested = params["cwd"]
+            .as_str()
+            .filter(|cwd| !cwd.trim().is_empty())
+            .unwrap_or(&self.terminals.default_cwd)
+            .to_owned();
+        let cwd = self
+            .workspace()
+            .authorize(&requested, AcpAccess::Terminal)?;
+        let entry = std::fs::metadata(&cwd.host).map_err(|err| fs_error(&requested, &err))?;
+        if !entry.is_dir() {
+            return Err(refused("ACP terminal cwd is not a directory."));
+        }
+        if let Some(object) = params.as_object_mut() {
+            object.insert("cwd".to_owned(), Value::String(cwd.agent));
+        }
         self.terminals.create(&params)
     }
 
@@ -741,6 +769,7 @@ pub(super) fn open_acp_session(
         broker: Arc::clone(&broker),
         terminals: Arc::clone(&terminals),
         auto_approve: false,
+        agent_dirs: acp_profiles::home_dirs(&config.provider_id),
     };
 
     let init = backend

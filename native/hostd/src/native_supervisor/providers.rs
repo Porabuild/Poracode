@@ -88,6 +88,7 @@ use codex_voice_transcript::CodexVoiceTranscript;
 pub(crate) mod account_support;
 mod acp;
 mod acp_content;
+mod acp_paths;
 mod acp_steering;
 mod acp_terminals;
 mod canonical_mapper;
@@ -133,6 +134,7 @@ mod terminal;
 mod worker;
 
 use acp::*;
+use acp_paths::*;
 use acp_steering::*;
 use acp_terminals::*;
 use canonical_mapper::*;

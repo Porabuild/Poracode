@@ -236,21 +236,5 @@ pub(in crate::native_supervisor) fn deepseek_home_location(location: &Value) -> 
     } else {
         &location["path"]
     };
-    let path = path.as_str().unwrap_or("").replace('\\', "/");
-    let path = path.trim_end_matches('/');
-    let parts: Vec<_> = path.split('/').collect();
-    let drive = parts.first().is_some_and(|part| {
-        part.len() == 2 && part.as_bytes()[0].is_ascii_alphabetic() && part.ends_with(':')
-    });
-    if location["kind"] == "windows" || drive {
-        return drive
-            && parts.len() == 3
-            && parts[1].eq_ignore_ascii_case("Users")
-            && !parts[2].is_empty();
-    }
-    path == "/root"
-        || (parts.len() == 3
-            && parts[0].is_empty()
-            && matches!(parts[1], "home" | "Users")
-            && !parts[2].is_empty())
+    home_directory(path.as_str().unwrap_or(""), location["kind"] == "windows")
 }

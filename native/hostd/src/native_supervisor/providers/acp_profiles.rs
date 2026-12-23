@@ -13,6 +13,14 @@ pub(super) fn mcp(provider_id: &str) -> McpAssumption {
     }
 }
 
+/// Home-relative folders the provider's agent reads and writes through the host.
+pub(super) fn home_dirs(provider_id: &str) -> &'static [&'static str] {
+    match provider_id {
+        "grok" => &[".grok"],
+        _ => &[],
+    }
+}
+
 pub(super) fn modes(manifest_id: &str) -> ModeProfile {
     match manifest_id {
         "commandcode" => super::commandcode_acp::MODES,
