@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use poracode_supervisor::ProviderClass;
+
 use super::super::super::providers::{TerminalStatus, terminal_provider};
 use super::terminal_launch::{FakeCli, start_payload};
 use super::*;
@@ -114,4 +116,52 @@ fn clis_that_work_in_silence_declare_no_fallback() {
         assert_eq!(silence_of(provider), None, "{provider}");
     }
     assert_eq!(silence_of("codex"), Some(Duration::from_secs(2)));
+}
+
+#[test]
+fn a_cli_that_draws_progress_only_for_known_terminals_is_told_it_runs_in_one() {
+    let cli = FakeCli::new(
+        "echo term=%TERM_PROGRAM% >> \"%~f0.args\"",
+        "echo \"term=$TERM_PROGRAM\" >> \"$0.args\"",
+    );
+    let h = Harness::new(Vec::new());
+    let payload = start_payload("t", "grok", json!({}));
+    let plan = RuntimeLaunchPlan {
+        provider_id: "grok".to_owned(),
+        instance_id: None,
+        class: ProviderClass::Class2Native,
+        lane: RuntimeLane::GrokAcp,
+        manifest: Some(AcpProviderManifest {
+            binary: cli.path.to_string_lossy().into_owned(),
+            ..fake_manifest("grok")
+        }),
+    };
+    h.service
+        .start_terminal_session(
+            "t".to_owned(),
+            "session".to_owned(),
+            "grok".to_owned(),
+            json!({}),
+            String::new(),
+            None,
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            80,
+            24,
+            None,
+            Some(plan),
+            None,
+            new_generation(),
+            0,
+            &payload,
+            Default::default(),
+            Default::default(),
+            &Value::Null,
+        )
+        .expect("launch");
+    h.wait_for_event(Duration::from_secs(20), |event| {
+        event["type"] == "thread-exited" && event["threadId"] == "t"
+    })
+    .expect("CLI exit");
+    let recorded = cli.args();
+    assert!(recorded.contains("term=iTerm.app"), "{recorded}");
 }

@@ -17,6 +17,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     wsl_env: None,
     status: TerminalStatus {
         osc: Some(progress_or_spinner),
+        // Grok draws its progress only in terminals it recognizes.
+        announce_iterm2: true,
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
