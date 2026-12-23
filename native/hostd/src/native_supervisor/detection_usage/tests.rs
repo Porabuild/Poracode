@@ -315,6 +315,15 @@ fn test_service_in(path: &Path) -> DetectionUsageService {
     DetectionUsageService::new(path.to_path_buf(), db, events).with_search_path_override(Vec::new())
 }
 
+/// Keeps `getAgentStatuses` from starting a sweep under the test.
+fn mark_discovery_started(svc: &DetectionUsageService, distros: &[&str]) {
+    let mut startup = svc.startup_state.lock().unwrap();
+    startup.native_started = true;
+    startup
+        .wsl_distros
+        .extend(distros.iter().map(|distro| (*distro).to_owned()));
+}
+
 /// Recording is only accepted with a helper that has the model.
 fn use_mock_hex(svc: &DetectionUsageService) {
     let (url, _) = crate::native_supervisor::hex_voice::lifecycle::tests::mock_hex(None);
@@ -1338,7 +1347,7 @@ fn get_agent_statuses_filters_cached_wsl_distros_and_normalizes_legacy_field() {
     });
     write_status_cache_atomic(dir.path(), &[], &[ubuntu_status, legacy_debian_status]);
     svc.preload_caches();
-    svc.discovery_cancelled.store(true, Ordering::Release);
+    mark_discovery_started(&svc, &["Ubuntu", "Debian"]);
 
     let ubuntu_only = svc
         .dispatch("getAgentStatuses", &json!({ "wslDistros": ["Ubuntu"] }))
@@ -1356,6 +1365,41 @@ fn get_agent_statuses_filters_cached_wsl_distros_and_normalizes_legacy_field() {
         .find_cached_status("codex", "wsl", Some("Debian"))
         .expect("legacy normalized debian entry");
     assert_eq!(cached_debian["envDistro"], json!("Debian"));
+}
+
+#[test]
+fn cancelling_discovery_leaves_later_discovery_and_refreshes_running() {
+    let (_dir, svc) = test_service();
+    let svc = Arc::new(svc);
+    let held: Vec<_> = (0..SWEEP_MAX_CONCURRENCY)
+        .map(|_| {
+            svc.probe_slots
+                .acquire(&svc.discovery_cancelled, &svc.discovery_epoch, 0)
+                .expect("probe slot")
+        })
+        .collect();
+    let refreshing = Arc::clone(&svc);
+    let refresh = std::thread::spawn(move || {
+        refreshing.refresh_agent_statuses(&json!({
+            "wslDistros": [],
+            "scope": {"agentKinds": ["claude"], "envs": [{"kind": "native"}]}
+        }))
+    });
+    std::thread::sleep(Duration::from_millis(200));
+
+    svc.cancel_agent_discovery().expect("cancel");
+    drop(held);
+    let refreshed = refresh.join().expect("join").expect("refresh");
+    assert!(
+        refreshed["windows"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["kind"] == "claude")),
+        "{refreshed}"
+    );
+
+    svc.get_agent_statuses(&json!({ "wslDistros": [] }))
+        .expect("statuses");
+    assert!(svc.startup_state.lock().unwrap().native_started);
 }
 
 #[test]
@@ -1381,7 +1425,7 @@ fn get_agent_statuses_preserves_live_status_over_disk_snapshot() {
     let cached = json!({"kind": "claude", "authState": "unknown"});
     write_status_cache_atomic(dir.path(), std::slice::from_ref(&cached), &[]);
     svc.preload_caches();
-    svc.discovery_cancelled.store(true, Ordering::Release);
+    mark_discovery_started(&svc, &["Ubuntu", "Debian"]);
     let live = json!({"kind": "claude", "authState": "authenticated"});
     svc.accepted_statuses.lock().unwrap().0 = vec![live.clone()];
     let response = svc.get_agent_statuses(&json!({"wslDistros": []})).unwrap();

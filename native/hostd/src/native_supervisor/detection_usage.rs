@@ -1310,6 +1310,8 @@ pub struct DetectionUsageService {
     acp_registry_url: String,
     discovery_cancelled: Arc<AtomicBool>,
     discovery_epoch: Arc<AtomicU64>,
+    /// What supersedes a scoped refresh: a full one or shutdown, never cancel.
+    refresh_epoch: AtomicU64,
     startup_state: Arc<Mutex<StartupDiscoveryState>>,
     accepted_statuses: AcceptedStatuses,
     status_cache_complete: Arc<AtomicBool>,
@@ -1364,6 +1366,7 @@ impl DetectionUsageService {
             acp_registry_url: ACP_REGISTRY_URL.to_owned(),
             discovery_cancelled: Arc::new(AtomicBool::new(false)),
             discovery_epoch: Arc::new(AtomicU64::new(0)),
+            refresh_epoch: AtomicU64::new(0),
             startup_state: Arc::new(Mutex::new(StartupDiscoveryState::default())),
             accepted_statuses: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
             status_cache_complete: Arc::new(AtomicBool::new(false)),
@@ -1429,6 +1432,7 @@ impl DetectionUsageService {
     pub fn clean_shutdown(&self) {
         self.discovery_cancelled.store(true, Ordering::Release);
         self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
+        self.refresh_epoch.fetch_add(1, Ordering::SeqCst);
         self.probe_slots.wake_waiters();
         self.usage.clean_shutdown();
         if let Ok(mut ops) = self.acp_auth_ops.lock() {
@@ -1601,46 +1605,42 @@ impl DetectionUsageService {
             })
         };
 
-        let pending_sweep = if !self.discovery_cancelled.load(Ordering::Acquire) {
+        // Cancel reset what has started, so this request can begin it again.
+        let pending_sweep = {
             let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
-            if self.discovery_cancelled.load(Ordering::Acquire) {
-                None
-            } else {
-                let start_native = !startup.native_started;
-                if start_native {
-                    startup.native_started = true;
-                }
-                let new_wsl_distros: Vec<String> = if let Some(ref distros) = wsl_distros {
-                    distros
-                        .iter()
-                        .filter(|d| startup.wsl_distros.insert((*d).clone()))
-                        .cloned()
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-
-                if start_native || !new_wsl_distros.is_empty() {
-                    // Read or bump discovery_epoch under startup_state so concurrent
-                    // getAgentStatuses calls cannot race and abort each other.
-                    let epoch = if start_native {
-                        self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1
-                    } else {
-                        self.discovery_epoch.load(Ordering::Acquire)
-                    };
-                    let sweep_wsl =
-                        if start_native && new_wsl_distros.is_empty() && wsl_distros.is_none() {
-                            None
-                        } else {
-                            Some(new_wsl_distros)
-                        };
-                    Some((start_native, sweep_wsl, epoch))
-                } else {
-                    None
-                }
+            let start_native = !startup.native_started;
+            if start_native {
+                startup.native_started = true;
             }
-        } else {
-            None
+            let new_wsl_distros: Vec<String> = if let Some(ref distros) = wsl_distros {
+                distros
+                    .iter()
+                    .filter(|d| startup.wsl_distros.insert((*d).clone()))
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            if start_native || !new_wsl_distros.is_empty() {
+                self.discovery_cancelled.store(false, Ordering::Release);
+                // Read or bump discovery_epoch under startup_state so concurrent
+                // getAgentStatuses calls cannot race and abort each other.
+                let epoch = if start_native {
+                    self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1
+                } else {
+                    self.discovery_epoch.load(Ordering::Acquire)
+                };
+                let sweep_wsl =
+                    if start_native && new_wsl_distros.is_empty() && wsl_distros.is_none() {
+                        None
+                    } else {
+                        Some(new_wsl_distros)
+                    };
+                Some((start_native, sweep_wsl, epoch))
+            } else {
+                None
+            }
         };
 
         if let Some((start_native, sweep_wsl, epoch)) = pending_sweep {
@@ -1793,11 +1793,20 @@ impl DetectionUsageService {
     fn refresh_agent_statuses(&self, params: &Value) -> Result<Value, String> {
         invalidate_binary_caches();
         let (scope, param_wsl) = Self::parse_refresh_scope(params);
-        self.discovery_cancelled.store(false, Ordering::Release);
+        // Cancel stops full discovery only; a scoped refresh follows an install
+        // or sign-in the user is waiting on.
+        static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
+        let (cancelled, current_epoch): (&AtomicBool, &AtomicU64) = if scope.is_scoped {
+            (&NEVER_CANCELLED, &self.refresh_epoch)
+        } else {
+            (&self.discovery_cancelled, &self.discovery_epoch)
+        };
         let epoch = if scope.is_scoped {
             // Keep in-flight startup discovery sweeps alive across targeted single-card refreshes.
-            self.discovery_epoch.load(Ordering::Acquire)
+            self.refresh_epoch.load(Ordering::Acquire)
         } else {
+            self.discovery_cancelled.store(false, Ordering::Release);
+            self.refresh_epoch.fetch_add(1, Ordering::SeqCst);
             let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
             if scope.include_native {
                 startup.native_started = true;
@@ -1836,8 +1845,8 @@ impl DetectionUsageService {
             &self.db,
             self.settings.as_deref(),
             &self.events,
-            &self.discovery_cancelled,
-            &self.discovery_epoch,
+            cancelled,
+            current_epoch,
             &self.accepted_statuses,
             &self.status_cache_complete,
             &self.sweep_commit_lock,
