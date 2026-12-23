@@ -2353,6 +2353,7 @@ mod gemini_env;
 mod muse_msp;
 mod opencode_transcript;
 mod pi_session;
+mod qwen_task_ends;
 
 #[cfg(unix)]
 mod turns;

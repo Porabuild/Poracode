@@ -27,6 +27,7 @@ fn handler(state: &Path, project: &Path) -> HostAcpHandler {
         normalize_request: None,
         normalize_call: None,
         reply_watch: None,
+        extension: None,
     }
 }
 

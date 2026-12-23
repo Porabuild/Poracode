@@ -27,8 +27,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use poracode_supervisor::acp_client::{
     AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, ClientInfo, ContentBlock,
-    DroppedSessionCheck, EnvVariable, HttpHeader, InitializeResponse, McpServer, PromptResponse,
-    RpcError, SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
+    DroppedSessionCheck, EnvVariable, Extension, HttpHeader, InitializeResponse, McpServer,
+    PromptResponse, RpcError, SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
 };
 use poracode_supervisor::acp_manifest::AcpProviderManifest;
 use poracode_supervisor::antigravity_client::{
@@ -167,6 +167,7 @@ mod pi_extensions;
 mod pipe_io;
 pub(crate) mod profile_launch;
 mod qwen_acp_shape;
+mod qwen_acp_tasks;
 mod request_broker;
 mod sdk_runtime;
 pub(crate) mod session_import;

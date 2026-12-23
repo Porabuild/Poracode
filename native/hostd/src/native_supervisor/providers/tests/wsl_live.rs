@@ -244,6 +244,7 @@ fn an_acp_agent_in_the_distribution_uses_host_terminals_and_files() {
         normalize_request: None,
         normalize_call: None,
         reply_watch: None,
+        extension: None,
     };
 
     let file = format!("{project}/notes/ü.txt");

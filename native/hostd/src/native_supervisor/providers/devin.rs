@@ -197,6 +197,7 @@ pub(super) fn open_devin_session(
         normalize_request: None,
         normalize_call: None,
         reply_watch: None,
+        extension: None,
     }));
     let init = client
         .initialize(&config.client_name, &config.client_version)
@@ -801,6 +802,7 @@ mod tests {
             normalize_request: None,
             normalize_call: None,
             reply_watch: None,
+            extension: None,
         });
         let request = json!({
             "toolCall": {"toolCallId":"call", "title":"Run tests", "kind":"execute"},

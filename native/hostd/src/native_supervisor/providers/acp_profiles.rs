@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use poracode_supervisor::acp_client::{DroppedSessionCheck, SessionUpdate};
+use poracode_supervisor::acp_client::{DroppedSessionCheck, Extension, SessionUpdate};
+use serde_json::Value;
 
 use super::ProviderEventSink;
 use super::acp_config_options::FastBinding;
@@ -192,6 +193,27 @@ pub(super) fn config_options(provider_id: &str) -> Option<fn(&mut serde_json::Va
     }
 }
 
+/// Reads an agent's messages outside the protocol.
+pub(super) trait ExtensionReader: Send {
+    fn notification(&mut self, method: &str, params: &Value) -> Extension;
+    fn response(&mut self, method: &str, outcome: Result<Value, String>) -> Extension;
+}
+
+/// What an agent with messages of its own needs: the `_meta` of `initialize`
+/// that turns them on, their reader, and the update shape that shares its state.
+pub(super) struct Extensions {
+    pub(super) initialize_meta: Value,
+    pub(super) reader: Box<dyn ExtensionReader>,
+    pub(super) shape: UpdateShape,
+}
+
+pub(super) fn extensions(provider_id: &str) -> Option<Extensions> {
+    match provider_id {
+        "qwen" => Some(super::qwen_acp_tasks::extensions()),
+        _ => None,
+    }
+}
+
 /// Rewrites the session's updates before anything reads them; `false` drops
 /// one.
 pub(super) type UpdateShape =
@@ -224,10 +246,6 @@ pub(super) fn update_shape(
         }
         "kimi" => {
             let mut shape = super::kimi_acp::Shape::default();
-            Some(Box::new(move |update| shape.update(&mut update.payload)))
-        }
-        "qwen" => {
-            let mut shape = super::qwen_acp_shape::Shape::default();
             Some(Box::new(move |update| shape.update(&mut update.payload)))
         }
         "grok" => {

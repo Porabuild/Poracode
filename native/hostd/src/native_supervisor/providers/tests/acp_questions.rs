@@ -61,6 +61,7 @@ impl Asking {
             normalize_request: None,
             normalize_call: None,
             reply_watch: None,
+            extension: None,
         };
         Self {
             _dir: dir,
