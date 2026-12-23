@@ -313,11 +313,14 @@ impl NativeSupervisor {
         sidecar_cfg.data_dir = Some(base_dir.clone());
         detection_usage.sidecar_config = Some(sidecar_cfg.clone());
         let sidecar = Arc::new(SidecarManager::new(sidecar_cfg));
-        let executor = Arc::new(ProviderExecutor::new(
-            Arc::clone(&execd),
-            Arc::clone(&sidecar),
-            Arc::clone(&dispatcher),
-        ));
+        let executor = Arc::new(
+            ProviderExecutor::new(
+                Arc::clone(&execd),
+                Arc::clone(&sidecar),
+                Arc::clone(&dispatcher),
+            )
+            .with_diagnostics(detection_usage.diagnostics_source()),
+        );
         let subagent_runs = Arc::new(subagent_runs::SubagentRuns::new(
             Arc::clone(terminal.subagent_registry()),
             Arc::clone(&executor),

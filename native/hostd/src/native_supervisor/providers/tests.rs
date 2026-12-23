@@ -2348,6 +2348,7 @@ mod acp_tool_calls;
 mod acp_turn_hold;
 mod codex_app_server;
 mod commandcode_steps;
+mod devin_diagnostics;
 mod fx_acp;
 mod gemini_env;
 mod muse_msp;

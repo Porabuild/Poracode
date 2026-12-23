@@ -79,8 +79,8 @@ pub use codex_client::{
 };
 pub use devin_client::{
     DEVIN_PROTOCOL_VERSION, DevinClient, DevinClientError, DevinEvent, DevinInitialize,
-    DevinRpcError, DevinSession, DevinStartSession, DevinStreamError, DevinToolCallPhase,
-    DevinToolCallUpdate, DevinTurnCompletion, DevinTurnStatus,
+    DevinRequestError, DevinRpcError, DevinSession, DevinStartSession, DevinStreamError,
+    DevinToolCallPhase, DevinToolCallUpdate, DevinTurnCompletion, DevinTurnStatus,
 };
 pub use dispatcher::{
     DispatcherError, ProviderClass, ProviderRuntimeDispatcher, RuntimeLane, RuntimeLaunchPlan,

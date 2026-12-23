@@ -131,6 +131,7 @@ mod deepseek;
 mod deepseek_model_providers;
 mod devin;
 mod devin_acp_shape;
+mod devin_diagnostics;
 mod devin_profile;
 mod devin_steering;
 mod fx_account;
@@ -777,6 +778,8 @@ pub struct ProviderExecutor {
     active_sessions: Mutex<Vec<ActiveProviderSession>>,
     /// Directory and cancel flag of each utility run in flight.
     one_shots: Mutex<Vec<(String, Weak<AtomicBool>)>>,
+    /// The editor's diagnostics, for the agents that ask the host for them.
+    diagnostics: Option<super::lsp::diagnostics::Source>,
     disposed: AtomicBool,
 }
 
@@ -793,8 +796,16 @@ impl ProviderExecutor {
             dispatcher,
             active_sessions: Mutex::new(Vec::new()),
             one_shots: Mutex::new(Vec::new()),
+            diagnostics: None,
             disposed: AtomicBool::new(false),
         }
+    }
+
+    /// Serve sessions' diagnostics requests from `source`.
+    #[must_use]
+    pub(crate) fn with_diagnostics(mut self, source: super::lsp::diagnostics::Source) -> Self {
+        self.diagnostics = Some(source);
+        self
     }
 
     /// Borrow the underlying [`ExecdClient`].
@@ -872,7 +883,9 @@ impl ProviderExecutor {
                 open_acp_session(&self.execd, plan.lane, None, &config, sink)?
             }
             RuntimeLane::GrokAcp => open_acp_session(&self.execd, plan.lane, None, &config, sink)?,
-            RuntimeLane::DevinAcp => open_devin_session(&self.execd, &config, sink)?,
+            RuntimeLane::DevinAcp => {
+                open_devin_session(&self.execd, &config, self.diagnostics.clone(), sink)?
+            }
             RuntimeLane::CodexJsonRpc => open_codex_session(&self.execd, &config, sink)?,
             RuntimeLane::OpenCodeHttpSse => open_opencode_session(&self.execd, &config, sink)?,
             RuntimeLane::MuseMsp => open_muse_session(&self.execd, &config, sink)?,

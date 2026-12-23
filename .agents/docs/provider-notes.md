@@ -310,6 +310,11 @@ while a prompt runs and rows close with their turn, so a background sub-agent
 that reports later has no card left to fill. Gap: the parallel-launch hold,
 message splitting and `goalPauseInterruptsTurn` described below are not ported.
 
+The Rust host answers `_cognition.ai/request_diagnostics` from the language
+servers it runs for the session's project (`providers/devin_diagnostics.rs`,
+`lsp/diagnostics.rs`). With no diagnostics source it declines the method, so the
+agent is not told that the project has no findings.
+
 - Exec input streams after the call opens, and commands run in Poracode-hosted
   terminals without content references; the adapter declares
   `attribute-on-create` correlation and annotates its `Exited with code N`

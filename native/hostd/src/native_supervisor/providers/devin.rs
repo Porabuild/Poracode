@@ -1,5 +1,6 @@
 //! Devin sessions.
 
+use super::super::lsp::diagnostics::Snapshot;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -166,6 +167,7 @@ pub(super) fn configure_devin_session<R: Read, W: Write>(
 pub(super) fn open_devin_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
+    diagnostics: Option<super::super::lsp::diagnostics::Source>,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
     let user_mcp = acp_user_mcp_servers(&config.user_mcp_servers)?;
@@ -187,7 +189,15 @@ pub(super) fn open_devin_session(
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
     let terminals = AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd, config.wsl.clone());
     let call_args = super::acp_permissions::ReportedArgs::default();
-    client.set_request_handler(permission_requests(HostAcpHandler {
+    // Bound to the launch's project: an agent asks about its own checkout only.
+    let diagnostics = diagnostics.map(|source| {
+        let location = config.extra["projectLocation"].clone();
+        move || source(&location)
+    });
+    if diagnostics.is_some() {
+        client.set_capability_meta(devin_diagnostics::capability_meta());
+    }
+    let handler = HostAcpHandler {
         services: AcpClientCapabilities::all(),
         broker: Arc::clone(&broker),
         terminals: Arc::clone(&terminals),
@@ -197,7 +207,8 @@ pub(super) fn open_devin_session(
         normalize_request: None,
         normalize_call: None,
         reply_watch: None,
-    }));
+    };
+    client.set_request_handler(agent_requests(handler, diagnostics));
     let init = client
         .initialize(&config.client_name, &config.client_version)
         .map_err(|err| {
@@ -591,13 +602,19 @@ fn shared_update(session_id: &str, event: &DevinEvent) -> Option<SessionUpdate> 
     })
 }
 
-/// Devin asks before it runs a tool in every mode but bypass; the user
-/// answers on the same card as for other ACP sessions.
-fn permission_requests(mut handler: HostAcpHandler) -> DevinRequestHandler {
-    Box::new(move |method, params| {
-        (method == "session/request_permission")
-            .then(|| handler.request_permission(params.clone()).ok())
-            .flatten()
+/// The requests Devin makes of the host. It asks before it runs a tool in
+/// every mode but bypass, answered on the same card as for other ACP sessions,
+/// and pulls the editor's diagnostics when the host offers them.
+fn agent_requests(
+    mut handler: HostAcpHandler,
+    diagnostics: Option<impl Fn() -> Option<Snapshot> + Send + 'static>,
+) -> DevinRequestHandler {
+    Box::new(move |method, params| match method {
+        "session/request_permission" => handler.request_permission(params.clone()).ok().map(Ok),
+        devin_diagnostics::METHOD => {
+            devin_diagnostics::answer(params, diagnostics.as_ref().map(|read| || read()))
+        }
+        _ => None,
     })
 }
 
@@ -789,7 +806,7 @@ mod tests {
             super::super::super::execd_client::ExecdClientConfig::direct_only(state.path()),
         )
         .expect("execd");
-        let mut handler = permission_requests(HostAcpHandler {
+        let handler = HostAcpHandler {
             broker: Arc::clone(&broker),
             services: AcpClientCapabilities::all(),
             terminals: AcpTerminalRegistry::new(Arc::new(execd), ".", None),
@@ -801,7 +818,8 @@ mod tests {
             normalize_request: None,
             normalize_call: None,
             reply_watch: None,
-        });
+        };
+        let mut handler = agent_requests(handler, None::<fn() -> Option<Snapshot>>);
         let request = json!({
             "toolCall": {"toolCallId":"call", "title":"Run tests", "kind":"execute"},
             "options": [{"optionId":"allow", "name":"Allow", "kind":"allow_once"}],
@@ -821,7 +839,9 @@ mod tests {
             .expect("resolve");
         assert_eq!(
             answer.join().expect("handler"),
-            Some(json!({"outcome":{"outcome":"selected","optionId":"allow"}}))
+            Some(Ok(
+                json!({"outcome":{"outcome":"selected","optionId":"allow"}})
+            ))
         );
     }
 

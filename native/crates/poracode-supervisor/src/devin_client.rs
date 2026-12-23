@@ -290,9 +290,19 @@ impl From<io::Error> for DevinClientError {
     }
 }
 
+/// A served request this client refuses to answer with a result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevinRequestError {
+    /// JSON-RPC error code.
+    pub code: i64,
+    /// What the agent is told.
+    pub message: String,
+}
+
 /// Answers a request the agent makes of this client; `None` for a method it
 /// does not serve.
-pub type DevinRequestHandler = Box<dyn FnMut(&str, &Value) -> Option<Value> + Send>;
+pub type DevinRequestHandler =
+    Box<dyn FnMut(&str, &Value) -> Option<Result<Value, DevinRequestError>> + Send>;
 
 /// A blocking Devin JSONL client over a [`Read`]/[`Write`] pair.
 pub struct DevinClient<R, W> {
@@ -300,6 +310,7 @@ pub struct DevinClient<R, W> {
     writer: W,
     next_id: u64,
     request_handler: Option<DevinRequestHandler>,
+    capability_meta: Option<Value>,
     oob_waiters: crate::json_lines::OobResponseWaiters,
 }
 
@@ -311,6 +322,7 @@ impl<R: Read, W: Write> DevinClient<R, W> {
             writer,
             next_id: 1,
             request_handler: None,
+            capability_meta: None,
             oob_waiters: Default::default(),
         }
     }
@@ -323,6 +335,12 @@ impl<R: Read, W: Write> DevinClient<R, W> {
     /// Serve the agent's own requests; without this every one is refused.
     pub fn set_request_handler(&mut self, handler: DevinRequestHandler) {
         self.request_handler = Some(handler);
+    }
+
+    /// Vendor capabilities to advertise in `clientCapabilities._meta`; set
+    /// before [`Self::initialize`], and only for what the handler serves.
+    pub fn set_capability_meta(&mut self, meta: Value) {
+        self.capability_meta = Some(meta);
     }
 
     /// The writer side, for tests and diagnostics.
@@ -339,14 +357,18 @@ impl<R: Read, W: Write> DevinClient<R, W> {
         if client_name.trim().is_empty() || client_version.trim().is_empty() {
             return Err(invalid("Devin client name and version must not be empty"));
         }
+        let mut capabilities = json!({
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false
+        });
+        if let Some(meta) = &self.capability_meta {
+            capabilities["_meta"] = meta.clone();
+        }
         let result = self.request(
             "initialize",
             json!({
                 "protocolVersion": DEVIN_PROTOCOL_VERSION,
-                "clientCapabilities": {
-                    "fs": { "readTextFile": false, "writeTextFile": false },
-                    "terminal": false
-                },
+                "clientCapabilities": capabilities,
                 "clientInfo": { "name": client_name, "version": client_version }
             }),
         )?;
@@ -770,7 +792,12 @@ impl<R: Read, W: Write> DevinClient<R, W> {
     ) -> Result<(), DevinClientError> {
         let handler = self.request_handler.as_mut();
         let message = match handler.and_then(|handler| handler(method, params)) {
-            Some(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Some(Ok(result)) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Some(Err(error)) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": error.code, "message": error.message }
+            }),
             None => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -1083,7 +1110,7 @@ mod tests {
         ]);
         client.set_request_handler(Box::new(|method, params| {
             (method == "session/request_permission")
-                .then(|| json!({ "asked": params["sessionId"] }))
+                .then(|| Ok(json!({ "asked": params["sessionId"] })))
         }));
         client
             .send_prompt("session-1", "hello", &mut |_| {})
