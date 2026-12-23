@@ -98,6 +98,7 @@ mod codex_voice;
 mod deepseek;
 mod deepseek_model_providers;
 mod devin;
+mod devin_steering;
 mod fx_account;
 mod gemini_account;
 mod kimi_account;
@@ -107,8 +108,11 @@ mod muse;
 mod opencode;
 mod opencode_account;
 mod opencode_children;
+mod opencode_context;
 mod opencode_goals;
 mod opencode_packages;
+mod opencode_rows;
+mod opencode_subagents;
 mod pi;
 mod pipe_io;
 mod request_broker;
@@ -128,12 +132,16 @@ pub(crate) use codex::*;
 use codex_voice::*;
 use deepseek::*;
 use devin::*;
+use devin_steering::*;
 pub(crate) use mcp_config::*;
 pub(crate) use mcp_delivery::unreachable_in_wsl;
 use muse::*;
 use opencode::*;
 use opencode_children::*;
+use opencode_context::*;
 use opencode_goals::*;
+use opencode_rows::*;
+use opencode_subagents::*;
 use pi::*;
 pub use pipe_io::*;
 use request_broker::*;
@@ -470,6 +478,10 @@ pub trait ProviderSessionHandle: Send + Sync {
 
     /// Runtime lane serving this session.
     fn lane(&self) -> RuntimeLane;
+
+    /// Finishes the rows that would otherwise stay open after the session is
+    /// gone. Called while the host still accepts its events, before `close`.
+    fn settle_open_rows(&self) {}
 
     /// Enqueue or send a user prompt for `turn_id`.
     fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String>;

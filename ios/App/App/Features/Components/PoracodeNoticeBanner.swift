@@ -28,9 +28,11 @@ enum PoracodeNoticeTone {
 /// individually reachable to VoiceOver.
 struct PoracodeNoticeBanner: View {
   let message: String
+  var messageIdentifier: String? = nil
   var systemImage: String? = nil
   var tone: PoracodeNoticeTone = .neutral
   var actionTitle: String? = nil
+  var actionIdentifier: String? = nil
   var action: (() -> Void)? = nil
   var dismissLabel: String = StateViewStrings.dismiss
   var onDismiss: (() -> Void)? = nil
@@ -47,12 +49,14 @@ struct PoracodeNoticeBanner: View {
         .foregroundStyle(.primary)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier(messageIdentifier ?? "")
 
       if let actionTitle, let action {
         Button(actionTitle, action: action)
           .font(.footnote.weight(.medium))
           .poracodeSurfaceButtonStyle()
           .controlSize(.small)
+          .accessibilityIdentifier(actionIdentifier ?? "")
       }
 
       if let onDismiss {

@@ -444,6 +444,60 @@ fn a_stopped_turn_still_reports_its_end() {
 }
 
 #[test]
+fn an_agent_finishes_its_open_rows_however_the_session_ends() {
+    type End = fn(&Harness);
+    let ends: [(&str, End); 4] = [
+        ("close", |h| {
+            h.service
+                .dispatch("closeThread", &json!({"threadId":"t"}))
+                .expect("close");
+        }),
+        ("stop", |h| interrupt(h, "t")),
+        ("reset", |h| h.service.reset_sessions()),
+        ("shutdown", |h| h.service.clean_shutdown()),
+    ];
+    for (name, end) in ends {
+        let h = harness();
+        {
+            let mut state = lock_unpoisoned(&h.backend.next_state);
+            state.open_row = true;
+            state.stop_retires_session = true;
+        }
+        chat(&h, "t");
+        h.drain_events();
+        end(&h);
+        assert!(!live(&h, "t"), "{name}");
+        let settled = h
+            .drain_events()
+            .iter()
+            .filter(|event| event.to_string().contains("open-row"))
+            .count();
+        assert_eq!(settled, 1, "{name}");
+    }
+}
+
+#[test]
+fn a_late_stop_leaves_the_replacement_session_alone() {
+    let h = harness();
+    lock_unpoisoned(&h.backend.next_state).open_row = true;
+    chat(&h, "t");
+    let stopped = lock_unpoisoned(&h.service.inner.state).sessions["t"].generation;
+    h.service
+        .dispatch("closeThread", &json!({"threadId":"t"}))
+        .expect("close");
+    chat(&h, "t");
+    h.drain_events();
+
+    h.service.inner.close_stopped_session("t", stopped);
+    assert!(live(&h, "t"));
+    assert!(
+        !h.drain_events()
+            .iter()
+            .any(|event| event.to_string().contains("open-row"))
+    );
+}
+
+#[test]
 fn a_stop_that_retires_the_provider_keeps_the_queue_usable() {
     let h = harness();
     lock_unpoisoned(&h.backend.next_state).stop_retires_session = true;

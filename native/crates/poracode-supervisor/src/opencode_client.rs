@@ -315,6 +315,16 @@ impl OpenCodeClient {
         Ok(())
     }
 
+    /// List the models the server offers in a project directory.
+    pub fn list_models(&self, directory: &str) -> Result<Value, OpenCodeClientError> {
+        let path = format!(
+            "/api/model?location%5Bdirectory%5D={}",
+            encode_path_segment(directory)
+        );
+        self.request_json("GET", &path, None)?
+            .ok_or_else(|| invalid("model catalog is empty"))
+    }
+
     /// List commands registered for the session's project directory.
     pub fn list_commands(&self, directory: &str) -> Result<Value, OpenCodeClientError> {
         let path = format!(

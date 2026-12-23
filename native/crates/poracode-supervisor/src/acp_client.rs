@@ -1063,11 +1063,7 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     }
 
     fn send_message(&mut self, message: &Value) -> Result<(), AcpClientError> {
-        serde_json::to_writer(&mut self.writer, message).map_err(|error| {
-            AcpClientError::InvalidMessage(format!("could not encode JSON-RPC message: {error}"))
-        })?;
-        self.writer.write_all(b"\n")?;
-        self.writer.flush()?;
+        crate::json_lines::write_message(&mut self.writer, message)?;
         Ok(())
     }
 

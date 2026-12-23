@@ -1316,38 +1316,30 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     revealAndOpenSettingsRow("native-e2e.settings.desktop")
     try await selectDesktop("Native E2E Collision Host B")
 
-    let devicesRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Devices")).firstMatch
-    for _ in 0..<5 where !devicesRow.isHittable { app.swipeUp() }
-    XCTAssertTrue(devicesRow.isHittable)
-    try await tapNativeToolbarActionAfterDisplayTransition(devicesRow)
-    XCTAssertTrue(app.navigationBars["Devices"].waitForExistence(timeout: 8))
-    utilityProof("desktop-devices-screen")
-    tapNativeSettingsBack(from: "Devices", to: "Desktop Settings")
+    // e172863c9f moved device statistics into Profile and replaced the
+    // Integrations index with direct Skills and MCP rows.
+    revealAndOpenSettingsRow("native-e2e.settings.profile")
+    XCTAssertTrue(app.navigationBars["Profile"].waitForExistence(timeout: 8))
+    utilityProof("desktop-profile-screen")
+    tapNativeSettingsBack(from: "Profile", to: "Desktop Settings")
 
-    revealAndOpenSettingsRow("native-e2e.settings.integrations")
-    let skillsLink = app.buttons["native-e2e.integrations.skills"].firstMatch
-    let mcpLink = app.buttons["native-e2e.integrations.mcp"].firstMatch
-    XCTAssertTrue(skillsLink.waitForExistence(timeout: 8))
-    XCTAssertTrue(mcpLink.exists)
-    try await assertNativeDuoDisplayTransitions("integrations-index", content: skillsLink, availableAction: mcpLink) { _ in
-      XCTAssertTrue(skillsLink.exists && mcpLink.exists)
-    }
-    utilityProof("desktop-integrations-index")
-
-    try await tapNativeToolbarActionAfterDisplayTransition(skillsLink)
+    revealAndOpenSettingsRow("native-e2e.settings.skills")
     let marketplace = app.buttons["Marketplace"].firstMatch
     XCTAssertTrue(marketplace.waitForExistence(timeout: 8))
+    try await assertNativeDuoDisplayTransitions("skills-settings", content: marketplace, availableAction: marketplace) { _ in
+      XCTAssertTrue(marketplace.exists)
+    }
+    utilityProof("desktop-skills")
     try await tapNativeToolbarActionAfterDisplayTransition(marketplace)
     XCTAssertTrue(app.searchFields["Search marketplace"].waitForExistence(timeout: 8))
-    utilityProof("desktop-integrations-skills-marketplace")
-    tapNativeSettingsBack(from: "Skills", to: "Settings Integrations")
+    utilityProof("desktop-skills-marketplace")
+    tapNativeSettingsBack(from: "Skills", to: "Desktop Settings")
 
-    XCTAssertTrue(mcpLink.waitForExistence(timeout: 8))
-    try await tapNativeToolbarActionAfterDisplayTransition(mcpLink)
-    XCTAssertTrue(app.buttons["Workspace"].waitForExistence(timeout: 8))
-    utilityProof("desktop-integrations-mcp")
-    tapNativeSettingsBack(from: "MCP Servers", to: "Settings Integrations")
-    tapNativeSettingsBack(from: "Settings Integrations", to: "Desktop Settings")
+    revealAndOpenSettingsRow("native-e2e.settings.global-mcp")
+    XCTAssertTrue(app.navigationBars["MCP Servers"].waitForExistence(timeout: 8))
+    XCTAssertTrue(app.buttons["native-e2e.global-mcp.add"].waitForExistence(timeout: 8))
+    utilityProof("desktop-mcp")
+    tapNativeSettingsBack(from: "MCP Servers", to: "Desktop Settings")
     tapNativeSettingsBack(from: "Desktop Settings", to: "Settings")
     tapNativeSettingsBack(from: "Settings", to: "More")
 
@@ -1672,26 +1664,26 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     let primaryWritesBeforeSettings = try await journalCount(hostID: "primary", operationID: settingsWrite)
     let collisionWritesBeforeSettings = try await journalCount(hostID: "collision-b", operationID: settingsWrite)
     try openNativeSettings()
-    for _ in 0..<5 where !localMode.isHittable { app.swipeUp() }
+    // bc6336424a moved this device's Create PR action into Desktop Settings > Git.
+    // It stays device-local: changing it must neither write to nor dirty a desktop.
+    revealAndOpenSettingsRow("native-e2e.settings.desktop")
+    try await selectDesktop("Native E2E Collision Host B")
+    revealAndOpenSettingsRow("native-e2e.settings.git")
+    XCTAssertTrue(mergeMethod.waitForExistence(timeout: 10))
     XCTAssertTrue(localMode.isHittable)
-    XCTAssertFalse(mergeMethod.exists)
+    let save = app.buttons["native-e2e.settings.document.save"].firstMatch
+    XCTAssertFalse(save.isEnabled)
     let localSelection = localMode.label.contains("Auto-generate") ? "Open dialog" : "Auto-generate"
     try await tapNativeToolbarActionAfterDisplayTransition(localMode)
     try await tapNativeToolbarActionAfterDisplayTransition(app.buttons[localSelection].firstMatch)
     try await poll { localMode.label.contains(localSelection) }
+    XCTAssertFalse(save.isEnabled, "A device preference must not dirty the desktop document")
     let primaryWritesAfterLocal = try await journalCount(hostID: "primary", operationID: settingsWrite)
     let collisionWritesAfterLocal = try await journalCount(hostID: "collision-b", operationID: settingsWrite)
     XCTAssertEqual(primaryWritesAfterLocal, primaryWritesBeforeSettings)
     XCTAssertEqual(collisionWritesAfterLocal, collisionWritesBeforeSettings)
     utilityProof("device-git-create-pr-mode")
 
-    revealAndOpenSettingsRow("native-e2e.settings.desktop")
-    try await selectDesktop("Native E2E Collision Host B")
-    revealAndOpenSettingsRow("native-e2e.settings.git")
-    XCTAssertTrue(mergeMethod.waitForExistence(timeout: 10))
-    XCTAssertFalse(localMode.exists)
-    let save = app.buttons["native-e2e.settings.document.save"].firstMatch
-    XCTAssertFalse(save.isEnabled)
     try await tapNativeToolbarActionAfterDisplayTransition(mergeMethod)
     try await tapNativeToolbarActionAfterDisplayTransition(app.buttons["Rebase"].firstMatch)
     try await poll { save.isEnabled }
@@ -1852,6 +1844,7 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     if !homeMoreButton.isHittable { app.buttons["native-e2e.sidebar-toggle"].tap() }
     homeMoreButton.tap()
     app.buttons["Settings"].tap()
+    revealAndOpenSettingsRow("native-e2e.settings.desktop")
     let crews = app.buttons["native-e2e.settings.crews"]
     for _ in 0..<4 { if crews.isHittable { break }; app.swipeUp() }
     XCTAssertTrue(crews.isHittable)
@@ -1886,7 +1879,8 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     saved.tap()
     app.buttons["native-e2e.crew.role.sidekick"].tap()
     XCTAssertEqual(brief.value as? String, "Check the UI and retain this instruction")
-    XCTAssertTrue(parallel.label.contains("2"))
+    // The Lead + Sidekick template starts at two.
+    try await poll { parallel.label.contains("3") }
     let proof = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     proof.name = "saved-crew-native-role-editor"; proof.lifetime = .keepAlways; add(proof)
     app.navigationBars["Sidekick"].buttons.element(boundBy: 0).tap()
@@ -2743,7 +2737,8 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     prompt.tap()
     let draft = "Draft follows display changes"
     prompt.typeText(draft)
-    XCTAssertEqual(prompt.value as? String, draft)
+    // Typing returns before the last characters reach the accessibility value.
+    try await poll { prompt.value as? String == draft }
     try await rotateIPadJourney(to: .landscapeLeft)
     XCTAssertTrue(prompt.waitForExistence(timeout: 10))
     XCTAssertEqual(prompt.value as? String, draft)
@@ -2774,7 +2769,7 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     prompt.tap()
     let text = "Keep these composer choices"
     prompt.typeText(text)
-    XCTAssertEqual(prompt.value as? String, text)
+    try await poll { prompt.value as? String == text }
     let closeComposer = app.buttons["native-e2e.new-thread-close"]
     XCTAssertTrue(closeComposer.isHittable)
     XCTAssertLessThanOrEqual(closeComposer.frame.maxY, prompt.frame.minY,
@@ -2803,7 +2798,7 @@ final class NativeFamilyJourneyUITests: XCTestCase {
       let fast = app.buttons["native-e2e.composer.fast"]
       if fast.value as? String != "On" { fast.tap() }
       app.buttons["native-e2e.composer.permissions"].tap()
-      app.buttons["Full access"].firstMatch.tap()
+      app.buttons["Trusted"].firstMatch.tap()
     } else {
       XCTAssertTrue(combined.isHittable)
       combined.tap()
@@ -2816,7 +2811,12 @@ final class NativeFamilyJourneyUITests: XCTestCase {
         fast.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
       }
       XCTAssertEqual(fast.value as? String, "1")
-      app.buttons["Full access"].firstMatch.tap()
+      let trusted = app.switches["Trusted"].firstMatch
+      XCTAssertTrue(trusted.waitForExistence(timeout: 5))
+      if trusted.value as? String == "1" {
+        trusted.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+      }
+      XCTAssertEqual(trusted.value as? String, "0")
       app.buttons["Done"].tap()
     }
     try await assertNewThreadSelections()
@@ -3006,7 +3006,7 @@ final class NativeFamilyJourneyUITests: XCTestCase {
       let combined = self.app.buttons["native-e2e.composer-selectors.combined"]
       if combined.exists && combined.isHittable {
         let value = combined.value as? String ?? ""
-        return ["High", "128K", "Fast", "Full access"].allSatisfy(value.contains) && !value.contains("Fast:")
+        return ["High", "128K", "Fast", "Ask When Needed"].allSatisfy(value.contains) && !value.contains("Fast:")
       }
       let effort = self.app.buttons["native-e2e.composer.effort"]
       let fast = self.app.buttons["native-e2e.composer.fast"]
@@ -3015,7 +3015,7 @@ final class NativeFamilyJourneyUITests: XCTestCase {
         permissions.exists, permissions.isHittable else { return false }
       return (effort.value as? String)?.contains("High") == true
         && (fast.value as? String) == "On"
-        && (permissions.value as? String) == "Full access"
+        && (permissions.value as? String) == "Ask When Needed"
     }
   }
 
@@ -3558,13 +3558,16 @@ final class NativeFamilyJourneyUITests: XCTestCase {
 
     _ = try await control(path: "/v1/checkpoints/project-actions-desktop-edit", method: "POST")
     let name = app.textFields["native-e2e.project-actions.new-name"]
-    XCTAssertTrue(name.waitForExistence(timeout: 5)); name.tap(); name.typeText("New fixture action")
+    let save = app.descendants(matching: .any).matching(identifier: "native-e2e.project-actions.save").firstMatch
+    XCTAssertTrue(name.waitForExistence(timeout: 5))
+    XCTAssertFalse(save.isEnabled, "Save stays disabled with nothing to save")
+    name.tap(); name.typeText("New fixture action")
     let command = app.descendants(matching: .any).matching(identifier: "native-e2e.project-actions.new-command").firstMatch
     let value = "printf 'fixture only'"
     command.tap(); command.typeText(value)
     XCTAssertTrue(app.keyboards.firstMatch.exists)
-    let save = app.descendants(matching: .any).matching(identifier: "native-e2e.project-actions.save").firstMatch
-    XCTAssertFalse(save.isEnabled)
+    // bc6336424a: Save also accepts a complete new action that was not added yet.
+    XCTAssertTrue(save.isEnabled)
     let add = app.descendants(matching: .any).matching(identifier: "native-e2e.project-actions.add").firstMatch
     try await assertDraftSurvivesDisplayTransitions("project-actions", field: command, value: value, availableAction: add)
     XCTAssertEqual(name.value as? String, "New fixture action")
@@ -5377,7 +5380,7 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     let secondaryWritesBefore = try await journalCount(hostID: "collision-b", operationID: settingsWrite)
     let secondaryReadsBefore = try await journalCount(hostID: "collision-b", operationID: settingsRead)
     try await pairBothFixtureHosts()
-    try openNativeSettingsPage("native-e2e.settings.worktrees")
+    try openNativeSettingsPage("native-e2e.settings.desktop")
 
     func switchDesktop(_ label: String) async throws {
       let picker = app.buttons["Switch desktop"].firstMatch
@@ -5389,7 +5392,17 @@ final class NativeFamilyJourneyUITests: XCTestCase {
       try await poll { !desktop.exists }
     }
 
-    try await switchDesktop("Navigation Host A")
+    // bc6336424a: these controls live under Desktop Settings > Workspace, and the
+    // desktop picker stays on the Desktop Settings index.
+    func openWorktreeSettings(on label: String) async throws {
+      try await switchDesktop(label)
+      revealAndOpenSettingsRow("native-e2e.settings.workspace")
+    }
+    func leaveWorktreeSettings() {
+      tapNativeSettingsBack(from: "Workspace", to: "Desktop Settings")
+    }
+
+    try await openWorktreeSettings(on: "Navigation Host A")
     let storage = app.buttons["native-e2e.settings.worktrees.storage"].firstMatch
     let base = app.textFields["native-e2e.settings.worktrees.base"].firstMatch
     let save = app.descendants(matching: .any).matching(identifier: "native-e2e.settings.document.save").firstMatch
@@ -5423,10 +5436,12 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     try await waitForJournal(hostID: "primary", operationID: settingsWrite, count: primaryWritesBefore + 1)
     try await poll { save.exists && !save.isEnabled }
 
-    try await switchDesktop("Native E2E Collision Host B")
+    leaveWorktreeSettings()
+    try await openWorktreeSettings(on: "Native E2E Collision Host B")
     try await waitForJournal(hostID: "collision-b", operationID: settingsRead, count: secondaryReadsBefore + 1)
     try await poll { storage.exists && (!base.exists || base.value as? String != localValue) }
-    try await switchDesktop("Navigation Host A")
+    leaveWorktreeSettings()
+    try await openWorktreeSettings(on: "Navigation Host A")
     try await poll { base.exists && base.value as? String == localValue }
     utilityProof("worktree-settings-saved")
     let primaryWrites = try await journalCount(hostID: "primary", operationID: settingsWrite)
