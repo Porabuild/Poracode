@@ -435,7 +435,6 @@ const SPAWN_TURN: &str = r#"
 function handle(message, io) {
   if (message.method !== 'turn/start') return false;
   beginTurn(io, 't1');
-  io.reply({ turn: turn('turn-1', 'inProgress') });
   const note = (method, threadId, params) => io.notify(method, { threadId, turnId: 'turn-1', ...params });
   const spawn = { type: 'collabAgentToolCall', id: 'spawn', tool: 'spawnAgent', senderThreadId: 't1',
     prompt: 'Read the docs', model: null, reasoningEffort: null };
@@ -443,13 +442,13 @@ function handle(message, io) {
   note('item/started', 'other', { item: { type: 'commandExecution', id: 'x', command: 'nope' } });
   note('item/started', 't1', { item: { ...spawn, status: 'inProgress', receiverThreadIds: [], agentsStates: {} } });
   io.notify('thread/started', { thread: { id: 'child', parentThreadId: 't1' } });
-  note('turn/started', 'child', { turn: turn('c-1', 'inProgress') });
+  note('turn/started', 'child', { turn: turn('inProgress') });
   note('item/completed', 't1', { item: { ...spawn, status: 'completed', receiverThreadIds: ['child'],
     agentsStates: { child: { status: 'running', message: null } } } });
   note('item/started', 'child', { item: { type: 'commandExecution', id: 'ls', command: 'ls', status: 'inProgress' } });
   note('item/completed', 'child', { item: { type: 'commandExecution', id: 'ls', command: 'ls', status: 'completed' } });
   note('item/completed', 'child', { item: { type: 'agentMessage', id: 'said', text: 'Docs are fine.' } });
-  io.notify('turn/completed', { threadId: 'child', turn: turn('c-1', 'completed') });
+  io.notify('turn/completed', { threadId: 'child', turn: turn('completed') });
   completeTurn(io);
   return true;
 }
@@ -499,7 +498,6 @@ const ITEMS_TURN: &str = r#"
 function handle(message, io) {
   if (message.method !== 'turn/start') return false;
   beginTurn(io, 't1');
-  io.reply({ turn: turn('turn-1', 'inProgress') });
   const note = (method, item) => io.notify(method, { threadId: 't1', turnId: 'turn-1', item });
   const image = __filename + '.png';
   fs.writeFileSync(image, 'pixels');
@@ -557,7 +555,6 @@ const ADVISORY_TURN: &str = r#"
 function handle(message, io) {
   if (message.method !== 'turn/start') return false;
   beginTurn(io, 't1');
-  io.reply({ turn: turn('turn-1', 'inProgress') });
   const bad = { summary: 'Unknown key', details: 'models.x', path: null };
   io.notify('configWarning', bad);
   io.notify('configWarning', bad);
@@ -594,7 +591,6 @@ const QUESTION_TURN: &str = r#"
 function handle(message, io) {
   if (message.method !== 'turn/start') return false;
   beginTurn(io, 't1');
-  io.reply({ turn: turn('turn-1', 'inProgress') });
   const item = { type: 'agentMessage', id: 'm', text: '',
     questions: [{ title: 'Which one?', options: ['A', 'B', 'A'] }] };
   io.notify('item/started', { threadId: 't1', turnId: 'turn-1', item });
@@ -660,4 +656,31 @@ fn codex_records_the_answers_to_its_questions() {
         json!([{"header":"Color", "question":"Which color?",
             "selected":[{"label":"Red", "description":"Warm"}], "customAnswer":"teal"}])
     );
+}
+
+const STEER_TURN: &str = r#"
+function handle({ method }, io) {
+  if (method === 'turn/start') {
+    beginTurn(io);
+    io.notify('warning', { message: 'ready' });
+  } else if (method === 'thread/settings/update') io.fail(-32601, 'method not found');
+  else if (method === 'turn/steer') {
+    io.reply({ turnId: 'turn-1' });
+    completeTurn(io);
+  } else return false;
+  return true;
+}
+"#;
+
+#[test]
+fn codex_steers_even_when_the_settings_update_fails() {
+    let server = app_server(STEER_TURN, |_| {});
+    server.start("one");
+    server.events.of_type("warning");
+    server
+        .session
+        .steer_segmented_turn("one", "more", Some(&json!({"model":"m"})), None)
+        .expect("steer");
+    let steer = server.wait_received("a steer", |line| line["method"] == "turn/steer");
+    assert_eq!(steer["params"]["expectedTurnId"], "turn-1");
 }

@@ -8,13 +8,23 @@ pub(super) fn send_oob_steer_line(
     steer_id: &str,
     line: &str,
 ) -> Result<(), String> {
+    send_oob_line_within(writer, waiters, steer_id, line, Duration::from_secs(15))
+}
+
+fn send_oob_line_within(
+    writer: &ExecdPipeWriter,
+    waiters: &OobResponseWaiters,
+    steer_id: &str,
+    line: &str,
+    timeout: Duration,
+) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
     lock_unpoisoned(waiters).insert(steer_id.to_owned(), tx);
     if let Err(err) = writer.write_line(line) {
         lock_unpoisoned(waiters).remove(steer_id);
         return Err(err);
     }
-    match rx.recv_timeout(Duration::from_secs(15)) {
+    match rx.recv_timeout(timeout) {
         Ok(res) => res.map(|_| ()),
         Err(mpsc::RecvTimeoutError::Timeout) => {
             lock_unpoisoned(waiters).remove(steer_id);
@@ -1828,7 +1838,18 @@ pub(super) fn open_codex_session(
                     "params": settings,
                 })
                 .to_string();
-                send_oob_steer_line(writer, &codex_oob_waiters, &settings_id, &line)?;
+                // A failed or slow update must not cost the user the steer.
+                if let Err(error) = send_oob_line_within(
+                    writer,
+                    &codex_oob_waiters,
+                    &settings_id,
+                    &line,
+                    Duration::from_secs(3),
+                ) {
+                    eprintln!(
+                        "poracode-hostd: thread/settings/update failed while steering: {error}"
+                    );
+                }
             }
             let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
             let line = json!({
