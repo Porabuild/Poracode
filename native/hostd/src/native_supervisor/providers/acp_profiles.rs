@@ -173,12 +173,21 @@ pub(super) fn permission_normalizer(
 ) -> Option<PermissionShape> {
     match provider_id {
         "commandcode" => Some(Box::new(super::commandcode_acp::question_from_input)),
+        "fx" => Some(Box::new(super::fx_acp::file_approval_title)),
         "gemini" => {
             let plans = super::gemini_acp_shape::PlanFiles::of(config);
             Some(Box::new(move |request| {
                 super::gemini_acp_shape::plan_request(&plans, request);
             }))
         }
+        _ => None,
+    }
+}
+
+/// Rewrites the config options an agent reports, before the host reads them.
+pub(super) fn config_options(provider_id: &str) -> Option<fn(&mut serde_json::Value)> {
+    match provider_id {
+        "fx" => Some(super::fx_acp::config_options),
         _ => None,
     }
 }
@@ -208,6 +217,10 @@ pub(super) fn update_shape(
                 names.update(&mut update.payload);
                 true
             }))
+        }
+        "fx" => {
+            let mut shape = super::fx_acp_shape::Shape::default();
+            Some(Box::new(move |update| shape.update(&mut update.payload)))
         }
         "kimi" => {
             let mut shape = super::kimi_acp::Shape::default();
@@ -359,6 +372,7 @@ pub(super) fn update_reader(manifest_id: &str) -> Option<Box<dyn UpdateReader>> 
     match manifest_id {
         "commandcode" => Some(Box::new(super::commandcode_acp::SubAgentSteps::default())),
         "antigravity" => Some(Box::new(super::antigravity_reader::Reader::default())),
+        "fx" => Some(Box::new(super::fx_acp_shape::Messages::default())),
         "qoder" => Some(Box::new(super::qoder_acp::Goals::default())),
         _ => None,
     }

@@ -68,7 +68,9 @@ change by setting `_meta.poracodeGoal` on the update; `goal_commands` marks
 agents whose goal is only visible in the `/goal` prompts. `update_shape` and
 `permission_normalizer` rewrite a whole session update or permission request
 before the shared code reads it, and `prepare_workspace` readies the project
-folder before the agent starts. An `update_shape` hook nests a sub-agent's own updates under the
+folder before the agent starts. `config_options` rewrites every list of config
+options the agent reports, on session open, in setter replies and in updates,
+before anything picks controls from it. An `update_shape` hook nests a sub-agent's own updates under the
 call that runs it by setting `_meta.poracodeParentCall`. It keeps a call whose
 work reports after the turn open with `_meta.poracodeBackground`, and ends it
 from any later update with `_meta.poracodeFinishCall`. `bypass_launch_args`

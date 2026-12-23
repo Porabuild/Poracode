@@ -86,6 +86,7 @@ mod commandcode_acp;
 mod cursor_sdk;
 mod factory_acp;
 mod fx_acp;
+mod fx_acp_shape;
 mod gemini_acp;
 mod gemini_acp_shape;
 mod kimi_acp;

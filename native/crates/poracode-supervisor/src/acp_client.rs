@@ -609,6 +609,7 @@ pub struct AcpClient<R, W> {
     unheard: VecDeque<SessionUpdate>,
     dropped_check: Option<DroppedSessionCheck>,
     session_dropped: bool,
+    config_options_shape: Option<fn(&mut Value)>,
     /// Prompts whose wait ended before their answer.
     unanswered: HashSet<String>,
     late_reply: bool,
@@ -625,6 +626,7 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             unheard: VecDeque::new(),
             dropped_check: None,
             session_dropped: false,
+            config_options_shape: None,
             unanswered: HashSet::new(),
             late_reply: false,
         }
@@ -639,6 +641,21 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     /// Recognize errors of an agent that drops live sessions.
     pub fn set_dropped_session_check(&mut self, check: DroppedSessionCheck) {
         self.dropped_check = Some(check);
+    }
+
+    /// Rewrite every `configOptions` list the agent reports, whether in the
+    /// answer to a request or in a session update.
+    pub fn set_config_options_shape(&mut self, shape: fn(&mut Value)) {
+        self.config_options_shape = Some(shape);
+    }
+
+    fn shape_config_options(&self, holder: &mut Value) {
+        if let Some(shape) = self.config_options_shape
+            && let Some(options) = holder.get_mut("configOptions")
+            && options.is_array()
+        {
+            shape(options);
+        }
     }
 
     /// Whether [`Self::pump_idle`] read the answer to a prompt whose wait had
@@ -1164,7 +1181,9 @@ impl<R: Read, W: Write> AcpClient<R, W> {
                     "JSON-RPC response carries neither result nor error".to_owned(),
                 )
             })?;
-            return Ok(result.clone());
+            let mut result = result.clone();
+            self.shape_config_options(&mut result);
+            return Ok(result);
         }
     }
 
@@ -1200,7 +1219,8 @@ impl<R: Read, W: Write> AcpClient<R, W> {
                         "session/update notification is missing params".to_owned(),
                     )
                 })?;
-                let update = parse_session_update(params)?;
+                let mut update = parse_session_update(params)?;
+                self.shape_config_options(&mut update.payload);
                 on_update(&update);
             }
             return Ok(None);

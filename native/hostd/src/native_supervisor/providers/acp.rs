@@ -653,6 +653,14 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         }
     }
 
+    pub(super) fn set_config_options_shape(&mut self, shape: fn(&mut Value)) {
+        match self {
+            Self::Generic(c) => c.set_config_options_shape(shape),
+            Self::Antigravity(c) => c.acp_mut().set_config_options_shape(shape),
+            Self::Grok(c) => c.acp_mut().set_config_options_shape(shape),
+        }
+    }
+
     pub(super) fn take_dropped_session(&mut self) -> bool {
         match self {
             Self::Generic(c) => c.take_dropped_session(),
@@ -950,6 +958,9 @@ fn open_acp_process(
 
     if let Some(check) = acp_profiles::dropped_session(provider) {
         backend.set_dropped_session_check(check);
+    }
+    if let Some(shape) = acp_profiles::config_options(provider) {
+        backend.set_config_options_shape(shape);
     }
 
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));

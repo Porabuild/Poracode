@@ -687,11 +687,12 @@ sent later. Terminal and Chat share sessions (`fx --resume <id>` and ACP
 `--resume <id>` only as the last arguments, so launch flags go before it.
 
 fx's ACP inventory puts a `provider` select ahead of `model`, both in the
-`model` category. `normalizeFxAcpConfigOptions` drops `provider` so the shared
-reduction binds the model control to `model`, removes model names that only
-repeat the id (detected friendly names win), and groups `vendor/model` values
-by vendor to match the detected `subProviders`. The composer's Fast toggle is
-bound to the exact `fast` select (`FX_ACP_FAST_CONFIG_BINDING`), so it can
+`model` category. fx's `config_options` hook (`providers/fx_acp.rs`) drops
+`provider`, on session open and on every later report, so the shared reduction
+binds the model control to `model`. It also removes model names that only
+repeat the id and groups `vendor/model` values by vendor to match the detected
+`subProviders`. The composer's Fast toggle is
+bound to the exact `fast` select (`acp_profiles::fast_binding`), so it can
 never claim the higher-priced `ultrafast` select, which fx lists only for AI
 Gateway models that support it. fx's default effort `auto` is offered as the
 last level. Known gap: after a mid-thread model switch, and before a thread's
@@ -702,29 +703,30 @@ the title and the description drop fx's `Subagent · ` prefix (the agent row
 labels with the title); `action: "message"` stays a plain tool call. fx returns tool output as JSON envelopes (sub-agent
 `{ok, result, error_code}`, fx's own tool errors
 `{error: {type, tool_name, message}}`, MCP `{server, tool, result}`), which the
-fx transform unwraps to the text the tool produced. It also starts a new
+fx update shape (`providers/fx_acp_shape.rs`) unwraps to the text the tool
+produced. Its update reader starts a new
 assistant item whenever an `agent_message_chunk` carries a new `messageId`, so
 separate fx messages in one turn do not merge. "[context]" diagnostics arrive
 as agent_message_chunks under their own messageId (at every session start or
 resume when Poracode's injected MCP tools exceed fx's
 `mcp_selected_schema_bytes` budget, and after capability_search truncates a
-schema); the transform marks them and `fxContextNoticeExtension` emits each as
+schema); the reader emits each as
 a hidden `warning` event instead of transcript text. fx caps tool output text
 in ACP updates at about 200 characters with no rawOutput; a cut MCP wrapper is
 decoded to its first text item's visible prefix plus "…", other tools show the
 cut text.
-fx titles every file approval `file_mutation`; `normalizeFxPermissionRequest`
+fx titles every file approval `file_mutation`; its permission hook
 retitles it with fx's tool and the path (`edit_file src/app.ts`), the way fx
 titles shell approvals (`shell.run <command>`).
 
 Chat steering is native and does not interrupt. fx advertises
-`agentCapabilities._meta.fx.steering`, and the adapter declares
-`FX_ACP_PROMPT_STEERING`: a mid-turn message is sent as a `session/prompt`
+`agentCapabilities._meta.fx.steering`, and `providers/fx_acp.rs` declares
+`STEERING`: a mid-turn message is sent as a `session/prompt`
 marked `_meta.fx.steer`, fx folds it into the running turn at its next safe
 boundary, and answers it when that turn ends. Attachments, or a steer fx
 rejects because the turn closed first, go out as the next prompt of the same
-turn. `repliesInNewAssistantItem` keeps the in-flight message streaming above
-the steer row: the reply starts a new assistant item.
+turn. Gap: the Rust host splits the assistant item at every steer row, so text
+the in-flight message still streams lands below it, not above.
 
 Ultrafast is fx's own saved setting (`ultrafast_mode`), toggled with
 `/ultrafast` in a Terminal thread and applied by fx in both lanes on supported
