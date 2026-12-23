@@ -25,12 +25,16 @@ impl<'a> Posture<'a> {
 
     /// The user asked never to be prompted.
     pub(super) fn is_full_bypass(&self) -> bool {
-        !self.plan
-            && matches!(
-                self.policy,
-                Some("bypassPermissions" | "yolo" | "never" | "dontAsk")
-            )
+        !self.plan && is_full_bypass_policy(self.policy)
     }
+}
+
+/// The approval policies that ask for no prompts at all.
+pub(super) fn is_full_bypass_policy(policy: Option<&str>) -> bool {
+    matches!(
+        policy,
+        Some("bypassPermissions" | "yolo" | "never" | "dontAsk")
+    )
 }
 
 /// How one provider maps a posture onto its modes.

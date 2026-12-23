@@ -131,9 +131,10 @@ built-in is never referenced by the server, and no swarm mode exists in it.
 rejected; 1.5.29 offers `default`, `accept-edits`, `auto`, `plan`). Its Turbo
 equivalent is the launch flag `--dangerously-skip-permissions`, which the
 terminal lane also uses. Chat's Bypass Permissions (`never`) therefore launches
-`agy acp` with that flag through `nativeFullBypassLaunchArgs`; Poracode stops
-auto-answering permission requests on such a session, and moving into or out of
-Bypass restarts and resumes the thread's process.
+`agy acp` with that flag (`bypass_launch_args` in `providers/acp_profiles.rs`);
+Poracode never answers a permission request on such a session, and moving into
+or out of Bypass restarts and resumes the thread's process before the next
+prompt.
 
 **Orchestrator effort.** Orchestrator rows (`Orchestrator (Neon|Carbon|Argon)`)
 have no `--effort` and, over ACP, no `thought_level` (1.5.29 rejects every

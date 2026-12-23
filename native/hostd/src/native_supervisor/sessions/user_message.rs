@@ -127,7 +127,7 @@ impl ThreadSessionInner {
         client_context: Option<&Value>,
         item_id: &str,
     ) -> bool {
-        if !handle.supports_native_steer() {
+        if !handle.supports_native_steer() || handle.needs_relaunch(config) {
             return false;
         }
         self.emit_user_message(thread_id, item_id, prompt, segments, None, false);

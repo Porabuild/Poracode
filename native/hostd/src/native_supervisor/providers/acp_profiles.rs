@@ -131,6 +131,16 @@ pub(super) fn fast_model(provider_id: &str) -> Option<fn(&str, Option<bool>) -> 
     }
 }
 
+/// Launch flags that make the agent approve every tool request itself. A session
+/// started with them never has a request answered by the host, and moving into
+/// or out of a full-bypass policy starts the process again.
+pub(super) fn bypass_launch_args(provider_id: &str) -> &'static [&'static str] {
+    match provider_id {
+        "antigravity" => super::antigravity_acp::BYPASS_ARGS,
+        _ => &[],
+    }
+}
+
 /// Whether `/goal` prompts are the only record of the agent's goal.
 pub(super) fn goal_commands(provider_id: &str) -> bool {
     provider_id == "qoder"

@@ -30,6 +30,13 @@ pub(super) struct StdioSessionHandle {
 }
 
 impl StdioSessionHandle {
+    /// Ends the process because another is about to carry the conversation on,
+    /// so the session does not report that it exited.
+    pub(super) fn retire(&self) -> Result<(), String> {
+        self.exited_emitted.store(true, Ordering::Release);
+        self.close()
+    }
+
     pub(super) fn enqueue_turn(
         &self,
         turn_id: &str,
@@ -37,6 +44,9 @@ impl StdioSessionHandle {
         config: Option<&Value>,
         claude_mcp: Option<Value>,
         segments: Option<&Value>,
+        // Stopped before it could be queued: an ACP worker reports it
+        // cancelled without giving it to the agent.
+        stopped: bool,
     ) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("provider session is closed".to_owned());
@@ -81,7 +91,9 @@ impl StdioSessionHandle {
         if let Some(turns) = &self.codex_turns {
             lock_unpoisoned(turns).insert(turn_id.to_owned(), PendingCodexTurn::default());
         }
-        if let Some(state) = dispatch.as_mut() {
+        if let Some(state) = dispatch.as_mut()
+            && !stopped
+        {
             state.queued.insert(turn_id.to_owned());
         }
         tx.send(WorkerCommand::Prompt {
@@ -164,7 +176,7 @@ impl ProviderSessionHandle for StdioSessionHandle {
         prompt: &str,
         config: Option<&Value>,
     ) -> Result<(), String> {
-        self.enqueue_turn(turn_id, prompt, config, None, None)
+        self.enqueue_turn(turn_id, prompt, config, None, None, false)
     }
 
     fn start_segmented_turn(
@@ -174,7 +186,7 @@ impl ProviderSessionHandle for StdioSessionHandle {
         config: Option<&Value>,
         segments: Option<&Value>,
     ) -> Result<(), String> {
-        self.enqueue_turn(turn_id, prompt, config, None, segments)
+        self.enqueue_turn(turn_id, prompt, config, None, segments, false)
     }
 
     fn start_mcp_turn(
@@ -190,7 +202,7 @@ impl ProviderSessionHandle for StdioSessionHandle {
             return Err("This provider does not support live MCP updates.".to_owned());
         }
         let desired = super::super::claude_mcp::ClaudeMcpConfig::servers(builtins, servers)?;
-        self.enqueue_turn(turn_id, prompt, Some(config), Some(desired), None)
+        self.enqueue_turn(turn_id, prompt, Some(config), Some(desired), None, false)
     }
 
     fn supports_native_steer(&self) -> bool {

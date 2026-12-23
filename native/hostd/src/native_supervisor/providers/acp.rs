@@ -660,6 +660,30 @@ pub(super) fn open_acp_session(
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+    let provider = manifest.map_or(&config.provider_id, |m| &m.id);
+    let fixed_at_launch = !acp_profiles::bypass_launch_args(provider).is_empty();
+    let session = open_acp_process(execd, lane, manifest, config, Arc::clone(&sink))?;
+    if !fixed_at_launch {
+        return Ok(session);
+    }
+    let execd = Arc::clone(execd);
+    let manifest = manifest.cloned();
+    Ok(Arc::new(bypass_relaunch::BypassRelaunch::new(
+        session,
+        config.clone(),
+        Box::new(move |config| {
+            open_acp_process(&execd, lane, manifest.as_ref(), config, Arc::clone(&sink))
+        }),
+    )))
+}
+
+fn open_acp_process(
+    execd: &Arc<ExecdClient>,
+    lane: RuntimeLane,
+    manifest: Option<&AcpProviderManifest>,
+    config: &ProviderSessionConfig,
+    sink: Arc<dyn ProviderEventSink>,
+) -> Result<Arc<StdioSessionHandle>, String> {
     let (command, mut args) = match lane {
         RuntimeLane::Acp => {
             let m = manifest.ok_or_else(|| "missing ACP manifest".to_owned())?;
@@ -703,6 +727,14 @@ pub(super) fn open_acp_session(
         }
         _ => return Err(format!("unsupported ACP lane: {lane:?}")),
     };
+
+    let bypass_args = if acp_modes::is_full_bypass_policy(config.approval_mode.as_deref()) {
+        acp_profiles::bypass_launch_args(manifest.map_or(&config.provider_id, |m| &m.id))
+    } else {
+        &[]
+    };
+    let bypassing = !bypass_args.is_empty();
+    args.extend(bypass_args.iter().map(|arg| (*arg).to_owned()));
 
     let is_deepseek = manifest.is_some_and(|manifest| manifest.id == "deepseek");
     let deepseek_home = is_deepseek && deepseek_home_location(&config.extra["projectLocation"]);
@@ -1044,10 +1076,11 @@ pub(super) fn open_acp_session(
                             turn_config.as_deref(),
                             launch_policy.as_deref(),
                         );
-                        handler.auto_approve = (mode_profile.host_approves)(
-                            &posture,
-                            &session_modes.available(acp_options.as_ref()),
-                        );
+                        handler.auto_approve = !bypassing
+                            && (mode_profile.host_approves)(
+                                &posture,
+                                &session_modes.available(acp_options.as_ref()),
+                            );
                         if !lock_unpoisoned(&worker_gate).queued.contains(&turn_id) {
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
                             continue;

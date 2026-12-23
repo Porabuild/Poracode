@@ -73,6 +73,7 @@ mod acp_modes;
 mod acp_profiles;
 mod acp_selection;
 mod antigravity_acp;
+mod bypass_relaunch;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
 pub(crate) use codex_bundled_sidecars::browser_skill_args;
@@ -601,6 +602,13 @@ pub trait ProviderSessionHandle: Send + Sync {
         _segments: Option<&Value>,
     ) -> Result<(), String> {
         self.start_turn(turn_id, prompt, config)
+    }
+
+    /// Whether these thread settings differ from ones fixed when the agent
+    /// process was launched. A running turn cannot take them; the next turn
+    /// starts the process again and resumes the conversation.
+    fn needs_relaunch(&self, _config: &Value) -> bool {
+        false
     }
 
     /// Whether [`Self::steer_turn`] can deliver into a running turn. Callers

@@ -97,6 +97,39 @@ fn native_steer_paints_the_message_once_and_above_the_reply() {
 }
 
 #[test]
+fn a_steer_that_needs_a_new_process_stops_the_turn_and_starts_the_next() {
+    let h = harness();
+    {
+        let mut next = lock_unpoisoned(&h.backend.next_state);
+        next.supports_native_steer = true;
+        next.needs_relaunch = true;
+    }
+    let handle = chat(&h, "t");
+    send(&h, "sendThreadInput", "t", "steer");
+    let turn = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+        .active_turn_id
+        .clone()
+        .expect("turn");
+    let calls = handle.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SteerTurn { .. }))
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, RecordedCall::Interrupt { .. }))
+    );
+    handle.sink.on_turn_completed(&turn, Some("cancelled"));
+    assert!(
+        handle.calls().iter().any(
+            |call| matches!(call, RecordedCall::StartTurn { prompt, .. } if prompt == "steer")
+        )
+    );
+}
+
+#[test]
 fn acting_on_a_working_thread_moves_it_up_the_list() {
     for method in ["sendThreadInput", "setPendingSteer", "queueThreadFollowUp"] {
         let h = harness();

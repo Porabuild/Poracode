@@ -18,6 +18,10 @@ pub(super) const STEERING: SteeringProfile = SteeringProfile {
     request_meta: || json!({}),
 };
 
+/// `agy` has no bypass mode, only this flag. It approves tool requests itself
+/// and still applies the user's denylist and administrator review.
+pub(super) const BYPASS_ARGS: &[&str] = &["--dangerously-skip-permissions"];
+
 /// Antigravity connects HTTP MCP servers without advertising it.
 pub(super) const MCP: McpAssumption = McpAssumption {
     http: true,
