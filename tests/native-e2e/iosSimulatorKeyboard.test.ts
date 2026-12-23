@@ -79,6 +79,21 @@ describe("iOS simulator keyboard readiness", () => {
     await expect(ready).resolves.toHaveProperty("pressSimulatorKey");
   });
 
+  it("retries when a killed companion takes seconds to close", async () => {
+    const first = companion();
+    const second = companion();
+    const ready = startKeyboard();
+
+    await vi.advanceTimersByTimeAsync(readinessTimeoutMs + 2_000);
+    expect(first.kill).toHaveBeenCalledWith("SIGKILL");
+    await vi.advanceTimersByTimeAsync(5_000);
+    first.emit("close", null, "SIGKILL");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    second.stdout.write(`${JSON.stringify({ grpc_path: join(socketRoot, "r.sock") })}\n`);
+    await expect(ready).resolves.toHaveProperty("pressSimulatorKey");
+  });
+
   it("fails after two timeouts and stops the second companion", async () => {
     const first = companion();
     const second = companion();
@@ -122,6 +137,23 @@ describe("iOS simulator keyboard readiness", () => {
     expect(await result).toMatchObject({
       message: expect.stringMatching(
         /Startup: Error: idb_companion readiness timed out\..*waiting for simulator.*Cleanup: Error: Owned child exit and pipe closure remain unconfirmed\./s,
+      ),
+    });
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports why a companion exited early, including output after its exit", async () => {
+    const child = companion();
+    const result = startKeyboard().catch((error: unknown) => error);
+
+    await vi.advanceTimersByTimeAsync(0);
+    child.emit("exit", 1, null);
+    child.stderr?.emit("data", Buffer.from("simulator is not booted"));
+    child.emit("close", 1, null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await result).toMatchObject({
+      message: expect.stringContaining(
+        "exited before its handshake (1). Output: simulator is not booted",
       ),
     });
     expect(spawn).toHaveBeenCalledTimes(1);

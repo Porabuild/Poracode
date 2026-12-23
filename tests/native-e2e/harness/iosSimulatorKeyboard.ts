@@ -89,7 +89,7 @@ function awaitHandshake(child: ChildProcess, socketPath: string, timeoutMs: numb
       settled = true;
       clearTimeout(timer);
       child.removeListener("error", onError);
-      child.removeListener("exit", onExit);
+      child.removeListener("close", onClose);
       child.stdout?.removeListener("data", onData);
       child.stdout?.resume();
       child.stderr?.removeListener("data", onStderr);
@@ -99,7 +99,8 @@ function awaitHandshake(child: ChildProcess, socketPath: string, timeoutMs: numb
     };
     const timer = setTimeout(() => finish(new CompanionReadinessTimeout(stderr)), timeoutMs);
     const onError = () => finish(new Error("idb_companion failed to start."));
-    const onExit = (code: number | null, signal: string | null) =>
+    // Unlike `exit`, `close` comes after the last of the error output.
+    const onClose = (code: number | null, signal: string | null) =>
       finish(
         new Error(
           `idb_companion exited before its handshake (${String(signal ?? code)}). Output: ${stderr.trim() || "(none)"}`,
@@ -124,7 +125,7 @@ function awaitHandshake(child: ChildProcess, socketPath: string, timeoutMs: numb
       }
     };
     child.once("error", onError);
-    child.once("exit", onExit);
+    child.once("close", onClose);
     child.stderr?.on("data", onStderr);
     child.stdout?.on("data", onData);
   });
