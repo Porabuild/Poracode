@@ -98,7 +98,12 @@ end of the reply.
 v1, 2026-11-20) are not implemented by `agy_acp_server` through 1.5.18, and the
 shared client does not advertise `clientCapabilities.subagents`. Antigravity's
 own launches (`invoke_subagent` and `browser_subagent`) were bridged by the
-deleted adapter. Gap: the Rust host does not bridge them. The wire carries the launch
+deleted adapter. The Rust host shows a launch as a sub-agent row and, while
+exactly one such row is open, nests under it the calls whose id names another
+conversation (`providers/antigravity_reader.rs`). The row stays open until the
+turn ends. Gap: the Rust host reads no sub-agent transcripts, so it shows no
+reports, does not attribute calls between parallel sub-agents and cannot keep a
+row open across turns. The wire carries the launch
 as a `tool_call` titled `Running invoke_subagent` (1.4.1–1.5.2, empty `rawInput`)
 or `Run invoke_subagent` (1.5.18+, carrying either a `Subagents` array or a flat
 single-subagent `{ Prompt, Role, TypeName }` spec), closes it within

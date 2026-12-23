@@ -225,6 +225,16 @@ pub(super) trait UpdateReader: Send {
         sink: &dyn ProviderEventSink,
     ) -> bool;
 
+    /// The running call an update belongs under, for a sub-agent whose calls
+    /// arrive untagged.
+    fn parent_of(
+        &mut self,
+        _update: &SessionUpdate,
+        _mapper: &CanonicalTurnMapper,
+    ) -> Option<String> {
+        None
+    }
+
     /// A turn is about to complete.
     fn turn_ended(&mut self, _mapper: &mut CanonicalTurnMapper, _sink: &dyn ProviderEventSink) {}
 }

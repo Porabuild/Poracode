@@ -1,6 +1,6 @@
 //! `agy` tool calls in the shape the shared mapping reads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -40,6 +40,53 @@ static DRIVE: LazyLock<Option<Regex>> =
 pub(super) struct ToolNames {
     /// The name given to each running call: later updates need it again.
     given: HashMap<String, String>,
+    /// `invoke_subagent` calls: later updates may not say what they are.
+    launches: HashSet<String>,
+}
+
+/// The arguments of a sub-agent row. `agy` takes a `Subagents` list or one
+/// flat spec; 1.5.2 and older report neither.
+fn launch_arguments(input: &Value) -> Option<(String, Value)> {
+    let list = input.get("Subagents").or_else(|| input.get("subagents"));
+    let specs: Vec<&Value> = match list.and_then(Value::as_array) {
+        Some(specs) => specs.iter().filter(|spec| spec.is_object()).collect(),
+        None => vec![input],
+    };
+    let field = |spec: &Value, keys: [&str; 2]| {
+        keys.iter()
+            .find_map(|key| text(spec, key))
+            .map(str::to_owned)
+    };
+    let kind = |spec: &Value| {
+        field(spec, ["TypeName", "typeName"]).or_else(|| field(spec, ["type", "type"]))
+    };
+    let roles: Vec<String> = specs
+        .iter()
+        .filter_map(|spec| field(spec, ["Role", "role"]).or_else(|| kind(spec)))
+        .collect();
+    let first = specs.first()?;
+    let prompt = field(first, ["Prompt", "prompt"]);
+    if roles.is_empty() && prompt.is_none() {
+        return None;
+    }
+    let title = if roles.is_empty() {
+        "Subagent".to_owned()
+    } else {
+        roles.join(", ")
+    };
+    let mut arguments = json!({
+        "_toolName": "task",
+        "subagent_type": kind(first).unwrap_or_else(|| "research".to_owned()),
+        "name": title,
+        "description": title,
+    });
+    if let Some(prompt) = prompt {
+        arguments["prompt"] = json!(prompt);
+    }
+    if let Some(model) = field(first, ["Model", "model"]) {
+        arguments["model"] = json!(model);
+    }
+    Some((title, arguments))
 }
 
 /// `/E:/x`, a URI path, as the Windows path `E:/x`.
@@ -151,6 +198,9 @@ impl ToolNames {
         };
         fix_paths(update);
         mirror_arguments(&mut update["rawInput"]);
+        if self.launch(update, opening) {
+            return;
+        }
 
         let owned = |key: &str| text(update, key).map(str::to_owned);
         let name = owned("name");
@@ -251,6 +301,51 @@ impl ToolNames {
             command_output(update);
         }
         self.remember(update, given);
+    }
+
+    /// Shows an `invoke_subagent` call as a sub-agent row. Returns whether it is
+    /// one.
+    fn launch(&mut self, update: &mut Value, opening: bool) -> bool {
+        let Some(id) = update["toolCallId"].as_str().map(str::to_owned) else {
+            return false;
+        };
+        let titled = text(update, "title").is_some_and(|title| {
+            matches!(
+                title,
+                "invoke_subagent"
+                    | "Run invoke_subagent"
+                    | "Run invoke_subagent?"
+                    | "Running invoke_subagent"
+            )
+        });
+        let named =
+            text(update, "name").is_some_and(|name| name.eq_ignore_ascii_case("invoke_subagent"));
+        let other = matches!(text(update, "kind"), None | Some("other"));
+        if !self.launches.contains(&id) && !(other && (named || titled)) {
+            return false;
+        }
+        let first = self.launches.insert(id);
+        let spec = launch_arguments(&update["rawInput"]);
+        if let Some((title, arguments)) = spec {
+            update["title"] = json!(title);
+            update["rawInput"] = arguments;
+        } else if first || opening {
+            update["title"] = json!("Subagent");
+            update["rawInput"] = json!({ "_toolName": "task", "subagent_type": "research" });
+        } else if let Some(update) = update.as_object_mut() {
+            update.remove("title");
+            update.remove("rawInput");
+        }
+        // The launch closes at once with a receipt while the sub-agent works on,
+        // so the row stays open for its calls until the turn ends.
+        if update["status"] == "completed"
+            && let Some(update) = update.as_object_mut()
+        {
+            update.insert("status".to_owned(), json!("in_progress"));
+            update.remove("rawOutput");
+            update.remove("content");
+        }
+        true
     }
 
     /// The canonical name and arguments of a call made through `agy`'s MCP

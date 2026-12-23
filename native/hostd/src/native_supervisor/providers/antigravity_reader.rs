@@ -2,7 +2,7 @@
 //! markers in the reply, and file reads that are reported done only at the end
 //! of the reply.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use poracode_supervisor::acp_client::{ContentBlock, SessionUpdate, SessionUpdateKind};
 use serde_json::{Value, json};
@@ -192,6 +192,10 @@ pub(super) struct Reader {
     reads: Vec<String>,
     /// Reads finished here, whose own completion is still to come.
     finished: HashSet<String>,
+    /// Sub-agent rows opened so far.
+    launches: Vec<String>,
+    /// The row each sub-agent conversation belongs to.
+    children: HashMap<String, String>,
 }
 
 impl Reader {
@@ -240,6 +244,41 @@ impl Reader {
 }
 
 impl UpdateReader for Reader {
+    /// `agy` forwards a sub-agent's calls on the parent session, told apart
+    /// only by the conversation in their id (`<conversation>:<step>`). With
+    /// more than one sub-agent row open the owner is unknown and the call
+    /// stays at the top.
+    fn parent_of(
+        &mut self,
+        update: &SessionUpdate,
+        mapper: &CanonicalTurnMapper,
+    ) -> Option<String> {
+        let (SessionUpdateKind::ToolCall { tool_call_id }
+        | SessionUpdateKind::ToolCallUpdate { tool_call_id }) = &update.kind
+        else {
+            return None;
+        };
+        if update.payload["rawInput"]["_toolName"] == "task" {
+            if !self.launches.contains(tool_call_id) {
+                self.launches.push(tool_call_id.clone());
+            }
+            return None;
+        }
+        let (conversation, _) = tool_call_id.split_once(':')?;
+        if conversation == update.session_id || self.launches.contains(tool_call_id) {
+            return None;
+        }
+        let open = |id: &&String| mapper.open_tools.contains_key(*id);
+        if let Some(parent) = self.children.get(conversation) {
+            return Some(parent).filter(open).cloned();
+        }
+        let mut running = self.launches.iter().filter(open);
+        let parent = running.next().filter(|_| running.next().is_none())?.clone();
+        self.children
+            .insert(conversation.to_owned(), parent.clone());
+        Some(parent)
+    }
+
     fn read(
         &mut self,
         update: &SessionUpdate,

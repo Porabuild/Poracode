@@ -246,6 +246,20 @@ impl SessionActivity {
             }
             _ => {}
         }
+        let nested;
+        let update = match self
+            .reader
+            .as_mut()
+            .and_then(|reader| reader.parent_of(update, view.mapper))
+        {
+            Some(parent) => {
+                let mut next = update.clone();
+                next.payload["_meta"][acp_meta_tools::PARENT_CALL_META] = json!(parent);
+                nested = next;
+                &nested
+            }
+            None => update,
+        };
         if self
             .reader
             .as_mut()

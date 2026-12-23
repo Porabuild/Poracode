@@ -40,11 +40,38 @@ lines.on('line', (line) => {
 });
 "#;
 
-#[test]
-fn goals_reads_and_tool_names_reach_the_transcript() {
+/// A launch `agy` closes at once, then a call of the sub-agent it started.
+const LAUNCH: &str = r#"
+const lines = require('readline').createInterface({ input: process.stdin });
+const send = (message) =>
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+const update = (update) =>
+  send({ method: 'session/update', params: { sessionId: 's1', update } });
+const call = (toolCallId, more) => update({ sessionUpdate: 'tool_call', toolCallId, ...more });
+lines.on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: 1 } });
+  } else if (method === 'session/new') {
+    send({ id, result: { sessionId: 's1' } });
+  } else if (method === 'session/prompt') {
+    call('s1:2', { title: 'Run invoke_subagent', kind: 'other', status: 'in_progress',
+      rawInput: { Subagents: [{ Role: 'Scout', TypeName: 'research', Prompt: 'look' }] } });
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 's1:2', status: 'completed',
+      rawOutput: 'Created the following subagent: ...' });
+    call('child-conversation:1', { title: 'Run list_dir', name: 'list_dir', kind: 'other',
+      status: 'completed' });
+    call('s1:3', { title: 'Run view', name: 'view', kind: 'other', status: 'completed' });
+    send({ id, result: { stopReason: 'end_turn' } });
+  }
+});
+"#;
+
+/// The events of one turn against `agent`.
+fn turn(agent: &str, prompt: &str) -> Arc<Sink> {
     let dir = tempfile::tempdir().expect("fixture");
     let script = dir.path().join("agent.js");
-    std::fs::write(&script, AGENT).expect("agent script");
+    std::fs::write(&script, agent).expect("agent script");
     let execd = Arc::new(
         ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
             .expect("direct execd"),
@@ -63,10 +90,14 @@ fn goals_reads_and_tool_names_reach_the_transcript() {
     )
     .expect("session");
 
-    session
-        .start_turn("turn-1", "/goal ship it", None)
-        .expect("enqueue");
+    session.start_turn("turn-1", prompt, None).expect("enqueue");
     sink.wait("turn end", "turn.completed", 1);
+    sink
+}
+
+#[test]
+fn goals_reads_and_tool_names_reach_the_transcript() {
+    let sink = turn(AGENT, "/goal ship it");
 
     let all = |kind: &str| -> Vec<Value> {
         (1..=sink.count(kind))
@@ -135,4 +166,28 @@ fn goals_reads_and_tool_names_reach_the_transcript() {
             < at(&|event| event["delta"] == "Bye."),
         "{events:?}"
     );
+}
+
+#[test]
+fn a_launched_sub_agent_keeps_its_row_and_its_calls() {
+    let sink = turn(LAUNCH, "scout");
+    let events = sink.events();
+    let row = |name: &str| {
+        events
+            .iter()
+            .find(|event| event["type"] == "item.started" && event["payload"]["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {events:?}"))
+    };
+    let launch = row("Scout");
+    assert_eq!(launch["itemType"], "tool_call", "{launch}");
+    assert_eq!(launch["payload"]["isSubAgent"], true);
+    assert_eq!(launch["payload"]["args"]["subagent_type"], "research");
+    assert_eq!(launch["payload"]["args"]["prompt"], "look");
+    assert_eq!(row("list_dir")["parentItemId"], launch["itemId"]);
+    assert!(row("view").get("parentItemId").is_none());
+    let position = |found: &dyn Fn(&Value) -> bool| events.iter().position(found);
+    let closed =
+        position(&|event| event["type"] == "item.completed" && event["itemId"] == launch["itemId"]);
+    let child = position(&|event| event["parentItemId"] == launch["itemId"]);
+    assert!(child < closed, "{events:?}");
 }
