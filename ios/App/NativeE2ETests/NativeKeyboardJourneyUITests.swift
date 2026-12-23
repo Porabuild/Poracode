@@ -593,10 +593,11 @@ extension NativeFamilyJourneyUITests {
     try await keyboardKey(0x0F, command: true, shift: true)
     try await poll { self.keyboardComposerSummary.contains("Plan") }
     XCTAssertEqual(prompt.value as? String, "Keep this focused draft", "The plan shortcut must not insert or send a newline")
-    try await keyboardKey(0x13, command: true)
-    try await poll { !self.keyboardComposerSummary.contains("Ask When Needed") }
+    // a913ac2646: the draft starts on Trusted and the shortcut toggles it.
     try await keyboardKey(0x13, command: true)
     try await poll { self.keyboardComposerSummary.contains("Ask When Needed") }
+    try await keyboardKey(0x13, command: true)
+    try await poll { self.keyboardComposerSummary.contains("Trusted") }
     keyboardProof("composer-shortcuts-edit-selections")
 
     try await keyboardKey(0x10, command: true, shift: true)

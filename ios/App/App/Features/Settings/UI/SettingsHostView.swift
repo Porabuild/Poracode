@@ -153,6 +153,20 @@ struct SettingsHostView: View {
         systemImage: "calendar.badge.clock",
         stackNavigation: stackNavigation
       )
+      hostLink(
+        .prWatches,
+        title: RemoteIntegrationsStrings.prWatches,
+        systemImage: "arrow.triangle.branch",
+        identifier: "native-e2e.settings.pr-watches",
+        stackNavigation: stackNavigation
+      )
+      hostLink(
+        .hostUpdate,
+        title: RemoteIntegrationsStrings.update,
+        systemImage: "arrow.down.circle",
+        identifier: "native-e2e.settings.host-update",
+        stackNavigation: stackNavigation
+      )
       coreLink(.generation, stackNavigation: stackNavigation)
       hostLink(
         .skills,
@@ -183,6 +197,7 @@ struct SettingsHostView: View {
         .crews,
         title: CrewStrings.title,
         systemImage: "person.2",
+        identifier: "native-e2e.settings.crews",
         stackNavigation: stackNavigation
       )
       hostLink(
@@ -275,6 +290,7 @@ struct SettingsHostView: View {
       title: SettingsUIStrings.routeTitle(route),
       description: SettingsUIStrings.routeDescription(route),
       systemImage: route.searchSymbol,
+      identifier: "native-e2e.settings.\(route.rawValue)",
       stackNavigation: stackNavigation
     )
     .accessibilityHint(SettingsUIStrings.routeDescription(route))

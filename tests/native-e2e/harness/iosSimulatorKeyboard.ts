@@ -197,7 +197,7 @@ export async function startIosSimulatorKeyboard(
         // ProcessCleanup still owns the child and any internally allocated root.
         throw new AggregateError(
           [error, cleanupError],
-          "iOS simulator keyboard startup failed and cleanup could not complete.",
+          `iOS simulator keyboard startup failed and cleanup could not complete. Startup: ${String(error)} Cleanup: ${String(cleanupError)}`,
           { cause: cleanupError },
         );
       }

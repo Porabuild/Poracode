@@ -106,6 +106,21 @@ describe("iOS simulator keyboard readiness", () => {
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 
+  it("reports both causes when a timed-out companion cannot be closed", async () => {
+    companion();
+    const result = startKeyboard().catch((error: unknown) => error);
+
+    // Readiness deadline, then the SIGTERM grace and SIGKILL windows.
+    await vi.advanceTimersByTimeAsync(readinessTimeoutMs + 3_000);
+    expect(await result).toMatchObject({
+      message: expect.stringContaining(
+        "Startup: Error: idb_companion readiness timed out. " +
+          "Cleanup: Error: Owned child exit and pipe closure remain unconfirmed.",
+      ),
+    });
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
   it("fails closed on a mismatched socket handshake", async () => {
     const first = companion();
     const result = startKeyboard().catch((error: unknown) => error);
