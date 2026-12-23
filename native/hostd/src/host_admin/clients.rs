@@ -111,19 +111,17 @@ impl HostAdminService {
             cache.insert(id.clone(), credential.clone());
         }
 
-        let link = |base: &str| {
-            format!(
-                "{}/#token={}",
-                base.trim_end_matches('/'),
-                url_encode_component(&credential)
-            )
+        let token = url_encode_component(&credential);
+        let link = |base: &str| format!("{}/#token={token}", base.trim_end_matches('/'));
+        let (pairing_url, local_url) = match lock_mutex(&self.pairing_links).as_ref() {
+            Some(links) => (links.pairing_url(&token), links.local_pairing_url(&token)),
+            // A wildcard bind is not an address another device can open.
+            None => (link(&reachable_endpoint(&advertised)), link(&local)),
         };
-        // A wildcard bind is not an address another device can open.
-        let pairing_url = link(&reachable_endpoint(&advertised));
         let mut obj = Map::new();
         obj.insert("id".to_owned(), json!(id));
         obj.insert("pairingUrl".to_owned(), json!(pairing_url));
-        obj.insert("localPairingUrl".to_owned(), json!(link(&local)));
+        obj.insert("localPairingUrl".to_owned(), json!(local_url));
         obj.insert("expiresAt".to_owned(), json!(expires_at));
         obj.insert("scopes".to_owned(), json!(scopes));
         if let Some(l) = label {

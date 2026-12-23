@@ -1324,6 +1324,57 @@ fn build_pairing_url(
     }
 }
 
+/// How a standalone listener words the pairing links it hands out.
+#[derive(Clone, Debug)]
+pub struct PairingLinks {
+    advertised: String,
+    local: String,
+    app_url: Option<String>,
+    tls_fingerprint: Option<String>,
+}
+
+impl PairingLinks {
+    /// Other devices get the advertised host, or the LAN address of a wildcard
+    /// bind, through the configured pairing app and with the certificate pin.
+    pub fn for_listener(
+        bind_host: &str,
+        address: SocketAddr,
+        tls_fingerprint: Option<&str>,
+    ) -> Self {
+        let tls = tls_fingerprint.is_some();
+        let local = local_http_url_for(address, tls);
+        let advertised = advertised_lan_ip(bind_host).map_or_else(
+            || local.clone(),
+            |host| origin_url(tls, &host, address.port()),
+        );
+        PairingLinks {
+            advertised,
+            local,
+            app_url: env_trimmed("PORACODE_REMOTE_ACCESS_PAIRING_APP_URL"),
+            tls_fingerprint: tls_fingerprint.map(str::to_owned),
+        }
+    }
+
+    pub(crate) fn pairing_url(&self, encoded_token: &str) -> String {
+        build_pairing_url(
+            &self.advertised,
+            encoded_token,
+            self.app_url.as_deref(),
+            self.tls_fingerprint.as_deref(),
+        )
+    }
+
+    /// The same credential on this machine, for a client that runs on it.
+    pub(crate) fn local_pairing_url(&self, encoded_token: &str) -> String {
+        build_pairing_url(
+            &self.local,
+            encoded_token,
+            None,
+            self.tls_fingerprint.as_deref(),
+        )
+    }
+}
+
 fn to_ws_url(http_url: &str) -> String {
     let trimmed = http_url.trim_end_matches('/');
     if let Some(rest) = trimmed.strip_prefix("https://") {
@@ -1458,6 +1509,20 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_links_pin_the_certificate_and_never_name_a_wildcard() {
+        let address = SocketAddr::from(([0, 0, 0, 0], 49200));
+        let links = PairingLinks::for_listener("0.0.0.0", address, Some("ab12"));
+        let remote = links.pairing_url("t");
+        assert!(remote.starts_with("https://"), "scheme");
+        assert!(!remote.contains("0.0.0.0"), "wildcard");
+        assert!(remote.ends_with("/#token=t&fp=sha256:ab12"), "fragment");
+        assert_eq!(
+            links.local_pairing_url("t"),
+            "https://127.0.0.1:49200/#token=t&fp=sha256:ab12"
+        );
+    }
 
     #[cfg(windows)]
     const ACCESS_DENIED: i32 = windows_sys::Win32::Networking::WinSock::WSAEACCES;

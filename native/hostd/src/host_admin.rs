@@ -110,6 +110,7 @@ pub struct HostAdminService {
     runtime_endpoint: Mutex<Option<String>>,
     /// The owner's own listener, when the advertised endpoint differs from it.
     local_endpoint: Mutex<Option<String>>,
+    pairing_links: Mutex<Option<crate::desktop_remote_access::PairingLinks>>,
 }
 
 impl HostAdminService {
@@ -145,6 +146,7 @@ impl HostAdminService {
             auth_sessions: Arc::default(),
             runtime_endpoint: Mutex::new(runtime_endpoint),
             local_endpoint: Mutex::new(None),
+            pairing_links: Mutex::new(None),
         }
     }
 
@@ -165,6 +167,10 @@ impl HostAdminService {
 
     /// Where pairing links point once the desktop opened its listener, whose
     /// endpoint host control deliberately does not publish.
+    pub fn set_pairing_links(&self, links: crate::desktop_remote_access::PairingLinks) {
+        *lock_mutex(&self.pairing_links) = Some(links);
+    }
+
     pub fn set_pairing_endpoints(&self, advertised: String, local: String) {
         *lock_mutex(&self.runtime_endpoint) = Some(advertised);
         *lock_mutex(&self.local_endpoint) = Some(local);

@@ -151,6 +151,52 @@ fn wait_success(child: &mut Child) {
 }
 
 #[test]
+fn pairing_links_name_the_advertised_host_and_the_listener_answers_it() {
+    let dir = tempfile::tempdir().expect("root");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd_with_env(
+        &root,
+        &["--host-control", "--exit-on-stdin-eof"],
+        &[
+            ("PORACODE_REMOTE_ACCESS_ADVERTISED_HOST", "host.example"),
+            (
+                "PORACODE_REMOTE_ACCESS_PAIRING_APP_URL",
+                "https://app.example",
+            ),
+        ],
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+        .args(["--ssh-pair", "--root"])
+        .arg(&root)
+        .stdin(Stdio::null())
+        .output()
+        .expect("pair");
+    assert!(output.status.success());
+    let reply: Value = serde_json::from_slice(&output.stdout).expect("pairing JSON");
+    let link = reply["pairingUrl"].as_str().expect("pairing URL");
+    let expected = format!(
+        "https://app.example/?host=http%3A%2F%2Fhost.example%3A{}#token=",
+        running.port
+    );
+    assert!(link.starts_with(&expected), "unexpected pairing link");
+
+    let mut stream = TcpStream::connect(("127.0.0.1", running.port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("read timeout");
+    write!(
+        stream,
+        "GET /healthz HTTP/1.1\r\nHost: host.example:{}\r\nConnection: close\r\n\r\n",
+        running.port
+    )
+    .expect("request");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("response");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    stop_on_stdin_eof(running);
+}
+
+#[test]
 fn upgrade_control_requires_exact_owner_and_build() {
     let dir = tempfile::tempdir().expect("root");
     let sha = "a".repeat(64);

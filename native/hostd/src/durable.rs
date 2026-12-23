@@ -199,6 +199,7 @@ pub struct ControlRuntimeState {
     pub state: String,
     pub admission: String,
     pub endpoint: Option<String>,
+    pairing_links: Option<crate::desktop_remote_access::PairingLinks>,
 }
 
 /// Native durable services orchestrator replacing TypeScript `BackendDurableServices`.
@@ -281,6 +282,7 @@ impl DurableServices {
                 state: initial_state.to_owned(),
                 admission: initial_admission.to_owned(),
                 endpoint: initial_endpoint,
+                pairing_links: None,
             })),
             admin_service: Mutex::new(None),
         }
@@ -376,6 +378,14 @@ impl DurableServices {
         }
     }
 
+    /// Word the pairing links of a standalone listener.
+    pub fn set_pairing_links(&self, links: crate::desktop_remote_access::PairingLinks) {
+        lock_unpoisoned(&self.control_runtime).pairing_links = Some(links.clone());
+        if let Some(admin) = lock_unpoisoned(&self.admin_service).as_ref() {
+            admin.set_pairing_links(links);
+        }
+    }
+
     /// Point administered pairing links at the desktop's HTTP listener.
     pub fn set_pairing_endpoints(&self, advertised: String, local: String) {
         if let Some(admin) = lock_unpoisoned(&self.admin_service).as_ref() {
@@ -419,6 +429,9 @@ impl DurableServices {
             admin_val = admin_val.with_native_supervisor(Arc::clone(native));
         }
         let admin = Arc::new(admin_val);
+        if let Some(links) = lock_unpoisoned(&self.control_runtime).pairing_links.clone() {
+            admin.set_pairing_links(links);
+        }
         *lock_unpoisoned(&self.admin_service) = Some(Arc::clone(&admin));
 
         let server = HostControlServer::start(

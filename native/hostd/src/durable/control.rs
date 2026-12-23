@@ -735,7 +735,10 @@ pub(super) fn dispatch_control_operation(
             (res, false)
         }
         "issue-pairing" => {
-            let endpoint = lock_unpoisoned(runtime_state).endpoint.clone();
+            let (endpoint, links) = {
+                let runtime = lock_unpoisoned(runtime_state);
+                (runtime.endpoint.clone(), runtime.pairing_links.clone())
+            };
             let Some(auth) = auth else {
                 let res = json!({ "ok": false, "error": { "code": "unavailable" } });
                 finish_receipt(&entry, res.clone());
@@ -767,10 +770,10 @@ pub(super) fn dispatch_control_operation(
                 false,
             ) {
                 Ok((token, _expires_at, _)) => {
-                    let pairing_url = format!(
-                        "{}/#token={}",
-                        base_url.trim_end_matches('/'),
-                        encode_pairing_token_component(&token)
+                    let token = encode_pairing_token_component(&token);
+                    let pairing_url = links.map_or_else(
+                        || format!("{}/#token={token}", base_url.trim_end_matches('/')),
+                        |links| links.pairing_url(&token),
                     );
                     json!({
                         "ok": true,

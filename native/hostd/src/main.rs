@@ -39,7 +39,7 @@ use poracode_hostd::desktop_ipc::{
     BrowserEventSink, DesktopHostRouter, DesktopRouterOptions, bind_desktop_tcp_listener,
 };
 use poracode_hostd::desktop_remote_access::{
-    DesktopHttpRuntimeDeps, DesktopRemoteAccessController,
+    DesktopHttpRuntimeDeps, DesktopRemoteAccessController, PairingLinks,
 };
 use poracode_hostd::durable::{DurableConfig, DurableServices, HostBuildIdentity};
 use poracode_hostd::events::EventBus;
@@ -2866,6 +2866,11 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     let http_scheme = if tls_enabled { "https" } else { "http" };
     let ws_scheme = if tls_enabled { "wss" } else { "ws" };
     durable.set_control_ready(Some(format!("{http_scheme}://{addr}")));
+    durable.set_pairing_links(PairingLinks::for_listener(
+        &options.host,
+        addr,
+        tls.as_ref().map(|tls| tls.1.as_str()),
+    ));
 
     let custody = lease.custody();
     let mut framed_ipc = None;
