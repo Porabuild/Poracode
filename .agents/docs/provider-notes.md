@@ -473,9 +473,15 @@ still forwards non-ENOENT errors to native plan-file handling. The stdio MCP
 relay remains provider-declared and retries only the exact legacy rejection;
 2.5.3's Windows stdio-script fix does not change that compatibility contract.
 
-Gap: a detached `Agent` task ends without any ACP update; its state is only in
-Kimi's task files and wire journal. The Rust host does not read them, so the row
-of a background sub-agent is never completed.
+A detached `Agent` task ends without any ACP update. From its launch receipt,
+`providers/kimi_background.rs` polls
+`$KIMI_CODE_HOME/sessions/<key>/<sessionId>/agents/main/` for the task record
+and output, then reads `wire.jsonl` for the model's follow-up reply, which
+Kimi's ACP server does not forward (waiting at most 15 minutes for one). The
+follower (`providers/session_follow.rs`) runs only while a task is open and
+reads nothing outside the session's folder. In WSL it reads through the
+`\\wsl.localhost` share: a `KIMI_CODE_HOME` set only in the distro's shell profile
+is not seen.
 
 ## Qwen Code
 

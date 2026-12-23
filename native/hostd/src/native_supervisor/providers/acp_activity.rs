@@ -140,15 +140,18 @@ impl SessionActivity {
 
     /// Whether an update arriving with no turn open is the agent working.
     pub(super) fn starts_turn(&self, update: &SessionUpdate) -> bool {
-        if self.replaying() || !self.accepts(update) {
+        // A sub-agent's own steps are not the agent at work.
+        let nested = !update.payload["_meta"][acp_meta_tools::PARENT_CALL_META].is_null();
+        if self.replaying() || !self.accepts(update) || nested {
             return false;
         }
+        let muted = self.muted && update.payload["_meta"][acp_meta_tools::FOLLOWED_META] != true;
         let status = update.payload["status"].as_str();
         match &update.kind {
             SessionUpdateKind::AgentMessageChunk(block) => {
-                !self.muted && !matches!(block, ContentBlock::Text { text } if text.is_empty())
+                !muted && !matches!(block, ContentBlock::Text { text } if text.is_empty())
             }
-            SessionUpdateKind::AgentThoughtChunk(_) => !self.muted,
+            SessionUpdateKind::AgentThoughtChunk(_) => !muted,
             SessionUpdateKind::ToolCall { .. } | SessionUpdateKind::ToolCallUpdate { .. } => {
                 !matches!(status, Some("completed" | "failed"))
             }
@@ -248,7 +251,7 @@ impl SessionActivity {
                 return;
             }
             SessionUpdateKind::AgentMessageChunk(_) | SessionUpdateKind::AgentThoughtChunk(_)
-                if self.muted =>
+                if self.muted && update.payload["_meta"][acp_meta_tools::FOLLOWED_META] != true =>
             {
                 if let Some(reader) = &mut self.reader {
                     reader.read_muted(update, view.mapper, view.sink);

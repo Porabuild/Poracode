@@ -6,9 +6,12 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use super::acp_meta_tools::BACKGROUND_META;
 use super::acp_modes::{ModeProfile, Posture, standard_mode};
 use super::acp_steering::{SteeringProfile, SteeringWire};
+use super::kimi_background::TASK_META;
 use super::mcp_delivery::McpAssumption;
+use super::session_follow;
 
 pub(super) const STEERING: SteeringProfile = SteeringProfile {
     offered: |init| init.meta["steering"]["supported"] == true,
@@ -57,7 +60,7 @@ static RECEIPT: LazyLock<[Option<Regex>; 3]> = LazyLock::new(|| {
     [
         Regex::new(r"(?i)\bstatus:\s*running\b").ok(),
         Regex::new(r"(?i)\bautomatic_notification:\s*true\b").ok(),
-        Regex::new(r"(?im)^task_id:\s*\S+").ok(),
+        Regex::new(r"(?im)^task_id:\s*(\S+)").ok(),
     ]
 });
 
@@ -118,6 +121,18 @@ impl Shape {
             && RECEIPT
                 .iter()
                 .all(|line| line.as_ref().is_some_and(|line| line.is_match(&text)));
+        // The launch ended, its agent did not: the task's files say when.
+        if receipt
+            && update["status"] == "completed"
+            && let Some(task) = RECEIPT[2].as_ref().and_then(|line| line.captures(&text))
+            && session_follow::is_file_name(&task[1])
+        {
+            if !update["_meta"].is_object() {
+                update["_meta"] = json!({});
+            }
+            update["_meta"][BACKGROUND_META] = json!(true);
+            update["_meta"][TASK_META] = json!(&task[1]);
+        }
         let background = receipt
             || launch.is_some_and(|launch| launch.get(1).is_some())
             || known.get("run_in_background") == Some(&Value::Bool(true));

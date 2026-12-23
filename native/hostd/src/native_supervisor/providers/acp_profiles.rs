@@ -1,5 +1,6 @@
 //! Registration of the providers whose ACP agents differ from the standard.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use poracode_supervisor::acp_client::{DroppedSessionCheck, Extension, SessionUpdate};
@@ -12,6 +13,7 @@ use super::acp_modes::{ModeProfile, STANDARD};
 use super::acp_steering::SteeringProfile;
 use super::canonical_mapper::CanonicalTurnMapper;
 use super::mcp_delivery::McpAssumption;
+use super::session_follow::Outbox;
 use super::{AcpClientCapabilities, ContentBlock, SessionUpdateKind};
 
 /// Client services the agent may delegate to the host. Native filesystem
@@ -204,6 +206,14 @@ pub(super) fn misreports_first_model(provider_id: &str) -> bool {
 pub(super) trait ExtensionReader: Send {
     fn notification(&mut self, method: &str, params: &Value) -> Extension;
     fn response(&mut self, method: &str, outcome: Result<Value, String>) -> Extension;
+
+    /// `session/update` parameters the reader found on its own.
+    fn ready(&mut self) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// How to wake the session's worker once `ready` has something.
+    fn wake_with(&mut self, _wake: super::session_follow::Wake) {}
 }
 
 /// What an agent with messages of its own needs: the `_meta` of `initialize`
@@ -300,9 +310,32 @@ pub(super) trait ReplyWatch: Send {
     fn ended(&mut self) -> bool;
 }
 
-/// How often a waiting prompt asks the watch while the agent is silent.
+/// How often a waiting prompt asks the watch, or the session's followed
+/// files, while the agent is silent.
 pub(super) fn reply_poll(provider_id: &str) -> Option<Duration> {
-    (provider_id == "antigravity").then_some(Duration::from_millis(500))
+    match provider_id {
+        "antigravity" | "kimi" => Some(Duration::from_millis(500)),
+        _ => None,
+    }
+}
+
+/// A reader of the files an agent keeps beside its session, for work it never
+/// reports, and where what it finds waits for the worker.
+pub(super) type Followed = (Box<dyn UpdateReader>, Arc<Outbox>);
+
+pub(super) fn followed(
+    manifest_id: &str,
+    config: &super::ProviderSessionConfig,
+) -> Option<Followed> {
+    let outbox = Arc::new(Outbox::default());
+    let reader: Box<dyn UpdateReader> = match manifest_id {
+        "kimi" => Box::new(super::kimi_background::Reader::new(
+            config,
+            Arc::clone(&outbox),
+        )),
+        _ => return None,
+    };
+    Some((reader, outbox))
 }
 
 pub(super) fn reply_watch(

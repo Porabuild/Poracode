@@ -112,7 +112,9 @@ fn turn(
     );
     let config = ProviderSessionConfig::new(provider, "thread", &*dir.path().to_string_lossy())
         .with_command_override("node")
-        .with_args_override(vec![script.to_string_lossy().into_owned()]);
+        .with_args_override(vec![script.to_string_lossy().into_owned()])
+        // Kimi writes and reads beside its sessions; never the real folder.
+        .with_env("KIMI_CODE_HOME", dir.path().to_string_lossy());
     let sink = Arc::new(Sink::default());
     let manifests = default_class1_acp_manifests();
     let session = open_acp_session(
@@ -212,7 +214,15 @@ fn kimi_agent_calls_are_sub_agent_rows() {
     assert_eq!(args(&build)["subagent_type"], "coder");
     assert_eq!(args(&build)["description"], "Build");
     assert_eq!(args(&scout)["background"], true);
-    assert_eq!(ends(&sink, &build, 2)[0]["payload"]["result"], "Built it");
+    assert_eq!(ends(&sink, &build, 1)[0]["payload"]["result"], "Built it");
+    assert!(
+        !sink
+            .events()
+            .iter()
+            .any(|event| event["type"] == "item.completed" && event["itemId"] == scout["itemId"]),
+        "the detached agent is still running: {:?}",
+        sink.events()
+    );
     assert!(
         !sink
             .events()

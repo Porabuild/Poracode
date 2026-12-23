@@ -2361,6 +2361,7 @@ mod acp_config_sync;
 mod acp_dropped_session;
 mod acp_errors;
 mod acp_files;
+mod acp_followed_sessions;
 mod acp_meta_tools;
 mod acp_permissions;
 mod acp_questions;

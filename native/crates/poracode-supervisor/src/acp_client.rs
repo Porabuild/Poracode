@@ -556,6 +556,13 @@ pub trait AcpClientHandler {
         false
     }
 
+    /// `session/update` parameters the handler has on its own, asked while a
+    /// prompt waits, after each message and whenever the reader reports
+    /// `WouldBlock`.
+    fn ready_updates(&mut self) -> Vec<Value> {
+        Vec::new()
+    }
+
     /// Take over a request whose answer is not ready yet. A handler that
     /// returns true writes the response for `id` to the agent itself, while
     /// updates and other requests keep being served.
@@ -1164,6 +1171,11 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         handler: &mut dyn AcpClientHandler,
     ) -> Result<Value, AcpClientError> {
         loop {
+            if prompt {
+                for params in handler.ready_updates() {
+                    on_update(&parse_session_update(&params)?);
+                }
+            }
             if prompt && handler.reply_ended_out_of_band() {
                 self.unanswered.insert(id.to_string());
                 return Ok(json!({ "stopReason": "end_turn" }));
@@ -1619,7 +1631,8 @@ fn ensure_session_id(session_id: &str) -> Result<(), AcpClientError> {
     Ok(())
 }
 
-fn parse_session_update(params: &Value) -> Result<SessionUpdate, AcpClientError> {
+/// Reads the parameters of a `session/update`.
+pub fn parse_session_update(params: &Value) -> Result<SessionUpdate, AcpClientError> {
     let session_id = params
         .get("sessionId")
         .and_then(Value::as_str)
