@@ -241,6 +241,26 @@ fn codex_answers_an_approval_when_the_user_decides() {
 }
 
 #[test]
+fn codex_approval_cards_describe_the_command_and_its_decisions() {
+    let server = app_server(APPROVAL_TURN, |_| {});
+    server.start("one");
+    let opened = server.events.of_type("request.opened");
+    assert_eq!(opened["payload"]["summary"], "Run command");
+    assert_eq!(
+        opened["payload"]["details"],
+        json!({"toolName":"command_execution", "displayName":"Run", "input":{"command":"ls"}})
+    );
+    assert_eq!(
+        opened["payload"]["options"],
+        json!([
+            {"optionId":"accept", "label":"Allow"},
+            {"optionId":"acceptForSession", "label":"Allow always"},
+            {"optionId":"decline", "label":"Deny"},
+        ])
+    );
+}
+
+#[test]
 fn stopping_a_codex_turn_cancels_its_pending_approval() {
     let server = app_server(APPROVAL_TURN, |_| {});
     server.start("one");

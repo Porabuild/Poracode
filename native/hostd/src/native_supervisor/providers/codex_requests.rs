@@ -93,43 +93,134 @@ struct CodexRequest {
 }
 
 impl CodexRequest {
+    /// `None` for a method, or a form, this host cannot show.
     fn parse(method: &str, params: Value) -> Option<Self> {
-        let request = |request_type, summary: &str, details, options| {
-            Some(Self {
-                method: method.to_owned(),
-                params: params.clone(),
-                request_type,
-                summary: summary.to_owned(),
-                details,
-                options,
-            })
-        };
-        if method == "item/tool/requestUserInput" || method == "mcpServer/elicitation/request" {
-            let summary = params["message"].as_str().unwrap_or("Input requested");
-            let details = if method == "item/tool/requestUserInput" {
-                let questions = params.get("questions").cloned();
-                json!({"codexUserInput": {"questions": questions.unwrap_or_else(|| json!([]))}})
-            } else {
-                json!({ "mcpElicitation": params })
-            };
-            return request("tool_user_input", summary, details, None);
-        }
-        let request_type = match method {
-            "item/fileRead/requestApproval" => "file_read_approval",
-            "item/fileChange/requestApproval" | "applyPatchApproval" => "file_change_approval",
-            "item/commandExecution/requestApproval"
-            | "execCommandApproval"
-            | "item/permissions/requestApproval"
-            | "item/tool/requestApproval" => "command_execution_approval",
+        let text = |key: &str| params[key].as_str().filter(|value| !value.is_empty());
+        let reason = text("reason");
+        let (request_type, summary, details, options) = match method {
+            "item/tool/requestUserInput" => {
+                let questions = params["questions"].as_array().filter(|q| !q.is_empty())?;
+                let questions: Vec<Value> = questions.iter().map(user_question).collect();
+                (
+                    "tool_user_input",
+                    "Input requested".to_owned(),
+                    json!({"codexUserInput": {"questions": questions}}),
+                    None,
+                )
+            }
+            "mcpServer/elicitation/request" => {
+                let message = text("message")?;
+                text("serverName")?;
+                if !matches!(params["mode"].as_str(), Some("form" | "url")) {
+                    return None;
+                }
+                (
+                    "tool_user_input",
+                    message.to_owned(),
+                    json!({"mcpElicitation": params}),
+                    None,
+                )
+            }
+            "item/permissions/requestApproval" => (
+                "command_execution_approval",
+                reason.unwrap_or("Permissions requested").to_owned(),
+                permission_details(
+                    "permissions",
+                    Some("Permissions"),
+                    Some(picked(&params, &["permissions"])),
+                ),
+                Some(json!([
+                    {"optionId":"turn", "label":"Allow this turn"},
+                    {"optionId":"session", "label":"Allow for session"},
+                    {"optionId":"deny", "label":"Deny"},
+                ])),
+            ),
+            "item/commandExecution/requestApproval" => {
+                let write_stdin = params["kind"] == "writeStdin";
+                let mut input = picked(&params, &["cwd"]);
+                input["command"] = json!(text("command").unwrap_or("command"));
+                if write_stdin {
+                    input["kind"] = json!("writeStdin");
+                }
+                let (summary, display) = if write_stdin {
+                    ("Send terminal input", "Send terminal input")
+                } else {
+                    ("Run command", "Run")
+                };
+                (
+                    "command_execution_approval",
+                    reason.unwrap_or(summary).to_owned(),
+                    permission_details("command_execution", Some(display), Some(input)),
+                    Some(decision_options(&params["availableDecisions"])),
+                )
+            }
+            "execCommandApproval" => {
+                let command = params["command"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let mut input = picked(&params, &["cwd"]);
+                input["command"] = json!(if command.is_empty() {
+                    "command"
+                } else {
+                    &command
+                });
+                (
+                    "command_execution_approval",
+                    reason.unwrap_or("Run command").to_owned(),
+                    permission_details("command_execution", Some("Run"), Some(input)),
+                    Some(decision_options(&Value::Null)),
+                )
+            }
+            "item/fileRead/requestApproval" => (
+                "file_read_approval",
+                reason.unwrap_or("Read file").to_owned(),
+                permission_details(
+                    "file_read",
+                    Some("Read file"),
+                    Some(picked(&params, &["path", "cwd"])),
+                ),
+                Some(decision_options(&json!(["accept", "decline", "cancel"]))),
+            ),
+            "item/fileChange/requestApproval" | "applyPatchApproval" => {
+                let mut input = picked(&params, &["command", "cwd", "grantRoot"]);
+                if let Some(changes) = params.get("fileChanges") {
+                    input["fileChanges"] = changes.clone();
+                }
+                (
+                    "file_change_approval",
+                    reason.unwrap_or("File changes need approval").to_owned(),
+                    permission_details("file_change", Some("Edit files"), Some(input)),
+                    Some(decision_options(&params["availableDecisions"])),
+                )
+            }
+            "item/tool/requestApproval" => {
+                let name = text("name");
+                let summary = match (reason, name) {
+                    (Some(reason), _) => reason.to_owned(),
+                    (None, Some(name)) => format!("{name} needs approval"),
+                    (None, None) => "Tool requested".to_owned(),
+                };
+                (
+                    "command_execution_approval",
+                    summary,
+                    permission_details(name.unwrap_or("tool"), name, params.get("input").cloned()),
+                    Some(decision_options(&Value::Null)),
+                )
+            }
             _ => return None,
         };
-        let summary = params["reason"].as_str().unwrap_or("Approval requested");
-        let options = json!([
-            { "optionId": "accept", "label": "Allow" },
-            { "optionId": "acceptForSession", "label": "Allow always" },
-            { "optionId": "decline", "label": "Deny" },
-        ]);
-        request(request_type, summary, params.clone(), Some(options))
+        Some(Self {
+            method: method.to_owned(),
+            params,
+            request_type,
+            summary,
+            details,
+            options,
+        })
     }
 
     /// The reply for the user's answer, or for a request cancelled before one.
@@ -161,4 +252,74 @@ impl CodexRequest {
         }
         json!({ "decision": response["optionId"].as_str().unwrap_or("decline") })
     }
+}
+
+/// The non-empty string fields of `params` among `keys`.
+fn picked(params: &Value, keys: &[&str]) -> Value {
+    Value::Object(
+        keys.iter()
+            .filter_map(|&key| {
+                let value = params.get(key)?;
+                (value.as_str() != Some("") && !value.is_null())
+                    .then(|| (key.to_owned(), value.clone()))
+            })
+            .collect(),
+    )
+}
+
+/// The shared approval card's description of what is being approved.
+fn permission_details(tool: &str, display: Option<&str>, input: Option<Value>) -> Value {
+    let mut details = json!({"toolName": tool});
+    if let Some(display) = display {
+        details["displayName"] = json!(display);
+    }
+    if let Some(input) = input {
+        details["input"] = input;
+    }
+    details
+}
+
+/// The decisions Codex offers, or all of them when it names none. Amendment
+/// decisions are objects, which the card cannot offer.
+fn decision_options(available: &Value) -> Value {
+    let all = ["accept", "acceptForSession", "decline", "cancel"];
+    let offered: Vec<&str> = match available.as_array() {
+        Some(offered) => offered
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|decision| all.contains(decision))
+            .collect(),
+        None => all.to_vec(),
+    };
+    let declines = offered.contains(&"decline");
+    offered
+        .into_iter()
+        .filter(|decision| *decision != "cancel" || !declines)
+        .map(|decision| {
+            let label = match decision {
+                "accept" => "Allow",
+                "acceptForSession" => "Allow always",
+                _ => "Deny",
+            };
+            json!({"optionId": decision, "label": label})
+        })
+        .collect()
+}
+
+/// The form identifies each choice by its label.
+fn user_question(question: &Value) -> Value {
+    let mut question = question.clone();
+    if let Some(options) = question["options"].as_array_mut() {
+        for option in options {
+            let label = ["label", "optionId"]
+                .iter()
+                .find_map(|key| option[*key].as_str().filter(|value| !value.is_empty()))
+                .map(str::to_owned);
+            if let Some(label) = label {
+                option["optionId"] = json!(label);
+                option["label"] = json!(label);
+            }
+        }
+    }
+    question
 }
