@@ -42,6 +42,7 @@ pub mod sidecar_host;
 mod skill_entries;
 pub mod skills_plugins;
 pub(crate) mod subagent_runs;
+mod subagent_tile;
 pub mod terminal;
 mod terminal_buffer;
 mod terminal_mcp;
@@ -610,12 +611,22 @@ impl NativeSupervisor {
             &uuid::Uuid::new_v4().to_string(),
             &request.child(),
         )?;
+        let sessions = Arc::downgrade(&self.sessions_service);
+        let thread_id = parent.thread_id.clone();
         let run_id = self.subagent_runs.spawn(
             &parent.thread_id,
             Arc::clone(&parent.revoked),
             launch,
-            &request.prompt,
-            &request.label,
+            subagent_runs::RunRequest {
+                prompt: &request.prompt,
+                label: &request.label,
+                provider: &request.provider,
+                emit: Box::new(move |event| {
+                    if let Some(sessions) = sessions.upgrade() {
+                        sessions.emit_delegated(&thread_id, event);
+                    }
+                }),
+            },
         )?;
         // The parent may have narrowed while the child was being prepared.
         match self.crossagent_parent(&parent.thread_id, grant_id) {
@@ -708,6 +719,10 @@ impl NativeSupervisor {
             return;
         }
         self.generation_service.clean_shutdown();
+        // While parent threads can still record how their children ended.
+        if !self.subagent_runs.shutdown() {
+            eprintln!("Subagent providers are still retiring after shutdown timeout");
+        }
         self.sessions_service.clean_shutdown();
         if let Some(server) = self
             .app_controls
@@ -716,9 +731,6 @@ impl NativeSupervisor {
             .take()
         {
             server.stop();
-        }
-        if !self.subagent_runs.shutdown() {
-            eprintln!("Subagent providers are still retiring after shutdown timeout");
         }
         self.executor.clean_shutdown();
         self.terminal.clean_shutdown();

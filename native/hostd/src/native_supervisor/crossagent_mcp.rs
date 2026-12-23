@@ -71,6 +71,37 @@ fn result(value: Value) -> Value {
     json!({"content":[{"type":"text","text":value.to_string()}]})
 }
 
+/// A run result, followed by what the lead should do about an unsettled run.
+fn run_result(value: Value) -> Value {
+    let runs: Vec<&Value> = match value.as_array() {
+        Some(runs) => runs.iter().collect(),
+        None => vec![&value],
+    };
+    let instruction = if runs.iter().any(|run| run["pending_requests"].is_u64()) {
+        Some(
+            "A worker needs input or approval. Attend to its pending request before waiting again; do not resend the task or steer it.",
+        )
+    } else if runs.iter().any(|run| run["status"] == "running") {
+        Some(
+            "Call crossagents.wait_for_agent with only required running IDs. Do not poll status or steer just because the worker is still running. Do not end the turn expecting a completion notification.",
+        )
+    } else {
+        None
+    };
+    let mut reply = result(value);
+    if let (Some(instruction), Some(content)) = (instruction, reply["content"].as_array_mut()) {
+        content.push(json!({"type":"text","text":instruction}));
+    }
+    reply
+}
+
+fn pending(mut value: Value, requests: usize) -> Value {
+    if requests > 0 {
+        value["pending_requests"] = json!(requests);
+    }
+    value
+}
+
 fn error(message: &str) -> Value {
     json!({"content":[{"type":"text","text":message}],"isError":true})
 }
@@ -159,17 +190,27 @@ fn delegation(args: &Value, prompt: &str, catalog: &Value) -> Result<Delegation,
     let model = entry["model"]["id"]
         .as_str()
         .ok_or("Requested model is unavailable for delegation.")?;
+    let effort = entry["reasoning"].as_str();
+    let fast = entry["fast"].as_bool();
+    let name = args["name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Delegated task");
+    let mut details = vec![
+        entry["label"].as_str().unwrap_or(provider),
+        entry["model"]["label"].as_str().unwrap_or(model),
+    ];
+    details.extend(effort);
+    if fast == Some(true) {
+        details.push("Fast");
+    }
     Ok(Delegation {
         provider: provider.to_owned(),
         model: model.to_owned(),
-        effort: entry["reasoning"].as_str().map(str::to_owned),
-        fast: entry["fast"].as_bool(),
+        effort: effort.map(str::to_owned),
+        fast,
         prompt: prompt.to_owned(),
-        label: args["name"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("Delegated task")
-            .to_owned(),
+        label: format!("{name} — {}", details.join(" · ")),
     })
 }
 
@@ -229,17 +270,13 @@ pub(crate) fn call(
                 Err(message) => return error(&message),
             };
             if args["background"] == true {
-                return result(json!({"run_id":id,"status":"running"}));
+                return run_result(json!({"run_id":id,"status":"running"}));
             }
             match runs.wait(parent, std::slice::from_ref(&id), wait_timeout(args), false) {
-                Ok(completed) => result(json!(
-                    completed
-                        .iter()
-                        .map(|run| run_status(run, 16_000))
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .next()
-                )),
+                Ok(completed) => run_result(json!(completed.first().map(|run| pending(
+                    run_status(run, 16_000),
+                    runs.pending_requests(parent, run.run_id())
+                )))),
                 Err(_) => error("Unable to wait for the requested runs."),
             }
         }
@@ -287,12 +324,17 @@ pub(crate) fn call(
                     let budget = 65_536 / completed.len().max(1);
                     let values: Vec<_> = completed
                         .iter()
-                        .map(|run| run_status(run, budget))
+                        .map(|run| {
+                            pending(
+                                run_status(run, budget),
+                                runs.pending_requests(parent, run.run_id()),
+                            )
+                        })
                         .collect();
                     if args.get("run_ids").is_some() {
-                        result(json!(values))
+                        run_result(json!(values))
                     } else {
-                        result(json!(values.into_iter().next()))
+                        run_result(json!(values.into_iter().next()))
                     }
                 }
                 Err(_) => error("Unable to wait for the requested runs."),
@@ -421,7 +463,8 @@ pub(crate) fn call(
             if start > 0 && !run.transcript_truncated() {
                 value["total_output_chars"] = json!(chars.len());
             }
-            result(value)
+            let requests = runs.map_or(0, |runs| runs.pending_requests(parent, id));
+            run_result(pending(value, requests))
         }
         _ => error("Unknown or unavailable Crossagents tool."),
     }

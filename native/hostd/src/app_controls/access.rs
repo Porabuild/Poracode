@@ -90,6 +90,13 @@ impl CrossagentSessionAccess {
         }
     }
 
+    /// The owner of the children this grant started.
+    pub(crate) fn runs(
+        &self,
+    ) -> Option<Arc<crate::native_supervisor::subagent_runs::SubagentRuns>> {
+        self.0.scope.runs.as_ref().and_then(Weak::upgrade)
+    }
+
     /// Stop children of `parent` holding more than `level`.
     pub(crate) fn cap_children(
         &self,

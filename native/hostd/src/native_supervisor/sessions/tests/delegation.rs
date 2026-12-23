@@ -135,3 +135,59 @@ fn a_saved_key_never_reaches_a_child_in_its_settings() {
     assert_eq!(settings["mark"], "kept");
     assert!(settings.get("sdkApiKey").is_none());
 }
+
+#[test]
+fn a_childs_request_waits_in_the_parent_and_never_reaches_the_parents_agent() {
+    let h = Harness::new(Vec::new());
+    h.service
+        .dispatch("startThread", &gui_start_payload("t", "codex", "hello"))
+        .expect("start");
+    let pending = || {
+        let state = lock_unpoisoned(&h.service.inner.state);
+        let session = &state.sessions["t"];
+        (
+            session.pending_requests.keys().cloned().collect::<Vec<_>>(),
+            session.status,
+        )
+    };
+    let request = format!("{}::r1", Uuid::new_v4());
+    h.service.emit_delegated(
+        "t",
+        json!({"type":"request.opened","threadId":"t","requestId":request,
+            "requestType":"command_execution_approval","payload":{}}),
+    );
+    assert_eq!(
+        pending(),
+        (vec![request.clone()], ThreadStatus::NeedsApproval)
+    );
+
+    // The child may still be waiting when the parent's turn ends.
+    let turn = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+        .active_turn_id
+        .clone()
+        .expect("turn");
+    let handle = h.backend.latest_handle();
+    handle.sink.on_runtime_event(
+        json!({"type":"turn.completed","threadId":"t","turnId":turn,"state":"completed"}),
+    );
+    assert_eq!(
+        pending(),
+        (vec![request.clone()], ThreadStatus::NeedsApproval)
+    );
+
+    let answered = h.service.dispatch(
+        "resolveThreadServerRequest",
+        &json!({"threadId":"t","requestId":request,"method":"reply","response":{}}),
+    );
+    assert!(answered.is_err(), "no run owns this request");
+    assert!(
+        !format!("{:?}", handle.calls()).contains(&request),
+        "the parent's agent must not be given the child's request"
+    );
+
+    h.service.emit_delegated(
+        "t",
+        json!({"type":"request.resolved","threadId":"t","requestId":request,"outcome":"cancelled"}),
+    );
+    assert_eq!(pending(), (Vec::new(), ThreadStatus::Idle));
+}

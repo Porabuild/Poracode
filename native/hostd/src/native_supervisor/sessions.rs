@@ -57,6 +57,7 @@ use crate::scrollback::{
 mod activity;
 pub(crate) mod child_launch;
 mod controlled;
+mod delegated;
 mod follow_ups;
 mod hook_launch;
 mod inherited_history;

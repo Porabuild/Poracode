@@ -1,6 +1,6 @@
 //! Provider custody for explicitly delegated subagent runs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -10,8 +10,19 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::providers::child_access::Access;
-use super::providers::{ProviderEventSink, ProviderExecutor};
+use super::providers::{ProviderEventSink, ProviderExecutor, ProviderSessionHandle};
 use super::sessions::child_launch::ChildLaunch;
+use super::subagent_tile::RunTile;
+
+/// What the caller asked a run to do, and where its events go.
+pub(crate) struct RunRequest<'a> {
+    pub(crate) prompt: &'a str,
+    pub(crate) label: &'a str,
+    /// The provider the parent asked for.
+    pub(crate) provider: &'a str,
+    /// Delivers an event to the parent thread.
+    pub(crate) emit: Box<dyn Fn(Value) + Send>,
+}
 
 pub(super) fn wsl_distro(location: &Value, config: &Value) -> Option<String> {
     let mut selected: Option<&str> = None;
@@ -34,6 +45,27 @@ struct RunState {
     revoked: Arc<AtomicBool>,
     parent: String,
     access: Access,
+    /// Child events waiting for the worker to show them in the parent.
+    outbox: Vec<Value>,
+    /// Requests the child waits on.
+    requests: BTreeSet<String>,
+    handle: Option<Arc<dyn ProviderSessionHandle>>,
+}
+
+impl RunState {
+    fn new(parent: &str, access: Access, revoked: Arc<AtomicBool>) -> Self {
+        Self {
+            outcome: None,
+            start_gate: Arc::new(Mutex::new(())),
+            retry_close: false,
+            revoked,
+            parent: parent.to_owned(),
+            access,
+            outbox: Vec::new(),
+            requests: BTreeSet::new(),
+            handle: None,
+        }
+    }
 }
 
 struct Shared {
@@ -68,26 +100,39 @@ impl ProviderEventSink for RunSink {
         if event["threadId"] != self.child_id {
             return;
         }
-        let live = lock(&self.shared.live);
-        if !live
-            .get(&self.run_id)
-            .is_some_and(|run| run.outcome.is_none())
-        {
+        let mut live = lock(&self.shared.live);
+        let Some(run) = live
+            .get_mut(&self.run_id)
+            .filter(|run| run.outcome.is_none())
+        else {
             return;
-        }
-        if event["type"] == "content.delta" && event["stream"] == "assistant_text" {
-            if let Some(delta) = event["delta"].as_str() {
-                let _ = self.shared.registry.append_transcript(&self.run_id, delta);
+        };
+        let request = event["requestId"].as_str();
+        match (event["type"].as_str(), request) {
+            (Some("request.opened"), Some(request)) => {
+                run.requests.insert(request.to_owned());
             }
-        } else if event["type"] == "turn.completed" {
-            let status = match event["state"].as_str() {
+            (Some("request.resolved"), Some(request)) => {
+                run.requests.remove(request);
+            }
+            _ => {}
+        }
+        if event["type"] == "content.delta"
+            && event["stream"] == "assistant_text"
+            && let Some(delta) = event["delta"].as_str()
+        {
+            let _ = self.shared.registry.append_transcript(&self.run_id, delta);
+        }
+        if event["type"] == "turn.completed" {
+            run.outcome = Some(match event["state"].as_str() {
                 Some("completed") => SubagentRunStatus::Completed,
                 Some("interrupted" | "cancelled") => SubagentRunStatus::Cancelled,
                 _ => SubagentRunStatus::Failed,
-            };
-            drop(live);
-            self.finish(status);
+            });
+        } else {
+            run.outbox.push(event);
         }
+        self.shared.changed.notify_all();
     }
 
     fn on_exit(&self, _: Option<i32>, _: Option<&str>) {
@@ -120,9 +165,14 @@ impl SubagentRuns {
         parent: &str,
         revoked: Arc<AtomicBool>,
         launch: ChildLaunch,
-        prompt: &str,
-        label: &str,
+        request: RunRequest<'_>,
     ) -> Result<String, String> {
+        let RunRequest {
+            prompt,
+            label,
+            provider,
+            emit,
+        } = request;
         if prompt.trim().is_empty() || prompt.len() > 256 * 1024 || label.len() > 1024 {
             return Err("Invalid delegation request.".into());
         }
@@ -133,7 +183,9 @@ impl SubagentRuns {
             access,
         } = launch;
         let child_id = config.thread_id.clone();
-        let start_gate = Arc::new(Mutex::new(()));
+        let state = RunState::new(parent, access, Arc::clone(&revoked));
+        let start_gate = Arc::clone(&state.start_gate);
+        let mut tile = RunTile::new(parent, &run_id, label, provider);
         let mut live = lock(&self.shared.live);
         if self.shared.stopping.load(Ordering::Acquire) || revoked.load(Ordering::Acquire) {
             return Err("Delegation is revoked or at capacity.".into());
@@ -142,17 +194,7 @@ impl SubagentRuns {
             .registry
             .register(parent, &run_id, &child_id, label)
             .map_err(|e| e.to_string())?;
-        live.insert(
-            run_id.clone(),
-            RunState {
-                outcome: None,
-                start_gate: Arc::clone(&start_gate),
-                retry_close: false,
-                revoked: Arc::clone(&revoked),
-                parent: parent.to_owned(),
-                access,
-            },
-        );
+        live.insert(run_id.clone(), state);
         let shared = Arc::clone(&self.shared);
         let executor = Arc::clone(&self.executor);
         let worker_id = run_id.clone();
@@ -165,6 +207,7 @@ impl SubagentRuns {
                     run_id: worker_id.clone(),
                     child_id,
                 });
+                emit(tile.started());
                 let opened = if shared.stopping.load(Ordering::Acquire)
                     || revoked.load(Ordering::Acquire)
                     || !lock(&shared.live)
@@ -177,6 +220,9 @@ impl SubagentRuns {
                 };
                 match opened {
                     Ok(handle) => {
+                        if let Some(run) = lock(&shared.live).get_mut(&worker_id) {
+                            run.handle = Some(Arc::clone(&handle));
+                        }
                         // A cancellation during startup is observed before dispatch.
                         {
                             let _gate = lock(&start_gate);
@@ -194,25 +240,8 @@ impl SubagentRuns {
                                 sink.finish(SubagentRunStatus::Failed);
                             }
                         }
-                        let mut live = lock(&shared.live);
-                        let deadline = Instant::now() + Duration::from_secs(30 * 60);
-                        while live
-                            .get(&worker_id)
-                            .is_some_and(|run| run.outcome.is_none())
-                        {
-                            let remaining = deadline.saturating_duration_since(Instant::now());
-                            if remaining.is_zero() {
-                                if let Some(run) = live.get_mut(&worker_id) {
-                                    run.outcome = Some(SubagentRunStatus::Failed);
-                                }
-                                break;
-                            }
-                            (live, _) = shared
-                                .changed
-                                .wait_timeout(live, remaining)
-                                .unwrap_or_else(|e| e.into_inner());
-                        }
-                        drop(live);
+                        follow_run(&shared, &worker_id, &mut tile, &emit);
+                        finish_tile(&shared, &worker_id, &mut tile, &emit);
                         // Closing can join the provider event reader, so never close from a callback.
                         loop {
                             if handle.close().is_ok() {
@@ -233,12 +262,14 @@ impl SubagentRuns {
                             }
                         }
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        let _ = shared.registry.append_transcript(&worker_id, &error);
                         sink.finish(if revoked.load(Ordering::Acquire) {
                             SubagentRunStatus::Cancelled
                         } else {
                             SubagentRunStatus::Failed
                         });
+                        finish_tile(&shared, &worker_id, &mut tile, &emit);
                         finish_worker(&shared, &worker_id);
                     }
                 }
@@ -287,7 +318,10 @@ impl SubagentRuns {
                 statuses.iter().any(settled)
             } else {
                 statuses.iter().all(settled)
-            }) || Instant::now() >= deadline
+            }) || ids
+                .iter()
+                .any(|id| live.get(id).is_some_and(|run| !run.requests.is_empty()))
+                || Instant::now() >= deadline
             {
                 return ids
                     .iter()
@@ -307,6 +341,36 @@ impl SubagentRuns {
                 .unwrap_or_else(|e| e.into_inner());
             live = next;
         }
+    }
+
+    /// How many requests of an owned run wait for the user.
+    pub(crate) fn pending_requests(&self, parent: &str, id: &str) -> usize {
+        lock(&self.shared.live)
+            .get(id)
+            .filter(|run| run.parent == parent)
+            .map_or(0, |run| run.requests.len())
+    }
+
+    /// Hand the user's answer to the child that asked.
+    pub(crate) fn respond(
+        &self,
+        parent: &str,
+        id: &str,
+        request_id: &str,
+        response: Value,
+    ) -> Result<(), String> {
+        let handle = lock(&self.shared.live)
+            .get(id)
+            .filter(|run| {
+                run.parent == parent && run.outcome.is_none() && run.requests.contains(request_id)
+            })
+            .and_then(|run| run.handle.clone())
+            .ok_or("This request is no longer pending.")?;
+        handle.respond_server_request(request_id, response)?;
+        if let Some(run) = lock(&self.shared.live).get_mut(id) {
+            run.requests.remove(request_id);
+        }
+        Ok(())
     }
 
     /// Request cancellation of an owned run. Retirement remains with its worker.
@@ -362,6 +426,55 @@ impl SubagentRuns {
         }
         true
     }
+}
+
+/// Show the child's events in the parent until the run has an outcome.
+fn follow_run(shared: &Shared, id: &str, tile: &mut RunTile, emit: &dyn Fn(Value)) {
+    let deadline = Instant::now() + Duration::from_secs(30 * 60);
+    loop {
+        let (events, done) = {
+            let mut live = lock(&shared.live);
+            loop {
+                let Some(run) = live.get_mut(id) else {
+                    return;
+                };
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    run.outcome.get_or_insert(SubagentRunStatus::Failed);
+                }
+                if run.outcome.is_some() || !run.outbox.is_empty() {
+                    break (std::mem::take(&mut run.outbox), run.outcome.is_some());
+                }
+                (live, _) = shared
+                    .changed
+                    .wait_timeout(live, remaining)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        // Delivered unlocked: the parent's session takes its own locks.
+        for event in events {
+            tile.forward(event).into_iter().for_each(emit);
+        }
+        if done {
+            return;
+        }
+    }
+}
+
+fn finish_tile(shared: &Shared, id: &str, tile: &mut RunTile, emit: &dyn Fn(Value)) {
+    let status = lock(&shared.live)
+        .get_mut(id)
+        .and_then(|run| {
+            run.requests.clear();
+            run.outcome
+        })
+        .unwrap_or(SubagentRunStatus::Failed);
+    let result = shared
+        .registry
+        .run_tail(id, 16_000)
+        .map(|run| run.transcript_tail().to_owned())
+        .unwrap_or_default();
+    tile.finished(status, &result).into_iter().for_each(emit);
 }
 
 fn cancel_run(shared: &Shared, id: &str) {
@@ -451,14 +564,7 @@ mod tests {
             registry: Arc::clone(&registry),
             live: Mutex::new(HashMap::from([(
                 "run".into(),
-                RunState {
-                    outcome: None,
-                    start_gate: Arc::new(Mutex::new(())),
-                    retry_close: false,
-                    revoked: Arc::new(AtomicBool::new(false)),
-                    parent: "parent".into(),
-                    access: Access::Ask,
-                },
+                RunState::new("parent", Access::Ask, Arc::new(AtomicBool::new(false))),
             )])),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
@@ -500,25 +606,11 @@ mod tests {
             live: Mutex::new(HashMap::from([
                 (
                     "a".into(),
-                    RunState {
-                        outcome: None,
-                        start_gate: Arc::new(Mutex::new(())),
-                        retry_close: false,
-                        revoked: Arc::clone(&grant),
-                        parent: "parent".into(),
-                        access: Access::Ask,
-                    },
+                    RunState::new("parent", Access::Ask, Arc::clone(&grant)),
                 ),
                 (
                     "b".into(),
-                    RunState {
-                        outcome: None,
-                        start_gate: Arc::new(Mutex::new(())),
-                        retry_close: false,
-                        revoked: Arc::clone(&other),
-                        parent: "parent".into(),
-                        access: Access::Ask,
-                    },
+                    RunState::new("parent", Access::Ask, Arc::clone(&other)),
                 ),
             ])),
             changed: Condvar::new(),
@@ -535,14 +627,8 @@ mod tests {
     #[test]
     fn narrowing_the_parent_stops_only_its_children_that_now_exceed_it() {
         let registry = Arc::new(SubagentRegistry::default());
-        let state = |parent: &str, access| RunState {
-            outcome: None,
-            start_gate: Arc::new(Mutex::new(())),
-            retry_close: false,
-            revoked: Arc::new(AtomicBool::new(false)),
-            parent: parent.into(),
-            access,
-        };
+        let state =
+            |parent: &str, access| RunState::new(parent, access, Arc::new(AtomicBool::new(false)));
         let shared = Arc::new(Shared {
             registry: Arc::clone(&registry),
             live: Mutex::new(HashMap::from([
@@ -558,5 +644,45 @@ mod tests {
         assert_eq!(live["full"].outcome, Some(SubagentRunStatus::Cancelled));
         assert_eq!(live["reader"].outcome, None);
         assert_eq!(live["other"].outcome, None);
+    }
+
+    #[test]
+    fn a_waiting_child_is_shown_to_its_parent_and_answered_only_by_it() {
+        let registry = Arc::new(SubagentRegistry::default());
+        assert!(
+            registry
+                .register("parent", "run", "child", "review")
+                .is_ok()
+        );
+        let shared = Arc::new(Shared {
+            registry,
+            live: Mutex::new(HashMap::from([(
+                "run".into(),
+                RunState::new("parent", Access::Ask, Arc::new(AtomicBool::new(false))),
+            )])),
+            changed: Condvar::new(),
+            stopping: AtomicBool::new(false),
+        });
+        let sink = RunSink {
+            shared: Arc::clone(&shared),
+            run_id: "run".into(),
+            child_id: "child".into(),
+        };
+        sink.on_runtime_event(json!({"type":"request.opened","threadId":"child","requestId":"r1"}));
+        assert_eq!(lock(&shared.live)["run"].requests.len(), 1);
+        sink.on_runtime_event(
+            json!({"type":"turn.completed","threadId":"child","state":"completed"}),
+        );
+        let mut tile = RunTile::new("parent", "run", "review", "helper");
+        let shown = Mutex::new(Vec::new());
+        let emit = |event: Value| lock(&shown).push(event);
+        follow_run(&shared, "run", &mut tile, &emit);
+        finish_tile(&shared, "run", &mut tile, &emit);
+        let shown = lock(&shown);
+        assert_eq!(shown[0]["requestId"], "run::r1");
+        assert_eq!(shown[1]["type"], "request.resolved");
+        assert_eq!(shown[1]["outcome"], "cancelled");
+        assert_eq!(shown[2]["payload"]["crossagentStatus"], "completed");
+        assert!(lock(&shared.live)["run"].requests.is_empty());
     }
 }

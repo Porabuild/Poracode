@@ -161,7 +161,9 @@ impl ProviderEventSink for SessionProviderSink {
                         }
                         return;
                     }
-                    session.pending_requests.clear();
+                    session
+                        .pending_requests
+                        .retain(|id, _| super::delegated::is_delegated_request(id));
                     // A cancel that makes way for a staged steer is not a failure.
                     failed = match event["state"].as_str() {
                         Some("failed") => true,
@@ -192,6 +194,11 @@ impl ProviderEventSink for SessionProviderSink {
                             now_ms(),
                         );
                         thread_state_event = Some(session.thread_state_event(false));
+                    }
+                    if !session.pending_requests.is_empty() {
+                        thread_state_event = inner
+                            .refresh_delegated_state(session)
+                            .or(thread_state_event);
                     }
                 }
                 "background_tasks.changed" => {
@@ -381,7 +388,9 @@ impl ProviderEventSink for SessionProviderSink {
                     return;
                 }
                 session.active_turn_id = None;
-                session.pending_requests.clear();
+                session
+                    .pending_requests
+                    .retain(|id, _| super::delegated::is_delegated_request(id));
                 if matches!(
                     session.status,
                     ThreadStatus::Working | ThreadStatus::NeedsApproval | ThreadStatus::NeedsReply
