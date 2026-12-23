@@ -8,6 +8,12 @@ pub(super) struct PendingRequestBroker {
     pub(super) state: Mutex<PendingRequestState>,
 }
 
+/// An opened request whose answer has not arrived.
+pub(super) struct PendingRequest {
+    pub(super) request_id: String,
+    answer: mpsc::Receiver<Value>,
+}
+
 pub(super) struct PendingRequestState {
     pub(super) waiters: WaiterMap,
     pub(super) accepting: bool,
@@ -34,6 +40,19 @@ impl PendingRequestBroker {
         details: Option<Value>,
         options: Option<Value>,
     ) -> Option<Value> {
+        let pending = self.open(request_type, summary, details, options)?;
+        self.wait(pending)
+    }
+
+    /// Publishes a request without waiting for it, for a provider that must
+    /// keep reading while the user decides.
+    pub(super) fn open(
+        &self,
+        request_type: &str,
+        summary: &str,
+        details: Option<Value>,
+        options: Option<Value>,
+    ) -> Option<PendingRequest> {
         let request_id = format!("req-{}", Uuid::new_v4());
         let (tx, rx) = mpsc::channel::<Value>();
         {
@@ -59,7 +78,15 @@ impl PendingRequestBroker {
             "payload": payload,
         }));
 
-        match rx.recv() {
+        Some(PendingRequest {
+            request_id,
+            answer: rx,
+        })
+    }
+
+    pub(super) fn wait(&self, pending: PendingRequest) -> Option<Value> {
+        let PendingRequest { request_id, answer } = pending;
+        match answer.recv() {
             Ok(response) => Some(response),
             Err(_) => {
                 // A concurrent cancellation can drop the sender before the
@@ -104,6 +131,21 @@ impl PendingRequestBroker {
         }));
         let _ = tx.send(response);
         Ok(())
+    }
+
+    /// Closes a request the provider settled on its own; its waiter receives
+    /// a null answer that must not be sent back.
+    pub(super) fn dismiss(&self, request_id: &str) {
+        let Some(tx) = lock_unpoisoned(&self.state).waiters.remove(request_id) else {
+            return;
+        };
+        self.sink.on_runtime_event(json!({
+            "type": "request.resolved",
+            "threadId": self.thread_id,
+            "requestId": request_id,
+            "outcome": "answered",
+        }));
+        let _ = tx.send(Value::Null);
     }
 
     pub(super) fn cancel_all(&self) {

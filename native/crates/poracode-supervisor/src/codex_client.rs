@@ -669,6 +669,32 @@ pub trait CodexServerRequestHandler {
     ) -> Result<Value, CodexServerRequestError> {
         Err(CodexServerRequestError::method_not_found(method))
     }
+
+    /// Answer now, or return `None` to take over request `id` and write its
+    /// [`server_reply`] later. A request that waits for a person must be
+    /// deferred, because the client cannot read anything while this runs.
+    fn handle_or_defer(
+        &mut self,
+        _id: &Value,
+        method: &str,
+        params: Value,
+    ) -> Option<Result<Value, CodexServerRequestError>> {
+        Some(self.handle_request(method, params))
+    }
+}
+
+/// The JSON-RPC reply to the server request `id`.
+pub fn server_reply(id: Value, outcome: Result<Value, CodexServerRequestError>) -> Value {
+    match outcome {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(error) => {
+            let mut payload = json!({"code": error.code, "message": error.message});
+            if let Some(data) = error.data {
+                payload["data"] = data;
+            }
+            json!({"jsonrpc": "2.0", "id": id, "error": payload})
+        }
+    }
 }
 
 /// A [`CodexServerRequestHandler`] that reports every request as not found.
@@ -1273,26 +1299,9 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         params: Value,
         handler: &mut dyn CodexServerRequestHandler,
     ) -> Result<(), CodexClientError> {
-        match handler.handle_request(method, params) {
-            Ok(result) => self.send_message(&json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": result
-            })),
-            Err(error) => {
-                let mut payload = json!({
-                    "code": error.code,
-                    "message": error.message,
-                });
-                if let Some(data) = error.data {
-                    payload["data"] = data;
-                }
-                self.send_message(&json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": payload
-                }))
-            }
+        match handler.handle_or_defer(&id, method, params) {
+            Some(outcome) => self.send_message(&server_reply(id, outcome)),
+            None => Ok(()),
         }
     }
 }

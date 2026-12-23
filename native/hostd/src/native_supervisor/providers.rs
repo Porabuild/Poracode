@@ -39,7 +39,7 @@ use poracode_supervisor::claude_stream_client::{
 use poracode_supervisor::codex_client::{
     CodexClient, CodexClientCapabilities, CodexClientInfo, CodexInput, CodexNotification,
     CodexServerRequestError, CodexServerRequestHandler, CodexThreadResumeParams,
-    CodexThreadStartParams, CodexTurnStartParams,
+    CodexThreadStartParams, CodexTurnStartParams, server_reply,
 };
 use poracode_supervisor::devin_client::{
     DevinClient, DevinClientError, DevinEvent, DevinStartSession, DevinToolCallPhase,
@@ -94,6 +94,7 @@ mod claude_account;
 mod claude_stream;
 mod codex;
 mod codex_account;
+mod codex_requests;
 mod codex_voice;
 mod deepseek;
 mod deepseek_model_providers;
@@ -131,6 +132,7 @@ use acp_terminals::*;
 use canonical_mapper::*;
 use claude_stream::*;
 pub(crate) use codex::*;
+use codex_requests::CodexRequests;
 use codex_voice::*;
 use deepseek::*;
 use devin::*;

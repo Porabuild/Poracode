@@ -2236,6 +2236,8 @@ fn codex_goal_notifications_preserve_identity_and_filter_threads() {
     assert!(mapper.goal_seen);
 }
 
+mod codex_app_server;
+
 #[cfg(unix)]
 mod turns;
 

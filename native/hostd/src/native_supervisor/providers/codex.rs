@@ -310,84 +310,6 @@ pub(super) struct PendingCodexTurn {
 // CodexJsonRpc lane
 // ---------------------------------------------------------------------------
 
-pub(super) struct HostCodexHandler {
-    pub(super) broker: Arc<PendingRequestBroker>,
-}
-
-impl CodexServerRequestHandler for HostCodexHandler {
-    fn handle_request(
-        &mut self,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, CodexServerRequestError> {
-        if method == "item/tool/requestUserInput" || method == "mcpServer/elicitation/request" {
-            let summary = params
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("Input requested");
-            let details = if method == "item/tool/requestUserInput" {
-                json!({ "codexUserInput": { "questions": params.get("questions").cloned().unwrap_or_else(|| json!([])) } })
-            } else {
-                json!({ "mcpElicitation": params })
-            };
-            let resp = self
-                .broker
-                .ask("tool_user_input", summary, Some(details), None);
-            return Ok(resp.unwrap_or_else(|| json!({ "action": "cancel", "answers": {} })));
-        }
-
-        let request_type = match method {
-            "item/fileRead/requestApproval" => "file_read_approval",
-            "item/fileChange/requestApproval" | "applyPatchApproval" => "file_change_approval",
-            "item/commandExecution/requestApproval"
-            | "execCommandApproval"
-            | "item/permissions/requestApproval"
-            | "item/tool/requestApproval" => "command_execution_approval",
-            _ => return Err(CodexServerRequestError::method_not_found(method)),
-        };
-        let summary = params
-            .get("reason")
-            .and_then(Value::as_str)
-            .unwrap_or("Approval requested");
-        let options = json!([
-            { "optionId": "accept", "label": "Allow" },
-            { "optionId": "acceptForSession", "label": "Allow always" },
-            { "optionId": "decline", "label": "Deny" },
-        ]);
-        let resp = self
-            .broker
-            .ask(request_type, summary, Some(params.clone()), Some(options));
-        let Some(resp) = resp else {
-            return Ok(if method == "item/permissions/requestApproval" {
-                json!({ "permissions": {}, "scope": "turn" })
-            } else {
-                json!({ "decision": "cancel" })
-            });
-        };
-        if method == "item/permissions/requestApproval" {
-            let opt = resp
-                .get("optionId")
-                .and_then(Value::as_str)
-                .unwrap_or("deny");
-            if opt == "deny" || opt == "decline" {
-                return Ok(json!({ "permissions": {}, "scope": "turn" }));
-            }
-            return Ok(json!({
-                "permissions": params.get("permissions").cloned().unwrap_or_else(|| json!({})),
-                "scope": if opt == "session" || opt == "acceptForSession" { "session" } else { "turn" },
-            }));
-        }
-        if resp.get("decision").is_some() {
-            return Ok(resp);
-        }
-        let decision = resp
-            .get("optionId")
-            .and_then(Value::as_str)
-            .unwrap_or("decline");
-        Ok(json!({ "decision": decision }))
-    }
-}
-
 pub(super) fn codex_item_payload(kind: &str, source: &Value, completed: bool) -> Value {
     let status = if matches!(
         source["status"].as_str(),
@@ -1298,9 +1220,8 @@ pub(super) fn open_codex_session(
     mapper.emit_session_started(sink.as_ref());
 
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
-    let mut handler = HostCodexHandler {
-        broker: Arc::clone(&broker),
-    };
+    let mut handler = CodexRequests::new(Arc::clone(&broker), writer_for_handle.clone());
+    let requests = handler.clone();
     let codex_oob_waiters = client.oob_waiters();
     let voice = Arc::new(CodexVoice::new(
         &config.thread_id,
@@ -1418,6 +1339,7 @@ pub(super) fn open_codex_session(
                         };
                         let mut on_notif = |notif: &CodexNotification| {
                             worker_voice.notification(notif, &voice_writer);
+                            requests.observe(notif);
                             map_codex_notification(
                                 notif,
                                 &worker_codex_tid,
@@ -1511,6 +1433,7 @@ pub(super) fn open_codex_session(
                         }
                         let mut on_notif = |notif: &CodexNotification| {
                             worker_voice.notification(notif, &voice_writer);
+                            requests.observe(notif);
                             match notif {
                                 CodexNotification::TurnStarted { thread_id, turn_id }
                                     if thread_id == &worker_codex_tid
@@ -1583,6 +1506,7 @@ pub(super) fn open_codex_session(
                     wake_pipe_worker(&pipe_tx, &pipe_pending);
                 }
             }
+            requests.cancel_all();
             emit_session_exited_once(
                 &worker_exited,
                 worker_sink.as_ref(),
