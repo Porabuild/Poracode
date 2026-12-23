@@ -40,6 +40,12 @@ function handle(message) {
     initialized = true;
     send({ id: "a", method: "workspace/configuration", params: { items: [] } });
     send({ id: "b", method: "workspace/workspaceFolders" });
+  } else if (message.method === "textDocument/didOpen" && message.params.textDocument) {
+    const range = { start: { line: 0, character: 1 }, end: { line: 0, character: 2 } };
+    send({
+      method: "textDocument/publishDiagnostics",
+      params: { uri: message.params.textDocument.uri, diagnostics: [{ range, message: "bad" }] },
+    });
   } else if (message.method === "test/crash") {
     process.exit(3);
   } else if (message.id !== undefined) {
@@ -161,6 +167,50 @@ fn the_host_initializes_the_server_and_returns_only_results() {
         .expect("stop");
     assert_eq!(fixture.status(), "stopped");
     assert_eq!(fixture.send(Some(8), "textDocument/hover"), Value::Null);
+}
+
+#[test]
+fn published_diagnostics_are_readable_for_their_project_while_a_server_is_ready() {
+    let fixture = Fixture::new();
+    let read = fixture.servers.diagnostics_source();
+    let location = fixture.params()["projectLocation"].clone();
+    // No server: unavailable, not an empty success.
+    assert!(read(&location).is_none());
+    fixture
+        .servers
+        .start_server(&FAKE, &fixture.params())
+        .expect("start");
+    fixture.next("lsp-message");
+    let empty = read(&location).expect("ready server");
+    assert!(empty.documents.is_empty() && !empty.truncated);
+
+    let project = Project::from_location(&location).expect("project");
+    let uri = format!("{}/a.ts", project.root_uri());
+    let message = json!({"jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":uri,"version":1}}});
+    fixture
+        .servers
+        .send(&json!({"sessionId":"p:fake","message":message}))
+        .expect("open");
+    let published = fixture.next("lsp-message");
+    assert_eq!(
+        published["message"]["method"],
+        "textDocument/publishDiagnostics"
+    );
+
+    let snapshot = read(&location).expect("ready server");
+    assert!(!snapshot.truncated);
+    assert_eq!(snapshot.documents[0].uri, uri);
+    assert_eq!(snapshot.documents[0].language_id, "fake");
+    assert_eq!(snapshot.documents[0].diagnostics[0].message, "bad");
+    let elsewhere = json!({"kind": location["kind"], "path": "/somewhere/else"});
+    assert!(read(&elsewhere).is_none());
+
+    fixture
+        .servers
+        .stop(&json!({"sessionId":"p:fake"}))
+        .expect("stop");
+    assert!(read(&location).is_none());
 }
 
 #[test]

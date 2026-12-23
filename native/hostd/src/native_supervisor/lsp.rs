@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+pub(crate) mod diagnostics;
+
 use super::binary_exec::command_for_binary;
 use super::detection::binary::resolve_binary;
 use super::wsl_launch::WslTarget;
@@ -400,6 +402,7 @@ struct Session {
     phase: Mutex<Phase>,
     changed: Condvar,
     restarts: AtomicU32,
+    diagnostics: Mutex<diagnostics::Store>,
 }
 
 impl Session {
@@ -447,6 +450,25 @@ impl Shared {
             event["error"] = json!(error);
         }
         self.events.publish(event);
+    }
+
+    fn diagnostics(&self, location: &Value) -> Option<diagnostics::Snapshot> {
+        let project = Project::from_location(location).ok()?;
+        let wanted = diagnostics::Scope::new(location, project.root_uri());
+        let mut sessions: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        sessions.sort_by(|a, b| a.id.cmp(&b.id));
+        let snapshots: Vec<_> = sessions
+            .iter()
+            .filter(|session| matches!(*lock(&session.phase), Phase::Ready(_)))
+            .filter_map(|session| {
+                let store = lock(&session.diagnostics);
+                store
+                    .scope()
+                    .same_project(&wanted)
+                    .then(|| store.snapshot())
+            })
+            .collect();
+        (!snapshots.is_empty()).then(|| diagnostics::bound(snapshots))
     }
 
     /// Ends a session once, publishing `status` if it was still live.
@@ -583,7 +605,10 @@ impl Shared {
                         connection.deliver(id, message);
                     }
                 }
-                (None, Some(_)) if !session.retired() => {
+                (None, Some(method)) if !session.retired() => {
+                    if method == "textDocument/publishDiagnostics" {
+                        lock(&session.diagnostics).publish(&message["params"]);
+                    }
                     let params = message["params"].take();
                     self.events.publish(json!({
                         "type": "lsp-message",
@@ -634,6 +659,7 @@ impl Shared {
             );
             return;
         }
+        lock(&session.diagnostics).clear();
         self.status(session, "starting", None);
         let delay = Duration::from_millis((1000 << restarts).min(10_000));
         let (phase, _) = session
@@ -663,6 +689,13 @@ impl LanguageServers {
         }
     }
 
+    /// What the ready servers of a project last published, for the agents
+    /// that ask for it. It must not keep the servers alive.
+    pub(crate) fn diagnostics_source(&self) -> diagnostics::Source {
+        let shared = Arc::downgrade(&self.shared);
+        Arc::new(move |location| shared.upgrade()?.diagnostics(location))
+    }
+
     /// Returns once the server answered the handshake.
     pub(crate) fn start(&self, params: &Value) -> Result<Value, String> {
         let language_id = text(params, "languageId")?;
@@ -688,6 +721,8 @@ impl LanguageServers {
             match sessions.get(id) {
                 Some(session) => (Arc::clone(session), true),
                 None => {
+                    let scope =
+                        diagnostics::Scope::new(&params["projectLocation"], project.root_uri());
                     let session = Arc::new(Session {
                         id: id.to_owned(),
                         spec,
@@ -698,6 +733,7 @@ impl LanguageServers {
                         }),
                         changed: Condvar::new(),
                         restarts: AtomicU32::new(0),
+                        diagnostics: Mutex::new(diagnostics::Store::new(scope, spec.language_id)),
                     });
                     sessions.insert(id.to_owned(), Arc::clone(&session));
                     (session, false)
@@ -736,12 +772,16 @@ impl LanguageServers {
         let session = lock(&self.shared.sessions)
             .get(text(params, "sessionId")?)
             .cloned();
-        let Some(connection) = session.and_then(|session| session.connection(false)) else {
+        let Some((session, connection)) = session.and_then(|session| {
+            let connection = session.connection(false)?;
+            Some((session, connection))
+        }) else {
             return Ok(Value::Null);
         };
         let Some(method) = message["method"].as_str() else {
             return Ok(Value::Null);
         };
+        lock(&session.diagnostics).observe_client_message(message);
         if message["id"].is_null() {
             return match connection.notify(method, &message["params"]) {
                 Err(error) if !connection.is_closed() => Err(error),

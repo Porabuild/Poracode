@@ -1254,6 +1254,10 @@ pub struct DetectionUsageService {
 }
 
 impl DetectionUsageService {
+    pub(super) fn diagnostics_source(&self) -> super::lsp::diagnostics::Source {
+        self.language_servers.diagnostics_source()
+    }
+
     pub(super) fn routing_statuses(&self) -> AcceptedStatuses {
         Arc::clone(&self.accepted_statuses)
     }

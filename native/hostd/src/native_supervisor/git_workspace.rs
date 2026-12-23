@@ -394,6 +394,7 @@ mod experiments;
 mod files;
 mod location;
 mod parse;
+mod reconcile;
 mod remote_identity;
 mod search;
 mod shell_env;
@@ -558,7 +559,7 @@ impl GitWorkspaceService {
             "gitGetLog" => self.handle_git_get_log(payload),
             "gitListBranches" => self.handle_git_list_branches(payload),
             "gitFetch" => self.handle_git_fetch(payload),
-            "gitReconcileTrackingRef" => self.handle_git_reconcile_tracking_ref(payload),
+            "gitReconcileTrackingRef" => self.handle_git_reconcile_tracking_ref(payload, None),
             "gitDeleteBranch" => self.handle_git_delete_branch(payload),
             "gitSwitchBranch" => self.handle_git_switch_branch(payload),
             "gitPull" => self.handle_git_pull(payload, false),

@@ -59,6 +59,13 @@ fn host() -> Host {
             "ghGetPrFiles" => json!({"files": [{"path": "a.rs"}]}),
             "ghGetPrDiff" => json!({"diff": "+a"}),
             "ghGetPrReviewComments" => json!({"threads": []}),
+            "gitListWorktrees" => json!({"worktrees": [
+                {"path": "/repo", "branch": "main", "isMain": true},
+                {"path": "/wt/moved", "branch": "feat/x", "isMain": false},
+            ]}),
+            "gitReconcileTrackingRef" => {
+                json!({"changed": false, "reason": "not-fast-forward"})
+            }
             _ => Value::Null,
         })
     });
@@ -436,4 +443,95 @@ fn an_agents_forge_change_rereads_the_checkout_and_the_project_list() {
     assert!(target["pullRequestKey"].is_string());
     let list = host.entry("projectPullRequestLists", "project", &["p"]);
     assert_eq!(list["viewerLogin"], "me");
+}
+
+#[test]
+fn a_fresh_poll_repairs_the_tracking_ref_and_a_refusal_waits() {
+    let host = host();
+    let mut pr = pull_request("open");
+    pr["source"] = json!({"host": "https://forge", "repository": "o/r", "remote": "origin"});
+    pr["headSha"] = json!("0123456789abcdef0123456789abcdef01234567");
+    pr["isCrossRepository"] = json!(false);
+    lock_unpoisoned(&host.world).pr = pr;
+    host.record(&[interest(Some(WORKTREE))]);
+    host.work(0);
+
+    let calls = host.calls();
+    assert_eq!(count(&calls, "gitReconcileTrackingRef"), 1);
+    let (_, payload) = calls
+        .iter()
+        .find(|(name, _)| name == "gitReconcileTrackingRef")
+        .expect("reconcile");
+    assert_eq!(payload["mode"], "pull-request");
+    assert_eq!(payload["branch"], "feat/x");
+    assert_eq!(payload["remote"], "origin");
+    assert_eq!(payload["projectLocation"]["path"], WORKTREE);
+    assert_eq!(payload["repository"]["repository"], "o/r");
+
+    // The same inputs would be refused again.
+    let worktree_repairs = |host: &Host| {
+        host.calls()
+            .iter()
+            .filter(|(name, payload)| {
+                name == "gitReconcileTrackingRef" && payload["projectLocation"]["path"] == WORKTREE
+            })
+            .count()
+    };
+    host.work(POLL_MS);
+    assert_eq!(worktree_repairs(&host), 0);
+    host.work(31 * 60_000);
+    assert_eq!(worktree_repairs(&host), 1);
+}
+
+#[test]
+fn a_worktree_interest_lists_worktrees_and_follows_a_moved_one() {
+    let host = host();
+    let mut thread = host
+        .svc
+        .db
+        .execute_op("read_thread", &json!({"id": "t"}))
+        .expect("thread");
+    thread["worktreeBranch"] = json!("feat/x");
+    host.svc
+        .db
+        .upsert_thread(&thread, 0, &host.svc.events)
+        .expect("branch");
+    host.record(&[interest(Some(WORKTREE))]);
+    host.work(0);
+
+    assert_eq!(count(&host.calls(), "gitListWorktrees"), 1);
+    let project = host.entry("projects", "project", &["p"]);
+    assert_eq!(project["worktrees"][1]["path"], "/wt/moved");
+    let moved = host
+        .svc
+        .db
+        .execute_op("read_thread", &json!({"id": "t"}))
+        .expect("thread");
+    assert_eq!(moved["worktreePath"], "/wt/moved");
+}
+
+#[test]
+fn the_startup_warm_up_reads_recent_checkouts_once() {
+    let host = host();
+    host.svc.prewarm_git_checkouts(|_| true);
+    host.work(0);
+    let calls = host.calls();
+    assert_eq!(count(&calls, "gitFetch"), 1);
+    assert!(
+        calls.iter().any(|(name, payload)| name == "getGitStatus"
+            && payload["projectLocation"]["path"] == WORKTREE)
+    );
+    assert_eq!(count(&calls, "ghGetPrDetails"), 1);
+
+    host.svc.prewarm_git_read();
+    host.work(0);
+    assert!(host.calls().is_empty());
+}
+
+#[test]
+fn the_startup_warm_up_leaves_checkouts_that_are_gone_alone() {
+    let host = host();
+    host.svc.prewarm_git_read();
+    host.work(0);
+    assert!(host.calls().is_empty());
 }

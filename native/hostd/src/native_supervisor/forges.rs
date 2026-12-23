@@ -26,6 +26,7 @@ mod accounts;
 mod actions;
 mod attachments;
 mod azure;
+mod branch_head;
 mod candidates;
 mod capabilities;
 mod credentials;
@@ -56,6 +57,7 @@ mod workflow_yaml;
 
 use accounts::*;
 pub(super) use azure::merge_readiness;
+pub(super) use branch_head::BranchHead;
 pub use capabilities::ForgeKind;
 use gh::*;
 use logins::HostLogin;
@@ -69,7 +71,9 @@ pub(super) use util::url_encode;
 use util::*;
 
 const MAX_DIFF_BYTES: usize = 50 * 1024 * 1024;
-const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// A larger response is an error, never a shorter one. The WSL helper holds
+/// the same limit.
+const MAX_HTTP_RESPONSE_BYTES: usize = 50 * 1024 * 1024;
 const HTTP_TIMEOUT_SECS: u64 = 30;
 const DEFAULT_RUN_LOG_MAX_CHARS: usize = 40_000;
 const MAX_RUN_LOG_CHARS: usize = 200_000;

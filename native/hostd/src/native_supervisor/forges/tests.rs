@@ -1382,6 +1382,8 @@ mod logins;
 /// Self-contained REST forges against a local server.
 mod rest;
 mod review_guide;
+/// Tracking-ref repair from what a forge reports.
+mod tracking_refs;
 /// Replies as clients receive them, checked against the wire schemas.
 mod wire;
 

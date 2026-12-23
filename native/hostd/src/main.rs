@@ -2675,6 +2675,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         lease.release();
         return Err(format!("failed to start background services: {error}"));
     }
+    durable.prewarm_git_read();
     let server = match bind_serve_listener(&root, &options, state, tls_config) {
         Ok(server) => server,
         Err(error) => {

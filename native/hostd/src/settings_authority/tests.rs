@@ -979,6 +979,78 @@ fn a_patch_from_a_view_without_secrets_keeps_them() {
     assert_eq!(after["agentSettings"]["grok"], json!({}));
 }
 
+#[test]
+fn a_transaction_built_without_secrets_keeps_them() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let saved = json!({
+        "agentSettings": {
+            "grok": {"sdkApiKey": "lc-safe:v1:fake-global", "transport": "sdk"},
+            "grok-sdk": {"sdkApiKey": "lc-safe:v1:fake-sdk"}
+        },
+        "machineSettings": {
+            "pc": {"agentSettings": {"grok": {"sdkApiKey": "lc-safe:v1:fake-pc"}}}
+        },
+    });
+    fs::write(dir.path().join("settings.json"), saved.to_string()).expect("settings");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+    let commit = |subject: SettingsSubject, value: Value| {
+        let current = auth.read_subject(&subject).expect("subject");
+        auth.mutate_transaction(
+            &json!({
+                "version": 1,
+                "authorityId": auth.authority_id(),
+                "edits": [{
+                    "subject": subject,
+                    "expectedRevision": current.revision,
+                    "operation": "set",
+                    "value": value
+                }]
+            }),
+            SettingsWriteOptions::user_ui(),
+            None,
+        )
+    };
+    let field = |name: &str| SettingsSubject::Field {
+        field: name.to_owned(),
+    };
+
+    let result = commit(
+        field("agentSettings"),
+        json!({"grok": {"transport": "cli"}}),
+    )
+    .expect("replace agents");
+    assert_eq!(result["status"], "committed");
+    commit(field("machineSettings"), json!({})).expect("replace machines");
+    let stored = auth.read_full().expect("read").settings;
+    assert_eq!(
+        stored["agentSettings"],
+        json!({
+            "grok": {"transport": "cli", "sdkApiKey": "lc-safe:v1:fake-global"},
+            "grok-sdk": {"sdkApiKey": "lc-safe:v1:fake-sdk"}
+        })
+    );
+    assert_eq!(
+        stored["machineSettings"]["pc"]["agentSettings"]["grok"]["sdkApiKey"],
+        "lc-safe:v1:fake-pc"
+    );
+
+    // A transaction cannot set a secret, and cannot drop the place it lives in.
+    commit(
+        SettingsSubject::AgentSetting {
+            agent_kind: "grok".to_owned(),
+            key: "sdkApiKey".to_owned(),
+        },
+        json!("fake-plain"),
+    )
+    .expect("secret edit");
+    assert_eq!(
+        auth.read_full().expect("read").settings["agentSettings"]["grok"]["sdkApiKey"],
+        "lc-safe:v1:fake-global"
+    );
+    let error = commit(field("agentSettings"), json!(null)).expect_err("malformed");
+    assert_eq!(error.http_status(), 400);
+}
+
 /// The app compares the list it shows with the saved one before an edit, so the
 /// two must agree while there is nothing saved.
 #[test]

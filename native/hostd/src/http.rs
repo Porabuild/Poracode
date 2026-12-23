@@ -1196,36 +1196,42 @@ fn handle_connection(
         if shutdown.load(Ordering::Acquire) {
             return;
         }
-        let (head, body, leftover, reusable) =
-            match read_request_head(&mut stream, REQUEST_READ_DEADLINE, Some(&slots.stop.wake)) {
-                HeadRead::Complete(head, body, leftover, reusable) => {
-                    (head, body, leftover, reusable)
-                }
-                HeadRead::Oversized => {
-                    let response = Response::error(431, "request_head_too_large");
-                    write_response(&mut stream, &response, "GET");
-                    return;
-                }
-                HeadRead::BodyTooLarge => {
-                    let response = Response::error(413, "request_body_too_large");
-                    write_response(&mut stream, &response, "GET");
-                    return;
-                }
-                HeadRead::Malformed => {
-                    let response = Response::error(400, "malformed_request");
-                    write_response(&mut stream, &response, "GET");
-                    return;
-                }
-                HeadRead::TimedOut if shutdown.load(Ordering::Acquire) => return,
-                HeadRead::TimedOut => {
-                    let response = Response::error(408, "request_timeout");
-                    write_response(&mut stream, &response, "GET");
-                    return;
-                }
-                // A truncated head/body never becomes a request: close without a
-                // response rather than dispatch bytes we did not fully receive.
-                HeadRead::Incomplete => return,
-            };
+        let (head, body, leftover, reusable) = match read_request_head(
+            &mut stream,
+            REQUEST_READ_DEADLINE,
+            Some(&slots.stop.wake),
+            &|head| admit_large_body(head, &state),
+        ) {
+            HeadRead::Complete(head, body, leftover, reusable) => (head, body, leftover, reusable),
+            HeadRead::Oversized => {
+                let response = Response::error(431, "request_head_too_large");
+                write_response(&mut stream, &response, "GET");
+                return;
+            }
+            HeadRead::BodyTooLarge => {
+                let response = Response::error(413, "request_body_too_large");
+                write_response(&mut stream, &response, "GET");
+                return;
+            }
+            HeadRead::Refused(response) => {
+                write_response(&mut stream, &response, "POST");
+                return;
+            }
+            HeadRead::Malformed => {
+                let response = Response::error(400, "malformed_request");
+                write_response(&mut stream, &response, "GET");
+                return;
+            }
+            HeadRead::TimedOut if shutdown.load(Ordering::Acquire) => return,
+            HeadRead::TimedOut => {
+                let response = Response::error(408, "request_timeout");
+                write_response(&mut stream, &response, "GET");
+                return;
+            }
+            // A truncated head/body never becomes a request: close without a
+            // response rather than dispatch bytes we did not fully receive.
+            HeadRead::Incomplete => return,
+        };
         if shutdown.load(Ordering::Acquire) {
             return;
         }
@@ -1666,6 +1672,8 @@ enum HeadRead {
     Oversized,
     /// `Content-Length` exceeded `MAX_BODY_BYTES`; answered with 413.
     BodyTooLarge,
+    /// The caller may not send a body this large; answered before reading it.
+    Refused(Box<Response>),
     /// The terminated head was not a plausible HTTP/1.x request or carried an
     /// unparseable `Content-Length`; answered with 400.
     Malformed,
@@ -1711,6 +1719,7 @@ fn read_request_head(
     stream: &mut Connection,
     deadline: Duration,
     wake: Option<&crate::ws::WsWake>,
+    admit_large_body: &dyn Fn(&[u8]) -> Result<(), Response>,
 ) -> HeadRead {
     let stall = deadline;
     let started = Instant::now();
@@ -1741,6 +1750,12 @@ fn read_request_head(
     let large = large_body_limit(&head);
     if content_length > large.unwrap_or(MAX_BODY_BYTES) {
         return HeadRead::BodyTooLarge;
+    }
+    // Buffering more than an ordinary body takes a token first.
+    if content_length > MAX_BODY_BYTES
+        && let Err(response) = admit_large_body(&head)
+    {
+        return HeadRead::Refused(Box::new(response));
     }
     while data.len() < content_length {
         let step_deadline = if large.is_some() {
@@ -1780,6 +1795,16 @@ fn large_body_limit(head: &[u8]) -> Option<usize> {
         || (path.starts_with("/api/files/attachment-uploads/") && path.ends_with("/chunk"))
         || (path.starts_with("/api/thread-transfers/") && path.ends_with("/package")))
     .then_some(crate::attachments::MAX_UPLOAD_BODY_BYTES)
+}
+
+/// Every route that may take a large body writes, so it needs what its handler
+/// will ask of the same bearer.
+fn admit_large_body(head: &[u8], state: &ServerState) -> Result<(), Response> {
+    require_api_scopes(
+        &parse_request(head, Vec::new()),
+        state,
+        &["session:operate"],
+    )
 }
 
 fn http_token(byte: u8) -> bool {

@@ -6,6 +6,8 @@ const MAX_REDIRECTS: usize = 3;
 const MAX_PAGES: usize = 100;
 const PAGINATION: &str = "Source host pagination did not complete. Narrow the review query.";
 const OUTSIDE_API: &str = "The source host returned a link outside the selected API.";
+pub(super) const REQUEST_FAILED: &str =
+    "Source host request failed. Check its connection and login.";
 pub(super) const RESPONSE_INVALID: &str = "The source host returned an invalid response. Update the integration or open the review on its source host.";
 
 impl ForgeService {
@@ -245,6 +247,9 @@ impl ForgeService {
             .take((MAX_HTTP_RESPONSE_BYTES + 1) as u64)
             .read_to_end(&mut body)
             .map_err(|e| e.to_string())?;
+        if body.len() > MAX_HTTP_RESPONSE_BYTES {
+            return Err(REQUEST_FAILED.to_owned());
+        }
         Ok(HttpReply {
             status,
             headers,
@@ -265,7 +270,7 @@ impl ForgeService {
         let output = self.run_tool(place, &invocation)?;
         let reply: Value =
             serde_json::from_str(&output).map_err(|_| "Source host request failed.".to_owned())?;
-        let failed = || "Source host request failed. Check its connection and login.".to_owned();
+        let failed = || REQUEST_FAILED.to_owned();
         if reply["ok"] != true {
             return Err(failed());
         }

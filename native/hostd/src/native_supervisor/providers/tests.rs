@@ -2372,6 +2372,7 @@ mod antigravity_reports;
 mod codex_app_server;
 mod commandcode_steps;
 mod devin_background;
+mod devin_diagnostics;
 mod fx_acp;
 mod gemini_env;
 mod muse_msp;

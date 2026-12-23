@@ -1306,7 +1306,7 @@ fn read_from_peer(data: &[u8], deadline: Duration, shutdown_write: bool) -> Head
     let mut client = std::net::TcpStream::connect(addr).expect("connect");
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
-        read_request_head(&mut Connection::from(stream), deadline, None)
+        read_request_head(&mut Connection::from(stream), deadline, None, &|_| Ok(()))
     });
     let sent = client.write_all(data);
     if shutdown_write {
@@ -1546,6 +1546,57 @@ fn only_a_settings_write_may_carry_a_large_settings_body() {
 }
 
 #[test]
+fn a_large_body_is_not_read_before_its_sender_is_authenticated() {
+    let (state, auth, access) = state_with_auth();
+    let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+    let reader = auth
+        .exchange_pairing(&pairing, Some(&["session:read".to_owned()]), None)
+        .expect("exchange");
+    let reader = reader["accessToken"].as_str().expect("access");
+    // Only the head is sent: an answer proves the body was never waited for.
+    let answer = |authorization: &str, length: usize| {
+        let head = format!(
+            "POST /api/settings HTTP/1.1\r\nHost: localhost\r\n{authorization}Content-Length: {length}\r\n\r\n"
+        );
+        admit_large_body(head.as_bytes(), &state).map_err(|response| response.status)
+    };
+    let large = 2 * MAX_BODY_BYTES;
+    assert_eq!(answer("", large), Err(401));
+    assert_eq!(
+        answer("Authorization: Bearer nonsense\r\n", large),
+        Err(401)
+    );
+    assert_eq!(
+        answer(&format!("Authorization: Bearer {reader}\r\n"), large),
+        Err(403)
+    );
+    assert_eq!(
+        answer(&format!("Authorization: Bearer {access}\r\n"), large),
+        Ok(())
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let admit = |head: &[u8]| admit_large_body(head, &state);
+        read_request_head(
+            &mut Connection::from(stream),
+            Duration::from_secs(30),
+            None,
+            &admit,
+        )
+    });
+    client
+        .write_all(
+            format!("POST /api/settings HTTP/1.1\r\nContent-Length: {large}\r\n\r\n").as_bytes(),
+        )
+        .expect("head");
+    let read = server.join().expect("reader thread");
+    assert!(matches!(read, HeadRead::Refused(response) if response.status == 401));
+}
+
+#[test]
 fn slow_drip_head_hits_the_total_deadline() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -1556,6 +1607,7 @@ fn slow_drip_head_hits_the_total_deadline() {
             &mut Connection::from(stream),
             Duration::from_millis(150),
             None,
+            &|_| Ok(()),
         )
     });
     let request = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n";
@@ -2856,6 +2908,7 @@ fn read_dripped_body(path: &str, pieces: usize, gap: Duration) -> HeadRead {
             &mut Connection::from(stream),
             Duration::from_millis(400),
             None,
+            &|_| Ok(()),
         )
     });
     let head = format!("POST {path} HTTP/1.1\r\nContent-Length: {pieces}\r\n\r\n");

@@ -317,6 +317,11 @@ turn, and the worker also reads between prompts (`providers/devin_view.rs`), so
 a later report fills that row; lead text that arrives then opens a turn of its
 own. Pausing a goal interrupts the turn in `sessions/input.rs`.
 
+The Rust host answers `_cognition.ai/request_diagnostics` from the language
+servers it runs for the session's project (`providers/devin_diagnostics.rs`,
+`lsp/diagnostics.rs`). With no diagnostics source it declines the method, so the
+agent is not told that the project has no findings.
+
 - Exec input streams after the call opens, and commands run in Poracode-hosted
   terminals without content references; the adapter declares
   `attribute-on-create` correlation and annotates its `Exited with code N`
