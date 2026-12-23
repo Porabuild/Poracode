@@ -710,6 +710,120 @@ fn memory_catalog_save_list_and_delete_round_trip() {
 }
 
 #[test]
+fn memory_catalog_refuses_stale_and_misscoped_edits() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    for id in ["p", "other"] {
+        db.upsert_project(
+            &json!({"id": id, "name": id,
+                "location": {"kind": "posix", "path": format!("/tmp/{id}")},
+                "createdAt": "2026-01-01T00:00:00.000Z"}),
+            0,
+            &events,
+        )
+        .expect("project");
+    }
+    let (ctx, token) = test_ctx(&db, &auth, &events, "desktop");
+    let headers = [
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    let call = |body: Value| {
+        let body = serde_json::to_vec(&body).expect("body");
+        let response = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/memory/catalog",
+                query: &[],
+                headers: &headers,
+                body: &body,
+            },
+            &ctx,
+        )
+        .expect("matched");
+        let body: Value = serde_json::from_slice(&response.body).expect("json");
+        (response.status, body)
+    };
+    let entry = json!({"scope": "project", "projectId": "p", "category": "project",
+        "summary": "Use the ledger", "body": "Use the ledger", "polarity": "fact", "pinned": false});
+    let save = |entry: &Value| call(json!({"action": "save", "entry": entry}));
+    let (status, saved) = save(&entry);
+    assert_eq!(status, 200, "{saved}");
+    let id = saved["result"]["id"].as_str().expect("id").to_owned();
+    let listed = || call(json!({"action": "list", "projectId": "p"})).1["result"].clone();
+    let before = listed();
+
+    let mut edit = entry.clone();
+    edit["id"] = json!(id);
+    for (change, status, code) in [
+        (json!({"projectId": "other"}), 409, "memory_scope_conflict"),
+        (
+            json!({"scope": "global", "projectId": null, "category": "preference"}),
+            409,
+            "memory_scope_conflict",
+        ),
+        (json!({"projectId": "gone"}), 404, "project_not_found"),
+        (json!({"id": "deleted-elsewhere"}), 404, "memory_not_found"),
+        (
+            json!({"id": null, "projectId": null}),
+            400,
+            "invalid_memory_scope",
+        ),
+        (
+            json!({"id": null, "scope": "global"}),
+            400,
+            "invalid_memory_scope",
+        ),
+    ] {
+        let mut stale = edit.clone();
+        for (key, value) in change.as_object().expect("change") {
+            stale[key.as_str()] = value.clone();
+        }
+        let (got, body) = save(&stale);
+        assert_eq!(
+            (got, &body["error"]["code"]),
+            (status, &json!(code)),
+            "{stale}"
+        );
+        assert_eq!(listed(), before, "{stale}");
+    }
+    for action in ["list", "status"] {
+        let (status, body) = call(json!({"action": action, "projectId": "gone"}));
+        assert_eq!(status, 404, "{body}");
+    }
+    let (status, body) = call(json!({"action": "delete", "id": id, "projectId": "other"}));
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (404, &json!("memory_not_found"))
+    );
+    assert_eq!(listed(), before);
+
+    edit["summary"] = json!("Updated");
+    edit["body"] = json!("Updated");
+    let (status, body) = save(&edit);
+    assert_eq!(
+        (status, &body["result"]["summary"]),
+        (200, &json!("Updated")),
+        "{body}"
+    );
+    let delete = json!({"action": "delete", "id": id, "projectId": "p"});
+    assert_eq!(call(delete.clone()).0, 200);
+    assert_eq!(call(delete).0, 200);
+    // Saving an entry that was deleted meanwhile must not bring it back.
+    let (status, body) = save(&edit);
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (404, &json!("memory_not_found"))
+    );
+    assert_eq!(listed(), json!([]));
+}
+
+#[test]
 fn computer_use_available_in_root_checks_manifest_and_binary() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

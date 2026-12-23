@@ -2140,6 +2140,15 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     let Some(action) = body.get("action").and_then(Value::as_str) else {
         return V3Response::error(400, "invalid_request", "action is required.");
     };
+    if matches!(action, "status" | "list")
+        && let Some(id) = body["projectId"].as_str()
+    {
+        match db.execute_op("read_project", &json!({ "id": id })) {
+            Ok(Value::Null) => return memory_refusal("project_not_found"),
+            Ok(_) => {}
+            Err(err) => return V3Response::error(400, &err.code, &err.message),
+        }
+    }
     let res = match action {
         "status" => {
             let mut status = match memory_settings(ctx) {
@@ -2154,21 +2163,13 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             })
         }
         "list" => db.execute_op("read_memory_entries", &body),
-        "save" => {
-            let mut params = body
-                .get("entry")
-                .and_then(Value::as_object)
-                .cloned()
-                .or_else(|| body.as_object().cloned())
-                .unwrap_or_default();
-            if !params.contains_key("now") {
-                params.insert("now".to_owned(), json!(now_iso()));
-            }
-            db.execute_op("save_user_memory", &Value::Object(params))
-        }
-        "delete" => db
-            .execute_op("delete_memory_entry", &body)
-            .map(|_| json!({ "ok": true })),
+        "save" | "delete" => match edit_memory_catalog(db, action, &body) {
+            Ok(result) => match result["refusal"].as_str() {
+                Some(refusal) => return memory_refusal(refusal),
+                None => Ok(result),
+            },
+            Err(err) => Err(err),
+        },
         "thread-mode" => db.execute_op("set_memory_thread_state", &body),
         "suggestions" => db.execute_op("read_memory_suggestions", &body),
         "undo" => db.execute_op("undo_memory_dream", &body),
@@ -2184,6 +2185,45 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         Ok(val) => V3Response::json(200, json!({ "action": action, "result": val })),
         Err(err) => V3Response::error(400, &err.code, &err.message),
     }
+}
+
+/// A save or delete from a client whose copy may be old, checked by the writer
+/// against the row it would change.
+fn edit_memory_catalog(
+    db: &EmbeddedDb,
+    action: &str,
+    body: &Value,
+) -> Result<Value, poracode_hostdb_writer::writer::OpError> {
+    let fields = body
+        .get("entry")
+        .filter(|entry| action == "save" && entry.is_object())
+        .unwrap_or(body);
+    let mut input = fields.clone();
+    input["action"] = json!(action);
+    // Project memories follow the repository, so the host names it.
+    let repo_key = input["projectId"]
+        .as_str()
+        .filter(|_| action == "delete" || (input["scope"] == "project" && input["id"].is_null()))
+        .and_then(|id| crate::host_memory::repo_key(db, id).ok().flatten());
+    input["repoKey"] = json!(repo_key);
+    let now = json!(now_iso());
+    if action == "save" {
+        input["now"] = now;
+    } else {
+        input["deletedAt"] = now;
+        input["recordTombstone"] = json!(true);
+    }
+    db.execute_op("edit_memory_catalog", &input)
+}
+
+fn memory_refusal(refusal: &str) -> V3Response {
+    let (status, message) = match refusal {
+        "project_not_found" => (404, "Project not found."),
+        "memory_not_found" => (404, "Memory not found."),
+        "memory_scope_conflict" => (409, "The memory scope has changed."),
+        _ => (400, "Choose a valid memory scope."),
+    };
+    V3Response::error(status, refusal, message)
 }
 
 fn handle_memory_sync(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
