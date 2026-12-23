@@ -1049,7 +1049,7 @@ struct Response {
     status: u16,
     content_type: String,
     body: Vec<u8>,
-    file: Option<std::sync::Arc<std::fs::File>>,
+    file: Option<std::sync::Arc<crate::http_v3::ResponseFile>>,
     content_length: Option<usize>,
     cache_control: Option<Box<str>>,
     headers: Vec<(String, String)>,
@@ -1589,8 +1589,13 @@ fn send_response(
         && method != "HEAD"
         && let Some(file) = &response.file
     {
-        let mut reader = file.as_ref().take(content_length as u64);
-        std::io::copy(&mut reader, stream)?;
+        let mut reader = (&file.file).take(content_length as u64);
+        match &file.guard {
+            None => {
+                std::io::copy(&mut reader, stream)?;
+            }
+            Some(guard) => stream_guarded(stream, &mut reader, guard)?,
+        }
     } else if !no_content && method != "HEAD" && !response.body.is_empty() {
         stream.write_all(&response.body)?;
     }
@@ -1598,6 +1603,26 @@ fn send_response(
         stream.flush()
     } else {
         stream.close_http()
+    }
+}
+
+/// Copy until the file ends or its grant does. Revocation shuts the socket
+/// down, which also unblocks a write to a stalled reader.
+fn stream_guarded(
+    stream: &mut Connection,
+    reader: &mut impl Read,
+    guard: &crate::http_v3::MediaStreamGuard,
+) -> std::io::Result<()> {
+    let _socket = guard.lifetime.register_socket(stream.socket())?;
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        if crate::auth::now_ms() >= guard.deadline_ms.load(Ordering::Acquire) {
+            return Err(std::io::Error::other("media grant expired"));
+        }
+        match reader.read(&mut chunk)? {
+            0 => return Ok(()),
+            count => stream.write_all(&chunk[..count])?,
+        }
     }
 }
 

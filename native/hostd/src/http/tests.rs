@@ -2924,3 +2924,61 @@ fn the_web_app_is_served_like_a_hosted_build() {
     assert_eq!(get("/service-worker.js", &[]).status, 404);
     assert_eq!(get("/manifest.webmanifest", &[]).status, 200);
 }
+
+/// Stream an 8 MiB file under a grant, let `cut` act after the first byte, and
+/// return the body bytes the client received.
+fn guarded_download(
+    deadline_ms: u64,
+    cut: impl FnOnce(&crate::forward_registry::ForwardLifetime),
+) -> usize {
+    const LENGTH: usize = 8 * 1024 * 1024;
+    let mut file = tempfile::tempfile().expect("file");
+    file.set_len(LENGTH as u64).expect("size");
+    std::io::Seek::rewind(&mut file).expect("rewind");
+    let lifetime = crate::forward_registry::ForwardLifetime::new(0, None);
+    let response = Response {
+        status: 200,
+        content_type: "video/mp4".to_owned(),
+        body: Vec::new(),
+        file: Some(std::sync::Arc::new(crate::http_v3::ResponseFile {
+            file,
+            guard: Some(crate::http_v3::MediaStreamGuard {
+                lifetime: lifetime.clone(),
+                deadline_ms: std::sync::Arc::new(AtomicU64::new(deadline_ms)),
+            }),
+        })),
+        content_length: Some(LENGTH),
+        cache_control: None,
+        headers: Vec::new(),
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+    let (server, _) = listener.accept().expect("accept");
+    let writer = std::thread::spawn(move || {
+        let _ = send_response(&mut Connection::from(server), &response, "GET", false);
+    });
+    let mut head = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        client.read_exact(&mut byte).expect("head");
+        head.push(byte[0]);
+    }
+    let mut received = 0;
+    if client.read(&mut byte).is_ok_and(|count| count == 1) {
+        received = 1;
+        cut(&lifetime);
+        let mut chunk = vec![0; 64 * 1024];
+        while let Ok(count @ 1..) = client.read(&mut chunk) {
+            received += count;
+        }
+    }
+    writer.join().expect("writer");
+    received
+}
+
+#[test]
+fn a_media_stream_ends_with_its_grant() {
+    assert_eq!(guarded_download(u64::MAX, |_| {}), 8 * 1024 * 1024);
+    assert!(guarded_download(u64::MAX, |lifetime| lifetime.revoke()) < 8 * 1024 * 1024);
+    assert_eq!(guarded_download(0, |_| {}), 0);
+}

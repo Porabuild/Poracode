@@ -582,11 +582,8 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     assert_eq!(full_resp.content_type, "audio/wav");
     assert!(full_resp.body.is_empty());
     let mut full_bytes = Vec::new();
-    std::io::Read::read_to_end(
-        &mut full_resp.file.as_ref().unwrap().as_ref(),
-        &mut full_bytes,
-    )
-    .unwrap();
+    std::io::Read::read_to_end(&mut &full_resp.file.as_ref().unwrap().file, &mut full_bytes)
+        .unwrap();
     assert_eq!(full_bytes, wav_bytes);
     assert_eq!(full_resp.cache_control.as_deref(), Some("no-store"));
     for expected in [
@@ -636,7 +633,7 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     assert!(range_resp.body.is_empty());
     let mut range_bytes = Vec::new();
     std::io::Read::read_to_end(
-        &mut range_resp.file.as_ref().unwrap().as_ref().take(8),
+        &mut (&range_resp.file.as_ref().unwrap().file).take(8),
         &mut range_bytes,
     )
     .unwrap();
@@ -694,6 +691,28 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     assert_eq!(renew_json["sizeBytes"], 64);
     assert_eq!(renew_json["contentType"], "audio/wav");
 
+    // A replaced file never continues under the old grant.
+    std::fs::write(media_dir.join("tone.wav"), [7_u8; 65]).expect("replace wav");
+    for (method, path, query, body) in [
+        ("GET", "/api/files/media", &query[..], &[][..]),
+        ("POST", "/api/files/media-renew", &[][..], &renew_body[..]),
+    ] {
+        let response = dispatch_v3_api(
+            &V3Request {
+                method,
+                path,
+                query,
+                headers: &auth_headers,
+                body,
+            },
+            &ctx,
+        )
+        .expect("matched replaced media");
+        assert_eq!(response.status, 409, "{method} {path}");
+        let error: Value = serde_json::from_slice(&response.body).expect("error json");
+        assert_eq!(error["error"]["code"], "media_file_changed");
+    }
+
     // 6. Release media ticket
     let release_resp = dispatch_v3_api(
         &V3Request {
@@ -736,6 +755,45 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     )
     .expect("matched renew after release");
     assert_eq!(renew_after_release.status, 404);
+
+    // Release and session revocation both end a stream already under way.
+    let body = full_resp.file.expect("streamed body");
+    let released = body.guard.as_ref().expect("guarded stream");
+    assert!(released.lifetime.is_revoked());
+    let response = dispatch_v3_api(
+        &V3Request {
+            method: "POST",
+            path: "/api/files/media-ticket",
+            query: &[],
+            headers: &auth_headers,
+            body: &ticket_body,
+        },
+        &ctx,
+    )
+    .expect("matched second ticket");
+    let second: Value = serde_json::from_slice(&response.body).expect("ticket json");
+    let second_query = [(
+        "ticket".to_owned(),
+        second["ticket"].as_str().expect("ticket").to_owned(),
+    )];
+    let streaming = dispatch_v3_api(
+        &V3Request {
+            method: "GET",
+            path: "/api/files/media",
+            query: &second_query,
+            headers: &[],
+            body: &[],
+        },
+        &ctx,
+    )
+    .expect("matched second media")
+    .file
+    .expect("streamed body");
+    let streaming = streaming.guard.as_ref().expect("guarded stream");
+    assert!(!streaming.lifetime.is_revoked());
+    let session = auth.list_sessions(|_| false)[0].id.clone();
+    assert!(auth.revoke_session(&session).expect("revoke"));
+    assert!(streaming.lifetime.is_revoked());
 }
 
 #[test]

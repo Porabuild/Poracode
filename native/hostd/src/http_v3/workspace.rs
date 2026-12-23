@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{
@@ -19,11 +20,12 @@ use crate::app_controls::redact_mcp_server;
 use crate::auth::AuthenticatedSession;
 use crate::command_receipts::CommandReceipt;
 use crate::durable::ScheduleError;
+use crate::forward_registry::ForwardLifetime;
 use crate::managed_upload::{MAX_CHUNK_BYTES, save_attachment};
 use crate::project_commands::{ProjectCommands, publish_projects_changed};
 
 use super::session::sanitize_remote_project;
-use super::{V3DispatchContext, V3Request, V3Response};
+use super::{MediaStreamGuard, ResponseFile, V3DispatchContext, V3Request, V3Response};
 
 const IMAGE_TICKET_TTL_MS: u64 = 30_000;
 const MAX_IMAGE_TICKETS: usize = 256;
@@ -41,6 +43,34 @@ struct FileMediaTicket {
     name: String,
     session_id: String,
     expires_ms: u64,
+    /// The file the grant was minted for.
+    version: FileVersion,
+    /// Revoked on release and with the session, cutting streams in flight.
+    lifetime: ForwardLifetime,
+    /// Instant past which a stream of this grant stops: the grant's expiry,
+    /// or the session's for a download the client cannot renew mid-way.
+    stream_deadline: Arc<AtomicU64>,
+}
+
+/// Length, modification time and file identity (inode, or creation time).
+type FileVersion = (u64, Option<SystemTime>, u64);
+
+fn file_version(meta: &std::fs::Metadata) -> FileVersion {
+    #[cfg(unix)]
+    let identity = std::os::unix::fs::MetadataExt::ino(meta);
+    #[cfg(windows)]
+    let identity = std::os::windows::fs::MetadataExt::creation_time(meta);
+    #[cfg(not(any(unix, windows)))]
+    let identity = 0;
+    (meta.len(), meta.modified().ok(), identity)
+}
+
+fn media_file_changed() -> V3Response {
+    V3Response::error(
+        409,
+        "media_file_changed",
+        "The media file changed; reopen its preview.",
+    )
 }
 
 static FILE_MEDIA_TICKETS: OnceLock<Mutex<HashMap<String, FileMediaTicket>>> = OnceLock::new();
@@ -714,6 +744,26 @@ fn handle_file_media_ticket(
     let now = now_ms();
     let expires_ms = now.saturating_add(FILE_MEDIA_TICKET_TTL_MS);
     let session_id = session.map(|s| s.session_id.clone()).unwrap_or_default();
+    let Ok(meta) = std::fs::metadata(&canonical_path) else {
+        return V3Response::error(404, "file_not_found", "File not found.");
+    };
+    let version = file_version(&meta);
+    let lifetime = ForwardLifetime::new(0, None);
+    let mut deadline_ms = expires_ms;
+    if let Some(auth) = ctx.auth
+        && !session_id.is_empty()
+    {
+        if attachment {
+            deadline_ms = auth.session_expiry_ms(&session_id).unwrap_or(expires_ms);
+        }
+        if !auth.register_media_lifetime(&session_id, &lifetime, deadline_ms) {
+            return V3Response::error(
+                401,
+                "invalid_media_ticket",
+                "The media preview has expired.",
+            );
+        }
+    }
 
     let mut guard = file_media_tickets()
         .lock()
@@ -736,6 +786,9 @@ fn handle_file_media_ticket(
             name,
             session_id,
             expires_ms,
+            version,
+            lifetime,
+            stream_deadline: Arc::new(AtomicU64::new(deadline_ms)),
         },
     );
 
@@ -809,7 +862,27 @@ fn handle_file_media_renew(
             }
         };
 
+    if !std::fs::metadata(&entry_snapshot.canonical_path)
+        .is_ok_and(|meta| file_version(&meta) == entry_snapshot.version)
+    {
+        return media_file_changed();
+    }
     let expires_ms = now.saturating_add(FILE_MEDIA_TICKET_TTL_MS);
+    if !entry_snapshot.attachment {
+        if let Some(auth) = ctx.auth
+            && !entry_snapshot.session_id.is_empty()
+            && !auth.register_media_lifetime(
+                &entry_snapshot.session_id,
+                &entry_snapshot.lifetime,
+                expires_ms,
+            )
+        {
+            return V3Response::error(410, "media_ticket_expired", "Media ticket has expired.");
+        }
+        entry_snapshot
+            .stream_deadline
+            .store(expires_ms, Ordering::Release);
+    }
     {
         let mut guard = file_media_tickets()
             .lock()
@@ -858,7 +931,9 @@ fn handle_file_media_release(
         && session
             .is_none_or(|s| existing.session_id.is_empty() || existing.session_id == s.session_id)
     {
-        guard.remove(ticket);
+        if let Some(entry) = guard.remove(ticket) {
+            entry.lifetime.revoke();
+        }
     }
     V3Response::json(200, json!({ "ok": true }))
 }
@@ -1213,6 +1288,13 @@ fn handle_file_media(
     if !meta.is_file() {
         return V3Response::error(404, "file_not_found", "File not found.");
     }
+    if file_version(&meta) != entry.version {
+        return media_file_changed();
+    }
+    let guard = Some(MediaStreamGuard {
+        lifetime: entry.lifetime,
+        deadline_ms: entry.stream_deadline,
+    });
     let total_len = meta.len();
     if total_len > MAX_LOCAL_PROJECT_FILE_BYTES {
         return V3Response::error(
@@ -1270,7 +1352,7 @@ fn handle_file_media(
             base_headers,
         );
         response.content_length = Some(count as usize);
-        response.file = Some(std::sync::Arc::new(file));
+        response.file = Some(Arc::new(ResponseFile { file, guard }));
         return response;
     }
 
@@ -1282,7 +1364,7 @@ fn handle_file_media(
         base_headers,
     );
     response.content_length = Some(total_len as usize);
-    response.file = Some(std::sync::Arc::new(file));
+    response.file = Some(Arc::new(ResponseFile { file, guard }));
     response
 }
 

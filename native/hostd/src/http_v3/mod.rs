@@ -201,10 +201,30 @@ pub struct V3Response {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
-    pub file: Option<std::sync::Arc<std::fs::File>>,
+    pub file: Option<std::sync::Arc<ResponseFile>>,
     pub content_length: Option<usize>,
     pub cache_control: Option<Box<str>>,
     pub headers: Vec<(String, String)>,
+}
+
+/// A response body streamed from disk.
+#[derive(Debug)]
+pub struct ResponseFile {
+    pub file: std::fs::File,
+    /// Set when the stream runs under a grant that can end early.
+    pub(crate) guard: Option<MediaStreamGuard>,
+}
+
+/// What ends a media stream before its last byte.
+pub struct MediaStreamGuard {
+    pub(crate) lifetime: crate::forward_registry::ForwardLifetime,
+    pub(crate) deadline_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl std::fmt::Debug for MediaStreamGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaStreamGuard").finish_non_exhaustive()
+    }
 }
 
 impl V3Response {
