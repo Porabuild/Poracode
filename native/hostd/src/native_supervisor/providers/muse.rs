@@ -3,6 +3,9 @@
 use super::muse_commands::{MuseCommandContext, muse_command};
 use super::muse_items::MuseItems;
 use super::muse_requests::MuseRequests;
+use super::muse_subagent_log::LogDiscovery;
+use super::muse_subagent_monitor::{ChildReader, OpenViewHost};
+use super::muse_subagents::{Limits, MuseSubagents};
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -324,6 +327,12 @@ pub(super) fn open_muse_session(
     let active_muse_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
+    let children = MuseSubagents::new(
+        &config.thread_id,
+        Arc::clone(&sink),
+        muse_session_log(config, session.path.as_deref()),
+        Limits::default(),
+    );
     let mut view = MuseView {
         items: MuseItems::default(),
         requests: MuseRequests::new(
@@ -339,8 +348,28 @@ pub(super) fn open_muse_session(
             scope: usage::Cumulative::new(&muse_session_id, config.resume_session_id.is_none()),
             unsplit_cache: false,
         },
+        subagents: Arc::clone(&children),
     };
     mapper.emit_session_started(sink.as_ref());
+    if config.resume_session_id.is_some() && !session.history_items.is_empty() {
+        children.read_log();
+        view.items.restore(
+            &session.history_items,
+            &mut mapper,
+            sink.as_ref(),
+            &children,
+        );
+    }
+    children
+        .start(ChildReader::new(
+            writer_for_handle.clone(),
+            Arc::clone(&muse_oob_waiters),
+            muse_view_host(execd, config, command),
+        ))
+        .inspect_err(|_| {
+            let _ = writer_for_handle.close();
+        })?;
+    let stopped_children = Arc::clone(&children);
     if let Some(goal) = &session.goal {
         map_muse_goal(&json!({"goal": goal}), &mut mapper, sink.as_ref());
     }
@@ -383,6 +412,7 @@ pub(super) fn open_muse_session(
                         ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        children.resumed();
                         if let Some(turn_config) = turn_config {
                             let model = turn_config["model"].as_str().filter(|v| !v.is_empty());
                             let next = turn_config["approvalPolicy"].as_str();
@@ -633,6 +663,7 @@ pub(super) fn open_muse_session(
                 }
             }
             view.requests.cancel();
+            children.close();
             view.items.release_background(&mut mapper);
             mapper.close_open_items(worker_sink.as_ref(), true);
             emit_session_exited_once(
@@ -718,6 +749,7 @@ pub(super) fn open_muse_session(
                 return Err("no active Muse session id".to_owned());
             };
             let turn = lock_unpoisoned(&interrupt_muse_turn).clone();
+            stopped_children.stopped();
             let line = muse_interrupt_frame(sid, turn.as_deref()).to_string();
             writer.write_line(&line)
         }),
@@ -906,6 +938,48 @@ pub(super) struct MuseView {
     requests: MuseRequests,
     items: MuseItems,
     usage: MuseUsage,
+    subagents: Arc<MuseSubagents>,
+}
+
+/// The parent session's log, as a path this host can open.
+fn muse_session_log(config: &ProviderSessionConfig, path: Option<&str>) -> LogDiscovery {
+    let path = path.and_then(|path| match &config.wsl {
+        Some(target) => target.host_path(path).ok(),
+        None => Some(path.to_owned()),
+    });
+    LogDiscovery::new(path.map(std::path::PathBuf::from))
+}
+
+/// Starts the read-only `muse serve` for child sessions the session's own host
+/// cannot resolve. It always runs in Standard mode.
+fn muse_view_host(
+    execd: &Arc<ExecdClient>,
+    config: &ProviderSessionConfig,
+    command: &str,
+) -> OpenViewHost {
+    let execd = Arc::clone(execd);
+    let config = config.clone();
+    let command = command.to_owned();
+    Box::new(move || {
+        let args = config
+            .args_override
+            .clone()
+            .unwrap_or_else(|| muse_serve_args(None));
+        let env = muse_session_env(MuseMode::Standard);
+        let pipe = spawn_pipe_for_config(&execd, "muse-view", &command, args, &config, env)?;
+        let (reader, writer) = pipe.split();
+        let close = writer.clone();
+        let mut client = MuseClient::new(reader, writer, MuseMode::Standard);
+        client.reader_mut().deadline = Some(Instant::now() + Duration::from_secs(30));
+        client
+            .initialize("poracode_subagent_view", "1.0.0")
+            .map_err(|error| {
+                let _ = close.close();
+                error.to_string()
+            })?;
+        client.reader_mut().deadline = None;
+        Ok((client, close))
+    })
 }
 
 pub(super) fn map_muse_event(
@@ -923,7 +997,10 @@ pub(super) fn map_muse_event(
                     .output(&delta.item_id, &delta.delta, mapper, sink);
             }
         },
-        MuseEvent::ToolCall(call) => view.items.tool_call(call, mapper, sink),
+        MuseEvent::ToolCall(call) => {
+            view.items
+                .tool_call(call, mapper, sink, Some(&view.subagents));
+        }
         MuseEvent::Item(item) => {
             if item.kind == "agentMessage"
                 && item.status.as_deref() == Some("completed")
@@ -933,7 +1010,7 @@ pub(super) fn map_muse_event(
             {
                 mapper.emit_text_delta(sink, text);
             }
-            view.items.item(item, mapper, sink);
+            view.items.item(item, mapper, sink, Some(&view.subagents));
         }
         MuseEvent::Notification { method, params } if method == "session/contextUsage" => {
             if let Some(event) = usage::context(

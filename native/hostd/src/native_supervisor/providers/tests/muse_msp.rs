@@ -641,3 +641,228 @@ fn a_call_reported_again_after_a_resume_keeps_its_row() {
     });
     assert_eq!(settled["payload"]["status"], "error");
 }
+
+/// A spawn whose child keeps running after the turn that started it. The child
+/// reports once a `.done` file appears beside the script.
+const CHILDREN: &str = r#"
+const spawn = {
+  itemId: 'spawn-1', kind: 'toolCall', tool: 'subagent_spawn', status: 'completed',
+  args: { role: 'reviewer' },
+  visibleOutput: '{"status":"accepted","subagent_id":"a1"}',
+};
+const native = (fields) => ({
+  item: { itemId: 'sub-1', kind: 'subagent', subagentId: 'a1', childSessionId: 'c1', ...fields },
+});
+let view = false;
+const done = () => fs.existsSync(__filename + '.done');
+function handle({ method, params }, io) {
+  if (method === 'initialize') {
+    view = params.clientInfo.name === 'poracode_subagent_view';
+    return false;
+  }
+  if (method === 'session/read') {
+    if (params.sessionId !== 'c1') return false;
+    if (process.env.NESTED && !view) {
+      io.fail(-32000, 'no such session', { kind: 'sessionNotFound' });
+      return true;
+    }
+    const text = done() ? 'Hello there' : 'Hello';
+    const status = done() ? 'completed' : 'inProgress';
+    io.reply({ history: { items: [
+      { itemId: 'u1', kind: 'userMessage', status: 'completed', text: 'Review it' },
+      { itemId: 't1', kind: 'toolCall', tool: 'read_file', status: 'completed' },
+      { itemId: 'm1', kind: 'agentMessage', status, text },
+    ] } });
+    return true;
+  }
+  if (method !== 'turn/start') return false;
+  beginTurn(io);
+  io.notify('item/completed', { item: spawn });
+  io.notify('item/started', native({ status: 'inProgress' }));
+  completeTurn(io);
+  const poll = setInterval(() => {
+    if (!done()) return;
+    clearInterval(poll);
+    io.notify('item/completed', native({
+      status: 'completed', controlStatus: 'resultReady', result: { summary: 'All good' },
+    }));
+  }, 20);
+  return true;
+}
+"#;
+
+impl MuseHost {
+    fn finish_child(&self) {
+        fs::write(self.trace.with_extension("done"), "").expect("signal");
+    }
+
+    fn launch_row(&self) -> Value {
+        self.events.wait_for("launch row", |event| {
+            event["type"] == "item.started" && event["payload"]["name"] == "subagent_spawn"
+        })["itemId"]
+            .clone()
+    }
+
+    fn reads(&self) -> usize {
+        self.received()
+            .iter()
+            .filter(|line| line["method"] == "session/read")
+            .count()
+    }
+}
+
+fn run_child(configure: impl FnOnce(&mut ProviderSessionConfig)) -> MuseHost {
+    let muse = muse_host(CHILDREN, configure);
+    muse.start("one", "hello");
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    let row = muse.launch_row();
+    let running = muse.events.wait_for("child text", |event| {
+        event["type"] == "content.delta" && event["delta"] == "Hello"
+    });
+    assert_eq!(running["replace"], true);
+    let child = running["itemId"].clone();
+    let events = muse.events.all();
+    let started = |id: &Value| {
+        events
+            .iter()
+            .find(|event| event["type"] == "item.started" && event["itemId"] == *id)
+            .cloned()
+            .expect("started")
+    };
+    assert_eq!(started(&child)["parentItemId"], row);
+    for name in ["user_message", "tool_call"] {
+        assert!(
+            events
+                .iter()
+                .any(|event| event["parentItemId"] == row && event["itemType"] == name),
+            "no {name}: {events:#?}"
+        );
+    }
+    // The turn has ended and the launch row is still the child's to settle.
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "item.completed" && event["itemId"] == row)
+    );
+
+    muse.finish_child();
+    let settled = muse.events.wait_for("settled launch", |event| {
+        event["type"] == "item.completed" && event["itemId"] == row
+    });
+    assert_eq!(settled["payload"]["status"], "success");
+    assert_eq!(settled["payload"]["subAgentStatus"], "completed");
+    assert_eq!(settled["payload"]["result"], "All good");
+    muse.events.wait_for("final text", |event| {
+        event["itemId"] == child && event["delta"] == "Hello there"
+    });
+    // Nothing is left to read once the child has reported.
+    let reads = muse.reads();
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(muse.reads(), reads);
+    muse
+}
+
+#[test]
+fn a_running_child_is_read_until_it_reports() {
+    run_child(|_| {});
+}
+
+#[test]
+fn a_child_the_session_host_cannot_resolve_is_read_through_a_view_host() {
+    let muse = run_child(|config| {
+        config.env.insert("NESTED".to_owned(), "1".to_owned());
+    });
+    let view = muse.wait_received("view host", |line| {
+        line["params"]["clientInfo"]["name"] == "poracode_subagent_view"
+    });
+    assert_eq!(view["method"], "initialize");
+}
+
+#[test]
+fn closing_the_session_settles_a_running_child_and_stops_reading_it() {
+    let muse = muse_host(CHILDREN, |_| {});
+    muse.start("one", "hello");
+    let row = muse.launch_row();
+    muse.events
+        .wait_for("child text", |event| event["delta"] == "Hello");
+    muse.session.close().expect("close");
+    let settled = muse.events.wait_for("settled launch", |event| {
+        event["type"] == "item.completed" && event["itemId"] == row
+    });
+    assert_eq!(settled["payload"]["status"], "error");
+    muse.events.of_type("session.exited");
+    let reads = muse.reads();
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(muse.reads(), reads);
+}
+
+/// Muse 1.4.6 links a child only in the parent's log.
+const LOGGED: &str = r#"
+const record = (kind, fields) => fs.appendFileSync(__filename + '.log', JSON.stringify({
+  payload_type: `subagent.control.${kind}`, payload: { record: fields },
+}) + '\n');
+function handle({ method, params }, io) {
+  if (method === 'session/start') {
+    io.reply({ session: { sessionId: 's1', path: __filename + '.log' } });
+    return true;
+  }
+  if (method === 'session/read') {
+    record('result_ready', { subagent_id: 'a1', summary: 'Found it' });
+    io.reply({ history: { items: [] } });
+    return true;
+  }
+  if (method !== 'turn/start') return false;
+  beginTurn(io);
+  record('child_session_bound', { subagent_id: 'a1', child_session_id: 'c1' });
+  io.notify('item/completed', { item: {
+    itemId: 'spawn-1', kind: 'toolCall', tool: 'subagent_spawn', status: 'completed',
+    args: { role: 'reviewer' }, visibleOutput: '{"status":"accepted","subagent_id":"a1"}',
+  } });
+  completeTurn(io);
+  return true;
+}
+"#;
+
+#[test]
+fn a_child_linked_only_in_the_session_log_is_found_and_settled() {
+    let muse = muse_host(LOGGED, |_| {});
+    muse.start("one", "hello");
+    let row = muse.launch_row();
+    let settled = muse.events.wait_for("settled launch", |event| {
+        event["type"] == "item.completed" && event["itemId"] == row
+    });
+    assert_eq!(settled["payload"]["result"], "Found it");
+    // A transcript with no answer of its own shows the reported one.
+    let answer = muse
+        .events
+        .wait_for("result row", |event| event["delta"] == "Found it");
+    assert_eq!(
+        answer["itemId"],
+        format!("{}/c1/a1/result", row.as_str().unwrap_or_default())
+    );
+}
+
+#[test]
+fn a_resumed_session_reads_the_children_of_its_transcript_again() {
+    let resume = r#"
+const earlier = handle;
+handle = (message, io) => {
+  if (message.method !== 'session/resume') return earlier(message, io);
+  io.reply({ session: { sessionId: 's1' }, history: { items: [
+    spawn, native({ status: 'completed', controlStatus: 'resultReady', result: {} }).item,
+  ] } });
+  return true;
+};
+"#;
+    let muse = muse_host(&format!("{CHILDREN}\n{resume}"), |config| {
+        config.resume_session_id = Some("s1".to_owned());
+    });
+    // The stored row is written over with what the child has done since.
+    let row = muse.events.wait_for("restored row", |event| {
+        event["type"] == "item.updated" && event["itemId"] == "tool-spawn-1"
+    });
+    assert_eq!(row["payload"]["subAgentStatus"], "completed");
+    muse.events.wait_for("child text", |event| {
+        event["itemId"] == "tool-spawn-1/c1/m1" && event["delta"] == "Hello"
+    });
+}

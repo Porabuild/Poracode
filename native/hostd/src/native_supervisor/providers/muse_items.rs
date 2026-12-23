@@ -1,7 +1,8 @@
 //! Muse transcript items and the todo list, as canonical rows.
 
-use poracode_supervisor::muse_client::{MuseItem, MuseToolCallUpdate};
+use poracode_supervisor::muse_client::{MuseItem, MuseToolCallUpdate, parse_item};
 
+use super::muse_subagents::MuseSubagents;
 use super::*;
 
 #[derive(Default)]
@@ -21,6 +22,7 @@ impl MuseItems {
         call: &MuseToolCallUpdate,
         mapper: &mut CanonicalTurnMapper,
         sink: &dyn ProviderEventSink,
+        children: Option<&MuseSubagents>,
     ) {
         let name = call.name.as_str();
         let mut status = match call.status {
@@ -51,17 +53,72 @@ impl MuseItems {
             payload["result"] = json!(result);
         }
         let args = call.args.clone().unwrap_or(Value::Null);
-        self.describe_subagent(&mut payload, name, &args, &outcome, status);
+        let agent = self.describe_subagent(&mut payload, name, &args, &outcome, status);
         let background = call.raw["background"] == true || name == "monitor";
+        let done = call.phase == MuseItemPhase::Completed;
+        // A launch is over once the child has started; its row waits for the child.
+        let launch = children
+            .zip(agent)
+            .filter(|_| outcome["status"] != "rejected");
+        let held = launch.as_ref().is_some_and(|(children, agent)| {
+            children.prepare(agent, outcome["status"] == "accepted", &mut payload)
+        });
+        let shown = launch.map(|launch| (launch, payload.clone()));
         self.row(
             mapper,
             sink,
             &call.item_id,
             "tool_call",
             payload,
-            call.phase == MuseItemPhase::Completed,
-            background,
+            done && !held,
+            background || held,
         );
+        if let Some(((children, agent), payload)) = shown {
+            // The children's state settles a held row, not the turn or the close.
+            if held {
+                self.background.remove(&call.item_id);
+            }
+            children.attach(&agent, &call.item_id, payload, held || !done);
+        }
+    }
+
+    /// Shows the sub-agent and workflow calls of a resumed transcript again,
+    /// so that their rows pick up what their children did since.
+    pub(super) fn restore(
+        &mut self,
+        history: &[Value],
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+        children: &MuseSubagents,
+    ) {
+        for raw in history {
+            let phase = if raw["status"] == "inProgress" {
+                MuseItemPhase::Updated
+            } else {
+                MuseItemPhase::Completed
+            };
+            let Ok((item, call)) = parse_item(raw, phase) else {
+                continue;
+            };
+            match call {
+                Some(call) if is_launch(&call.name) => {
+                    self.tool_call(&call, mapper, sink, Some(children));
+                }
+                Some(_) => {}
+                None if matches!(item.kind.as_str(), "subagent" | "workflow") => {
+                    self.item(&item, mapper, sink, Some(children));
+                    if item.kind == "workflow" {
+                        sink.on_runtime_event(json!({
+                            "type":"item.updated", "threadId":mapper.thread_id,
+                            "itemId":format!("tool-{}", item.item_id),
+                            "payload":workflow_payload(raw, row_status(item.status.as_deref())),
+                        }));
+                    }
+                }
+                None => {}
+            }
+        }
+        children.republish();
     }
 
     /// Items other than tool calls and messages.
@@ -70,14 +127,11 @@ impl MuseItems {
         item: &MuseItem,
         mapper: &mut CanonicalTurnMapper,
         sink: &dyn ProviderEventSink,
+        children: Option<&MuseSubagents>,
     ) {
         let raw = &item.raw;
         let done = item.phase == MuseItemPhase::Completed;
-        let status = match item.status.as_deref() {
-            Some("inProgress") => "running",
-            Some("completed") => "success",
-            _ => "error",
-        };
+        let status = row_status(item.status.as_deref());
         match item.kind.as_str() {
             "toolCall" | "agentMessage" | "assistantMessage" | "message" | "reasoning"
             | "userMessage" | "reminder" | "reminderChild" => {}
@@ -93,7 +147,12 @@ impl MuseItems {
                     done,
                     true,
                 );
+                if let Some(children) = children {
+                    children.workflow(&item.item_id, raw);
+                }
             }
+            // The parent's account of a child, not a call of its own.
+            "subagent" if children.is_some_and(|children| children.native(raw)) => {}
             "compaction" => {
                 let mut payload =
                     json!({"name":"ContextCompaction", "kind":"other", "status":status});
@@ -286,6 +345,7 @@ impl MuseItems {
         }));
     }
 
+    /// Returns the child a launch call runs or continues.
     fn describe_subagent(
         &mut self,
         payload: &mut Value,
@@ -293,15 +353,15 @@ impl MuseItems {
         args: &Value,
         outcome: &Value,
         status: &str,
-    ) {
+    ) -> Option<String> {
         if !name.starts_with("subagent_") {
-            return;
+            return None;
         }
         let spawning = name == "subagent_spawn";
-        if !spawning && name != "subagent_send_message" {
+        if !is_launch(name) {
             payload["isSubAgent"] = json!(false);
             payload["isSubAgentResume"] = json!(false);
-            return;
+            return None;
         }
         // A spawn learns the id from its result; later calls pass it in.
         let agent = subagent_id(args).or_else(|| spawning.then(|| subagent_id(outcome)).flatten());
@@ -339,7 +399,21 @@ impl MuseItems {
             "error" => "failed",
             _ => "completed",
         });
+        agent.map(str::to_owned)
     }
+}
+
+fn row_status(status: Option<&str>) -> &'static str {
+    match status {
+        Some("inProgress") => "running",
+        Some("completed") => "success",
+        _ => "error",
+    }
+}
+
+/// Whether a tool call runs a child, as opposed to asking about one.
+fn is_launch(name: &str) -> bool {
+    matches!(name, "subagent_spawn" | "subagent_send_message")
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

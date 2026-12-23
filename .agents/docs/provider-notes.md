@@ -642,6 +642,26 @@ distribution's home wins over `PATH`.
   installation older than the pinned client is refused with the
   unsupported-version message, which points to provider settings.
 
+## Muse
+
+Chat runs `muse serve` (Muse Session Protocol); terminal runs the `muse` TUI.
+
+A `subagent_spawn` or `subagent_send_message` row stays open while its child
+runs, and workflow agents get rows of their own. The child reports into its own
+session, not the parent's turn, so a monitor thread per chat
+(`providers/muse_subagent_monitor.rs`) reads each running child with
+`session/read` and writes its items under the parent row
+(`{parentRow}/{childSession}/{itemId}`). Child ids come from the parent's
+items and, when Muse reports `session.path`, from the `subagent.control.*`
+records in that log. When the session host answers `sessionNotFound`, a second
+read-only `muse serve` does the reading.
+
+Polling is bounded: 1 s backing off to 8 s, at most 64 children, 16 launches
+per child and 512 items per child. A silent child is given up after 30 minutes
+(30 seconds after Stop), and closing the session stops the reads and fails the
+rows still open. The host polls snapshots; it does not subscribe to live child
+deltas (`view/subscribe`), so child text arrives in steps.
+
 ## Command Code
 
 Command Code loads Poracode's MCP tools through a session-local `--mod` using
