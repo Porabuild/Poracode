@@ -97,6 +97,7 @@ pub mod supervisor_bridge;
 pub mod thread_notifications;
 pub mod upgrade_backup;
 pub mod usage_http;
+mod utility_generation;
 pub mod web_app_launch;
 #[cfg(windows)]
 mod windows_file;

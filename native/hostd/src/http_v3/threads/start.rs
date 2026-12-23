@@ -1,6 +1,7 @@
 //! Starting and reopening threads.
 
 use super::*;
+use crate::durable::thread_titles::UntitledThread;
 use crate::thread_title;
 
 pub(super) fn handle_thread_start_existing(
@@ -287,9 +288,12 @@ pub(super) fn persist_and_prepare_thread_start(
     let or = |value: Value, default: Value| if value.is_null() { default } else { value };
     let agent_kind = or(first("agentKind"), json!("claude"));
     let mode = or(first("presentationMode"), json!("terminal"));
-    let title = match first("title") {
-        Value::Null => json!(derived_title(ctx, &agent_kind, &project["location"], body)),
-        title => title,
+    // A caller that sends no title for a new thread expects the host to name it.
+    let untitled = first("title").is_null();
+    let title = if untitled {
+        json!(derived_title(ctx, &agent_kind, &project["location"], body))
+    } else {
+        first("title")
     };
     let mut config = or(first("config"), json!({}));
     if saved["agentKind"] == agent_kind {
@@ -358,6 +362,16 @@ pub(super) fn persist_and_prepare_thread_start(
     });
     db.execute_op("catalog_save_thread", &write)
         .map_err(|e| V3Response::error(409, "thread_changed", &e.message))?;
+    if untitled && let Some(durable) = ctx.durable {
+        durable.generate_thread_title(UntitledThread {
+            id: thread_id,
+            title: title.as_str().unwrap_or_default(),
+            agent_kind: agent_kind.as_str().unwrap_or_default(),
+            location: &crate::worktree_location::thread_location(&project["location"], &thread),
+            prompt: body["prompt"].as_str().unwrap_or_default(),
+            segments: &body["segments"],
+        });
+    }
 
     let mut launch = json!({
         "threadId": thread_id,

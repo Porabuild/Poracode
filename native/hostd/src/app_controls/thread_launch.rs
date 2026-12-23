@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use super::host::{arg, object, text};
 use super::*;
 use crate::db::HOME_PROJECT_ID;
+use crate::durable::thread_titles::UntitledThread;
 
 mod config;
 mod worktree;
@@ -226,7 +227,8 @@ impl AppControlsMcpServer {
         )
         .map_err(refused)?;
         let custom = arg(args, "title").trim();
-        let title = if custom.is_empty() {
+        let untitled = custom.is_empty();
+        let title = if untitled {
             derived_title(&statuses, &location, request.agent_kind, prompt, segments)
         } else {
             custom.to_owned()
@@ -272,6 +274,16 @@ impl AppControlsMcpServer {
             )
             .map_err(refused)?;
         self.publish_threads_changed(&[&id]);
+        if untitled && let Some(durable) = self.durable.as_ref().and_then(Weak::upgrade) {
+            durable.generate_thread_title(UntitledThread {
+                id: &id,
+                title: &title,
+                agent_kind: request.agent_kind,
+                location: &location,
+                prompt,
+                segments: &json!(segments),
+            });
+        }
 
         let mut launch = json!({
             "threadId": id,
