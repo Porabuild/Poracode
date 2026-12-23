@@ -684,6 +684,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         let mut projection = json!({
             "seq": seq,
             "snapshotEpoch": epoch,
+            "gitState": ctx.events.git_snapshot(),
         });
         if let Some(workspaces) = host_workspaces(ctx) {
             projection["workspaces"] = workspaces;
@@ -749,6 +750,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         .unwrap_or_else(|| json!({}));
     let mut out = Map::new();
     out.insert("snapshotSeq".to_owned(), json!(snapshot_seq));
+    out.insert("gitState".to_owned(), ctx.events.git_snapshot());
     out.insert("snapshotEpoch".to_owned(), json!(snapshot_epoch));
     out.insert("projects".to_owned(), Value::Array(projects));
     if let Some(cursor) = legacy

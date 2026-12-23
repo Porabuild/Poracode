@@ -329,6 +329,8 @@ fn environment_descriptor_and_bounded_or_legacy_snapshots_omit_nulls() {
         assert!(body["snapshotEpoch"].is_string());
         assert!(body["runtimeSummariesByThread"].is_object());
         assert!(body["gitSummariesByThread"].is_object());
+        assert_eq!(body["gitState"]["revision"], 0);
+        assert!(body["gitState"]["pullRequestKeyByBranch"].is_object());
         assert!(body["updatedAt"].is_string());
         assert!(body["projects"][0].get("icon").is_none());
     }

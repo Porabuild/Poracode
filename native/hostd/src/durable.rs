@@ -12,7 +12,7 @@
 //! - `HostControlServer` local loopback admin/control HTTP endpoint writing
 //!   `host-control.json` with 0o600 permissions and HMAC proof verification.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -37,6 +37,7 @@ use crate::supervisor_bridge::SupervisorBridgeClient;
 
 mod control;
 mod forge_activity;
+mod git_read;
 mod git_state;
 mod housekeeping;
 mod memory_capture;
@@ -216,6 +217,7 @@ pub struct DurableServices {
     native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
     git_cache: Mutex<GitStateCache>,
+    git_read: git_read::GitRead,
     memory_state: Mutex<MemoryLoopState>,
     memory_wakeup: Arc<(Mutex<u64>, Condvar)>,
     memory_dream: memory_model::DreamFlight,
@@ -268,6 +270,7 @@ impl DurableServices {
                 MAX_GIT_CACHE_PROJECTS,
                 MAX_GIT_SUMMARY_THREADS,
             )),
+            git_read: git_read::GitRead::default(),
             memory_state: Mutex::new(MemoryLoopState::default()),
             memory_wakeup: Arc::new((Mutex::new(0), Condvar::new())),
             memory_dream: memory_model::DreamFlight::default(),
@@ -452,7 +455,8 @@ impl DurableServices {
         Ok(addr)
     }
 
-    /// Start background loops (schedule timer, PR watch reconcile, bounded memory capture).
+    /// Start background loops (schedule timer, PR watch reconcile, git read model,
+    /// bounded memory capture).
     pub fn start_background_loops(self: &Arc<Self>) -> Result<(), String> {
         if self.shutdown.is_triggered() {
             return Err("durable services are shutting down".to_owned());
@@ -471,6 +475,7 @@ impl DurableServices {
         workers.push(spawn_schedule_timer(Arc::clone(self))?);
         workers.push(spawn_pr_watch_loop(Arc::clone(self))?);
         workers.push(spawn_forge_activity_observer(Arc::clone(self))?);
+        workers.extend(git_read::spawn_git_read(self)?);
         workers.push(spawn_memory_capture_loop(Arc::clone(self))?);
         workers.push(spawn_housekeeping(Arc::clone(self))?);
         workers.push(spawn_project_icons(Arc::clone(self))?);
@@ -488,6 +493,7 @@ impl DurableServices {
         self.db.wake_schedules();
         self.db.wake_pr_watches();
         self.db.wake_projects();
+        self.git_read.stop(&self.events);
         if let Some(id) = lock_unpoisoned(&self.schedule_observer_subscription).take() {
             self.events.unsubscribe(&id);
         }

@@ -1,0 +1,253 @@
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::sync::mpsc::Receiver;
+
+use super::*;
+use crate::durable::schedule_launch::tests::launching;
+use crate::events::git_key;
+
+const AT: &str = "2026-01-01T00:00:00.000Z";
+const WORKTREE: &str = "/wt/feat";
+
+/// What git and the forge answer; tests change it between reads.
+#[derive(Clone)]
+struct World {
+    pr: Value,
+    blocked: bool,
+}
+
+struct Host {
+    svc: Arc<DurableServices>,
+    world: Arc<Mutex<World>>,
+    requests: Receiver<(String, Value)>,
+    _lease: crate::ownership::OwnerLease,
+    _dir: tempfile::TempDir,
+}
+
+fn pull_request(state: &str) -> Value {
+    json!({"number": 7, "state": state, "title": "Add it", "url": "https://forge/o/r/pull/7",
+        "baseBranch": "main", "isDraft": false, "updatedAt": AT})
+}
+
+fn host() -> Host {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let world = Arc::new(Mutex::new(World {
+        pr: pull_request("open"),
+        blocked: false,
+    }));
+    let replies = Arc::clone(&world);
+    let (svc, lease, requests) = launching(dir.path(), move |method| {
+        let world = lock_unpoisoned(&replies).clone();
+        let status = json!({"isRepo": true, "branch": "feat/x", "tracking": "origin/feat/x",
+            "ahead": 1, "behind": 0});
+        Ok(match method {
+            "gitProjectSnapshot" => json!({
+                "status": status, "branches": {"current": "feat/x", "local": [], "remote": []},
+                "worktrees": [], "ghAvailable": true
+            }),
+            "getGitStatus" => status,
+            "gitGetWorktreeSourceBranch" => {
+                json!({"sourceBranch": "main", "commitsAhead": 1, "sourceAhead": 0})
+            }
+            "ghPollPullRequests" if world.blocked => json!({"status": "blocked", "problem": {
+                "kind": "authentication", "executionHost": "localhost", "retryAt": AT
+            }}),
+            "ghPollPullRequests" => json!({"status": "ready", "prs": {"feat/x": world.pr}}),
+            "ghGetPrDetails" => json!({"details": {"title": "Add it"}}),
+            _ => Value::Null,
+        })
+    });
+    svc.db
+        .upsert_project(
+            &json!({"id": "p", "name": "P",
+                "location": {"kind": "posix", "path": "/repo"}, "createdAt": AT}),
+            0,
+            &svc.events,
+        )
+        .expect("project");
+    svc.db
+        .upsert_thread(
+            &json!({
+                "id": "t", "projectId": "p", "title": "T", "agentKind": "codex",
+                "config": {}, "status": "inactive", "attention": "none",
+                "canResumeWithConfig": false, "archived": false, "done": false,
+                "starred": false, "presentationMode": "gui", "worktreePath": WORKTREE,
+                "createdAt": AT, "updatedAt": AT
+            }),
+            0,
+            &svc.events,
+        )
+        .expect("thread");
+    Host {
+        svc,
+        world,
+        requests,
+        _lease: lease,
+        _dir: dir,
+    }
+}
+
+fn interest(path: Option<&str>) -> Value {
+    let mut interest = json!({"kind": "target", "projectId": "p", "includePrDetails": true});
+    if let Some(path) = path {
+        interest["worktreePath"] = json!(path);
+    }
+    interest
+}
+
+impl Host {
+    /// What the workers would do at `now`.
+    fn work(&self, now: u64) {
+        self.svc.advance_git_read(now);
+        while self.svc.run_git_work(now) {}
+    }
+
+    /// The methods called since the last look.
+    fn calls(&self) -> Vec<(String, Value)> {
+        self.requests.try_iter().collect()
+    }
+
+    fn record(&self, interests: &[Value]) {
+        self.svc
+            .events
+            .record_git_interests("c", interests.to_vec());
+        self.svc.observe_git_interests(interests);
+    }
+
+    fn entry(&self, section: &str, kind: &str, parts: &[&str]) -> Value {
+        let host = self.svc.git_host_id();
+        let parts: Vec<&str> = std::iter::once(host).chain(parts.iter().copied()).collect();
+        self.svc.events.git_snapshot()[section][git_key(kind, &parts)].clone()
+    }
+}
+
+fn count(calls: &[(String, Value)], method: &str) -> usize {
+    calls.iter().filter(|(name, _)| name == method).count()
+}
+
+#[test]
+fn a_declared_interest_reaches_clients_through_the_started_host() {
+    let host = host();
+    let (send, patches) = std::sync::mpsc::channel();
+    let send = Mutex::new(send);
+    let sink: V3LiveSink = Arc::new(move |message, _| {
+        if let BusMessage::Shared(_, event) = message
+            && event["type"] == "remote-git-state"
+        {
+            let _ = lock_unpoisoned(&send).send(event["patch"].clone());
+        }
+    });
+    host.svc
+        .events
+        .subscribe_v3_sink_and_plan(false, None, None, None, sink);
+    host.svc.start_background_loops().expect("start");
+    host.svc
+        .events
+        .record_git_interests("c", vec![interest(Some(WORKTREE))]);
+
+    loop {
+        let patch = patches
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a patch with the pull request");
+        if patch["pullRequests"].is_object() {
+            break;
+        }
+    }
+    let target = host.entry("targets", "target", &["p", WORKTREE]);
+    assert_eq!(target["status"]["branch"], "feat/x");
+    assert_eq!(target["sourceInfo"]["sourceBranch"], "main");
+    let key = target["pullRequestKey"].as_str().expect("linked");
+    let pr = host.svc.events.git_snapshot()["pullRequests"][key].clone();
+    assert_eq!(pr["data"]["state"], "open");
+    assert_eq!(pr["details"]["title"], "Add it");
+    host.svc.shutdown();
+}
+
+#[test]
+fn polls_every_interval_and_fetches_less_often() {
+    let host = host();
+    host.record(&[interest(None)]);
+    host.work(0);
+    let calls = host.calls();
+    let fetch = calls.iter().find(|(name, _)| name == "gitFetch");
+    let fetch = &fetch.expect("fetch").1;
+    assert_eq!(fetch["prune"], true);
+    assert_eq!(fetch["background"], true);
+    assert_eq!(count(&calls, "ghPollPullRequests"), 1);
+    let project = host.entry("projects", "project", &["p"]);
+    assert_eq!(project["ghAvailable"], true);
+    assert_eq!(project["branches"]["current"], "feat/x");
+    assert!(host.entry("targets", "target", &["p", ""])["pullRequestKey"].is_string());
+
+    host.work(POLL_MS - 1);
+    assert!(host.calls().is_empty());
+    host.work(POLL_MS);
+    let calls = host.calls();
+    assert_eq!(count(&calls, "gitProjectSnapshot"), 1);
+    assert_eq!(count(&calls, "gitFetch"), 0);
+    host.work(FETCH_MS);
+    assert_eq!(count(&host.calls(), "gitFetch"), 1);
+
+    // Nothing is read once nobody is interested.
+    host.svc.events.unsubscribe("c");
+    host.work(FETCH_MS + POLL_MS);
+    host.work(FETCH_MS * 2);
+    assert!(host.calls().is_empty());
+}
+
+#[test]
+fn a_finished_turn_reads_its_checkout_without_any_interest() {
+    let host = host();
+    let state = |status| json!({"type": "thread-state", "threadId": "t", "status": status});
+    host.svc.observe_git_turn(&state("working"), 0);
+    host.svc.observe_git_turn(&state("idle"), 1_000);
+    host.work(5_999);
+    assert!(host.calls().is_empty());
+    host.work(6_000);
+    let calls = host.calls();
+    assert_eq!(count(&calls, "gitFetch"), 1);
+    assert_eq!(count(&calls, "ghPollPullRequests"), 1);
+    assert!(host.entry("targets", "target", &["p", WORKTREE])["pullRequestKey"].is_string());
+    host.work(60_000);
+    assert!(host.calls().is_empty());
+}
+
+#[test]
+fn a_path_the_host_does_not_know_is_never_read() {
+    let host = host();
+    host.record(&[interest(Some("/elsewhere"))]);
+    host.work(0);
+    let calls = host.calls();
+    assert_eq!(count(&calls, "gitGetWorktreeSourceBranch"), 0);
+    assert!(
+        calls
+            .iter()
+            .all(|(_, payload)| payload["projectLocation"]["path"] != "/elsewhere")
+    );
+    assert!(
+        host.entry("targets", "target", &["p", "/elsewhere"])
+            .is_null()
+    );
+}
+
+#[test]
+fn a_merged_pull_request_stays_merged_and_a_blocked_poll_keeps_it() {
+    let host = host();
+    host.record(&[interest(Some(WORKTREE))]);
+    let merged = |host: &Host| {
+        let key = host.entry("targets", "target", &["p", WORKTREE])["pullRequestKey"].clone();
+        let key = key.as_str().expect("linked").to_owned();
+        host.svc.events.git_snapshot()["pullRequests"][key]["data"]["state"] == "merged"
+    };
+    lock_unpoisoned(&host.world).pr = pull_request("merged");
+    host.work(0);
+    assert!(merged(&host));
+    lock_unpoisoned(&host.world).pr = pull_request("open");
+    host.work(POLL_MS);
+    assert!(merged(&host));
+    lock_unpoisoned(&host.world).blocked = true;
+    host.work(POLL_MS * 2);
+    assert!(merged(&host));
+    let project = host.entry("projects", "project", &["p"]);
+    assert_eq!(project["githubPollingProblem"]["kind"], "authentication");
+}

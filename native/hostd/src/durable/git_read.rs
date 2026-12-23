@@ -1,0 +1,308 @@
+//! The host's side of the git read model. What clients declare interest in is
+//! read from git and the forge, polled, re-read after agent turns and published.
+//! One queue holds the pending work of each project, so a project is never read
+//! twice at once and a slow remote delays only its own project.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use crate::events::{BusMessage, V3LiveSink};
+
+use super::*;
+
+mod refresh;
+#[cfg(test)]
+mod tests;
+mod turns;
+
+use turns::{Checkout, TurnRefresh};
+
+const POLL_MS: u64 = 30_000;
+const FETCH_MS: u64 = 3 * 60_000;
+/// A finished turn wants fresher remote refs than the poll does.
+const TURN_FETCH_MS: u64 = 30_000;
+/// Bounds the git and forge processes the read model runs at once.
+const WORKERS: usize = 2;
+
+#[derive(Default)]
+struct TargetWork {
+    branch: Option<String>,
+    details: bool,
+}
+
+/// What is left to read in one project.
+#[derive(Default)]
+struct Work {
+    /// Fetch when the last fetch is at least this old.
+    fetch_older_than: Option<u64>,
+    targets: BTreeMap<Option<String>, TargetWork>,
+    /// Checkouts whose turn refresh this work answers.
+    turns: BTreeSet<Option<String>>,
+}
+
+impl Work {
+    fn fetch_within(&mut self, age: u64) {
+        self.fetch_older_than = Some(self.fetch_older_than.map_or(age, |old| old.min(age)));
+    }
+}
+
+#[derive(Default)]
+struct State {
+    queue: VecDeque<String>,
+    pending: HashMap<String, Work>,
+    running: HashSet<String>,
+    next_poll: Option<u64>,
+    fetched_at: HashMap<String, u64>,
+    /// The last failure reported for a project's fetch.
+    fetch_errors: HashMap<String, String>,
+    turns: TurnRefresh,
+    subscription: Option<String>,
+    /// Counts what a waiting worker has to look at again.
+    changes: u64,
+}
+
+impl State {
+    fn work(&mut self, project: &str) -> &mut Work {
+        if !self.pending.contains_key(project) {
+            self.queue.push_back(project.to_owned());
+        }
+        self.pending.entry(project.to_owned()).or_default()
+    }
+
+    fn add_interests(&mut self, interests: &[Value]) {
+        for interest in interests {
+            let Some(project) = interest["projectId"].as_str() else {
+                continue;
+            };
+            if interest["kind"] == "target" {
+                let path = interest["worktreePath"].as_str().map(str::to_owned);
+                let work = self.work(project);
+                work.fetch_within(FETCH_MS);
+                let target = work.targets.entry(path).or_default();
+                target.details |= interest["includePrDetails"] == true;
+                if let Some(branch) = interest["branch"].as_str() {
+                    target.branch = Some(branch.to_owned());
+                }
+            }
+        }
+    }
+
+    /// The next project nothing else is reading.
+    fn take(&mut self) -> Option<(String, Work)> {
+        let index = self
+            .queue
+            .iter()
+            .position(|project| !self.running.contains(project))?;
+        let project = self.queue.remove(index)?;
+        let work = self.pending.remove(&project)?;
+        self.running.insert(project.clone());
+        Some((project, work))
+    }
+}
+
+pub(super) struct GitRead {
+    state: Mutex<State>,
+    wake: Condvar,
+    host_id: OnceLock<String>,
+    started: Instant,
+}
+
+impl Default for GitRead {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            wake: Condvar::new(),
+            host_id: OnceLock::new(),
+            started: Instant::now(),
+        }
+    }
+}
+
+impl GitRead {
+    fn change(&self, apply: impl FnOnce(&mut State)) {
+        let mut state = lock_unpoisoned(&self.state);
+        apply(&mut state);
+        state.changes = state.changes.wrapping_add(1);
+        drop(state);
+        self.wake.notify_all();
+    }
+
+    /// Milliseconds on a clock that never jumps.
+    fn now(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Wake the workers after `shutdown` is set.
+    pub(super) fn stop(&self, events: &EventBus) {
+        let mut subscription = None;
+        self.change(|state| subscription = state.subscription.take());
+        if let Some(id) = subscription {
+            events.unsubscribe(&id);
+        }
+    }
+}
+
+impl DurableServices {
+    fn git_host_id(&self) -> &str {
+        self.git_read.host_id.get_or_init(|| {
+            crate::remote_profile::identity(&self.config.base_dir, "Poracode")
+                .ok()
+                .and_then(|identity| identity["desktopId"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| "local".to_owned())
+        })
+    }
+
+    /// Follow what clients ask for and when agent turns end.
+    fn watch_git_read(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        self.events.on_git_interests(Box::new(move |interests| {
+            if let Some(svc) = weak.upgrade() {
+                svc.observe_git_interests(&interests);
+            }
+        }));
+        let weak = Arc::downgrade(self);
+        let sink: V3LiveSink = Arc::new(move |message, _| {
+            let BusMessage::Shared(_, event) = message else {
+                return;
+            };
+            if event["type"] == "thread-state"
+                && let Some(svc) = weak.upgrade()
+            {
+                svc.observe_git_turn(event, svc.git_read.now());
+            }
+        });
+        let subscription = self
+            .events
+            .subscribe_v3_sink_and_plan(false, None, None, None, sink)
+            .connection_id;
+        lock_unpoisoned(&self.git_read.state).subscription = Some(subscription);
+    }
+
+    fn observe_git_interests(&self, interests: &[Value]) {
+        self.git_read.change(|state| state.add_interests(interests));
+    }
+
+    fn observe_git_turn(&self, event: &Value, now: u64) {
+        let (Some(thread), Some(status)) = (event["threadId"].as_str(), event["status"].as_str())
+        else {
+            return;
+        };
+        let active = is_turn_status(status);
+        self.git_read.change(|state| {
+            state
+                .turns
+                .observe(thread, active, status == "launching", now);
+        });
+    }
+
+    /// Queue what `now` makes due and return when to look again.
+    fn advance_git_read(&self, now: u64) -> Option<u64> {
+        let settled = lock_unpoisoned(&self.git_read.state).turns.settled(now);
+        let checkouts: Vec<_> = settled
+            .into_iter()
+            .filter_map(|(thread, ended)| Some((self.turn_checkout(&thread)?, ended)))
+            .collect();
+        let interests = self.events.all_git_interests();
+        let mut state = lock_unpoisoned(&self.git_read.state);
+        for (checkout, ended) in checkouts {
+            state.turns.request(checkout, Some(ended), now);
+        }
+        for (project, path) in state.turns.due(now) {
+            let work = state.work(&project);
+            work.fetch_within(TURN_FETCH_MS);
+            work.targets.entry(path.clone()).or_default();
+            work.turns.insert(path);
+        }
+        if interests.is_empty() {
+            state.next_poll = None;
+        } else if state.next_poll.is_none_or(|due| due <= now) {
+            if state.next_poll.is_some() {
+                state.add_interests(&interests);
+            }
+            state.next_poll = Some(now + POLL_MS);
+        }
+        [state.next_poll, state.turns.deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The checkout a finished turn may have changed, if this host owns it.
+    fn turn_checkout(&self, thread_id: &str) -> Option<Checkout> {
+        let thread = self
+            .db
+            .execute_op("read_thread", &json!({ "id": thread_id }))
+            .ok()?;
+        let project = thread["projectId"].as_str()?;
+        let mirrored = |key: &str| thread[key].as_str().is_some_and(|id| !id.is_empty());
+        if project == crate::db::HOME_PROJECT_ID
+            || mirrored("remoteServerId")
+            || mirrored("remoteId")
+        {
+            return None;
+        }
+        let path = thread["worktreePath"]
+            .as_str()
+            .filter(|path| !path.is_empty());
+        Some((project.to_owned(), path.map(str::to_owned)))
+    }
+
+    /// Read one queued project. `false` when nothing can run now.
+    fn run_git_work(&self, now: u64) -> bool {
+        let Some((project, work)) = lock_unpoisoned(&self.git_read.state).take() else {
+            return false;
+        };
+        let turns: Vec<_> = work.turns.iter().cloned().collect();
+        let failed = self.refresh_project_git(&project, work, now);
+        self.git_read.change(|state| {
+            state.running.remove(&project);
+            for path in turns {
+                let ok = !failed.contains(&path);
+                state.turns.finished(&(project.clone(), path), ok, now);
+            }
+        });
+        true
+    }
+}
+
+fn is_turn_status(status: &str) -> bool {
+    matches!(
+        status,
+        "launching" | "working" | "needs_approval" | "needs_reply"
+    )
+}
+
+pub(super) fn spawn_git_read(svc: &Arc<DurableServices>) -> Result<Vec<JoinHandle<()>>, String> {
+    svc.watch_git_read();
+    (0..WORKERS)
+        .map(|index| {
+            let svc = Arc::clone(svc);
+            thread::Builder::new()
+                .name(format!("hostd-git-read-{index}"))
+                .spawn(move || run(&svc))
+                .map_err(|error| format!("failed to spawn hostd-git-read: {error}"))
+        })
+        .collect()
+}
+
+fn run(svc: &DurableServices) {
+    let read = &svc.git_read;
+    while !svc.shutdown.is_triggered() {
+        let seen = lock_unpoisoned(&read.state).changes;
+        let now = read.now();
+        let deadline = svc.advance_git_read(now);
+        if svc.run_git_work(now) {
+            continue;
+        }
+        let state = lock_unpoisoned(&read.state);
+        let unchanged = |state: &mut State| state.changes == seen && !svc.shutdown.is_triggered();
+        match deadline {
+            Some(due) => {
+                let wait = Duration::from_millis(due.saturating_sub(read.now()));
+                drop(read.wake.wait_timeout_while(state, wait, unchanged));
+            }
+            None => drop(read.wake.wait_while(state, unchanged)),
+        }
+    }
+}

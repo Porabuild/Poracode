@@ -36,6 +36,16 @@ impl GitWorkspaceService {
         remote: &str,
         prune: bool,
     ) -> Result<(), String> {
+        self.fetch_with_env(location, remote, prune, &[])
+    }
+
+    fn fetch_with_env(
+        &self,
+        location: &ProjectLocation,
+        remote: &str,
+        prune: bool,
+        env: &[(&str, &str)],
+    ) -> Result<(), String> {
         let remotes_out = match exec_git_detailed(
             location,
             &["remote"],
@@ -60,6 +70,7 @@ impl GitWorkspaceService {
         }
         let opts = GitExecOptions {
             timeout: GIT_NETWORK_TIMEOUT,
+            env,
             ..GitExecOptions::default()
         };
         if let Err(err) = exec_git_opts(location, &args, &opts) {
@@ -80,7 +91,12 @@ impl GitWorkspaceService {
             .get("prune")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        self.fetch_internal(&location, remote, prune)?;
+        // Nobody waits on a background fetch, so it must not ask for anything.
+        let env = match payload.get("background").and_then(Value::as_bool) {
+            Some(true) => unattended_env(&location),
+            _ => Vec::new(),
+        };
+        self.fetch_with_env(&location, remote, prune, &env)?;
         Ok(Value::Null)
     }
 
@@ -913,4 +929,27 @@ pub(super) fn same_repository_identity(
         (Some(a), Some(b)) => a == b && norm_repo(repo_a) == norm_repo(repo_b),
         _ => false,
     }
+}
+
+/// Git, Git Credential Manager and SSH fail instead of opening a dialog or
+/// reading a terminal. An SSH command the user chose is left as it is.
+fn unattended_env(location: &ProjectLocation) -> Vec<(&'static str, &'static str)> {
+    let mut env = vec![
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GCM_INTERACTIVE", "never"),
+        // An empty askpass also stops `core.askPass` and `SSH_ASKPASS`.
+        ("GIT_ASKPASS", ""),
+        ("SSH_ASKPASS_REQUIRE", "never"),
+    ];
+    let chosen = ["GIT_SSH_COMMAND", "GIT_SSH"];
+    let in_env = chosen.iter().any(|key| {
+        std::env::var_os(key).is_some()
+            || shell_env::for_command(location, &["fetch"])
+                .is_some_and(|env| env.contains_key(*key))
+    });
+    let configured = exec_git(location, &["config", "--get", "core.sshCommand"]).is_ok();
+    if !in_env && !configured {
+        env.push(("GIT_SSH_COMMAND", "ssh -oBatchMode=yes"));
+    }
+    env
 }

@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 
 use crate::event_size::ClientEvent;
 
+mod git_model;
+pub(crate) use git_model::{GitModel, HEAVY_PR_FIELDS, git_key};
+
 /// Stands in, on the client feed, for an event no bounding can deliver.
 pub(crate) const OVERSIZED_EVENT: &str = "$oversized";
 
@@ -243,6 +246,8 @@ fn git_target(item: &Value) -> Option<(String, Option<String>)> {
     ))
 }
 
+pub(crate) type GitInterestHook = Box<dyn Fn(Vec<Value>) + Send + Sync>;
+
 pub(crate) trait GitObserver: Send + Sync {
     fn reconcile(&self, added: HashSet<(String, Option<String>)>);
     fn changed(&self, event: &Value);
@@ -250,6 +255,8 @@ pub(crate) trait GitObserver: Send + Sync {
 
 pub struct EventBus {
     git: std::sync::OnceLock<std::sync::Weak<dyn GitObserver>>,
+    git_model: git_model::SharedGitModel,
+    git_interest_hook: std::sync::OnceLock<GitInterestHook>,
     inner: Mutex<Inner>,
     pub(crate) browser: crate::ws::BrowserWatches,
     pub(crate) relay: crate::cross_host::ReadRelay,
@@ -270,6 +277,8 @@ impl EventBus {
             relay: Default::default(),
             terminals: Default::default(),
             git: Default::default(),
+            git_model: Default::default(),
+            git_interest_hook: Default::default(),
             inner: Mutex::new(Inner {
                 epoch: uuid::Uuid::new_v4().to_string(),
                 seq: 0,
@@ -807,20 +816,40 @@ impl EventBus {
     pub fn record_git_interests(&self, connection_id: &str, interests: Vec<Value>) {
         let mut inner = self.lock();
         let mut added: HashSet<_> = interests.iter().filter_map(git_target).collect();
-        if let Some(old) = inner
+        let old = inner
             .git_interests
-            .insert(connection_id.to_owned(), interests)
-        {
+            .insert(connection_id.to_owned(), interests.clone());
+        if old.as_ref() == Some(&interests) {
+            return;
+        }
+        let mut same_targets = false;
+        if let Some(old) = old {
             let previous: HashSet<_> = old.iter().filter_map(git_target).collect();
-            if previous == added {
-                return;
-            }
+            same_targets = previous == added;
             added.retain(|key| !previous.contains(key));
         }
         drop(inner);
-        if let Some(observer) = self.git.get().and_then(std::sync::Weak::upgrade) {
+        if let Some(hook) = self.git_interest_hook.get() {
+            hook(interests);
+        }
+        if !same_targets && let Some(observer) = self.git.get().and_then(std::sync::Weak::upgrade) {
             observer.reconcile(added);
         }
+    }
+
+    /// Called with a connection's interests each time they change.
+    pub(crate) fn on_git_interests(&self, hook: GitInterestHook) {
+        let _ = self.git_interest_hook.set(hook);
+    }
+
+    /// The interests of every connection.
+    pub(crate) fn all_git_interests(&self) -> Vec<Value> {
+        self.lock()
+            .git_interests
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn watch_git(&self, observer: std::sync::Weak<dyn GitObserver>) {
