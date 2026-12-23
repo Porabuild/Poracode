@@ -889,3 +889,43 @@ fn a_launch_mentioning_an_unreadable_thread_is_refused_before_it_runs() {
     assert!(matches!(refused, ThreadCommandError::ReadUnavailable));
     assert!(h.backend.opened_configs().is_empty());
 }
+
+#[test]
+fn a_mention_queued_or_steered_during_a_turn_grants_the_cross_host_read() {
+    for method in ["queueThreadFollowUp", "setPendingSteer"] {
+        let h = harness();
+        let server = offer_read_thread(&h);
+        chat(&h, "t");
+        let nonce = Uuid::new_v4().to_string();
+        assert!(
+            h.events
+                .relay
+                .connect("socket", "paired", &nonce, Arc::new(|_| true))
+        );
+        let reference = h
+            .events
+            .relay
+            .register(
+                "paired",
+                json!({"targetThreadId":"t", "sourceHostId":"elsewhere", "sourceThreadId":"s",
+                    "grantId":Uuid::new_v4().to_string(), "socketNonce":nonce,
+                    "responder":"relay", "ttlMs":10000}),
+            )
+            .expect("registered reference");
+        h.service
+            .dispatch(
+                method,
+                &json!({"threadId":"t", "prompt":"see", "config":{},
+                    "segments":[{"kind":"thread", "threadId":reference}]}),
+            )
+            .expect(method);
+        let grant =
+            h.db.execute_op(
+                "cross_host_grants",
+                &json!({"action":"read", "receivingThreadId":"t", "reference":reference}),
+            )
+            .expect("grant");
+        assert_eq!(grant, "active", "{method}");
+        server.stop();
+    }
+}

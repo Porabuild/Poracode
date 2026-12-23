@@ -847,11 +847,15 @@ impl ThreadSessionService {
             "createRevertAnchor" => self.create_revert_anchor(payload),
             "restoreToRevertAnchor" => self.restore_to_revert_anchor(payload).map(|()| Value::Null),
             "setPendingSteer" => self
-                .with_activity(payload, || self.set_pending_steer(payload))
+                .with_mention_grant(payload, || {
+                    self.with_activity(payload, || self.set_pending_steer(payload))
+                })
                 .map(|()| Value::Null),
             "clearPendingSteer" => self.clear_pending_steer(payload).map(|()| Value::Null),
             "queueThreadFollowUp" => self
-                .with_activity(payload, || self.queue_thread_follow_up(payload))
+                .with_mention_grant(payload, || {
+                    self.with_activity(payload, || self.queue_thread_follow_up(payload))
+                })
                 .map(|()| Value::Null),
             "removeQueuedThreadFollowUp" => self
                 .remove_queued_thread_follow_up(payload)
@@ -860,7 +864,7 @@ impl ThreadSessionService {
                 .reorder_queued_thread_follow_up(payload)
                 .map(|()| Value::Null),
             "editQueuedThreadFollowUp" => self
-                .edit_queued_thread_follow_up(payload)
+                .with_mention_grant(payload, || self.edit_queued_thread_follow_up(payload))
                 .map(|()| Value::Null),
             "steerQueuedThreadFollowUp" => self
                 .steer_queued_thread_follow_up(payload)

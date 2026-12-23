@@ -176,15 +176,24 @@ impl ThreadSessionService {
         if self.inner.disposed.load(Ordering::Acquire) {
             return Err("Thread session service has shut down.".to_owned().into());
         }
-        let grant = self.inner.events.relay.stage(&self.inner.db, payload)?;
-        let result = match method {
+        self.with_mention_grant(payload, || match method {
             "startThread" => self.start_thread(payload, false),
             "ensureThreadRunning" => self.ensure_thread_running(payload),
             "sendThreadInput" => self
                 .with_activity(payload, || self.send_thread_input(payload))
                 .map(|()| Value::Null),
             _ => Err(format!("Unknown thread command: {method}").into()),
-        };
+        })
+    }
+
+    /// Lets the agent read the other hosts' threads this message mentions.
+    pub(super) fn with_mention_grant<T, E: From<String>>(
+        &self,
+        payload: &Value,
+        run: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let grant = self.inner.events.relay.stage(&self.inner.db, payload)?;
+        let result = run();
         if let Some(grant_id) = grant {
             let action = if result.is_ok() { "activate" } else { "revoke" };
             self.inner
