@@ -1,8 +1,12 @@
 use serde_json::{Value, json};
 
-use super::{OneShotCall, OneShotCommand, OneShotLane, OneShotProvider};
+use super::{OneShotCall, OneShotCommand, OneShotLane, OneShotProvider, TitleModel};
 
 pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
+    title: Some(TitleModel {
+        model: r#"["deepseek-account","deepseek-flash"]"#,
+        effort: "low",
+    }),
     effort: true,
     ..OneShotProvider::command(None, command)
 };

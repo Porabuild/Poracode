@@ -1,6 +1,10 @@
-use super::{OneShotCall, OneShotCommand, OneShotProvider};
+use super::{OneShotCall, OneShotCommand, OneShotProvider, TitleModel};
 
 pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
+    title: Some(TitleModel {
+        model: "swe-1-6-fast",
+        effort: "",
+    }),
     detached: true,
     ..OneShotProvider::command(Some("swe-1-6-fast"), command)
 };

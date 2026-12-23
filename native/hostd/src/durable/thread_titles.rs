@@ -101,20 +101,25 @@ impl TitleJob {
         if prompt.trim().is_empty() {
             return Ok(());
         }
-        let selection = utility_generation::saved_selection(&settings, prefix, provider);
+        let saved = utility_generation::saved_selection(&settings, prefix, provider);
+        let explicit = !settings[format!("{prefix}Selection").as_str()].is_null();
+        let status = |agent: &str| agent_status(&statuses, &self.location, agent);
         let agents = if provider == "auto" {
-            utility_generation::candidates(&statuses, &self.location, &selection)
-                .into_iter()
-                .map(|(kind, _)| kind)
-                .collect()
+            let mut agents: Vec<String> =
+                utility_generation::candidates(&statuses, &self.location, &saved)
+                    .into_iter()
+                    .map(|(kind, _)| kind)
+                    .collect();
+            let offers =
+                |agent: &String| status(agent).is_some_and(utility_generation::offers_title_model);
+            if agents.iter().any(offers) {
+                agents.retain(offers);
+            }
+            agents
         } else {
             vec![provider.to_owned()]
         };
-        let mut request = json!({
-            "projectLocation": self.location,
-            "prompt": prompt,
-            "selection": selection,
-        });
+        let mut request = json!({ "projectLocation": self.location, "prompt": prompt });
         if let Some(language) = settings["locale"]
             .as_str()
             .and_then(utility_generation::language_name)
@@ -123,6 +128,10 @@ impl TitleJob {
         }
         let mut failure = "no available provider can generate a title".to_owned();
         for agent in agents {
+            request["selection"] = status(&agent).map_or_else(
+                || saved.clone(),
+                |status| utility_generation::title_selection(&saved, explicit, status),
+            );
             request["agentKind"] = json!(agent);
             match self.supervisor("generateTitle", request.clone()) {
                 Ok(reply) => {
@@ -255,6 +264,51 @@ mod tests {
         assert_eq!(asked[0]["agentKind"], "first");
         assert_eq!(asked[1]["agentKind"], "second");
         assert_eq!(asked[1]["prompt"], "fix the login");
+    }
+
+    #[test]
+    fn a_title_is_asked_of_the_model_a_composer_would_pick() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease, requests) = launching(tmp.path(), |method| {
+            Ok(match method {
+                "getAgentStatuses" => {
+                    let agent = |kind: &str, rank: u64, models: &[&str]| {
+                        let models: Vec<Value> =
+                            models.iter().map(|id| json!({ "id": id })).collect();
+                        json!({"kind": kind, "installed": true, "authState": "authenticated",
+                            "capabilities": {"supportsOneShot": true, "utilityRank": rank,
+                                "models": models, "efforts": ["high", "low"]}})
+                    };
+                    json!({"wsl": [], "windows": [
+                        // Its title model is not offered, so it waits its turn.
+                        agent("codex", 1, &["other"]),
+                        agent("claude", 2, &["opus", "haiku"]),
+                        agent("unlisted", 3, &["large", "tiny-mini"]),
+                    ]})
+                }
+                _ => return Err("signed out"),
+            })
+        });
+        untitled(&svc, "Derived");
+        generate(&svc);
+        let mut asked = Vec::new();
+        while asked.len() < 2 {
+            let (method, payload) = requests
+                .recv_timeout(Duration::from_secs(10))
+                .expect("request");
+            if method == "generateTitle" {
+                asked.push((payload["agentKind"].clone(), payload["selection"].clone()));
+            }
+        }
+        assert_eq!(
+            asked[0],
+            (
+                json!("claude"),
+                json!({"model": "haiku", "effort": "low", "fast": false})
+            )
+        );
+        assert_eq!(asked[1].0, "unlisted");
+        assert_eq!(asked[1].1["model"], "tiny-mini");
     }
 
     #[test]

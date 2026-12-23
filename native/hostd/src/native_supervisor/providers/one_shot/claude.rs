@@ -1,8 +1,12 @@
 use serde_json::json;
 
-use super::{OneShotCall, OneShotCommand, OneShotLane, OneShotProvider};
+use super::{OneShotCall, OneShotCommand, OneShotLane, OneShotProvider, TitleModel};
 
 pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
+    title: Some(TitleModel {
+        model: "haiku",
+        effort: "low",
+    }),
     effort: true,
     fast: true,
     text_only: true,

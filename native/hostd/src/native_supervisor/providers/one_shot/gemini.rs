@@ -1,7 +1,12 @@
-use super::{OneShotCall, OneShotCommand, OneShotProvider};
+use super::{OneShotCall, OneShotCommand, OneShotProvider, TitleModel};
 
-pub(super) const PROVIDER: OneShotProvider =
-    OneShotProvider::command(Some("gemini-3.8-flash"), command);
+pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
+    title: Some(TitleModel {
+        model: "gemini-3.1-flash-lite",
+        effort: "",
+    }),
+    ..OneShotProvider::command(Some("gemini-3.8-flash"), command)
+};
 
 fn command(call: &OneShotCall<'_>) -> Result<OneShotCommand, String> {
     Ok(OneShotCommand::new([

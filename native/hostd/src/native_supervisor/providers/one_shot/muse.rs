@@ -1,8 +1,12 @@
 use poracode_supervisor::muse_client::MUSE_CONTRIBUTOR_MODE_ENV;
 
-use super::{OneShotCall, OneShotCommand, OneShotProvider};
+use super::{OneShotCall, OneShotCommand, OneShotProvider, TitleModel};
 
 pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
+    title: Some(TitleModel {
+        model: "muse-spark-1.3",
+        effort: "high",
+    }),
     effort: true,
     ..OneShotProvider::command(Some("muse-spark-1.3"), command)
 };

@@ -1,6 +1,10 @@
-use super::{OneShotCall, OneShotCommand, OneShotProvider};
+use super::{OneShotCall, OneShotCommand, OneShotProvider, TitleModel};
 
 pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
+    title: Some(TitleModel {
+        model: "gpt-5.6-luna",
+        effort: "low",
+    }),
     effort: true,
     fast: true,
     ..OneShotProvider::command(Some("gpt-5.5"), command)

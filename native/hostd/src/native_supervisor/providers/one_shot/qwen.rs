@@ -1,6 +1,12 @@
-use super::{OneShotCall, OneShotCommand, OneShotProvider};
+use super::{OneShotCall, OneShotCommand, OneShotProvider, TitleModel};
 
-pub(super) const PROVIDER: OneShotProvider = OneShotProvider::command(Some("qwen3.8-max"), command);
+pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
+    title: Some(TitleModel {
+        model: "qwen3.8-max",
+        effort: "",
+    }),
+    ..OneShotProvider::command(Some("qwen3.8-max"), command)
+};
 
 fn command(call: &OneShotCall<'_>) -> Result<OneShotCommand, String> {
     Ok(OneShotCommand::new([

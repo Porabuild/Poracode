@@ -2,6 +2,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::native_supervisor::providers::one_shot;
+
 /// The selection saved under `prefix` (`titleGen`, `wslCommitGen`, ...), or
 /// the one its older separate fields describe.
 pub(crate) fn saved_selection(settings: &Value, prefix: &str, provider: &str) -> Value {
@@ -71,6 +73,82 @@ pub(crate) fn candidates(
             (kind, label)
         })
         .collect()
+}
+
+/// Whether the title model of `status`'s agent is one it offers. Automatic
+/// choice passes over an agent whose declared one is missing.
+pub(crate) fn offers_title_model(status: &Value) -> bool {
+    let kind = status["kind"].as_str().unwrap_or_default();
+    one_shot::title_model(kind).is_none_or(|title| {
+        catalog(status)
+            .iter()
+            .any(|model| model["id"] == title.model)
+    })
+}
+
+/// The selection a thread title by `status`'s agent runs with, resolved as a
+/// composer does: `saved` where the agent offers it, else its declared title
+/// model, else its "mini" model, else its first. An `explicit` selection is the
+/// user's complete choice and only gains a model when it names none.
+pub(crate) fn title_selection(saved: &Value, explicit: bool, status: &Value) -> Value {
+    let chosen = saved["model"].as_str().unwrap_or_default();
+    if explicit && !chosen.is_empty() {
+        return saved.clone();
+    }
+    let kind = status["kind"].as_str().unwrap_or_default();
+    let capabilities = &status["capabilities"];
+    let title = one_shot::title_model(kind);
+    let models = catalog(status);
+    let offered = |id: &&str| models.iter().any(|model| model["id"] == *id);
+    let model = Some(chosen)
+        .filter(offered)
+        .or_else(|| title.map(|title| title.model).filter(offered))
+        .or_else(|| models.iter().find(|model| is_mini(model))?["id"].as_str())
+        .or_else(|| models.first()?["id"].as_str())
+        .unwrap_or_default();
+    let mut selection = saved.clone();
+    selection["model"] = json!(model);
+    if explicit {
+        return selection;
+    }
+    let efforts = capabilities["modelEfforts"][model]
+        .as_array()
+        .or_else(|| capabilities["efforts"].as_array())
+        .map_or(&[][..], Vec::as_slice);
+    let effort = [
+        saved["effort"].as_str(),
+        title.map(|title| title.effort),
+        Some("low"),
+        efforts.first().and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|effort| !effort.is_empty() && efforts.iter().any(|known| known == effort))
+    .filter(|_| one_shot::takes_effort(kind))
+    .unwrap_or_default();
+    selection["effort"] = json!(effort);
+    let fast = saved["fast"] == true
+        && capabilities["fastDisabledReason"].is_null()
+        && capabilities["fastModels"]
+            .as_array()
+            .is_some_and(|fast| fast.iter().any(|id| id == model));
+    selection["fast"] = json!(fast);
+    selection
+}
+
+fn catalog(status: &Value) -> &[Value] {
+    status["capabilities"]["models"]
+        .as_array()
+        .map_or(&[], Vec::as_slice)
+}
+
+fn is_mini(model: &Value) -> bool {
+    ["id", "label"].into_iter().any(|key| {
+        model[key].as_str().is_some_and(|text| {
+            text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|word| word.eq_ignore_ascii_case("mini"))
+        })
+    })
 }
 
 /// The English name of the language of `locale`; `None` for English and for

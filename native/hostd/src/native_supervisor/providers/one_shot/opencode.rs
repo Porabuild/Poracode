@@ -2,6 +2,7 @@ use super::{OneShotProvider, OneShotRun};
 
 pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
     default_model: None,
+    title: None,
     implicit_model: false,
     effort: true,
     fast: false,

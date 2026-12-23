@@ -142,9 +142,19 @@ pub(super) enum OneShotRun {
     Server(fn(&ServerRun<'_>) -> Result<String, String>),
 }
 
+/// The cheaper model and effort an agent's thread titles use when the user
+/// picked none. Mirrors the title defaults its renderer plugin registers.
+pub(crate) struct TitleModel {
+    pub(crate) model: &'static str,
+    /// Empty when the agent has no preference.
+    pub(crate) effort: &'static str,
+}
+
 pub(super) struct OneShotProvider {
     /// Model used when the caller names none.
     pub(super) default_model: Option<&'static str>,
+    /// What the host asks for a thread title; `None` leaves it to the catalog.
+    pub(super) title: Option<TitleModel>,
     /// The agent chooses a model itself when none is named.
     pub(super) implicit_model: bool,
     pub(super) effort: bool,
@@ -162,6 +172,7 @@ impl OneShotProvider {
     ) -> Self {
         Self {
             default_model,
+            title: None,
             implicit_model: false,
             effort: false,
             fast: false,
@@ -208,6 +219,22 @@ fn provider(kind: &str) -> Option<&'static OneShotProvider> {
         "qwen" => &qwen::PROVIDER,
         _ => return None,
     })
+}
+
+/// The title model declared by the agent of `agent_kind` (`kind[:profile]`).
+pub(crate) fn title_model(agent_kind: &str) -> Option<&'static TitleModel> {
+    provider(base_kind(agent_kind))?.title.as_ref()
+}
+
+/// Whether a run by the agent of `agent_kind` accepts an effort.
+pub(crate) fn takes_effort(agent_kind: &str) -> bool {
+    provider(base_kind(agent_kind)).is_some_and(|provider| provider.effort)
+}
+
+fn base_kind(agent_kind: &str) -> &str {
+    agent_kind
+        .split_once(':')
+        .map_or(agent_kind, |(kind, _)| kind)
 }
 
 /// Run one utility prompt and return the agent's answer.
