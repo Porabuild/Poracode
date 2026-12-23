@@ -48,7 +48,7 @@ use poracode_supervisor::devin_client::{
     DevinToolCallPhase, DevinTurnStatus,
 };
 use poracode_supervisor::dispatcher::{ProviderRuntimeDispatcher, RuntimeLane, RuntimeLaunchPlan};
-use poracode_supervisor::grok_client::{GrokClient, GrokClientError, GrokLaunchConfig};
+use poracode_supervisor::grok_client::{GrokClient, GrokClientError};
 use poracode_supervisor::muse_client::{
     MUSE_CONTRIBUTOR_MODE_ENV, MuseApprovalMode, MuseClient, MuseClientError, MuseDeltaStream,
     MuseEvent, MuseItemPhase, MuseMode, MuseResumeSession, MuseStartSession, MuseToolStatus,

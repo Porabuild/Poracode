@@ -39,6 +39,8 @@ pub struct GrokLaunchConfig {
     pub reasoning_effort: Option<String>,
     /// Whether to pass `--always-approve` (bypass permissions at launch).
     pub always_approve: bool,
+    /// Standing instructions passed as `--rules`.
+    pub rules: Option<String>,
 }
 
 impl Default for GrokLaunchConfig {
@@ -56,6 +58,7 @@ impl GrokLaunchConfig {
             model: None,
             reasoning_effort: None,
             always_approve: false,
+            rules: None,
         }
     }
 
@@ -89,6 +92,12 @@ impl GrokLaunchConfig {
         self
     }
 
+    /// Standing instructions added to the agent's rules.
+    pub fn with_rules(mut self, rules: impl Into<String>) -> Self {
+        self.rules = Some(rules.into());
+        self
+    }
+
     /// Enable the launch-time approval bypass.
     pub fn with_always_approve(mut self, always_approve: bool) -> Self {
         self.always_approve = always_approve;
@@ -98,6 +107,10 @@ impl GrokLaunchConfig {
     /// Arguments after the executable name, in launch order.
     pub fn args(&self) -> Vec<String> {
         let mut args = vec!["--no-auto-update".to_owned()];
+        if let Some(rules) = &self.rules {
+            args.push("--rules".to_owned());
+            args.push(rules.clone());
+        }
         if let Some(model) = &self.model {
             args.push("-m".to_owned());
             args.push(model.clone());

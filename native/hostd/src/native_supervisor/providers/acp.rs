@@ -669,23 +669,7 @@ pub(super) fn open_acp_session(
             (launch.binary, args)
         }
         RuntimeLane::GrokAcp => {
-            let mut launch = GrokLaunchConfig::new().with_cwd(&config.cwd);
-            if let Some(cmd) = config
-                .command_override
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                launch = launch.with_binary(cmd);
-            }
-            if let Some(model) = &config.model {
-                let variant = acp_profiles::fast_model(&config.provider_id);
-                let fast = config.extra["config"]["fast"].as_bool();
-                launch =
-                    launch.with_model(&acp_selection::fast_variant(variant, model, fast, None));
-            }
-            if let Some(effort) = &config.reasoning_effort {
-                launch = launch.with_reasoning_effort(effort);
-            }
+            let launch = super::grok_acp::launch(config);
             let args = config
                 .args_override
                 .clone()
