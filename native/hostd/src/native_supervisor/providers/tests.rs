@@ -2251,6 +2251,7 @@ fn codex_goal_notifications_preserve_identity_and_filter_threads() {
 }
 
 mod acp_agy_rows;
+mod acp_background_rows;
 mod acp_bypass_launch;
 mod acp_config_options;
 mod acp_config_sync;

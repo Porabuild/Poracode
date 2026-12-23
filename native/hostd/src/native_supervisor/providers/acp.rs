@@ -214,9 +214,16 @@ pub(super) fn map_acp_session_update(
     {
         mapper.acp_hidden_tools.insert(tool_call_id.clone());
     }
+    let finish = &update.payload["_meta"][acp_meta_tools::FINISH_CALL_META];
+    if let Some(call_id) = finish["toolCallId"].as_str()
+        && (mapper.attach_call(call_id) || mapper.open_tools.contains_key(call_id))
+    {
+        acp_tool_calls::map_tool_call(finish, call_id, mapper, sink, terminals);
+    }
     if let Some(call_id) = update.payload["_meta"][acp_meta_tools::PARENT_CALL_META].as_str() {
         // A sub-agent whose row has ended has nowhere to show its work.
-        let Some((parent, _)) = mapper.open_tools.get(call_id).cloned() else {
+        let detached = || mapper.acp_detached.get(call_id).map(|(open, _)| open);
+        let Some((parent, _)) = mapper.open_tools.get(call_id).or_else(detached).cloned() else {
             return;
         };
         let mut child = mapper
@@ -258,6 +265,9 @@ pub(super) fn map_acp_session_update(
                 || acp_meta_tools::tool_call(&update.payload, tool_call_id, mapper, sink)
             {
                 return;
+            }
+            if update.payload["_meta"][acp_meta_tools::BACKGROUND_META] == true {
+                mapper.acp_background.insert(tool_call_id.clone());
             }
             acp_tool_calls::map_tool_call(&update.payload, tool_call_id, mapper, sink, terminals);
         }

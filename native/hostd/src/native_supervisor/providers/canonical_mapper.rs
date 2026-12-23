@@ -38,6 +38,8 @@ pub(super) struct CanonicalTurnMapper {
     /// Steps last shown for each running todo-list call.
     pub(super) acp_todo_calls: HashMap<String, Vec<Value>>,
     pub(super) acp_goal: acp_meta_tools::AcpGoal,
+    /// Calls whose row outlives the turn that opened it.
+    pub(super) acp_background: HashSet<String>,
     /// Commands still running when their turn ended: their item and payload.
     pub(super) acp_detached: HashMap<String, DetachedCall>,
     /// Open items of each running sub-agent, by the call that runs it.
@@ -64,6 +66,7 @@ impl CanonicalTurnMapper {
             acp_call_args: Default::default(),
             acp_todo_calls: HashMap::new(),
             acp_goal: Default::default(),
+            acp_background: HashSet::new(),
             acp_detached: HashMap::new(),
             acp_children: HashMap::new(),
             codex_typed_items: HashMap::new(),
@@ -537,6 +540,11 @@ impl CanonicalTurnMapper {
         state: &str,
     ) {
         let failed = matches!(state, "failed" | "interrupted" | "cancelled");
+        if state == "completed" {
+            for id in self.acp_background.clone() {
+                self.detach_call(&id);
+            }
+        }
         self.close_open_items(sink, failed);
         sink.on_runtime_event(json!({
             "type": "turn.completed",

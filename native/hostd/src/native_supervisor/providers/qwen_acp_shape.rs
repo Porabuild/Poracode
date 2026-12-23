@@ -1,15 +1,30 @@
 //! Qwen Code's ACP shape: it names goals and sub-agents in `_meta`.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use super::acp_meta_tools::{GOAL_META, PARENT_CALL_META};
+use super::acp_meta_tools::{BACKGROUND_META, FINISH_CALL_META, GOAL_META, PARENT_CALL_META};
 
 /// Launch arguments of the agent calls still running, by call id.
 #[derive(Default)]
 pub(super) struct Shape {
     agents: HashMap<String, Map<String, Value>>,
+    /// The launching call of each background task.
+    tasks: HashMap<String, String>,
+}
+
+/// The id a launch names its background task by; Qwen 0.21 renamed the field.
+static TASK_ID: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:agentId|task_id):\s*([^\s(]+)").ok());
+
+fn launched_task(content: &Value) -> Option<String> {
+    content.as_array()?.iter().find_map(|entry| {
+        let text = entry["content"]["text"].as_str()?;
+        Some(TASK_ID.as_ref()?.captures(text)?[1].to_owned())
+    })
 }
 
 fn goal_of(meta: &Value) -> Option<Value> {
@@ -67,6 +82,7 @@ impl Shape {
             update["_meta"][GOAL_META] = goal;
             return true;
         }
+        self.finished_task(update);
         if let Some(parent) = update["_meta"]["parentToolCallId"].as_str() {
             let parent = parent.to_owned();
             update["_meta"][PARENT_CALL_META] = json!(parent);
@@ -78,6 +94,35 @@ impl Shape {
             self.agent_call(update);
         }
         true
+    }
+
+    /// A background task's end is reported on the messages about it, never on
+    /// the call that launched it.
+    fn finished_task(&mut self, update: &mut Value) {
+        let task = &update["_meta"]["backgroundTask"];
+        let status = match task["status"]
+            .as_str()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("completed" | "paused") => "completed",
+            Some("failed" | "cancelled" | "canceled") => "failed",
+            _ => return,
+        };
+        let Some(call) = task["taskId"]
+            .as_str()
+            .and_then(|task| self.tasks.remove(task))
+        else {
+            return;
+        };
+        let mut finish = json!({ "toolCallId": call, "status": status });
+        if update["_meta"]["source"] == "background_notification_response"
+            && let Some(reply) = update["content"]["text"].as_str()
+            && !reply.is_empty()
+        {
+            finish["rawOutput"] = json!(reply);
+        }
+        update["_meta"][FINISH_CALL_META] = finish;
     }
 
     fn agent_call(&mut self, update: &mut Value) {
@@ -112,7 +157,11 @@ impl Shape {
             update["rawOutput"] = json!(result);
         }
         if background {
-            // Only the launch ended: the row stays running until the turn ends.
+            // Only the launch ended: the row runs until the task reports.
+            if let Some(task) = launched_task(&update["content"]) {
+                self.tasks.insert(task, id.clone());
+                update["_meta"][BACKGROUND_META] = json!(true);
+            }
             update["status"] = json!("in_progress");
             if let Some(fields) = update.as_object_mut() {
                 fields.remove("content");

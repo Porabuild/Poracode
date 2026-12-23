@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use poracode_supervisor::acp_client::{SessionUpdate, SessionUpdateKind};
 use serde_json::{Map, Value, json};
 
-use super::acp_meta_tools::{GOAL_META, PARENT_CALL_META};
+use super::acp_meta_tools::{BACKGROUND_META, GOAL_META, PARENT_CALL_META};
 
 const SPAWN_TOOL: &str = "spawn_subagent";
 
@@ -53,6 +53,8 @@ pub(super) struct Shape {
     /// Background task id to its call.
     tasks: HashMap<String, String>,
     goals: HashSet<String>,
+    /// Arguments of the web searches still running, which later updates omit.
+    searches: HashMap<String, Map<String, Value>>,
 }
 
 fn goal_of(payload: &Value, seen: &mut HashSet<String>) -> Option<Value> {
@@ -155,6 +157,50 @@ impl Shape {
         self.tool_call(update)
     }
 
+    /// Grok searches on its server: the opening call has a placeholder title and
+    /// no query, and both arrive with the result. Returns whether this is one.
+    fn web_search(&mut self, id: &str, payload: &mut Value) -> bool {
+        let action = &payload["rawOutput"]["action"];
+        let found = (action["type"] == "search").then(|| {
+            let urls: Vec<Value> = action["sources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|source| source["url"].as_str())
+                .map(|url| json!({ "type": "text", "text": url }))
+                .collect();
+            (action["query"].as_str().map(str::to_owned), urls)
+        });
+        let input = payload["rawInput"].as_object().cloned().unwrap_or_default();
+        let known = self.searches.contains_key(id);
+        if !known && input.get("variant") != Some(&json!("WebSearch")) && found.is_none() {
+            return false;
+        }
+        if !known || !input.is_empty() {
+            self.searches.insert(id.to_owned(), input);
+        }
+        if let Some(title) = payload["title"].as_str() {
+            let trimmed = title.trim_end_matches(|c: char| c == ':' || c.is_whitespace());
+            if !trimmed.is_empty() && trimmed != title {
+                payload["title"] = json!(trimmed);
+            }
+        }
+        if let Some((query, urls)) = found {
+            if let Some(query) = query {
+                let mut input = self.searches.get(id).cloned().unwrap_or_default();
+                input.insert("query".to_owned(), json!(query));
+                payload["rawInput"] = Value::Object(input);
+            }
+            if !urls.is_empty() {
+                payload["rawOutput"]["contents"] = Value::Array(urls);
+            }
+        }
+        if matches!(payload["status"].as_str(), Some("completed" | "failed")) {
+            self.searches.remove(id);
+        }
+        true
+    }
+
     fn spawned(&mut self, update: &mut SessionUpdate) -> bool {
         let payload = &update.payload;
         let text = |key: &str| payload[key].as_str().filter(|text| !text.is_empty());
@@ -200,6 +246,7 @@ impl Shape {
         }
         spawn.input.insert("background".to_owned(), json!(true));
         let row = json!({
+            "_meta": { BACKGROUND_META: true },
             "sessionUpdate": "tool_call",
             "toolCallId": call,
             "title": spawn.text("description").unwrap_or(SPAWN_TOOL),
@@ -257,6 +304,9 @@ impl Shape {
         let Some(id) = payload["toolCallId"].as_str().map(str::to_owned) else {
             return true;
         };
+        if self.web_search(&id, payload) {
+            return true;
+        }
         // Waiting on a background agent repeats what its row shows.
         if let Some([task]) = payload["rawInput"]["task_ids"]
             .as_array()
@@ -288,6 +338,9 @@ impl Shape {
             payload["title"] = json!(description);
         }
         let done = matches!(payload["status"].as_str(), Some("completed" | "failed"));
+        if spawn.background() {
+            payload["_meta"][BACKGROUND_META] = json!(true);
+        }
         if done && spawn.background() {
             // Only the launch ended: the row runs until the agent reports.
             payload["status"] = json!("in_progress");

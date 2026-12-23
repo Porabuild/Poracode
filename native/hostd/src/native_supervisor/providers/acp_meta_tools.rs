@@ -14,6 +14,14 @@ pub(super) const GOAL_META: &str = "poracodeGoal";
 /// reports its work as updates of its own.
 pub(super) const PARENT_CALL_META: &str = "poracodeParentCall";
 
+/// Set by a provider on a call whose work goes on after the turn and reports
+/// later, so its row stays running.
+pub(super) const BACKGROUND_META: &str = "poracodeBackground";
+
+/// Where a provider reports, on any update, that a background call has ended:
+/// the fields of its last `tool_call_update`.
+pub(super) const FINISH_CALL_META: &str = "poracodeFinishCall";
+
 /// Where a provider names a call's tool when the title says something else.
 pub(super) const TOOL_NAME_META: &str = "poracodeToolName";
 
