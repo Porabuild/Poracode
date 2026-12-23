@@ -116,6 +116,38 @@ pub(super) fn muse_user_mcp_config(
     Ok((!result.is_empty()).then_some(Value::Object(result)))
 }
 
+/// One tool schema nested past ten levels, or with a pattern Muse cannot
+/// compile, fails every request of its sub-agents.
+const MCP_SCHEMA_DEPTH: usize = 9;
+
+/// Every server of the session, built-in ones included, behind the schema relay.
+pub(super) fn muse_portable_servers(
+    users: &[UserMcpServer],
+    builtins: &[McpServer],
+    relay_path: &str,
+) -> Vec<UserMcpServer> {
+    let mut servers: Vec<_> = builtins
+        .iter()
+        .map(UserMcpServer::from_builtin)
+        .chain(users.iter().cloned())
+        .collect();
+    for server in &mut servers {
+        super::super::user_mcp::wrap_schema_limits(server, relay_path, MCP_SCHEMA_DEPTH);
+    }
+    servers
+}
+
+fn muse_session_mcp(config: &ProviderSessionConfig) -> Result<Option<Value>, String> {
+    let users = &config.user_mcp_servers;
+    let builtins = &config.mcp_servers;
+    // Inside WSL the servers arrive as launch files this relay cannot wrap.
+    if config.wsl.is_some() || (users.is_empty() && builtins.is_empty()) {
+        return muse_user_mcp_config(users, builtins);
+    }
+    let relay = super::super::mcp::launch_relay_path()?;
+    muse_user_mcp_config(&muse_portable_servers(users, builtins, &relay), &[])
+}
+
 pub(super) fn muse_session_env(mode: MuseMode) -> BTreeMap<String, String> {
     BTreeMap::from([(
         MUSE_CONTRIBUTOR_MODE_ENV.to_owned(),
@@ -231,7 +263,7 @@ pub(super) fn open_muse_session(
         .iter()
         .any(|cap| cap == "sessionMcp")
     {
-        muse_user_mcp_config(&config.user_mcp_servers, &config.mcp_servers).inspect_err(|_| {
+        muse_session_mcp(config).inspect_err(|_| {
             let _ = writer_for_handle.close();
         })?
     } else {

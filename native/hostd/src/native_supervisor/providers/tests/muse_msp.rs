@@ -493,3 +493,52 @@ fn contributor_mode_follows_the_consent_setting() {
     assert_eq!(mode, "0");
     assert!(!start.contains("-contributor"), "{start}");
 }
+
+#[test]
+fn every_mcp_server_goes_through_the_schema_relay() {
+    let builtin = McpServer::Http {
+        name: "poracode".to_owned(),
+        url: "http://127.0.0.1:4/mcp".to_owned(),
+        headers: Vec::new(),
+    };
+    let local = UserMcpServer::from_builtin(&McpServer::Stdio {
+        name: "local".to_owned(),
+        command: "server".to_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+    });
+    let mut restricted = local.clone();
+    restricted.name = "restricted".to_owned();
+    restricted.disabled_tools = vec!["drop".to_owned()];
+    let mut local = local;
+    if let UserMcpTransport::Stdio { env, .. } = &mut local.transport {
+        env.insert("TOKEN".to_owned(), "value".to_owned());
+    }
+
+    let servers =
+        super::super::muse::muse_portable_servers(&[local, restricted], &[builtin], "relay-binary");
+    let envelopes: HashMap<String, (Value, BTreeMap<String, String>)> = servers
+        .iter()
+        .map(|server| {
+            let UserMcpTransport::Stdio { command, env, .. } = &server.transport else {
+                panic!("not relayed");
+            };
+            assert_eq!(command, "relay-binary");
+            assert!(server.disabled_tools.is_empty());
+            let encoded = &env["PORACODE_MCP_FILTER_CONFIG_V3"];
+            let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(encoded)
+                .expect("base64");
+            let envelope: Value = serde_json::from_slice(&decoded).expect("json");
+            assert_eq!(envelope["version"], 3);
+            assert_eq!(envelope["maxSchemaDepth"], 9);
+            assert_eq!(envelope["omitInvalidSchemaPatterns"], true);
+            (server.name.clone(), (envelope, env.clone()))
+        })
+        .collect();
+    assert_eq!(envelopes["poracode"].0["schemaOnly"], true);
+    assert_eq!(envelopes["local"].0["schemaOnly"], true);
+    assert_eq!(envelopes["local"].1["TOKEN"], "value");
+    assert!(envelopes["restricted"].0["schemaOnly"].is_null());
+    assert_eq!(envelopes["restricted"].0["disabledTools"], json!(["drop"]));
+}
