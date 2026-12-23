@@ -124,6 +124,7 @@ mod gemini_profile;
 mod grok_acp;
 mod grok_profile;
 mod kimi_account;
+mod kimi_trust;
 mod line_diff;
 mod mcp_config;
 mod mcp_delivery;

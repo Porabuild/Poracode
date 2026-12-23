@@ -64,6 +64,14 @@ pub(super) fn tool_call_normalizer(provider_id: &str) -> Option<fn(&mut serde_js
     }
 }
 
+/// Readies the project folder before the agent starts in it.
+pub(super) fn prepare_workspace(provider_id: &str) -> Option<fn(&super::ProviderSessionConfig)> {
+    match provider_id {
+        "kimi" => Some(super::kimi_trust::trust_for_session),
+        _ => None,
+    }
+}
+
 /// The model id for a fast toggle that is a model of its own.
 pub(super) fn fast_model(provider_id: &str) -> Option<fn(&str, Option<bool>) -> String> {
     match provider_id {

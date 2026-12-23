@@ -699,6 +699,11 @@ pub(super) fn open_acp_session(
     };
 
     let user_mcp = acp_user_mcp_servers(&config.user_mcp_servers)?;
+    if let Some(prepare) =
+        acp_profiles::prepare_workspace(manifest.map_or(&config.provider_id, |m| &m.id))
+    {
+        prepare(config);
+    }
     let env = manifest
         .map_or(&[][..], |manifest| acp_profiles::env(&manifest.id))
         .iter()

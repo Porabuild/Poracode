@@ -561,7 +561,9 @@ fn a_typed_prompt_is_submitted_once_the_composer_is_up() {
         "echo '? for shortcuts'; read LINE; echo \"$LINE\" > \"$0.typed\"; echo done",
     );
     create_thread(&h, "typed", "kimi");
+    let home = TempDir::new().expect("agent home");
     let mut payload = start_payload("typed", "kimi", json!({}));
+    payload["env"] = json!({ "KIMI_CODE_HOME": home.path() });
     payload["prompt"] = json!("explain this");
     h.run_terminal(&payload);
     let mut typed = cli.path.clone().into_os_string();
