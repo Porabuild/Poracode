@@ -132,22 +132,6 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
             false,
             json!({"type":"object"}),
         ),
-        tool(
-            "get_project_notes",
-            "projects",
-            "Read project notes and todos.",
-            true,
-            false,
-            json!({"type":"object","required":["projectId"],"properties":{"projectId":{"type":"string"}}}),
-        ),
-        tool(
-            "update_project_notes",
-            "projects",
-            "Update project notes and todos.",
-            false,
-            false,
-            json!({"type":"object","required":["projectId"],"properties":{"projectId":{"type":"string"}}}),
-        ),
     ];
     tools.extend(threads::specs());
     tools.extend(thread_runtime::specs());
@@ -163,6 +147,7 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(workspaces::specs());
     tools.extend(experiments::specs());
     tools.extend(projects::specs());
+    tools.extend(notes::specs());
     tools.extend(mcp_servers::specs());
     tools.extend(plugins::specs());
     tools.extend(skills::specs());

@@ -60,6 +60,7 @@ const rustAppControlsSource = [
   "thread_lifecycle",
   "thread_runtime",
   "projects",
+  "notes",
   "memory",
   "reviews/specs",
   "pr_watches",

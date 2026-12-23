@@ -203,6 +203,9 @@ impl AppControlsMcpServer {
         if let Some(result) = self.project_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.notes_tool(name, args) {
+            return result;
+        }
         if let Some(result) = self.mcp_server_tool(name, args, identity) {
             return result;
         }
@@ -285,37 +288,6 @@ impl AppControlsMcpServer {
                 self.db.usage_summary(offset, today_index)
             }
             "search" => self.search_tool(args),
-            // Projects & notes
-            "get_project_notes" => {
-                let id = req_str(args, "projectId")?;
-                let notes = self
-                    .db
-                    .project_notes(id)?
-                    .ok_or_else(|| "Project not found.".to_owned())?;
-                Ok(json!({ "projectId": id, "notes": notes }))
-            }
-            "update_project_notes" => {
-                let id = req_str(args, "projectId")?;
-                let base_rev = args.get("baseRevision").cloned();
-                let replacement = json!({
-                    "doc": args.get("doc").cloned().unwrap_or(Value::Null),
-                    "todos": args.get("todos").cloned().unwrap_or_else(|| json!([])),
-                });
-                let now = now_iso_utc();
-                match self.db.compare_and_set_project_notes(
-                    id,
-                    base_rev,
-                    &replacement,
-                    &now,
-                    &self.events,
-                )? {
-                    ProjectNotesSave::Saved(notes) => {
-                        Ok(json!({ "projectId": id, "notes": notes }))
-                    }
-                    ProjectNotesSave::ProjectMissing => Err("Project not found.".to_owned()),
-                    ProjectNotesSave::Conflict => Err("Project notes conflict.".to_owned()),
-                }
-            }
             // Threads
             other => self.call_supervisor(other, args.clone()),
         }

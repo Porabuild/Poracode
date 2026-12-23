@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::db::{EmbeddedDb, ProjectNotesSave, find_forbidden_setting_key};
+use crate::db::{EmbeddedDb, find_forbidden_setting_key};
 use crate::events::EventBus;
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
@@ -36,6 +36,7 @@ mod git_text;
 mod host;
 mod mcp_servers;
 mod memory;
+mod notes;
 mod plugins;
 mod pr_watches;
 mod projects;
