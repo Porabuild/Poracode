@@ -52,4 +52,7 @@
     <string name="forge_review_timeline_renamed">Renamed from %1$s to %2$s</string>
     <string name="forge_review_timeline_system">System event</string>
     <string name="forge_review_timeline_separator">" · "</string>
+    <string name="forge_review_timeline_queued">Added to merge queue</string>
+    <string name="forge_review_timeline_dequeued">Removed from merge queue</string>
+    <string name="forge_review_timeline_dequeued_reason">Removed from merge queue: %1$s</string>
 </resources>

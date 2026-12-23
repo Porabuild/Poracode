@@ -3,12 +3,51 @@ import SwiftUI
 struct PullRequestOverviewView: View {
   let details: PullRequestReviewDetails?
   let route: PullRequestReviewRoute
+  var currentPrNumber: Int64? = nil
+  var stack: PullRequestStackInfo? = nil
+  var supportsStacks: Bool = false
+  var supportsStackActions: Bool = false
+  var canMutate: Bool = false
+  var onSelectPr: ((Int64) -> Void)? = nil
+  var onLinkStack: (() -> Void)? = nil
+  var onRestack: (([(number: Int64, headBranch: String, headSha: String)]) -> Void)? = nil
+  var onMergeStack: (([(number: Int64, headBranch: String, headSha: String)], Int64?) -> Void)? = nil
 
   var body: some View {
     List {
+      if let removal = details?.mergeQueueRemoval, details?.isInMergeQueue != true {
+        Section {
+          PoracodeNoticeBanner(
+            message: PullRequestsStrings.queueRemovalReason(removal.reason),
+            systemImage: "exclamationmark.triangle",
+            tone: .warning
+          )
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+      }
+
       Section {
         Text(details?.title ?? route.title)
           .font(.headline)
+        if details?.isInMergeQueue == true {
+          HStack(spacing: 6) {
+            Image(systemName: "clock")
+              .foregroundStyle(.orange)
+            Text(
+              details?.mergeQueue?.position.flatMap {
+                $0 > 0 ? PullRequestsStrings.queuedPosition($0) : nil
+              } ?? PullRequestsStrings.queued
+            )
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.orange)
+            if let state = details?.mergeQueue?.state, !state.isEmpty {
+              Text("· \(state)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          }
+        }
         if let author = details?.author?.login {
           Label(author, systemImage: "person.crop.circle")
             .foregroundStyle(.secondary)
@@ -29,6 +68,20 @@ struct PullRequestOverviewView: View {
           }
           .monospacedDigit()
         }
+      }
+
+      if let stack, stack.layers.count > 1 {
+        PullRequestStackSection(
+          stack: stack,
+          currentPrNumber: currentPrNumber ?? route.number,
+          supportsStacks: supportsStacks,
+          supportsStackActions: supportsStackActions,
+          canMutate: canMutate,
+          onSelectPr: onSelectPr,
+          onLinkStack: onLinkStack,
+          onRestack: onRestack,
+          onMergeStack: onMergeStack
+        )
       }
 
       if let labels = details?.labels, !labels.isEmpty {

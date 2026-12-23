@@ -19,6 +19,7 @@
     <string name="home_edit_workspace">ワークスペースを編集</string>
     <string name="home_workspace_name_placeholder">ワークスペース名</string>
     <string name="settings_pinned_shortcuts">ピン留めされた設定</string>
+    <string name="inspector_changes">変更点</string>
     <string name="inspector_tab_info">スレッド情報</string>
     <string name="inspector_show">インスペクタを表示</string>
     <string name="inspector_hide">インスペクタを隠す</string>

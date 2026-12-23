@@ -121,6 +121,7 @@ it("reorders Crossagents ahead of Subagents via handleDragEnd without moving hid
     "images",
     "files",
     "artifacts",
+    "changes",
     "info",
     "context",
     "usage",

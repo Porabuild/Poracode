@@ -65,6 +65,10 @@ pub(super) fn fix_prompt(watch: &Value, seen: &Observation) -> String {
             "Merge blocker: required review feedback or unresolved review conversations must be addressed."
                 .to_owned(),
         ),
+        Some("QUEUE_REMOVED") => sections.push(
+            "Merge blocker: the PR was removed from the merge queue. Inspect the removal reason, checks, and base branch state, fix any underlying issue, verify affected changes, and push the fix."
+                .to_owned(),
+        ),
         _ => {}
     }
 

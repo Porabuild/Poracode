@@ -76,6 +76,13 @@ const REQUEST_OVERRIDES: Partial<Record<RemoteProcedureName, Record<string, unkn
   },
   forgeEditPr: { title: "Updated fixture pull request" },
   forgeMergePrAtHead: { expectedHeadSha: "a".repeat(40) },
+  forgeEnqueuePr: { expectedHeadSha: "a".repeat(40) },
+  forgeRestackPr: {
+    expectedLayers: [{ number: 12, headBranch: "feat/base", headSha: "a".repeat(40) }],
+  },
+  forgeMergePrStack: {
+    expectedLayers: [{ number: 12, headBranch: "feat/base", headSha: "a".repeat(40) }],
+  },
 };
 
 export const PROCEDURE_REQUEST_FIXTURES = Object.fromEntries(

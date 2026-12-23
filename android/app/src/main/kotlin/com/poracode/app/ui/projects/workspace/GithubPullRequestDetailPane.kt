@@ -63,6 +63,7 @@ internal fun GithubPullRequestDetailPane(
     editComment: suspend (Map<String, JsonElement>) -> Boolean = { false },
     postLineComment: (suspend (path: String, line: Int, body: String) -> Boolean)? = null,
     metadata: ReviewMetadataActions = ReviewMetadataActions.None,
+    onSelectPr: ((Long) -> Unit)? = null,
     openFile: String? = null,
     onOpenFileChange: ((String) -> Unit)? = null,
     bottomClearance: Dp = 16.dp,
@@ -76,6 +77,9 @@ internal fun GithubPullRequestDetailPane(
         return
     }
     val details = remember(entry.prDetails) { entry.prDetails.pullRequestDetails() }
+    val activeStack = remember(forge?.documents?.get(ForgeReviewOperation.GetPrStack), details?.stack) {
+        forge?.documents?.get(ForgeReviewOperation.GetPrStack).pullRequestStack() ?: details?.stack
+    }
     val files = remember(entry.prFiles) { entry.prFiles.pullRequestFiles() }
     val diff = remember(entry.prDiff) { entry.prDiff.pullRequestDiff() }
     val conversation = remember(entry.prReviews, details) {
@@ -172,6 +176,41 @@ internal fun GithubPullRequestDetailPane(
                     modifier = Modifier.fillMaxSize(),
                     metadata = metadata,
                     openSheet = openMetadataSheet,
+                    stack = activeStack,
+                    supportsStacks = forge?.capabilities?.boolean("stacks") == true,
+                    supportsStackActions = forge?.capabilities?.boolean("stackActions") == true,
+                    canMutate = canMutate,
+                    onSelectPr = onSelectPr,
+                    onLinkStack = if (forge != null) {
+                        { mutate(ForgeReviewOperation.LinkPrStack, emptyMap()) }
+                    } else {
+                        null
+                    },
+                    onRestack = if (forge != null) {
+                        { pins ->
+                            mutate(
+                                ForgeReviewOperation.RestackPr,
+                                mapOf("expectedLayers" to kotlinx.serialization.json.JsonArray(pins)),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onMergeStack = if (forge != null) {
+                        { pins, stackNumber ->
+                            val method = (forge.capabilities["mergeMethods"] as? kotlinx.serialization.json.JsonArray)
+                                ?.firstOrNull()?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                                ?: "squash"
+                            val fields = buildMap<String, JsonElement> {
+                                put("expectedLayers", kotlinx.serialization.json.JsonArray(pins))
+                                put("method", kotlinx.serialization.json.JsonPrimitive(method))
+                                if (stackNumber != null) put("stackNumber", kotlinx.serialization.json.JsonPrimitive(stackNumber))
+                            }
+                            mutate(ForgeReviewOperation.MergePrStack, fields)
+                        }
+                    } else {
+                        null
+                    },
                     bottomClearance = bottomClearance,
                 )
 

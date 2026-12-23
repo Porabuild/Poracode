@@ -49,6 +49,17 @@ export function CreatePrModal(props: {
   // explicit "generate summary" press keeps its spinner on the sparkle button
   // and leaves the create button captioned.
   const createPrPhase = prLoading ? actionPhase : null;
+  const localBranchNames = new Set(
+    branchList.filter((branch) => !branch.isRemote).map((branch) => branch.name),
+  );
+  const remoteTargetNames = branchList
+    .filter((branch) => branch.isRemote)
+    .map((branch) =>
+      branch.remote && branch.name.startsWith(`${branch.remote}/`)
+        ? branch.name.slice(branch.remote.length + 1)
+        : branch.name,
+    )
+    .filter((name) => name !== effectiveBranch && !localBranchNames.has(name));
   const targetBranches = Array.from(
     new Set([
       ...(defaultTargetBranch && defaultTargetBranch !== effectiveBranch
@@ -57,6 +68,7 @@ export function CreatePrModal(props: {
       ...branchList
         .filter((branch) => !branch.isRemote && branch.name !== effectiveBranch)
         .map((branch) => branch.name),
+      ...remoteTargetNames,
     ]),
   );
 

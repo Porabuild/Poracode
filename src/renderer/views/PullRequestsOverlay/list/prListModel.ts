@@ -68,10 +68,11 @@ export interface ParsedPrQuery {
   labels: string[];
   authors: string[];
   draft?: boolean;
+  queued?: boolean;
 }
 
 /**
- * Splits a search into free text and `label:`, `author:` and `is:draft` qualifiers.
+ * Splits a search into free text and `label:`, `author:`, `is:draft` and `is:queued` qualifiers.
  * Quoted values (`label:"needs review"`) keep their spaces.
  */
 export function parsePrQuery(query: string): ParsedPrQuery {
@@ -84,6 +85,7 @@ export function parsePrQuery(query: string): ParsedPrQuery {
     if (qualifier === "label") parsed.labels.push(lower);
     else if (qualifier === "author") parsed.authors.push(lower.replace(/^@/, ""));
     else if (qualifier === "is" && lower === "draft") parsed.draft = true;
+    else if (qualifier === "is" && lower === "queued") parsed.queued = true;
     else parsed.text.push((match[1] ?? "") + lower);
   }
   return parsed;
@@ -92,6 +94,7 @@ export function parsePrQuery(query: string): ParsedPrQuery {
 function matchesQuery(entry: PullRequestEntry, query: ParsedPrQuery): boolean {
   const { summary, project } = entry;
   if (query.draft && !summary.pr.isDraft) return false;
+  if (query.queued && !(summary.pr.isInMergeQueue && summary.pr.state === "open")) return false;
   const labels = (summary.labels ?? []).map((label) => label.name.toLocaleLowerCase());
   if (query.labels.some((wanted) => !labels.includes(wanted))) return false;
   const author = summary.author?.login.toLocaleLowerCase() ?? "";

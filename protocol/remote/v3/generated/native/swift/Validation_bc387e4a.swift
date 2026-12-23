@@ -45,15 +45,11 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_c7918abeb45791aa = RemoteSchema(type: "object", required: Set(["pullRequests"]), properties: ["pullRequests": RemoteSchemas.schema_f86171557f2ff456, "viewerLogin": RemoteSchemas.schema_bf0b727f7b1c6d07], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
   static let schema_c7bfc39efc965eed = RemoteSchema(type: "string", literals: [.string("unarchive")], unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
-  static let schema_c7d6a559534154dd = RemoteSchema(type: "object", required: Set(["repository"]), properties: ["repository": RemoteSchemas.schema_2e5ddb0a3afed2cb], additionalAllowed: true, unknownPolicy: .strip)
+  static let schema_c7c7d91a873a6024 = RemoteSchema(type: "object", required: Set(["headBranch", "number", "state"]), properties: ["baseBranch": RemoteSchemas.schema_36fea325bf1aca70, "headBranch": RemoteSchemas.schema_36fea325bf1aca70, "headSha": RemoteSchemas.schema_bf0b727f7b1c6d07, "isDraft": RemoteSchemas.schema_feeb8bb50144d96d, "isInMergeQueue": RemoteSchemas.schema_feeb8bb50144d96d, "number": RemoteSchemas.schema_23e05d248383ea40, "state": RemoteSchemas.schema_79fd49e14d0e7e17, "title": RemoteSchemas.schema_bf0b727f7b1c6d07, "url": RemoteSchemas.schema_bf0b727f7b1c6d07], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -202,10 +198,6 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_cbf87de41a5a2211 = RemoteSchema(type: "object", required: Set(["sourceHostLabel", "transferId", "transferredAt", "version"]), properties: ["fromAgentKind": RemoteSchemas.schema_36fea325bf1aca70, "sourceHostId": RemoteSchemas.schema_36fea325bf1aca70, "sourceHostLabel": RemoteSchemas.schema_36fea325bf1aca70, "sourceWorkingDirectory": RemoteSchemas.schema_36fea325bf1aca70, "targetHostLabel": RemoteSchemas.schema_36fea325bf1aca70, "transferId": RemoteSchemas.schema_36fea325bf1aca70, "transferredAt": RemoteSchemas.schema_36fea325bf1aca70, "version": RemoteSchemas.schema_7f9f5a0d72de0d9a], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_cbf9eddea4280dec = RemoteSchema(type: "object", required: Set(["prs", "pullRequests", "status"]), properties: ["prs": RemoteSchemas.schema_a7a958b1f69d54ee, "pullRequests": RemoteSchemas.schema_f86171557f2ff456, "status": RemoteSchemas.schema_0200f968d21b338b, "viewerLogin": RemoteSchemas.schema_bf0b727f7b1c6d07], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -417,6 +409,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_d332d6ddc46baea0 = RemoteSchema(type: "object", required: Set(["data", "freshness", "ref"]), properties: ["data": RemoteSchemas.schema_8e1699cff1bf076a, "details": RemoteSchemas.schema_dec9dbaa09ad935d, "diff": RemoteSchemas.schema_bf0b727f7b1c6d07, "files": RemoteSchemas.schema_0abd6180b71e8684, "freshness": RemoteSchemas.schema_0bd7710eac491f27, "ref": RemoteSchemas.schema_255898614500bbb9, "reviewThreads": RemoteSchemas.schema_7f88819389c3ccc9], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_d3359b6d5db5b90d = RemoteSchema(type: "string", pattern: "^SHA256:[A-Za-z0-9+/]{43}$", unknownPolicy: .strip)
 }
 
@@ -446,4 +442,8 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_d4537baafb182ec3 = RemoteSchema(type: "object", required: Set(["page", "status"]), properties: ["page": RemoteSchemas.schema_353203909a7d0420, "status": RemoteSchemas.schema_58c87c9d10fe0d1e], additionalAllowed: false, unknownPolicy: .reject)
+}
+
+public extension RemoteSchemas {
+  static let schema_d4605651dbf9d167 = RemoteSchema(type: "object", required: Set(["episodeToken", "threadId"]), properties: ["episodeToken": RemoteSchemas.schema_36fea325bf1aca70, "threadId": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
 }

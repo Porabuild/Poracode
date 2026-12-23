@@ -20,6 +20,7 @@ import {
   prMergeMethodSchema,
 } from "./github";
 import { projectLocationSchema } from "./common";
+import { prStackInfoSchema } from "./githubResults";
 
 // Account-scoped calls use distinct procedure names. A pre-forge supervisor
 // must reject them instead of stripping the account and acting as another user.
@@ -105,3 +106,68 @@ export const forgeSetPrAutoMergePayloadSchema = z.object({
     .optional(),
 });
 export type ForgeSetPrAutoMergePayload = z.infer<typeof forgeSetPrAutoMergePayloadSchema>;
+
+const expectedShaSchema = z.string().regex(/^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/);
+
+export const prStackHeadPinSchema = z.object({
+  number: z.number().int().min(1),
+  headBranch: z.string().min(1),
+  headSha: expectedShaSchema,
+});
+export type PrStackHeadPin = z.infer<typeof prStackHeadPinSchema>;
+
+export const forgeEnqueuePrPayloadSchema = z.object({
+  ...scopedPr,
+  expectedHeadSha: expectedShaSchema.optional(),
+});
+export type ForgeEnqueuePrPayload = z.infer<typeof forgeEnqueuePrPayloadSchema>;
+
+export const forgeDequeuePrPayloadSchema = z.object({
+  ...scopedPr,
+});
+export type ForgeDequeuePrPayload = z.infer<typeof forgeDequeuePrPayloadSchema>;
+
+export const forgeGetPrStackPayloadSchema = z.object({
+  ...scopedPr,
+});
+export type ForgeGetPrStackPayload = z.infer<typeof forgeGetPrStackPayloadSchema>;
+
+export const forgeLinkPrStackPayloadSchema = z.object({
+  ...scopedPr,
+});
+export type ForgeLinkPrStackPayload = z.infer<typeof forgeLinkPrStackPayloadSchema>;
+
+export const forgePrStackResultSchema = z.object({
+  stack: prStackInfoSchema.nullable(),
+});
+export type ForgePrStackResult = z.infer<typeof forgePrStackResultSchema>;
+
+export const forgeRestackPrPayloadSchema = z.object({
+  ...scopedPr,
+  expectedLayers: z.array(prStackHeadPinSchema).min(1).max(30),
+  targetBaseBranch: z.string().min(1).optional(),
+});
+export type ForgeRestackPrPayload = z.infer<typeof forgeRestackPrPayloadSchema>;
+
+export const forgeRestackPrResultSchema = z.object({
+  updatedCount: z.number().int().min(0),
+  retargetedBase: z.boolean().optional(),
+  stack: prStackInfoSchema.nullable(),
+});
+export type ForgeRestackPrResult = z.infer<typeof forgeRestackPrResultSchema>;
+
+export const forgeMergePrStackPayloadSchema = z.object({
+  ...scopedPr,
+  stackNumber: z.number().int().min(1).optional(),
+  expectedLayers: z.array(prStackHeadPinSchema).min(1).max(30),
+  method: prMergeMethodSchema.default("squash"),
+});
+export type ForgeMergePrStackPayload = z.infer<typeof forgeMergePrStackPayloadSchema>;
+
+export const forgeMergePrStackResultSchema = z.object({
+  // Open string ("merged" | "queued" | "partial") for forward compatibility.
+  status: z.string().min(1).max(32),
+  completedNumbers: z.array(z.number().int().min(1)),
+  queuedNumber: z.number().int().min(1).optional(),
+});
+export type ForgeMergePrStackResult = z.infer<typeof forgeMergePrStackResultSchema>;

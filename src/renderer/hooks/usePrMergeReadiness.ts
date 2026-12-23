@@ -4,6 +4,9 @@ import { useLingui } from "@lingui/react/macro";
 import type { PrMergeMethod } from "@/shared/contracts";
 import { usePrCombinedChecksStatus } from "@/renderer/hooks/usePrCombinedChecksStatus";
 import {
+  usePrIsInMergeQueue,
+  usePrIsMergeQueueEnabled,
+  usePrMergeQueue,
   usePrMergeStateStatus,
   usePrMergeable,
   usePrReviewDecision,
@@ -48,6 +51,24 @@ export function usePrMergeReadiness(
   const reviewDecision = usePrReviewDecision(prKey);
   const mergeStateStatus = usePrMergeStateStatus(prKey);
   const mergeable = usePrMergeable(prKey);
+  const rowQueueEnabled = usePrIsMergeQueueEnabled(prKey);
+  const rowInQueue = usePrIsInMergeQueue(prKey);
+  const rowMergeQueue = usePrMergeQueue(prKey);
+  const detailsQueueEnabled = useGitStore((s) =>
+    cacheKey ? s.prDetails[cacheKey]?.isMergeQueueEnabled : undefined,
+  );
+  const detailsInQueue = useGitStore((s) =>
+    cacheKey ? s.prDetails[cacheKey]?.isInMergeQueue : undefined,
+  );
+  const detailsMergeQueue = useGitStore((s) =>
+    cacheKey ? s.prDetails[cacheKey]?.mergeQueue : undefined,
+  );
+  const mergeQueueRemoval = useGitStore((s) =>
+    cacheKey ? s.prDetails[cacheKey]?.mergeQueueRemoval : undefined,
+  );
+  const isMergeQueueEnabled = detailsQueueEnabled ?? rowQueueEnabled ?? false;
+  const isInMergeQueue = detailsInQueue ?? rowInQueue ?? false;
+  const mergeQueue = detailsMergeQueue ?? rowMergeQueue;
   const host = useAppStore((s) =>
     projectId
       ? s.projects.find((project) => project.id === projectId)?.location.remoteServerId
@@ -79,9 +100,17 @@ export function usePrMergeReadiness(
     mergeStateStatus,
     mergeable,
     reviewDecision,
-    tone: getPrStatusTone(state, combinedChecksStatus, mergeStatus),
+    isMergeQueueEnabled,
+    isInMergeQueue,
+    mergeQueue,
+    mergeQueueRemoval,
+    tone: getPrStatusTone(state, combinedChecksStatus, mergeStatus, isInMergeQueue),
     statusLabel: state
-      ? t(PR_STATUS_LABEL[describePrStatus(state, combinedChecksStatus, mergeStatus)])
+      ? t(
+          PR_STATUS_LABEL[
+            describePrStatus(state, combinedChecksStatus, mergeStatus, isInMergeQueue)
+          ],
+        )
       : undefined,
     isPendingChecksBlock,
     isAwaitingReview,

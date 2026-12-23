@@ -52,4 +52,7 @@
     <string name="forge_review_timeline_renamed">Von %1$s in %2$s umbenannt</string>
     <string name="forge_review_timeline_system">Systemereignis</string>
     <string name="forge_review_timeline_separator">" · "</string>
+    <string name="forge_review_timeline_queued">Zur Merge-Warteschlange hinzugefügt</string>
+    <string name="forge_review_timeline_dequeued">Aus der Merge-Warteschlange entfernt</string>
+    <string name="forge_review_timeline_dequeued_reason">Aus der Merge-Warteschlange entfernt: %1$s</string>
 </resources>

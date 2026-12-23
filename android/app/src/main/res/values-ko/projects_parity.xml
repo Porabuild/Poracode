@@ -57,4 +57,5 @@
     <string name="workspace_pr_search_placeholder">Pull Request 필터링…</string>
     <string name="workspace_workflow_pin">워크플로 고정</string>
     <string name="workspace_workflow_unpin">워크플로 고정 해제</string>
+    <string name="workspace_pr_filter_queued">대기열</string>
 </resources>

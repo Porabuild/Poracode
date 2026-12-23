@@ -2519,10 +2519,23 @@ fn handle_procedure_call(
     }
     let observed = matches!(procedure, "gitProjectSnapshot" | "gitListWorktrees")
         .then(|| payload["projectLocation"].clone());
+    let pr_observed = matches!(
+        procedure,
+        "ghPollPullRequests"
+            | "forgeListPullRequests"
+            | "forgeListPullRequestsInState"
+            | "ghListPullRequests"
+            | "forgeGetPrDetails"
+            | "ghGetPrDetails"
+    )
+    .then(|| payload["projectLocation"].clone());
     match ctx.call_supervisor(procedure, payload) {
         Ok(result) => {
             if let Some(location) = observed {
                 repair_worktree_links(ctx, &location, &result["worktrees"]);
+            }
+            if let Some(location) = pr_observed {
+                sync_thread_pr_snapshots_from_procedure(ctx, &location, &result);
             }
             let out = if is_void_remote_procedure(procedure) {
                 json!({})
@@ -2679,6 +2692,124 @@ fn repair_worktree_links(ctx: &V3DispatchContext<'_>, location: &Value, worktree
     }
 }
 
+fn sync_thread_pr_snapshots_from_procedure(
+    ctx: &V3DispatchContext<'_>,
+    location: &Value,
+    result: &Value,
+) {
+    let Some(db) = ctx.db else {
+        return;
+    };
+    let project = match db.execute_op("read_project_by_location", &json!({ "location": location }))
+    {
+        Ok(project) if !project.is_null() => project,
+        _ => return,
+    };
+    let Some(project_id) = project["id"].as_str().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let mut snapshots = Vec::new();
+    let push_pr = |out: &mut Vec<Value>,
+                   pr: &Value,
+                   details: Option<&Value>,
+                   repository: Option<&str>,
+                   head_branch: Option<&str>,
+                   additions: Option<i64>,
+                   deletions: Option<i64>| {
+        let Some(number) = pr["number"].as_u64().filter(|n| *n > 0) else {
+            return;
+        };
+        let mut snap = json!({
+            "projectId": project_id,
+            "prNumber": number,
+        });
+        if let Some(repo) = repository
+            .or_else(|| pr["source"]["repository"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            snap["repository"] = json!(repo);
+        }
+        if let Some(head) = head_branch
+            .or_else(|| details.and_then(|d| d["headBranch"].as_str()))
+            .filter(|s| !s.is_empty())
+        {
+            snap["headBranch"] = json!(head);
+        }
+        for key in [
+            "baseBranch",
+            "title",
+            "state",
+            "isDraft",
+            "isInMergeQueue",
+            "checksStatus",
+            "reviewDecision",
+            "mergeable",
+            "mergeStateStatus",
+            "updatedAt",
+        ] {
+            if let Some(v) = pr.get(key).filter(|v| !v.is_null()) {
+                snap[key] = v.clone();
+            }
+        }
+        if matches!(pr["state"].as_str(), Some("merged" | "closed")) {
+            snap["isInMergeQueue"] = json!(false);
+            snap["mergeQueue"] = Value::Null;
+        } else if let Some(mq) = pr.get("mergeQueue").filter(|v| v.is_object()) {
+            snap["mergeQueue"] = mq.clone();
+        } else if pr["isInMergeQueue"] == false {
+            snap["mergeQueue"] = Value::Null;
+        }
+        if let Some(add) = additions
+            .or_else(|| details.and_then(|d| d["additions"].as_i64()))
+            .filter(|n| *n >= 0)
+        {
+            snap["additions"] = json!(add);
+        }
+        if let Some(del) = deletions
+            .or_else(|| details.and_then(|d| d["deletions"].as_i64()))
+            .filter(|n| *n >= 0)
+        {
+            snap["deletions"] = json!(del);
+        }
+        out.push(snap);
+    };
+    if let Some(list) = result["pullRequests"].as_array() {
+        for item in list.iter().take(200) {
+            push_pr(
+                &mut snapshots,
+                &item["pr"],
+                None,
+                item["repository"].as_str(),
+                item["headBranch"].as_str(),
+                item["additions"].as_i64(),
+                item["deletions"].as_i64(),
+            );
+        }
+    } else if result["pr"].is_object() {
+        push_pr(
+            &mut snapshots,
+            &result["pr"],
+            result.get("details"),
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+    if snapshots.is_empty() {
+        return;
+    }
+    if let Ok(res) = db.execute_op(
+        "sync_thread_pull_request_snapshots",
+        &json!({ "snapshots": snapshots }),
+    ) && let Some(ids) = res["threadIds"].as_array()
+        && !ids.is_empty()
+    {
+        ctx.events
+            .publish(json!({ "type": "remote-threads-changed", "threadIds": ids }));
+    }
+}
+
 fn is_void_remote_procedure(name: &str) -> bool {
     matches!(
         name,
@@ -2699,6 +2830,8 @@ fn is_void_remote_procedure(name: &str) -> bool {
             | "forgeConvertPrToDraft"
             | "forgeSetPrReaction"
             | "forgeSubmitPrReviewDraft"
+            | "forgeEnqueuePr"
+            | "forgeDequeuePr"
             | "restoreFileCheckpoint"
             | "gitStage"
             | "gitStagePaths"
@@ -2818,6 +2951,7 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
         | "forgeListPrLabelCandidates"
         | "forgeListPrReviewerCandidates"
         | "forgeGetPrCommitDiff"
+        | "forgeGetPrStack"
         | "ghListPullRequests"
         | "ghGetPrChecks"
         | "ghGetPrFiles"
@@ -2938,6 +3072,11 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
         | "forgeConvertPrToDraft"
         | "forgeSetPrReaction"
         | "forgeSubmitPrReviewDraft"
+        | "forgeEnqueuePr"
+        | "forgeDequeuePr"
+        | "forgeLinkPrStack"
+        | "forgeRestackPr"
+        | "forgeMergePrStack"
         | "ghMergePr"
         | "ghClosePr"
         | "ghReopenPr"

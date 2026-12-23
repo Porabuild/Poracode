@@ -16,7 +16,12 @@ pub(crate) fn thread(conn: &Connection, params: &Value) -> OpResult<Value> {
         .query_row([id], read_thread_row)
         .optional()
         .map_err(sql_failed)?;
-    row.map_or(Ok(Value::Null), thread_value)
+    let Some(row) = row else {
+        return Ok(Value::Null);
+    };
+    let mut thread = thread_value(row)?;
+    crate::writer::thread_pull_requests::attach_for_thread(conn, &mut thread)?;
+    Ok(thread)
 }
 
 pub(crate) fn project(conn: &Connection, params: &Value) -> OpResult<Value> {

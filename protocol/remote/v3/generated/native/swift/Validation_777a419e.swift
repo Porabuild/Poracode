@@ -101,11 +101,11 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_3958c7beb695f0ca = RemoteSchema(unionKind: "anyOf", options: [RemoteSchemas.schema_ea7fc856bb9aa12e, RemoteSchemas.schema_b7c373d0981a5441], unknownPolicy: .strip)
+  static let schema_3975ceeb3762f594 = RemoteSchema(type: "object", required: Set(["version", "watchId"]), properties: ["maxChunkBytes": RemoteSchemas.schema_f58a8b771657d037, "maxWindowBytes": RemoteSchemas.schema_f58a8b771657d037, "resume": RemoteSchemas.schema_9997128f830ac42e, "version": RemoteSchemas.schema_23e05d248383ea40, "watchId": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
-  static let schema_3975ceeb3762f594 = RemoteSchema(type: "object", required: Set(["version", "watchId"]), properties: ["maxChunkBytes": RemoteSchemas.schema_f58a8b771657d037, "maxWindowBytes": RemoteSchemas.schema_f58a8b771657d037, "resume": RemoteSchemas.schema_9997128f830ac42e, "version": RemoteSchemas.schema_23e05d248383ea40, "watchId": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
+  static let schema_397e3630f8aec776 = RemoteSchema(type: "object", required: Set(["details"]), properties: ["details": RemoteSchemas.schema_dec9dbaa09ad935d, "isInMergeQueue": RemoteSchemas.schema_feeb8bb50144d96d, "isMergeQueueEnabled": RemoteSchemas.schema_feeb8bb50144d96d, "mergeQueue": RemoteSchemas.schema_88558848b4695947, "mergeQueueRemoval": RemoteSchemas.schema_fa4b7efc250e9b95, "pr": RemoteSchemas.schema_8e1699cff1bf076a, "stack": RemoteSchemas.schema_abe2ba182d5637d3], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -118,6 +118,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_39a1867828a96681 = RemoteSchema(type: "number", literals: [.int(17)], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_39bb69be19662692 = RemoteSchema(type: "array", items: RemoteSchemas.schema_460449108d9dfddc, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

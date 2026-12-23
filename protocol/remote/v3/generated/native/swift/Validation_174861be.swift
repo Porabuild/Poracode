@@ -69,6 +69,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_0b0e4f8951d9a7c8 = RemoteSchema(unionKind: "anyOf", options: [RemoteSchemas.schema_05f79eb7bb07a41c, RemoteSchemas.schema_b7c373d0981a5441], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_0b3f824845adc56d = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_b302b3f7138e20e7, RemoteSchemas.schema_b9d24da8425fcc77], unknownPolicy: .strip)
 }
 

@@ -38,11 +38,11 @@ fn rejects_invalid_common_settings_on_read_and_write() {
 }
 
 #[test]
-fn v3_v4_v5_version_stamping_and_thread_docks_compat() {
+fn v3_v4_v5_v6_version_stamping_and_thread_docks_compat() {
     let dir = tempfile::tempdir().expect("tempdir");
     let auth = SettingsAuthority::open(dir.path()).expect("open");
 
-    // 1. Default / ordinary update stamps V3 and strips default-adjacent split docks on disk.
+    // 1. Default / ordinary update stamps V3 and strips default-adjacent split and changes docks on disk.
     let default_docks: Vec<Value> = THREAD_DOCK_KINDS
         .iter()
         .map(|s| Value::String((*s).to_owned()))
@@ -68,9 +68,9 @@ fn v3_v4_v5_version_stamping_and_thread_docks_compat() {
     assert!(
         !disk_docks
             .iter()
-            .any(|v| v == "crossagents" || v == "workflows")
+            .any(|v| v == "crossagents" || v == "workflows" || v == "changes")
     );
-    // In-memory read re-inserts split docks right after `agents`.
+    // In-memory read re-inserts split docks right after `agents` and `changes` before `info`.
     let mem = auth
         .read_subject(&SettingsSubject::Field {
             field: "threadDocksOrder".to_owned(),
@@ -89,6 +89,8 @@ fn v3_v4_v5_version_stamping_and_thread_docks_compat() {
         .expect("agents");
     assert_eq!(mem_strs[agents_idx + 1], "crossagents");
     assert_eq!(mem_strs[agents_idx + 2], "workflows");
+    let info_idx = mem_strs.iter().position(|s| *s == "info").expect("info");
+    assert_eq!(mem_strs[info_idx - 1], "changes");
 
     // 2. Exceeding 24 crews stamps V4.
     let crews: Vec<Value> = (0..25)
@@ -114,7 +116,7 @@ fn v3_v4_v5_version_stamping_and_thread_docks_compat() {
         .expect("write v4 crews");
     assert_eq!(res_v4.document_version, SETTINGS_DOCUMENT_CREWS_VERSION);
 
-    // 3. Reordering split agent docks outside `agents` slot stamps V5 and preserves them on disk.
+    // 3. Reordering split agent docks outside `agents` slot stamps V5, keeps `workflows`, and strips `changes`.
     let mut custom_docks: Vec<String> = THREAD_DOCK_KINDS
         .iter()
         .filter(|s| **s != "workflows")
@@ -139,22 +141,59 @@ fn v3_v4_v5_version_stamping_and_thread_docks_compat() {
             false,
         )
         .expect("write v5 docks");
-    assert_eq!(res_v5.document_version, SETTINGS_DOCUMENT_VERSION);
+    assert_eq!(
+        res_v5.document_version,
+        SETTINGS_DOCUMENT_SPLIT_DOCKS_VERSION
+    );
     let disk_v5: Value =
         serde_json::from_str(&fs::read_to_string(auth.settings_path()).expect("read disk"))
             .expect("json");
     assert_eq!(disk_v5[SETTINGS_DOCUMENT_VERSION_KEY], json!(5));
+    let disk_v5_docks = disk_v5["threadDocksOrder"].as_array().expect("arr");
+    assert!(disk_v5_docks.iter().any(|v| v == "workflows"));
+    assert!(!disk_v5_docks.iter().any(|v| v == "changes"));
+
+    // 4. Moving `changes` outside its default slot before `info` stamps V6 and preserves it on disk.
+    let mut custom_v6: Vec<String> = THREAD_DOCK_KINDS
+        .iter()
+        .filter(|s| **s != "changes")
+        .map(|s| (*s).to_owned())
+        .collect();
+    custom_v6.insert(0, "changes".to_owned());
+    let rev_v5 = auth
+        .read_subject(&SettingsSubject::Field {
+            field: "threadDocksOrder".to_owned(),
+        })
+        .expect("read docks")
+        .revision;
+    let res_v6 = auth
+        .update_subject(
+            SettingsSubject::Field {
+                field: "threadDocksOrder".to_owned(),
+            },
+            Some(Value::Array(
+                custom_v6.into_iter().map(Value::String).collect(),
+            )),
+            Some(&rev_v5),
+            false,
+        )
+        .expect("write v6 docks");
+    assert_eq!(res_v6.document_version, SETTINGS_DOCUMENT_VERSION);
+    let disk_v6: Value =
+        serde_json::from_str(&fs::read_to_string(auth.settings_path()).expect("read disk"))
+            .expect("json");
+    assert_eq!(disk_v6[SETTINGS_DOCUMENT_VERSION_KEY], json!(6));
     assert!(
-        disk_v5["threadDocksOrder"]
+        disk_v6["threadDocksOrder"]
             .as_array()
             .expect("arr")
             .iter()
-            .any(|v| v == "workflows")
+            .any(|v| v == "changes")
     );
 
-    // Re-opening preserves V5 and unknown disk fields.
+    // Re-opening preserves V6 and unknown disk fields.
     let reopened = SettingsAuthority::open(dir.path()).expect("reopen");
-    assert_eq!(reopened.read_full().expect("full").document_version, 5);
+    assert_eq!(reopened.read_full().expect("full").document_version, 6);
 }
 
 #[test]

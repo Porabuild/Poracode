@@ -4,7 +4,7 @@ enum RichChatInspectorSectionID: String, CaseIterable, Codable, Identifiable {
   case goal, plan, crew, agents, backgroundTasks
   case media = "images"
   case files, artifacts
-  case info, context, usage
+  case changes, info, context, usage
 
   var id: String { rawValue }
 }

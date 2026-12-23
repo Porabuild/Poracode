@@ -29,7 +29,7 @@ export function syncRightPanelTabToFocusedThread(tab: RightPanelTab): void {
   const worktreePath = thread.worktreePath ?? undefined;
 
   if (tab === "git" && panel.gitReviewContext !== null && panel.gitReviewAsPanel) {
-    showGitReviewPanel(thread.projectId, worktreePath);
+    showGitReviewPanel(thread.projectId, worktreePath, thread.id);
   } else if (tab === "files" && panel.filesPanelContext !== null && !hasDirtyEditorBuffers()) {
     showFilesPanel(thread.projectId, worktreePath);
   } else if (

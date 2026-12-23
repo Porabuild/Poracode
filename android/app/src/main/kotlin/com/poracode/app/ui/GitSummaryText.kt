@@ -45,7 +45,16 @@ object GitSummaryText {
         val pullRequest = stringResource(R.string.git_summary_pull_request)
         val stateDescription = stringResource(R.string.git_summary_state_description)
         val fetchProblem = stringResource(R.string.git_summary_fetch_problem)
-        return remember(aheadBehind, additionsDeletions, notRepo, pullRequest, stateDescription, fetchProblem) {
+        val pullRequestQueued = stringResource(R.string.git_summary_pull_request_queued)
+        return remember(
+            aheadBehind,
+            additionsDeletions,
+            notRepo,
+            pullRequest,
+            stateDescription,
+            fetchProblem,
+            pullRequestQueued,
+        ) {
             GitSummaryFormatter.GitSummaryTemplates(
                 aheadBehind = aheadBehind,
                 additionsDeletions = additionsDeletions,
@@ -53,6 +62,7 @@ object GitSummaryText {
                 pullRequest = pullRequest,
                 stateDescription = stateDescription,
                 fetchProblem = fetchProblem,
+                pullRequestQueued = pullRequestQueued,
             )
         }
     }
@@ -95,11 +105,13 @@ object GitSummaryText {
         summary: RemoteGitSummary?,
         modifier: Modifier = Modifier,
         showsBranch: Boolean = true,
+        linkedPullRequests: List<com.poracode.app.model.RemoteThreadPullRequestLink>? = null,
     ) {
-        if (summary?.hasSignal != true) return
+        val effectiveLinks = linkedPullRequests ?: summary?.pullRequests
+        if (summary?.hasSignal != true && effectiveLinks.isNullOrEmpty()) return
         val colors = PoracodeTheme.colors
         val templates = rememberTemplates()
-        val description = GitSummaryFormatter.stateDescription(summary, templates)
+        val description = summary?.let { GitSummaryFormatter.stateDescription(it, templates) }.orEmpty()
         Row(
             modifier = modifier.semantics {
                 if (description.isNotEmpty()) contentDescription = description
@@ -107,7 +119,7 @@ object GitSummaryText {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (showsBranch && summary.branch.isNotEmpty()) {
+            if (showsBranch && summary != null && summary.branch.isNotEmpty()) {
                 Icon(
                     PoracodeIcons.AccountTree,
                     contentDescription = null,
@@ -122,7 +134,7 @@ object GitSummaryText {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (summary.totalInsertions > 0) {
+            if (summary != null && summary.totalInsertions > 0) {
                 Text(
                     "+${summary.totalInsertions}",
                     style = MaterialTheme.typography.labelSmall,
@@ -130,7 +142,7 @@ object GitSummaryText {
                     color = colors.success,
                 )
             }
-            if (summary.totalDeletions > 0) {
+            if (summary != null && summary.totalDeletions > 0) {
                 Text(
                     "−${summary.totalDeletions}",
                     style = MaterialTheme.typography.labelSmall,
@@ -138,7 +150,7 @@ object GitSummaryText {
                     color = colors.danger,
                 )
             }
-            if (summary.ahead != 0 || summary.behind != 0) {
+            if (summary != null && (summary.ahead != 0 || summary.behind != 0)) {
                 Text(
                     templates.aheadBehind.format(summary.ahead, summary.behind),
                     style = MaterialTheme.typography.labelSmall,
@@ -147,13 +159,78 @@ object GitSummaryText {
                 )
                 if (summary.showsFetchProblemBadge) GitFetchProblemIcon(Modifier.size(10.dp))
             }
-            summary.pr?.let { pr ->
+            if (effectiveLinks != null && effectiveLinks.size > 1) {
+                val hasQueued = effectiveLinks.any {
+                    it.isInMergeQueue == true && (it.state ?: "open").equals("open", ignoreCase = true) && it.isDraft != true
+                }
+                Icon(
+                    if (hasQueued) PoracodeIcons.Schedule else PoracodeIcons.GitPullRequest,
+                    contentDescription = null,
+                    tint = if (hasQueued) colors.warning else colors.success,
+                    modifier = Modifier.size(10.dp),
+                )
                 Text(
-                    templates.pullRequest.format(pr.number),
+                    "${effectiveLinks.size}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = pullRequestTone(pr, colors),
+                    fontFamily = FontFamily.Monospace,
+                    color = if (hasQueued) colors.warning else colors.success,
                     maxLines = 1,
                 )
+            } else {
+                val summaryPr = summary?.pr
+                if (summaryPr != null) {
+                    val isQueued = summaryPr.isInMergeQueue == true && summaryPr.state.equals("open", ignoreCase = true) && !summaryPr.isDraft
+                    if (isQueued) {
+                        Icon(
+                            PoracodeIcons.Schedule,
+                            contentDescription = null,
+                            tint = colors.warning,
+                            modifier = Modifier.size(10.dp),
+                        )
+                    }
+                    Text(
+                        if (isQueued && templates.pullRequestQueued.isNotEmpty()) {
+                            templates.pullRequestQueued.format(summaryPr.number)
+                        } else {
+                            templates.pullRequest.format(summaryPr.number)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = pullRequestTone(summaryPr, colors),
+                        maxLines = 1,
+                    )
+                } else {
+                    effectiveLinks?.singleOrNull()?.let { link ->
+                        val lowerState = (link.state ?: "open").lowercase()
+                        val isDraft = link.isDraft == true || lowerState == "draft"
+                        val isQueued = link.isInMergeQueue == true && lowerState == "open" && !isDraft
+                        val tone = when {
+                            isQueued -> colors.warning
+                            isDraft -> colors.muted
+                            lowerState.contains("merge") -> colors.accentSoftForeground
+                            lowerState == "open" -> colors.success
+                            lowerState == "closed" -> colors.danger
+                            else -> colors.muted
+                        }
+                        if (isQueued) {
+                            Icon(
+                                PoracodeIcons.Schedule,
+                                contentDescription = null,
+                                tint = colors.warning,
+                                modifier = Modifier.size(10.dp),
+                            )
+                        }
+                        Text(
+                            if (isQueued && templates.pullRequestQueued.isNotEmpty()) {
+                                templates.pullRequestQueued.format(link.number)
+                            } else {
+                                templates.pullRequest.format(link.number)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tone,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
@@ -162,6 +239,7 @@ object GitSummaryText {
     private fun pullRequestTone(pr: RemoteGitPrSummary, colors: com.poracode.app.ui.theme.PoracodeColors): Color {
         val state = pr.state.lowercase()
         return when {
+            pr.isInMergeQueue == true && state == "open" && !pr.isDraft -> colors.warning
             pr.isDraft || state == "draft" -> colors.muted
             state.contains("merge") -> colors.accentSoftForeground
             state == "open" -> colors.success

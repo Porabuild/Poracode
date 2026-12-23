@@ -52,4 +52,7 @@
     <string name="forge_review_timeline_renamed">Переименовано из %1$s в %2$s</string>
     <string name="forge_review_timeline_system">Системное событие</string>
     <string name="forge_review_timeline_separator">" · "</string>
+    <string name="forge_review_timeline_queued">Добавлен в очередь слияния</string>
+    <string name="forge_review_timeline_dequeued">Удалён из очереди слияния</string>
+    <string name="forge_review_timeline_dequeued_reason">Удалён из очереди слияния: %1$s</string>
 </resources>

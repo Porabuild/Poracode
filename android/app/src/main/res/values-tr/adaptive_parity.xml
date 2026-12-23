@@ -19,6 +19,7 @@
     <string name="home_edit_workspace">Çalışma alanını düzenle</string>
     <string name="home_workspace_name_placeholder">Çalışma alanı adı</string>
     <string name="settings_pinned_shortcuts">Sabitlenen ayarlar</string>
+    <string name="inspector_changes">Değişiklikler</string>
     <string name="inspector_tab_info">Konu bilgisi</string>
     <string name="inspector_show">Denetçiyi göster</string>
     <string name="inspector_hide">Denetçiyi gizle</string>

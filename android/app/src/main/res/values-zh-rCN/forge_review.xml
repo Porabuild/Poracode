@@ -52,4 +52,7 @@
     <string name="forge_review_timeline_renamed">已从 %1$s 重命名为 %2$s</string>
     <string name="forge_review_timeline_system">系统事件</string>
     <string name="forge_review_timeline_separator">" · "</string>
+    <string name="forge_review_timeline_queued">已加入合并队列</string>
+    <string name="forge_review_timeline_dequeued">已移出合并队列</string>
+    <string name="forge_review_timeline_dequeued_reason">已移出合并队列：%1$s</string>
 </resources>

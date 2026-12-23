@@ -12,4 +12,5 @@
         <item quantity="many">%1$d wątków ze zmianami</item>
         <item quantity="other">%1$d wątku ze zmianami</item>
     </plurals>
+    <string name="git_summary_pull_request_queued">PR #%1$d · W kolejce</string>
 </resources>

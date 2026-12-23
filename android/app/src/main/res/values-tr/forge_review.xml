@@ -52,4 +52,7 @@
     <string name="forge_review_timeline_renamed">Adı %1$s iken %2$s olarak değiştirildi</string>
     <string name="forge_review_timeline_system">Sistem olayı</string>
     <string name="forge_review_timeline_separator">" · "</string>
+    <string name="forge_review_timeline_queued">Birleştirme kuyruğuna eklendi</string>
+    <string name="forge_review_timeline_dequeued">Birleştirme kuyruğundan çıkarıldı</string>
+    <string name="forge_review_timeline_dequeued_reason">Birleştirme kuyruğundan çıkarıldı: %1$s</string>
 </resources>

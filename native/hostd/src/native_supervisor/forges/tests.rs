@@ -1025,3 +1025,330 @@ fn a_slow_source_host_does_not_hold_up_a_bounded_lookup() {
     assert!(error.contains("in time"), "{error}");
     drop(release);
 }
+
+#[test]
+fn enriches_open_pr_summaries_and_details_with_merge_queue_and_ejection() {
+    let sha = "a".repeat(40);
+    let sha_details = sha.clone();
+    let (service, _runtime, _dir) = fake(move |_, invocation| match invocation.program.as_str() {
+        "git" => github_git(invocation),
+        "gh" if invocation.args.first().map(String::as_str) == Some("pr")
+            && invocation.args.get(1).map(String::as_str) == Some("list") =>
+        {
+            ok(&json!([{
+                "number": 42,
+                "headRefName": "feat/queue",
+                "headRefOid": sha,
+                "url": "https://github.com/acme/app/pull/42",
+                "state": "OPEN",
+                "title": "Queue me",
+                "baseRefName": "main",
+                "isDraft": false,
+                "updatedAt": "2026-12-22T00:00:00Z",
+                "isCrossRepository": false,
+                "additions": 10,
+                "deletions": 2,
+                "reviewRequests": [],
+                "labels": []
+            }])
+            .to_string())
+        }
+        "gh" if invocation.args.first().map(String::as_str) == Some("pr")
+            && invocation.args.get(1).map(String::as_str) == Some("view") =>
+        {
+            ok(&json!({
+                "number": 42,
+                "url": "https://github.com/acme/app/pull/42",
+                "state": "OPEN",
+                "title": "Queue me",
+                "body": "",
+                "baseRefName": "main",
+                "headRefName": "feat/queue",
+                "headRefOid": sha_details,
+                "isDraft": false,
+                "updatedAt": "2026-12-22T00:00:00Z",
+                "isCrossRepository": false,
+                "additions": 10,
+                "deletions": 2,
+                "changedFiles": 1,
+                "commits": [],
+                "comments": [],
+                "reviews": [],
+                "statusCheckRollup": []
+            })
+            .to_string())
+        }
+        "gh" if invocation.args.get(1).map(String::as_str) == Some("graphql") => {
+            let query = invocation.args.last().cloned().unwrap_or_default();
+            if query.contains("mergeQueueEvents") {
+                ok(&json!({
+                    "data": { "repository": { "pullRequest": {
+                        "baseRefName": "main",
+                        "headRefOid": sha_details,
+                        "isMergeQueueEnabled": true,
+                        "isInMergeQueue": false,
+                        "reactionGroups": [],
+                        "comments": { "nodes": [] },
+                        "mergeQueueEvents": { "nodes": [
+                            { "__typename": "AddedToMergeQueueEvent", "id": "add1", "createdAt": "2026-12-22T01:00:00Z" },
+                            { "__typename": "RemovedFromMergeQueueEvent", "id": "rem1", "createdAt": "2026-12-22T02:00:00Z", "reason": "CHECKS_FAILED" }
+                        ]},
+                        "timelineItems": { "nodes": [
+                            { "__typename": "AddedToMergeQueueEvent", "id": "add1", "createdAt": "2026-12-22T01:00:00Z" },
+                            { "__typename": "RemovedFromMergeQueueEvent", "id": "rem1", "createdAt": "2026-12-22T02:00:00Z", "reason": "CHECKS_FAILED" }
+                        ]}
+                    }}}
+                }).to_string())
+            } else {
+                ok(&json!({
+                    "data": { "repository": { "pullRequests": { "nodes": [{
+                        "number": 42,
+                        "headRefOid": sha,
+                        "isMergeQueueEnabled": true,
+                        "isInMergeQueue": true,
+                        "mergeQueueEntry": { "state": "AWAITING_CHECKS", "position": 2, "estimatedTimeToMerge": 600 }
+                    }]}}}
+                }).to_string())
+            }
+        }
+        _ => ok("{}"),
+    });
+
+    let listed = service
+        .dispatch("forgeListPullRequests", &on_host(json!({})))
+        .unwrap();
+    let pr = &listed["pullRequests"][0]["pr"];
+    assert_eq!(pr["isMergeQueueEnabled"], true);
+    assert_eq!(pr["isInMergeQueue"], true);
+    assert_eq!(pr["mergeQueue"]["state"], "awaiting-checks");
+    assert_eq!(pr["mergeQueue"]["position"], 2);
+    assert_eq!(pr["mergeQueue"]["estimatedTimeToMerge"], 600);
+
+    let details = service
+        .dispatch("forgeGetPrDetails", &on_host(json!({ "prNumber": 42 })))
+        .unwrap();
+    assert_eq!(details["mergeQueueRemoval"]["id"], "rem1");
+    assert_eq!(details["mergeQueueRemoval"]["reason"], "checks-failed");
+    assert_eq!(
+        details["details"]["mergeQueueRemoval"]["reason"],
+        "checks-failed"
+    );
+    let timeline = details["details"]["timeline"].as_array().unwrap();
+    assert!(timeline.iter().any(|e| e["kind"] == "queued"));
+    assert!(
+        timeline
+            .iter()
+            .any(|e| e["kind"] == "dequeued" && e["text"] == "checks-failed")
+    );
+}
+
+#[test]
+fn merge_pr_auto_enqueues_on_merge_queue_enabled_repo_and_enqueue_checks_head() {
+    let sha = "b".repeat(40);
+    let sha_copy = sha.clone();
+    let (service, runtime, _dir) = fake(move |_, invocation| match invocation.program.as_str() {
+        "git" => github_git(invocation),
+        "gh" if invocation.args.get(1).map(String::as_str) == Some("graphql") => {
+            let query = invocation.args.last().cloned().unwrap_or_default();
+            if query.contains("enqueuePullRequest") {
+                ok(&json!({ "data": { "enqueuePullRequest": { "mergeQueueEntry": { "state": "QUEUED", "position": 1 } } } }).to_string())
+            } else {
+                ok(&json!({
+                    "data": { "repository": { "pullRequest": {
+                        "id": "PR_node_1",
+                        "headRefOid": sha_copy,
+                        "isMergeQueueEnabled": true,
+                        "isInMergeQueue": false
+                    }}}
+                })
+                .to_string())
+            }
+        }
+        _ => fail(1, "unexpected CLI merge"),
+    });
+
+    service
+        .dispatch(
+            "forgeMergePr",
+            &on_host(json!({ "prNumber": 7, "method": "squash", "expectedHeadSha": sha })),
+        )
+        .unwrap();
+    let calls = runtime.calls.lock().unwrap();
+    assert!(
+        calls
+            .iter()
+            .any(|(_, c)| c.args.iter().any(|a| a.contains("enqueuePullRequest")))
+    );
+    drop(calls);
+
+    let err = service
+        .dispatch(
+            "forgeEnqueuePr",
+            &on_host(json!({ "prNumber": 7, "expectedHeadSha": "c".repeat(40) })),
+        )
+        .unwrap_err();
+    assert!(err.contains("head changed"), "{err}");
+}
+
+#[test]
+fn derives_stacks_falls_back_from_404_and_stops_stack_merge_when_queued() {
+    let sha1 = "1".repeat(40);
+    let sha2 = "2".repeat(40);
+    let (s1, s2) = (sha1.clone(), sha2.clone());
+    let (service, _runtime, _dir) = fake(move |_, invocation| {
+        match invocation.program.as_str() {
+        "git" => github_git(invocation),
+        "gh" if invocation.args.first().map(String::as_str) == Some("api")
+            && invocation.args.get(1).is_some_and(|a| a.contains("/stacks?")) =>
+        {
+            fail(1, "HTTP 404: Not Found")
+        }
+        "gh" if invocation.args.first().map(String::as_str) == Some("pr")
+            && invocation.args.get(1).map(String::as_str) == Some("list") =>
+        {
+            ok(&json!([
+                {
+                    "number": 1, "headRefName": "stack/base", "headRefOid": s1, "baseRefName": "main",
+                    "url": "https://github.com/acme/app/pull/1", "state": "OPEN", "title": "Base layer",
+                    "isDraft": false, "updatedAt": "2026-12-22T00:00:00Z", "isCrossRepository": false,
+                    "additions": 1, "deletions": 0, "reviewRequests": [], "labels": []
+                },
+                {
+                    "number": 2, "headRefName": "stack/top", "headRefOid": s2, "baseRefName": "stack/base",
+                    "url": "https://github.com/acme/app/pull/2", "state": "OPEN", "title": "Top layer",
+                    "isDraft": false, "updatedAt": "2026-12-22T00:00:00Z", "isCrossRepository": false,
+                    "additions": 2, "deletions": 0, "reviewRequests": [], "labels": []
+                }
+            ])
+            .to_string())
+        }
+        "gh" if invocation.args.first().map(String::as_str) == Some("pr")
+            && invocation.args.get(1).map(String::as_str) == Some("view") =>
+        {
+            ok(&json!({
+                "number": 1, "headRefName": "stack/base", "headRefOid": s1, "baseRefName": "main",
+                "url": "https://github.com/acme/app/pull/1", "state": "OPEN", "title": "Base layer",
+                "body": "", "isDraft": false, "updatedAt": "2026-12-22T00:00:00Z", "isCrossRepository": false,
+                "additions": 1, "deletions": 0, "changedFiles": 1,
+                "commits": [], "comments": [], "reviews": [], "statusCheckRollup": []
+            })
+            .to_string())
+        }
+        "gh" if invocation.args.get(1).map(String::as_str) == Some("graphql") => {
+            let query = invocation.args.last().cloned().unwrap_or_default();
+            if query.contains("enqueuePullRequest") {
+                ok(&json!({ "data": { "enqueuePullRequest": { "mergeQueueEntry": { "state": "QUEUED", "position": 1 } } } }).to_string())
+            } else if query.contains("mergeQueueEvents") {
+                ok(&json!({
+                    "data": { "repository": { "pullRequest": {
+                        "baseRefName": "main", "headRefOid": s1,
+                        "isMergeQueueEnabled": true, "isInMergeQueue": true,
+                        "reactionGroups": [], "comments": { "nodes": [] },
+                        "mergeQueueEvents": { "nodes": [] }, "timelineItems": { "nodes": [] }
+                    }}}
+                }).to_string())
+            } else if query.contains("pullRequests(states: [OPEN]") {
+                ok(&json!({ "data": { "repository": { "pullRequests": { "nodes": [] } } } }).to_string())
+            } else {
+                ok(&json!({
+                    "data": { "repository": { "pullRequest": {
+                        "id": "PR_1", "headRefOid": s1, "isMergeQueueEnabled": true, "isInMergeQueue": false
+                    }}}
+                }).to_string())
+            }
+        }
+        _ => ok("{}"),
+    }
+    });
+
+    let stack_res = service
+        .dispatch("forgeGetPrStack", &on_host(json!({ "prNumber": 2 })))
+        .unwrap();
+    assert_eq!(stack_res["stack"]["kind"], "derived");
+    assert_eq!(stack_res["stack"]["base"], "main");
+    let layers = stack_res["stack"]["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[0]["number"], 1);
+    assert_eq!(layers[1]["number"], 2);
+
+    let merged = service
+        .dispatch(
+            "forgeMergePrStack",
+            &on_host(json!({
+                "prNumber": 2,
+                "method": "squash",
+                "expectedLayers": [
+                    { "number": 1, "headBranch": "stack/base", "headSha": sha1 },
+                    { "number": 2, "headBranch": "stack/top", "headSha": sha2 }
+                ]
+            })),
+        )
+        .unwrap();
+    assert_eq!(merged["status"], "queued");
+    assert_eq!(merged["queuedNumber"], 1);
+    assert_eq!(merged["completedNumbers"], json!([]));
+}
+
+#[test]
+fn restack_fails_closed_when_expected_head_changed() {
+    let (service, _runtime, _dir) = fake(move |_, invocation| {
+        match invocation.program.as_str() {
+        "git" => github_git(invocation),
+        "gh" if invocation.args.first().map(String::as_str) == Some("pr")
+            && invocation.args.get(1).map(String::as_str) == Some("list") =>
+        {
+            ok(&json!([{
+                "number": 1, "headRefName": "stack/base", "headRefOid": "d".repeat(40), "baseRefName": "main",
+                "url": "https://github.com/acme/app/pull/1", "state": "OPEN", "title": "Base",
+                "isDraft": false, "updatedAt": "2026-12-22T00:00:00Z", "isCrossRepository": false,
+                "additions": 1, "deletions": 0, "reviewRequests": [], "labels": []
+            }])
+            .to_string())
+        }
+        _ => ok("{}"),
+    }
+    });
+
+    let err = service
+        .dispatch(
+            "forgeRestackPr",
+            &on_host(json!({
+                "prNumber": 1,
+                "expectedLayers": [{ "number": 1, "headBranch": "stack/base", "headSha": "e".repeat(40) }]
+            })),
+        )
+        .unwrap_err();
+    assert!(err.contains("changed on the remote"), "{err}");
+}
+
+#[test]
+fn restack_rejects_cross_repository_pr() {
+    let (service, _runtime, _dir) = fake(move |_, invocation| {
+        match invocation.program.as_str() {
+        "git" => github_git(invocation),
+        "gh" if invocation.args.first().map(String::as_str) == Some("pr")
+            && invocation.args.get(1).map(String::as_str) == Some("list") =>
+        {
+            ok(&json!([{
+                "number": 7, "headRefName": "fork/branch", "headRefOid": "a".repeat(40), "baseRefName": "main",
+                "url": "https://github.com/acme/app/pull/7", "state": "OPEN", "title": "Fork PR",
+                "isDraft": false, "updatedAt": "2026-12-22T00:00:00Z", "isCrossRepository": true,
+                "additions": 1, "deletions": 0, "reviewRequests": [], "labels": []
+            }])
+            .to_string())
+        }
+        _ => ok("{}"),
+    }
+    });
+
+    let err = service
+        .dispatch(
+            "forgeRestackPr",
+            &on_host(json!({
+                "prNumber": 7,
+                "expectedLayers": [{ "number": 7, "headBranch": "fork/branch", "headSha": "a".repeat(40) }]
+            })),
+        )
+        .unwrap_err();
+    assert!(err.contains("fork"), "{err}");
+}

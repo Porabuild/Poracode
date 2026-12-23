@@ -43,4 +43,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">Lauf #%1$d · Versuch %2$d · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">Eingereiht</string>
+    <string name="github_pr_queued_position">Eingereiht #%1$d</string>
+    <string name="github_merge_queue_add">Zur Merge-Warteschlange hinzufügen</string>
+    <string name="github_merge_queue_remove">Aus der Merge-Warteschlange entfernen</string>
+    <string name="github_merge_queue_confirm_notice">Reiht diesen Pull Request in die Merge-Warteschlange ein, damit Prüfungen vor dem Merge gegen den neuesten Basis-Branch laufen.</string>
+    <string name="github_merge_queue_removed">Aus der Merge-Warteschlange entfernt</string>
+    <string name="github_merge_queue_removed_checks_failed">Aus der Merge-Warteschlange entfernt: Prüfungen fehlgeschlagen</string>
+    <string name="github_merge_queue_removed_conflict">Aus der Merge-Warteschlange entfernt: Merge-Konflikt</string>
+    <string name="github_stack_pill">Stack %1$d/%2$d</string>
+    <string name="github_stack_title">Gestapelte Pull Requests</string>
+    <string name="github_stack_number">Stack #%1$d</string>
+    <string name="github_stack_link">Auf GitHub verknüpfen</string>
+    <string name="github_stack_restack">Neu stapeln</string>
+    <string name="github_stack_restack_confirm_title">%1$d Pull Requests neu stapeln?</string>
+    <string name="github_stack_restack_confirm_message">Dabei wird jede offene Ebene in einem isolierten Arbeitsbereich per Rebase auf die aktualisierte Basis übertragen und mit Lease gepusht.</string>
+    <string name="github_stack_merge">Stack mergen</string>
+    <string name="github_stack_draft_blocker">Untere Ebenen enthalten einen Entwurfs-PR.</string>
+    <string name="github_stack_closed_blocker">Untere Ebenen enthalten einen geschlossenen PR.</string>
+    <string name="github_stack_missing_sha_blocker">Aktualisieren, um Head-Commits vor dem Stack-Merge zu laden.</string>
+    <string name="github_linked_pull_requests">Verknüpfte Pull Requests</string>
+    <string name="github_unlink_from_thread">Verknüpfung mit Thread aufheben</string>
 </resources>

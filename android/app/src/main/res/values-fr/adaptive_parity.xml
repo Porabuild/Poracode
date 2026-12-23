@@ -19,6 +19,7 @@
     <string name="home_edit_workspace">Modifier l\'espace de travail</string>
     <string name="home_workspace_name_placeholder">Nom de l\'espace</string>
     <string name="settings_pinned_shortcuts">Paramètres épinglés</string>
+    <string name="inspector_changes">Changements</string>
     <string name="inspector_tab_info">Infos du fil</string>
     <string name="inspector_show">Afficher l\'inspecteur</string>
     <string name="inspector_hide">Masquer l\'inspecteur</string>

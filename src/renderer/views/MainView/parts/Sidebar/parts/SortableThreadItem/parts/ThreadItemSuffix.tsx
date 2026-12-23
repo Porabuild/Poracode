@@ -4,11 +4,12 @@ import { useLingui } from "@lingui/react/macro";
 import type { Thread } from "@/shared/contracts";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { usePrState } from "@/renderer/state/gitSelectors";
+import { usePrNumber, usePrState } from "@/renderer/state/gitSelectors";
 import { Button } from "@/renderer/components/common/Button";
 import { handleKeyActivate } from "@/renderer/utils/a11y";
 import { GitBadge } from "@/renderer/views/MainView/parts/Sidebar/parts/GitBadge";
 import { SyncBadge } from "@/renderer/views/MainView/parts/Sidebar/parts/SyncBadge";
+import { ThreadPrBadge } from "@/renderer/views/MainView/parts/Sidebar/parts/ThreadPrBadge";
 import {
   archiveThread,
   markThreadDone,
@@ -58,6 +59,7 @@ function ProjectGitBadge(props: {
   projectName: string;
   threadId: string;
   compact?: boolean;
+  hidePrIcon?: boolean;
 }) {
   const isActive = useIsProjectGitPanelActive(props.projectId);
   return (
@@ -67,6 +69,7 @@ function ProjectGitBadge(props: {
       onPress={() => openGitReview(props.projectId, undefined, props.threadId)}
       isActive={isActive}
       {...(props.compact !== undefined ? { compact: props.compact } : {})}
+      {...(props.hidePrIcon ? { hidePrIcon: true } : {})}
     />
   );
 }
@@ -161,12 +164,18 @@ function ThreadItemStatusBadges(props: ThreadItemSuffixProps & { mobileControls?
   const { t } = useLingui();
   const worktreePath = showWorktreeBadge ? thread.worktreePath : undefined;
   const prState = usePrState(thread.worktreePath);
+  const worktreePrNumber = usePrNumber(worktreePath);
   const isGitActive = useIsWorktreeGitPanelActive(worktreePath);
   const isProvisioningWorktree = useAppStore(
     (s) => s.provisioningWorktreeThreadIds[thread.id] === true,
   );
   const showDoneButton =
     !isExperimentCandidate && !thread.done && !!thread.worktreePath && prState === "merged";
+  const singleMatchesWorktree =
+    Boolean(worktreePath) &&
+    thread.pullRequests?.length === 1 &&
+    worktreePrNumber !== undefined &&
+    thread.pullRequests[0]!.number === worktreePrNumber;
 
   if (isProvisioningWorktree && !thread.worktreePath) {
     const label = t`Worktree: ${thread.worktreeBranch ?? thread.title}`;
@@ -193,6 +202,9 @@ function ThreadItemStatusBadges(props: ThreadItemSuffixProps & { mobileControls?
     );
   }
 
+  const showThreadPrBadge = Boolean(
+    thread.pullRequests && thread.pullRequests.length > 0 && !singleMatchesWorktree,
+  );
   return (
     <>
       {!props.mobileControls && worktreePath ? (
@@ -225,6 +237,7 @@ function ThreadItemStatusBadges(props: ThreadItemSuffixProps & { mobileControls?
           onPress={() => openGitReview(thread.projectId, worktreePath, thread.id)}
           isActive={isGitActive}
           fallbackToWorktreeIcon
+          {...(showThreadPrBadge ? { hidePrIcon: true } : {})}
           {...(props.mobileControls ? { compact: true } : {})}
         />
       ) : !thread.worktreePath && props.showProjectBadge ? (
@@ -232,6 +245,15 @@ function ThreadItemStatusBadges(props: ThreadItemSuffixProps & { mobileControls?
           projectId={thread.projectId}
           projectName={props.projectName}
           threadId={thread.id}
+          {...(showThreadPrBadge ? { hidePrIcon: true } : {})}
+          {...(props.mobileControls ? { compact: true } : {})}
+        />
+      ) : null}
+      {showThreadPrBadge && thread.pullRequests ? (
+        <ThreadPrBadge
+          projectId={thread.projectId}
+          {...(worktreePath ? { worktreePath } : {})}
+          pullRequests={thread.pullRequests}
           {...(props.mobileControls ? { compact: true } : {})}
         />
       ) : null}

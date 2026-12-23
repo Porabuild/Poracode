@@ -466,7 +466,7 @@ export function ThreadToolRail(props: {
                 closeAllPanels();
                 return;
               }
-              showGitReviewPanel(projectId, worktreePath);
+              showGitReviewPanel(projectId, worktreePath, threadId);
             },
           },
           {

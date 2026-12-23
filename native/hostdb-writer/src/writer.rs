@@ -36,6 +36,7 @@ pub(crate) mod runtime_epoch;
 pub use runtime_epoch::RuntimeEpoch;
 mod snapshot;
 mod terminal_recovery;
+pub(crate) mod thread_pull_requests;
 mod thread_state;
 pub(crate) mod usage_ledger;
 pub(crate) mod usage_pricing;
@@ -2157,6 +2158,9 @@ pub fn execute_op(conn: &Connection, op: &str, params: &Value) -> OpResult<Value
                 return result;
             }
             if let Some(result) = cluster6::execute(conn, other, params) {
+                return result;
+            }
+            if let Some(result) = thread_pull_requests::execute(conn, other, params) {
                 return result;
             }
             Err(OpError::new("unknown-op", format!("unknown op: {other}")))

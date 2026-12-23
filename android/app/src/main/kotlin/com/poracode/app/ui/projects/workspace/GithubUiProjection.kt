@@ -20,6 +20,11 @@ internal data class PullRequestRow(
     val isDraft: Boolean = false,
     val reviewDecision: String? = null,
     val updatedAt: String? = null,
+    val isInMergeQueue: Boolean = false,
+    val isMergeQueueEnabled: Boolean = false,
+    val mergeQueuePosition: Long? = null,
+    val stackPosition: Long? = null,
+    val stackSize: Long? = null,
 )
 
 internal data class WorkflowRow(val id: Long, val name: String)
@@ -69,6 +74,8 @@ internal fun JsonElement?.pullRequestRows(): List<PullRequestRow> =
     arrayObjects("pullRequests").mapNotNull { row ->
         val pr = row["pr"] as? JsonObject ?: return@mapNotNull null
         val number = pr.long("number") ?: return@mapNotNull null
+        val mergeQueue = pr.child("mergeQueue")
+        val stack = pr.child("stack")
         PullRequestRow(
             number,
             pr.string("title"),
@@ -85,6 +92,11 @@ internal fun JsonElement?.pullRequestRows(): List<PullRequestRow> =
                 pr.string("state").equals("draft", ignoreCase = true),
             reviewDecision = pr.stringOrNull("reviewDecision") ?: row.stringOrNull("reviewDecision"),
             updatedAt = pr.stringOrNull("updatedAt") ?: row.stringOrNull("updatedAt"),
+            isInMergeQueue = pr.boolean("isInMergeQueue"),
+            isMergeQueueEnabled = pr.boolean("isMergeQueueEnabled"),
+            mergeQueuePosition = mergeQueue?.long("position"),
+            stackPosition = stack?.long("position"),
+            stackSize = stack?.long("size"),
         )
     }
 

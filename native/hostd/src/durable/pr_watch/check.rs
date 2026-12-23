@@ -94,7 +94,10 @@ impl DurableServices {
                 || pr["checksStatus"] == "FAILURE"
                 || pr["reviewDecision"] == "CHANGES_REQUESTED");
         let submitted = merge_receipt(&pr);
-        if watch["lastCheckKey"] == submitted.as_str() && !needs_repair {
+        let still_queued_or_no_queue =
+            pr["isInMergeQueue"] == true || pr["isMergeQueueEnabled"] != true;
+        if watch["lastCheckKey"] == submitted.as_str() && !needs_repair && still_queued_or_no_queue
+        {
             return Ok(());
         }
         // A blocker only the host's policy can lift was already inspected.
@@ -135,12 +138,21 @@ impl DurableServices {
             }
             return Ok(());
         }
-        let signals = crate::managed_pr_watch::evaluate(&json!({
+        let removal = details
+            .get("mergeQueueRemoval")
+            .or_else(|| body.get("mergeQueueRemoval"))
+            .filter(|v| v.is_object())
+            .cloned();
+        let mut eval_input = json!({
             "pr": pr,
             "details": body,
             "reviewThreads": threads,
             "queueEnabled": details["isMergeQueueEnabled"] == true,
-        }))?;
+        });
+        if let Some(ref removal_obj) = removal {
+            eval_input["mergeQueueRemoval"] = removal_obj.clone();
+        }
+        let signals = crate::managed_pr_watch::evaluate(&eval_input)?;
         // Absent while checks run, null once nothing is wrong.
         let observed = match signals.get("issueKey") {
             None => watch["lastCheckKey"].clone(),
@@ -163,6 +175,28 @@ impl DurableServices {
             return self.launch_pr_fix(watch, &project, &seen, observed);
         }
         if watch["lastCheckKey"] == submitted.as_str() {
+            if let Some(removal_obj) = removal {
+                let reason = removal_obj["reason"].as_str().filter(|s| !s.is_empty());
+                let msg = match reason {
+                    Some(reason) => format!(
+                        "Removed from the merge queue ({reason}). Inspect before re-queueing."
+                    ),
+                    None => "Removed from the merge queue. Inspect before re-queueing.".to_owned(),
+                };
+                if watch["lastError"].as_str() == Some(msg.as_str())
+                    && watch["blockedReason"].is_null()
+                {
+                    return Ok(());
+                }
+                return self.patch_pr_watch(
+                    &key,
+                    json!({
+                        "lastCheckKey": submitted,
+                        "lastError": msg,
+                        "blockedReason": Value::Null,
+                    }),
+                );
+            }
             return Ok(());
         }
         if watch["autoMerge"] == true && seen.signals["autoMergeReady"] == true {

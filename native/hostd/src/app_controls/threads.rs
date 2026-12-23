@@ -44,6 +44,8 @@ impl AppControlsMcpServer {
             "interrupt_thread" => Self::interrupt_thread,
             "stop_thread" => Self::stop_thread,
             "update_thread" => Self::update_thread,
+            "link_thread_pr" => Self::link_thread_pr,
+            "unlink_thread_pr" => Self::unlink_thread_pr,
             "list_terminals" => Self::list_terminals,
             "read_terminal" => Self::read_terminal,
             _ => return None,
@@ -901,7 +903,119 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             true,
             object(&["terminalId"], json!({ "terminalId": text() })),
         ),
+        write(
+            "link_thread_pr",
+            "Link a pull request to a thread so it appears in the thread's sidebar badge and Changes panel. Defaults to the caller's thread when threadId is omitted. Manual links clear any previous unlink tombstone.",
+            object(
+                &["projectId", "repository", "prNumber", "url"],
+                json!({
+                    "threadId": text(),
+                    "projectId": text(),
+                    "repository": text(),
+                    "prNumber": { "type": "integer", "minimum": 1 },
+                    "url": text(),
+                    "title": { "type": "string" },
+                    "headBranch": text(),
+                    "baseBranch": text(),
+                    "state": { "type": "string", "enum": ["open", "draft", "merged", "closed"] },
+                    "isDraft": { "type": "boolean" },
+                    "isInMergeQueue": { "type": "boolean" },
+                    "source": { "type": "string", "enum": ["manual", "created", "agent", "branch", "stack"] },
+                }),
+            ),
+        ),
+        write(
+            "unlink_thread_pr",
+            "Unlink a pull request from a thread and record a dismiss tombstone so automatic branch/stack discovery does not re-add it. Defaults to the caller's thread when threadId is omitted.",
+            object(
+                &["projectId", "repository", "prNumber"],
+                json!({
+                    "threadId": text(),
+                    "projectId": text(),
+                    "repository": text(),
+                    "prNumber": { "type": "integer", "minimum": 1 },
+                }),
+            ),
+        ),
     ]
+}
+
+impl AppControlsMcpServer {
+    fn link_thread_pr(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
+        let thread_id = args["threadId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or(identity.thread_id.as_deref())
+            .ok_or_else(|| "threadId is required.".to_owned())?;
+        let now = now_iso_utc();
+        let source = args["source"].as_str().unwrap_or("manual");
+        let mut link = json!({
+            "projectId": arg(args, "projectId"),
+            "repository": arg(args, "repository"),
+            "number": args["prNumber"],
+            "url": arg(args, "url"),
+            "source": source,
+            "linkedAt": now,
+            "updatedAt": now,
+        });
+        for key in [
+            "title",
+            "headBranch",
+            "baseBranch",
+            "state",
+            "isDraft",
+            "isInMergeQueue",
+        ] {
+            if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
+                link[key] = v.clone();
+            }
+        }
+        let result = self
+            .db
+            .execute_op(
+                "link_thread_pull_request",
+                &json!({
+                    "threadId": thread_id,
+                    "link": link,
+                    "force": matches!(source, "manual" | "created"),
+                }),
+            )
+            .map_err(|e| e.message)?;
+        self.events.publish(json!({
+            "type": "remote-threads-changed",
+            "threadIds": [thread_id],
+        }));
+        Ok(result)
+    }
+
+    fn unlink_thread_pr(
+        &self,
+        args: &Value,
+        identity: &McpThreadIdentity,
+    ) -> Result<Value, String> {
+        let thread_id = args["threadId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or(identity.thread_id.as_deref())
+            .ok_or_else(|| "threadId is required.".to_owned())?;
+        let result = self
+            .db
+            .execute_op(
+                "unlink_thread_pull_request",
+                &json!({
+                    "threadId": thread_id,
+                    "projectId": arg(args, "projectId"),
+                    "repository": arg(args, "repository"),
+                    "prNumber": args["prNumber"],
+                }),
+            )
+            .map_err(|e| e.message)?;
+        self.events.publish(json!({
+            "type": "remote-threads-changed",
+            "threadIds": [thread_id],
+        }));
+        Ok(result)
+    }
 }
 
 #[cfg(test)]

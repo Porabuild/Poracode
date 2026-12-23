@@ -71,6 +71,7 @@ internal fun PullRequestActionSheetHost(
     onDismiss: () -> Unit,
     onSubmit: suspend (GithubProcedure, Map<String, JsonElement>) -> Boolean,
     capabilities: JsonObject? = null,
+    isMergeQueueEnabled: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     var submitting by remember { mutableStateOf(false) }
@@ -129,6 +130,12 @@ internal fun PullRequestActionSheetHost(
                 PullRequestActionSheet.Comment -> BodyEditor(body) { body = it }
 
                 PullRequestActionSheet.Merge -> {
+                    if (isMergeQueueEnabled && !admin) {
+                        PoracodeStatusBanner(
+                            message = stringResource(R.string.github_merge_queue_confirm_notice),
+                            tone = PoracodeBannerTone.Info,
+                        )
+                    }
                     if (methods.isNotEmpty()) {
                         PoracodeSegmentedControl(
                             options = methods.map { stringResource(it.label) },

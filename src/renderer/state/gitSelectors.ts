@@ -69,6 +69,10 @@ export const usePrMergeStateStatus = makePrFieldSelector("mergeStateStatus");
 export const usePrMergeable = makePrFieldSelector("mergeable");
 export const usePrBaseBranch = makePrFieldSelector("baseBranch");
 export const usePrViewerDidAuthor = makePrFieldSelector("viewerDidAuthor");
+export const usePrIsMergeQueueEnabled = makePrFieldSelector("isMergeQueueEnabled");
+export const usePrIsInMergeQueue = makePrFieldSelector("isInMergeQueue");
+export const usePrMergeQueue = makePrFieldSelector("mergeQueue");
+export const usePrStackMembership = makePrFieldSelector("stack");
 
 export function useHasPr(key: string | undefined): boolean {
   return useGitStore((s) => Boolean(key && s.prData[key]));

@@ -1,11 +1,22 @@
 import { useState } from "react";
+import { useShallow } from "zustand/shallow";
 import { Tooltip } from "@heroui/react";
 import { FolderGit2, GitBranch } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
+import type { PrData, PrMergeQueueEntry, PrMergeQueueRemoval, PrState } from "@/shared/contracts";
+import { orderThreadPullRequestsForDisplay } from "@/shared/threadPullRequests";
 import { getProjectFsPath } from "@/shared/wsl";
 import { useProject, useThread } from "@/renderer/state/useThread";
+import { resolvePrKey } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import {
+  aggregatePrChecksStatus,
+  combineChecksStatus,
+  isPrVisible,
+  summarizePrChecks,
+  type PrCheckTone,
+} from "@/renderer/utils/prStatus";
 import { HostUsageStatus } from "@/renderer/components/providers/HostUsageView";
 import {
   threadUsageAgent,
@@ -45,6 +56,186 @@ export type ThreadWorkspaceInfoRow = {
   stacked: boolean;
   copyable: boolean;
 };
+
+export interface ThreadWorkspacePullRequestItem {
+  projectId: string;
+  repository: string;
+  number: number;
+  url: string;
+  title?: string | undefined;
+  state: PrState;
+  isDraft: boolean;
+  isInMergeQueue: boolean;
+  mergeQueue?: PrMergeQueueEntry | undefined;
+  mergeQueueRemoval?: PrMergeQueueRemoval | undefined;
+  checksStatus?: string | undefined;
+  checksPassed?: number | undefined;
+  checksTotal?: number | undefined;
+  checksTone?: PrCheckTone | undefined;
+  reviewDecision?: PrData["reviewDecision"] | undefined;
+  mergeable?: PrData["mergeable"] | undefined;
+  mergeStateStatus?: PrData["mergeStateStatus"] | undefined;
+  stack?: { position: number; size: number } | undefined;
+  additions?: number | undefined;
+  deletions?: number | undefined;
+  canUnlink: boolean;
+}
+
+/**
+ * Live-enriched linked and branch pull requests for a thread, shared by the
+ * standalone Changes dock and the Thread info hover preview.
+ */
+export function useThreadPullRequests(threadId: string) {
+  const selectedThread = useThread(threadId);
+  const project = useProject(selectedThread?.projectId);
+  const projectId = selectedThread?.projectId;
+  const worktreePath = selectedThread?.worktreePath;
+  const worktreeBranch = selectedThread?.worktreeBranch;
+  const branch =
+    useGitStore((state) =>
+      worktreePath
+        ? state.worktreeStatuses[worktreePath]?.branch
+        : projectId
+          ? state.statuses[projectId]?.branch
+          : undefined,
+    ) ?? worktreeBranch;
+  const livePr = useGitStore((state) =>
+    projectId ? state.prData[resolvePrKey(projectId, worktreePath)] : undefined,
+  );
+  const orderedLinks = orderThreadPullRequestsForDisplay(selectedThread?.pullRequests ?? []);
+  const detailKeys = new Set<string>();
+  for (const { effective: link } of orderedLinks) {
+    detailKeys.add(`${link.projectId}#${link.number}`);
+  }
+  if (projectId && livePr) {
+    detailKeys.add(`${projectId}#${livePr.number}`);
+  }
+  const trackedKeys = [...detailKeys];
+  const prDetailsMap = useGitStore(
+    useShallow((state) => {
+      const picked: Partial<Record<string, (typeof state.prDetails)[string]>> = {};
+      for (const key of trackedKeys) {
+        picked[key] = state.prDetails[key];
+      }
+      return picked;
+    }),
+  );
+  const pullRequests: ThreadWorkspacePullRequestItem[] = orderedLinks.map(
+    ({ effective: link, stackPosition, stackSize }) => {
+      const matchesLive = Boolean(
+        livePr && projectId && link.projectId === projectId && link.number === livePr.number,
+      );
+      const details = prDetailsMap[`${link.projectId}#${link.number}`];
+      const checksSummary =
+        details?.checks && details.checks.length > 0
+          ? summarizePrChecks(details.checks)
+          : undefined;
+      const detailsChecksStatus = details?.checks
+        ? aggregatePrChecksStatus(details.checks)
+        : undefined;
+      const isInMergeQueue =
+        details?.isInMergeQueue ??
+        (matchesLive ? livePr?.isInMergeQueue : undefined) ??
+        Boolean(link.isInMergeQueue);
+      const state: PrState = matchesLive
+        ? (livePr?.state ?? link.state ?? "open")
+        : (link.state ?? "open");
+      const resolvedStack =
+        matchesLive && livePr?.stack && livePr.stack.size > 1
+          ? { position: livePr.stack.position, size: livePr.stack.size }
+          : link.stack && link.stack.size > 1
+            ? { position: link.stack.position, size: link.stack.size }
+            : stackPosition && stackSize && stackSize > 1
+              ? { position: stackPosition, size: stackSize }
+              : undefined;
+      const checksTotal =
+        checksSummary && checksSummary.relevantTotal > 0 ? checksSummary.relevantTotal : undefined;
+      return {
+        projectId: link.projectId,
+        repository: link.repository,
+        number: link.number,
+        url: matchesLive ? (livePr?.url ?? link.url) : link.url,
+        title: matchesLive ? (livePr?.title ?? link.title) : link.title,
+        state,
+        isDraft: matchesLive ? (livePr?.isDraft ?? Boolean(link.isDraft)) : Boolean(link.isDraft),
+        isInMergeQueue,
+        mergeQueue:
+          details?.mergeQueue ?? (matchesLive ? livePr?.mergeQueue : undefined) ?? link.mergeQueue,
+        mergeQueueRemoval: details?.mergeQueueRemoval,
+        checksStatus: combineChecksStatus(
+          detailsChecksStatus,
+          matchesLive ? livePr?.checksStatus : link.checksStatus,
+        ),
+        checksPassed: checksTotal !== undefined ? checksSummary?.passed : undefined,
+        checksTotal,
+        checksTone: checksTotal !== undefined ? checksSummary?.tone : undefined,
+        reviewDecision: matchesLive
+          ? (livePr?.reviewDecision ?? link.reviewDecision)
+          : link.reviewDecision,
+        mergeable: matchesLive ? (livePr?.mergeable ?? link.mergeable) : link.mergeable,
+        mergeStateStatus: matchesLive
+          ? (livePr?.mergeStateStatus ?? link.mergeStateStatus)
+          : link.mergeStateStatus,
+        stack: resolvedStack,
+        additions: details?.additions ?? link.additions,
+        deletions: details?.deletions ?? link.deletions,
+        canUnlink: true,
+      };
+    },
+  );
+  if (
+    pullRequests.length === 0 &&
+    projectId &&
+    livePr &&
+    isPrVisible(livePr.state, Boolean(worktreePath))
+  ) {
+    const liveDetails = prDetailsMap[`${projectId}#${livePr.number}`];
+    const checksSummary =
+      liveDetails?.checks && liveDetails.checks.length > 0
+        ? summarizePrChecks(liveDetails.checks)
+        : undefined;
+    const checksTotal =
+      checksSummary && checksSummary.relevantTotal > 0 ? checksSummary.relevantTotal : undefined;
+    pullRequests.push({
+      projectId,
+      repository: livePr.source?.repository ?? liveDetails?.source?.repository ?? "",
+      number: livePr.number,
+      url: livePr.url,
+      title: livePr.title,
+      state: livePr.state,
+      isDraft: livePr.isDraft,
+      isInMergeQueue: liveDetails?.isInMergeQueue ?? livePr.isInMergeQueue ?? false,
+      mergeQueue: liveDetails?.mergeQueue ?? livePr.mergeQueue,
+      mergeQueueRemoval: liveDetails?.mergeQueueRemoval,
+      checksStatus: combineChecksStatus(
+        aggregatePrChecksStatus(liveDetails?.checks),
+        livePr.checksStatus,
+      ),
+      checksPassed: checksTotal !== undefined ? checksSummary?.passed : undefined,
+      checksTotal,
+      checksTone: checksTotal !== undefined ? checksSummary?.tone : undefined,
+      reviewDecision: livePr.reviewDecision,
+      mergeable: livePr.mergeable,
+      mergeStateStatus: livePr.mergeStateStatus,
+      stack:
+        livePr.stack && livePr.stack.size > 1
+          ? { position: livePr.stack.position, size: livePr.stack.size }
+          : undefined,
+      additions: liveDetails?.additions,
+      deletions: liveDetails?.deletions,
+      canUnlink: false,
+    });
+  }
+  return {
+    thread: selectedThread,
+    project,
+    projectId,
+    worktreePath,
+    branch,
+    livePr,
+    pullRequests,
+  };
+}
 
 /**
  * Thread/workspace metadata shared by the Thread info dock and the header
@@ -100,6 +291,7 @@ export function ThreadWorkspaceDock({ threadId }: { threadId: string }) {
     collapsedSummary,
   } = useThreadWorkspaceInfo(threadId);
   if (!selectedThread || !projectId) return null;
+
   return (
     <ThreadDockSection placement="right" collapsed={collapsed} ariaLabel={t`Thread info`}>
       <ThreadDockHeader
@@ -128,10 +320,10 @@ export function ThreadWorkspaceDock({ threadId }: { threadId: string }) {
       </ThreadDockHeader>
       {!collapsed ? (
         <ThreadDockBody>
-          <dl className="divide-y divide-[var(--hairline-soft)]">
+          <dl className="space-y-2">
             {rows.map((row) =>
               row.stacked ? (
-                <div key={row.label} className="group/row min-w-0 py-1.5 first:pt-0 last:pb-0">
+                <div key={row.label} className="group/row min-w-0">
                   <div className="flex items-center justify-between gap-2">
                     <dt className="text-[11px] text-muted">{row.label}</dt>
                     {row.copyable ? <CopyValueButton value={row.value} /> : null}
@@ -143,7 +335,7 @@ export function ThreadWorkspaceDock({ threadId }: { threadId: string }) {
               ) : (
                 <div
                   key={row.label}
-                  className="group/row flex min-w-0 items-center justify-between gap-3 py-1.5 first:pt-0 last:pb-0"
+                  className="group/row flex min-w-0 items-center justify-between gap-3"
                 >
                   <dt className="shrink-0 text-[11px] text-muted">{row.label}</dt>
                   <dd className="flex min-w-0 items-center text-right">

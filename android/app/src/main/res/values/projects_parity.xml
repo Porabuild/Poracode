@@ -57,4 +57,5 @@
     <string name="workspace_pr_search_placeholder">Filter pull requests…</string>
     <string name="workspace_workflow_pin">Pin workflow</string>
     <string name="workspace_workflow_unpin">Unpin workflow</string>
+    <string name="workspace_pr_filter_queued">Queued</string>
 </resources>

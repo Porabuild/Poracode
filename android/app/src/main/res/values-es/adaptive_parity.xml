@@ -19,6 +19,7 @@
     <string name="home_edit_workspace">Editar espacio de trabajo</string>
     <string name="home_workspace_name_placeholder">Nombre del espacio</string>
     <string name="settings_pinned_shortcuts">Ajustes fijados</string>
+    <string name="inspector_changes">Cambios</string>
     <string name="inspector_tab_info">Info del hilo</string>
     <string name="inspector_show">Mostrar inspector</string>
     <string name="inspector_hide">Ocultar inspector</string>

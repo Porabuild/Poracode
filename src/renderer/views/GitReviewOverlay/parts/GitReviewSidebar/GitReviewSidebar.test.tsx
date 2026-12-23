@@ -31,9 +31,24 @@ const bridgeMock = vi.hoisted(() => ({
   ghGetPrForBranch: vi.fn<() => Promise<PrData | null>>(),
   ghCreatePr: vi.fn<() => Promise<PrData>>(),
   ghGetPrDetails: vi.fn<() => Promise<undefined>>(),
+  forgeListPullRequestsInState: vi.fn<() => Promise<{ pullRequests: unknown[] }>>(),
+  forgeEnqueuePr: vi.fn<() => Promise<void>>(),
+  forgeDequeuePr: vi.fn<() => Promise<void>>(),
   generateCommitMessage: vi.fn<() => Promise<{ message: string }>>(),
   generatePrSummary: vi.fn<() => Promise<{ title: string; description: string }>>(),
 }));
+
+const linkThreadPullRequestMock = vi.hoisted(() => vi.fn<() => Promise<void>>());
+const unlinkThreadPullRequestMock = vi.hoisted(() => vi.fn<() => Promise<void>>());
+
+vi.mock("@/renderer/actions/threadPrActions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/renderer/actions/threadPrActions")>();
+  return {
+    ...actual,
+    linkThreadPullRequest: linkThreadPullRequestMock,
+    unlinkThreadPullRequest: unlinkThreadPullRequestMock,
+  };
+});
 
 const toastDanger = vi.hoisted(() =>
   vi.fn<
@@ -109,7 +124,9 @@ vi.mock("@heroui/react", () => {
   Tooltip.Content = (props: { children: ReactNode }) => <div>{props.children}</div>;
 
   const Dropdown = (props: { children: ReactNode }) => <div>{props.children}</div>;
+  Dropdown.Trigger = Wrapper;
   Dropdown.Popover = (props: { children: ReactNode }) => <div>{props.children}</div>;
+  Dropdown.Section = (props: { children: ReactNode }) => <div>{props.children}</div>;
   Dropdown.Menu = (props: {
     children: ReactNode;
     "aria-label"?: string;
@@ -118,9 +135,13 @@ vi.mock("@heroui/react", () => {
     if (props["aria-label"] === "Target branch") {
       dropdownMenuHandlers.targetBranch = props.onSelectionChange ?? null;
     }
-    return <div>{props.children}</div>;
+    return <div role="menu">{props.children}</div>;
   };
-  Dropdown.Item = (props: { children: ReactNode }) => <div>{props.children}</div>;
+  Dropdown.Item = (props: { children: ReactNode; "aria-label"?: string }) => (
+    <div role="menuitem" aria-label={props["aria-label"]}>
+      {props.children}
+    </div>
+  );
   Dropdown.ItemIndicator = () => <span />;
 
   const ButtonGroup = (props: { children: ReactNode }) => <div>{props.children}</div>;
@@ -160,22 +181,50 @@ vi.mock("@heroui/react", () => {
   ListBox.Item = (props: { children: ReactNode }) => <div>{props.children}</div>;
   ListBox.ItemIndicator = () => <span />;
 
+  const SearchField = Object.assign(Wrapper, {
+    Group: Wrapper,
+    SearchIcon: () => <span />,
+    Input: (props: { placeholder?: string }) => <input placeholder={props.placeholder} />,
+    ClearButton: () => <span />,
+  });
+
+  const Popover = Object.assign(Wrapper, {
+    Trigger: Wrapper,
+    Content: Wrapper,
+    Dialog: Wrapper,
+    Heading: Wrapper,
+  });
+
+  const Slider = Object.assign(Wrapper, {
+    Track: Wrapper,
+    Fill: Wrapper,
+    Thumb: Wrapper,
+    Output: Wrapper,
+    Marks: Wrapper,
+  });
+
   return {
     AlertDialog,
     Modal,
+    Popover,
+    Slider,
     Button,
     ButtonGroup,
     Dropdown,
+    Input: (props: { placeholder?: string; value?: string }) => (
+      <input placeholder={props.placeholder} defaultValue={props.value} />
+    ),
     Label: (props: { children: ReactNode }) => <span>{props.children}</span>,
     Link: Button,
     ListBox,
+    SearchField,
     Select,
     Separator: () => <span />,
 
     Surface: Wrapper,
     ToggleButton: Button,
     Tooltip,
-    toast: { danger: toastDanger },
+    toast: { danger: toastDanger, success: vi.fn<() => void>(), info: vi.fn<() => void>() },
   };
 });
 
@@ -280,6 +329,7 @@ vi.mock("@/renderer/components/providers/commitGen", () => ({
     .mockReturnValue({ model: "", effort: "", availableEfforts: [] }),
 }));
 
+import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useGitReviewActionStore } from "@/renderer/state/gitReviewActionStore";
 import { GitReviewSidebar } from "./GitReviewSidebar";
@@ -302,6 +352,11 @@ describe("GitReviewSidebar", () => {
     bridgeMock.gitGetWorktreeSourceBranch.mockImplementation(() => new Promise(() => {}));
     bridgeMock.ghGetPrForBranch.mockResolvedValue(null);
     bridgeMock.ghGetPrDetails.mockResolvedValue(undefined);
+    bridgeMock.forgeListPullRequestsInState.mockResolvedValue({ pullRequests: [] });
+    bridgeMock.forgeEnqueuePr.mockResolvedValue(undefined);
+    bridgeMock.forgeDequeuePr.mockResolvedValue(undefined);
+    linkThreadPullRequestMock.mockResolvedValue(undefined);
+    unlinkThreadPullRequestMock.mockResolvedValue(undefined);
     bridgeMock.ghCreatePr.mockResolvedValue({
       number: 581,
       state: "open",
@@ -318,10 +373,12 @@ describe("GitReviewSidebar", () => {
     });
     getCommitGenCandidatesMock.mockReturnValue([]);
     dropdownMenuHandlers.targetBranch = null;
+    useAppStore.setState({ threads: [] });
     useGitStore.setState({
       branches: {},
       ghAvailable: {},
       prData: {},
+      prDetails: {},
       worktreeSourceInfo: {},
       statuses: {},
       worktreeStatuses: {},
@@ -1633,5 +1690,362 @@ describe("GitReviewSidebar", () => {
       }),
     );
     expect(screen.getByText("Pull from main (2)")).toBeInTheDocument();
+  });
+
+  it("shows queued position, Remove from merge queue, and hides Update branch when queued", async () => {
+    const project: Project = {
+      id: "project-1",
+      name: "Poracode",
+      createdAt: new Date().toISOString(),
+      location: { kind: "posix", path: "/repo" },
+    };
+    const gitStatus: GitStatusResult = {
+      isRepo: true,
+      branch: "feature/queued",
+      tracking: "origin/feature/queued",
+      hasRemote: true,
+      remoteInfo: {
+        platform: "github",
+        owner: "example",
+        repo: "poracode",
+        url: "https://github.com/example/poracode",
+      },
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      totalInsertions: 0,
+      totalDeletions: 0,
+    };
+    const prKey = "/wt/queued";
+    useGitStore.setState({
+      ghAvailable: { "project-1": true },
+      prData: {
+        [prKey]: {
+          number: 77,
+          state: "open",
+          title: "Queued PR",
+          url: "https://github.com/example/poracode/pull/77",
+          baseBranch: "main",
+          isDraft: false,
+          isMergeQueueEnabled: true,
+          isInMergeQueue: true,
+          mergeStateStatus: "BEHIND",
+          mergeQueue: { state: "QUEUED", position: 2 },
+          updatedAt: "2026-10-01T00:00:00.000Z",
+        },
+      },
+      prDetails: {
+        "project-1#77": {
+          number: 77,
+          title: "Queued PR",
+          body: "",
+          baseBranch: "main",
+          headBranch: "feature/queued",
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          comments: [],
+          reviews: [],
+          commits: [],
+          checks: [],
+          isInMergeQueue: true,
+          mergeQueue: { state: "QUEUED", position: 2 },
+        },
+      },
+    });
+
+    const { rerender } = render(
+      <GitReviewSidebar
+        project={project}
+        gitStatus={gitStatus}
+        selectedFile={null}
+        selectedStaged={false}
+        worktreeBranch="feature/queued"
+        worktreePath="/wt/queued"
+        refreshKey={1}
+        onSelectFile={() => undefined}
+        onClose={() => undefined}
+        onRefresh={() => undefined}
+      />,
+    );
+
+    expect(screen.getByText("Queued #2")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove from merge queue" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update branch" })).not.toBeInTheDocument();
+
+    act(() => {
+      useGitStore.setState({
+        prData: {
+          [prKey]: {
+            ...useGitStore.getState().prData[prKey]!,
+            isInMergeQueue: false,
+          },
+        },
+        prDetails: {
+          "project-1#77": {
+            ...useGitStore.getState().prDetails["project-1#77"]!,
+            isInMergeQueue: false,
+            mergeQueueRemoval: {
+              id: "rem-1",
+              reason: "checks-failed",
+              removedAt: "2026-10-01T01:00:00.000Z",
+            },
+          },
+        },
+      });
+    });
+    rerender(
+      <GitReviewSidebar
+        project={project}
+        gitStatus={gitStatus}
+        selectedFile={null}
+        selectedStaged={false}
+        worktreeBranch="feature/queued"
+        worktreePath="/wt/queued"
+        refreshKey={2}
+        onSelectFile={() => undefined}
+        onClose={() => undefined}
+        onRefresh={() => undefined}
+      />,
+    );
+
+    expect(screen.getByText("Removed from merge queue: checks failed")).toBeInTheDocument();
+  });
+
+  it("renders linked PRs for threadId and auto-links newly created PRs", async () => {
+    const project: Project = {
+      id: "project-1",
+      name: "Poracode",
+      createdAt: new Date().toISOString(),
+      location: { kind: "posix", path: "/repo" },
+    };
+    const gitStatus: GitStatusResult = {
+      isRepo: true,
+      branch: "feature/worktree",
+      tracking: "origin/feature/worktree",
+      hasRemote: true,
+      remoteInfo: {
+        platform: "github",
+        owner: "example",
+        repo: "poracode",
+        url: "https://github.com/example/poracode",
+      },
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      totalInsertions: 0,
+      totalDeletions: 0,
+    };
+    useAppStore.setState({
+      threads: [
+        {
+          id: "thread-1",
+          projectId: "project-1",
+          worktreePath: "/wt/feature",
+          title: "Multi PR thread",
+          agentKind: "codex",
+          config: { model: "default" },
+          status: "idle",
+          attention: "none",
+          canResumeWithConfig: true,
+          archived: false,
+          done: false,
+          starred: false,
+          createdAt: "2026-10-01T00:00:00.000Z",
+          updatedAt: "2026-10-01T00:00:00.000Z",
+          pullRequests: [
+            {
+              projectId: "project-1",
+              repository: "example/poracode",
+              number: 101,
+              url: "https://github.com/example/poracode/pull/101",
+              source: "manual",
+              title: "Linked PR 101",
+              state: "open",
+              isDraft: false,
+              linkedAt: "2026-10-01T00:00:00.000Z",
+              updatedAt: "2026-10-01T00:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    });
+    useGitStore.setState({
+      ghAvailable: { "project-1": true },
+    });
+    bridgeMock.gitGetWorktreeSourceBranch.mockResolvedValue({
+      sourceBranch: "origin/main",
+      commitsAhead: 2,
+      sourceAhead: 0,
+    });
+    bridgeMock.gitListBranches.mockResolvedValue({
+      current: "feature/worktree",
+      branches: [
+        { name: "main", current: false, commit: "base", isRemote: true, remote: "origin" },
+        { name: "feature/worktree", current: true, commit: "head", isRemote: false },
+      ],
+    });
+    getCommitGenCandidatesMock.mockReturnValue([utilityAgent]);
+    bridgeMock.ghCreatePr.mockResolvedValueOnce({
+      number: 582,
+      state: "open",
+      title: "Created PR",
+      url: "https://github.com/example/poracode/pull/582",
+      baseBranch: "main",
+      isDraft: false,
+      updatedAt: "2026-10-01T00:00:00.000Z",
+      source: {
+        forge: "github",
+        host: "https://github.com",
+        repository: "example/poracode",
+        remote: "origin",
+        capabilities: {
+          mergeMethods: ["squash"],
+          reviewDecisions: ["approve"],
+          draft: true,
+          reopen: true,
+          updateBranch: true,
+          rebaseBranch: false,
+          edit: true,
+          checks: true,
+          reviewThreads: true,
+          expectedHeadMerge: true,
+          autoMerge: true,
+          autoFix: true,
+          adminMerge: true,
+        },
+      },
+    });
+
+    render(
+      <GitReviewSidebar
+        project={project}
+        gitStatus={gitStatus}
+        selectedFile={null}
+        selectedStaged={false}
+        worktreeBranch="feature/worktree"
+        worktreePath="/wt/feature"
+        threadId="thread-1"
+        refreshKey={1}
+        onSelectFile={() => undefined}
+        onClose={() => undefined}
+        onRefresh={() => undefined}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Pull requests/ }));
+    expect(screen.getByText("Linked PR 101")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Link PR…" }).length).toBeGreaterThan(0);
+
+    expect(await screen.findByRole("button", { name: "main" })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "Create PR" })[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "Generate PR summary" }));
+    await waitFor(() => expect(bridgeMock.generatePrSummary).toHaveBeenCalled());
+    fireEvent.click(screen.getAllByRole("button", { name: "Create PR" }).at(-1)!);
+
+    await waitFor(() => {
+      expect(linkThreadPullRequestMock).toHaveBeenCalledWith(
+        "thread-1",
+        expect.objectContaining({ number: 582, source: "created" }),
+        { force: true },
+      );
+    });
+  });
+
+  it("offers queue actions on linked PRs from snapshot flags when the current branch has no PR source", async () => {
+    const project: Project = {
+      id: "project-1",
+      name: "Poracode",
+      location: { kind: "posix", path: "/repo" },
+      createdAt: "2026-10-01T00:00:00.000Z",
+    };
+    const gitStatus: GitStatusResult = {
+      isRepo: true,
+      hasRemote: true,
+      remoteInfo: {
+        platform: "github",
+        owner: "example",
+        repo: "poracode",
+        url: "https://github.com/example/poracode.git",
+      },
+      branch: "main",
+      tracking: "origin/main",
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      totalInsertions: 0,
+      totalDeletions: 0,
+    };
+    useAppStore.setState({
+      threads: [
+        {
+          id: "main-thread",
+          projectId: "project-1",
+          title: "Main branch multi-PR",
+          agentKind: "codex",
+          config: { model: "default" },
+          status: "idle",
+          attention: "none",
+          canResumeWithConfig: true,
+          archived: false,
+          done: false,
+          starred: false,
+          createdAt: "2026-10-01T00:00:00.000Z",
+          updatedAt: "2026-10-01T00:00:00.000Z",
+          pullRequests: [
+            {
+              projectId: "project-1",
+              repository: "example/poracode",
+              number: 201,
+              url: "https://github.com/example/poracode/pull/201",
+              source: "manual",
+              title: "Queued linked PR",
+              state: "open",
+              isDraft: false,
+              isInMergeQueue: true,
+              mergeQueue: { state: "awaiting-checks", position: 1 },
+              linkedAt: "2026-10-01T00:00:00.000Z",
+              updatedAt: "2026-10-01T00:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    });
+    useGitStore.setState({
+      ghAvailable: { "project-1": true },
+      prData: {},
+    });
+
+    render(
+      <GitReviewSidebar
+        project={project}
+        gitStatus={gitStatus}
+        selectedFile={null}
+        selectedStaged={false}
+        threadId="main-thread"
+        refreshKey={1}
+        onSelectFile={() => undefined}
+        onClose={() => undefined}
+        onRefresh={() => undefined}
+      />,
+    );
+
+    const toggle = screen.getByRole("button", { name: /Pull requests/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Queued #1")).toBeInTheDocument();
+    fireEvent.click(toggle);
+
+    expect(screen.getByText("Queued linked PR")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Actions for PR #201" })).toBeNull();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Queued linked PR/ }), {
+      clientX: 100,
+      clientY: 160,
+    });
+    expect(
+      await screen.findByRole("menuitem", { name: "Remove from merge queue" }),
+    ).toBeInTheDocument();
   });
 });

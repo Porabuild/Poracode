@@ -239,7 +239,7 @@ fn workspace_locations_only_load_registered_paths_in_catalog_order() {
 fn embedded_round_trip_through_writer_ops() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
-    assert_eq!(db.schema_version(), 84);
+    assert_eq!(db.schema_version(), 85);
     db.execute_op(
         "upsert_project",
         &json!({ "project": {"id": "p1", "name": "P", "location": {"kind": "posix", "path": "/tmp/p1"}, "createdAt": "2026-01-01T00:00:00.000Z"}, "sortOrder": 0 }),

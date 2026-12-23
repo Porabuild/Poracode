@@ -4,6 +4,7 @@ import { GitBranch, GitBranchMinus, GitFork, GitPullRequest } from "lucide-react
 import { Tooltip } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useDraggable } from "@dnd-kit/react";
+import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { DiffStat } from "@/renderer/components/common/DiffStat";
 import { useAppStore } from "@/renderer/state/appStore";
 import { isMergedPrRegression, useGitStore } from "@/renderer/state/gitStore";
@@ -73,6 +74,8 @@ export function GitBadge(props: {
   fallbackToWorktreeIcon?: boolean;
   /** Inline compact metadata keeps the badge inside its 18px description row. */
   compact?: boolean;
+  /** Hide the PR icon when an adjacent badge already represents the thread's pull request(s). */
+  hidePrIcon?: boolean;
 }) {
   const { t } = useLingui();
   const compactLayout = useCompactLayout();
@@ -109,6 +112,8 @@ export function GitBadge(props: {
     totalInsertions,
     totalDeletions,
     prState,
+    prIsDraft,
+    prIsInMergeQueue,
     checksStatus,
     reviewDecision,
     mergeable,
@@ -139,6 +144,8 @@ export function GitBadge(props: {
         totalInsertions: gitStatus?.totalInsertions ?? 0,
         totalDeletions: gitStatus?.totalDeletions ?? 0,
         prState: pr?.state,
+        prIsDraft: pr?.isDraft,
+        prIsInMergeQueue: details?.isInMergeQueue ?? pr?.isInMergeQueue ?? false,
         checksStatus: combineChecksStatus(detailsStatus, pr?.checksStatus),
         reviewDecision: pr?.reviewDecision,
         mergeable: pr?.mergeable,
@@ -236,12 +243,19 @@ export function GitBadge(props: {
     );
   }
   const hasVisiblePr =
-    prState !== undefined && (isWorktree || (prState !== "merged" && prState !== "closed"));
-  const showPrIcon = hasVisiblePr || canCreatePr;
+    !props.hidePrIcon &&
+    prState !== undefined &&
+    (isWorktree || (prState !== "merged" && prState !== "closed"));
+  const showPrIcon = !props.hidePrIcon && (hasVisiblePr || canCreatePr);
   const prStatusLabel = hasVisiblePr
     ? t(
         PR_STATUS_LABEL[
-          describePrStatus(prState, checksStatus, { reviewDecision, mergeable, mergeStateStatus })
+          describePrStatus(
+            prState,
+            checksStatus,
+            { reviewDecision, mergeable, mergeStateStatus },
+            prIsInMergeQueue,
+          )
         ],
       )
     : undefined;
@@ -284,11 +298,16 @@ export function GitBadge(props: {
     prState === undefined
       ? "text-[color:var(--git-branch-tone)]"
       : PR_TONE_TEXT_CLASS[
-          getPrStatusTone(prState, checksStatus, {
-            reviewDecision,
-            mergeable,
-            mergeStateStatus,
-          })
+          getPrStatusTone(
+            prState,
+            checksStatus,
+            {
+              reviewDecision,
+              mergeable,
+              mergeStateStatus,
+            },
+            prIsInMergeQueue,
+          )
         ];
   return (
     <div
@@ -315,7 +334,12 @@ export function GitBadge(props: {
             deletions={totalDeletions}
           />
         )}
-        {showPrIcon && <GitPullRequest className={`size-3 shrink-0 ${prIconColor}`} />}
+        {showPrIcon &&
+          (prIsInMergeQueue && prState === "open" && !prIsDraft ? (
+            <PrStateIcon state="open" isInMergeQueue size={12} />
+          ) : (
+            <GitPullRequest className={`size-3 shrink-0 ${prIconColor}`} />
+          ))}
         {showWorktreeFork && (
           <Tooltip delay={150}>
             <Tooltip.Trigger tabIndex={-1} role="none">

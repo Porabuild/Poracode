@@ -28,6 +28,7 @@ struct ReviewCall<'a> {
     server: &'a AppControlsMcpServer,
     /// Whether the call names its account and repository (`review_*`).
     scoped: bool,
+    caller_thread_id: Option<String>,
     args: Value,
     project: Value,
     location: Value,
@@ -48,6 +49,157 @@ impl ReviewCall<'_> {
 
     fn pr_number(&self) -> Value {
         self.args["prNumber"].clone()
+    }
+
+    fn auto_link_caller_pr(&self, pr: &Value, details: Option<&Value>, source: &str) {
+        let Some(thread_id) = self.caller_thread_id.as_deref() else {
+            return;
+        };
+        let Some(project_id) = self.project["id"].as_str().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let Some(number) = pr["number"].as_u64().filter(|n| *n > 0) else {
+            return;
+        };
+        let repository = pr["source"]["repository"]
+            .as_str()
+            .or_else(|| self.args["forgeRepository"].as_str())
+            .filter(|s| !s.is_empty());
+        let Some(repository) = repository else {
+            return;
+        };
+        let Some(url) = pr["url"].as_str().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let now = pr["updatedAt"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(now_iso_utc);
+        let mut link = json!({
+            "projectId": project_id,
+            "repository": repository,
+            "number": number,
+            "url": url,
+            "source": source,
+            "isDraft": pr["isDraft"] == true,
+            "linkedAt": now,
+            "updatedAt": now,
+        });
+        if let Some(head) = details
+            .and_then(|d| d["headBranch"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            link["headBranch"] = json!(head);
+        }
+        for (dst, src) in [
+            ("baseBranch", "baseBranch"),
+            ("title", "title"),
+            ("state", "state"),
+            ("checksStatus", "checksStatus"),
+            ("reviewDecision", "reviewDecision"),
+            ("mergeable", "mergeable"),
+            ("mergeStateStatus", "mergeStateStatus"),
+        ] {
+            if let Some(v) = pr.get(src).filter(|v| !v.is_null()) {
+                link[dst] = v.clone();
+            }
+        }
+        if let Some(queued) = pr["isInMergeQueue"].as_bool() {
+            link["isInMergeQueue"] = json!(queued);
+        }
+        if let Some(mq) = pr.get("mergeQueue").filter(|v| v.is_object()) {
+            link["mergeQueue"] = mq.clone();
+        }
+        if let Some(d) = details {
+            for k in ["additions", "deletions"] {
+                if let Some(n) = d[k].as_i64().filter(|n| *n >= 0) {
+                    link[k] = json!(n);
+                }
+            }
+        }
+        if let Ok(res) = self.server.db.execute_op(
+            "link_thread_pull_request",
+            &json!({
+                "threadId": thread_id,
+                "link": link,
+                "force": false,
+            }),
+        ) && res["linked"] == true
+        {
+            self.server.events.publish(json!({
+                "type": "remote-threads-changed",
+                "threadIds": [thread_id],
+            }));
+        }
+    }
+
+    fn sync_pr_snapshot(&self, pr: &Value, details: Option<&Value>) {
+        let Some(project_id) = self.project["id"].as_str().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let Some(number) = pr["number"].as_u64().filter(|n| *n > 0) else {
+            return;
+        };
+        let mut snap = json!({
+            "projectId": project_id,
+            "prNumber": number,
+        });
+        if let Some(repo) = pr["source"]["repository"]
+            .as_str()
+            .or_else(|| self.args["forgeRepository"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            snap["repository"] = json!(repo);
+        }
+        if let Some(head) = details
+            .and_then(|d| d["headBranch"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            snap["headBranch"] = json!(head);
+        }
+        for key in [
+            "baseBranch",
+            "title",
+            "state",
+            "isDraft",
+            "isInMergeQueue",
+            "checksStatus",
+            "reviewDecision",
+            "mergeable",
+            "mergeStateStatus",
+            "updatedAt",
+        ] {
+            if let Some(v) = pr.get(key).filter(|v| !v.is_null()) {
+                snap[key] = v.clone();
+            }
+        }
+        if matches!(pr["state"].as_str(), Some("merged" | "closed")) {
+            snap["isInMergeQueue"] = json!(false);
+            snap["mergeQueue"] = Value::Null;
+        } else if let Some(mq) = pr.get("mergeQueue").filter(|v| v.is_object()) {
+            snap["mergeQueue"] = mq.clone();
+        } else if pr["isInMergeQueue"] == false {
+            snap["mergeQueue"] = Value::Null;
+        }
+        if let Some(d) = details {
+            for k in ["additions", "deletions"] {
+                if let Some(n) = d[k].as_i64().filter(|n| *n >= 0) {
+                    snap[k] = json!(n);
+                }
+            }
+        }
+        if let Ok(res) = self.server.db.execute_op(
+            "sync_thread_pull_request_snapshots",
+            &json!({ "snapshots": [snap] }),
+        ) && let Some(ids) = res["threadIds"].as_array()
+            && !ids.is_empty()
+        {
+            self.server.events.publish(json!({
+                "type": "remote-threads-changed",
+                "threadIds": ids,
+            }));
+        }
     }
 
     /// The named fields of the arguments, leaving out the ones not given.
@@ -136,7 +288,9 @@ impl ReviewCall<'_> {
                 "PR created. Check its body and retry missing uploads with {tool} in the same scope. {error}"
             ));
         }
-        Ok(self.with_pull_request(&number, result))
+        let enriched = self.with_pull_request(&number, result);
+        self.auto_link_caller_pr(&enriched["pr"], enriched.get("details"), "created");
+        Ok(enriched)
     }
 
     /// The branch a worktree's branch was taken from, without its remote prefix.
@@ -193,11 +347,18 @@ impl ReviewCall<'_> {
             }
         };
         let mut payload = self.picked(&["prNumber", "expectedHeadSha"]);
-        payload["method"] = method.clone();
-        if let Some(auto) = self.args["auto"].as_str() {
+        if let Some(queue) = self.args["queue"].as_str() {
+            if queue == "enqueue" {
+                self.forge("forgeEnqueuePr", payload)?;
+            } else {
+                self.forge("forgeDequeuePr", self.picked(&["prNumber"]))?;
+            }
+        } else if let Some(auto) = self.args["auto"].as_str() {
+            payload["method"] = method.clone();
             payload["enabled"] = json!(auto == "enable");
             self.forge("forgeSetPrAutoMerge", payload)?;
         } else {
+            payload["method"] = method.clone();
             payload["admin"] = json!(false);
             let call = if self.args.get("expectedHeadSha").is_some() {
                 "forgeMergePrAtHead"
@@ -214,6 +375,7 @@ impl ReviewCall<'_> {
         if let Some(state) = result["pr"]["state"].as_str() {
             result["merged"] = json!(state == "merged");
         }
+        self.auto_link_caller_pr(&result["pr"], result.get("details"), "agent");
         Ok(result)
     }
 
@@ -235,7 +397,9 @@ impl ReviewCall<'_> {
             "projectId": self.project["id"], "prNumber": number,
             "action": action, "done": true,
         });
-        Ok(self.with_pull_request(&number, result))
+        let enriched = self.with_pull_request(&number, result);
+        self.auto_link_caller_pr(&enriched["pr"], enriched.get("details"), "agent");
+        Ok(enriched)
     }
 
     fn submit_review(&self) -> Result<Value, String> {
@@ -331,6 +495,7 @@ impl AppControlsMcpServer {
         let call = ReviewCall {
             server: self,
             scoped: spec.name.starts_with("review_"),
+            caller_thread_id: identity.thread_id.clone(),
             args,
             project,
             location,

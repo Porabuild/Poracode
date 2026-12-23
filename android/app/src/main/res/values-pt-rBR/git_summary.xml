@@ -10,4 +10,5 @@
         <item quantity="one">%1$d conversa com alterações</item>
         <item quantity="other">%1$d conversas com alterações</item>
     </plurals>
+    <string name="git_summary_pull_request_queued">PR #%1$d · Na fila</string>
 </resources>

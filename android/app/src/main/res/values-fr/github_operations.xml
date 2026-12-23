@@ -43,4 +43,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">Exécution #%1$d · tentative %2$d · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">En file</string>
+    <string name="github_pr_queued_position">En file #%1$d</string>
+    <string name="github_merge_queue_add">Ajouter à la file de fusion</string>
+    <string name="github_merge_queue_remove">Retirer de la file de fusion</string>
+    <string name="github_merge_queue_confirm_notice">Ajoute cette pull request à la file de fusion afin que les vérifications s\'exécutent sur la dernière branche de base avant la fusion.</string>
+    <string name="github_merge_queue_removed">Retirée de la file de fusion</string>
+    <string name="github_merge_queue_removed_checks_failed">Retirée de la file de fusion : vérifications échouées</string>
+    <string name="github_merge_queue_removed_conflict">Retirée de la file de fusion : conflit de fusion</string>
+    <string name="github_stack_pill">Pile %1$d/%2$d</string>
+    <string name="github_stack_title">Pull requests empilées</string>
+    <string name="github_stack_number">Pile #%1$d</string>
+    <string name="github_stack_link">Lier sur GitHub</string>
+    <string name="github_stack_restack">Réempiler</string>
+    <string name="github_stack_restack_confirm_title">Réempiler %1$d pull requests ?</string>
+    <string name="github_stack_restack_confirm_message">Cela rebase chaque couche ouverte sur sa base mise à jour dans un espace isolé et pousse avec lease.</string>
+    <string name="github_stack_merge">Fusionner la pile</string>
+    <string name="github_stack_draft_blocker">Les couches inférieures incluent une PR brouillon.</string>
+    <string name="github_stack_closed_blocker">Les couches inférieures incluent une PR fermée.</string>
+    <string name="github_stack_missing_sha_blocker">Actualisez pour charger les commits head avant de fusionner la pile.</string>
+    <string name="github_linked_pull_requests">Pull requests liées</string>
+    <string name="github_unlink_from_thread">Délier du fil</string>
 </resources>

@@ -771,7 +771,7 @@ fn read_settings_object(path: &Path) -> Result<Map<String, Value>, String> {
                 return Err(format!("{} must contain a JSON object", path.display()));
             };
             if let Some(version) = obj.get(SETTINGS_VERSION_KEY)
-                && !matches!(version.as_u64(), Some(1..=5))
+                && !matches!(version.as_u64(), Some(1..=6))
             {
                 return Err(format!(
                     "{} has unsupported settings version {version}",
@@ -4348,5 +4348,26 @@ mod tests {
             strip_windows_verbatim_prefix(PathBuf::from("/tmp/poracode")),
             PathBuf::from("/tmp/poracode")
         );
+    }
+
+    #[test]
+    fn read_settings_object_accepts_v6_and_rejects_v7() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            serde_json::to_string(&json!({ "$poracodeSettingsVersion": 6 })).expect("json"),
+        )
+        .expect("write v6");
+        let loaded = read_settings_object(&path).expect("v6 settings must load");
+        assert_eq!(loaded["$poracodeSettingsVersion"], 6);
+
+        fs::write(
+            &path,
+            serde_json::to_string(&json!({ "$poracodeSettingsVersion": 7 })).expect("json"),
+        )
+        .expect("write v7");
+        let err = read_settings_object(&path).expect_err("v7 settings must fail");
+        assert!(err.contains("unsupported settings version"), "{err}");
     }
 }
