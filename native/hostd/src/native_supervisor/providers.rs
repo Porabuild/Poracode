@@ -146,6 +146,7 @@ mod pi_dialogs;
 mod pipe_io;
 pub(crate) mod profile_launch;
 mod qoder_acp;
+mod qwen_acp_shape;
 mod request_broker;
 mod sidecar_bridge;
 mod sidecar_events;

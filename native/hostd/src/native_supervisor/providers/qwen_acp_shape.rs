@@ -1,0 +1,155 @@
+//! Qwen Code's ACP shape: it names goals and sub-agents in `_meta`.
+
+use std::collections::HashMap;
+
+use serde_json::{Map, Value, json};
+
+use super::acp_meta_tools::{GOAL_META, PARENT_CALL_META};
+
+/// Launch arguments of the agent calls still running, by call id.
+#[derive(Default)]
+pub(super) struct Shape {
+    agents: HashMap<String, Map<String, Value>>,
+}
+
+fn goal_of(meta: &Value) -> Option<Value> {
+    let goal = meta
+        .get("goalStatus")
+        .or_else(|| meta.get("goalTerminal"))?;
+    let kind = goal["kind"].as_str()?.to_ascii_lowercase();
+    let objective = goal["condition"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())?;
+    let action = match kind.as_str() {
+        "set" => "set",
+        "cleared" => "cleared",
+        _ => "updated",
+    };
+    let mut payload = json!({ "action": action, "objective": objective });
+    let status = match kind.as_str() {
+        "set" | "checking" => Some("active"),
+        "achieved" => Some("complete"),
+        "failed" => Some("failed"),
+        "aborted" => Some("cancelled"),
+        _ => None,
+    };
+    if let Some(status) = status {
+        payload["status"] = json!(status);
+    }
+    if let Some(millis) = goal["durationMs"].as_f64() {
+        payload["timeUsedSeconds"] = json!(millis / 1000.0);
+    }
+    if goal["iterations"].is_u64() {
+        payload["iterations"] = goal["iterations"].clone();
+    }
+    let reason = goal["lastReason"]
+        .as_str()
+        .or_else(|| goal["systemMessage"].as_str());
+    if let Some(reason) = reason {
+        payload["lastReason"] = json!(reason.trim());
+    }
+    if let Some(set_at) = goal["setAt"].as_f64() {
+        // Some versions count milliseconds.
+        let seconds = if set_at > 1e12 {
+            set_at / 1000.0
+        } else {
+            set_at
+        };
+        payload["updatedAt"] = json!(seconds);
+    }
+    Some(payload)
+}
+
+impl Shape {
+    pub(super) fn update(&mut self, update: &mut Value) -> bool {
+        if let Some(goal) = goal_of(&update["_meta"]) {
+            update["_meta"][GOAL_META] = goal;
+            return true;
+        }
+        if let Some(parent) = update["_meta"]["parentToolCallId"].as_str() {
+            let parent = parent.to_owned();
+            update["_meta"][PARENT_CALL_META] = json!(parent);
+        }
+        if matches!(
+            update["sessionUpdate"].as_str(),
+            Some("tool_call" | "tool_call_update")
+        ) {
+            self.agent_call(update);
+        }
+        true
+    }
+
+    fn agent_call(&mut self, update: &mut Value) {
+        let Some(id) = update["toolCallId"].as_str().map(str::to_owned) else {
+            return;
+        };
+        let agent = update["_meta"]["toolName"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case("agent"));
+        if !agent && !self.agents.contains_key(&id) {
+            return;
+        }
+        let mut input = self.agents.remove(&id).unwrap_or_default();
+        if let Some(sent) = update["rawInput"].as_object() {
+            input.extend(sent.clone());
+        }
+        let output = &update["rawOutput"];
+        for (from, to) in [
+            ("subagentName", "subagent_type"),
+            ("taskDescription", "description"),
+            ("taskPrompt", "prompt"),
+        ] {
+            if let Some(value) = output[from].as_str() {
+                input.insert(to.to_owned(), json!(value));
+            }
+        }
+        let background = output["status"] == "background";
+        let result = output["result"].as_str().map(str::to_owned);
+        input.insert("_toolName".to_owned(), json!("task"));
+        update["rawInput"] = Value::Object(input.clone());
+        if let Some(result) = result {
+            update["rawOutput"] = json!(result);
+        }
+        if background {
+            // Only the launch ended: the row stays running until the turn ends.
+            update["status"] = json!("in_progress");
+            if let Some(fields) = update.as_object_mut() {
+                fields.remove("content");
+                fields.remove("rawOutput");
+            }
+        }
+        if background || !matches!(update["status"].as_str(), Some("completed" | "failed")) {
+            self.agents.insert(id, input);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_calls_goals_and_child_updates_are_named_for_the_shared_mapping() {
+        let mut shape = Shape::default();
+        let mut launch = json!({"sessionUpdate":"tool_call", "toolCallId":"a",
+            "_meta":{"toolName":"Agent"}, "rawInput":{"prompt":"Look"}});
+        shape.update(&mut launch);
+        assert_eq!(launch["rawInput"]["_toolName"], "task");
+        let mut end = json!({"sessionUpdate":"tool_call_update", "toolCallId":"a",
+            "status":"completed", "rawOutput":{"subagentName":"scout", "result":"Found"}});
+        shape.update(&mut end);
+        assert_eq!(end["rawInput"]["subagent_type"], "scout");
+        assert_eq!(end["rawInput"]["prompt"], "Look");
+        assert_eq!(end["rawOutput"], "Found");
+
+        let mut child = json!({"sessionUpdate":"agent_message_chunk",
+            "_meta":{"parentToolCallId":"a"}});
+        shape.update(&mut child);
+        assert_eq!(child["_meta"][PARENT_CALL_META], "a");
+        let mut goal = json!({"sessionUpdate":"agent_message_chunk",
+            "_meta":{"goalStatus":{"kind":"achieved", "condition":"Ship"}}});
+        shape.update(&mut goal);
+        assert_eq!(goal["_meta"][GOAL_META]["status"], "complete");
+    }
+}

@@ -191,11 +191,12 @@ pub(super) fn map_acp_session_update(
     sink: &dyn ProviderEventSink,
     terminals: &AcpTerminalRegistry,
 ) {
-    if acp_meta_tools::goal_marker(&update.payload, mapper, sink) {
-        if let SessionUpdateKind::ToolCall { tool_call_id } = &update.kind {
-            mapper.acp_hidden_tools.insert(tool_call_id.clone());
-        }
-        return;
+    // A goal change on a call stands for the call; on anything else the update
+    // still says what it said.
+    if acp_meta_tools::goal_marker(&update.payload, mapper, sink)
+        && let SessionUpdateKind::ToolCall { tool_call_id } = &update.kind
+    {
+        mapper.acp_hidden_tools.insert(tool_call_id.clone());
     }
     if let Some(call_id) = update.payload["_meta"][acp_meta_tools::PARENT_CALL_META].as_str() {
         // A sub-agent whose row has ended has nowhere to show its work.

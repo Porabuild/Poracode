@@ -167,6 +167,21 @@ fn goal_commands_drive_the_goal_card() {
 }
 
 #[test]
+fn text_that_carries_a_goal_change_is_still_shown() {
+    let mut mapper = CanonicalTurnMapper::new("thread");
+    let update = SessionUpdate {
+        session_id: "session".to_owned(),
+        kind: SessionUpdateKind::AgentMessageChunk(ContentBlock::Text {
+            text: "Paused.".to_owned(),
+        }),
+        payload: json!({"_meta":{"poracodeGoal":{"action":"updated", "status":"paused"}}}),
+    };
+    let events = mapped_updates(&mut mapper, &[update]);
+    assert!(events.iter().any(|event| event["delta"] == "Paused."));
+    assert!(events.iter().any(|event| event["itemType"] == "goal"));
+}
+
+#[test]
 fn a_call_that_launches_a_sub_agent_is_marked_as_one() {
     let mut mapper = CanonicalTurnMapper::new("thread");
     let events = mapped(
