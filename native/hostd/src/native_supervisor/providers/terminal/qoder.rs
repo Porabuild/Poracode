@@ -13,6 +13,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     wsl_env: None,
     status: TerminalStatus::NONE,
     takes_hooks: true,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),
     composer: Composer::DEFAULT,
 };

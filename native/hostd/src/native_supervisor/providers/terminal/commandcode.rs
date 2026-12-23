@@ -7,6 +7,7 @@ use super::{
     attach::TerminalAttachment, status::StatusRule, status::approval, status::idle, status::reply,
     status::working,
 };
+use crate::native_supervisor::hook_plugins::UserHooks;
 use crate::native_supervisor::pi_mcp::helper_path;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -32,8 +33,23 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: Some(&USER_HOOKS),
     launch_prompt: LaunchPrompt::Argument(&[]),
     composer: Composer::DEFAULT,
+};
+
+/// Command Code takes hooks only from its settings, which hold the user's
+/// other choices too.
+const USER_HOOKS: UserHooks = UserHooks {
+    file: |home, _| home.join(".commandcode").join("settings.json"),
+    legacy_file: None,
+    events: &["PreToolUse", "PostToolUse", "Stop"],
+    entry: |lines, event| {
+        let command = format!("{} {event}", lines.native);
+        json!({ "hooks": [{ "type": "command", "command": command }] })
+    },
+    required: &[],
+    own_file: false,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

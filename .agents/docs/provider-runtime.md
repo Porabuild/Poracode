@@ -129,8 +129,18 @@ command override get no hooks. When the binary or the spec is missing, the
 launch goes ahead without them. No Node probe, runtime download or Electron
 wrapper is needed.
 
-Gap: the host cannot install CLI hook plugins, so `installAgentHookPlugin` and
-`uninstallAgentHookPlugin` refuse.
+A CLI that reads hooks only from a file in the user's home declares `UserHooks`
+in its `providers/terminal/<kind>.rs`. `installAgentHookPlugin` copies the
+forwarder, spec and manifest to `agent-plugins/<kind>/` under the data root and
+adds one entry per event to that file (`native_supervisor/hook_plugins.rs`).
+Everything else in the file keeps its text, the file is replaced atomically, and
+a file that is not plain JSON of the expected shape is left alone. A launch gets
+the ingress environment only while the file runs the staged forwarder; without
+that environment the forwarder posts nothing. The managed entries are recognized
+by their `agent-plugins/<kind>/` command path, which also covers installs written
+by the Node host, so keep that path shape.
+
+Gaps: Codex (needs a private `CODEX_HOME`) and WSL have no hooks to install.
 
 The Node sidecar uses `PORACODE_NODE_PATH` or `node` on `PATH`. Gap: the host no
 longer downloads a pinned Node runtime into a WSL distro.

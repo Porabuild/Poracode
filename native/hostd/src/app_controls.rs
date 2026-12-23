@@ -43,6 +43,7 @@ mod pr_watches;
 mod project_actions;
 mod projects;
 mod provider_auth;
+mod provider_hooks;
 mod provider_installation;
 mod provider_profiles;
 mod provider_settings;

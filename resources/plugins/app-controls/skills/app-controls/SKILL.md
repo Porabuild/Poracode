@@ -134,7 +134,13 @@ The host chooses transcript access or transfers context using the app's
 handoff rules. If context preparation fails, ask before continuing with
 `withoutContext: true`. Reuse the same `operationKey` after a lost response.
 
-Move to another machine is done in the app. There is no tool for it, and CLI hooks are installed in the app.
+Move to another machine is done in the app. There is no tool for it.
+
+`manage_provider_hooks` reports and changes the CLI status hooks of a provider.
+`status` takes `agentKind` and `envs`. Call `install` or `uninstall` only when
+the user asks, with one `env`: installing can edit the provider's hook settings
+in the user's home directory. Some providers get their hooks with every launch
+and have nothing to install or remove.
 
 Use `reorder_project` and `reorder_thread` for the sidebar's manual order.
 Pass the row to move, the reference row and where to place it, `before` or

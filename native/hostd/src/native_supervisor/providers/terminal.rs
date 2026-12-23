@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use crate::native_supervisor::hook_plugins::UserHooks;
+
 mod antigravity;
 pub(super) use antigravity::antigravity_model_args;
 pub(crate) use commandcode::is_project_directory;
@@ -178,6 +180,8 @@ pub(crate) struct TerminalProvider {
     pub(crate) status: TerminalStatus,
     /// The CLI accepts status hooks for one launch.
     pub(crate) takes_hooks: bool,
+    /// Status hooks the CLI reads only from a file in the user's home.
+    pub(crate) user_hooks: Option<&'static UserHooks>,
     pub(crate) launch_prompt: LaunchPrompt,
     pub(crate) composer: Composer,
 }

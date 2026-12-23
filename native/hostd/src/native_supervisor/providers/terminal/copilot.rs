@@ -9,6 +9,7 @@ use super::{
     status::IDLE, status::StatusRule, status::WORKING, status::approval, status::idle,
     status::iterm2_progress, status::reply, status::working,
 };
+use crate::native_supervisor::hook_plugins::UserHooks;
 use crate::native_supervisor::user_mcp::UserMcpTransport;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -26,8 +27,42 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: Some(&USER_HOOKS),
     launch_prompt: LaunchPrompt::Argument(&["-i"]),
     composer: Composer::DEFAULT,
+};
+
+/// Copilot loads every file under the hooks folder of its config directory.
+const USER_HOOKS: UserHooks = UserHooks {
+    file: |home, variable| {
+        variable("COPILOT_HOME")
+            .filter(|path| !path.trim().is_empty())
+            .map_or_else(|| home.join(".copilot"), std::path::PathBuf::from)
+            .join("hooks")
+            .join("poracode-status.json")
+    },
+    legacy_file: Some("lightcode-status.json"),
+    events: &[
+        "sessionStart",
+        "sessionEnd",
+        "userPromptSubmitted",
+        "preToolUse",
+        "postToolUse",
+        "errorOccurred",
+    ],
+    entry: |lines, event| {
+        let mut entry = json!({
+            "type": "command",
+            "timeoutSec": 5,
+            "bash": format!("{} {event}", lines.bash),
+        });
+        if let Some(powershell) = &lines.powershell {
+            entry["powershell"] = json!(format!("{powershell} {event}"));
+        }
+        entry
+    },
+    required: &[("version", 1)],
+    own_file: true,
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {

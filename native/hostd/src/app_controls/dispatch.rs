@@ -242,6 +242,9 @@ impl AppControlsMcpServer {
         if let Some(result) = self.provider_profile_tool(name, args) {
             return result;
         }
+        if let Some(result) = self.provider_hooks_tool(name, args) {
+            return result;
+        }
         if let Some(result) = self.provider_installation_tool(name, args, identity) {
             return result;
         }

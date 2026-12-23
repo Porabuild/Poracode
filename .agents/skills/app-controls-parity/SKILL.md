@@ -184,8 +184,6 @@ Keep them out of the bundled skills and `BUILT_IN_MCP_SERVER_TOOL_NAMES` too.
 The Devices plugin's in-app description still says agents can control devices;
 rewording or porting the tools is open.
 
-- `manage_provider_hooks`: the host cannot install or remove CLI hook plugins;
-  the commands report them as unsupported.
 - `list_devices`, `open_device`, `inspect_device`, `control_device` and
   `screenshot_device`: the host has no agent-owned device lease.
 - `open_thread`, `notify_user`: no route from the host to the desktop window.
@@ -193,6 +191,8 @@ rewording or porting the tools is open.
 
 Registered with less than the app does:
 
+- `manage_provider_hooks` has no Codex hooks (Node ran Codex with a private
+  `CODEX_HOME`, which the host does not set up) and none inside WSL.
 - `manage_provider_installation` `remove` does not stop the provider's live
   threads.
 - Pull request tools on GitLab, Gitea, Forgejo and GitCafe cover only part of

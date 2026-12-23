@@ -178,6 +178,7 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(skills::specs());
     tools.extend(agents::specs());
     tools.extend(provider_installation::specs());
+    tools.extend(provider_hooks::specs());
     tools.extend(provider_profiles::specs());
     tools.extend(provider_auth::specs());
     tools.extend(provider_settings::specs());

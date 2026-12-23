@@ -5,6 +5,7 @@
 //! static `AGENT_DETECTION_SPECS` table. Every handler operates uniformly over
 //! `&AgentDetectionSpec` with zero `kind == "<provider>"` branches.
 
+use super::hook_plugins::HookPlugins;
 use poracode_forge_http::tls_config;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -1251,6 +1252,11 @@ pub struct DetectionUsageService {
     acp_skip_warm_probe: bool,
     /// Stops the live sessions of an adapter kind before its install goes.
     session_closer: Option<SessionCloser>,
+    /// Where the packaged helpers, the hook forwarder among them, are.
+    helpers_dir: Option<PathBuf>,
+    /// Stands in for the user's home when hook files are edited.
+    #[cfg(test)]
+    hook_home: Option<PathBuf>,
 }
 
 impl DetectionUsageService {
@@ -1305,6 +1311,9 @@ impl DetectionUsageService {
             search_path_override: None,
             acp_skip_warm_probe: false,
             session_closer: None,
+            helpers_dir: super::hook_plugins::installed_helpers_dir(),
+            #[cfg(test)]
+            hook_home: None,
         };
         svc.preload_caches();
         svc
@@ -1395,8 +1404,10 @@ impl DetectionUsageService {
             "manageAgentCredentials" => self.manage_agent_credentials(params),
             "manageModelProviders" => self.manage_model_providers(params),
             "getAgentHookPluginStatuses" => self.get_agent_hook_plugin_statuses(params),
-            "installAgentHookPlugin" => Self::change_agent_hook_plugin(),
-            "uninstallAgentHookPlugin" => Self::change_agent_hook_plugin(),
+            "installAgentHookPlugin" => self.change_agent_hook_plugin(params, HookPlugins::install),
+            "uninstallAgentHookPlugin" => {
+                self.change_agent_hook_plugin(params, HookPlugins::uninstall)
+            }
             "listImportableSessions" => self.list_importable_sessions(params),
             "importSessionTranscript" => self.import_session_transcript(params),
             "lspStart" => self.language_servers.start(params),
@@ -2579,8 +2590,16 @@ impl DetectionUsageService {
 
     // --- CLI Hook Plugins ---
 
-    /// Launches load no provider hook plugin yet, so none is offered and an
-    /// installation is never claimed.
+    fn hook_plugins(&self) -> HookPlugins {
+        let plugins = HookPlugins::new(self.base_dir.clone(), self.helpers_dir.clone());
+        #[cfg(test)]
+        let plugins = match self.hook_home.clone() {
+            Some(home) => plugins.with_home(home),
+            None => plugins,
+        };
+        plugins
+    }
+
     fn get_agent_hook_plugin_statuses(&self, params: &Value) -> Result<Value, String> {
         let agent_kind = params["agentKind"]
             .as_str()
@@ -2592,27 +2611,30 @@ impl DetectionUsageService {
         let Some(spec) = find_detection_spec(agent_kind) else {
             return Ok(Value::Array(Vec::new()));
         };
+        let plugins = self.hook_plugins();
         let statuses = envs
-            .into_iter()
-            .map(|env| {
-                json!({
-                    "agentKind": spec.kind,
-                    "env": env,
-                    "supported": false,
-                    "installed": false,
-                    "bundledVersion": spec.hook_plugin_bundled_version,
-                    "canUninstall": false,
-                })
-            })
+            .iter()
+            .map(|env| plugins.status(spec.kind, env, Some(spec.hook_plugin_bundled_version)))
             .collect();
         Ok(Value::Array(statuses))
     }
 
-    fn change_agent_hook_plugin() -> Result<Value, String> {
-        Err(
-            "This host cannot install or remove CLI hook plugins yet. Nothing was changed."
-                .to_owned(),
-        )
+    fn change_agent_hook_plugin(
+        &self,
+        params: &Value,
+        change: fn(&HookPlugins, &str, &Value) -> Result<(), String>,
+    ) -> Result<Value, String> {
+        let agent_kind = params["agentKind"]
+            .as_str()
+            .ok_or_else(|| "agentKind is required".to_owned())?;
+        let env = &params["env"];
+        if !matches!(env["kind"].as_str(), Some("native" | "wsl")) {
+            return Err("env is required".to_owned());
+        }
+        let plugins = self.hook_plugins();
+        change(&plugins, agent_kind, env)?;
+        let bundled = find_detection_spec(agent_kind).map(|spec| spec.hook_plugin_bundled_version);
+        Ok(json!({ "status": plugins.status(agent_kind, env, bundled) }))
     }
 
     fn is_mock_agents_mode() -> bool {

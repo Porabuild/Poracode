@@ -35,6 +35,7 @@ pub mod generation;
 pub mod git_admission;
 pub mod git_workspace;
 mod hex_voice;
+pub(crate) mod hook_plugins;
 mod link_metadata;
 mod lsp;
 pub mod mcp;

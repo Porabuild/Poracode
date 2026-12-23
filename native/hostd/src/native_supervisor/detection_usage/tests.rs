@@ -550,6 +550,57 @@ fn hook_plugins_are_not_offered_and_never_claim_an_installation() {
 }
 
 #[test]
+fn hook_plugin_commands_edit_the_home_and_answer_with_the_status() {
+    let (dir, mut svc) = test_service();
+    let resources = dir.path().join("resources");
+    let helpers = resources.join("wsl-helpers");
+    let binary = helpers
+        .join("hook")
+        .join(crate::native_supervisor::mcp::mcp_relay_target_triple())
+        .join(if cfg!(windows) {
+            "poracode-hook.exe"
+        } else {
+            "poracode-hook"
+        });
+    for (path, text) in [
+        (binary, "forwarder"),
+        (resources.join("agent-plugins/grok/hook-spec.json"), "{}"),
+        (
+            resources.join("agent-plugins/grok/plugin.json"),
+            r#"{"version":"9.0.0"}"#,
+        ),
+    ] {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("layout");
+        std::fs::write(path, text).expect("packaged file");
+    }
+    let home = dir.path().join("home");
+    svc.helpers_dir = Some(helpers);
+    svc.hook_home = Some(home.clone());
+    let params = json!({ "agentKind": "grok", "env": { "kind": "native" } });
+    let file = home.join(".grok/hooks/poracode-status.json");
+
+    let installed = svc
+        .dispatch("installAgentHookPlugin", &params)
+        .expect("install");
+    assert_eq!(installed["status"]["installed"], json!(true), "{installed}");
+    assert_eq!(installed["status"]["version"], json!("9.0.0"));
+    assert!(file.is_file());
+    let statuses = svc
+        .dispatch(
+            "getAgentHookPluginStatuses",
+            &json!({ "agentKind": "grok", "envs": [{ "kind": "native" }] }),
+        )
+        .expect("statuses");
+    assert_eq!(statuses[0], installed["status"]);
+
+    let removed = svc
+        .dispatch("uninstallAgentHookPlugin", &params)
+        .expect("uninstall");
+    assert_eq!(removed["status"]["installed"], json!(false), "{removed}");
+    assert!(!file.exists());
+}
+
+#[test]
 fn probe_spec_native_emits_structured_mcp_scope_object() {
     for spec in AGENT_DETECTION_SPECS {
         let dir = tempfile::tempdir().expect("tempdir");

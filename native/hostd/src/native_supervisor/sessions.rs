@@ -622,6 +622,9 @@ struct ThreadSessionInner {
     app_controls: Mutex<Option<Arc<AppControlsMcpServer>>>,
     /// Where the packaged helpers, including the hook forwarder, are installed.
     helpers_dir: Mutex<Option<PathBuf>>,
+    /// Stands in for the user's home when hook files are read.
+    #[cfg(test)]
+    hook_home: Mutex<Option<PathBuf>>,
     computer_use: Mutex<Option<Arc<ComputerUseService>>>,
     extra_env: Mutex<BTreeMap<String, String>>,
     state: Mutex<SessionsState>,
@@ -777,7 +780,9 @@ impl ThreadSessionService {
             mcp: Mutex::new(None),
             plugins: OnceLock::new(),
             app_controls: Mutex::new(None),
-            helpers_dir: Mutex::new(hook_launch::installed_helpers_dir()),
+            helpers_dir: Mutex::new(super::hook_plugins::installed_helpers_dir()),
+            #[cfg(test)]
+            hook_home: Mutex::default(),
             computer_use: Mutex::new(None),
             extra_env: Mutex::new(BTreeMap::new()),
             state: Mutex::new(SessionsState::default()),

@@ -4,7 +4,9 @@ use super::{
     Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider,
     TerminalSession, TerminalStatus, status::progress_or_spinner,
 };
+use crate::native_supervisor::hook_plugins::UserHooks;
 use regex::Regex;
+use serde_json::json;
 use std::sync::LazyLock;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -22,12 +24,30 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: Some(&USER_HOOKS),
     launch_prompt: LaunchPrompt::Typed,
     composer: Composer {
         ready: Some(ready),
         pause_ms: 120,
         ..Composer::DEFAULT
     },
+};
+
+/// Grok loads every file under its global hooks folder.
+const USER_HOOKS: UserHooks = UserHooks {
+    file: |home, _| {
+        home.join(".grok")
+            .join("hooks")
+            .join("poracode-status.json")
+    },
+    legacy_file: Some("lightcode-status.json"),
+    events: &["SessionStart", "UserPromptSubmit", "Stop", "Notification"],
+    entry: |lines, event| {
+        let command = format!("{} {event}", lines.native);
+        json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] })
+    },
+    required: &[],
+    own_file: true,
 };
 
 fn ready(output: &str) -> bool {
