@@ -298,6 +298,10 @@ pub(super) fn open_muse_session(
     let worker_sink = Arc::clone(&sink);
     let worker_thread_id = config.thread_id.clone();
     let worker_sid = muse_session_id.clone();
+    let mut usage = MuseUsage {
+        scope: usage::Cumulative::new(&worker_sid, config.resume_session_id.is_none()),
+        unsplit_cache: false,
+    };
     let worker_exited = Arc::clone(&exited_emitted);
     let worker_cancel = Arc::clone(&cancel_requested);
     let worker_muse_turn = Arc::clone(&active_muse_turn_id);
@@ -358,7 +362,7 @@ pub(super) fn open_muse_session(
                             if let MuseEvent::TurnStarted { turn_id: m_tid, .. } = event {
                                 *lock_unpoisoned(&worker_muse_turn) = Some(m_tid.clone());
                             }
-                            map_muse_event(event, &mut mapper, worker_sink.as_ref());
+                            map_muse_event(event, &mut mapper, worker_sink.as_ref(), &mut usage);
                         };
                         let turn_effort = lock_unpoisoned(&worker_effort).clone();
                         match client.send_prompt_with_effort(
@@ -390,7 +394,12 @@ pub(super) fn open_muse_session(
                             {
                                 let mut settled = "cancelled";
                                 while let Ok(Some(ev)) = client.next_event() {
-                                    map_muse_event(&ev, &mut mapper, worker_sink.as_ref());
+                                    map_muse_event(
+                                        &ev,
+                                        &mut mapper,
+                                        worker_sink.as_ref(),
+                                        &mut usage,
+                                    );
                                     if let MuseEvent::TurnCompleted(comp) = ev {
                                         if worker_goal_tracking.load(Ordering::Acquire) {
                                             remember_muse_completion(
@@ -457,7 +466,9 @@ pub(super) fn open_muse_session(
                                 }
                                 *lock_unpoisoned(&worker_muse_turn) = None;
                             }
-                            _ => map_muse_event(event, &mut mapper, worker_sink.as_ref()),
+                            _ => {
+                                map_muse_event(event, &mut mapper, worker_sink.as_ref(), &mut usage)
+                            }
                         };
                         let result = client.pump_event_batch(&worker_sid, &mut on_event);
                         let value = match result {
@@ -501,9 +512,12 @@ pub(super) fn open_muse_session(
                                         remember_muse_completion(&mut completed_turns, turn_id);
                                         break;
                                     }
-                                    Ok(Some(event)) => {
-                                        map_muse_event(&event, &mut mapper, worker_sink.as_ref())
-                                    }
+                                    Ok(Some(event)) => map_muse_event(
+                                        &event,
+                                        &mut mapper,
+                                        worker_sink.as_ref(),
+                                        &mut usage,
+                                    ),
                                     Ok(None) => {
                                         mapper.emit_turn_completed(
                                             worker_sink.as_ref(),
@@ -737,10 +751,73 @@ pub(super) fn map_muse_goal(
     );
 }
 
-pub(super) fn map_muse_event(
+struct MuseUsage {
+    scope: usage::Cumulative,
+    unsplit_cache: bool,
+}
+
+impl MuseUsage {
+    fn sample(&mut self, params: &Value) -> Option<Value> {
+        let cumulative = &params["cumulative"];
+        let total = usage::count(&cumulative["totalTokens"])?;
+        let mut sample = self.scope.sample(total, params["modelId"].as_str());
+        if let Some(turn) = params["turnId"].as_str().filter(|s| !s.is_empty()) {
+            sample["turnId"] = json!(turn);
+        }
+        let delta = &params["usage"];
+        self.unsplit_cache |= usage::count(&delta["cachedTokens"]).is_some_and(|n| n > 0)
+            && delta.get("cacheReadTokens").is_none()
+            && delta.get("cacheWriteTokens").is_none();
+        let optional = |v: &Value| {
+            if v.is_null() {
+                Some(0)
+            } else {
+                usage::count(v)
+            }
+        };
+        if !self.unsplit_cache
+            && let Some(prompt) = usage::count(&cumulative["promptTokens"])
+            && let Some(output) = usage::count(&cumulative["outputTokens"])
+            && let Some(read) = optional(&cumulative["cacheReadTokens"])
+            && let Some(write) = optional(&cumulative["cacheWriteTokens"])
+            && let Some(input) = prompt.checked_sub(read + write)
+            && prompt + output == total
+        {
+            sample["tokens"] =
+                json!({"input":input,"output":output,"cacheRead":read,"cacheWrite":write});
+        }
+        if cumulative["cost"]["partial"] == false {
+            usage::add_usd(&mut sample, &cumulative["cost"]["usd"]);
+        }
+        Some(sample)
+    }
+}
+
+#[test]
+fn muse_does_not_invent_cache_splits_or_report_partial_cost() {
+    let mut state = MuseUsage {
+        scope: usage::Cumulative::new("s", true),
+        unsplit_cache: false,
+    };
+    let mut sample = json!({"cumulative":{"totalTokens":15,"promptTokens":12,"outputTokens":3,
+        "cacheReadTokens":4,"cost":{"partial":true,"usd":0.25}}});
+    let first = state.sample(&sample).unwrap_or_default();
+    assert_eq!(first["tokens"]["input"], 8);
+    assert!(first["cost"].is_null());
+    sample["usage"] = json!({"cachedTokens":1});
+    sample["cumulative"]["cost"]["partial"] = json!(false);
+    let next = state.sample(&sample).unwrap_or_default();
+    assert!(next["tokens"].is_null());
+    assert_eq!(next["cost"]["amount"], 0.25);
+    sample["usage"] = Value::Null;
+    assert!(state.sample(&sample).unwrap_or_default()["tokens"].is_null());
+}
+
+fn map_muse_event(
     event: &MuseEvent,
     mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
+    usage: &mut MuseUsage,
 ) {
     match event {
         MuseEvent::ContentDelta(delta) => match delta.stream {
@@ -775,6 +852,22 @@ pub(super) fn map_muse_event(
                 && !text.is_empty()
             {
                 mapper.emit_text_delta(sink, text);
+            }
+        }
+        MuseEvent::Notification { method, params } if method == "session/contextUsage" => {
+            if let Some(event) = usage::context(
+                &mapper.thread_id,
+                &params["usedTokens"],
+                &params["windowTokens"],
+            ) {
+                sink.on_runtime_event(event);
+            }
+        }
+        MuseEvent::Notification { method, params } if method == "session/tokenUsage" => {
+            if let Some(sample) = usage.sample(params) {
+                sink.on_runtime_event(
+                    json!({"type":"usage.spent","threadId":mapper.thread_id,"usage":sample}),
+                );
             }
         }
         MuseEvent::Notification { method, params } if method == "session/goalChanged" => {

@@ -42,13 +42,7 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
         None => {}
     }
     // fx has no launch flag for the permission mode.
-    let permission = match request.approval_policy() {
-        None | Some("bypassPermissions" | "yolo" | "never" | "dontAsk" | "full-access") => {
-            "full-access"
-        }
-        Some("ask") => "ask",
-        Some(_) => "auto",
-    };
+    let permission = super::super::fx_acp::permission(request.approval_policy());
     launch.set_env("FX_PERMISSION_MODE", permission);
     // fx reads `--resume` only as the last arguments.
     if let TerminalSession::Resume(id) = request.session {

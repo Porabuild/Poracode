@@ -73,7 +73,7 @@ describe("Grok Build SDK installation", () => {
   });
 
   it("installs the public SDK in the global package root discovered by the worker", () => {
-    expect(cursorSdkInstallCommand(posixProject)).toContain("npm install -g '@cursor/sdk@^1.5.3'");
+    expect(cursorSdkInstallCommand(posixProject)).toContain("npm install -g '@cursor/sdk@^1.7.0'");
   });
 
   it("reports the detected SDK version and source", () => {

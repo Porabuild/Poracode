@@ -138,7 +138,7 @@ fn plan_mode_reaches_every_provider_that_takes_it_at_launch() {
         ("gemini", &["--approval-mode=plan"]),
         ("kimi", &["--plan"]),
         ("qoder", &["--permission-mode", "plan"]),
-        ("qwen", &["--approval-mode", "plan"]),
+        ("qwen", &["--permission-mode", "plan"]),
     ] {
         let args = args(provider, json!({"mode":"plan","approvalPolicy":"never"}));
         assert!(has(&args, expected), "{provider}: {args:?}");
@@ -163,7 +163,7 @@ fn a_restrictive_approval_choice_is_not_widened() {
         ("muse", "read-only", &["--permission-profile", ":read-only"]),
         ("muse", "untrusted", &["--approval-mode", "untrusted"]),
         ("qoder", "default", &["--permission-mode", "default"]),
-        ("qwen", "default", &["--approval-mode", "default"]),
+        ("qwen", "default", &["--permission-mode", "default"]),
     ] {
         let args = args(provider, json!({"approvalPolicy":policy}));
         assert!(has(&args, expected), "{provider}: {args:?}");
@@ -302,7 +302,22 @@ fn provider_specific_model_spellings_and_defaults() {
     ));
     assert!(!args("antigravity", json!({"model":"auto"})).contains(&"--model".into()));
     assert!(has(&args("qoder", json!({})), &["--model", "auto"]));
-    assert!(has(&args("qwen", json!({})), &["--model", "qwen3.8-max"]));
+    assert!(has(&args("qwen", json!({})), &["--model", "Qwen3.8-Flash"]));
+    let qwen = args(
+        "qwen",
+        json!({"model":"qwen3.8-max","approvalPolicy":"auto-edit","effort":"none"}),
+    );
+    assert!(has(
+        &qwen,
+        &[
+            "--model",
+            "Qwen3.8-Max",
+            "--permission-mode",
+            "accept_edits",
+            "--thinking",
+            "disabled"
+        ]
+    ));
     assert!(!args("copilot", json!({"model":"GPT ─ overlay"})).contains(&"--model".into()));
     assert!(
         !args("devin", json!({"model":"devin-cloud-native-default"})).contains(&"--model".into())
@@ -518,7 +533,7 @@ fn file_configured_clis_get_the_servers_in_their_own_shape() {
     for (provider, flag, url_key) in [
         ("copilot", "--additional-mcp-config", "url"),
         ("qoder", "--mcp-config", "url"),
-        ("qwen", "--mcp-config", "httpUrl"),
+        ("qwen", "--mcp-config", "url"),
     ] {
         let connect = terminal_provider(provider)
             .expect("provider")

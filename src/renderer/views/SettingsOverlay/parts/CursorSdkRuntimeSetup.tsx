@@ -67,6 +67,7 @@ export function GrokProfileApiKeySetup(props: {
   packageStatus: AgentStatus | undefined;
   authDescription: string;
   refreshStatus: () => Promise<unknown>;
+  refreshPackageStatus: () => Promise<unknown>;
 }) {
   return (
     <>
@@ -74,7 +75,7 @@ export function GrokProfileApiKeySetup(props: {
         <SdkPackageRow
           agentKind={props.agentKind}
           status={props.packageStatus}
-          refreshStatus={props.refreshStatus}
+          refreshStatus={props.refreshPackageStatus}
         />
       ) : null}
       <SdkApiKeyRow

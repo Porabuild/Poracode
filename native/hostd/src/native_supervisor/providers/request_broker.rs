@@ -34,11 +34,24 @@ impl PendingRequestBroker {
         details: Option<Value>,
         options: Option<Value>,
     ) -> Option<Value> {
+        self.ask_with_limits(request_type, summary, details, options, None, None)
+    }
+
+    /// Providers can withdraw a question at a deadline or when a turn is cancelled.
+    pub(super) fn ask_with_limits(
+        &self,
+        request_type: &str,
+        summary: &str,
+        details: Option<Value>,
+        options: Option<Value>,
+        timeout: Option<Duration>,
+        cancelled: Option<&AtomicBool>,
+    ) -> Option<Value> {
         let request_id = format!("req-{}", Uuid::new_v4());
         let (tx, rx) = mpsc::channel::<Value>();
         {
             let mut state = lock_unpoisoned(&self.state);
-            if !state.accepting {
+            if !state.accepting || cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 return None;
             }
             state.waiters.insert(request_id.clone(), tx);
@@ -59,9 +72,28 @@ impl PendingRequestBroker {
             "payload": payload,
         }));
 
-        match rx.recv() {
-            Ok(response) => Some(response),
-            Err(_) => {
+        let response = match timeout {
+            None => rx.recv().ok(),
+            Some(limit) => match rx.recv_timeout(limit) {
+                Ok(value) => Some(value),
+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // A concurrent resolve may already own the sender.
+                    if lock_unpoisoned(&self.state)
+                        .waiters
+                        .remove(&request_id)
+                        .is_some()
+                    {
+                        None
+                    } else {
+                        rx.recv().ok()
+                    }
+                }
+            },
+        };
+        match response {
+            Some(response) => Some(response),
+            None => {
                 // A concurrent cancellation can drop the sender before the
                 // opening event reaches the sink. Publish both in order here.
                 self.sink.on_runtime_event(json!({

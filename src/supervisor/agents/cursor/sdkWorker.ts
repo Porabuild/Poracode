@@ -45,6 +45,13 @@ import {
 } from "./sdkWorkerRuntime";
 import { readCursorSdkEnvironmentKey } from "./sdkLoaderSupport";
 import { probeCursorSdkAccountEmail } from "./sdkAccount";
+import { cursorSdkGuiCapabilities } from "./sdkModels";
+import {
+  forgetCursorSdkInstallPin,
+  readCursorSdkInstallPin,
+  recordCursorSdkInstallPin,
+  shouldRecordCursorSdkInstall,
+} from "./sdkInstallPin";
 import { installCursorSdkCancellationHandler } from "./sdkCancellation";
 
 installCursorSdkCancellationHandler();
@@ -142,7 +149,9 @@ async function dispatch(request: CursorSdkWorkerRequest): Promise<unknown> {
     case "messages.list":
       return listMessages(request.params);
     case "models.list":
-      return listModels(request.params);
+      return request.params.nativeDiscovery
+        ? discoverNativeModels(request.params)
+        : listModels(request.params);
     case "dispose":
       await disposeRuntime();
       return {};
@@ -402,6 +411,29 @@ async function listMessages(input: {
     ...(input.limit !== undefined ? { limit: input.limit } : {}),
     ...(input.offset !== undefined ? { offset: input.offset } : {}),
   });
+}
+
+async function discoverNativeModels(
+  input: CursorSdkWorkerModelsListParams,
+): Promise<CursorSdkWorkerProbeResult> {
+  const pinnedRoot = readCursorSdkInstallPin();
+  try {
+    const result = await listModels({
+      ...input,
+      sdk: { ...input.sdk, ...(pinnedRoot ? { pinnedRoot, pinFallbackOnly: true } : {}) },
+    });
+    return { ...result, capabilities: cursorSdkGuiCapabilities(result.models) };
+  } catch (error) {
+    if (error instanceof WorkerDiagnosticError && error.code === "package_missing") {
+      forgetCursorSdkInstallPin();
+    }
+    throw error;
+  } finally {
+    const { packageRoot, source, sdkVersion } = sdkRuntime.metadata;
+    if (packageRoot && shouldRecordCursorSdkInstall(source)) {
+      recordCursorSdkInstallPin({ packageRoot, source, version: sdkVersion });
+    }
+  }
 }
 
 async function listModels(

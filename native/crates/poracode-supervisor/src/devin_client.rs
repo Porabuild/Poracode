@@ -1309,6 +1309,37 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_prompt_replies_resolve_in_either_order() {
+        let reply = |id: &str| json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn","usage":{"totalTokens":12}}});
+        let mut client = scripted(&[
+            reply("early"),
+            response(1, json!({"stopReason":"end_turn"})),
+            reply("late"),
+        ]);
+        let early = steer_waiter(&client, "early");
+        client
+            .send_prompt("s", "hello", &mut |_| {})
+            .expect("prompt");
+        assert_eq!(
+            early.try_recv().expect("routed").expect("reply")["usage"]["totalTokens"],
+            12
+        );
+        let late = client
+            .session_prompt_reply("s", "late", &mut |_| {})
+            .expect("late reply");
+        assert_eq!(late.raw["usage"]["totalTokens"], 12);
+    }
+
+    #[test]
+    fn late_steer_after_stop_does_not_break_next_config_selection() {
+        let mut client = scripted(&[
+            json!({"jsonrpc":"2.0","id":"poracode-steer-cancelled","result":{"stopReason":"cancelled"}}),
+            response(1, json!({"configOptions":[]})),
+        ]);
+        assert!(client.set_config_option("s", "mode", "ask").is_ok());
+    }
+
+    #[test]
     fn send_prompt_maps_cancelled_and_refused_stop_reasons() {
         for (reason, status) in [
             ("cancelled", DevinTurnStatus::Cancelled),

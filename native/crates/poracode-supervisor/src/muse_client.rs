@@ -857,12 +857,29 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         let mut acknowledged = false;
         let mut started_emitted = false;
         let mut early_completion: Option<MuseTurnCompletion> = None;
+        // An accepted steer can be injected inline, or start a new native
+        // turn after the current model call. Both belong to this submission.
+        let mut steers = HashSet::new();
+        let mut echoed = HashSet::new();
         loop {
             let raw = self.read_next()?;
             match classify_frame(&raw)? {
                 MuseFrame::Response { id, result, error } => {
                     if !response_matches(id, request_id) {
                         self.record_goal_turn(id, result)?;
+                        if id
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("poracode-steer-"))
+                            && error.is_none()
+                            && let Some(reply) = result
+                            && reply["status"] == "accepted"
+                            && reply["turnId"].as_str() == expected_turn.as_deref()
+                            && let Some(command) =
+                                reply["commandId"].as_str().filter(|id| !id.is_empty())
+                            && !echoed.contains(command)
+                        {
+                            steers.insert(command.to_owned());
+                        }
                         let oob_outcome = match error {
                             Some(err) => Err(parse_rpc_error("turn/steer", err).to_string()),
                             None => Ok(result.cloned().unwrap_or(Value::Null)),
@@ -915,8 +932,26 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                     if !belongs_to_session(&params, session_id) {
                         continue;
                     }
+                    if matches!(method, "item/started" | "item/completed")
+                        && let Some(id) = params["item"]["commandId"].as_str()
+                    {
+                        echoed.insert(id.to_owned());
+                        steers.remove(id);
+                    }
                     if method == "turn/started" {
                         let turn_id = required_string(&params, "turnId")?;
+                        let command = params["commandId"].as_str();
+                        if acknowledged && expected_turn.is_none() {
+                            if !command.is_some_and(|id| steers.remove(id))
+                                && !steers.remove(&turn_id)
+                            {
+                                continue;
+                            }
+                        } else if !acknowledged && command.is_some_and(|id| id != command_id) {
+                            // A resumed or queued predecessor can still be active
+                            // before this turn/start receives its own acknowledgement.
+                            continue;
+                        }
                         let is_ours = expected_turn
                             .as_deref()
                             .is_none_or(|expected| expected == turn_id);
@@ -937,6 +972,12 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                         let is_expected =
                             expected_turn.as_deref() == Some(completion.turn_id.as_str());
                         if acknowledged && is_expected {
+                            if completion.status == MuseTurnStatus::Completed && !steers.is_empty()
+                            {
+                                expected_turn = None;
+                                started_emitted = false;
+                                continue;
+                            }
                             on_event(&MuseEvent::TurnCompleted(Box::new(completion.clone())));
                             return Ok(completion);
                         }
@@ -3291,6 +3332,93 @@ mod tests {
             Some(MuseEvent::ToolCall(tool)) if tool.item_id == "item-2"
         ));
         assert!(client.next_event().expect("closed").is_none());
+    }
+
+    #[test]
+    fn steer_can_arrive_inline_or_start_a_follow_up_before_the_next_prompt() {
+        for inline in [false, true] {
+            let done = |turn| {
+                notification(
+                    "turn/completed",
+                    json!({
+                        "sessionId":"s","turnId":turn,"terminal":"completed"
+                    }),
+                )
+            };
+            let mut messages = vec![
+                turn_start_response(1, "one", "started"),
+                json!({"jsonrpc":"2.0","id":"poracode-steer-1","result":{
+                    "status":"accepted","turnId":"one","commandId":"follow"
+                }}),
+            ];
+            if inline {
+                messages.push(notification(
+                    "item/completed",
+                    json!({"sessionId":"s","item":{
+                        "itemId":"user","kind":"userMessage","commandId":"follow","steered":true
+                    }}),
+                ));
+            }
+            messages.push(done("one"));
+            if !inline {
+                messages.push(notification(
+                    "turn/started",
+                    json!({
+                        "sessionId":"s","turnId":"next","commandId":"follow"
+                    }),
+                ));
+                messages.push(done("next"));
+            }
+            messages.extend([turn_start_response(2, "two", "started"), done("two")]);
+            let mut client = scripted(MuseMode::Standard, &messages);
+            let mut started = Vec::new();
+            let completion = client
+                .send_prompt("s", "hello", &mut |event| {
+                    if let MuseEvent::TurnStarted { turn_id, .. } = event {
+                        started.push(turn_id.clone());
+                    }
+                })
+                .expect("steered");
+            assert_eq!(completion.turn_id, if inline { "one" } else { "next" });
+            assert_eq!(started.len(), if inline { 1 } else { 2 });
+            assert_eq!(
+                client
+                    .send_prompt("s", "again", &mut |_| {})
+                    .expect("next prompt")
+                    .turn_id,
+                "two"
+            );
+        }
+    }
+
+    #[test]
+    fn resumed_predecessor_cannot_claim_a_queued_prompt() {
+        let mut client = scripted(
+            MuseMode::Standard,
+            &[
+                notification(
+                    "turn/started",
+                    json!({"sessionId":"s","turnId":"old","commandId":"previous"}),
+                ),
+                turn_start_response(1, "new", "queued"),
+                notification(
+                    "turn/completed",
+                    json!({"sessionId":"s","turnId":"old","terminal":"completed"}),
+                ),
+                notification("turn/started", json!({"sessionId":"s","turnId":"new"})),
+                notification(
+                    "turn/completed",
+                    json!({"sessionId":"s","turnId":"new","terminal":"completed"}),
+                ),
+            ],
+        );
+        assert_eq!(
+            client
+                .send_prompt("s", "again", &mut |_| {})
+                .expect("queued")
+                .turn_id,
+            "new"
+        );
     }
 
     #[test]

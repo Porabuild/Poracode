@@ -231,6 +231,7 @@ fn an_acp_agent_in_the_distribution_uses_host_terminals_and_files() {
     let target = fixture.target();
     let project = fixture.project();
     let mut handler = HostAcpHandler {
+        services: AcpClientCapabilities::all(),
         broker: PendingRequestBroker::new("thread", Arc::new(Sink)),
         terminals: AcpTerminalRegistry::new(
             Arc::new(direct_execd(&state)),

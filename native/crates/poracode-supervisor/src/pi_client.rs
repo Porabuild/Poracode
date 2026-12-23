@@ -248,16 +248,19 @@ impl From<io::Error> for PiClientError {
     }
 }
 
+type ExtensionHandler = Box<dyn Fn(&Value) -> Option<Value> + Send>;
+
 /// A blocking Pi RPC client over a [`Read`]/[`Write`] pair.
 ///
 /// Reads are line-framed. [`Self::prompt`] correlates Pi's command response
-/// and streams events to its callback until `agent_end`; [`Self::next_event`]
+/// and streams events through settlement. [`Self::next_event`]
 /// reads a single event for callers that want to own the settle loop.
 pub struct PiClient<R, W> {
     reader: BufReader<R>,
     writer: W,
     next_id: u64,
     pending_events: VecDeque<PiEvent>,
+    extension_handler: Option<ExtensionHandler>,
     oob_waiters: crate::json_lines::OobResponseWaiters,
 }
 
@@ -269,6 +272,7 @@ impl<R: Read, W: Write> PiClient<R, W> {
             writer,
             next_id: 1,
             pending_events: VecDeque::new(),
+            extension_handler: None,
             oob_waiters: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -283,74 +287,67 @@ impl<R: Read, W: Write> PiClient<R, W> {
         &self.writer
     }
 
-    /// Send one prompt and stream its events to `on_event` until the
-    /// `agent_end` notification arrives.
-    ///
-    /// Pi acknowledges the prompt with a correlated `response`; a rejected
-    /// prompt returns [`PiClientError::Rejected`] without settling a run.
+    /// Extensions may ask a question before Pi acknowledges a command.
+    pub fn set_extension_handler(
+        &mut self,
+        handler: impl Fn(&Value) -> Option<Value> + Send + 'static,
+    ) {
+        self.extension_handler = Some(Box::new(handler));
+    }
+
+    /// Submit a text prompt and stream events through settlement.
     pub fn prompt(
         &mut self,
         message: &str,
         on_event: &mut dyn FnMut(&PiEvent),
     ) -> Result<PiAgentEnd, PiClientError> {
-        if message.trim().is_empty() {
+        self.prompt_with_images(message, Vec::new(), on_event)
+    }
+
+    /// Pi versions reporting a prompt disposition also report agent_settled
+    /// after all automatic retries and queued work. Older versions stop at agent_end.
+    pub fn prompt_with_images(
+        &mut self,
+        message: &str,
+        images: Vec<Value>,
+        on_event: &mut dyn FnMut(&PiEvent),
+    ) -> Result<PiAgentEnd, PiClientError> {
+        if message.trim().is_empty() && images.is_empty() {
             return Err(invalid("prompt message must not be empty"));
         }
-        let request_id = self.reserve_id()?.to_string();
-        self.send_message(&json!({
-            "id": &request_id,
-            "type": "prompt",
-            "message": message,
-            "source": "rpc"
-        }))?;
-
-        loop {
-            while let Some(queued) = self.pending_events.pop_front() {
-                on_event(&queued);
-                if let PiEvent::AgentEnd(agent_end) = queued {
-                    return Ok(agent_end);
-                }
+        let mut params = json!({"message":message, "source":"rpc"});
+        if !images.is_empty() {
+            params["images"] = Value::Array(images);
+        }
+        let response = self.request("prompt", params)?.unwrap_or(Value::Null);
+        let disposition = response["disposition"].as_str();
+        let mut last = PiAgentEnd {
+            messages: None,
+            will_retry: false,
+            raw: response.clone(),
+        };
+        if disposition == Some("handled") {
+            for event in self.pending_events.drain(..) {
+                on_event(&event);
             }
-            let raw = self.read_message()?;
-            if raw.get("type").and_then(Value::as_str) == Some("response") {
-                if raw.get("id").and_then(Value::as_str) == Some(request_id.as_str()) {
-                    if raw.get("success").and_then(Value::as_bool) != Some(true) {
-                        return Err(PiClientError::Rejected {
-                            message: raw
-                                .get("error")
-                                .map(value_to_string)
-                                .filter(|message| !message.is_empty())
-                                .unwrap_or_else(|| "unknown Pi error".to_owned()),
-                            data: raw.get("data").cloned(),
-                        });
-                    }
-                    continue;
-                }
-                if let Some(resp_id) = raw.get("id") {
-                    let oob_outcome = if raw.get("success").and_then(Value::as_bool) == Some(true) {
-                        Ok(raw.get("data").cloned().unwrap_or(Value::Null))
-                    } else {
-                        Err(raw
-                            .get("error")
-                            .map(value_to_string)
-                            .filter(|m| !m.is_empty())
-                            .unwrap_or_else(|| "Pi steer rejected".to_owned()))
-                    };
-                    if crate::json_lines::try_deliver_oob_response(
-                        &self.oob_waiters,
-                        resp_id,
-                        oob_outcome,
-                    ) {
-                        continue;
-                    }
-                }
-            }
-            let event = parse_event(&raw)?;
+            return Ok(last);
+        }
+        while let Some(event) = self.next_event()? {
             on_event(&event);
-            if let PiEvent::AgentEnd(agent_end) = event {
-                return Ok(agent_end);
+            match event {
+                PiEvent::AgentEnd(end) => {
+                    if !matches!(disposition, Some("started" | "queued")) {
+                        return Ok(end);
+                    }
+                    last = end;
+                }
+                PiEvent::Other { event_type, .. } if event_type == "agent_settled" => {
+                    return Ok(last);
+                }
+                _ => {}
             }
         }
+        Err(PiClientError::Closed)
     }
 
     /// Send a correlated command (`get_session_stats`, `switch_session`, `abort`, ...),
@@ -460,9 +457,43 @@ impl<R: Read, W: Write> PiClient<R, W> {
     }
 
     fn read_message(&mut self) -> Result<Value, PiClientError> {
-        crate::json_lines::read_message(&mut self.reader, PiClientError::Closed, |line, message| {
-            PiClientError::MalformedJson { line, message }
-        })
+        loop {
+            let raw = crate::json_lines::read_message(
+                &mut self.reader,
+                PiClientError::Closed,
+                |line, message| PiClientError::MalformedJson { line, message },
+            )?;
+            if raw["type"] == "extension_ui_request"
+                && raw["method"] != "setStatus"
+                && let Some(handler) = &self.extension_handler
+            {
+                if let Some(reply) = handler(&raw) {
+                    self.send_message(&reply)?;
+                }
+                continue;
+            }
+            if raw["type"] == "response"
+                && let Some(id) = raw.get("id")
+            {
+                let result = if raw["success"] == true {
+                    Ok(raw["data"].clone())
+                } else {
+                    Err(raw
+                        .get("error")
+                        .map(value_to_string)
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or_else(|| "Pi steer rejected".to_owned()))
+                };
+                if crate::json_lines::try_deliver_oob_response(&self.oob_waiters, id, result)
+                    || id
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("poracode-steer-"))
+                {
+                    continue;
+                }
+            }
+            return Ok(raw);
+        }
     }
 
     fn reserve_id(&mut self) -> Result<u64, PiClientError> {
@@ -829,6 +860,70 @@ mod tests {
         assert_eq!(messages[0]["type"], "prompt");
         assert_eq!(messages[0]["message"], "List the files");
         assert_eq!(messages[0]["source"], "rpc");
+    }
+
+    #[test]
+    fn disposition_waits_for_retries_and_queued_work_before_stats() {
+        let mut client = scripted(&[
+            json!({"type":"response","id":"1","success":true,"data":{"disposition":"started"}}),
+            event(
+                "agent_end",
+                json!({"willRetry":true,"messages":[{"role":"assistant","stopReason":"error"}]}),
+            ),
+            event("auto_retry_start", json!({})),
+            event(
+                "agent_end",
+                json!({"messages":[{"role":"assistant","stopReason":"stop"}]}),
+            ),
+            event("agent_start", json!({})),
+            event(
+                "agent_end",
+                json!({"messages":[{"role":"assistant","stopReason":"stop","text":"last"}]}),
+            ),
+            event("agent_settled", json!({"aborted":false})),
+            json!({"type":"response","id":"poracode-steer-late","success":true}),
+            json!({"type":"response","id":"2","success":true,"data":{"sessionId":"saved"}}),
+        ]);
+        let mut count = 0;
+        let end = client.prompt("ping", &mut |_| count += 1).expect("prompt");
+        assert_eq!(count, 6);
+        assert_eq!(end.raw["messages"][0]["text"], "last");
+        assert_eq!(client.get_session_id().expect("stats"), "saved");
+    }
+
+    #[test]
+    fn extension_dialog_can_precede_a_handled_response_without_an_agent_run() {
+        let mut client = scripted(&[
+            event(
+                "extension_ui_request",
+                json!({"method":"select","id":"dialog"}),
+            ),
+            json!({"type":"response","id":"1","success":true,"data":{"disposition":"handled"}}),
+            json!({"type":"response","id":"2","success":true,"data":{"disposition":"queued"}}),
+            event("agent_end", json!({})),
+            event("agent_settled", json!({"aborted":true})),
+        ]);
+        client.set_extension_handler(|event| {
+            Some(json!({"type":"extension_ui_response","id":event["id"],"value":"chosen"}))
+        });
+        let mut seen = Vec::new();
+        client
+            .prompt("/pick", &mut |event| seen.push(event.clone()))
+            .expect("handled command");
+        assert!(seen.is_empty());
+        let image = json!({"type":"image","data":"AA==","mimeType":"image/png"});
+        client
+            .prompt_with_images("look", vec![image.clone()], &mut |event| {
+                seen.push(event.clone())
+            })
+            .expect("queued");
+        let frames = written_messages(client.writer());
+        assert_eq!(
+            frames[1],
+            json!({"type":"extension_ui_response","id":"dialog","value":"chosen"})
+        );
+        assert_eq!(frames[2]["images"][0], image);
+        assert_eq!(seen.len(), 2);
     }
 
     #[test]

@@ -303,6 +303,7 @@ impl NativeSupervisor {
             }
             cfg
         });
+        detection_usage.sidecar_config = Some(sidecar_cfg.clone());
         let sidecar = Arc::new(SidecarManager::new(sidecar_cfg));
         let executor = Arc::new(ProviderExecutor::new(
             Arc::clone(&execd),

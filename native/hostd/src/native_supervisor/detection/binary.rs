@@ -279,7 +279,14 @@ pub fn resolve_binary_with_search(name: &str, custom_dirs: Option<&[PathBuf]>) -
             .flat_map(|path| env::split_paths(&path).collect::<Vec<_>>())
             .map(|dir| PathBuf::from(dir.to_string_lossy().trim().trim_matches('"')))
             .collect();
-        find_windows_agent_binary(trimmed, &windows_search_dirs(), &path_dirs)
+        let dirs = windows_search_dirs();
+        let selected = find_windows_agent_binary(trimmed, &dirs, &path_dirs)?;
+        Some(prefer_native_launcher(
+            trimmed,
+            selected,
+            &dirs,
+            user_home_dir().as_deref(),
+        ))
     }
     #[cfg(not(windows))]
     resolve_binary(trimmed)
@@ -298,7 +305,13 @@ pub fn resolve_binary(name: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let dirs = windows_search_dirs();
-        find_in_dirs(trimmed, &dirs)
+        let selected = find_in_dirs(trimmed, &dirs)?;
+        Some(prefer_native_launcher(
+            trimmed,
+            selected,
+            &dirs,
+            user_home_dir().as_deref(),
+        ))
     }
 
     #[cfg(not(windows))]
@@ -362,6 +375,33 @@ fn is_windows_alias_dir(dir: &Path) -> bool {
         .to_ascii_lowercase()
         .trim_end_matches('\\')
         .ends_with("\\appdata\\local\\microsoft\\windowsapps")
+}
+
+#[cfg(windows)]
+fn prefer_native_launcher(
+    name: &str,
+    selected: PathBuf,
+    dirs: &[PathBuf],
+    home: Option<&Path>,
+) -> PathBuf {
+    if selected
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"))
+        && let Some(suffix) = super::providers::windows_native_bin(name)
+        && let Some(dir) = home.map(|home| home.join(suffix))
+        && dir.is_absolute()
+        && dirs.contains(&dir)
+        && let Ok(native) = fs::canonicalize(&dir)
+        && !env::current_dir()
+            .and_then(fs::canonicalize)
+            .is_ok_and(|cwd| cwd == native)
+    {
+        let exe = dir.join(format!("{name}.exe"));
+        if exe.is_file() {
+            return exe;
+        }
+    }
+    selected
 }
 
 #[cfg(windows)]
@@ -972,25 +1012,59 @@ pub fn read_binary_version_bounded(
     extract_semver_like(&combined)
 }
 
-pub fn extract_semver_like(text: &str) -> Option<String> {
-    for token in text.split_whitespace() {
-        let cleaned = token
-            .trim_start_matches('v')
-            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-')
-            .trim_end_matches('.');
-        let parts: Vec<&str> = cleaned.split('.').collect();
-        if parts.len() >= 2 && !parts[0].is_empty() && parts[0].chars().all(|c| c.is_ascii_digit())
-        {
-            return Some(cleaned.to_owned());
-        }
+fn is_numeric_part(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
+}
+
+fn parse_semver_token(raw: &str) -> Option<(String, bool)> {
+    let cleaned = raw
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+        .trim_start_matches(['v', 'V'])
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    if cleaned.is_empty() {
+        return None;
+    }
+    let core = cleaned.split('-').next().unwrap_or(cleaned);
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() >= 3 && parts.iter().take(3).all(|p| is_numeric_part(p)) {
+        return Some((cleaned.to_owned(), true));
+    }
+    if parts.len() == 2 && is_numeric_part(parts[0]) && is_numeric_part(parts[1]) {
+        return Some((cleaned.to_owned(), false));
     }
     None
+}
+
+pub fn extract_semver_like(text: &str) -> Option<String> {
+    let mut fallback_two_part: Option<String> = None;
+    for token in
+        text.split(|c: char| c.is_whitespace() || matches!(c, '/' | ',' | '=' | ':' | '(' | ')'))
+    {
+        if let Some((ver, is_three_part)) = parse_semver_token(token) {
+            if is_three_part {
+                return Some(ver);
+            }
+            if fallback_two_part.is_none() {
+                fallback_two_part = Some(ver);
+            }
+        }
+    }
+    fallback_two_part
 }
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_probes_recognize_prefixed_versions_and_prefer_full_triplets() {
+        assert_eq!(extract_semver_like("agy/1.6.3").as_deref(), Some("1.6.3"));
+        assert_eq!(
+            extract_semver_like("runtime 26.13 cli=v0.3.0-rc.4").as_deref(),
+            Some("0.3.0-rc.4")
+        );
+    }
 
     #[test]
     fn ignores_sentence_punctuation_after_cli_versions() {
@@ -1167,6 +1241,34 @@ SET "CLI_JS=%~dp0\node_modules\demo\bin\cli.js"
             extract_windows_cmd_shim_script(indirect).as_deref(),
             Some("node_modules\\demo\\bin\\cli.js")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_provider_launchers_win_over_legacy_npm_shims_on_path() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, folder) in [("grok", ".grok/bin"), ("qwen", ".qwen/bin/qwen")] {
+            let bin = root.path().join(folder);
+            fs::create_dir_all(&bin).unwrap();
+            let exe = bin.join(format!("{name}.exe"));
+            let shim = root.path().join(format!("{name}.cmd"));
+            fs::write(&exe, "native").unwrap();
+            fs::write(&shim, "npm").unwrap();
+            let home = Some(root.path());
+            assert_eq!(prefer_native_launcher(name, shim.clone(), &[], home), shim);
+            assert_eq!(
+                prefer_native_launcher(name, shim.clone(), std::slice::from_ref(&bin), Some(&bin)),
+                shim
+            );
+            assert_eq!(
+                prefer_native_launcher(name, shim.clone(), &[bin], home),
+                exe
+            );
+            assert_eq!(
+                resolve_binary_with_search(shim.to_str().unwrap(), None),
+                Some(shim)
+            );
+        }
     }
 
     #[cfg(windows)]

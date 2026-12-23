@@ -267,11 +267,20 @@ impl ThreadSessionService {
             }
             _ => agent_kind.clone(),
         };
+        let launch_target = if presentation_mode.is_gui() {
+            super::super::providers::structured_target(
+                &resolve_target,
+                &config,
+                resume_session_id.as_deref(),
+            )
+        } else {
+            resolve_target.clone()
+        };
         let launch_plan = self
             .inner
             .backend
             .dispatcher()
-            .resolve(&resolve_target)
+            .resolve(&launch_target)
             .map_err(|err| err.to_string());
         if launch_plan
             .as_ref()
@@ -293,10 +302,18 @@ impl ThreadSessionService {
         // admitted starts before it closes the thread.
         self.refuse_removed(&thread_id, payload)?;
         let (driver, instance_id) = split_provider_instance_parts(&resolve_target);
+        let cli_profile = launch_plan
+            .as_ref()
+            .ok()
+            .and_then(|plan| super::super::providers::cli_profile_env(&plan.provider_id));
         let instance = if let Some(id) = instance_id
-            && (presentation_mode == PresentationMode::Gui || matches!(driver, "codex" | "claude"))
+            && (presentation_mode == PresentationMode::Gui
+                || cli_profile.is_some()
+                || matches!(driver, "codex" | "claude"))
         {
-            if matches!(driver, "codex" | "claude")
+            if (cli_profile.is_some()
+                || matches!(driver, "codex" | "claude")
+                || launch_target != resolve_target)
                 && (agent_instance_id
                     .as_deref()
                     .is_some_and(|explicit| explicit != id)
@@ -310,6 +327,12 @@ impl ThreadSessionService {
                 super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config);
             let mut selected =
                 self.resolve_agent_instance_launch(driver, id, &settings, distro.as_deref())?;
+            if let Some(prepare) = cli_profile {
+                let profile = selected
+                    .as_mut()
+                    .ok_or_else(|| "The selected CLI profile is unavailable.".to_owned())?;
+                profile.cli_env = prepare(&self.inner.base_dir, id, distro.as_deref(), true)?;
+            }
             if let Some(instance) = &mut selected
                 && matches!(driver, "codex" | "claude")
                 && instance.codex_local.is_some()
@@ -445,6 +468,29 @@ impl ThreadSessionService {
             .ok()
             .and_then(|plan| super::super::providers::sidecar_account(&plan.provider_id));
         let saved_sdk_key = match sdk_account {
+            Some(account) if instance_id.is_some() => {
+                if super::super::providers::sidecar_wsl_location(
+                    &payload["projectLocation"],
+                    &config["executionEnvironment"],
+                    &cwd,
+                )?
+                .is_some()
+                {
+                    return Err(ThreadCommandError::LaunchFailed(
+                        "WSL cannot use a host SDK profile. Select the SDK configured in the distribution.".into(),
+                    ));
+                }
+                let key = instance
+                    .as_ref()
+                    .and_then(|inst| account.profile_key(&inst.env))
+                    .ok_or_else(|| {
+                        format!("The selected SDK profile requires {}.", account.key_env)
+                    })?;
+                Some(BTreeMap::from([(
+                    account.key_env.to_owned(),
+                    key.to_owned(),
+                )]))
+            }
             Some(account) => self.saved_sdk_key(account, &settings, payload, &config, &cwd)?,
             None => None,
         };
@@ -617,6 +663,7 @@ impl ThreadSessionService {
             omitted: omitted_mcp,
         } = mcp;
         if let Some(inst) = instance {
+            profile_env = inst.cli_env;
             if let Some(CodexProfileLaunch {
                 env: resolved_env,
                 args: profile_args,
@@ -656,11 +703,6 @@ impl ThreadSessionService {
                     model = Some(pinned_model);
                     local_profile = inst.codex_local.clone();
                 }
-            }
-            if super::super::providers::sidecar_account(&launch_plan.provider_id).is_some()
-                && !inst.env.is_empty()
-            {
-                sidecar_profile_env = Some(inst.env.clone());
             }
             if let Some(profile) = inst.claude {
                 if let Some(pinned) = profile.model {
@@ -978,7 +1020,7 @@ impl ThreadSessionService {
         rows: u16,
         initial_session_ref: Option<Value>,
         resolved_plan: Option<RuntimeLaunchPlan>,
-        instance: Option<AgentInstanceLaunch>,
+        mut instance: Option<AgentInstanceLaunch>,
         generation: ExecutionGeneration,
         started_at_ms: u64,
         payload: &Value,
@@ -1001,7 +1043,10 @@ impl ThreadSessionService {
             .unwrap_or(RuntimeLane::Acp);
 
         let mut command = terminal_command(resolved_plan.as_ref(), &provider_id, payload);
-        let mut profile_env = BTreeMap::new();
+        let mut profile_env = instance
+            .as_mut()
+            .map(|inst| std::mem::take(&mut inst.cli_env))
+            .unwrap_or_default();
         let mut profile_args = Vec::new();
         let mut instance_args = Vec::new();
         let mut instance_env = BTreeMap::new();

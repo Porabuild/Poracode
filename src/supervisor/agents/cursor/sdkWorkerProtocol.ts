@@ -1,3 +1,4 @@
+import type { AgentCapability } from "@/shared/contracts";
 import type {
   CursorSdkInteractionUpdate,
   CursorSdkMessage,
@@ -94,6 +95,8 @@ export interface CursorSdkWorkerModel {
 }
 
 export interface CursorSdkWorkerProbeResult {
+  /** Optional for existing v9 workers. Native discovery uses the same grouping as chat. */
+  capabilities?: Partial<AgentCapability>;
   models: CursorSdkWorkerModel[];
   sdkVersion: string;
   source: CursorSdkPackageSource | "explicit-entry";
@@ -293,6 +296,8 @@ export interface CursorSdkWorkerInitializeParams extends CursorSdkWorkerInitiali
 }
 
 export interface CursorSdkWorkerModelsListParams {
+  /** Native discovery alone can refresh the host installation record. */
+  nativeDiscovery?: true;
   installOnly?: true;
   apiKey?: string;
   sdk: CursorSdkWorkerDiscovery;

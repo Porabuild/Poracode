@@ -1,16 +1,18 @@
-use serde_json::json;
-
 use super::{
-    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
-    TerminalProvider, TerminalStatus, attach::TerminalAttachment, attach::gemini_servers,
-    status::iterm2_progress,
+    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider,
+    TerminalStatus, status::iterm2_progress,
 };
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
     session_ids: SessionIds::Assigned,
-    invalid_resume: &["nosessionfoundwithid", "failedtoresumesession"],
-    attach: Some(attach),
+    invalid_resume: &[
+        "nosessionfoundwithid",
+        "failedtoresumesession",
+        "invalidsessionidentifier",
+        "errorresumingsession",
+    ],
+    attach: super::qoder::TERMINAL.attach,
     prepare: None,
     executable: None,
     wsl_env: None,
@@ -19,37 +21,37 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         announce_iterm2: true,
         ..TerminalStatus::NONE
     },
-    takes_hooks: false,
+    takes_hooks: true,
     launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),
     composer: Composer::DEFAULT,
 };
 
-const DEFAULT_MODEL: &str = "qwen3.8-max";
-
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
     launch.session(request.session, "--session-id", "--resume");
-    launch.push(&["--model", request.model().unwrap_or(DEFAULT_MODEL)]);
-    let approval = if request.plan_mode() {
+    let model = match request.model() {
+        None | Some("qwen3.8-flash") => "Qwen3.8-Flash",
+        Some("qwen3.8-max") => "Qwen3.8-Max",
+        Some("qwen4-max") => "Qwen4-Max",
+        Some(model) => model,
+    };
+    launch.push(&["--model", model]);
+    let permission = if request.plan_mode() {
         "plan"
     } else {
         match request.approval_policy() {
-            None | Some("never" | "yolo" | "bypassPermissions") => "yolo",
-            Some("auto_edit" | "auto-edit") => "auto-edit",
-            Some("default") => "default",
-            Some(_) => "auto",
+            Some("acceptEdits" | "auto_edit" | "auto-edit") => "accept_edits",
+            Some("never" | "yolo" | "bypassPermissions") => "bypass_permissions",
+            Some("auto") => "auto",
+            Some("dontAsk" | "dont_ask") => "dont_ask",
+            _ => "default",
         }
     };
-    launch.push(&["--approval-mode", approval]);
-    launch
-}
-
-/// Qwen reads the Gemini server shape.
-fn attach(mut launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
-    let servers = gemini_servers(launch.servers()?);
-    if servers.is_empty() {
-        return Ok(Default::default());
+    launch.push(&["--permission-mode", permission]);
+    if matches!(request.effort(), Some("none" | "off")) {
+        launch.push(&["--thinking", "disabled"]);
+    } else {
+        launch.flag("--reasoning-effort", request.effort());
     }
-    let path = launch.stage(&json!({ "mcpServers": servers }).to_string())?;
-    Ok((vec!["--mcp-config".to_owned(), path], Default::default()))
+    launch
 }
