@@ -2769,7 +2769,7 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     prompt.tap()
     let text = "Keep these composer choices"
     prompt.typeText(text)
-    XCTAssertEqual(prompt.value as? String, text)
+    try await poll { prompt.value as? String == text }
     let closeComposer = app.buttons["native-e2e.new-thread-close"]
     XCTAssertTrue(closeComposer.isHittable)
     XCTAssertLessThanOrEqual(closeComposer.frame.maxY, prompt.frame.minY,
