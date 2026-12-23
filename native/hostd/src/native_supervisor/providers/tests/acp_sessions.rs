@@ -1,0 +1,201 @@
+//! A live ACP session against a scripted agent: what it says between turns.
+
+use super::super::*;
+use crate::native_supervisor::ExecdClientConfig;
+
+const AGENT: &str = r#"
+const lines = require('readline').createInterface({ input: process.stdin });
+const send = (message) =>
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+const update = (update) =>
+  send({ method: 'session/update', params: { sessionId: 's1', update } });
+process.stdout.write('Agent is starting\n');
+let prompts = 0;
+lines.on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (method === 'session/load') {
+    send({ id, result: {} });
+  } else if (method === 'session/new') {
+    update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'init' }] });
+    const modes = { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'plan' }] };
+    send({ id, result: { sessionId: 's1', modes } });
+  } else if (method === 'session/prompt') {
+    const answer = { type: 'text', text: 'answer' };
+    update({ sessionUpdate: 'agent_message_chunk', content: answer });
+    send({ id, result: { stopReason: 'end_turn' } });
+    if (++prompts > 1) return process.stdout.end(() => process.exit(0));
+    setTimeout(() => {
+      update({ sessionUpdate: 'current_mode_update', currentModeId: 'plan' });
+      const content = { type: 'text', text: 'background done' };
+      update({ sessionUpdate: 'agent_message_chunk', content });
+    }, 200);
+  }
+});
+"#;
+
+#[derive(Default)]
+struct Seen {
+    events: Vec<Value>,
+    commands: Vec<Value>,
+    config: serde_json::Map<String, Value>,
+}
+
+#[derive(Default)]
+struct Sink(Mutex<Seen>, Condvar);
+
+impl ProviderEventSink for Sink {
+    fn on_runtime_event(&self, event: Value) {
+        lock_unpoisoned(&self.0).events.push(event);
+        self.1.notify_all();
+    }
+    fn on_slash_commands(&self, commands: Value) {
+        lock_unpoisoned(&self.0).commands.push(commands);
+        self.1.notify_all();
+    }
+    fn update_config(&self, change: &mut dyn FnMut(&mut serde_json::Map<String, Value>)) {
+        change(&mut lock_unpoisoned(&self.0).config);
+        self.1.notify_all();
+    }
+}
+
+impl Sink {
+    fn wait(&self, what: &str, done: impl Fn(&Seen) -> bool) {
+        let (seen, result) = self
+            .1
+            .wait_timeout_while(lock_unpoisoned(&self.0), Duration::from_secs(20), |seen| {
+                !done(seen)
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!result.timed_out(), "no {what}: {:?}", seen.events);
+    }
+}
+
+fn of_type<'a>(seen: &'a Seen, kind: &'a str) -> impl Iterator<Item = &'a Value> {
+    seen.events
+        .iter()
+        .filter(move |event| event["type"] == kind)
+}
+
+/// A session on the scripted agent, with the thread in agent mode.
+fn open(resume: Option<&str>) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("fixture");
+    let script = dir.path().join("agent.js");
+    std::fs::write(&script, AGENT).expect("agent script");
+    let execd = Arc::new(
+        ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("direct execd"),
+    );
+    let mut config =
+        ProviderSessionConfig::new("qwen", "thread", dir.path().to_string_lossy().as_ref())
+            .with_command_override("node")
+            .with_args_override(vec![script.to_string_lossy().into_owned()]);
+    config.resume_session_id = resume.map(str::to_owned);
+    let manifests = default_class1_acp_manifests();
+    let manifest = manifests.iter().find(|m| m.id == "qwen").expect("manifest");
+    let sink = Arc::new(Sink::default());
+    lock_unpoisoned(&sink.0)
+        .config
+        .insert("mode".to_owned(), json!("agent"));
+    let session = open_acp_session(
+        &execd,
+        RuntimeLane::Acp,
+        Some(manifest),
+        &config,
+        Arc::clone(&sink) as Arc<dyn ProviderEventSink>,
+    )
+    .expect("session");
+    (session, sink, dir)
+}
+
+#[test]
+fn work_reported_between_turns_is_shown_in_its_own_turn() {
+    let (session, sink, _dir) = open(None);
+    sink.wait("commands", |seen| {
+        seen.commands
+            .last()
+            .is_some_and(|commands| commands[0]["id"] == "init")
+    });
+
+    session
+        .start_turn("one", "hello", Some(&json!({})))
+        .expect("enqueue");
+    sink.wait("background text", |seen| {
+        of_type(seen, "content.delta").any(|event| event["delta"] == "background done")
+    });
+    let own = {
+        let seen = lock_unpoisoned(&sink.0);
+        assert_eq!(seen.config["mode"], "plan");
+        assert_eq!(of_type(&seen, "turn.started").count(), 2);
+        assert_eq!(of_type(&seen, "turn.completed").count(), 1);
+        of_type(&seen, "turn.started")
+            .last()
+            .and_then(|event| event["turnId"].as_str())
+            .expect("turn id")
+            .to_owned()
+    };
+    assert_ne!(own, "one");
+
+    session
+        .start_turn("two", "again", Some(&json!({"mode":"plan"})))
+        .expect("enqueue");
+    // The agent leaves after answering, with no request in flight.
+    sink.wait("session exit", |seen| {
+        of_type(seen, "session.exited").next().is_some()
+    });
+    let seen = lock_unpoisoned(&sink.0);
+    let turns: Vec<(&str, &str)> = seen
+        .events
+        .iter()
+        .filter_map(|event| {
+            let kind = event["type"].as_str()?.strip_prefix("turn.")?;
+            Some((kind, event["turnId"].as_str()?))
+        })
+        .collect();
+    assert_eq!(
+        turns,
+        [
+            ("started", "one"),
+            ("completed", "one"),
+            ("started", &own),
+            ("completed", &own),
+            ("started", "two"),
+            ("completed", "two"),
+        ]
+    );
+}
+
+#[test]
+fn a_self_started_turn_can_be_stopped() {
+    let (session, sink, _dir) = open(None);
+    session
+        .start_turn("one", "hello", Some(&json!({})))
+        .expect("enqueue");
+    sink.wait("self-started turn", |seen| {
+        of_type(seen, "turn.started").count() == 2
+    });
+    let own = of_type(&lock_unpoisoned(&sink.0), "turn.started")
+        .last()
+        .and_then(|event| event["turnId"].as_str())
+        .expect("turn id")
+        .to_owned();
+    session.interrupt(Some(&own)).expect("interrupt");
+    sink.wait("cancelled turn", |seen| {
+        of_type(seen, "turn.completed")
+            .any(|event| event["turnId"] == own.as_str() && event["state"] == "cancelled")
+    });
+}
+
+#[test]
+fn a_prompt_sent_right_after_resuming_is_answered() {
+    let (session, sink, _dir) = open(Some("s1"));
+    session
+        .start_turn("one", "hello", Some(&json!({})))
+        .expect("enqueue");
+    sink.wait("turn end", |seen| {
+        of_type(seen, "turn.completed").next().is_some()
+    });
+    let seen = lock_unpoisoned(&sink.0);
+    assert!(of_type(&seen, "content.delta").any(|event| event["delta"] == "answer"));
+}

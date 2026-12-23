@@ -2250,13 +2250,15 @@ fn codex_goal_notifications_preserve_identity_and_filter_threads() {
     assert!(mapper.goal_seen);
 }
 
-mod codex_app_server;
 mod acp_config_options;
+mod acp_config_sync;
 mod acp_errors;
 mod acp_files;
 mod acp_questions;
+mod acp_sessions;
 mod acp_terminals;
 mod acp_tool_calls;
+mod codex_app_server;
 
 #[cfg(unix)]
 mod turns;

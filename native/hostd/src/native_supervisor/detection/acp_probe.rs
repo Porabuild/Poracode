@@ -1115,7 +1115,7 @@ pub fn map_acp_modes(modes_obj: &Value) -> (Vec<String>, Vec<Value>) {
     (modes, policies)
 }
 
-fn map_acp_slash_commands(commands: &[Value]) -> Vec<Value> {
+pub(crate) fn map_acp_slash_commands(commands: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     for cmd in commands {
         let Some(name) = cmd["name"].as_str().filter(|s| !s.is_empty()) else {

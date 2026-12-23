@@ -1,0 +1,245 @@
+//! What an ACP session reports, during a turn and between turns.
+//!
+//! Agents keep working after `session/prompt` returns: background commands
+//! finish, sub-agents report, modes and commands change. Work that arrives
+//! with no turn open gets a turn of its own, which ends once the agent has
+//! been quiet for a while.
+
+use super::*;
+
+/// Silence that ends a turn the agent started itself.
+const SELF_STARTED_QUIET: Duration = Duration::from_secs(20);
+/// History replayed by `session/load` can trail its response.
+const REPLAY_TAIL: Duration = Duration::from_millis(500);
+
+/// Plan mode entered or left by a tool call, for agents that send no mode
+/// update when their tools switch it.
+#[derive(Default)]
+struct PlanModeCalls {
+    entering: HashSet<String>,
+    leaving: HashSet<String>,
+}
+
+impl PlanModeCalls {
+    /// Whether this update finishes entering (true) or leaving (false).
+    fn observe(&mut self, id: &str, update: &Value) -> Option<bool> {
+        let named = |names: [&str; 2]| {
+            ["title", "kind"].iter().any(|key| {
+                update[*key]
+                    .as_str()
+                    .is_some_and(|text| names.contains(&text.trim().to_lowercase().as_str()))
+            })
+        };
+        if named(["enterplanmode", "enter_plan_mode"]) {
+            self.entering.insert(id.to_owned());
+        }
+        if named(["exitplanmode", "exit_plan_mode"]) {
+            self.leaving.insert(id.to_owned());
+        }
+        let status = update["status"].as_str()?;
+        let done = status == "completed";
+        if !done && !matches!(status, "failed" | "cancelled" | "canceled") {
+            return None;
+        }
+        if self.entering.remove(id) {
+            return done.then_some(true);
+        }
+        if !self.leaving.remove(id) {
+            return None;
+        }
+        // Declining a plan can still end plan mode, and the reverse; the
+        // result says which.
+        let text = update["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["content"]["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if ["plan mode remains active", "plan mode is still active"]
+            .iter()
+            .any(|phrase| text.contains(phrase))
+        {
+            return None;
+        }
+        let ended = [
+            "exited plan mode",
+            "plan mode deactivated",
+            "plan mode exited",
+        ]
+        .iter()
+        .any(|phrase| text.contains(phrase));
+        (done || ended).then_some(false)
+    }
+}
+
+/// Where one session update is applied.
+pub(super) struct SessionView<'a> {
+    pub(super) modes: &'a mut acp_modes::SessionModes,
+    pub(super) options: &'a mut Option<Value>,
+    pub(super) mapper: &'a mut CanonicalTurnMapper,
+    pub(super) sink: &'a dyn ProviderEventSink,
+    pub(super) terminals: &'a AcpTerminalRegistry,
+}
+
+pub(super) struct SessionActivity {
+    bindings: acp_config_sync::ConfigBindings,
+    replay_until: Option<Instant>,
+    /// Set by a stopped turn: what the agent still says about it is dropped.
+    pub(super) muted: bool,
+    plan_calls: PlanModeCalls,
+    /// When the self-started turn counts as finished.
+    pub(super) quiet_at: Option<Instant>,
+}
+
+impl SessionActivity {
+    pub(super) fn new(bindings: acp_config_sync::ConfigBindings, resumed: bool) -> Self {
+        Self {
+            bindings,
+            replay_until: resumed.then(|| Instant::now() + REPLAY_TAIL),
+            muted: false,
+            plan_calls: PlanModeCalls::default(),
+            quiet_at: None,
+        }
+    }
+
+    pub(super) fn publish_controls(&self, sink: &dyn ProviderEventSink, options: Option<&Value>) {
+        if let Some(inventory) = acp_config_options::inventory(options, self.bindings.fast) {
+            sink.on_session_config_options(inventory);
+        }
+    }
+
+    fn replaying(&self) -> bool {
+        self.replay_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Whether an update arriving with no turn open is the agent working.
+    pub(super) fn starts_turn(&self, update: &SessionUpdate) -> bool {
+        if self.replaying() {
+            return false;
+        }
+        let status = update.payload["status"].as_str();
+        match &update.kind {
+            SessionUpdateKind::AgentMessageChunk(block) => {
+                !self.muted && !matches!(block, ContentBlock::Text { text } if text.is_empty())
+            }
+            SessionUpdateKind::AgentThoughtChunk(_) => !self.muted,
+            SessionUpdateKind::ToolCall { .. } | SessionUpdateKind::ToolCallUpdate { .. } => {
+                !matches!(status, Some("completed" | "failed"))
+            }
+            SessionUpdateKind::Other(kind) => kind == "plan",
+        }
+    }
+
+    /// What follows a prompt is its answer. Updates carry no turn id, so
+    /// history still arriving by then cannot be told apart.
+    pub(super) fn end_replay(&mut self) {
+        self.replay_until = None;
+    }
+
+    pub(super) fn keep_open(&mut self) {
+        self.quiet_at = Some(Instant::now() + SELF_STARTED_QUIET);
+    }
+
+    pub(super) fn apply(&mut self, update: &SessionUpdate, view: SessionView<'_>) {
+        let kind = update.payload["sessionUpdate"].as_str().unwrap_or("");
+        if kind == "available_commands_update" {
+            if let Some(commands) = update.payload["availableCommands"].as_array() {
+                view.sink.on_slash_commands(Value::Array(
+                    super::super::detection::acp_probe::map_acp_slash_commands(commands),
+                ));
+            }
+            return;
+        }
+        let replaying = self.replaying();
+        if kind == "config_option_update" {
+            let next = &update.payload["configOptions"];
+            if !next.is_array() {
+                return;
+            }
+            let apply =
+                acp_config_sync::changed_controls(view.options.as_ref(), Some(next), self.bindings);
+            *view.options = Some(next.clone());
+            self.publish_controls(view.sink, view.options.as_ref());
+            if !replaying {
+                let available = view.modes.available(view.options.as_ref());
+                view.sink
+                    .update_config(&mut |config| apply(config, &available));
+            }
+            return;
+        }
+        if replaying {
+            return;
+        }
+        match &update.kind {
+            SessionUpdateKind::Other(kind) if kind == "current_mode_update" => {
+                if let Some(mode) = update.payload["currentModeId"].as_str()
+                    && !view.modes.is_current(mode)
+                {
+                    view.modes.current = Some(mode.to_owned());
+                    let available = view.modes.available(view.options.as_ref());
+                    view.sink.update_config(&mut |config| {
+                        acp_config_sync::apply_mode(config, mode, &available);
+                    });
+                }
+                return;
+            }
+            SessionUpdateKind::AgentMessageChunk(_) | SessionUpdateKind::AgentThoughtChunk(_)
+                if self.muted =>
+            {
+                return;
+            }
+            SessionUpdateKind::ToolCall { tool_call_id }
+            | SessionUpdateKind::ToolCallUpdate { tool_call_id } => {
+                if let Some(entered) = self.plan_calls.observe(tool_call_id, &update.payload) {
+                    let available = view.modes.available(view.options.as_ref());
+                    view.modes.current = entered.then(|| {
+                        acp_modes::offered(&available, &["plan", "architect"])
+                            .unwrap_or_else(|| "plan".to_owned())
+                    });
+                    view.sink.update_config(&mut |config| {
+                        if entered {
+                            config.insert("mode".to_owned(), json!("plan"));
+                        } else if config.get("mode").is_some_and(|mode| mode == "plan") {
+                            config.insert("mode".to_owned(), json!("agent"));
+                        }
+                    });
+                }
+            }
+            _ => {}
+        }
+        map_acp_session_update(update, view.mapper, view.sink, view.terminals);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_mode_tool_calls_are_followed_across_their_updates() {
+        let mut calls = PlanModeCalls::default();
+        let mut step = |id: &str, update: Value| calls.observe(id, &update);
+        let result = |status: &str, text: &str| json!({"status":status, "content":[{"type":"content", "content":{"text":text}}]});
+        assert_eq!(
+            step("a", json!({"title":"EnterPlanMode", "status":"pending"})),
+            None
+        );
+        assert_eq!(step("a", json!({"status":"completed"})), Some(true));
+        assert_eq!(step("b", json!({"title":"ExitPlanMode"})), None);
+        assert_eq!(
+            step("b", result("completed", "Plan mode remains active.")),
+            None
+        );
+        step("c", json!({"kind":"exit_plan_mode"}));
+        assert_eq!(
+            step("c", result("failed", "Plan mode deactivated.")),
+            Some(false)
+        );
+        step("d", json!({"title":"enter_plan_mode"}));
+        assert_eq!(step("d", json!({"status":"failed"})), None);
+    }
+}

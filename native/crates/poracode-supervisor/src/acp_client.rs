@@ -23,7 +23,7 @@
 //! [`SessionUpdateKind::Other`], and an unknown content-block type becomes
 //! [`ContentBlock::Unknown`], so a newer agent payload cannot abort a turn.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
@@ -572,6 +572,9 @@ pub struct NoopHandler;
 
 impl AcpClientHandler for NoopHandler {}
 
+/// A reply read off the wire: its id and outcome.
+type InboundResponse = (Value, Result<Value, String>);
+
 /// A blocking ACP client over a [`Read`]/[`Write`] pair.
 ///
 /// Reads are line-framed. The client serializes its own request ids and
@@ -584,6 +587,8 @@ pub struct AcpClient<R, W> {
     writer: W,
     next_id: u64,
     oob_waiters: crate::json_lines::OobResponseWaiters,
+    /// Command lists that arrived while a request had nobody to hear them.
+    unheard: VecDeque<SessionUpdate>,
 }
 
 impl<R: Read, W: Write> AcpClient<R, W> {
@@ -594,6 +599,7 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             writer,
             next_id: 1,
             oob_waiters: Arc::new(Mutex::new(HashMap::new())),
+            unheard: VecDeque::new(),
         }
     }
 
@@ -955,9 +961,54 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, AcpClientError> {
-        let mut ignore = |_: &SessionUpdate| {};
+        let mut commands = None;
+        let mut keep_commands = |update: &SessionUpdate| {
+            if update.payload["sessionUpdate"] == "available_commands_update" {
+                commands = Some(update.clone());
+            }
+        };
         let mut handler = NoopHandler;
-        self.request_streaming_with_handler(method, params, &mut ignore, &mut handler)
+        let result =
+            self.request_streaming_with_handler(method, params, &mut keep_commands, &mut handler);
+        self.unheard.extend(commands);
+        result
+    }
+
+    /// Whether something is waiting that [`Self::pump_idle`] can handle
+    /// without reading from the transport.
+    pub fn has_buffered_input(&self) -> bool {
+        !self.unheard.is_empty() || self.reader.buffer().contains(&b'\n')
+    }
+
+    /// Handle one line the agent sent while no request was waiting: a session
+    /// update, one of its own requests, or a late reply. It reads one line, so
+    /// call it once there is something to read. False once the agent has
+    /// closed the stream.
+    pub fn pump_idle(
+        &mut self,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<bool, AcpClientError> {
+        use crate::json_lines::ObjectLine;
+        if let Some(update) = self.unheard.pop_front() {
+            on_update(&update);
+            return Ok(true);
+        }
+        let line = crate::json_lines::read_object_line(&mut self.reader, |line, message| {
+            AcpClientError::MalformedJson { line, message }
+        })?;
+        match line {
+            ObjectLine::Object(message) => {
+                if let Some((id, outcome)) = self.serve_inbound(&message, on_update, handler)? {
+                    // Nothing is waiting, so only an out-of-band request can
+                    // still claim its reply.
+                    crate::json_lines::try_deliver_oob_response(&self.oob_waiters, &id, outcome);
+                }
+                Ok(true)
+            }
+            ObjectLine::Skipped => Ok(true),
+            ObjectLine::Closed => Ok(false),
+        }
     }
 
     fn request_streaming_with_handler(
@@ -1000,72 +1051,83 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     ) -> Result<Value, AcpClientError> {
         loop {
             let message = self.read_message()?;
-            let object = message.as_object().ok_or_else(|| {
-                AcpClientError::InvalidMessage("JSON-RPC message must be an object".to_owned())
-            })?;
-            if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-                return Err(AcpClientError::InvalidMessage(
-                    "JSON-RPC message is missing jsonrpc 2.0".to_owned(),
-                ));
-            }
-
-            if let Some(raw_method) = object.get("method") {
-                let method_name = raw_method.as_str().ok_or_else(|| {
-                    AcpClientError::InvalidMessage("JSON-RPC method must be a string".to_owned())
-                })?;
-                if let Some(request_id) = object.get("id") {
-                    // Agent-initiated request: dispatch it to the handler and
-                    // answer with its result or error.
-                    let params = object.get("params").cloned().unwrap_or(Value::Null);
-                    self.dispatch_agent_request(request_id.clone(), method_name, params, handler)?;
-                    continue;
-                }
-                if method_name == "session/update" {
-                    let params = object.get("params").ok_or_else(|| {
-                        AcpClientError::InvalidMessage(
-                            "session/update notification is missing params".to_owned(),
-                        )
-                    })?;
-                    let update = parse_session_update(params)?;
-                    on_update(&update);
-                }
+            let Some((response_id, outcome)) = self.serve_inbound(&message, on_update, handler)?
+            else {
                 continue;
-            }
-
-            let response_id = object.get("id").ok_or_else(|| {
-                AcpClientError::InvalidMessage("JSON-RPC response is missing an id".to_owned())
-            })?;
-            if response_id != id {
+            };
+            if response_id != *id {
                 // Grok can send a synthetic reload reply between prompt turns.
-                if response_id.as_str() == Some("skills-reload") {
-                    continue;
-                }
-                let oob_outcome = if let Some(error) = object.get("error") {
-                    Err(parse_rpc_error(error).to_string())
-                } else {
-                    Ok(object.get("result").cloned().unwrap_or(Value::Null))
-                };
-                if crate::json_lines::try_deliver_oob_response(
-                    &self.oob_waiters,
-                    response_id,
-                    oob_outcome,
-                ) {
+                if response_id.as_str() == Some("skills-reload")
+                    || crate::json_lines::try_deliver_oob_response(
+                        &self.oob_waiters,
+                        &response_id,
+                        outcome,
+                    )
+                {
                     continue;
                 }
                 return Err(AcpClientError::InvalidMessage(format!(
                     "unexpected JSON-RPC response id {response_id}, expected {id}"
                 )));
             }
-            if let Some(error) = object.get("error") {
+            if let Some(error) = message.get("error") {
                 return Err(parse_rpc_error(error));
             }
-            let result = object.get("result").ok_or_else(|| {
+            let result = message.get("result").ok_or_else(|| {
                 AcpClientError::InvalidMessage(
                     "JSON-RPC response carries neither result nor error".to_owned(),
                 )
             })?;
             return Ok(result.clone());
         }
+    }
+
+    /// Serve an agent request or notification. A response is returned to the
+    /// caller as its id and outcome.
+    fn serve_inbound(
+        &mut self,
+        message: &Value,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<Option<InboundResponse>, AcpClientError> {
+        let object = message.as_object().ok_or_else(|| {
+            AcpClientError::InvalidMessage("JSON-RPC message must be an object".to_owned())
+        })?;
+        if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Err(AcpClientError::InvalidMessage(
+                "JSON-RPC message is missing jsonrpc 2.0".to_owned(),
+            ));
+        }
+
+        if let Some(raw_method) = object.get("method") {
+            let method_name = raw_method.as_str().ok_or_else(|| {
+                AcpClientError::InvalidMessage("JSON-RPC method must be a string".to_owned())
+            })?;
+            if let Some(request_id) = object.get("id") {
+                // Agent-initiated request: dispatch it to the handler and
+                // answer with its result or error.
+                let params = object.get("params").cloned().unwrap_or(Value::Null);
+                self.dispatch_agent_request(request_id.clone(), method_name, params, handler)?;
+            } else if method_name == "session/update" {
+                let params = object.get("params").ok_or_else(|| {
+                    AcpClientError::InvalidMessage(
+                        "session/update notification is missing params".to_owned(),
+                    )
+                })?;
+                let update = parse_session_update(params)?;
+                on_update(&update);
+            }
+            return Ok(None);
+        }
+
+        let response_id = object.get("id").ok_or_else(|| {
+            AcpClientError::InvalidMessage("JSON-RPC response is missing an id".to_owned())
+        })?;
+        let outcome = match object.get("error") {
+            Some(error) => Err(parse_rpc_error(error).to_string()),
+            None => Ok(object.get("result").cloned().unwrap_or(Value::Null)),
+        };
+        Ok(Some((response_id.clone(), outcome)))
     }
 
     fn read_message(&mut self) -> Result<Value, AcpClientError> {
@@ -2174,6 +2236,68 @@ mod tests {
         // A client with no way to ask turns the request down.
         assert_eq!(messages[2]["id"], 70);
         assert_eq!(messages[2]["result"], json!({ "action": "decline" }));
+    }
+
+    #[test]
+    fn idle_lines_are_served_one_at_a_time() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": "session-1", "update": {"sessionUpdate": "plan"}}
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "terminal/create",
+                "params": {"sessionId": "session-1"}
+            }),
+            json!({"jsonrpc": "2.0", "id": "late", "result": {}}),
+        ]);
+        let mut updates = 0;
+        let mut handler = FailingHandler;
+        for _ in 0..3 {
+            assert!(
+                client
+                    .pump_idle(&mut |_| updates += 1, &mut handler)
+                    .expect("idle line")
+            );
+        }
+        assert_eq!(updates, 1);
+        assert_eq!(written_messages(client.writer())[0]["id"], 9);
+        assert!(
+            !client
+                .pump_idle(&mut |_| {}, &mut handler)
+                .expect("closed stream")
+        );
+    }
+
+    #[test]
+    fn commands_sent_while_the_session_opens_are_kept() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": "session-1", "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{"name": "init"}]
+                }}
+            }),
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"sessionId": "session-1"}}),
+        ]);
+        client
+            .session_new_outcome("/work", &[])
+            .expect("session/new");
+        assert!(client.has_buffered_input());
+        let mut heard = Vec::new();
+        client
+            .pump_idle(
+                &mut |update| heard.push(update.payload.clone()),
+                &mut NoopHandler,
+            )
+            .expect("kept update");
+        assert_eq!(heard[0]["availableCommands"][0]["name"], "init");
+        assert!(!client.has_buffered_input());
     }
 
     #[test]

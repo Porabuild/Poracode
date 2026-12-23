@@ -426,6 +426,11 @@ impl AcpTerminalRegistry {
         lock_unpoisoned(&self.state).released.clear();
     }
 
+    /// Whether the session is being closed by the host.
+    pub(super) fn is_closed(&self) -> bool {
+        lock_unpoisoned(&self.state).closed
+    }
+
     pub(super) fn close_all(&self) {
         let drained: Vec<_> = {
             let mut state = lock_unpoisoned(&self.state);

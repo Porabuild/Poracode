@@ -90,7 +90,9 @@ use codex_voice_transcript::CodexVoiceTranscript;
 
 pub(crate) mod account_support;
 mod acp;
+mod acp_activity;
 mod acp_config_options;
+mod acp_config_sync;
 mod acp_content;
 mod acp_errors;
 mod acp_paths;
@@ -487,6 +489,12 @@ pub trait ProviderEventSink: Send + Sync {
 
     /// The session controls the live agent advertises.
     fn on_session_config_options(&self, _options: Value) {}
+
+    /// The slash commands the live agent advertises.
+    fn on_slash_commands(&self, _commands: Value) {}
+
+    /// The agent changed its own settings; `change` edits the thread config.
+    fn update_config(&self, _change: &mut dyn FnMut(&mut serde_json::Map<String, Value>)) {}
 
     /// Notify host session registry of an explicit status/attention change.
     fn on_status_change(&self, _status: ThreadStatus, _attention: ThreadAttention) {}

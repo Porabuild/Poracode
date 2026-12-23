@@ -59,13 +59,15 @@ Existing extension points built on the same pattern:
   picker never parses vendor pricing formats.
 
 Terminal launches compose a `TerminalProvider` per provider
-(`providers/terminal/<kind>.rs`). ACP mode mapping (`ModeProfile`) and MCP
-quirks (`McpAssumption`) are registered in `providers/acp_profiles.rs`.
+(`providers/terminal/<kind>.rs`). ACP mode mapping (`ModeProfile`), MCP quirks
+(`McpAssumption`), the native select behind the fast toggle (`fast_binding`) and
+non-standard sign-in errors (`sign_in_check`) are registered in
+`providers/acp_profiles.rs`.
 
 Gap: the Node ACP hooks (`AcpSessionBehavior`, `AcpTextStreamExtension`, the
 `acp*` transforms, turn-context and steer-context delivery, prompt-steering
 profiles, dropped-session recovery) were deleted with the Node supervisor, and
-the Rust host has no general form of them beyond the two above. Check the
+the Rust host has no general form of them beyond the ones above. Check the
 provider module before relying on a behavior one of them used to provide.
 
 If none of the three fits, add a new hook with a capability-shaped name and

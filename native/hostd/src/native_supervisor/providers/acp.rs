@@ -555,6 +555,27 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         client.session_prompt_reply(steer_id, on_update, handler)
     }
 
+    pub(super) fn has_buffered_input(&mut self) -> bool {
+        match self {
+            Self::Generic(client) => client.has_buffered_input(),
+            Self::Antigravity(client) => client.acp_mut().has_buffered_input(),
+            Self::Grok(client) => client.acp_mut().has_buffered_input(),
+        }
+    }
+
+    pub(super) fn pump_idle(
+        &mut self,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<bool, AcpClientError> {
+        let client = match self {
+            Self::Generic(client) => client,
+            Self::Antigravity(client) => client.acp_mut(),
+            Self::Grok(client) => client.acp_mut(),
+        };
+        client.pump_idle(on_update, handler)
+    }
+
     /// Selects a mode through its config option when the agent has one.
     /// Returns the refreshed options in that case.
     pub(super) fn set_mode(
@@ -605,6 +626,8 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
 pub(super) struct AcpDispatch {
     pub(super) queued: BTreeSet<String>,
     pub(super) running: Option<String>,
+    /// A turn the agent started itself, with no prompt in flight.
+    pub(super) self_started: Option<String>,
 }
 
 impl AcpDispatch {
@@ -618,7 +641,7 @@ impl AcpDispatch {
 
     pub(super) fn cancel(&mut self, turn_id: &str) -> bool {
         self.queued.remove(turn_id);
-        self.running.as_deref() == Some(turn_id)
+        self.running.as_deref() == Some(turn_id) || self.self_started.as_deref() == Some(turn_id)
     }
 }
 
@@ -799,13 +822,6 @@ pub(super) fn open_acp_session(
         return Err(error);
     }
     sink.on_session_ref(&acp_session_id);
-    let fast_binding = acp_profiles::fast_binding(manifest.map_or(&config.provider_id, |m| &m.id));
-    let publish_controls = move |sink: &dyn ProviderEventSink, options: Option<&Value>| {
-        if let Some(inventory) = acp_config_options::inventory(options, fast_binding) {
-            sink.on_session_config_options(inventory);
-        }
-    };
-    publish_controls(sink.as_ref(), opened.config_options.as_ref());
     let deepseek_approval = config.approval_mode.clone();
     let mode_profile = manifest.map_or(acp_modes::STANDARD, |m| acp_profiles::modes(&m.id));
     let mut session_modes =
@@ -815,6 +831,16 @@ pub(super) fn open_acp_session(
     let mut active_selection = acp_selection::Selection::from_session(config);
     let model_id = manifest
         .and_then(|m| super::super::detection::providers::acp_providers::session_model_id(&m.id));
+    let mut activity = acp_activity::SessionActivity::new(
+        acp_config_sync::ConfigBindings {
+            fast: acp_profiles::fast_binding(manifest.map_or(&config.provider_id, |m| &m.id)),
+            // These agents advertise one value per model and effort pair.
+            model: (lane != RuntimeLane::AntigravityAcp)
+                .then(|| model_id.unwrap_or(str::trim as fn(&str) -> &str)),
+        },
+        config.resume_session_id.is_some(),
+    );
+    activity.publish_controls(sink.as_ref(), acp_options.as_ref());
     let initial_model = config.model.clone();
     let initial_effort = config.reasoning_effort.clone();
     let launch_model = lane == RuntimeLane::GrokAcp
@@ -856,6 +882,9 @@ pub(super) fn open_acp_session(
     );
 
     let (tx, rx) = mpsc::channel::<WorkerCommand>();
+    let pipe_core = Arc::clone(&writer_for_handle.core);
+    let pipe_pending = install_pipe_wake(&pipe_core, tx.clone());
+    let pipe_tx = tx.clone();
     let exited_emitted = Arc::new(AtomicBool::new(false));
     let cancel_requested = Arc::new(AtomicBool::new(false));
 
@@ -873,11 +902,48 @@ pub(super) fn open_acp_session(
     );
     let worker_steers = Arc::clone(&steers);
     let worker_broker = Arc::clone(&broker);
+    let worker_cancelled = Arc::clone(&cancel_requested);
     let worker = thread::Builder::new()
         .name(format!("provider-acp-{}", config.thread_id))
         .spawn(move || {
             let mut exit_reason: Option<String> = None;
-            while let Ok(cmd) = rx.recv() {
+            loop {
+                if backend.has_buffered_input() || pipe_has_data(&pipe_core) {
+                    wake_pipe_worker(&pipe_tx, &pipe_pending);
+                }
+                let cmd = match activity.quiet_at {
+                    Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now()))
+                    {
+                        Ok(cmd) => cmd,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            // A silent build or test is still the agent working.
+                            let in_command = mapper
+                                .acp_tools
+                                .values()
+                                .any(|(item_type, _)| *item_type == "command_execution");
+                            if in_command {
+                                activity.keep_open();
+                            } else {
+                                activity.quiet_at = None;
+                                if let Some(turn) =
+                                    lock_unpoisoned(&worker_gate).self_started.take()
+                                {
+                                    mapper.emit_turn_completed(
+                                        worker_sink.as_ref(),
+                                        &turn,
+                                        "completed",
+                                    );
+                                }
+                            }
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    },
+                    None => match rx.recv() {
+                        Ok(cmd) => cmd,
+                        Err(_) => break,
+                    },
+                };
                 match cmd {
                     WorkerCommand::Prompt {
                         turn_id,
@@ -886,6 +952,38 @@ pub(super) fn open_acp_session(
                         turn_config,
                         ..
                     } => {
+                        // What the agent already said belongs before this turn.
+                        for _ in 0..1024 {
+                            if !(backend.has_buffered_input() || pipe_has_data(&pipe_core)) {
+                                break;
+                            }
+                            let mut on_update = |update: &SessionUpdate| {
+                                activity.apply(
+                                    update,
+                                    acp_activity::SessionView {
+                                        modes: &mut session_modes,
+                                        options: &mut acp_options,
+                                        mapper: &mut mapper,
+                                        sink: worker_sink.as_ref(),
+                                        terminals: &worker_terminals,
+                                    },
+                                );
+                            };
+                            // A lost agent is reported by the prompt below.
+                            if !matches!(backend.pump_idle(&mut on_update, &mut handler), Ok(true))
+                            {
+                                break;
+                            }
+                        }
+                        activity.end_replay();
+                        activity.quiet_at = None;
+                        activity.muted = false;
+                        // A steer can adopt the self-started turn's own id.
+                        if let Some(turn) = lock_unpoisoned(&worker_gate).self_started.take()
+                            && turn != turn_id
+                        {
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn, "completed");
+                        }
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         let model = turn_config
                             .as_deref()
@@ -1000,7 +1098,7 @@ pub(super) fn open_acp_session(
                                         }),
                                     )
                                 };
-                            publish_controls(worker_sink.as_ref(), acp_options.as_ref());
+                            activity.publish_controls(worker_sink.as_ref(), acp_options.as_ref());
                             if let Err(error) = selection_result {
                                 // The model may already have changed before the effort failed.
                                 selected_model = None;
@@ -1040,24 +1138,15 @@ pub(super) fn open_acp_session(
                         let mut dispatch = Some(gate);
                         let mut on_sent = || drop(dispatch.take());
                         let mut on_update = |update: &SessionUpdate| {
-                            if update.kind
-                                == SessionUpdateKind::Other("current_mode_update".to_owned())
-                                && let Some(mode) = update.payload["currentModeId"].as_str()
-                            {
-                                session_modes.current = Some(mode.to_owned());
-                            }
-                            if update.kind
-                                == SessionUpdateKind::Other("config_option_update".to_owned())
-                                && update.payload["configOptions"].is_array()
-                            {
-                                acp_options = Some(update.payload["configOptions"].clone());
-                                publish_controls(worker_sink.as_ref(), acp_options.as_ref());
-                            }
-                            map_acp_session_update(
+                            activity.apply(
                                 update,
-                                &mut mapper,
-                                worker_sink.as_ref(),
-                                &worker_terminals,
+                                acp_activity::SessionView {
+                                    modes: &mut session_modes,
+                                    options: &mut acp_options,
+                                    mapper: &mut mapper,
+                                    sink: worker_sink.as_ref(),
+                                    terminals: &worker_terminals,
+                                },
                             );
                         };
                         let content = acp_content::prompt_blocks(
@@ -1085,6 +1174,7 @@ pub(super) fn open_acp_session(
                         match result {
                             Ok(resp) => {
                                 let state = acp_stop_reason_to_turn_state(&resp.stop_reason);
+                                activity.muted = matches!(state, "cancelled" | "interrupted");
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
                             }
                             Err(err) => {
@@ -1113,7 +1203,61 @@ pub(super) fn open_acp_session(
                     WorkerCommand::Rollback { reply, .. } => {
                         let _ = reply.send(Err("ACP rollback is unsupported.".to_owned()));
                     }
-                    WorkerCommand::PipeReady => {}
+                    WorkerCommand::PipeReady => {
+                        pipe_pending.store(false, Ordering::Release);
+                        let stopped = worker_cancelled.load(Ordering::Acquire);
+                        if stopped
+                            && let Some(turn) = lock_unpoisoned(&worker_gate).self_started.take()
+                        {
+                            activity.quiet_at = None;
+                            activity.muted = true;
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn, "cancelled");
+                        }
+                        if !backend.has_buffered_input() && !pipe_has_data(&pipe_core) {
+                            continue;
+                        }
+                        let mut on_update = |update: &SessionUpdate| {
+                            let idle = lock_unpoisoned(&worker_gate).self_started.is_none();
+                            let works = activity.starts_turn(update);
+                            if works && idle {
+                                let turn = format!("turn-{}", Uuid::new_v4());
+                                worker_cancelled.store(false, Ordering::Release);
+                                lock_unpoisoned(&worker_gate).self_started = Some(turn.clone());
+                                mapper.emit_turn_started(worker_sink.as_ref(), &turn);
+                            }
+                            if works {
+                                activity.keep_open();
+                            }
+                            activity.apply(
+                                update,
+                                acp_activity::SessionView {
+                                    modes: &mut session_modes,
+                                    options: &mut acp_options,
+                                    mapper: &mut mapper,
+                                    sink: worker_sink.as_ref(),
+                                    terminals: &worker_terminals,
+                                },
+                            );
+                        };
+                        match backend.pump_idle(&mut on_update, &mut handler) {
+                            Ok(true) => {}
+                            // A stream the host is closing is not a failure.
+                            Ok(false) => {
+                                exit_reason = (!worker_terminals.is_closed())
+                                    .then(|| AcpClientError::Closed.to_string());
+                                break;
+                            }
+                            Err(error @ AcpClientError::Io(_)) => {
+                                exit_reason =
+                                    (!worker_terminals.is_closed()).then(|| error.to_string());
+                                break;
+                            }
+                            // One bad message does not end the session.
+                            Err(error) => {
+                                eprintln!("[acp] ignored a message between turns: {error}")
+                            }
+                        }
+                    }
                     WorkerCommand::HydrateGoal { .. } | WorkerCommand::Close => {
                         backend.close_session(&worker_sid);
                         break;

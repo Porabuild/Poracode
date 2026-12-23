@@ -106,27 +106,48 @@ fn read_message_with_limit<E: From<io::Error>>(
 pub(super) fn read_object_message<E: From<io::Error>>(
     reader: &mut impl BufRead,
     closed: E,
-    malformed: impl FnOnce(String, String) -> E,
+    mut malformed: impl FnMut(String, String) -> E,
 ) -> Result<Value, E> {
-    let mut line = Vec::new();
     loop {
-        line.clear();
-        let eof = read_bounded_line(reader, &mut line, MAX_JSON_LINE_BYTES)?;
-        let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
-        if String::from_utf8_lossy(&line)
-            .trim_start_matches(blank)
-            .starts_with('{')
-        {
-            let text = std::str::from_utf8(&line)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
-                .trim_matches(blank);
-            return serde_json::from_str(text)
-                .map_err(|error| malformed(text.to_owned(), error.to_string()));
-        }
-        if eof {
-            return Err(closed);
+        match read_object_line(reader, &mut malformed)? {
+            ObjectLine::Object(message) => return Ok(message),
+            ObjectLine::Skipped => {}
+            ObjectLine::Closed => return Err(closed),
         }
     }
+}
+
+pub(super) enum ObjectLine {
+    Object(Value),
+    Skipped,
+    Closed,
+}
+
+/// Read exactly one line, so a reader that knows only one is waiting never
+/// blocks for a second.
+pub(super) fn read_object_line<E: From<io::Error>>(
+    reader: &mut impl BufRead,
+    malformed: impl FnOnce(String, String) -> E,
+) -> Result<ObjectLine, E> {
+    let mut line = Vec::new();
+    let eof = read_bounded_line(reader, &mut line, MAX_JSON_LINE_BYTES)?;
+    let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+    if String::from_utf8_lossy(&line)
+        .trim_start_matches(blank)
+        .starts_with('{')
+    {
+        let text = std::str::from_utf8(&line)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+            .trim_matches(blank);
+        return serde_json::from_str(text)
+            .map(ObjectLine::Object)
+            .map_err(|error| malformed(text.to_owned(), error.to_string()));
+    }
+    Ok(if eof {
+        ObjectLine::Closed
+    } else {
+        ObjectLine::Skipped
+    })
 }
 
 pub(super) fn read_bounded_line(

@@ -8,6 +8,29 @@ pub(super) struct SessionProviderSink {
     pub(super) generation: ExecutionGeneration,
 }
 
+impl SessionProviderSink {
+    /// Publish the thread state when `change` altered this live session.
+    fn publish_change(&self, change: impl FnOnce(&mut LiveThreadSession) -> bool) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let state_event = {
+            let mut guard = lock_unpoisoned(&inner.state);
+            let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
+                return;
+            };
+            if session.generation != self.generation
+                || session.persistence_failed
+                || !change(session)
+            {
+                return;
+            }
+            session.thread_state_event(false)
+        };
+        inner.publish_thread_state(&state_event);
+    }
+}
+
 impl ProviderEventSink for SessionProviderSink {
     fn on_voice_event(&self, mut event: Value) {
         let Some(inner) = self.inner.upgrade() else {
@@ -245,24 +268,38 @@ impl ProviderEventSink for SessionProviderSink {
     }
 
     fn on_session_config_options(&self, options: Value) {
-        let Some(inner) = self.inner.upgrade() else {
-            return;
-        };
-        let state_event = {
-            let mut guard = lock_unpoisoned(&inner.state);
-            let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
-                return;
-            };
-            if session.generation != self.generation
-                || session.persistence_failed
-                || session.session_config_options.as_ref() == Some(&options)
-            {
-                return;
+        self.publish_change(|session| {
+            if session.session_config_options.as_ref() == Some(&options) {
+                return false;
             }
             session.session_config_options = Some(options);
-            session.thread_state_event(false)
-        };
-        inner.publish_thread_state(&state_event);
+            true
+        });
+    }
+
+    fn on_slash_commands(&self, commands: Value) {
+        self.publish_change(|session| {
+            if session.slash_commands.as_ref() == Some(&commands) {
+                return false;
+            }
+            session.slash_commands = Some(commands);
+            true
+        });
+    }
+
+    fn update_config(&self, change: &mut dyn FnMut(&mut serde_json::Map<String, Value>)) {
+        self.publish_change(|session| {
+            let Some(config) = session.config.as_object() else {
+                return false;
+            };
+            let mut next = config.clone();
+            change(&mut next);
+            if next == *config {
+                return false;
+            }
+            session.config = Value::Object(next);
+            true
+        });
     }
 
     fn on_status_change(&self, status: ThreadStatus, attention: ThreadAttention) {

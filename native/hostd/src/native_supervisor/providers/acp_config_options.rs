@@ -138,18 +138,18 @@ fn is_thinking_toggle(option: &Value) -> bool {
     marked_toggle_only(&option["_meta"]) || boolean_pair(option)
 }
 
-/// Whether a toggle names which of its two values turns thinking on.
-fn resolves_toggle(option: &Value) -> bool {
+/// The values of a thinking toggle that turn it off and on, when it says.
+pub(super) fn toggle_values(option: &Value) -> Option<(&Value, &Value)> {
     if !is_thinking_toggle(option) {
-        return false;
+        return None;
     }
     let mut entries = Vec::new();
     rows(&option["options"], None, &mut entries);
     entries.retain(|(entry, _)| non_empty(&entry["value"]).is_some());
     if entries.len() != 2 || entries[0].0["value"] == entries[1].0["value"] {
-        return false;
+        return None;
     }
-    let names = |words: &[&str]| {
+    let named = |words: &[&str]| -> Option<&Value> {
         let found: Vec<_> = entries
             .iter()
             .filter(|(entry, _)| {
@@ -162,13 +162,16 @@ fn resolves_toggle(option: &Value) -> bool {
                             .any(|word| words.contains(&word))
                     })
             })
-            .map(|(entry, _)| &entry["value"])
+            .map(|(entry, _)| -> &Value { &entry["value"] })
             .collect();
         (found.len() == 1).then(|| found[0])
     };
-    let off = names(&["none", "off", "false", "disabled", "disable", "no"]);
-    let on = names(&["default", "on", "true", "enabled", "enable", "yes"]);
-    matches!((off, on), (Some(off), Some(on)) if off != on)
+    let off = named(&["none", "off", "false", "disabled", "disable", "no"]);
+    let on = named(&["default", "on", "true", "enabled", "enable", "yes"]);
+    match (off, on) {
+        (Some(off), Some(on)) if off != on => Some((off, on)),
+        _ => None,
+    }
 }
 
 fn is_context_size(value: &str) -> bool {
@@ -208,14 +211,14 @@ fn roles(options: &[Value], fast: Option<FastBinding>) -> HashMap<&str, &'static
     };
     match effort {
         Some(option) if !is_thinking_toggle(option) => tag(effort, "effort"),
-        Some(option) if resolves_toggle(option) => tag(effort, "thinking"),
+        Some(option) if toggle_values(option).is_some() => tag(effort, "thinking"),
         _ => {}
     }
     let toggle = thought
         .iter()
         .copied()
         .find(|o| is_thinking_toggle(o) && effort.is_none_or(|effort| effort["id"] != o["id"]));
-    if toggle.is_some_and(resolves_toggle) {
+    if toggle.and_then(toggle_values).is_some() {
         tag(toggle, "thinking");
     }
     tag(selects().find(|o| o["category"] == "mode"), "mode");

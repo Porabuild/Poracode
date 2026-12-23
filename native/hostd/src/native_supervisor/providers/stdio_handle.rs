@@ -218,6 +218,13 @@ impl ProviderSessionHandle for StdioSessionHandle {
         if turn_id.trim().is_empty() || prompt.trim().is_empty() {
             return Err("turn_id and prompt must not be empty".to_owned());
         }
+        // Steering a turn the agent started itself is an ordinary prompt.
+        let self_started = self.acp_dispatch.as_deref().is_some_and(|dispatch| {
+            lock_unpoisoned(dispatch).self_started.as_deref() == Some(turn_id)
+        });
+        if self_started {
+            return self.start_segmented_turn(turn_id, prompt, config, segments);
+        }
         let steer_fn = self
             .steer_fn
             .as_ref()
@@ -295,6 +302,12 @@ impl ProviderSessionHandle for StdioSessionHandle {
             active_turn.as_deref(),
         );
         drop(dispatch);
+        // A self-started turn has no prompt to return, so the worker is told.
+        if self.acp_dispatch.is_some()
+            && let Some(tx) = lock_unpoisoned(&self.tx).as_ref()
+        {
+            let _ = tx.send(WorkerCommand::PipeReady);
+        }
         if let Some(terminals) = terminals {
             // Keep each handle until release so a failed enqueue can be retried.
             for term in terminals {
