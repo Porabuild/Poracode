@@ -418,3 +418,22 @@ fn a_pull_request_first_seen_merged_finishes_nothing() {
     let thread = host.svc.db.execute_op("read_thread", &json!({ "id": "t" }));
     assert_ne!(thread.expect("thread")["done"], true);
 }
+
+#[test]
+fn an_agents_forge_change_rereads_the_checkout_and_the_project_list() {
+    let host = host();
+    host.svc.watch_git_read();
+    host.svc.events.publish(json!({
+        "type": "remote-forge-activity", "projectId": "p", "threadId": "t",
+        "worktreePath": WORKTREE, "action": "push"
+    }));
+    host.work(0);
+
+    let calls = host.calls();
+    assert_eq!(count(&calls, "getGitStatus"), 1);
+    assert_eq!(count(&calls, "gitFetch"), 0);
+    let target = host.entry("targets", "target", &["p", WORKTREE]);
+    assert!(target["pullRequestKey"].is_string());
+    let list = host.entry("projectPullRequestLists", "project", &["p"]);
+    assert_eq!(list["viewerLogin"], "me");
+}

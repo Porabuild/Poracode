@@ -62,7 +62,6 @@ pub(crate) use schedule_service::ScheduleError;
 
 pub use control::*;
 use forge_activity::spawn_forge_activity_observer;
-pub use git_state::*;
 use housekeeping::*;
 use memory_capture::*;
 use pr_watch::*;

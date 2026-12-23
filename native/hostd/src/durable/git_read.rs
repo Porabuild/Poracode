@@ -189,8 +189,8 @@ impl DurableServices {
         })
     }
 
-    /// Follow what clients ask for, when agent turns end and what changes the
-    /// summaries.
+    /// Follow what clients ask for, when agent turns end, what agents change
+    /// on a forge and what changes the summaries.
     fn watch_git_read(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         self.events.on_git_interests(Box::new(move |interests| {
@@ -214,6 +214,7 @@ impl DurableServices {
             };
             match event["type"].as_str() {
                 Some("thread-state") => svc.observe_git_turn(event, svc.git_read.now()),
+                Some("remote-forge-activity") => svc.observe_git_forge_activity(event),
                 Some("remote-threads-changed" | "remote-projects-changed") => {
                     svc.observe_git_threads(svc.git_read.now());
                 }
@@ -241,6 +242,21 @@ impl DurableServices {
             state
                 .turns
                 .observe(thread, active, status == "launching", now);
+        });
+    }
+
+    /// An agent pushed or changed a pull request: read its checkout and the
+    /// project's list again, whoever is watching. The event names only the last
+    /// action of a burst, so both are read for any of them.
+    fn observe_git_forge_activity(&self, event: &Value) {
+        let Some(project) = event["projectId"].as_str() else {
+            return;
+        };
+        let path = event["worktreePath"].as_str().map(str::to_owned);
+        self.git_read.change(|state| {
+            let work = state.work(project);
+            work.list = true;
+            work.targets.entry(path).or_default().details = true;
         });
     }
 
