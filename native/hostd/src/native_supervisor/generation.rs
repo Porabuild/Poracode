@@ -8,7 +8,7 @@
 //! - `judgeExperimentSnapshot`, `cancelJudgeExperiment`
 //!
 //! Delegates provider-agnostic one-shot execution to
-//! [`super::providers::ProviderExecutor::run_one_shot`] with bounded
+//! `ProviderExecutor::run_one_shot` with bounded
 //! concurrency, progressive prompt fallback, and per-operation cancellation
 //! flags.
 

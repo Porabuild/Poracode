@@ -1,7 +1,7 @@
 //! Where provider probes run: on this host, or inside one WSL distribution.
 //!
 //! A probe reads files and variables and starts the agent's CLI. Inside
-//! [`run_in`] all of these mean the distribution's, so one probe implementation
+//! `run_in` all of these mean the distribution's, so one probe implementation
 //! serves both.
 
 use std::cell::RefCell;
