@@ -606,6 +606,10 @@ fn reply_timeout(method: &str) -> Duration {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
+pub(crate) mod fake;
+
+#[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;

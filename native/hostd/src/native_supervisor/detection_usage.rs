@@ -1890,18 +1890,7 @@ impl DetectionUsageService {
     }
 
     fn wsl_project_distros(&self) -> Vec<String> {
-        let projects = self.db.execute_op("read_projects", &json!({}));
-        projects
-            .ok()
-            .as_ref()
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|project| project["disabled"] != true)
-            .filter(|project| project["location"]["kind"] == "wsl")
-            .filter_map(|project| project["location"]["distro"].as_str())
-            .map(str::to_owned)
-            .collect()
+        self.db.enabled_wsl_distros().unwrap_or_default()
     }
 
     fn install_acp_registry_agent(&self, params: &Value) -> Result<Value, String> {

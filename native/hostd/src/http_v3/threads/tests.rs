@@ -1544,3 +1544,26 @@ fn only_a_thread_started_without_a_title_gets_one_generated() {
         .unwrap();
     assert_eq!(method, "getAgentStatuses");
 }
+
+#[test]
+fn a_title_drops_the_command_its_agent_declares_wherever_the_agent_runs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let (bridge, _requests) = crate::supervisor_bridge::fake::supervisor(|_, _| {
+        let row = |command: &str| json!([{"kind":"sample", "capabilities":{"threadTitleCommands":[{"command":command}]}}]);
+        Ok(json!({"windows":row("goal"), "wsl":row("plan")}))
+    });
+    let mut ctx = crate::http_v3::tests::test_ctx(&db, &auth, &events);
+    ctx.supervisor_bridge = Some(&bridge);
+    let title = |location: Value, prompt: &str| {
+        super::start::derived_title(&ctx, &json!("sample"), &location, &json!({"prompt":prompt}))
+    };
+    let host = json!({"kind":"posix", "path":"/work"});
+    let wsl = json!({"kind":"wsl", "distro":"Ubuntu", "linuxPath":"/work"});
+    assert_eq!(title(host.clone(), "/goal ship it"), "ship it");
+    assert_eq!(title(host, "/plan ship it"), "/plan ship it");
+    assert_eq!(title(wsl.clone(), "/plan ship it"), "ship it");
+    assert_eq!(title(wsl, "/goal ship it"), "/goal ship it");
+}

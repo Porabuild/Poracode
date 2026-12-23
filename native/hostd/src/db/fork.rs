@@ -49,7 +49,7 @@ impl EmbeddedDb {
         }
         let database =
             |error: poracode_hostdb_writer::writer::OpError| ForkThreadError::Db(error.message);
-        let (plan, attachments) = {
+        let plan = {
             let conn = self.lock();
             self.drain_states(&conn, true)
                 .map_err(ForkThreadError::Db)?;
@@ -57,12 +57,9 @@ impl EmbeddedDb {
             if let Some(reason) = plan.as_str() {
                 return Err(refusal(&conn, reason, &request));
             }
-            let attachments = conn
-                .path()
-                .and_then(|path| Path::new(path).parent())
-                .map(|data| data.join("attachments"));
-            (plan, attachments)
+            plan
         };
+        let attachments = self.data_dir.as_ref().map(|data| data.join("attachments"));
         request["copies"] = copy_attachments(attachments, thread_id, &plan["attachments"])?;
         // The commit refuses when the source moved on while files were copied.
         request["proof"] = plan["proof"].clone();

@@ -4,7 +4,7 @@ use super::*;
 use crate::auth::OPERATOR_SCOPES;
 use std::collections::HashSet;
 
-fn test_ctx<'a>(
+pub(super) fn test_ctx<'a>(
     db: &'a EmbeddedDb,
     auth: &'a AuthStore,
     events: &'a EventBus,
@@ -85,6 +85,83 @@ fn untrusted_launch_overrides_are_rejected_at_each_launch_boundary() {
         "startThread",
         &json!({"threadId":"t","config":{"env":{"SAFE":"value"}}}),
     ));
+}
+
+#[test]
+fn agents_in_a_projects_distribution_are_listed_with_their_commands_on_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = EventBus::new();
+    for (id, distro, disabled) in [
+        ("a", "Ubuntu", false),
+        ("b", "Ubuntu", false),
+        ("c", "Debian", true),
+    ] {
+        db.upsert_project(
+            &json!({"id":id, "name":id, "disabled":disabled,
+                "location":{"kind":"wsl", "distro":distro, "linuxPath":"/work",
+                    "uncPath":format!(r"\\wsl.localhost\{distro}\work")},
+                "createdAt":"2026-01-01T00:00:00.000Z"}),
+            0,
+            &events,
+        )
+        .expect("project");
+    }
+    let row = |kind: &str, command: &str| json!({"kind":kind, "capabilities":{"fast":true, "slashCommands":[{"name":command}]}});
+    let statuses = json!({"windows":[row("one", "here")], "wsl":[row("two", "there")],
+        "fromCache":true});
+    let (bridge, requests) =
+        crate::supervisor_bridge::fake::supervisor(move |_, _| Ok(statuses.clone()));
+    let mut ctx = test_ctx(&db, &auth, &events);
+    ctx.supervisor_bridge = Some(&bridge);
+    let token = mint_token(&auth, &OPERATOR_SCOPES);
+    let headers = [
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    let get = |path: &str, query: &[(String, String)]| {
+        let response = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path,
+                query,
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("route");
+        let body: Value = serde_json::from_slice(&response.body).expect("json");
+        (response.status, body)
+    };
+
+    let (status, all) = get("/api/agent-statuses", &[]);
+    assert_eq!(status, 200);
+    let command = &all["wsl"][0]["capabilities"]["slashCommands"][0];
+    assert_eq!(command["name"], "there");
+    let omit = [("slashCommands".to_owned(), "0".to_owned())];
+    let (_, slim) = get("/api/agent-statuses", &omit);
+    for environment in ["windows", "wsl"] {
+        let capabilities = &slim[environment][0]["capabilities"];
+        assert_eq!(*capabilities, json!({"fast":true}), "{environment}");
+    }
+    assert_eq!(
+        get("/api/agents/two/slash-commands", &[]),
+        (200, json!({"kind":"two", "commands":[{"name":"there"}]}))
+    );
+    let (status, missing) = get("/api/agents/three/slash-commands", &[]);
+    assert_eq!(status, 404, "{missing}");
+    // Detection looks only into the distributions it is given.
+    let asked: Vec<_> = requests.try_iter().collect();
+    assert_eq!(asked.len(), 4);
+    for (method, payload) in asked {
+        assert_eq!(method, "getAgentStatuses");
+        assert_eq!(payload, json!({"wslDistros":["Ubuntu"]}));
+    }
 }
 
 #[test]

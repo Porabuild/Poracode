@@ -1726,14 +1726,25 @@ fn fork_uses_pending_source_configuration() {
 #[test]
 fn a_fork_takes_the_settled_prefix_of_an_idle_chat_with_its_own_files() {
     let dir = tempfile::tempdir().expect("fixture");
-    let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
+    let stored = dir.path().join("stored");
+    std::fs::create_dir(&stored).expect("data folder");
+    // Stored paths are spelled the way the host was started, here through a link.
+    #[cfg(unix)]
+    let data = {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&stored, &link).expect("linked data folder");
+        link
+    };
+    #[cfg(not(unix))]
+    let data = stored;
+    let db = EmbeddedDb::open(&data.join("host.sqlite")).expect("open");
     db.lock().execute_batch("
             INSERT INTO projects(id,name,location_kind,location_path,created_at)
               VALUES ('p','test','posix','/tmp','2026-01-01');
             INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,presentation_mode,created_at,updated_at)
               VALUES ('source','p','Source','test','{}','working','none','gui','2026-01-01','2026-01-01');
         ").expect("seed");
-    let attached = dir.path().join("attachments").join("source");
+    let attached = data.join("attachments").join("source");
     std::fs::create_dir_all(&attached).expect("folder");
     let image = attached.join("shot.png");
     std::fs::write(&image, b"pixels").expect("image");
@@ -1808,7 +1819,7 @@ fn a_fork_takes_the_settled_prefix_of_an_idle_chat_with_its_own_files() {
     let copy = std::path::PathBuf::from(content[0]["path"].as_str().expect("copy"));
     assert_eq!(
         copy.parent(),
-        Some(dir.path().join("attachments").join("fork").as_path())
+        Some(data.join("attachments").join("fork").as_path())
     );
     assert_eq!(std::fs::read(&copy).expect("copied"), b"pixels");
     assert_ne!(content[0]["dataUrl"], "poracode-local://local/old");

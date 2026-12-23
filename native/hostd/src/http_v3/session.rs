@@ -12,7 +12,6 @@ use crate::app_controls::{
 use crate::auth::{AuthenticatedSession, OPERATOR_SCOPES};
 use crate::db::{EmbeddedDb, ProjectMcpEditError, ProjectNotesSave};
 use crate::host_memory::MemorySettings;
-use crate::http::launch_plan_json;
 use crate::managed_upload::{MAX_CHUNK_BYTES, MAX_PARALLEL_CHUNKS, MAX_UPLOAD_BYTES};
 use poracode_hostdb_writer::writer::now_iso;
 
@@ -845,8 +844,8 @@ fn normalize_agent_statuses_response(val: Value, omit_slash: bool) -> Value {
         let mut items = entry.and_then(Value::as_array).cloned().unwrap_or_default();
         if omit_slash {
             for item in &mut items {
-                if let Some(item_obj) = item.as_object_mut() {
-                    item_obj.remove("slashCommands");
+                if let Some(capabilities) = item["capabilities"].as_object_mut() {
+                    capabilities.remove("slashCommands");
                 }
             }
         }
@@ -875,14 +874,21 @@ fn normalize_agent_statuses_response(val: Value, omit_slash: bool) -> Value {
     Value::Object(out)
 }
 
+/// The host's agents, with those of every distribution a project lives in.
+/// Detection looks inside a distribution only once it is named here.
+fn agent_statuses(ctx: &V3DispatchContext<'_>) -> Option<Result<Value, V3Response>> {
+    let distros = match ctx.db.map(EmbeddedDb::enabled_wsl_distros).transpose() {
+        Ok(distros) => distros.unwrap_or_default(),
+        Err(error) => return Some(Err(V3Response::error(500, "database_error", &error))),
+    };
+    ctx.call_supervisor_opt("getAgentStatuses", json!({ "wslDistros": distros }))
+}
+
 fn handle_agent_statuses(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let omit_slash = req
         .query_param("slashCommands")
         .is_some_and(|v| v == "0" || v == "false");
-    if let Some(res) = ctx.call_supervisor_opt(
-        "getAgentStatuses",
-        json!({ "omitSlashCommands": omit_slash }),
-    ) {
+    if let Some(res) = agent_statuses(ctx) {
         return match res {
             Ok(val) => V3Response::json(200, normalize_agent_statuses_response(val, omit_slash)),
             Err(resp) => resp,
@@ -906,26 +912,28 @@ fn handle_agent_slash_commands(
         Ok(k) => k,
         Err(resp) => return resp,
     };
-    if let Some(result) = ctx.call_supervisor_opt("getAgentSlashCommands", json!({ "kind": kind }))
-    {
-        return match result {
-            Ok(val) => V3Response::json(200, val),
-            Err(resp) => resp,
-        };
-    }
-    if let Some(dispatcher) = ctx.provider_dispatcher
-        && let Ok(plan) = dispatcher.resolve(kind)
-    {
-        return V3Response::json(
-            200,
-            json!({
-                "kind": kind,
-                "commands": [],
-                "plan": launch_plan_json(&plan),
-            }),
+    let statuses = match agent_statuses(ctx) {
+        Some(Ok(statuses)) => statuses,
+        Some(Err(response)) => return response,
+        None => Value::Null,
+    };
+    let Some(agent) = ["windows", "wsl"]
+        .into_iter()
+        .filter_map(|environment| statuses[environment].as_array())
+        .flatten()
+        .find(|agent| agent["kind"] == *kind)
+    else {
+        return V3Response::error(
+            404,
+            "agent_not_found",
+            &format!("No detected agent \"{kind}\"."),
         );
-    }
-    V3Response::json(200, json!({ "kind": kind, "commands": [] }))
+    };
+    let commands = agent["capabilities"]["slashCommands"].as_array();
+    V3Response::json(
+        200,
+        json!({ "kind": kind, "commands": commands.cloned().unwrap_or_default() }),
+    )
 }
 
 fn computer_use_target_dir() -> Option<&'static str> {

@@ -341,6 +341,9 @@ impl PendingStates {
 /// The embedded host database: one migrated SQLite connection behind a mutex.
 pub struct EmbeddedDb {
     conn: Mutex<Connection>,
+    /// The folder the database was opened in, spelled as the host spells it.
+    /// SQLite reports its own path with symlinks resolved.
+    data_dir: Option<std::path::PathBuf>,
     // Always acquired after conn, so accepted states cannot overtake each other.
     pending_states: Mutex<PendingStates>,
     schedule_revision: Mutex<u64>,
@@ -366,6 +369,7 @@ impl EmbeddedDb {
         let _ = conn.busy_timeout(DB_BUSY_TIMEOUT);
         Ok(EmbeddedDb {
             conn: Mutex::new(conn),
+            data_dir: path.parent().map(Path::to_path_buf),
             pending_states: Mutex::default(),
             schedule_revision: Mutex::default(),
             schedule_wakeup: std::sync::Condvar::new(),
@@ -379,6 +383,21 @@ impl EmbeddedDb {
             attachments: std::sync::OnceLock::new(),
             settings: Default::default(),
         })
+    }
+
+    /// The WSL distributions the enabled projects live in, sorted.
+    pub(crate) fn enabled_wsl_distros(&self) -> Result<Vec<String>, String> {
+        let projects = self
+            .execute_op("read_projects", &json!({}))
+            .map_err(|error| error.message)?;
+        let distros: std::collections::BTreeSet<&str> = projects
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|project| project["disabled"] != true && project["location"]["kind"] == "wsl")
+            .filter_map(|project| project["location"]["distro"].as_str())
+            .collect();
+        Ok(distros.into_iter().map(str::to_owned).collect())
     }
 
     pub(crate) fn removals(&self) -> &crate::removals::Removals {
