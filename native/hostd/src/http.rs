@@ -2253,6 +2253,10 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
     if let Some(dispatch) = environment_media_dispatch(request, state) {
         return dispatch;
     }
+    // Before the web client's fallback, which would answer it with the app.
+    if method == "GET" && path == crate::mcp_app_sandbox::PATH {
+        return Dispatch::Respond(mcp_app_sandbox_response(request));
+    }
     if route_path == "/v1/agent-event" {
         return Dispatch::Respond(agent_event_ingress(request, peer, state));
     }
@@ -2274,6 +2278,23 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         return Dispatch::Respond(static_response(web, request));
     }
     Dispatch::Respond(Response::error(404, "not_found"))
+}
+
+fn mcp_app_sandbox_response(request: &Request) -> Response {
+    let policy = request
+        .query
+        .iter()
+        .find(|(name, _)| name == "csp")
+        .map(|(_, value)| value.as_str());
+    Response {
+        status: 200,
+        content_type: "text/html; charset=utf-8".to_owned(),
+        body: crate::mcp_app_sandbox::page().into_bytes(),
+        file: None,
+        content_length: None,
+        cache_control: Some("no-store".into()),
+        headers: crate::mcp_app_sandbox::headers(policy),
+    }
 }
 
 fn parse_thread_item_interests_param(raw: &str) -> Option<Vec<String>> {

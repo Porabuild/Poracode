@@ -83,6 +83,10 @@ a stdio `cwd` the client ignores, or SSE for a client that cannot speak it
 relay fails closed on an unknown version. A server already wrapped is never
 wrapped again. MCP probing, OAuth and apps live in `native_supervisor/mcp.rs`.
 
+The host serves the sandbox page for app views and authored HTML at
+`/mcp-apps/sandbox/v1` (`mcp_app_sandbox.rs`, held to `src/shared/mcpAppSandbox.ts`
+by its tests).
+
 An inline MCP app's actions run on the upstream connection of its session
 (`mcp/apps.rs`), which enforces tool visibility, disabled tools and the one
 resource the tool declares. Gap: no launch opens such a session, so no result

@@ -63,6 +63,7 @@ pub mod managed_static;
 pub mod managed_supervisor;
 pub mod managed_tls;
 pub mod managed_upload;
+mod mcp_app_sandbox;
 pub mod mcp_private_temp;
 pub mod mdns;
 pub mod native_supervisor;
