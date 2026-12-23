@@ -73,6 +73,7 @@ mod profile_resolve;
 mod provider_sink;
 mod retire;
 mod skill_prompts;
+mod state_order;
 mod stop;
 mod subagent_routing;
 mod terminal_io;
@@ -459,6 +460,7 @@ impl LiveThreadSession {
             json!(self.thread_status_source),
         );
         obj.insert("updatedAt".to_owned(), json!(now_iso()));
+        obj.insert(state_order::SEQUENCE.to_owned(), state_order::next());
         Value::Object(obj)
     }
 
@@ -610,6 +612,7 @@ struct ThreadSessionInner {
     computer_use: Mutex<Option<Arc<ComputerUseService>>>,
     extra_env: Mutex<BTreeMap<String, String>>,
     state: Mutex<SessionsState>,
+    published_states: Mutex<state_order::Published>,
     agent_started: std::sync::Condvar,
     disposed: AtomicBool,
 }
@@ -765,6 +768,7 @@ impl ThreadSessionService {
             computer_use: Mutex::new(None),
             extra_env: Mutex::new(BTreeMap::new()),
             state: Mutex::new(SessionsState::default()),
+            published_states: Mutex::default(),
             agent_started: std::sync::Condvar::new(),
             disposed: AtomicBool::new(false),
         });
@@ -1489,6 +1493,11 @@ impl ThreadSessionInner {
         if let Some(thread_id) = event.get("threadId").and_then(Value::as_str) {
             self.runtime.flush(thread_id);
         }
+        // Held until the event is out: the saved and the announced order match.
+        let mut published = lock_unpoisoned(&self.published_states);
+        let Some(event) = published.admit(event) else {
+            return;
+        };
         if let Some(cu) = lock_unpoisoned(&self.computer_use).clone()
             && let Some(thread_id) = event
                 .get("threadId")
@@ -1502,10 +1511,10 @@ impl ThreadSessionInner {
             }
             cu.set_thread_turn_active(thread_id, active);
         }
-        if self.db.persist_thread_state_event(event).is_err() {
+        if self.db.persist_thread_state_event(&event).is_err() {
             eprintln!("thread state persistence failed; durable state may be stale");
         }
-        self.events.publish(event.clone());
+        self.events.publish(event);
     }
 
     fn emit_runtime_event(&self, thread_id: &str, event: Value) {

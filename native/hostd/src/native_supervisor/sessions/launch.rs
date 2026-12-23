@@ -851,9 +851,6 @@ impl ThreadSessionService {
             let _ = stale.close();
             return Err(failed_start::SESSION_REPLACED.to_owned().into());
         }
-        if let Some(ev) = initial_state_event {
-            self.inner.publish_thread_state(&ev);
-        }
 
         // The divider goes above the prompt that the new provider or model answers.
         let switch = &payload["providerSwitch"];
@@ -872,15 +869,14 @@ impl ThreadSessionService {
                 .is_some_and(|session| session.thread_mention_tools_available);
         let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
         let has_sendable = !formatted.is_empty() || has_attachment_segment(segments.as_ref());
-        if has_sendable {
-            if lock_unpoisoned(&self.inner.state)
-                .stopped_starts
-                .remove(&thread_id)
-            {
-                return Err("Thread was stopped before the prompt was delivered."
-                    .to_owned()
-                    .into());
-            }
+        let delivered = if !has_sendable {
+            Ok(())
+        } else if lock_unpoisoned(&self.inner.state)
+            .stopped_starts
+            .remove(&thread_id)
+        {
+            Err("Thread was stopped before the prompt was delivered.".to_owned())
+        } else {
             let user_item_id = payload
                 .get("userMessageItemId")
                 .and_then(Value::as_str)
@@ -901,8 +897,15 @@ impl ThreadSessionService {
                 user_item_id.as_deref(),
                 automatic,
                 false,
-            )?;
+            )
+        };
+        // The first turn starts with the launch: announced before its message
+        // went out, this idle state would record a turn nobody asked for. A
+        // delivered message has published a newer state, which drops this one.
+        if let Some(ev) = initial_state_event {
+            self.inner.publish_thread_state(&ev);
         }
+        delivered?;
 
         if let Some(message) = mcp_warning {
             self.inner

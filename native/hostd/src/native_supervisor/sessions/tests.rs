@@ -652,13 +652,14 @@ use crate::events::BusMessage;
 mod executable_choice;
 mod inherited_history;
 mod launch_failures;
+mod launch_states;
 mod one_shot_launch;
 mod opencode_terminal;
 mod profile_launch;
 mod sidecar_events;
 mod terminal_launch;
-mod thread_started;
 mod terminal_status;
+mod thread_started;
 mod turns;
 
 fn fake_manifest(id: &str) -> AcpProviderManifest {
