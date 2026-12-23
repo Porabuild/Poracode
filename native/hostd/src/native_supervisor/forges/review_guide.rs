@@ -656,19 +656,14 @@ fn hunk_start(line: &str) -> Option<(u64, u64)> {
     Some((first(old)?, first(new)?))
 }
 
-/// The guide in an agent's answer, which may be fenced as Markdown. An error
-/// says what to look for in the answer, without repeating it.
+/// The guide in an agent's answer. Agents may fence it as Markdown or put a
+/// sentence around it. An error says what to look for in the answer, without
+/// repeating it.
 fn parse_guide(answer: &str, snapshot: &Snapshot) -> Result<Value, String> {
-    let mut text = answer.trim();
-    if let Some(inner) = text
-        .strip_prefix("```")
-        .and_then(|rest| rest.strip_suffix("```"))
-    {
-        let tagged = inner
-            .get(..4)
-            .is_some_and(|tag| tag.eq_ignore_ascii_case("json"));
-        text = inner[if tagged { 4 } else { 0 }..].trim();
-    }
+    let text = match (answer.find('{'), answer.rfind('}')) {
+        (Some(start), Some(end)) if start < end => &answer[start..=end],
+        _ => return Err("the answer has no guide in it".to_owned()),
+    };
     let unreadable = |error: serde_json::Error| {
         let (line, column) = (error.line(), error.column());
         format!("the answer is not a guide from line {line}, column {column}")
@@ -752,7 +747,11 @@ mod tests {
     #[test]
     fn an_answer_keeps_the_wire_shape_and_limits() {
         let good = guide(excerpt("RIGHT", 5, 5, "new"));
-        for fenced in [format!("```\n{good}\n```"), format!(" ```JSON {good}``` ")] {
+        for fenced in [
+            format!("```\n{good}\n```"),
+            format!(" ```JSON {good}``` "),
+            format!("I have read the diff.\n\n```json\n{good}\n```\nTell me what to change."),
+        ] {
             assert_eq!(parse_guide(&fenced, &snapshot()), Ok(good.clone()));
         }
         assert!(!accepts(&json!("no guide")));
