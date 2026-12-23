@@ -1107,101 +1107,129 @@ pub fn collect_qoder(ctx: &CollectorContext) -> Value {
 
 // ── Factory Droid ──────────────────────────────────────────────────────────
 
-const FACTORY_BILLING_LIMITS_ENDPOINT: &str = "https://api.factory.ai/api/billing/limits";
-const FACTORY_AUTH_ME_ENDPOINT: &str = "https://app.factory.ai/api/app/auth/me";
-const FACTORY_WORKOS_CLIENT_ID: &str = "client_01HNM792M5G5G1A2THWPXKFMXB";
-const FACTORY_WORKOS_AUTH_URL: &str = "https://api.workos.com/user_management/authenticate";
+const FACTORY_ENDPOINTS: FactoryEndpoints<'_> = FactoryEndpoints {
+    billing_limits: "https://api.factory.ai/api/billing/limits",
+    auth_me: "https://app.factory.ai/api/app/auth/me",
+    sign_in: "https://api.workos.com/user_management/authenticate",
+};
+
+struct FactoryEndpoints<'a> {
+    billing_limits: &'a str,
+    auth_me: &'a str,
+    sign_in: &'a str,
+}
 
 pub fn collect_factory(ctx: &CollectorContext) -> Value {
-    let mut bearer = ctx
+    collect_factory_from(ctx, &FACTORY_ENDPOINTS)
+}
+
+fn collect_factory_from(ctx: &CollectorContext, endpoints: &FactoryEndpoints<'_>) -> Value {
+    let auth_missing = || simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    let fetch = |token: &str| fetch_factory_usage(ctx, endpoints, token);
+    if let Some(key) = ctx
         .secret("apiKey")
-        .or_else(|| ctx.env_var("FACTORY_API_KEY"));
-    if bearer.is_none()
-        && let Some(refresh_tok) = ctx.secret("refreshToken")
+        .or_else(|| ctx.env_var("FACTORY_API_KEY"))
     {
-        let body = json!({
-            "client_id": FACTORY_WORKOS_CLIENT_ID,
-            "grant_type": "refresh_token",
-            "refresh_token": refresh_tok,
-        })
-        .to_string();
-        if let Ok(reply) = http_request(
-            &ctx.http,
-            "POST",
-            FACTORY_WORKOS_AUTH_URL,
-            &[("Content-Type", "application/json")],
-            Some(&body),
-        ) && (200..300).contains(&reply.status)
-            && let Ok(parsed) = serde_json::from_str::<Value>(&reply.body)
-            && let Some(access) = parsed["access_token"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        {
-            if let Some(new_rt) = parsed["refresh_token"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                ctx.set_secret("refreshToken", new_rt);
-            }
-            bearer = Some(access.to_owned());
-        }
-    } else if bearer.is_none() {
-        // A failed configured refresh must never switch to the CLI account.
-        bearer = super::factory_credentials::read_factory_cli_token(ctx);
+        return fetch(&key).unwrap_or_else(|rejected| rejected);
     }
-    let Some(token) = bearer else {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    // The names the in-app browser sign-in stores its tokens under.
+    let stored = |key| {
+        ctx.secret(key)
+            .and_then(|raw| super::factory_credentials::unwrap_token(&raw))
     };
+    let Some(refresh_token) = stored("refresh-token") else {
+        // A configured sign-in that fails must never switch to the CLI account.
+        return super::factory_credentials::read_factory_cli_token(ctx)
+            .map_or_else(auth_missing, |token| {
+                fetch(&token).unwrap_or_else(|rejected| rejected)
+            });
+    };
+    // Each refresh rotates the refresh token, so use the access token while it lasts.
+    if let Some(access) = stored("access-token")
+        && super::factory_credentials::likely_valid(&access, ctx.now_ms)
+        && let Ok(snapshot) = fetch(&access)
+    {
+        return snapshot;
+    }
+    match super::factory_credentials::refresh(&ctx.http, endpoints.sign_in, &refresh_token) {
+        Ok(tokens) => {
+            ctx.set_secret("access-token", &tokens.access);
+            if let Some(rotated) = &tokens.refresh {
+                ctx.set_secret("refresh-token", rotated);
+            }
+            fetch(&tokens.access).unwrap_or_else(|rejected| rejected)
+        }
+        Err(super::factory_credentials::RefreshError::Invalid) => auth_missing(),
+        Err(super::factory_credentials::RefreshError::Transient) => simple_snapshot(
+            &ctx.provider_id,
+            "error",
+            ctx.now_ms,
+            Some("WorkOS token refresh failed"),
+            None,
+        ),
+    }
+}
+
+/// `Err` is the snapshot for a token Factory rejected.
+fn fetch_factory_usage(
+    ctx: &CollectorContext,
+    endpoints: &FactoryEndpoints<'_>,
+    token: &str,
+) -> Result<Value, Value> {
     let auth = format!("Bearer {token}");
     let reply = match http_request(
         &ctx.http,
         "GET",
-        FACTORY_BILLING_LIMITS_ENDPOINT,
+        endpoints.billing_limits,
         &[("Authorization", &auth), ("Accept", "application/json")],
         None,
     ) {
         Ok(r) => r,
         Err(err) => {
-            return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
+            return Ok(simple_snapshot(
+                &ctx.provider_id,
+                "error",
+                ctx.now_ms,
+                Some(&err),
+                None,
+            ));
         }
     };
     if reply.status == 401 || reply.status == 403 {
-        return simple_snapshot(
+        return Err(simple_snapshot(
             &ctx.provider_id,
             "auth-missing",
             ctx.now_ms,
             Some(&format!("token rejected ({})", reply.status)),
             None,
-        );
+        ));
     }
     if reply.status == 429 {
-        return simple_snapshot(
+        return Ok(simple_snapshot(
             &ctx.provider_id,
             "rate-limited",
             ctx.now_ms,
             None,
             parse_retry_after(&reply.headers, ctx.now_ms),
-        );
+        ));
     }
     if !(200..300).contains(&reply.status) {
-        return simple_snapshot(
+        return Ok(simple_snapshot(
             &ctx.provider_id,
             "error",
             ctx.now_ms,
             Some(&format!("HTTP {}", reply.status)),
             None,
-        );
+        ));
     }
     let Ok(parsed) = serde_json::from_str::<Value>(&reply.body) else {
-        return simple_snapshot(
+        return Ok(simple_snapshot(
             &ctx.provider_id,
             "error",
             ctx.now_ms,
             Some("invalid JSON response"),
             None,
-        );
+        ));
     };
 
     let mut windows = Vec::new();
@@ -1248,7 +1276,7 @@ pub fn collect_factory(ctx: &CollectorContext) -> Value {
     let me = http_request(
         &ctx.http,
         "GET",
-        FACTORY_AUTH_ME_ENDPOINT,
+        endpoints.auth_me,
         &[("Authorization", &auth), ("Accept", "application/json")],
         None,
     )
@@ -1272,7 +1300,7 @@ pub fn collect_factory(ctx: &CollectorContext) -> Value {
             snap.insert("authenticatedAs".into(), json!(email));
         }
     }
-    Value::Object(snap)
+    Ok(Value::Object(snap))
 }
 
 // ── Qwen (Alibaba Coding Plan) ─────────────────────────────────────────────
@@ -2544,5 +2572,119 @@ mod antigravity_tests {
         assert_eq!(snapshot["windows"], json!([]));
         assert_eq!(snapshot["fetchedAt"], 123);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod factory_sign_in_tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    /// A loopback server that refreshes a token and reports an empty quota.
+    fn factory_server() -> (String, Arc<Mutex<Vec<String>>>) {
+        let socket = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", socket.local_addr().expect("address"));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in socket.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut request = Vec::new();
+                let mut buffer = [0; 2048];
+                while let Ok(read) = stream.read(&mut buffer) {
+                    request.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&request);
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        if read == 0 {
+                            break;
+                        }
+                        continue;
+                    };
+                    let length = head
+                        .to_ascii_lowercase()
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+                        .unwrap_or(0);
+                    if read == 0 || body.len() >= length {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request).into_owned();
+                let (status, body) = if request.starts_with("POST /sign-in") {
+                    (200, r#"{"access_token":"fresh","refresh_token":"rotated"}"#)
+                } else if request.contains("Bearer stale") {
+                    (401, "{}")
+                } else {
+                    (200, r#"{"limits":{}}"#)
+                };
+                log.lock().unwrap().push(request);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (base, seen)
+    }
+
+    fn context(root: &std::path::Path) -> CollectorContext {
+        CollectorContext {
+            provider_id: "factory".into(),
+            secrets: Arc::new(super::super::super::secrets::UsageSecretStore::new(
+                root.to_path_buf(),
+            )),
+            http: ureq::Agent::config_builder()
+                .proxy(None)
+                .http_status_as_error(false)
+                .build()
+                .into(),
+            env_overrides: std::collections::BTreeMap::new(),
+            now_ms: 1_000_000,
+            isolated_home: true,
+        }
+    }
+
+    #[test]
+    fn factory_uses_the_browser_sign_in_and_rotates_it_only_when_needed() {
+        let (base, seen) = factory_server();
+        let root = tempfile::tempdir().expect("root");
+        let ctx = context(root.path());
+        let urls = ["billing", "me", "sign-in"].map(|path| format!("{base}/{path}"));
+        let endpoints = FactoryEndpoints {
+            billing_limits: &urls[0],
+            auth_me: &urls[1],
+            sign_in: &urls[2],
+        };
+        // The names the sign-in window stores.
+        ctx.set_secret("refresh-token", "original");
+        let expired = format!("x.{}.y", URL_SAFE_NO_PAD.encode(r#"{"exp":1}"#));
+        ctx.set_secret("access-token", &expired);
+
+        let snapshot = collect_factory_from(&ctx, &endpoints);
+
+        assert_eq!(snapshot["status"], "ok");
+        assert_eq!(ctx.secret("access-token").as_deref(), Some("fresh"));
+        assert_eq!(ctx.secret("refresh-token").as_deref(), Some("rotated"));
+        let refreshes = |seen: &Mutex<Vec<String>>| {
+            let seen = seen.lock().unwrap();
+            seen.iter()
+                .filter(|r| r.starts_with("POST /sign-in"))
+                .count()
+        };
+        assert_eq!(refreshes(&seen), 1);
+
+        // A token that still works is not traded in.
+        assert_eq!(collect_factory_from(&ctx, &endpoints)["status"], "ok");
+        assert_eq!(refreshes(&seen), 1);
+
+        // A rejected one is.
+        ctx.set_secret("access-token", "stale");
+        assert_eq!(collect_factory_from(&ctx, &endpoints)["status"], "ok");
+        assert_eq!(refreshes(&seen), 2);
     }
 }
