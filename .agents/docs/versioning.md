@@ -598,7 +598,11 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
 - **Preassembled SSH runtime archive**
   - Version constant: `native/hostd/src/managed_ssh/bundle.rs` (`ArchiveManifest.format_version`) and `scripts/build-ssh-runtime-archive.mjs` `SSH_RUNTIME_ARCHIVE_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: `native/hostd/src/managed_ssh/bundle.rs`, `scripts/build-ssh-runtime-archive.mjs`
-  - Old artifacts: Unknown generations fail loudly; a stale `sourceHash` falls back to staging.
+  - Old artifacts: Unknown generations fail loudly; a stale `sourceHash` falls back to staging. Desktop packages no longer ship this archive.
+- **SSH machine release identity**
+  - Version constant: `native/hostd/src/managed_ssh/release.rs` `poracode-ssh-release-v1` (hashed with the release version)
+  - Mirrored copies / consumers: The runtime folder name on SSH machines and the `runtime` pin in host environment records
+  - Old artifacts: A record pinned to a release keeps running that release after the app updates, until the environment is upgraded. Records pinned to a sent runtime (older apps, development builds) ask for an upgrade first. Machines keep older runtime folders. Change the prefix only when the installed layout changes for the same release version.
 - **Server native overlay**
   - Version constant: `scripts/prepare-server-native.mjs` `overlay.json` `formatVersion` (1)
   - Mirrored copies / consumers: Reader `scripts/server-native-overlay.mjs`, used by `src/server/serverNativeOverlay.ts`

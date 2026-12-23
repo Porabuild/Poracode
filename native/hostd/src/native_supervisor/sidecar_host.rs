@@ -840,8 +840,7 @@ impl SidecarManager {
         }
         .to_line()
         .map_err(|err| err.to_string())?;
-        let mut owned = SidecarChild::spawn(&mut command)
-            .map_err(|err| format!("failed to spawn Node sidecar: {err}"))?;
+        let mut owned = SidecarChild::spawn(&mut command).map_err(|err| spawn_failure(&err))?;
         let (Some(mut stdin), Some(stdout)) =
             (owned.process.stdin.take(), owned.process.stdout.take())
         else {
@@ -951,6 +950,14 @@ fn electron_asar_path(path: &Path) -> PathBuf {
     } else {
         path.to_path_buf()
     }
+}
+
+fn spawn_failure(error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        // The desktop app brings Node along. A standalone server uses the machine's.
+        return "This agent needs Node.js 24.10 or later, which was not found on the machine that runs Poracode. Install Node.js there, then restart Poracode.".to_owned();
+    }
+    format!("failed to spawn Node sidecar: {error}")
 }
 
 pub(super) fn build_sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {

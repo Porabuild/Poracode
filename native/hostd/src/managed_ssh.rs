@@ -7,6 +7,7 @@
 mod bundle;
 pub(crate) mod custody;
 mod environment;
+mod release;
 mod remote_cli;
 
 pub(crate) use environment::EnvironmentConnectError;

@@ -316,6 +316,26 @@ and a desktop registration status/repair surface are incomplete. This is not a c
 currently installed desktop app provides the command. No installer, shell
 profile or PATH has been changed by this preparation.
 
+### 2.4 SSH machines
+
+Settings → Environments installs the same server on an SSH machine, from any
+client and any host. The first connection picks the published archive for that
+machine (`linux-x64`, `linux-arm64`, `darwin-x64` or `darwin-arm64`), and the
+machine downloads it itself. A machine that cannot reach GitHub receives the
+archive from the host over SSH instead. Both ways accept only the bytes listed
+in the release's `SHA256SUMS`, which the host reads over its own connection.
+
+- A new environment gets the version of the host that connects. It keeps that
+  version until you upgrade the environment. The server lives under
+  `~/.poracode/ssh/runtime/` and needs `tar`, plus `curl` or `wget` for the
+  direct download.
+- `PORACODE_RELEASE_BASE_URL` on the host selects a mirror.
+- Windows machines and musl-based Linux (such as Alpine) are not supported.
+- Agents that run through a Node SDK, such as Claude, need Node.js 24.10 or
+  later on that machine. Other agents only need their own command.
+- Development builds have no published archive. They send their own staged
+  runtime, which must include a `poracode-hostd` for the machine's system.
+
 ## 3. Release artifact service prefix
 
 Each release artifact is a tarball assembled once by the release workflow for
@@ -337,6 +357,7 @@ holds one immutable release directory per version plus a `current` symlink:
 │   ├── lib/                       built CommonJS bundles for the release (immutable)
 │   │   ├── server.cjs             the server entry (CLI + headless host)
 │   │   ├── *.cjs / *.mjs          shared chunks, Node sidecar and worker entries
+│   │   ├── node_modules/          the SDK files the Node sidecar loads at run time
 │   │   └── *.ssh-runtime-manifest.json   build declarations the assembly unions
 │   ├── resources/                 native binaries and read-only assets
 │   │   ├── wsl-helpers/           required (SSH capability)
@@ -357,7 +378,8 @@ holds one immutable release directory per version plus a `current` symlink:
 
 `lib/` contents are exactly the files declared by the
 `*.ssh-runtime-manifest.json` build declarations (hash- and byte-verified
-during assembly), and `package.json` pins every runtime dependency to the
+during assembly) plus the files listed in `SIDECAR_RUNTIME_PACKAGES`
+(`scripts/assemble-server-tarball.mjs`), and `package.json` pins every runtime dependency to the
 version installed in the packaging checkout. Assembly also writes
 `server-artifact.json` next to the tarball: version, source revision, platform,
 targets, dependency pins, native-overlay targets, web-client identity, and the

@@ -249,12 +249,14 @@ export interface BackendHostInitializePayload {
      * desktop host-owned SSH environments. */
     environmentAssets?: {
       agentPluginsDir: string;
-      preassembledArchiveDir?: string;
+      /** Set by published builds: SSH machines run this release's own server. */
+      releaseVersion?: string;
       mainBundleDir?: string;
       sshConfigFile?: string;
       scripts?: {
         probeScript: string;
         prepareScript: string;
+        releaseScript: string;
         installScript: string;
         launchScript: string;
         pairScript: string;

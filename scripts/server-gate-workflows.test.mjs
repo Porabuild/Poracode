@@ -328,14 +328,12 @@ void test("Windows desktop build stages the Linux x64 MCP relay for WSL without 
     (step) => step.name === "Upload Linux MCP relay for Windows WSL",
   );
   const stageIndex = steps.findIndex((step) => step.name === "Stage Linux MCP relay for WSL");
-  const sshArchiveIndex = steps.findIndex(
-    (step) => step.name === "Build the immutable SSH runtime archive",
-  );
+  const packageAssetsIndex = steps.findIndex((step) => step.name === "Prepare package assets");
   const packageWinIndex = steps.findIndex((step) => step.name === "Package Windows/Linux");
 
   assert.ok(prepareIndex >= 0 && uploadIndex > prepareIndex);
-  assert.ok(stageIndex > prepareIndex && stageIndex < sshArchiveIndex);
-  assert.ok(sshArchiveIndex < packageWinIndex);
+  assert.ok(stageIndex > prepareIndex && stageIndex < packageAssetsIndex);
+  assert.ok(packageAssetsIndex < packageWinIndex);
 
   const upload = steps[uploadIndex];
   assert.equal(upload.if, "matrix.platform == 'linux' && matrix.arch == 'x64'");
@@ -1312,35 +1310,28 @@ void test("Windows joins both required WSL builds and retries only dependency in
   assert.equal(linux.stdout.trim(), "bun install --frozen-lockfile");
 });
 
-void test("desktop packaging ships the SSH worker and the preassembled archive", async () => {
+void test("desktop packaging prepares its assets once and carries no SSH machine runtime", async () => {
   const build = await readWorkflow("_build.yml");
-  const archiveStep = build.jobs.build.steps.find(
-    (step) => step.name === "Build the immutable SSH runtime archive",
-  );
-  assert.ok(archiveStep, "_build.yml/build must build the preassembled SSH runtime archive");
-  assert.match(archiveStep.run, /build-ssh-runtime-archive\.mjs/u);
-  assert.match(archiveStep.run, /bun run prepare:package-assets/u);
+  const assetsStep = build.jobs.build.steps.find((step) => step.name === "Prepare package assets");
+  assert.ok(assetsStep, "_build.yml/build must prepare the package assets");
+  assert.match(assetsStep.run, /bun run prepare:package-assets/u);
   const packWinLinux = build.jobs.build.steps.find((step) => step.name === "Package Windows/Linux");
   assert.ok(
-    build.jobs.build.steps.indexOf(packWinLinux) > build.jobs.build.steps.indexOf(archiveStep),
+    build.jobs.build.steps.indexOf(packWinLinux) > build.jobs.build.steps.indexOf(assetsStep),
   );
   assert.doesNotMatch(packWinLinux.run, /prepare:package-assets/u);
 
-  const macArchiveStep = build.jobs.mac_prepare.steps.find(
-    (step) => step.name === "Build the immutable SSH runtime archive",
+  const macAssetsStep = build.jobs.mac_prepare.steps.find(
+    (step) => step.name === "Prepare package assets",
   );
-  assert.ok(
-    macArchiveStep,
-    "_build.yml/mac_prepare must build the preassembled SSH runtime archive",
-  );
-  assert.match(macArchiveStep.run, /build-ssh-runtime-archive\.mjs/u);
-  assert.match(macArchiveStep.run, /bun run prepare:package-assets/u);
+  assert.ok(macAssetsStep, "_build.yml/mac_prepare must prepare the package assets");
+  assert.match(macAssetsStep.run, /bun run prepare:package-assets/u);
   const macArchiveUploadPrep = build.jobs.mac_prepare.steps.find(
     (step) => step.name === "Archive prepared macOS inputs",
   );
   assert.ok(
     build.jobs.mac_prepare.steps.indexOf(macArchiveUploadPrep) >
-      build.jobs.mac_prepare.steps.indexOf(macArchiveStep),
+      build.jobs.mac_prepare.steps.indexOf(macAssetsStep),
   );
   const packMac = build.jobs.package_mac.steps.find((step) => step.name === "Package macOS");
   assert.equal(build.jobs.package_mac.needs, "mac_prepare");
@@ -1392,10 +1383,10 @@ void test("desktop packaging ships the SSH worker and the preassembled archive",
     /- from: resources\/hostd/u,
     "poracode-hostd must ship as an extra resource for SSH and host services",
   );
-  assert.match(
+  assert.doesNotMatch(
     desktop,
-    /- from: resources\/ssh-runtime-archive/u,
-    "the preassembled archive must ship as an extra resource",
+    /ssh-runtime-archive/u,
+    "SSH machines download the published server for their own system",
   );
 });
 

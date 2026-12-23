@@ -6,9 +6,7 @@ import { NativeShellListeners } from "@/shared/host/nativeShellListeners";
 // Electron-free services (Chrome bridge, computer-use ingress) are composed by
 // the shared module, while device-local SSH runs natively inside `poracode-hostd`.
 
-import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
 import { app, session as electronSession } from "electron";
 import type { PoracodePaths } from "@/shared/poracodePaths";
 import type { ShellStateStore } from "./backend/BackendStateStore";
@@ -50,17 +48,6 @@ export interface DesktopHostServices {
   readonly browser: DesktopBrowserNativeControl;
   /** Joins the browser watch stop and the remote gateway dispose (quit). */
   disposeBrowserGateway(): Promise<void>;
-}
-
-/**
- * Resolve the immutable release archive the artifact pipeline may ship
- * (`resources/ssh-runtime-archive/{manifest.json,<archive>}`). Local native
- * rebuilds can leave an archive with a matching JavaScript source hash.
- */
-export function resolvePreassembledSshRuntimeArchiveDir(): string | undefined {
-  if (!app.isPackaged) return undefined;
-  const dir = join(process.resourcesPath, "ssh-runtime-archive");
-  return existsSync(join(dir, "manifest.json")) ? dir : undefined;
 }
 
 export async function createDesktopHostServices(
