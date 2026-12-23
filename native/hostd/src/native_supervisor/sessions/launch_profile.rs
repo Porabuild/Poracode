@@ -72,6 +72,33 @@ fn plan_sidecar_account(
     ))
 }
 
+/// Whether `plan` runs its sidecar inside WSL. That sidecar accepts no host
+/// environment, so a host profile is refused. Ask before the profile is
+/// prepared: preparing one creates its home in the distribution.
+pub(super) fn sidecar_runs_in_wsl(
+    plan: &RuntimeLaunchPlan,
+    location: &Value,
+    config: &Value,
+    cwd: &str,
+) -> Result<bool, String> {
+    if plan_sidecar_account(plan).is_none() {
+        return Ok(false);
+    }
+    let wsl = super::super::providers::sidecar_wsl_location(
+        location,
+        &config["executionEnvironment"],
+        cwd,
+    )?
+    .is_some();
+    if wsl && plan.instance_id.is_some() {
+        return Err(
+            "WSL cannot use a host SDK profile. Select the SDK configured in the distribution."
+                .to_owned(),
+        );
+    }
+    Ok(wsl)
+}
+
 impl ThreadSessionService {
     /// How a session on a sidecar SDK signs in, as the environment that carries
     /// the key. A profile uses its own key alone: the saved and inherited ones
@@ -89,19 +116,8 @@ impl ThreadSessionService {
         let Some(account) = plan_sidecar_account(plan) else {
             return Ok(None);
         };
-        let wsl = super::super::providers::sidecar_wsl_location(
-            location,
-            &config["executionEnvironment"],
-            cwd,
-        )?
-        .is_some();
+        let wsl = sidecar_runs_in_wsl(plan, location, config, cwd)?;
         if plan.instance_id.is_some() {
-            if wsl {
-                return Err(
-                    "WSL cannot use a host SDK profile. Select the SDK configured in the distribution."
-                        .to_owned(),
-                );
-            }
             let key = profile
                 .and_then(|profile| account.profile_key(&profile.env))
                 .ok_or_else(|| format!("The selected SDK profile requires {}.", account.key_env))?;

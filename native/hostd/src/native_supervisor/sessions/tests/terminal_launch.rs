@@ -591,7 +591,13 @@ fn mention(text: &str) -> Value {
 
 #[test]
 fn a_terminal_mention_is_typed_as_an_instruction() {
-    let (h, cli) = scripted_provider("qoder", RECORD_TYPED_CMD, RECORD_TYPED_SH);
+    // The instruction has several lines and the script reads one, so it could quit
+    // before Enter is written. Keep it running until the send returns.
+    let hold_cmd = format!(
+        "{RECORD_TYPED_CMD}\r\n:hold\r\nif exist \"%~f0.go\" exit /b\r\nping -n 1 127.0.0.1 >nul\r\ngoto hold"
+    );
+    let hold_sh = format!("{RECORD_TYPED_SH}; until [ -e \"$0.go\" ]; do sleep 0.05; done");
+    let (h, cli) = scripted_provider("qoder", &hold_cmd, &hold_sh);
     let server = super::turns::offer_read_thread(&h);
     create_thread(&h, "mentions", "qoder");
     let payload = start_payload("mentions", "qoder", json!({}));
@@ -607,6 +613,9 @@ fn a_terminal_mention_is_typed_as_an_instruction() {
                 "config":{}}),
         )
         .expect("send");
+    let mut go = cli.path.clone().into_os_string();
+    go.push(".go");
+    std::fs::write(go, "").expect("release the CLI");
     h.wait_for_cli_exit(&payload);
     let typed = typed_line(&cli);
     assert!(typed.contains("read_thread"), "{typed}");

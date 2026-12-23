@@ -1308,13 +1308,18 @@ fn read_from_peer(data: &[u8], deadline: Duration, shutdown_write: bool) -> Head
         let (stream, _) = listener.accept().expect("accept");
         read_request_head(&mut Connection::from(stream), deadline, None)
     });
-    client.write_all(data).expect("write request");
+    let sent = client.write_all(data);
     if shutdown_write {
         client
             .shutdown(std::net::Shutdown::Write)
             .expect("shutdown write");
     }
     let result = server.join().expect("reader thread");
+    // A reader that refuses a request leaves the rest unread, and closing such a
+    // socket resets it. The peer may then fail to write what nobody reads.
+    if !matches!(result, HeadRead::Oversized | HeadRead::BodyTooLarge) {
+        sent.expect("write request");
+    }
     drop(client);
     result
 }

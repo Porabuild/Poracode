@@ -493,7 +493,10 @@ fn grok_routes_saved_sessions_by_id_and_new_sessions_by_variant() {
     let mut payload = gui_start_payload("wsl", "grok", "hello");
     payload["agentInstanceId"] = json!("work");
     payload["config"]["runtimeVariant"] = json!("sdk");
-    payload["projectLocation"] = json!({"kind":"wsl","distro":"Ubuntu","linuxPath":"/work"});
+    // Refused before the profile's home is created, so the distribution is never
+    // reached. A real name here would leave a folder in the developer's own.
+    payload["projectLocation"] =
+        json!({"kind":"wsl","distro":"PoracodeMissing","linuxPath":"/work"});
     payload["cwd"] = json!("/work");
     let error = h
         .service

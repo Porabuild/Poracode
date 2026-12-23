@@ -171,6 +171,12 @@ impl ThreadSessionService {
         let instance = match instance_id {
             Some(id) => {
                 payload["agentInstanceId"] = json!(id);
+                super::launch_profile::sidecar_runs_in_wsl(
+                    &plan,
+                    &parent.location,
+                    &config,
+                    &parent.cwd,
+                )?;
                 self.resolve_profile_launch(
                     driver,
                     id,

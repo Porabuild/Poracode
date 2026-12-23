@@ -354,6 +354,14 @@ impl ThreadSessionService {
                     "The selected provider profile could not be resolved.".into(),
                 ));
             }
+            if let Ok(plan) = &launch_plan {
+                super::launch_profile::sidecar_runs_in_wsl(
+                    plan,
+                    &payload["projectLocation"],
+                    &config,
+                    &cwd,
+                )?;
+            }
             self.resolve_profile_launch(
                 driver,
                 id,
