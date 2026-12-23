@@ -148,6 +148,7 @@ pub(crate) mod profile_launch;
 mod qoder_acp;
 mod qwen_acp_shape;
 mod request_broker;
+mod sdk_runtime;
 mod sidecar_bridge;
 mod sidecar_events;
 pub(crate) mod skill_support;
@@ -183,6 +184,7 @@ use opencode_goals::*;
 use pi::*;
 pub use pipe_io::*;
 use request_broker::*;
+pub(crate) use sdk_runtime::{sidecar_provider_id, structured_session_plan};
 pub(crate) use sidecar_bridge::*;
 use stdio_handle::*;
 pub(crate) use worker::launch_cli_version;
@@ -739,6 +741,11 @@ impl ProviderExecutor {
             .dispatcher
             .resolve(&config.provider_id)
             .map_err(|err| err.to_string())?;
+        let plan = structured_session_plan(
+            plan,
+            config.extra["config"]["runtimeVariant"].as_str(),
+            config.resume_session_id.as_deref(),
+        );
 
         let host_cwd = config.cwd.clone();
         // The sidecar places its own agent processes.

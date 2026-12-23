@@ -606,6 +606,7 @@ pub(super) fn open_sidecar_session(
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+    let provider_id = super::sidecar_provider_id(&config.provider_id);
     let mut wsl_location = sidecar_wsl_location(
         &config.extra["projectLocation"],
         &config.extra["config"]["executionEnvironment"],
@@ -613,7 +614,7 @@ pub(super) fn open_sidecar_session(
     )?;
     if wsl_location.is_some()
         && (!cfg!(windows)
-            || !matches!(config.provider_id.as_str(), "claude" | "cursor")
+            || !matches!(provider_id, "claude" | "cursor")
             || config.sidecar_profile_env.is_some())
     {
         return Err("This sidecar configuration is not supported in WSL.".into());
@@ -629,11 +630,8 @@ pub(super) fn open_sidecar_session(
         relay_path: None,
         grants: Vec::new(),
     };
-    let mcp_servers = wsl_mcp.servers(
-        &config.provider_id,
-        &config.user_mcp_servers,
-        &config.mcp_servers,
-    )?;
+    let mcp_servers =
+        wsl_mcp.servers(provider_id, &config.user_mcp_servers, &config.mcp_servers)?;
     if let Some(location) = &mut wsl_location {
         location.relay_path = wsl_mcp.relay_path.clone();
     }
@@ -642,7 +640,7 @@ pub(super) fn open_sidecar_session(
     sidecar.start_session_with_profile_env(
         &session_id,
         &config.thread_id,
-        &config.provider_id,
+        provider_id,
         wsl_location
             .as_ref()
             .map_or(config.cwd.as_str(), |loc| loc.linux_path.as_str()),

@@ -272,6 +272,14 @@ impl ThreadSessionService {
             .backend
             .dispatcher()
             .resolve(&resolve_target)
+            .map(|plan| match presentation_mode {
+                PresentationMode::Gui => super::super::providers::structured_session_plan(
+                    plan,
+                    config["runtimeVariant"].as_str(),
+                    resume_session_id.as_deref(),
+                ),
+                PresentationMode::Terminal => plan,
+            })
             .map_err(|err| err.to_string());
         if launch_plan
             .as_ref()
@@ -410,7 +418,7 @@ impl ThreadSessionService {
         let sdk_account = launch_plan
             .as_ref()
             .ok()
-            .and_then(|plan| super::super::providers::sidecar_account(&plan.provider_id));
+            .and_then(super::launch_profile::plan_sidecar_account);
         let saved_sdk_key = match sdk_account {
             Some(account) => self.saved_sdk_key(account, &settings, payload, &config, &cwd)?,
             None => None,
@@ -643,10 +651,21 @@ impl ThreadSessionService {
                     local_profile = inst.codex_local.clone();
                 }
             }
-            if super::super::providers::sidecar_account(&launch_plan.provider_id).is_some()
-                && !inst.env.is_empty()
-            {
-                sidecar_profile_env = Some(inst.env.clone());
+            if let Some(account) = super::launch_profile::plan_sidecar_account(&launch_plan) {
+                // A profile borrowing another provider's SDK signs in only with
+                // its own key, never with the saved or inherited one.
+                let borrowed =
+                    super::super::providers::sidecar_provider_id(&launch_plan.provider_id)
+                        != launch_plan.provider_id;
+                if borrowed && !inst.env.contains_key(account.key_env) {
+                    return Err(ThreadCommandError::LaunchFailed(format!(
+                        "This profile's SDK runtime requires a {}.",
+                        account.key_env
+                    )));
+                }
+                if !inst.env.is_empty() {
+                    sidecar_profile_env = Some(inst.env.clone());
+                }
             }
             if let Some(profile) = inst.claude {
                 if let Some(pinned) = profile.model {

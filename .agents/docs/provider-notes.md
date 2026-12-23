@@ -208,6 +208,10 @@ runtime. Fresh installs use `@cursor/sdk@^1.5.3`. Existing packages remain
 supported from `1.0.38` through stable 1.x. Stored `sdk:` references select the
 SDK lane. Unprefixed Grok Build chat references select ACP. Retired Cursor
 CLI/ACP references cannot resume and their saved history remains available.
+Gap: the Rust host does not probe the SDK, so detection publishes no `sdk`
+runtime variant and a new thread cannot pick it in the composer. Saved `sdk:`
+sessions and launches whose config already selects `runtimeVariant: "sdk"` run in
+the sidecar. The SDK-only-install default is also missing.
 
 - **Unified CLI qualification.** The stable installer selected unified CLI
   `2.0.9` (build `a43f92cc35ed`, reported public version `1.0.100`). The

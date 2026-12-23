@@ -376,6 +376,76 @@ fn an_sdk_profile_environment_wins_over_the_saved_key() {
 }
 
 #[test]
+fn a_session_on_an_sdk_runtime_opens_in_the_sidecar_with_its_own_key() {
+    let h = Harness::new(vec![]);
+    let root = h._dir.path();
+    std::fs::write(
+        root.join("settings.json"),
+        json!({
+            "agentInstances":{
+                "work":{"driver":"grok","environment":{"CURSOR_API_KEY":{"value":"profile-key"}}},
+                "keyless":{"driver":"grok"},
+            },
+            "agentSettings":{"grok":{"sdkApiKey":"saved-key"}},
+        })
+        .to_string(),
+    )
+    .expect("settings");
+    let settings = crate::settings_authority::SettingsAuthority::open(root).expect("settings");
+    let service = ThreadSessionService::with_backend_and_settings(
+        root.to_path_buf(),
+        Arc::clone(&h.db),
+        Some(Arc::new(settings)),
+        Arc::clone(&h.events),
+        Arc::clone(&h.scrollback),
+        Arc::clone(&h.registry),
+        Arc::new(HookCoordinator::new()),
+        Arc::clone(&h.backend) as Arc<dyn ProviderBackend>,
+    );
+    let start = |thread: &str, kind: &str, variant: Option<&str>, session: Option<&str>| {
+        let mut payload = gui_start_payload(thread, kind, "hello");
+        if let Some(variant) = variant {
+            payload["config"]["runtimeVariant"] = json!(variant);
+        }
+        if let Some(session) = session {
+            payload["sessionRef"] =
+                json!({"providerSessionId":session,"discoveredAt":"2026-01-01T00:00:00.000Z"});
+        }
+        service.dispatch("startThread", &payload)
+    };
+    start("selected", "grok", Some("sdk"), None).expect("selected");
+    // A saved session stays on the runtime that made it.
+    start("saved", "grok", Some("acp"), Some("sdk:one")).expect("saved sdk");
+    start("older", "grok", Some("sdk"), Some("acp-session")).expect("saved acp");
+    start("profile", "grok:work", Some("sdk"), None).expect("profile");
+    let error = start("keyless", "grok:keyless", Some("sdk"), None).expect_err("no key");
+    assert!(error.to_string().contains("CURSOR_API_KEY"), "{error:?}");
+
+    let opened = h.backend.opened_configs();
+    let lanes: Vec<_> = opened
+        .iter()
+        .map(|config| {
+            (
+                config.launch_plan.as_ref().expect("plan").lane,
+                config
+                    .sidecar_profile_env
+                    .as_ref()
+                    .map(|env| env["CURSOR_API_KEY"].as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        lanes,
+        [
+            (RuntimeLane::NodeSidecar, Some("saved-key")),
+            (RuntimeLane::NodeSidecar, Some("saved-key")),
+            (RuntimeLane::GrokAcp, None),
+            (RuntimeLane::NodeSidecar, Some("profile-key")),
+        ]
+    );
+}
+
+#[test]
 fn managed_profile_home_matches_node_owned_data_root() {
     #[cfg(windows)]
     let (root, namespace) = (r"C:\qa\profile.host-v1", "60834af856e283c1");

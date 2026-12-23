@@ -60,6 +60,18 @@ pub(super) fn without_secrets(mut settings: Value) -> Value {
     settings
 }
 
+/// The sidecar SDK sign-in of a launch, when it runs in the sidecar.
+pub(super) fn plan_sidecar_account(
+    plan: &RuntimeLaunchPlan,
+) -> Option<&'static super::super::providers::SidecarAccount> {
+    if plan.lane != RuntimeLane::NodeSidecar {
+        return None;
+    }
+    super::super::providers::sidecar_account(super::super::providers::sidecar_provider_id(
+        &plan.provider_id,
+    ))
+}
+
 impl ThreadSessionService {
     /// The API key saved in settings for the SDK runtime, as the environment
     /// that carries it to the sidecar. A WSL sidecar accepts no host

@@ -2982,6 +2982,7 @@ done
 /// `start_session`, then handles each later frame with `on_frame`.
 fn scripted_sidecar_session(
     dir: &TempDir,
+    provider_id: &str,
     on_frame: &str,
     sink: Arc<dyn ProviderEventSink>,
 ) -> (Arc<SidecarManager>, Arc<dyn ProviderSessionHandle>) {
@@ -2990,10 +2991,14 @@ fn scripted_sidecar_session(
         &script,
         format!(
             r#"const send = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+let started;
 require("node:readline").createInterface({{ input: process.stdin }}).on("line", (line) => {{
   const frame = JSON.parse(line);
   if (frame.type === "hello") return send({{ type: "hello", protocolVersion: 6, sidecarVersion: "test" }});
-  if (frame.type === "start_session") return send({{ type: "session_started", sessionId: frame.sessionId }});
+  if (frame.type === "start_session") {{
+    started = frame;
+    return send({{ type: "session_started", sessionId: frame.sessionId }});
+  }}
   if (frame.type === "shutdown") process.exit(0);
   {on_frame}
 }});"#
@@ -3005,8 +3010,11 @@ require("node:readline").createInterface({{ input: process.stdin }}).on("line", 
             .with_script_path(&script)
             .with_node_executable("node"),
     ));
-    let config =
-        ProviderSessionConfig::new("claude", "thread-1", dir.path().to_string_lossy().as_ref());
+    let config = ProviderSessionConfig::new(
+        provider_id,
+        "thread-1",
+        dir.path().to_string_lossy().as_ref(),
+    );
     let session = open_sidecar_session(&manager, &config, sink).expect("open sidecar session");
     (manager, session)
 }
@@ -3022,6 +3030,7 @@ fn sidecar_sessions_run_provider_session_actions() {
     let dir = TempDir::new().expect("tempdir");
     let (manager, session) = scripted_sidecar_session(
         &dir,
+        "claude",
         r#"if (frame.type !== "invoke_session_action") return;
   const ok = frame.payload.taskId === "live";
   send({ type: "rpc_result", rpcId: frame.rpcId, ok,
@@ -3055,6 +3064,7 @@ fn sidecar_sessions_report_their_slash_commands() {
     let sink = Arc::new(Sink(Mutex::default(), seen_tx));
     let (manager, session) = scripted_sidecar_session(
         &dir,
+        "claude",
         r#"if (frame.type !== "send_prompt") return;
   send({ type: "session_status", sessionId: frame.sessionId, status: "working",
     slashCommands: [{ id: "ship", label: "ship" }] });"#,
@@ -3068,6 +3078,46 @@ fn sidecar_sessions_report_their_slash_commands() {
         *lock_unpoisoned(&sink.0),
         [json!([{"id":"ship","label":"ship"}])]
     );
+    session.close().expect("close");
+    manager.clean_shutdown();
+}
+
+#[test]
+fn a_borrowed_sdk_runtime_starts_under_the_sidecars_provider_id() {
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<Value>>, Condvar);
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, event: Value) {
+            lock_unpoisoned(&self.0).push(event);
+            self.1.notify_all();
+        }
+    }
+    let dir = TempDir::new().expect("tempdir");
+    let sink = Arc::new(Sink::default());
+    let (manager, session) = scripted_sidecar_session(
+        &dir,
+        "grok",
+        r#"if (frame.type !== "send_prompt") return;
+  send({ type: "runtime_event", sessionId: frame.sessionId,
+    event: { type: "content.delta", itemId: "a", stream: "assistant_text", delta: started.providerId } });"#,
+        Arc::clone(&sink) as Arc<dyn ProviderEventSink>,
+    );
+    assert_eq!(session.provider_id(), "grok");
+    session.send_prompt("turn", "go").expect("send prompt");
+    let (events, _) = sink
+        .1
+        .wait_timeout_while(
+            lock_unpoisoned(&sink.0),
+            Duration::from_secs(10),
+            |events| !events.iter().any(|event| event["type"] == "content.delta"),
+        )
+        .expect("events");
+    let delta = events
+        .iter()
+        .find(|event| event["type"] == "content.delta")
+        .expect("delta");
+    assert_eq!(delta["delta"], "cursor");
+    drop(events);
     session.close().expect("close");
     manager.clean_shutdown();
 }
