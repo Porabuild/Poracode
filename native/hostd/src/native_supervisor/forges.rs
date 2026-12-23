@@ -30,6 +30,7 @@ mod attachments;
 mod capabilities;
 mod credentials;
 mod gh;
+mod gitcafe;
 mod gitea;
 mod github;
 mod gitlab;

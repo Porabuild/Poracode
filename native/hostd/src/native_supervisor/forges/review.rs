@@ -90,7 +90,7 @@ pub(super) struct Api<'a> {
 }
 
 impl Api<'_> {
-    fn url(&self, path: &str) -> String {
+    pub(super) fn url(&self, path: &str) -> String {
         format!("{}/{path}", self.service.api_root(self.repo))
     }
 
@@ -143,6 +143,14 @@ pub(super) fn read_each<I: Sync, T: Send>(items: &[I], read: impl Fn(&I) -> T + 
             .collect();
         reads.into_iter().map(joined).collect()
     })
+}
+
+/// Each segment of a repository path, encoded.
+pub(super) fn encode_path(path: &str) -> String {
+    path.split('/')
+        .map(url_encode)
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 pub(super) fn str_of(value: &Value) -> &str {
@@ -264,7 +272,8 @@ impl ForgeService {
         match repo.forge {
             ForgeKind::GitLab => Some(Box::new(gitlab::GitLab::new(api))),
             ForgeKind::Gitea | ForgeKind::Forgejo => Some(Box::new(gitea::Gitea::new(api))),
-            _ => None,
+            ForgeKind::GitCafe => Some(Box::new(gitcafe::GitCafe::new(api))),
+            ForgeKind::GitHub | ForgeKind::Bitbucket | ForgeKind::AzureDevOps => None,
         }
     }
 }

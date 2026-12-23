@@ -52,6 +52,7 @@ fn replies_match_the_wire_fixture() {
         "adapters": {
             "gitlab": adapter_replies(&gitlab_api::project()),
             "gitea": adapter_replies(&gitea_api::project()),
+            "gitcafe": adapter_replies(&gitcafe_api::project()),
         },
     });
 

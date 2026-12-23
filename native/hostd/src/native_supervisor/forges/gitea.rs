@@ -97,8 +97,7 @@ fn reviewer_body(reviewers: &[Value]) -> Value {
 
 impl<'a> Gitea<'a> {
     pub(super) fn new(api: Api<'a>) -> Self {
-        let segments: Vec<String> = api.repo.repository.split('/').map(url_encode).collect();
-        let repo = format!("repos/{}", segments.join("/"));
+        let repo = format!("repos/{}", encode_path(&api.repo.repository));
         Self { api, repo }
     }
 

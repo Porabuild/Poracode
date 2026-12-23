@@ -172,19 +172,26 @@
     },
     "gitcafe": {
       "viewedFiles": "host",
-      "mergeMethods": [],
-      "reviewDecisions": ["comment"],
-      "draft": false,
-      "reopen": false,
+      "commentEditing": ["conversation"],
+      "mergeMethods": ["merge", "squash", "rebase"],
+      "reviewDecisions": ["approve", "request-changes", "comment"],
+      "draft": true,
+      "reopen": true,
       "updateBranch": false,
       "rebaseBranch": false,
       "edit": true,
-      "checks": false,
-      "reviewThreads": false,
-      "expectedHeadMerge": false,
-      "autoMerge": false,
-      "autoFix": false,
-      "adminMerge": false
+      "checks": true,
+      "reviewThreads": true,
+      "expectedHeadMerge": true,
+      "autoMerge": true,
+      "autoFix": true,
+      "adminMerge": false,
+      "labels": true,
+      "reviewRequests": true,
+      "convertToDraft": true,
+      "commitDiffs": true,
+      "reactions": ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+      "reviewDrafts": true
     }
   },
   "pullRequests": {
@@ -1156,6 +1163,431 @@
         "viewerDidAuthor": true,
         "mergeable": "MERGEABLE",
         "mergeStateStatus": "DRAFT",
+        "isCrossRepository": false
+      }
+    },
+    "gitcafe": {
+      "pullRequests": {
+        "pullRequests": [
+          {
+            "pr": {
+              "source": {
+                "forge": "gitcafe",
+                "host": "https://git.cafe",
+                "repository": "acme/app",
+                "remote": "origin",
+                "account": {
+                  "forge": "gitcafe",
+                  "host": "https://git.cafe",
+                  "login": "me"
+                },
+                "capabilities": {
+                  "viewedFiles": "host",
+                  "commentEditing": ["conversation"],
+                  "mergeMethods": ["merge", "squash", "rebase"],
+                  "reviewDecisions": ["approve", "request-changes", "comment"],
+                  "draft": true,
+                  "reopen": true,
+                  "updateBranch": false,
+                  "rebaseBranch": false,
+                  "edit": true,
+                  "checks": true,
+                  "reviewThreads": true,
+                  "expectedHeadMerge": true,
+                  "autoMerge": true,
+                  "autoFix": true,
+                  "adminMerge": false,
+                  "labels": true,
+                  "reviewRequests": true,
+                  "convertToDraft": true,
+                  "commitDiffs": true,
+                  "reactions": [
+                    "+1",
+                    "-1",
+                    "laugh",
+                    "hooray",
+                    "confused",
+                    "heart",
+                    "rocket",
+                    "eyes"
+                  ],
+                  "reviewDrafts": true
+                }
+              },
+              "number": 7,
+              "title": "Add feature",
+              "url": "https://git.cafe/acme/app/pull/7",
+              "baseBranch": "main",
+              "isDraft": false,
+              "state": "open",
+              "headSha": "0123456789abcdef0123456789abcdef01234567",
+              "updatedAt": "2026-01-03T00:00:00Z",
+              "viewerDidAuthor": true,
+              "mergeable": "UNKNOWN",
+              "mergeStateStatus": "UNKNOWN",
+              "isCrossRepository": false
+            },
+            "headBranch": "feature",
+            "author": {
+              "login": "me"
+            },
+            "additions": 0,
+            "deletions": 0,
+            "repository": "acme/app",
+            "reviewRequested": false,
+            "labels": [
+              {
+                "name": "bug",
+                "color": "d9534f"
+              }
+            ]
+          }
+        ],
+        "viewerLogin": "me"
+      },
+      "details": {
+        "pr": {
+          "source": {
+            "forge": "gitcafe",
+            "host": "https://git.cafe",
+            "repository": "acme/app",
+            "remote": "origin",
+            "account": {
+              "forge": "gitcafe",
+              "host": "https://git.cafe",
+              "login": "me"
+            },
+            "capabilities": {
+              "viewedFiles": "host",
+              "commentEditing": ["conversation"],
+              "mergeMethods": ["merge", "squash"],
+              "reviewDecisions": ["approve", "request-changes", "comment"],
+              "draft": true,
+              "reopen": true,
+              "updateBranch": false,
+              "rebaseBranch": false,
+              "edit": true,
+              "checks": true,
+              "reviewThreads": true,
+              "expectedHeadMerge": true,
+              "autoMerge": true,
+              "autoFix": true,
+              "adminMerge": false,
+              "labels": true,
+              "reviewRequests": true,
+              "convertToDraft": true,
+              "commitDiffs": true,
+              "reactions": ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+              "reviewDrafts": true
+            }
+          },
+          "number": 7,
+          "title": "Add feature",
+          "url": "https://git.cafe/acme/app/pull/7",
+          "baseBranch": "main",
+          "isDraft": false,
+          "state": "open",
+          "headSha": "0123456789abcdef0123456789abcdef01234567",
+          "updatedAt": "2026-01-03T00:00:00Z",
+          "viewerDidAuthor": true,
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "CLEAN",
+          "isCrossRepository": false,
+          "checksStatus": "SUCCESS"
+        },
+        "details": {
+          "source": {
+            "forge": "gitcafe",
+            "host": "https://git.cafe",
+            "repository": "acme/app",
+            "remote": "origin",
+            "account": {
+              "forge": "gitcafe",
+              "host": "https://git.cafe",
+              "login": "me"
+            },
+            "capabilities": {
+              "viewedFiles": "host",
+              "commentEditing": ["conversation"],
+              "mergeMethods": ["merge", "squash"],
+              "reviewDecisions": ["approve", "request-changes", "comment"],
+              "draft": true,
+              "reopen": true,
+              "updateBranch": false,
+              "rebaseBranch": false,
+              "edit": true,
+              "checks": true,
+              "reviewThreads": true,
+              "expectedHeadMerge": true,
+              "autoMerge": true,
+              "autoFix": true,
+              "adminMerge": false,
+              "labels": true,
+              "reviewRequests": true,
+              "convertToDraft": true,
+              "commitDiffs": true,
+              "reactions": ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+              "reviewDrafts": true
+            }
+          },
+          "number": 7,
+          "title": "Add feature",
+          "body": "Body",
+          "author": {
+            "login": "me"
+          },
+          "baseBranch": "main",
+          "headBranch": "feature",
+          "additions": 2,
+          "deletions": 1,
+          "changedFiles": 1,
+          "createdAt": "2026-01-01T00:00:00Z",
+          "mergedAt": null,
+          "closedAt": null,
+          "commits": [
+            {
+              "oid": "0123456789abcdef0123456789abcdef01234567",
+              "abbreviatedOid": "0123456",
+              "messageHeadline": "Add",
+              "messageBody": "Add",
+              "authoredDate": "2026-01-01T00:00:00.000Z",
+              "author": {
+                "login": "Me"
+              }
+            }
+          ],
+          "comments": [
+            {
+              "id": "c1",
+              "author": {
+                "login": "you"
+              },
+              "body": "Looks good",
+              "createdAt": "2026-01-02T00:00:00Z",
+              "reactions": [
+                {
+                  "content": "+1",
+                  "count": 1,
+                  "viewerReacted": false
+                }
+              ]
+            }
+          ],
+          "reviews": [
+            {
+              "id": "r1",
+              "author": {
+                "login": "you"
+              },
+              "body": "",
+              "submittedAt": "2026-01-02T00:00:00Z",
+              "state": "APPROVED"
+            }
+          ],
+          "checks": [
+            {
+              "name": "unit",
+              "state": "COMPLETED",
+              "conclusion": "SUCCESS",
+              "url": "https://ci"
+            }
+          ],
+          "timeline": [
+            {
+              "id": "opened",
+              "kind": "opened",
+              "createdAt": "2026-01-01T00:00:00Z",
+              "actor": {
+                "login": "me"
+              }
+            }
+          ],
+          "labels": [
+            {
+              "name": "bug",
+              "color": "d9534f"
+            }
+          ],
+          "requestedReviewers": [
+            {
+              "id": "u3",
+              "login": "them"
+            }
+          ],
+          "reactions": [
+            {
+              "content": "heart",
+              "count": 2,
+              "viewerReacted": true
+            }
+          ]
+        }
+      },
+      "reviewComments": {
+        "threads": [
+          {
+            "id": "c1",
+            "isResolved": false,
+            "isOutdated": false,
+            "comments": [
+              {
+                "id": "c1",
+                "author": {
+                  "login": "you"
+                },
+                "body": "Looks good",
+                "createdAt": "2026-01-02T00:00:00Z"
+              }
+            ]
+          },
+          {
+            "id": "c2",
+            "isResolved": false,
+            "isOutdated": false,
+            "comments": [
+              {
+                "id": "c2",
+                "author": {
+                  "login": "you"
+                },
+                "body": "Why?",
+                "createdAt": "2026-01-02T00:00:00Z"
+              },
+              {
+                "id": "c3",
+                "author": {
+                  "login": "me"
+                },
+                "body": "Because",
+                "createdAt": "2026-01-02T01:00:00Z"
+              }
+            ],
+            "path": "a.txt",
+            "line": 2,
+            "side": "RIGHT"
+          }
+        ],
+        "comments": [
+          {
+            "id": "c1",
+            "author": {
+              "login": "you"
+            },
+            "body": "Looks good",
+            "createdAt": "2026-01-02T00:00:00Z"
+          },
+          {
+            "id": "c2",
+            "author": {
+              "login": "you"
+            },
+            "body": "Why?",
+            "createdAt": "2026-01-02T00:00:00Z"
+          },
+          {
+            "id": "c3",
+            "author": {
+              "login": "me"
+            },
+            "body": "Because",
+            "createdAt": "2026-01-02T01:00:00Z"
+          }
+        ]
+      },
+      "checks": {
+        "checks": [
+          {
+            "name": "unit",
+            "state": "COMPLETED",
+            "conclusion": "SUCCESS",
+            "url": "https://ci"
+          }
+        ]
+      },
+      "files": {
+        "files": [
+          {
+            "path": "a.txt",
+            "additions": 2,
+            "deletions": 1
+          }
+        ]
+      },
+      "labelCandidates": {
+        "labels": [
+          {
+            "name": "bug"
+          },
+          {
+            "name": "docs"
+          }
+        ],
+        "truncated": false
+      },
+      "reviewerCandidates": {
+        "truncated": false,
+        "reviewers": [
+          {
+            "id": "u4",
+            "login": "new",
+            "name": "New"
+          }
+        ]
+      },
+      "comment": {
+        "id": "c9",
+        "author": {
+          "login": "me"
+        },
+        "body": "written",
+        "createdAt": "2026-01-02T00:00:00Z"
+      },
+      "created": {
+        "source": {
+          "forge": "gitcafe",
+          "host": "https://git.cafe",
+          "repository": "acme/app",
+          "remote": "origin",
+          "account": {
+            "forge": "gitcafe",
+            "host": "https://git.cafe",
+            "login": "me"
+          },
+          "capabilities": {
+            "viewedFiles": "host",
+            "commentEditing": ["conversation"],
+            "mergeMethods": ["merge", "squash", "rebase"],
+            "reviewDecisions": ["approve", "request-changes", "comment"],
+            "draft": true,
+            "reopen": true,
+            "updateBranch": false,
+            "rebaseBranch": false,
+            "edit": true,
+            "checks": true,
+            "reviewThreads": true,
+            "expectedHeadMerge": true,
+            "autoMerge": true,
+            "autoFix": true,
+            "adminMerge": false,
+            "labels": true,
+            "reviewRequests": true,
+            "convertToDraft": true,
+            "commitDiffs": true,
+            "reactions": ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+            "reviewDrafts": true
+          }
+        },
+        "number": 7,
+        "title": "Add feature",
+        "url": "https://git.cafe/acme/app/pull/7",
+        "baseBranch": "main",
+        "isDraft": false,
+        "state": "open",
+        "headSha": "0123456789abcdef0123456789abcdef01234567",
+        "updatedAt": "2026-01-03T00:00:00Z",
+        "viewerDidAuthor": true,
+        "mergeable": "UNKNOWN",
+        "mergeStateStatus": "UNKNOWN",
         "isCrossRepository": false
       }
     }
