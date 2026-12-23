@@ -149,6 +149,11 @@ impl PendingRequestBroker {
     /// Closes a request the provider settled on its own; its waiter receives
     /// a null answer that must not be sent back.
     pub(super) fn dismiss(&self, request_id: &str) {
+        self.settle(request_id, "answered");
+    }
+
+    /// [`Self::dismiss`] with the outcome the provider reported.
+    pub(super) fn settle(&self, request_id: &str, outcome: &str) {
         let Some(tx) = lock_unpoisoned(&self.state).waiters.remove(request_id) else {
             return;
         };
@@ -156,7 +161,7 @@ impl PendingRequestBroker {
             "type": "request.resolved",
             "threadId": self.thread_id,
             "requestId": request_id,
-            "outcome": "answered",
+            "outcome": outcome,
         }));
         let _ = tx.send(Value::Null);
     }

@@ -857,6 +857,10 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         let mut acknowledged = false;
         let mut started_emitted = false;
         let mut early_completion: Option<MuseTurnCompletion> = None;
+        // Requests that arrived while a command awaited its reply.
+        while let Some(event) = self.deferred_events.pop_front() {
+            on_event(&event);
+        }
         loop {
             let raw = self.read_next()?;
             match classify_frame(&raw)? {
@@ -1104,7 +1108,13 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 }
             }
             MuseFrame::ServerRequest { id, method, params } => {
-                self.answer_server_request(id, method, &params)?
+                self.answer_server_request(id, method, &params)?;
+                on_event(&MuseEvent::Request(MuseServerRequest {
+                    id: Some(id.clone()),
+                    method: method.to_owned(),
+                    params,
+                    raw: raw.clone(),
+                }));
             }
             MuseFrame::Response { id, result, error } => {
                 let goal = id
@@ -1142,6 +1152,18 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                     error,
                 } => {
                     if !response_matches(response_id, id) {
+                        // An answer or a steer sent beside this command.
+                        let outcome = match error {
+                            Some(error) => Err(parse_rpc_error(method, error).to_string()),
+                            None => Ok(result.cloned().unwrap_or(Value::Null)),
+                        };
+                        if crate::json_lines::try_deliver_oob_response(
+                            &self.oob_waiters,
+                            response_id,
+                            outcome,
+                        ) {
+                            continue;
+                        }
                         return Err(invalid(format!(
                             "unexpected Muse response id {response_id}, expected {id}"
                         )));

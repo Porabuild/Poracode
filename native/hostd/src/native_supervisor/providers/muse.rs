@@ -1,5 +1,6 @@
 //! Muse sessions.
 
+use super::muse_requests::MuseRequests;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -287,6 +288,18 @@ pub(super) fn open_muse_session(
     let muse_oob_waiters = client.oob_waiters();
     let active_muse_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
+    let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
+    let mut view = MuseView {
+        requests: MuseRequests::new(
+            Arc::clone(&broker),
+            writer_for_handle.clone(),
+            Arc::clone(&muse_oob_waiters),
+            &muse_session_id,
+            &config.thread_id,
+            Arc::clone(&sink),
+            config.approval_mode.clone(),
+        ),
+    };
     mapper.emit_session_started(sink.as_ref());
     if let Some(goal) = &session.goal {
         map_muse_goal(&json!({"goal": goal}), &mut mapper, sink.as_ref());
@@ -340,6 +353,7 @@ pub(super) fn open_muse_session(
                                         .set_approval_mode(&worker_sid, mode)
                                         .map_err(|err| err.to_string())?;
                                     policy = next.map(str::to_owned);
+                                    view.requests.set_policy(policy.clone());
                                     Ok(())
                                 });
                             if let Err(err) = applied {
@@ -358,7 +372,7 @@ pub(super) fn open_muse_session(
                             if let MuseEvent::TurnStarted { turn_id: m_tid, .. } = event {
                                 *lock_unpoisoned(&worker_muse_turn) = Some(m_tid.clone());
                             }
-                            map_muse_event(event, &mut mapper, worker_sink.as_ref());
+                            map_muse_event(event, &mut mapper, worker_sink.as_ref(), &mut view);
                         };
                         let turn_effort = lock_unpoisoned(&worker_effort).clone();
                         match client.send_prompt_with_effort(
@@ -390,7 +404,12 @@ pub(super) fn open_muse_session(
                             {
                                 let mut settled = "cancelled";
                                 while let Ok(Some(ev)) = client.next_event() {
-                                    map_muse_event(&ev, &mut mapper, worker_sink.as_ref());
+                                    map_muse_event(
+                                        &ev,
+                                        &mut mapper,
+                                        worker_sink.as_ref(),
+                                        &mut view,
+                                    );
                                     if let MuseEvent::TurnCompleted(comp) = ev {
                                         if worker_goal_tracking.load(Ordering::Acquire) {
                                             remember_muse_completion(
@@ -457,7 +476,9 @@ pub(super) fn open_muse_session(
                                 }
                                 *lock_unpoisoned(&worker_muse_turn) = None;
                             }
-                            _ => map_muse_event(event, &mut mapper, worker_sink.as_ref()),
+                            _ => {
+                                map_muse_event(event, &mut mapper, worker_sink.as_ref(), &mut view)
+                            }
                         };
                         let result = client.pump_event_batch(&worker_sid, &mut on_event);
                         let value = match result {
@@ -501,9 +522,12 @@ pub(super) fn open_muse_session(
                                         remember_muse_completion(&mut completed_turns, turn_id);
                                         break;
                                     }
-                                    Ok(Some(event)) => {
-                                        map_muse_event(&event, &mut mapper, worker_sink.as_ref())
-                                    }
+                                    Ok(Some(event)) => map_muse_event(
+                                        &event,
+                                        &mut mapper,
+                                        worker_sink.as_ref(),
+                                        &mut view,
+                                    ),
                                     Ok(None) => {
                                         mapper.emit_turn_completed(
                                             worker_sink.as_ref(),
@@ -611,7 +635,7 @@ pub(super) fn open_muse_session(
         lane: RuntimeLane::MuseMsp,
         tx: Mutex::new(Some(tx)),
         worker: Mutex::new(Some(worker)),
-        broker: PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink)),
+        broker,
         pipe_writer: writer_for_handle,
         cancel_fn: Box::new(move |writer, session_id, _| {
             let Some(sid) = session_id else {
@@ -738,10 +762,16 @@ pub(super) fn map_muse_goal(
     );
 }
 
+/// What one Muse session keeps between events.
+pub(super) struct MuseView {
+    requests: MuseRequests,
+}
+
 pub(super) fn map_muse_event(
     event: &MuseEvent,
     mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
+    view: &mut MuseView,
 ) {
     match event {
         MuseEvent::ContentDelta(delta) => match delta.stream {
@@ -781,9 +811,8 @@ pub(super) fn map_muse_event(
         MuseEvent::Notification { method, params } if method == "session/goalChanged" => {
             map_muse_goal(params, mapper, sink);
         }
-        MuseEvent::TurnStarted { .. }
-        | MuseEvent::TurnCompleted(_)
-        | MuseEvent::Request(_)
-        | MuseEvent::Notification { .. } => {}
+        MuseEvent::Notification { method, params } => view.requests.observe(method, params),
+        MuseEvent::Request(request) => view.requests.open(&request.method, &request.params),
+        MuseEvent::TurnStarted { .. } | MuseEvent::TurnCompleted(_) => {}
     }
 }

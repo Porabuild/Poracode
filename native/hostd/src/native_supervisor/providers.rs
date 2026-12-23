@@ -125,6 +125,7 @@ mod line_diff;
 mod mcp_config;
 mod mcp_delivery;
 mod muse;
+mod muse_requests;
 pub(crate) mod one_shot;
 mod opencode;
 mod opencode_account;

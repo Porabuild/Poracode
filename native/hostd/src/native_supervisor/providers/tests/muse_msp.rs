@@ -1,0 +1,304 @@
+//! Muse sessions against a scripted `muse serve`. The script runs on Node so
+//! the same cases run on every desktop OS.
+
+use std::fs;
+
+use tempfile::TempDir;
+
+use super::*;
+use crate::native_supervisor::execd_client::ExecdClientConfig;
+use crate::native_supervisor::sidecar_host::SidecarHostConfig;
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// Handshake and default replies behind a case's own `handle(message, io)`.
+const PRELUDE: &str = r#"
+const fs = require('node:fs');
+const trace = __filename + '.trace';
+fs.appendFileSync(trace, JSON.stringify({ env: process.env.MUSE_CONTRIBUTOR_MODE }) + '\n');
+const send = (message) => process.stdout.write(JSON.stringify(message) + '\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  fs.appendFileSync(trace, line + '\n');
+  const message = JSON.parse(line);
+  const { id, method } = message;
+  const io = {
+    reply: (result) => send({ jsonrpc: '2.0', id, result }),
+    fail: (code, text, data) => send({ jsonrpc: '2.0', id, error: { code, message: text, data } }),
+    notify: (name, params) =>
+      send({ jsonrpc: '2.0', method: name, params: { sessionId: 's1', ...params } }),
+    ask: (requestId, name, params) =>
+      send({ jsonrpc: '2.0', id: requestId, method: name, params: { sessionId: 's1', ...params } }),
+  };
+  if (handle(message, io)) return;
+  if (method === 'initialize') {
+    io.reply({ serverInfo: { name: 'muse', version: '1' }, schema: { version: 1 } });
+  } else if (method === 'model/list') io.reply({ models: [], providerId: '' });
+  else if (method === 'session/start') io.reply({ session: { sessionId: 's1' } });
+  else if (method !== undefined && id !== undefined) io.reply({});
+});
+const beginTurn = (io, turnId = 'turn-1') => {
+  io.reply({ turnId, disposition: 'started' });
+  io.notify('turn/started', { turnId });
+};
+const completeTurn = (io, turnId = 'turn-1', terminal = 'completed') =>
+  io.notify('turn/completed', { turnId, terminal });
+"#;
+
+#[derive(Default)]
+struct Events {
+    events: Mutex<Vec<Value>>,
+    changed: Condvar,
+}
+
+impl ProviderEventSink for Events {
+    fn on_runtime_event(&self, event: Value) {
+        lock_unpoisoned(&self.events).push(event);
+        self.changed.notify_all();
+    }
+}
+
+impl Events {
+    fn wait_for(&self, what: &str, matches: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + WAIT;
+        let mut events = lock_unpoisoned(&self.events);
+        loop {
+            if let Some(found) = events.iter().find(|event| matches(event)) {
+                return found.clone();
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "no {what}: {events:#?}");
+            events = self
+                .changed
+                .wait_timeout(events, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    fn of_type(&self, kind: &str) -> Value {
+        self.wait_for(kind, |event| event["type"] == kind)
+    }
+
+    fn turn_ended(&self, turn_id: &str) -> String {
+        let ended = self.wait_for(turn_id, |event| {
+            event["type"] == "turn.completed" && event["turnId"] == turn_id
+        });
+        ended["state"].as_str().unwrap_or_default().to_owned()
+    }
+
+    fn all(&self) -> Vec<Value> {
+        lock_unpoisoned(&self.events).clone()
+    }
+}
+
+struct MuseHost {
+    session: Arc<dyn ProviderSessionHandle>,
+    events: Arc<Events>,
+    trace: std::path::PathBuf,
+    /// Dropping the executor stops its agent processes.
+    _executor: ProviderExecutor,
+    _dir: TempDir,
+}
+
+/// Opens a Muse session against a script defining `handle(message, io)`,
+/// which returns true for the lines it answered.
+fn muse_host(handle: &str, configure: impl FnOnce(&mut ProviderSessionConfig)) -> MuseHost {
+    let dir = TempDir::new().expect("tempdir");
+    let script = dir.path().join("muse-serve.js");
+    fs::write(&script, format!("{handle}\n{PRELUDE}")).expect("script");
+    let trace = dir.path().join("muse-serve.js.trace");
+    let execd = Arc::new(
+        ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("direct execd"),
+    );
+    let executor = ProviderExecutor::new(
+        execd,
+        Arc::new(SidecarManager::new(SidecarHostConfig::new())),
+        Arc::new(
+            ProviderRuntimeDispatcher::from_manifests(default_class1_acp_manifests())
+                .expect("valid default manifests"),
+        ),
+    );
+    let mut config =
+        ProviderSessionConfig::new("muse", "thread", dir.path().to_string_lossy().as_ref())
+            .with_command_override("node")
+            .with_args_override(vec![script.to_string_lossy().into_owned()]);
+    configure(&mut config);
+    let events = Arc::new(Events::default());
+    let session = executor
+        .open_session(config, events.clone())
+        .expect("session");
+    MuseHost {
+        session,
+        events,
+        trace,
+        _executor: executor,
+        _dir: dir,
+    }
+}
+
+impl MuseHost {
+    fn start(&self, turn_id: &str, prompt: &str) {
+        self.session
+            .start_turn(turn_id, prompt, Some(&json!({})))
+            .expect("enqueue");
+    }
+
+    fn received(&self) -> Vec<Value> {
+        fs::read_to_string(&self.trace)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    /// The first line the host received that matches, once it arrives.
+    fn wait_received(&self, what: &str, matches: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Some(found) = self.received().into_iter().find(|line| matches(line)) {
+                return found;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "host never received {what}: {:#?}",
+                self.received()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn params(&self, method: &str) -> Value {
+        self.wait_received(method, |line| line["method"] == method)["params"].clone()
+    }
+
+    fn respond(&self, request: &Value, response: Value) {
+        let id = request["requestId"].as_str().expect("request id");
+        self.session
+            .respond_server_request(id, response)
+            .expect("answer");
+    }
+}
+
+const APPROVAL: &str = r#"
+const approval = (sourceIndex) => ({
+  approvalId: 'a1',
+  currentRequirementId: { approvalId: 'a1', sourceIndex },
+  toolName: 'bash',
+  subject: { kind: 'shell', command: 'git rev-parse' },
+  availableChoices: [
+    { choiceId: 'allow', decision: 'approved', label: 'Allow' },
+    { choiceId: 'deny', decision: 'denied', label: 'Deny' },
+  ],
+});
+function handle({ method }, io) {
+  if (method === 'turn/start') {
+    beginTurn(io);
+    io.notify('approval/requested', approval(0));
+    return true;
+  }
+  if (method === 'approval/decide') {
+    io.reply({});
+    io.notify('approval/resolved', { approvalId: 'a1', decision: 'denied' });
+    completeTurn(io);
+    return true;
+  }
+}
+"#;
+
+#[test]
+fn an_approval_is_shown_and_its_answer_reaches_muse() {
+    let muse = muse_host(APPROVAL, |_| {});
+    muse.start("one", "hello");
+    let request = muse.events.of_type("request.opened");
+    assert_eq!(request["requestType"], "command_execution_approval");
+    assert_eq!(request["payload"]["summary"], "git rev-parse");
+    assert_eq!(
+        request["payload"]["options"],
+        json!([{"optionId":"allow","label":"Allow"}, {"optionId":"deny","label":"Deny"}])
+    );
+    muse.respond(&request, json!({"optionId":"deny"}));
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    let decide = muse.params("approval/decide");
+    assert_eq!(decide["sessionId"], "s1");
+    assert_eq!(decide["approvalId"], "a1");
+    assert_eq!(decide["choiceId"], "deny");
+    assert_eq!(decide["requirementId"]["sourceIndex"], 0);
+}
+
+#[test]
+fn a_full_bypass_thread_approves_without_asking() {
+    let muse = muse_host(APPROVAL, |config| {
+        config.approval_mode = Some("never".to_owned());
+    });
+    muse.start("one", "hello");
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    assert_eq!(muse.params("approval/decide")["choiceId"], "allow");
+    assert!(
+        muse.events
+            .all()
+            .iter()
+            .all(|event| event["type"] != "request.opened")
+    );
+}
+
+const QUESTION: &str = r#"
+const question = {
+  userInputId: 'u1',
+  questions: [{
+    id: 'q1', header: 'Color', question: 'Which color?',
+    selection: { mode: 'single' },
+    options: [{ label: 'Red', description: 'Warm' }, { label: 'Blue' }],
+  }],
+};
+function handle({ method, params }, io) {
+  if (method === 'turn/start') {
+    beginTurn(io);
+    io.ask(7, 'userInput/request', question);
+    io.notify('userInput/requested', question);
+    return true;
+  }
+  if (method === 'userInput/answer') {
+    io.reply({});
+    io.notify('userInput/settled', {
+      userInputId: 'u1', outcome: 'answered', answers: params.answers,
+    });
+    completeTurn(io);
+    return true;
+  }
+}
+"#;
+
+#[test]
+fn a_question_is_asked_once_answered_and_recorded() {
+    let muse = muse_host(QUESTION, |_| {});
+    muse.start("one", "hello");
+    let request = muse.events.of_type("request.opened");
+    assert_eq!(request["requestType"], "tool_user_input");
+    assert_eq!(
+        request["payload"]["details"]["userInputForm"]["questions"][0]["options"][0],
+        json!({"optionId":"Red","label":"Red","description":"Warm"})
+    );
+    muse.respond(&request, json!({"answers":{"q1":"Red"}}));
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    assert_eq!(
+        muse.params("userInput/answer")["answers"],
+        json!([{"questionId":"q1","selectedLabel":"Red"}])
+    );
+    let record = muse.events.wait_for("answer record", |event| {
+        event["itemType"] == "question_answer"
+    });
+    assert_eq!(
+        record["payload"]["questions"],
+        json!([{"header":"Color","question":"Which color?",
+            "selected":[{"label":"Red","description":"Warm"}]}])
+    );
+    let opened = muse.events.all();
+    assert_eq!(
+        opened
+            .iter()
+            .filter(|event| event["type"] == "request.opened")
+            .count(),
+        1
+    );
+}
