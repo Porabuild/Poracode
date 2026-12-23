@@ -1105,6 +1105,7 @@ impl ThreadSessionService {
             let mut env = super::super::binary_exec::collect_sanitized_env_with_merged_path();
             // The launch's own variables may still choose otherwise.
             super::super::binary_exec::set_terminal_type(&mut env);
+        let term = super::terminal_term::terminal_term(wsl.as_ref().map(|wsl| wsl.distro.as_str()));
             env
         };
         env.extend(self.inner.collect_mcp_env());
@@ -1112,6 +1113,7 @@ impl ThreadSessionService {
         env.extend(parse_env_map(payload.get("env")));
         env.extend(mcp_env);
         super::super::detection_usage::apply_base_spawn_env(&provider_id, &mut env);
+            env.insert("TERM".to_owned(), term.to_owned());
 
         let wsl_launch = wsl.is_some();
         let terminal = if payload
@@ -1261,7 +1263,7 @@ impl ThreadSessionService {
             env.insert("TERM_PROGRAM_VERSION".to_owned(), "3.6.6".to_owned());
         }
         env.entry("TERM".to_owned())
-            .or_insert_with(|| "xterm-256color".to_owned());
+            .or_insert_with(|| term.to_owned());
         env.entry("COLORTERM".to_owned())
             .or_insert_with(|| "truecolor".to_owned());
         super::super::binary_exec::bypass_proxy_for_loopback(&mut env);
