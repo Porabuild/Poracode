@@ -61,6 +61,7 @@ fn refresh(db: &EmbeddedDb, stopping: &dyn Fn() -> bool) -> Result<bool, String>
         .unwrap_or_default();
 
     let mut next = Map::new();
+    let mut stale = false;
     let mut changed = false;
     for project in projects.as_array().into_iter().flatten() {
         if stopping() {
@@ -92,16 +93,19 @@ fn refresh(db: &EmbeddedDb, stopping: &dyn Fn() -> bool) -> Result<bool, String>
         let entry = kept.cloned().unwrap_or_else(
             || json!({ "key": key, "dataUrl": data_url, "discoveryVersion": DISCOVERY_VERSION }),
         );
-        changed |= previous != Some(&entry);
+        stale |= previous != Some(&entry);
+        // A remembered miss is stored too, but clients see nothing new.
+        let shown = previous.filter(|entry| entry["key"] == key.as_str());
+        changed |= shown.and_then(|entry| entry["dataUrl"].as_str()) != entry["dataUrl"].as_str();
         next.insert(id.to_owned(), entry);
     }
-    changed |= existing.keys().any(|id| !next.contains_key(id));
-    if !changed || stopping() {
+    stale |= existing.keys().any(|id| !next.contains_key(id));
+    if !stale || stopping() {
         return Ok(false);
     }
     let payload = json!({ "version": 1, "entries": next }).to_string();
     read("set_state", json!({ "key": CACHE_KEY, "value": payload }))?;
-    Ok(true)
+    Ok(changed)
 }
 
 /// `None` for a project whose icon is not a file on this host.

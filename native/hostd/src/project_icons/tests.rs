@@ -48,6 +48,12 @@ fn a_projects_icon_reaches_its_record_and_follows_the_choice() {
     refresh(&db, &|| false).expect("refresh");
     assert_eq!(icon_of(&db, "p"), url("image/svg+xml", b"<svg>root</svg>"));
     assert_eq!(icon_of(&db, "gone"), Value::Null);
+
+    // Finding nothing is remembered, not announced.
+    let bare = dir.path().join("bare");
+    fs::create_dir_all(&bare).expect("dir");
+    project(&db, "bare", &bare, None);
+    assert!(!refresh(&db, &|| false).expect("nothing found"));
 }
 
 #[test]
