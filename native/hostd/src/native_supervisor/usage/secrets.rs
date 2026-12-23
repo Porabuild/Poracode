@@ -124,6 +124,29 @@ impl UsageSecretStore {
 /// Read a generic Windows Credential Manager target blob as UTF-8 (or UTF-16LE fallback).
 #[cfg(windows)]
 pub fn read_windows_credential_target(target_name: &str) -> Option<String> {
+    with_windows_credential(target_name, |cred| {
+        // SAFETY: `CredentialBlob` points to `CredentialBlobSize` bytes while the
+        // entry is on loan, and an entry on loan has a blob.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
+        };
+        decode_cred_blob(bytes)
+    })
+}
+
+/// Whether a generic Windows Credential Manager target holds a secret. The
+/// secret itself is not looked at.
+#[cfg(windows)]
+pub fn windows_credential_present(target_name: &str) -> bool {
+    with_windows_credential(target_name, |_| Some(())).is_some()
+}
+
+/// Lends a generic Windows Credential Manager entry that holds a secret.
+#[cfg(windows)]
+fn with_windows_credential<R>(
+    target_name: &str,
+    read: impl FnOnce(&windows::Win32::Security::Credentials::CREDENTIALW) -> Option<R>,
+) -> Option<R> {
     use windows::Win32::Security::Credentials::{
         CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
     };
@@ -151,11 +174,7 @@ pub fn read_windows_credential_target(target_name: &str) -> Option<String> {
     if cred.CredentialBlobSize == 0 || cred.CredentialBlob.is_null() {
         return None;
     }
-    // SAFETY: `CredentialBlob` points to `CredentialBlobSize` bytes for `_guard`'s lifetime.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
-    };
-    decode_cred_blob(bytes)
+    read(cred)
 }
 
 #[cfg(not(windows))]
