@@ -264,7 +264,7 @@ fn joined_diff(diffs: &[(&str, &str, &str)]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
-type Counts = (u64, u64);
+pub(super) type Counts = (u64, u64);
 
 fn patch_counts(text: &str) -> Option<Counts> {
     let mut counts = (0, 0);
@@ -313,7 +313,7 @@ fn record_counts(source: &Value) -> Option<Counts> {
 }
 
 /// Line counts from whatever an edit tool's input or output carries.
-fn diff_counts(source: &Value) -> Option<Counts> {
+pub(super) fn diff_counts(source: &Value) -> Option<Counts> {
     if let Some(text) = source.as_str() {
         return patch_counts(text);
     }

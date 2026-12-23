@@ -41,8 +41,10 @@ impl OpenCodeTranscript {
         sink: &dyn ProviderEventSink,
     ) -> bool {
         match event.kind {
-            "session.tool.input.ended" | "session.tool.progress" => {
-                self.subagents.tool_event(session, event, mapper, sink);
+            kind if kind.starts_with("session.tool.") => {
+                if !self.subagents.tool_event(session, event, mapper, sink) {
+                    self.rows.tools.event(kind, event.data, mapper, sink);
+                }
                 true
             }
             "session.retry.scheduled" => {
@@ -55,8 +57,14 @@ impl OpenCodeTranscript {
         }
     }
 
+    /// Settles the calls of a finished step that never returned.
+    pub(super) fn end_step(&mut self, data: &Value, thread_id: &str, sink: &dyn ProviderEventSink) {
+        self.rows.end_step(data, thread_id, sink);
+    }
+
     /// Closes what belongs to the turn that is ending.
     pub(super) fn end_turn(&mut self, mapper: &CanonicalTurnMapper, sink: &dyn ProviderEventSink) {
+        self.rows.tools.close(None, &mapper.thread_id, sink);
         self.rows.close_compaction(mapper, sink);
         self.subagents.end_turn(sink);
         self.errors.reset();
@@ -96,6 +104,7 @@ pub(super) fn settle_opencode_transcript(
 /// The open operation rows of one session.
 #[derive(Default)]
 pub(super) struct OpenCodeRows {
+    pub(super) tools: OpenCodeTools,
     compaction: Option<(String, Option<String>)>,
     shells: BTreeSet<String>,
 }
@@ -138,6 +147,13 @@ impl OpenCodeRows {
         true
     }
 
+    /// Settles the calls of a finished step that never returned.
+    pub(super) fn end_step(&mut self, data: &Value, thread_id: &str, sink: &dyn ProviderEventSink) {
+        if let Some(message) = data["assistantMessageID"].as_str() {
+            self.tools.close(Some(message), thread_id, sink);
+        }
+    }
+
     /// A turn that ends leaves no compaction behind. A shell command is not part
     /// of a turn and keeps running.
     pub(super) fn close_compaction(
@@ -150,6 +166,7 @@ impl OpenCodeRows {
 
     /// Fails every row that is still open, when the session ends.
     pub(super) fn close(&mut self, mapper: &CanonicalTurnMapper, sink: &dyn ProviderEventSink) {
+        self.tools.close(None, &mapper.thread_id, sink);
         self.close_compaction(mapper, sink);
         for item_id in std::mem::take(&mut self.shells) {
             sink.on_runtime_event(json!({

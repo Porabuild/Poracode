@@ -1220,34 +1220,19 @@ pub(super) fn open_opencode_session(
                             }
                             goal_tools.insert(id.to_owned());
                         }
-                        if let Some(id) = data.get("id").and_then(Value::as_str) {
+                        if data["id"].is_string() {
                             if let Some(tid) =
                                 observe_opencode_output(&mut active_turn, &sse_turn_slot)
                             {
                                 mapper.emit_turn_started(sse_sink.as_ref(), &tid);
                             }
-                            // `session.tool.called` carries no name; the mapper keeps the first.
-                            let name = data.get("name").and_then(Value::as_str).unwrap_or("");
-                            if !transcript.subagents.tool_event(
-                                &sse_sid,
-                                event,
-                                &mut mapper,
-                                sse_sink.as_ref(),
-                            ) {
-                                mapper.emit_tool_call(
-                                    sse_sink.as_ref(),
-                                    id,
-                                    name,
-                                    "running",
-                                    data.get("input").cloned(),
-                                    None,
-                                );
-                            }
+                            transcript.handle(&sse_sid, event, &mut mapper, sse_sink.as_ref());
                         }
                     }
-                    "session.tool.success" => {
+                    "session.tool.success" | "session.tool.failed" => {
                         let tracked = data["id"].as_str().is_some_and(|id| goal_tools.remove(id));
-                        if data["sessionID"].as_str() == Some(sse_sid.as_str())
+                        if event_type == "session.tool.success"
+                            && data["sessionID"].as_str() == Some(sse_sid.as_str())
                             && tracked
                             && let Some(content) = data["content"].as_array()
                             && let Ok(result) = serde_json::from_str::<Value>(
@@ -1267,45 +1252,7 @@ pub(super) fn open_opencode_session(
                             );
                             sse_goal_signal.notify_all();
                         }
-                        if !transcript.subagents.tool_event(
-                            &sse_sid,
-                            event,
-                            &mut mapper,
-                            sse_sink.as_ref(),
-                        ) && let Some(id) = data.get("id").and_then(Value::as_str)
-                        {
-                            let name = data.get("name").and_then(Value::as_str).unwrap_or("");
-                            mapper.emit_tool_call(
-                                sse_sink.as_ref(),
-                                id,
-                                name,
-                                "success",
-                                None,
-                                data.get("content").cloned(),
-                            );
-                        }
-                    }
-                    "session.tool.failed" => {
-                        if let Some(id) = data.get("id").and_then(Value::as_str) {
-                            goal_tools.remove(id);
-                            if transcript.subagents.tool_event(
-                                &sse_sid,
-                                event,
-                                &mut mapper,
-                                sse_sink.as_ref(),
-                            ) {
-                                continue;
-                            }
-                            let name = data.get("name").and_then(Value::as_str).unwrap_or("");
-                            mapper.emit_tool_call(
-                                sse_sink.as_ref(),
-                                id,
-                                name,
-                                "error",
-                                None,
-                                data.get("error").cloned(),
-                            );
-                        }
+                        transcript.handle(&sse_sid, event, &mut mapper, sse_sink.as_ref());
                     }
                     "session.execution.succeeded" | "session.idle" => {
                         if let Some(tid) =
@@ -1426,7 +1373,10 @@ pub(super) fn open_opencode_session(
                             );
                         }
                     }
-                    "session.step.ended" => sse_context.step_ended(data),
+                    "session.step.ended" => {
+                        transcript.end_step(data, &sse_thread_id, sse_sink.as_ref());
+                        sse_context.step_ended(data);
+                    }
                     "session.step.failed" => {
                         // A real failure is output of the turn it ends.
                         if data["error"]["type"] != "aborted"
@@ -1435,6 +1385,7 @@ pub(super) fn open_opencode_session(
                         {
                             mapper.emit_turn_started(sse_sink.as_ref(), &tid);
                         }
+                        transcript.end_step(data, &sse_thread_id, sse_sink.as_ref());
                         transcript
                             .errors
                             .step_failed(data, &mut mapper, sse_sink.as_ref());

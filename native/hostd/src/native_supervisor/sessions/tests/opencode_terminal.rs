@@ -349,3 +349,68 @@ fn a_thread_closed_while_its_session_is_set_up_never_opens() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn a_chat_s_tool_events_reach_the_pane_as_titled_rows() {
+    use super::super::super::providers::{ProviderEventSink, ProviderExecutor};
+    use super::super::super::sidecar_host::{SidecarHostConfig, SidecarManager};
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<Value>>);
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, event: Value) {
+            lock_unpoisoned(&self.0).push(event);
+        }
+    }
+    let (api, port) = Api::serve(None);
+    let cli = fake_opencode(port);
+    let h = Harness::new(Vec::new());
+    let executor = ProviderExecutor::new(
+        Arc::clone(h.backend.execd()),
+        Arc::new(SidecarManager::new(SidecarHostConfig::new())),
+        Arc::new(ProviderRuntimeDispatcher::from_manifests(Vec::new()).expect("dispatcher")),
+    );
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let mut config = ProviderSessionConfig::new("opencode", "rows", &cwd);
+    config.command_override = Some(cli.path.to_string_lossy().into_owned());
+    let sink = Arc::new(Sink::default());
+    let handle = executor.open_session(config, sink.clone()).expect("open");
+    let hang_up = HangUp(api.clone());
+    for (kind, extra) in [
+        ("session.tool.input.started", json!({"name":"read"})),
+        ("session.tool.called", json!({"input":{"filePath":"a.rs"}})),
+        (
+            "session.tool.success",
+            json!({"content":[{"type":"text","text":"body"}]}),
+        ),
+    ] {
+        let mut data = json!({"sessionID":"ses_new","assistantMessageID":"msg","id":"call"});
+        for (key, value) in extra.as_object().expect("fields") {
+            data[key] = value.clone();
+        }
+        let event = json!({"type":kind,"data":data});
+        for stream in lock_unpoisoned(&api.events).iter_mut() {
+            write!(stream, "data: {event}\n\n").expect("event");
+        }
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let done = loop {
+        let found = lock_unpoisoned(&sink.0)
+            .iter()
+            .find(|event| {
+                event["type"] == "item.completed" && event["payload"]["status"] == "success"
+            })
+            .cloned();
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(std::time::Instant::now() < deadline, "no completed row");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        done["payload"],
+        json!({"name":"a.rs","title":"a.rs","kind":"read","status":"success",
+            "locations":[{"path":"a.rs"}],"args":{"filePath":"a.rs"},"result":"body"})
+    );
+    drop(hang_up);
+    let _ = handle.close();
+}
