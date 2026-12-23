@@ -387,27 +387,24 @@ impl ThreadSessionService {
         {
             let wsl = payload["projectLocation"]["kind"] == "wsl"
                 || config["executionEnvironment"]["kind"] == "wsl";
-            let scope = if !wsl {
-                McpScope::Local
-            } else if cfg!(windows)
-                && presentation_mode.is_gui()
-                && supports_wsl_relay(plan.lane, &plan.provider_id)
-                && super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config)
-                    .is_some()
-            {
-                McpScope::WslRelay
-            } else {
-                McpScope::WslUnsupported
-            };
+            let takes = terminal
+                .filter(|_| !presentation_mode.is_gui())
+                .map(|terminal| terminal.wsl_mcp);
+            let scope = launch_scope(
+                wsl,
+                super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config)
+                    .is_some(),
+                takes,
+                plan.lane,
+                &plan.provider_id,
+            );
             let surface = if presentation_mode.is_gui() {
                 "chat"
             } else {
                 "terminal session"
             };
-            // A chat or a prepared session starts without the servers it cannot
-            // be given; another terminal has nowhere to put them and refuses to
-            // start.
-            if scope == McpScope::WslUnsupported && (presentation_mode.is_gui() || prepared) {
+            // A session starts without the servers it cannot be given.
+            if scope == McpScope::WslUnsupported {
                 mcp.omitted = self.inner.saved_mcp_names(&settings, &thread_id, &config)?;
                 if !mcp.omitted.is_empty() {
                     mcp.warning = Some(super::super::providers::unreachable_in_wsl(
@@ -455,14 +452,21 @@ impl ThreadSessionService {
                 )?;
             }
             if scope == McpScope::WslRelay
-                && takes_stdio_at_open(plan.lane)
+                && (takes.is_some() || takes_stdio_at_open(plan.lane))
                 && let Some(target) = super::super::wsl_launch::WslTarget::select(
                     &payload["projectLocation"],
                     &config,
                     &cwd,
                 )?
             {
-                mcp.relay_into_wsl(&target.distro, &target.cwd, &agent_kind);
+                mcp.relay_into_wsl(
+                    &target.distro,
+                    &target.cwd,
+                    takes == Some(super::super::providers::WslMcp::AllRelayed),
+                    &agent_kind,
+                    surface,
+                );
+                mcp.wsl = takes.map(|_| target);
             }
         }
         // Refused before the earlier session is given up. A fork reads its
@@ -652,6 +656,7 @@ impl ThreadSessionService {
             files: relay_files,
             warning: mcp_warning,
             omitted: omitted_mcp,
+            wsl: _,
         } = mcp;
         let InstanceLaunch {
             model,
@@ -1097,7 +1102,9 @@ impl ThreadSessionService {
             super::super::providers::terminal_provider(&provider_id)
                 .and_then(|terminal| terminal.wsl_env)
         });
-        if wsl_env.is_some() && (!args.is_empty() || !mcp_env.is_empty() || !files.is_empty()) {
+        // Relayed servers need arguments and files only; the narrowed
+        // environment would drop anything else.
+        if wsl_env.is_some() && !mcp_env.is_empty() {
             return Err("MCP descriptors are not supported in WSL".into());
         }
         command = super::super::detection::providers::launch_command(
@@ -1106,6 +1113,7 @@ impl ThreadSessionService {
             wsl.as_ref(),
         )?;
         let (disabled_servers, disabled_tools) = policies;
+        let term = super::terminal_term::terminal_term(wsl.as_ref().map(|wsl| wsl.distro.as_str()));
         // A distribution gets only what the launch adds, not the host environment.
         let mut env = if wsl.is_some() {
             BTreeMap::new()
@@ -1113,6 +1121,7 @@ impl ThreadSessionService {
             let mut env = super::super::binary_exec::collect_sanitized_env_with_merged_path();
             // The launch's own variables may still choose otherwise.
             super::super::binary_exec::set_terminal_type(&mut env);
+            env.insert("TERM".to_owned(), term.to_owned());
             env
         };
         env.extend(self.inner.collect_mcp_env());
@@ -1269,7 +1278,7 @@ impl ThreadSessionService {
             env.insert("TERM_PROGRAM_VERSION".to_owned(), "3.6.6".to_owned());
         }
         env.entry("TERM".to_owned())
-            .or_insert_with(|| "xterm-256color".to_owned());
+            .or_insert_with(|| term.to_owned());
         env.entry("COLORTERM".to_owned())
             .or_insert_with(|| "truecolor".to_owned());
         super::super::binary_exec::bypass_proxy_for_loopback(&mut env);
@@ -1277,6 +1286,9 @@ impl ThreadSessionService {
             Some(target) => {
                 if let Some(restrict) = wsl_env {
                     env = restrict(&env)?;
+                }
+                if let Some(provider) = super::super::providers::terminal_provider(&provider_id) {
+                    provider.add_wsl_defaults(&mut env);
                 }
                 let launch = target.process(&command, &profile_args, &env)?;
                 (launch.program, launch.args, launch.cwd, launch.env)

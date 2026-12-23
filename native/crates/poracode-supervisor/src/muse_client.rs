@@ -309,6 +309,8 @@ pub struct MuseSession {
     pub goal: Option<Value>,
     /// Todo list from the resume snapshot or the session.
     pub todo_list: Option<Value>,
+    /// Transcript items of the resume snapshot, oldest first.
+    pub history_items: Vec<Value>,
 }
 
 /// Phase of an MSP item lifecycle notification.
@@ -908,7 +910,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                             steers.insert(command.to_owned());
                         }
                         let oob_outcome = match error {
-                            Some(err) => Err(parse_rpc_error("turn/steer", err).to_string()),
+                            Some(err) => Err(oob_error(id, "turn/steer", err)),
                             None => Ok(result.cloned().unwrap_or(Value::Null)),
                         };
                         if crate::json_lines::try_deliver_oob_response(
@@ -1097,7 +1099,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 MuseFrame::Response { id, result, error } => {
                     self.record_goal_turn(id, result)?;
                     let outcome = match error {
-                        Some(error) => Err(parse_rpc_error("request", error).to_string()),
+                        Some(error) => Err(oob_error(id, "request", error)),
                         None => Ok(result.cloned().unwrap_or(Value::Null)),
                     };
                     if crate::json_lines::try_deliver_oob_response(&self.oob_waiters, id, outcome) {
@@ -1185,7 +1187,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                     .as_str()
                     .is_some_and(|id| id.starts_with("poracode-goal-"));
                 let outcome = match error {
-                    Some(error) => Err(parse_rpc_error("request", error).to_string()),
+                    Some(error) => Err(oob_error(id, "request", error)),
                     None => Ok(result.cloned().unwrap_or(Value::Null)),
                 };
                 let value = goal.then(|| outcome.as_ref().ok().cloned()).flatten();
@@ -1236,7 +1238,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                         // An answer or a steer sent beside this command.
                         self.record_goal_turn(response_id, result)?;
                         let outcome = match error {
-                            Some(error) => Err(parse_rpc_error(method, error).to_string()),
+                            Some(error) => Err(oob_error(response_id, method, error)),
                             None => Ok(result.cloned().unwrap_or(Value::Null)),
                         };
                         if crate::json_lines::try_deliver_oob_response(
@@ -1324,7 +1326,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 let raw_item = params
                     .get("item")
                     .ok_or_else(|| invalid(format!("{method} is missing the item object")))?;
-                let (item, tool_call) = self.parse_item(raw_item, phase)?;
+                let (item, tool_call) = parse_item(raw_item, phase)?;
                 self.item_kinds
                     .insert(item.item_id.clone(), item.kind.clone());
                 events.push(MuseEvent::Item(Box::new(item)));
@@ -1351,34 +1353,6 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             }),
         }
         Ok(events)
-    }
-
-    fn parse_item(
-        &mut self,
-        raw_item: &Value,
-        phase: MuseItemPhase,
-    ) -> Result<(MuseItem, Option<MuseToolCallUpdate>), MuseClientError> {
-        let item_id = required_string(raw_item, "itemId")?;
-        let kind = required_string(raw_item, "kind")?;
-        let status = raw_item
-            .get("status")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let text = item_text(raw_item, &kind);
-        let tool_call = (kind == "toolCall")
-            .then(|| parse_tool_call(raw_item, &item_id, phase))
-            .transpose()?;
-        Ok((
-            MuseItem {
-                item_id,
-                kind,
-                status,
-                phase,
-                text,
-                raw: raw_item.clone(),
-            },
-            tool_call,
-        ))
     }
 
     fn parse_delta(&mut self, params: &Value) -> Option<MuseContentDelta> {
@@ -1652,7 +1626,47 @@ fn parse_session_result(result: &Value) -> Result<MuseSession, MuseClientError> 
             .filter(|todos| !todos.is_null())
             .or_else(|| session.get("todoList").filter(|todos| !todos.is_null()))
             .cloned(),
+        history_items: history_items(result),
     })
+}
+
+/// The transcript items of a `session/resume` or `session/read` result.
+pub fn history_items(result: &Value) -> Vec<Value> {
+    result
+        .pointer("/history/items")
+        .filter(|items| !items.is_null())
+        .or_else(|| result.pointer("/history/snapshot/state/items"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// One transcript item, plus its tool-call view when it is a tool call.
+pub fn parse_item(
+    raw_item: &Value,
+    phase: MuseItemPhase,
+) -> Result<(MuseItem, Option<MuseToolCallUpdate>), MuseClientError> {
+    let item_id = required_string(raw_item, "itemId")?;
+    let kind = required_string(raw_item, "kind")?;
+    let status = raw_item
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let text = item_text(raw_item, &kind);
+    let tool_call = (kind == "toolCall")
+        .then(|| parse_tool_call(raw_item, &item_id, phase))
+        .transpose()?;
+    Ok((
+        MuseItem {
+            item_id,
+            kind,
+            status,
+            phase,
+            text,
+            raw: raw_item.clone(),
+        },
+        tool_call,
+    ))
 }
 
 fn parse_tool_call(
@@ -1937,6 +1951,25 @@ fn response_matches(frame_id: &Value, expected: u64) -> bool {
         Value::String(text) => text == &expected.to_string(),
         _ => false,
     }
+}
+
+/// Id prefix of a child transcript read written beside the client's own
+/// requests. Its reply may arrive after the reader stopped waiting.
+pub const MUSE_CHILD_READ_PREFIX: &str = "poracode-child-read-";
+
+/// The text handed to an out-of-band waiter. A child read is told the error
+/// kind, which it has to branch on.
+fn oob_error(id: &Value, method: &str, error: &Value) -> String {
+    let parsed = parse_rpc_error(method, error);
+    if let MuseClientError::Rpc(error) = &parsed
+        && id
+            .as_str()
+            .is_some_and(|id| id.starts_with(MUSE_CHILD_READ_PREFIX))
+        && let Some(kind) = &error.kind
+    {
+        return kind.clone();
+    }
+    parsed.to_string()
 }
 
 fn parse_rpc_error(method: &str, error: &Value) -> MuseClientError {

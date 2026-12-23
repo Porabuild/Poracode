@@ -292,11 +292,15 @@ printf '\n{FOUND}%s\n' "$p""#
     }
 
     fn translate_value(&self, value: &str) -> Result<String, String> {
-        let names_host_path = (parse_wsl_unc_path(value).is_some()
-            || windows_path_to_wsl_mnt(value).is_some())
-            && std::path::Path::new(value).exists();
+        // `@file` asks a CLI to read the file.
+        let (mark, path) = value
+            .strip_prefix('@')
+            .map_or(("", value), |path| ("@", path));
+        let names_host_path = (parse_wsl_unc_path(path).is_some()
+            || windows_path_to_wsl_mnt(path).is_some())
+            && std::path::Path::new(path).exists();
         if names_host_path {
-            self.linux_path(value)
+            Ok(format!("{mark}{}", self.linux_path(path)?))
         } else {
             Ok(value.to_owned())
         }

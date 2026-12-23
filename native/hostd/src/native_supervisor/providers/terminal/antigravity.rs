@@ -5,9 +5,10 @@ use serde_json::{Value, json};
 
 use super::session::{entries, name, read_prefix};
 use super::{
-    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
-    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule,
-    status::approval, status::idle, status::reply, status::working,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, SessionScope, SessionStore,
+    StoredSession, TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession,
+    TerminalStatus, WslMcp, status::StatusRule, status::approval, status::idle, status::reply,
+    status::working,
 };
 use crate::native_supervisor::detection::providers::antigravity::orchestrator_planner;
 
@@ -23,6 +24,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::None,
     status: TerminalStatus {
         rules: STATUS,
         screen_config: Some(screen_config),

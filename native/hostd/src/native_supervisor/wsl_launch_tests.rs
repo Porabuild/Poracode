@@ -223,5 +223,11 @@ fn arguments_naming_host_files_are_given_linux_paths() {
     assert!(translated[1].starts_with("/mnt/"));
     assert_eq!(translated[0], args[0]);
     assert_eq!(&translated[2..], &args[2..]);
+    // A file a CLI is told to read is translated behind its mark.
+    let marked = target.arguments(&[format!("@{file}"), "@me".to_owned()]);
+    assert_eq!(
+        marked.unwrap(),
+        [format!("@{}", translated[1]), "@me".to_owned()]
+    );
     assert!(target.arguments(&["a\0b".to_owned()]).is_err());
 }

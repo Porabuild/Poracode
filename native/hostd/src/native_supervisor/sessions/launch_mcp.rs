@@ -1,6 +1,7 @@
 //! MCP servers for one launch.
 
-use super::super::providers::{HookCommand, TerminalAttach, terminal_provider};
+use super::super::providers::{HookCommand, TerminalAttach, WslMcp, terminal_provider};
+use super::super::wsl_launch::WslTarget;
 use super::*;
 
 /// Who the servers are resolved for.
@@ -18,6 +19,42 @@ pub(super) fn supports_wsl_relay(lane: RuntimeLane, provider: &str) -> bool {
         RuntimeLane::CodexJsonRpc => true,
         RuntimeLane::NodeSidecar => super::super::providers::sidecar_reaches_wsl_mcp(provider),
         lane => takes_stdio_at_open(lane),
+    }
+}
+
+/// Where a launch's MCP servers run. `lane` and `provider` describe a chat;
+/// `terminal` is how the provider's CLI takes them, for a terminal.
+pub(super) fn launch_scope(
+    wsl: bool,
+    in_distro: bool,
+    terminal: Option<WslMcp>,
+    lane: RuntimeLane,
+    provider: &str,
+) -> McpScope {
+    let relayed = match terminal {
+        Some(takes) => takes != WslMcp::None,
+        None => supports_wsl_relay(lane, provider),
+    };
+    if !wsl {
+        McpScope::Local
+    } else if cfg!(windows) && relayed && in_distro {
+        McpScope::WslRelay
+    } else {
+        McpScope::WslUnsupported
+    }
+}
+
+/// A relay of `builtins` followed by the saved servers keeps the built-in ones
+/// that run without asking.
+pub(super) fn keep_builtins_approved(
+    relayed: &mut [super::super::user_mcp::UserMcpServer],
+    builtins: &[McpServer],
+) {
+    for (server, builtin) in relayed.iter_mut().zip(builtins) {
+        let name = super::super::user_mcp::UserMcpServer::from_builtin(builtin).name;
+        if super::super::providers::builtin_mcp_is_approved(&name) {
+            server.approval_mode = Some(super::super::user_mcp::McpApprovalMode::Approve);
+        }
     }
 }
 
@@ -50,15 +87,31 @@ pub(super) struct LaunchMcp {
     pub(super) warning: Option<String>,
     /// Saved servers the session cannot be given, already reported.
     pub(super) omitted: Vec<String>,
+    /// The distribution the servers were relayed into, for a terminal.
+    pub(super) wsl: Option<WslTarget>,
 }
 
 impl LaunchMcp {
-    /// Replace every server with a relay the agent in `distro` can start. Where
-    /// that fails the chat starts without them and says so.
-    pub(super) fn relay_into_wsl(&mut self, distro: &str, linux_cwd: &str, agent: &str) {
-        match super::super::wsl_mcp::relay_as_stdio(distro, &self.builtins, &self.users, linux_cwd)
-        {
-            Ok((users, files)) => {
+    /// Replace every server with one the agent in `distro` can start: a relay
+    /// for those on the host's side, and for `every` server when asked. Where
+    /// that fails the session starts without them and says so.
+    pub(super) fn relay_into_wsl(
+        &mut self,
+        distro: &str,
+        linux_cwd: &str,
+        every: bool,
+        agent: &str,
+        surface: &str,
+    ) {
+        match super::super::wsl_mcp::relay_as_stdio(
+            distro,
+            &self.builtins,
+            &self.users,
+            linux_cwd,
+            every,
+        ) {
+            Ok((mut users, files)) => {
+                keep_builtins_approved(&mut users, &self.builtins);
                 self.users = users;
                 self.files = files;
             }
@@ -70,7 +123,7 @@ impl LaunchMcp {
                     .chain(self.users.iter().map(|server| server.name.clone()))
                     .collect();
                 let unreachable =
-                    super::super::providers::unreachable_in_wsl(agent, "chat", &names, &error);
+                    super::super::providers::unreachable_in_wsl(agent, surface, &names, &error);
                 self.warning = Some(match self.warning.take() {
                     Some(first) => format!("{first} {unreachable}"),
                     None => unreachable,
@@ -114,6 +167,8 @@ impl TerminalMcpLaunch {
             app_controls_access: mcp.app_controls_access,
             crossagent_access: mcp.crossagent_access,
             browser_access: mcp.browser_access,
+            // A prepared session's relay configurations, too.
+            files: mcp.files,
             ..Self::default()
         };
         if let Some(connect) = terminal_provider(provider).and_then(|terminal| terminal.attach) {
@@ -126,6 +181,7 @@ impl TerminalMcpLaunch {
                 env,
                 config,
                 hooks: hooks.as_ref().map(|(command, _)| command),
+                wsl: mcp.wsl.as_ref(),
             })?;
         }
         launch.builtins = mcp.builtins;

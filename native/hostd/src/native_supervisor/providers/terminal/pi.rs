@@ -2,7 +2,7 @@ use super::session::{entries_at_depth, name, read_text_prefix};
 use super::{
     Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
     TerminalAttach, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
-    attach::TerminalAttachment, status::StatusRule, status::idle, status::working,
+    WslMcp, attach::TerminalAttachment, status::StatusRule, status::idle, status::working,
 };
 use crate::native_supervisor::pi_mcp::pi_mcp_launch;
 
@@ -14,6 +14,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: &[],
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE

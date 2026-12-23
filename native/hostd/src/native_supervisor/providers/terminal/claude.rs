@@ -1,8 +1,9 @@
 use serde_json::{Map, Value, json};
 
 use super::{
-    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
-    TerminalProvider, TerminalStatus, attach::TerminalAttachment, status::progress_or_spinner,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, TerminalArgv, TerminalAttach,
+    TerminalLaunchRequest, TerminalProvider, TerminalStatus, WslMcp, attach::TerminalAttachment,
+    status::progress_or_spinner,
 };
 use crate::native_supervisor::claude_mcp::ClaudeMcpConfig;
 use crate::native_supervisor::detection::providers::claude::{
@@ -18,6 +19,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         osc: Some(progress_or_spinner),
         announce_iterm2: true,

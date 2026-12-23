@@ -1,6 +1,6 @@
 use super::{
-    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
-    TerminalProvider, TerminalStatus, attach::TerminalAttachment,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, TerminalArgv, TerminalAttach,
+    TerminalLaunchRequest, TerminalProvider, TerminalStatus, WslMcp, attach::TerminalAttachment,
 };
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -11,6 +11,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus::NONE,
     takes_hooks: true,
     launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),

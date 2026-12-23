@@ -1289,6 +1289,7 @@ pub(super) fn open_codex_session(
         reader.deadline = Some(Instant::now() + Duration::from_secs(30));
     }
     let mut client = CodexClient::new(reader, writer);
+    client.bound_requests(|reader, deadline| std::mem::replace(&mut reader.deadline, deadline));
     client
         .initialize(
             &CodexClientInfo::new(&config.client_name, &config.client_version),
