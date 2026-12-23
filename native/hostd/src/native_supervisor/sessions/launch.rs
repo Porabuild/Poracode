@@ -292,6 +292,7 @@ impl ThreadSessionService {
         // Checked once admitted: a removal registers first, then waits for
         // admitted starts before it closes the thread.
         self.refuse_removed(&thread_id, payload)?;
+        self.record_thread_started(&thread_id, payload);
         let (driver, instance_id) = split_provider_instance_parts(&resolve_target);
         let instance = if let Some(id) = instance_id {
             if (matches!(driver, "codex" | "claude")

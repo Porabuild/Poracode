@@ -74,6 +74,7 @@ mod terminal_io;
 mod terminal_session_ref;
 mod terminal_state;
 mod terminal_status;
+mod thread_started;
 mod turn_prep;
 mod user_message;
 mod voice;
@@ -567,6 +568,8 @@ struct ThreadSessionInner {
     hook_coordinator: Arc<HookCoordinator>,
     // Acquire before state when routing a provider event. Release state before DB I/O.
     runtime_routing: Mutex<()>,
+    /// Threads already counted as new in this process.
+    started_threads: Mutex<HashSet<String>>,
     runtime: Arc<runtime_events::RuntimePublisher>,
     backend: Arc<dyn ProviderBackend>,
     mcp: Mutex<Option<Arc<super::mcp::McpService>>>,
@@ -714,6 +717,7 @@ impl ThreadSessionService {
     ) -> Self {
         let inner = Arc::new(ThreadSessionInner {
             runtime_routing: Mutex::new(()),
+            started_threads: Mutex::new(HashSet::new()),
             runtime: runtime_events::RuntimePublisher::new(db.clone(), events.clone()),
             secrets: crate::secret_keyring::SecretKeyring::for_root(&base_dir),
             base_dir,

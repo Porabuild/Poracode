@@ -24,6 +24,7 @@ use crate::host_memory::MemorySettings;
 use crate::settings_authority::{SettingsAuthority, read_compat_shared_object};
 
 mod pr_watches;
+mod runtime_usage;
 pub(crate) use pr_watches::{
     PR_WATCH_SCOPE_MISSING, PR_WATCH_SCOPE_UNSUPPORTED, normalize_pr_watch, same_review_scope,
     upserted as pr_watch_upserted,
@@ -2603,7 +2604,11 @@ impl EmbeddedDb {
             let result = execute_op(
                 &conn,
                 "apply_thread_runtime_events",
-                &json!({ "threadId": thread_id, "events": events }),
+                &json!({
+                    "threadId": thread_id,
+                    "events": events,
+                    "usageTimes": runtime_usage::usage_times(events, crate::auth::now_ms()),
+                }),
             )
             .map_err(|error| error.message)?;
             if result["outcome"] != "committed" {
@@ -2612,6 +2617,9 @@ impl EmbeddedDb {
                     .and_then(Value::as_str)
                     .unwrap_or("runtime event batch failed")
                     .to_owned());
+            }
+            if result["usageFailed"] == true {
+                eprintln!("poracode-hostd: usage statistics were not recorded for one batch");
             }
             Ok(true)
         })();
