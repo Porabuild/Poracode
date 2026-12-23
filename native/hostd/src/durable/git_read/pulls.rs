@@ -28,6 +28,31 @@ pub(super) fn usable_branch(branch: &str) -> bool {
 }
 
 impl DurableServices {
+    /// A pull request a watch check read. Clients that are not the desktop
+    /// window learn of it, and of its merge, only through the read model.
+    pub(in crate::durable) fn apply_observed_pull_request(
+        &self,
+        watch: &Value,
+        pr: &Value,
+        details: Option<&Value>,
+    ) {
+        let (Some(project), Some(branch), Some(number)) = (
+            watch["projectId"].as_str(),
+            watch["headBranch"].as_str(),
+            pr["number"].as_u64(),
+        ) else {
+            return;
+        };
+        let project = Project {
+            svc: self,
+            host: self.git_host_id(),
+            id: project,
+            location: Value::Null,
+            now: 0,
+        };
+        project.publish_observed(branch, number, pr, details);
+    }
+
     /// Drop the review bundles no connection has open any more.
     pub(super) fn release_review_bundles(&self, interests: &[Value]) {
         self.events.update_git(|model| {
@@ -106,6 +131,33 @@ impl Project<'_> {
         entry["data"] = data.clone();
         entry["freshness"]["core"] = json!(at);
         entry
+    }
+
+    /// One observed reading. The branch keeps a different pull request it
+    /// already names: that one is newer work.
+    fn publish_observed(&self, branch: &str, number: u64, data: &Value, details: Option<&Value>) {
+        let key = self.pull_request_key(number);
+        let alias = self.branch_key(branch);
+        self.svc.events.update_git(|model| {
+            let at = format_iso_ms(now_ms());
+            let mut entry = self.entry(model.entry("pullRequests", &key), data, &at);
+            if let Some(details) = details.filter(|details| details.is_object())
+                && entry["data"] == *data
+            {
+                entry["details"] = details.clone();
+                entry["freshness"]["details"] = json!(at);
+            }
+            let mut patch = json!({ "pullRequests": { (key.as_str()): entry } });
+            let owns = model
+                .entry("pullRequestKeyByBranch", &alias)
+                .and_then(Value::as_str)
+                .is_none_or(|current| current == key);
+            if owns {
+                patch["pullRequestKeyByBranch"] = json!({ (alias.as_str()): key });
+                patch["targets"] = self.link_branch(model, branch, &json!(key));
+            }
+            Some(patch)
+        });
     }
 
     /// Read the pull request of one branch and link its checkouts to it.

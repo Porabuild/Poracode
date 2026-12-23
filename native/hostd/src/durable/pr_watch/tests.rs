@@ -617,6 +617,31 @@ fn an_automatic_merge_shows_the_merged_pull_request_and_names_it() {
 }
 
 #[test]
+fn paired_clients_read_a_watched_merge_from_the_git_model() {
+    let host = host(World::green());
+    host.watch_for(false, true);
+
+    host.pass();
+
+    let model = host.svc.events.git_snapshot();
+    let states: Vec<_> = model["pullRequests"]
+        .as_object()
+        .expect("pull requests")
+        .values()
+        .collect();
+    assert_eq!(states.len(), 1, "{model}");
+    assert_eq!(states[0]["ref"]["prNumber"], 7);
+    assert_eq!(states[0]["data"]["state"], "merged");
+    let aliases = model["pullRequestKeyByBranch"]
+        .as_object()
+        .expect("branches");
+    assert_eq!(aliases.len(), 1);
+    assert!(crate::ws_scoping::is_remotely_consumed_event_type(
+        "remote-git-state"
+    ));
+}
+
+#[test]
 fn a_pull_request_merged_elsewhere_is_shown_before_its_watch_goes() {
     let mut world = World::green();
     world.pr["state"] = json!("merged");
