@@ -1079,6 +1079,16 @@ impl SettingsAuthority {
                     agents.remove(agent_kind);
                 }
             }
+            // As for a patch: what a client built without the secrets keeps them.
+            let edited: Map<String, Value> = declared_subjects
+                .iter()
+                .filter_map(|subject| {
+                    let field = subject.top_level_field();
+                    Some((field.to_owned(), next_raw.get(field)?.clone()))
+                })
+                .collect();
+            check_agent_settings_shape(&edited)?;
+            keep_secrets(&state.raw, &mut next_raw);
             let next_settings = decode_settings_update(&next_raw)?;
             assert_only_declared_subjects_changed(
                 &state.settings,
