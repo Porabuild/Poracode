@@ -298,6 +298,7 @@ impl ProviderEventSink for SessionProviderSink {
                 return false;
             }
             session.config = Value::Object(next);
+            session.cap_children();
             true
         });
     }

@@ -168,7 +168,7 @@ fn session_grants_bind_identity_restrict_tools_and_revoke() {
 fn crossagent_policy_reenable_requires_a_fresh_grant() {
     let (_dir, server) = test_mcp();
     let server = Arc::new(server);
-    let issue = || server.scoped_access("thread", None, &[], ScopeRole::Crossagents, false);
+    let issue = || server.scoped_access("thread", None, &[], ScopeRole::Crossagents);
     let first = issue().expect("initial grant");
     let headers = |access: &AppControlsSessionAccess| {
         match access.server() {
@@ -229,7 +229,6 @@ fn crossagent_grants_are_separate_and_follow_policy() {
             None,
             &["get_agent".into()],
             ScopeRole::Crossagents,
-            true,
         )
         .expect("crossagent grant");
     let cross = CrossagentSessionAccess(cross);
@@ -316,16 +315,18 @@ fn crossagent_interrupt_fences_old_work_without_reviving_revoked_grants() {
     let server = Arc::new(server);
     let grant = CrossagentSessionAccess(
         server
-            .scoped_access("parent", None, &[], ScopeRole::Crossagents, false)
+            .scoped_access("parent", None, &[], ScopeRole::Crossagents)
             .expect("grant"),
     );
     let old = grant.revocation();
     let list = server
         .handle_crossagent_message(
             &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
-            &McpThreadIdentity::default(),
+            &McpThreadIdentity {
+                disabled_tools: vec!["spawn_agent".to_owned()],
+                ..McpThreadIdentity::default()
+            },
             "unused",
-            false,
         )
         .expect("tools");
     assert!(
@@ -353,7 +354,7 @@ fn crossagent_interrupt_fences_old_work_without_reviving_revoked_grants() {
     assert!(Arc::ptr_eq(&current, &grant.revocation()));
     assert!(
         server
-            .scoped_access("parent", None, &[], ScopeRole::Crossagents, false)
+            .scoped_access("parent", None, &[], ScopeRole::Crossagents)
             .is_err()
     );
     drop(grant);

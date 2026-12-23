@@ -287,7 +287,7 @@ impl AppControlsMcpServer {
                 .as_ref()
                 .filter(|scope| scope.role == ScopeRole::Crossagents)
             {
-                self.handle_crossagent_message(item, &identity, &scope.grant_id, scope.can_spawn)
+                self.handle_crossagent_message(item, &identity, &scope.grant_id)
             } else {
                 self.handle_jsonrpc_message(item, &identity)
             }
@@ -315,7 +315,6 @@ impl AppControlsMcpServer {
         message: &Value,
         identity: &McpThreadIdentity,
         grant_id: &str,
-        can_spawn: bool,
     ) -> Option<Value> {
         use crate::native_supervisor::crossagent_mcp;
 
@@ -333,39 +332,30 @@ impl AppControlsMcpServer {
             }),
             "notifications/initialized" | "initialized" => return None,
             "ping" => json!({}),
-            "tools/list" => crossagent_mcp::tools_list(&identity.disabled_tools, can_spawn),
+            "tools/list" => crossagent_mcp::tools_list(&identity.disabled_tools),
             "tools/call" => {
                 let params = &message["params"];
                 let name = params["name"].as_str().unwrap_or("");
-                if !can_spawn
-                    && matches!(
-                        name,
-                        "spawn_agent" | "run_agent" | "spawn_agents" | "run_workflow"
-                    )
-                {
-                    return Some(tool_error_reply(
-                        id,
-                        "Delegation is unavailable for this parent.",
-                    ));
-                }
                 let Some(parent) = identity.thread_id.as_deref() else {
                     return Some(tool_error_reply(id, "Crossagent session is unavailable."));
                 };
                 let Some(native) = self.native_supervisor.as_ref().and_then(Weak::upgrade) else {
                     return Some(tool_error_reply(id, "Crossagent session is unavailable."));
                 };
-                let Some((policy, cwd)) = native.crossagent_parent(parent, grant_id) else {
+                let Some(thread) = native.crossagent_parent(parent, grant_id) else {
                     return Some(tool_error_reply(id, "Crossagent session is unavailable."));
                 };
                 if identity.disabled_tools.iter().any(|tool| tool == name) {
                     return Some(tool_error_reply(id, "Tool disabled by Poracode."));
                 }
                 let registry = native.crossagent_registry();
+                let delegate = |request: &crossagent_mcp::Delegation| {
+                    native.delegate(&thread, grant_id, request)
+                };
                 let context = crossagent_mcp::CrossagentContext {
                     registry: &registry,
                     runs: Some(native.subagent_runs().as_ref()),
-                    policy,
-                    cwd: Some(&cwd),
+                    delegate: Some(&delegate),
                 };
                 crossagent_mcp::call(
                     name,

@@ -55,11 +55,13 @@ use crate::scrollback::{
 };
 
 mod activity;
+pub(crate) mod child_launch;
 mod controlled;
 mod follow_ups;
 mod hook_launch;
 mod inherited_history;
 mod input;
+mod instance_launch;
 mod launch;
 mod launch_instructions;
 mod launch_mcp;
@@ -342,6 +344,19 @@ impl LiveThreadSession {
         self.browser_access
             .retain(|(flag, _)| config[*flag] == true && !environment_changed);
         self.config = config.clone();
+        self.cap_children();
+    }
+
+    /// Children never keep more than the thread now has.
+    fn cap_children(&self) {
+        if let Some(grant) = &self.crossagent_access
+            && self.presentation_mode == PresentationMode::Gui
+        {
+            grant.cap_children(
+                &self.thread_id,
+                super::providers::child_access::access(&self.provider_id, &self.config),
+            );
+        }
     }
 
     fn cross_host_thread_reads_available(&self) -> bool {
@@ -754,35 +769,6 @@ impl ThreadSessionService {
     pub(super) fn set_app_controls(&self, server: Arc<AppControlsMcpServer>) {
         self.receive_hooks_from(&server);
         *lock_unpoisoned(&self.inner.app_controls) = Some(server);
-    }
-
-    pub(super) fn crossagent_parent(
-        &self,
-        thread_id: &str,
-        grant_id: &str,
-    ) -> Option<(Option<super::subagent_runs::SubagentParentPolicy>, String)> {
-        let state = lock_unpoisoned(&self.inner.state);
-        let session = state.sessions.get(thread_id)?;
-        let grant = session.crossagent_access.as_ref()?;
-        if grant.is_revoked()
-            || grant.grant_id() != grant_id
-            || session.active_turn_id.is_none()
-            || session.persistence_failed
-            || (session.wsl_launch && session.wsl_distro.is_none())
-            || session.config["crossagentMcp"] != true
-        {
-            return None;
-        }
-        let policy = super::subagent_runs::SubagentParentPolicy::from_config(
-            &session.config,
-            grant.revocation(),
-        )
-        .and_then(|policy| match session.wsl_distro.as_deref() {
-            Some(distro) => policy.with_wsl(distro),
-            None => Ok(policy),
-        })
-        .ok();
-        Some((policy, session.cwd.clone()))
     }
 
     pub(super) fn set_plugins(&self, service: Arc<super::skills_plugins::SkillsPluginsService>) {

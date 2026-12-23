@@ -1,0 +1,137 @@
+use super::*;
+use crate::native_supervisor::providers::child_access::Access;
+use crate::native_supervisor::sessions::child_launch::{ChildLaunch, ChildRequest, ParentThread};
+use std::sync::atomic::AtomicBool;
+
+fn parent(provider: &str, config: Value, location: Value) -> ParentThread {
+    ParentThread {
+        thread_id: "lead".into(),
+        agent_kind: provider.into(),
+        provider_id: provider.into(),
+        terminal: false,
+        config,
+        cwd: location["path"]
+            .as_str()
+            .or_else(|| location["linuxPath"].as_str())
+            .unwrap_or_default()
+            .into(),
+        location,
+        revoked: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+fn child(h: &Harness, parent: &ParentThread, provider: &str) -> Result<ChildLaunch, String> {
+    h.service.child_launch(
+        parent,
+        "child",
+        &ChildRequest {
+            provider,
+            model: "picked",
+            effort: Some("high"),
+            fast: None,
+        },
+    )
+}
+
+fn full_codex() -> Value {
+    json!({"approvalPolicy":"never","sandboxMode":"danger-full-access","crossagentMcp":true})
+}
+
+#[test]
+fn a_child_opens_in_the_parents_folder_and_cannot_delegate_further() {
+    let h = Harness::new(Vec::new());
+    let location = json!({"kind":"posix","path":"/work/tree"});
+    let launch = child(
+        &h,
+        &parent("codex", full_codex(), location.clone()),
+        "claude",
+    )
+    .expect("full parent may use another provider");
+    assert_eq!(launch.access, Access::Full);
+    assert_eq!(launch.config.provider_id, "claude");
+    assert_eq!(launch.config.thread_id, "child");
+    assert_eq!(launch.config.cwd, "/work/tree");
+    assert_eq!(launch.config.model.as_deref(), Some("picked"));
+    assert_eq!(launch.config.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(launch.config.extra["projectLocation"], location);
+    assert_eq!(launch.config.env["PORACODE_THREAD_ID"], "child");
+    assert_eq!(launch.turn["approvalPolicy"], "bypassPermissions");
+    assert!(launch.turn.get("crossagentMcp").is_none());
+    assert!(launch.config.mcp_servers.is_empty());
+    assert!(launch.config.user_mcp_servers.is_empty());
+}
+
+#[test]
+fn a_plan_parent_only_gets_children_that_can_be_held_read_only() {
+    let h = Harness::new(Vec::new());
+    let lead = parent(
+        "claude",
+        json!({"approvalPolicy":"bypassPermissions","mode":"plan"}),
+        json!({"kind":"posix","path":"/tmp"}),
+    );
+    let launch = child(&h, &lead, "codex").expect("codex has a read-only sandbox");
+    assert_eq!(launch.access, Access::ReadOnly);
+    assert_eq!(launch.config.sandbox_mode.as_deref(), Some("read-only"));
+    assert_eq!(launch.turn["approvalsReviewer"], "user");
+    let refused = child(&h, &lead, "pi").err().expect("pi never asks");
+    assert!(refused.contains("cannot be limited"), "{refused}");
+}
+
+#[test]
+fn a_terminal_parent_gets_read_only_children_whatever_it_launched_with() {
+    let h = Harness::new(Vec::new());
+    let mut lead = parent("codex", full_codex(), json!({"kind":"posix","path":"/tmp"}));
+    lead.terminal = true;
+    let launch = child(&h, &lead, "codex").expect("read-only child");
+    assert_eq!(launch.access, Access::ReadOnly);
+    assert_eq!(launch.config.sandbox_mode.as_deref(), Some("read-only"));
+}
+
+#[test]
+fn a_child_of_a_wsl_project_stays_in_its_distribution() {
+    let h = Harness::new(Vec::new());
+    let location = json!({"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/u/repo"});
+    let launch = child(
+        &h,
+        &parent("codex", full_codex(), location.clone()),
+        "codex",
+    )
+    .expect("child");
+    assert_eq!(launch.config.extra["projectLocation"], location);
+    assert_eq!(launch.config.cwd, "/home/u/repo");
+}
+
+#[test]
+fn a_profile_child_opens_with_the_profiles_environment() {
+    let h = Harness::new(Vec::new());
+    let home = h._dir.path().join("account");
+    h.db.update_shared_settings(
+        &json!({"agentInstances":{"work":{"driver":"claude","config":{"configDir":home},
+            "environment":{"PROFILE_MARK":{"value":"work"}}}}}),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    let lead = parent("codex", full_codex(), json!({"kind":"posix","path":"/tmp"}));
+    let launch = child(&h, &lead, "claude:work").expect("profile child");
+    assert_eq!(launch.config.provider_id, "claude");
+    assert_eq!(launch.config.env["PROFILE_MARK"], "work");
+    assert_eq!(launch.config.extra["agentInstanceId"], "work");
+    assert!(child(&h, &lead, "claude:missing").is_err());
+}
+
+#[test]
+fn a_saved_key_never_reaches_a_child_in_its_settings() {
+    let h = Harness::new(Vec::new());
+    h.db.update_shared_settings(
+        &json!({"agentSettings":{"grok":{"sdkApiKey":"saved-key","mark":"kept"}}}),
+        None,
+        &h.events,
+    )
+    .expect("save settings");
+    let location = json!({"kind":"posix","path":"/tmp"});
+    let launch = child(&h, &parent("codex", full_codex(), location), "grok").expect("child");
+    let settings = &launch.config.extra["agentSettings"];
+    assert_eq!(settings["mark"], "kept");
+    assert!(settings.get("sdkApiKey").is_none());
+}

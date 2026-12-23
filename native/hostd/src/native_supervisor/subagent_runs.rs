@@ -9,36 +9,9 @@ use poracode_supervisor::{SubagentRegistry, SubagentRun, SubagentRunStatus};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::providers::{ProviderEventSink, ProviderExecutor, ProviderSessionConfig};
-
-/// A verified parent policy that permits a read-only child without approvals.
-#[derive(Clone)]
-pub struct SubagentParentPolicy(Arc<AtomicBool>, Option<String>);
-
-impl SubagentParentPolicy {
-    pub fn allows_spawn(config: &Value) -> bool {
-        matches!(
-            config["sandboxMode"].as_str(),
-            Some("read-only" | "workspace-write" | "danger-full-access")
-        ) && config["approvalPolicy"] == "never"
-            && matches!(config["mode"].as_str(), None | Some("agent"))
-    }
-
-    pub fn from_config(config: &Value, revoked: Arc<AtomicBool>) -> Result<Self, String> {
-        if !Self::allows_spawn(config) {
-            return Err("Parent policy cannot be safely delegated.".into());
-        }
-        if revoked.load(Ordering::Acquire) {
-            return Err("Delegation grant was revoked.".into());
-        }
-        Ok(Self(revoked, None))
-    }
-
-    pub fn with_wsl(mut self, distro: &str) -> Result<Self, String> {
-        self.1 = Some(super::wsl::validate_distro_name(distro)?.to_owned());
-        Ok(self)
-    }
-}
+use super::providers::child_access::Access;
+use super::providers::{ProviderEventSink, ProviderExecutor};
+use super::sessions::child_launch::ChildLaunch;
 
 pub(super) fn wsl_distro(location: &Value, config: &Value) -> Option<String> {
     let mut selected: Option<&str> = None;
@@ -54,63 +27,13 @@ pub(super) fn wsl_distro(location: &Value, config: &Value) -> Option<String> {
     selected.map(str::to_owned)
 }
 
-fn wsl_cwd(distro: &str, cwd: &str) -> Result<String, String> {
-    let path = if let Some((owner, path)) = super::wsl::parse_wsl_unc_path(cwd) {
-        if !owner.eq_ignore_ascii_case(distro) {
-            return Err("Delegated directory belongs to another distribution.".into());
-        }
-        path
-    } else {
-        super::wsl::windows_path_to_wsl_mnt(cwd).unwrap_or_else(|| cwd.to_owned())
-    };
-    if !path.starts_with('/')
-        || path.starts_with("//")
-        || path.contains('\\')
-        || path.chars().any(char::is_control)
-        || path.split('/').any(|part| part == "..")
-    {
-        return Err("Invalid delegated WSL directory.".into());
-    }
-    Ok(path)
-}
-
-fn restricted_child_config(
-    policy: &SubagentParentPolicy,
-    child_id: &str,
-    model: Option<&str>,
-    cwd: &str,
-) -> Result<ProviderSessionConfig, String> {
-    if policy.0.load(Ordering::Acquire) {
-        return Err("Delegation grant was revoked.".into());
-    }
-    let cwd = match policy.1.as_deref() {
-        Some(distro) => wsl_cwd(distro, cwd)?,
-        None => cwd.to_owned(),
-    };
-    let mut config = ProviderSessionConfig::new("codex", child_id, &cwd);
-    if let Some(distro) = policy.1.as_deref() {
-        config.extra = serde_json::json!({
-            "projectLocation": {"kind":"wsl", "distro":distro, "linuxPath":cwd},
-            "config": {"executionEnvironment": {"kind":"wsl", "distro":distro}}
-        });
-    }
-    config.model = model.map(str::to_owned);
-    config.sandbox_mode = Some("read-only".into());
-    config.approval_mode = Some("never".into());
-    config.restricted_mcp = true;
-    config.args_override = Some(vec![
-        "-c".into(),
-        "web_search=\"disabled\"".into(),
-        "app-server".into(),
-    ]);
-    Ok(config)
-}
-
 struct RunState {
     outcome: Option<SubagentRunStatus>,
     start_gate: Arc<Mutex<()>>,
     retry_close: bool,
     revoked: Arc<AtomicBool>,
+    parent: String,
+    access: Access,
 }
 
 struct Shared {
@@ -191,32 +114,28 @@ impl SubagentRuns {
         }
     }
 
-    /// The caller resolves the provider and model from the current authorized roster.
-    pub fn spawn(
+    /// The caller builds `launch` from the parent's settings and project.
+    pub(crate) fn spawn(
         &self,
         parent: &str,
-        policy: SubagentParentPolicy,
-        model: Option<&str>,
-        cwd: &str,
+        revoked: Arc<AtomicBool>,
+        launch: ChildLaunch,
         prompt: &str,
         label: &str,
     ) -> Result<String, String> {
-        if cwd.trim().is_empty()
-            || prompt.trim().is_empty()
-            || prompt.len() > 256 * 1024
-            || label.len() > 1024
-        {
-            return Err("Only a validated Codex read-only delegation is supported.".into());
+        if prompt.trim().is_empty() || prompt.len() > 256 * 1024 || label.len() > 1024 {
+            return Err("Invalid delegation request.".into());
         }
         let run_id = Uuid::new_v4().to_string();
-        let child_id = Uuid::new_v4().to_string();
-        let config = restricted_child_config(&policy, &child_id, model, cwd)?;
+        let ChildLaunch {
+            config,
+            turn,
+            access,
+        } = launch;
+        let child_id = config.thread_id.clone();
         let start_gate = Arc::new(Mutex::new(()));
         let mut live = lock(&self.shared.live);
-        if self.shared.stopping.load(Ordering::Acquire)
-            || policy.0.load(Ordering::Acquire)
-            || live.len() >= 128
-        {
+        if self.shared.stopping.load(Ordering::Acquire) || revoked.load(Ordering::Acquire) {
             return Err("Delegation is revoked or at capacity.".into());
         }
         self.shared
@@ -229,7 +148,9 @@ impl SubagentRuns {
                 outcome: None,
                 start_gate: Arc::clone(&start_gate),
                 retry_close: false,
-                revoked: Arc::clone(&policy.0),
+                revoked: Arc::clone(&revoked),
+                parent: parent.to_owned(),
+                access,
             },
         );
         let shared = Arc::clone(&self.shared);
@@ -245,7 +166,7 @@ impl SubagentRuns {
                     child_id,
                 });
                 let opened = if shared.stopping.load(Ordering::Acquire)
-                    || policy.0.load(Ordering::Acquire)
+                    || revoked.load(Ordering::Acquire)
                     || !lock(&shared.live)
                         .get(&worker_id)
                         .is_some_and(|run| run.outcome.is_none())
@@ -260,14 +181,15 @@ impl SubagentRuns {
                         {
                             let _gate = lock(&start_gate);
                             let should_start = !shared.stopping.load(Ordering::Acquire)
-                                && !policy.0.load(Ordering::Acquire)
+                                && !revoked.load(Ordering::Acquire)
                                 && lock(&shared.live)
                                     .get(&worker_id)
                                     .is_some_and(|run| run.outcome.is_none());
                             if !should_start {
                                 sink.finish(SubagentRunStatus::Cancelled);
                             }
-                            if should_start && handle.start_turn(&worker_id, &prompt, None).is_err()
+                            if should_start
+                                && handle.start_turn(&worker_id, &prompt, Some(&turn)).is_err()
                             {
                                 sink.finish(SubagentRunStatus::Failed);
                             }
@@ -312,7 +234,7 @@ impl SubagentRuns {
                         }
                     }
                     Err(_) => {
-                        sink.finish(if policy.0.load(Ordering::Acquire) {
+                        sink.finish(if revoked.load(Ordering::Acquire) {
                             SubagentRunStatus::Cancelled
                         } else {
                             SubagentRunStatus::Failed
@@ -402,6 +324,11 @@ impl SubagentRuns {
         Ok(())
     }
 
+    /// Stop the children that now hold more than their parent does.
+    pub(crate) fn cap(&self, parent: &str, level: Access) {
+        cap_runs(&self.shared, parent, level);
+    }
+
     fn cancel_run(&self, id: &str) {
         cancel_run(&self.shared, id);
     }
@@ -464,6 +391,17 @@ fn cancel_grant_runs(shared: &Shared, revoked: &Arc<AtomicBool>) {
     }
 }
 
+fn cap_runs(shared: &Shared, parent: &str, level: Access) {
+    let ids: Vec<_> = lock(&shared.live)
+        .iter()
+        .filter(|(_, run)| run.parent == parent && run.access > level)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ids {
+        cancel_run(shared, &id);
+    }
+}
+
 fn finish_worker(shared: &Shared, id: &str) {
     let mut live = lock(&shared.live);
     let status = live
@@ -478,65 +416,6 @@ fn finish_worker(shared: &Shared, id: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn restricted_wsl_child_preserves_identity_without_native_fallback() -> Result<(), String> {
-        let revoked = Arc::new(AtomicBool::new(false));
-        let policy = SubagentParentPolicy::from_config(
-            &json!({"sandboxMode":"workspace-write", "approvalPolicy":"never"}),
-            Arc::clone(&revoked),
-        )?
-        .with_wsl("Ubuntu")?;
-        for (cwd, expected) in [
-            (r"\\wsl.localhost\Ubuntu\home\user\repo", "/home/user/repo"),
-            (r"C:\work\repo", "/mnt/c/work/repo"),
-            ("/home/user/repo", "/home/user/repo"),
-        ] {
-            let child = restricted_child_config(&policy, "child", Some("model"), cwd)?;
-            assert_eq!(child.provider_id, "codex");
-            assert_eq!(child.thread_id, "child");
-            assert_eq!(child.cwd, expected);
-            assert_eq!(child.model.as_deref(), Some("model"));
-            assert_eq!(child.sandbox_mode.as_deref(), Some("read-only"));
-            assert_eq!(child.approval_mode.as_deref(), Some("never"));
-            assert!(child.restricted_mcp);
-            assert!(child.mcp_servers.is_empty() && child.user_mcp_servers.is_empty());
-            assert!(child.env.is_empty());
-            assert_eq!(child.extra["projectLocation"]["distro"], "Ubuntu");
-            assert_eq!(child.extra["projectLocation"]["linuxPath"], expected);
-            assert_eq!(
-                child.extra["config"]["executionEnvironment"]["distro"],
-                "Ubuntu"
-            );
-            assert_eq!(
-                child.args_override.as_deref(),
-                Some(
-                    &[
-                        "-c".to_owned(),
-                        "web_search=\"disabled\"".to_owned(),
-                        "app-server".to_owned()
-                    ][..]
-                )
-            );
-            let target = super::super::wsl_launch::WslTarget::select(
-                &child.extra["projectLocation"],
-                &child.extra["config"],
-                &child.cwd,
-            )?
-            .ok_or("missing WSL target")?;
-            assert_eq!(
-                (target.distro.as_str(), target.cwd.as_str()),
-                ("Ubuntu", expected)
-            );
-            assert!(super::super::providers::codex_wsl_env(&child.env)?.is_empty());
-        }
-        assert!(
-            restricted_child_config(&policy, "child", None, r"\\wsl$\Debian\home\user").is_err()
-        );
-        revoked.store(true, Ordering::Release);
-        assert!(restricted_child_config(&policy, "child", None, "/home/user/repo").is_err());
-        Ok(())
-    }
 
     #[test]
     fn wsl_delegation_uses_only_the_matching_trusted_distribution() {
@@ -558,52 +437,6 @@ mod tests {
             .is_none()
         );
         assert!(wsl_distro(&json!({"kind":"wsl","distro":"--invalid"}), &json!({})).is_none());
-        assert_eq!(
-            wsl_cwd("Ubuntu", r"\\wsl.localhost\Ubuntu\home\test").as_deref(),
-            Ok("/home/test")
-        );
-        assert_eq!(
-            wsl_cwd("Ubuntu", r"C:\work\repo").as_deref(),
-            Ok("/mnt/c/work/repo")
-        );
-        assert_eq!(wsl_cwd("Ubuntu", "/home/test").as_deref(), Ok("/home/test"));
-        for cwd in [
-            r"\\wsl$\Debian\home\test",
-            "/home/../other",
-            "//server/share",
-            "relative",
-            "/bad\npath",
-        ] {
-            assert!(wsl_cwd("Ubuntu", cwd).is_err());
-        }
-    }
-
-    #[test]
-    fn parent_policy_requires_known_restricted_approval_and_live_grant() {
-        let revoked = Arc::new(AtomicBool::new(false));
-        assert!(
-            SubagentParentPolicy::from_config(
-                &json!({"sandboxMode":"workspace-write", "approvalPolicy":"never"}),
-                Arc::clone(&revoked),
-            )
-            .is_ok()
-        );
-        for config in [
-            json!({}),
-            json!({"sandboxMode":"read-only", "approvalPolicy":"on-request"}),
-            json!({"sandboxMode":"unknown", "approvalPolicy":"never"}),
-            json!({"sandboxMode":"read-only", "approvalPolicy":"never", "mode":"plan"}),
-        ] {
-            assert!(SubagentParentPolicy::from_config(&config, Arc::clone(&revoked)).is_err());
-        }
-        revoked.store(true, Ordering::Release);
-        assert!(
-            SubagentParentPolicy::from_config(
-                &json!({"sandboxMode":"read-only", "approvalPolicy":"never"}),
-                revoked,
-            )
-            .is_err()
-        );
     }
 
     #[test]
@@ -623,6 +456,8 @@ mod tests {
                     start_gate: Arc::new(Mutex::new(())),
                     retry_close: false,
                     revoked: Arc::new(AtomicBool::new(false)),
+                    parent: "parent".into(),
+                    access: Access::Ask,
                 },
             )])),
             changed: Condvar::new(),
@@ -670,6 +505,8 @@ mod tests {
                         start_gate: Arc::new(Mutex::new(())),
                         retry_close: false,
                         revoked: Arc::clone(&grant),
+                        parent: "parent".into(),
+                        access: Access::Ask,
                     },
                 ),
                 (
@@ -679,6 +516,8 @@ mod tests {
                         start_gate: Arc::new(Mutex::new(())),
                         retry_close: false,
                         revoked: Arc::clone(&other),
+                        parent: "parent".into(),
+                        access: Access::Ask,
                     },
                 ),
             ])),
@@ -691,5 +530,33 @@ mod tests {
         assert_eq!(live["a"].outcome, Some(SubagentRunStatus::Cancelled));
         assert_eq!(live["b"].outcome, None);
         assert!(!live["b"].retry_close);
+    }
+
+    #[test]
+    fn narrowing_the_parent_stops_only_its_children_that_now_exceed_it() {
+        let registry = Arc::new(SubagentRegistry::default());
+        let state = |parent: &str, access| RunState {
+            outcome: None,
+            start_gate: Arc::new(Mutex::new(())),
+            retry_close: false,
+            revoked: Arc::new(AtomicBool::new(false)),
+            parent: parent.into(),
+            access,
+        };
+        let shared = Arc::new(Shared {
+            registry: Arc::clone(&registry),
+            live: Mutex::new(HashMap::from([
+                ("full".into(), state("a", Access::Full)),
+                ("reader".into(), state("a", Access::ReadOnly)),
+                ("other".into(), state("b", Access::Full)),
+            ])),
+            changed: Condvar::new(),
+            stopping: AtomicBool::new(false),
+        });
+        cap_runs(&shared, "a", Access::Ask);
+        let live = lock(&shared.live);
+        assert_eq!(live["full"].outcome, Some(SubagentRunStatus::Cancelled));
+        assert_eq!(live["reader"].outcome, None);
+        assert_eq!(live["other"].outcome, None);
     }
 }

@@ -594,8 +594,35 @@ impl NativeSupervisor {
         &self,
         thread_id: &str,
         grant_id: &str,
-    ) -> Option<(Option<subagent_runs::SubagentParentPolicy>, String)> {
+    ) -> Option<sessions::child_launch::ParentThread> {
         self.sessions_service.crossagent_parent(thread_id, grant_id)
+    }
+
+    /// Open a child of `parent` and hand it `prompt`.
+    pub(crate) fn delegate(
+        &self,
+        parent: &sessions::child_launch::ParentThread,
+        grant_id: &str,
+        request: &crossagent_mcp::Delegation,
+    ) -> Result<String, String> {
+        let launch = self.sessions_service.child_launch(
+            parent,
+            &uuid::Uuid::new_v4().to_string(),
+            &request.child(),
+        )?;
+        let run_id = self.subagent_runs.spawn(
+            &parent.thread_id,
+            Arc::clone(&parent.revoked),
+            launch,
+            &request.prompt,
+            &request.label,
+        )?;
+        // The parent may have narrowed while the child was being prepared.
+        match self.crossagent_parent(&parent.thread_id, grant_id) {
+            Some(now) => self.subagent_runs.cap(&parent.thread_id, now.access()),
+            None => self.subagent_runs.cancel(&parent.thread_id, &run_id)?,
+        }
+        Ok(run_id)
     }
 
     pub(crate) fn crossagent_registry(&self) -> Arc<poracode_supervisor::SubagentRegistry> {

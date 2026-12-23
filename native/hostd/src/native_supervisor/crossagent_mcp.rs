@@ -1,4 +1,5 @@
-use super::subagent_runs::{SubagentParentPolicy, SubagentRuns};
+use super::sessions::child_launch::ChildRequest;
+use super::subagent_runs::SubagentRuns;
 use poracode_supervisor::SubagentRegistry;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -55,8 +56,8 @@ fn disabled_tool(name: &str, disabled: &[String]) -> bool {
         .any(|tool| tool == name || tool == permission_name(name))
 }
 
-pub(crate) fn tools_list(disabled: &[String], can_spawn: bool) -> Value {
-    let tools: Vec<_> = TOOLS.iter().filter(|(name, _, _)| !disabled_tool(name, disabled) && (can_spawn || *name != "spawn_agent"))
+pub(crate) fn tools_list(disabled: &[String]) -> Value {
+    let tools: Vec<_> = TOOLS.iter().filter(|(name, _, _)| !disabled_tool(name, disabled))
         .map(|(name, description, schema)| json!({
             "name": name, "description": description,
             "inputSchema": serde_json::from_str::<Value>(schema).unwrap_or(Value::Null),
@@ -107,11 +108,69 @@ fn run_status(run: &poracode_supervisor::subagents::SubagentRun, budget: usize) 
     value
 }
 
+/// A child the parent asked for, resolved against the current roster.
+pub(crate) struct Delegation {
+    pub(crate) provider: String,
+    pub(crate) model: String,
+    pub(crate) effort: Option<String>,
+    pub(crate) fast: Option<bool>,
+    pub(crate) prompt: String,
+    pub(crate) label: String,
+}
+
+impl Delegation {
+    pub(crate) fn child(&self) -> ChildRequest<'_> {
+        ChildRequest {
+            provider: &self.provider,
+            model: &self.model,
+            effort: self.effort.as_deref(),
+            fast: self.fast,
+        }
+    }
+}
+
+/// Starts a delegation for the calling parent and returns its run id.
+pub(crate) type Delegate<'a> = dyn Fn(&Delegation) -> Result<String, String> + 'a;
+
 pub(crate) struct CrossagentContext<'a> {
     pub(crate) registry: &'a SubagentRegistry,
     pub(crate) runs: Option<&'a SubagentRuns>,
-    pub(crate) policy: Option<SubagentParentPolicy>,
-    pub(crate) cwd: Option<&'a str>,
+    pub(crate) delegate: Option<&'a Delegate<'a>>,
+}
+
+/// Pick the provider and model from the ranked roster, which holds only
+/// installed, signed-in providers and their visible models.
+fn delegation(args: &Value, prompt: &str, catalog: &Value) -> Result<Delegation, &'static str> {
+    let ranked = catalog["ranked"]
+        .as_array()
+        .ok_or("Crossagents catalog is unavailable.")?;
+    let provider = args["provider"]
+        .as_str()
+        .or_else(|| ranked.first().and_then(|v| v["provider"].as_str()))
+        .ok_or("No provider is available for delegation.")?;
+    if !ranked.iter().any(|v| v["provider"] == provider) {
+        return Err("Requested provider is unavailable for delegation.");
+    }
+    let requested = args["model"].as_str();
+    let entry = ranked
+        .iter()
+        .find(|v| v["provider"] == provider && requested.is_none_or(|m| v["model"]["id"] == m))
+        .ok_or("Requested model is unavailable for delegation.")?;
+    let model = entry["model"]["id"]
+        .as_str()
+        .ok_or("Requested model is unavailable for delegation.")?;
+    Ok(Delegation {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        effort: entry["reasoning"].as_str().map(str::to_owned),
+        fast: entry["fast"].as_bool(),
+        prompt: prompt.to_owned(),
+        label: args["name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Delegated task")
+            .to_owned(),
+    })
 }
 
 // The snapshot is obtained only for discovery calls and contains the host's ranked catalog.
@@ -125,13 +184,12 @@ pub(crate) fn call(
 ) -> Value {
     let registry = context.registry;
     let runs = context.runs;
-    let cwd = context.cwd;
     if parent.is_empty() || disabled_tool(name, disabled) {
         return error("Crossagents access denied.");
     }
     match name {
         "spawn_agent" | "run_agent" => {
-            let (Some(runs), Some(policy), Some(cwd)) = (runs, context.policy.clone(), cwd) else {
+            let (Some(runs), Some(delegate)) = (runs, context.delegate) else {
                 return error("Delegation is unavailable for this parent.");
             };
             if args.as_object().is_none_or(|obj| {
@@ -162,34 +220,13 @@ pub(crate) fn call(
             {
                 return error("Delegation input is too large.");
             }
-            let catalog = snapshot();
-            let Some(ranked) = catalog["ranked"].as_array() else {
-                return error("Crossagents catalog is unavailable.");
+            let request = match delegation(args, prompt, &snapshot()) {
+                Ok(request) => request,
+                Err(message) => return error(message),
             };
-            let requested = args["provider"]
-                .as_str()
-                .or_else(|| ranked.first().and_then(|v| v["provider"].as_str()));
-            if requested != Some("codex") {
-                return error("Requested provider is unavailable for delegation.");
-            }
-            let requested_model = args["model"].as_str();
-            let Some(model) = ranked
-                .iter()
-                .find(|v| {
-                    v["provider"] == "codex"
-                        && requested_model.is_none_or(|m| v["model"]["id"] == m)
-                })
-                .and_then(|v| v["model"]["id"].as_str())
-            else {
-                return error("Requested model is unavailable for delegation.");
-            };
-            let label = args["name"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Delegated task");
-            let id = match runs.spawn(parent, policy, Some(model), cwd, prompt, label) {
+            let id = match delegate(&request) {
                 Ok(id) => id,
-                Err(_) => return error("Delegated run could not be started."),
+                Err(message) => return error(&message),
             };
             if args["background"] == true {
                 return result(json!({"run_id":id,"status":"running"}));
@@ -400,8 +437,7 @@ mod tests {
         CrossagentContext {
             registry,
             runs: None,
-            policy: None,
-            cwd: None,
+            delegate: None,
         }
     }
 
@@ -457,7 +493,7 @@ mod tests {
     fn disabled_and_unknown_tools_do_not_resolve_the_catalog() {
         let registry = SubagentRegistry::default();
         let disabled = vec!["list_agents".to_owned(), "spawn_agent".to_owned()];
-        let tools = tools_list(&disabled, false);
+        let tools = tools_list(&disabled);
         assert!(!tools.to_string().contains("list_agents"));
         for name in [
             "list_agents",
@@ -501,5 +537,27 @@ mod tests {
                 .expect("JSON");
         assert_eq!(value["models"][0]["value"], "m2");
         assert_eq!(value["models"].as_array().expect("models").len(), 1);
+    }
+
+    #[test]
+    fn any_ranked_provider_and_model_can_be_chosen_with_its_preferred_settings() {
+        let catalog = json!({"ranked":[
+            {"provider":"first","model":{"id":"a"},"reasoning":"high","fast":true},
+            {"provider":"second:work","model":{"id":"b"}},
+            {"provider":"second:work","model":{"id":"c"},"reasoning":"low"}
+        ]});
+        let pick = |args: Value| delegation(&args, "task", &catalog);
+        let default = pick(json!({})).expect("first ranked");
+        assert_eq!(
+            (default.provider.as_str(), default.model.as_str()),
+            ("first", "a")
+        );
+        assert_eq!(default.effort.as_deref(), Some("high"));
+        assert_eq!(default.fast, Some(true));
+        let chosen = pick(json!({"provider":"second:work","model":"c"})).expect("chosen");
+        assert_eq!(chosen.provider, "second:work");
+        assert_eq!(chosen.effort.as_deref(), Some("low"));
+        assert!(pick(json!({"provider":"absent"})).is_err());
+        assert!(pick(json!({"provider":"first","model":"c"})).is_err());
     }
 }

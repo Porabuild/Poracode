@@ -104,6 +104,7 @@ mod acp_steering;
 mod acp_terminals;
 mod acp_tool_calls;
 mod canonical_mapper;
+pub(crate) mod child_access;
 mod claude_account;
 mod claude_stream;
 mod codex;

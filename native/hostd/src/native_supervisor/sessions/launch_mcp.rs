@@ -252,7 +252,6 @@ impl ThreadSessionInner {
                     .get("crossagents")
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
-                super::super::subagent_runs::SubagentParentPolicy::allows_spawn(config),
             )?;
             mcp.builtins.push(access.server());
             mcp.crossagent_access = Some(access);

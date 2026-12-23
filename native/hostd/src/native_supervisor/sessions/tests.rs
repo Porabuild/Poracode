@@ -1,5 +1,7 @@
 use super::*;
 
+mod delegation;
+
 #[test]
 fn user_message_preserves_image_attachments_and_file_mentions() {
     let path = r"C:\attachments\draft-123\Image 1.png";
@@ -61,9 +63,7 @@ fn crossagent_grant_is_revoked_when_leaving_wsl_execution() {
         ),
         (&project_only, &project_only, false),
     ] {
-        let grant = server
-            .crossagent_session_access("t", &[], true)
-            .expect("grant");
+        let grant = server.crossagent_session_access("t", &[]).expect("grant");
         let revocation = grant.revocation();
         let controls = server.session_access("t", None, &[]).expect("controls");
         let mut state = lock_unpoisoned(&h.service.inner.state);
