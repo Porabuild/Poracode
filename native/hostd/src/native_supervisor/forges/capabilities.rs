@@ -93,23 +93,28 @@ impl ForgeKind {
                 "reactions": all_reactions,
                 "reviewDrafts": true,
             }),
-            // Only what this host's adapter performs. An automatic fix needs the
-            // checks, conflicts and reviews that some adapters cannot read.
             Self::Forgejo | Self::Gitea => json!({
                 "viewedFiles": "host",
+                "commentEditing": ["conversation"],
                 "mergeMethods": all_merges,
                 "reviewDecisions": all_reviews,
-                "draft": false,
+                "draft": true,
                 "reopen": true,
                 "updateBranch": true,
                 "rebaseBranch": true,
                 "edit": true,
-                "checks": false,
-                "reviewThreads": false,
+                "checks": true,
+                "reviewThreads": true,
                 "expectedHeadMerge": true,
                 "autoMerge": false,
-                "autoFix": false,
+                "autoFix": auto_fix,
                 "adminMerge": false,
+                "labels": true,
+                "reviewRequests": true,
+                "convertToDraft": true,
+                "commitDiffs": true,
+                "reactions": all_reactions,
+                "reviewDrafts": true,
             }),
             Self::Bitbucket => json!({
                 "commentEditing": ["conversation", "inline"],
@@ -153,6 +158,7 @@ impl ForgeKind {
                 "commitDiffs": true,
                 "reviewDrafts": true,
             }),
+            // Only what this host's adapter performs.
             Self::GitCafe => json!({
                 "viewedFiles": "host",
                 "mergeMethods": [],

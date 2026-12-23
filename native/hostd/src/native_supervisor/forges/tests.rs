@@ -1370,6 +1370,8 @@ fn restack_rejects_cross_repository_pr() {
     assert!(err.contains("fork"), "{err}");
 }
 
+/// The Forgejo and Gitea adapter against a local server.
+mod gitea_api;
 /// The GitLab adapter against a local server.
 mod gitlab_api;
 /// Which forge a self-hosted remote is.

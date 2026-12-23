@@ -7,11 +7,16 @@ pub(super) const HEAD_CHANGED: &str =
     "The pull request head changed or is unavailable. Refresh and review it before merging.";
 pub(super) const REVIEW_HEAD_CHANGED: &str = "The pull request changed after these line comments were drafted. Refresh and check them before submitting.";
 pub(super) const REVIEW_PARTIAL: &str = "The review was submitted, but its comment failed. Refresh before posting the comment separately.";
+pub(super) const REVIEW_DRAFT_EXISTS: &str = "You have an unfinished review on the source host. Submit or discard it there before submitting this one.";
 pub(super) const REVIEW_DRAFT_PARTIAL: &str = "Some line comments were posted, but the review did not finish. Refresh before submitting again.";
 pub(super) const LABEL_UNKNOWN: &str =
     "That label does not exist in this repository. Refresh the label list and try again.";
 pub(super) const DIFF_UNAVAILABLE: &str =
     "The source host omitted this file's diff content. Open the review on its source host.";
+
+pub(super) const REACTIONS: [&str; 8] = [
+    "+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes",
+];
 
 /// A review to submit with line comments, all anchored on `head_sha`.
 pub(super) struct ReviewDraft<'a> {
@@ -258,6 +263,7 @@ impl ForgeService {
         };
         match repo.forge {
             ForgeKind::GitLab => Some(Box::new(gitlab::GitLab::new(api))),
+            ForgeKind::Gitea | ForgeKind::Forgejo => Some(Box::new(gitea::Gitea::new(api))),
             _ => None,
         }
     }

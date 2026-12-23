@@ -49,7 +49,10 @@ fn replies_match_the_wire_fixture() {
         "capabilities": capabilities,
         "pullRequests": call("ghListPullRequests", json!({})),
         "workflowRun": call("ghGetWorkflowRun", json!({ "runId": 41 })),
-        "adapters": { "gitlab": adapter_replies(&gitlab_api::project()) },
+        "adapters": {
+            "gitlab": adapter_replies(&gitlab_api::project()),
+            "gitea": adapter_replies(&gitea_api::project()),
+        },
     });
 
     let expected: Value = serde_json::from_str(EXPECTED).unwrap();
