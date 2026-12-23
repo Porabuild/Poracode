@@ -2,7 +2,7 @@
 mod html;
 mod representation;
 mod stream;
-pub(crate) use stream::http_response;
+pub(crate) use stream::{http_response, prepare};
 
 use serde_json::{Value, json};
 use std::fs::{self, File};

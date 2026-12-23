@@ -2855,3 +2855,72 @@ fn only_a_progressing_upload_outlives_the_request_deadline() {
         HeadRead::TimedOut
     ));
 }
+
+#[test]
+fn the_web_app_is_served_like_a_hosted_build() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let write = |name: &str, body: &str| {
+        std::fs::write(dir.path().join(name), body).expect("web file");
+    };
+    std::fs::create_dir(dir.path().join("assets")).expect("assets");
+    write(
+        "index.html",
+        "<html><head><script src=\"./assets/entry.js\"></script></head><body></body></html>",
+    );
+    write("assets/entry.js", &"x".repeat(4096));
+    write("manifest.webmanifest", "{}");
+    write(
+        "service-worker.js",
+        "const CACHE = '__PORACODE_BUILD_VERSION__';",
+    );
+    let state = state().with_web(Arc::new(StaticWeb::new(dir.path()).expect("web")));
+    let get = |path: &str, headers: &[(&str, &str)]| {
+        let mut request = get_with_host(path, None);
+        request.headers = headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        match dispatch(&request, loopback_peer(), &state) {
+            Dispatch::Respond(response) => response,
+            _ => panic!("unexpected upgrade"),
+        }
+    };
+    let header = |response: &Response, name: &str| {
+        response
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    };
+
+    // A deep link must still find the assets at the root.
+    let shell = get("/thread/abc", &[]);
+    assert_eq!(shell.status, 200);
+    assert!(body_text(&shell).contains("src=\"/assets/entry.js\""));
+    assert!(body_text(&shell).contains("name=\"poracode-build-asset-base\""));
+    assert_eq!(shell.cache_control.as_deref(), Some("no-cache"));
+
+    let asset = get("/assets/entry.js", &[("accept-encoding", "gzip")]);
+    assert_eq!(
+        asset.cache_control.as_deref(),
+        Some("public, max-age=31536000, immutable")
+    );
+    assert_eq!(header(&asset, "content-encoding").as_deref(), Some("gzip"));
+    assert!(asset.body.len() < 4096);
+    assert_eq!(
+        asset.content_length.unwrap_or(asset.body.len()),
+        asset.body.len()
+    );
+
+    let ranged = get("/assets/entry.js", &[("range", "bytes=0-9")]);
+    assert_eq!(ranged.status, 206);
+    assert_eq!(ranged.body, b"xxxxxxxxxx");
+    assert_eq!(
+        header(&ranged, "content-range").as_deref(),
+        Some("bytes 0-9/4096")
+    );
+
+    // An unfinalized worker would never invalidate its cache.
+    assert_eq!(get("/service-worker.js", &[]).status, 404);
+    assert_eq!(get("/manifest.webmanifest", &[]).status, 200);
+}

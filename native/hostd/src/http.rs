@@ -2247,7 +2247,7 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         && let Some(web) = &state.web
         && !is_reserved(route_path)
     {
-        return Dispatch::Respond(static_response(web, method, path));
+        return Dispatch::Respond(static_response(web, request));
     }
     Dispatch::Respond(Response::error(404, "not_found"))
 }
@@ -4418,20 +4418,29 @@ fn now_iso() -> String {
     poracode_hostdb_writer::writer::format_iso8601(i64::try_from(ms).unwrap_or(i64::MAX))
 }
 
-fn static_response(web: &StaticWeb, method: &str, path: &str) -> Response {
-    match web.serve(method, path) {
+fn static_response(web: &StaticWeb, request: &Request) -> Response {
+    let outcome = web.serve(
+        &request.method,
+        &request.path,
+        request.header("range"),
+        request.header("accept-encoding"),
+    );
+    match outcome {
         StaticOutcome::Found {
+            status,
             content_type,
+            cache_control,
+            headers,
             body,
             content_length,
         } => Response {
-            status: 200,
+            status,
             content_type,
             body,
             file: None,
             content_length: Some(content_length),
-            cache_control: None,
-            headers: Vec::new(),
+            cache_control: Some(cache_control.into()),
+            headers,
         },
         StaticOutcome::Forbidden => Response::error(403, "forbidden"),
         StaticOutcome::NotFound => Response::error(404, "not_found"),
