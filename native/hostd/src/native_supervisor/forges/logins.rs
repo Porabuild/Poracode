@@ -253,9 +253,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_config_does_not_quote_its_contents() {
-        let Err(error) = tea_logins("logins: [secret-token\n") else {
-            panic!("malformed YAML was accepted");
-        };
-        assert_eq!(error, UNREADABLE);
+        let error = tea_logins("logins: [secret-token\n").err();
+        assert_eq!(error.as_deref(), Some(UNREADABLE));
     }
 }
