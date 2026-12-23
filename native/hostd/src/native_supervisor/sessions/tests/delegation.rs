@@ -191,3 +191,47 @@ fn a_childs_request_waits_in_the_parent_and_never_reaches_the_parents_agent() {
     );
     assert_eq!(pending(), (Vec::new(), ThreadStatus::Idle));
 }
+
+#[test]
+fn a_connecting_lead_is_briefed_from_its_thread_and_the_users_guide() {
+    let h = Harness::new(Vec::new());
+    // The server holds its supervisor weakly.
+    let native = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+        h._dir.path().to_path_buf(),
+        Arc::clone(&h.db),
+        Arc::clone(&h.events),
+        Arc::clone(&h.scrollback),
+        Arc::clone(&h.registry),
+    ));
+    let server = Arc::new(
+        AppControlsMcpServer::new(
+            "fixture".into(),
+            "test".into(),
+            Arc::clone(&h.db),
+            Arc::clone(&h.events),
+            Arc::new(crate::settings_authority::SettingsAuthority::open(h._dir.path()).unwrap()),
+            None,
+        )
+        .with_native_supervisor(Arc::clone(&native)),
+    );
+    h.db.update_shared_settings(
+        &json!({"crossagentRoutingGuide":"Prefer small models."}),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    h.service
+        .dispatch("startThread", &gui_start_payload("t", "codex", "hello"))
+        .expect("start");
+    let grant = server.crossagent_session_access("t", &[]).expect("grant");
+    let id = grant.grant_id();
+    lock_unpoisoned(&h.service.inner.state)
+        .sessions
+        .get_mut("t")
+        .expect("session")
+        .crossagent_access = Some(grant);
+    let (config, guide) = h.service.crossagent_briefing("t", &id);
+    assert_eq!(config["model"], "test-model");
+    assert_eq!(guide.as_deref(), Some("Prefer small models."));
+    assert!(h.service.crossagent_briefing("t", "stale").0.is_null());
+}

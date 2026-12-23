@@ -1,3 +1,4 @@
+use super::crossagent_crew::{ABSENT_TEXT, Crew};
 use super::sessions::child_launch::ChildRequest;
 use super::subagent_runs::SubagentRuns;
 use poracode_supervisor::SubagentRegistry;
@@ -19,6 +20,11 @@ const TOOLS: &[(&str, &str, &str)] = &[
         "cancel",
         "Cancel an owned run.",
         r#"{"type":"object","required":["run_id"],"properties":{"run_id":{"type":"string"}}}"#,
+    ),
+    (
+        "crew_instructions",
+        "Return this thread's current crew roster, each role's purpose, and the full delegation rules, resolved at call time. Call it before the first delegation of a session, when unsure of the current roster, after any crew change, and when a spawn is refused or a role seems missing.",
+        r#"{"type":"object","properties":{}}"#,
     ),
     (
         "list_agents",
@@ -61,8 +67,8 @@ pub(crate) fn tools_list(disabled: &[String]) -> Value {
         .map(|(name, description, schema)| json!({
             "name": name, "description": description,
             "inputSchema": serde_json::from_str::<Value>(schema).unwrap_or(Value::Null),
-            "annotations": {"readOnlyHint":matches!(*name,"list_agents"|"get_agent"|"get_status"|"list_runs"|"wait_for_agent"),
-                "destructiveHint":matches!(*name,"spawn_agent"|"cancel"),"idempotentHint":matches!(*name,"list_agents"|"get_agent"|"get_status"|"list_runs"|"wait_for_agent"),"openWorldHint":matches!(*name,"spawn_agent")}
+            "annotations": {"readOnlyHint":matches!(*name,"crew_instructions"|"list_agents"|"get_agent"|"get_status"|"list_runs"|"wait_for_agent"),
+                "destructiveHint":matches!(*name,"spawn_agent"|"cancel"),"idempotentHint":matches!(*name,"crew_instructions"|"list_agents"|"get_agent"|"get_status"|"list_runs"|"wait_for_agent"),"openWorldHint":matches!(*name,"spawn_agent")}
         })).collect();
     json!({"tools":tools})
 }
@@ -167,6 +173,7 @@ pub(crate) struct CrossagentContext<'a> {
     pub(crate) registry: &'a SubagentRegistry,
     pub(crate) runs: Option<&'a SubagentRuns>,
     pub(crate) delegate: Option<&'a Delegate<'a>>,
+    pub(crate) crew: Option<&'a Crew>,
 }
 
 /// Pick the provider and model from the ranked roster, which holds only
@@ -412,6 +419,12 @@ pub(crate) fn call(
             result(json!({"provider":{"value":id,"label":provider["label"]},
                 "execution":provider["execution"],"defaultModel":provider["defaultModel"],"models":models}))
         }
+        "crew_instructions" => {
+            let text = context
+                .crew
+                .map_or_else(|| ABSENT_TEXT.to_owned(), Crew::instructions);
+            json!({"content":[{"type":"text","text":text}]})
+        }
         "list_runs" => {
             let runs: Vec<_> = registry.summaries_for_parent(parent).into_iter()
                 .map(|run| json!({"run_id":run.run_id,"name":run.label,"status":run.status.as_str()})).collect();
@@ -481,6 +494,7 @@ mod tests {
             registry,
             runs: None,
             delegate: None,
+            crew: None,
         }
     }
 
@@ -602,5 +616,29 @@ mod tests {
         assert_eq!(chosen.effort.as_deref(), Some("low"));
         assert!(pick(json!({"provider":"absent"})).is_err());
         assert!(pick(json!({"provider":"first","model":"c"})).is_err());
+    }
+
+    #[test]
+    fn crew_instructions_answers_with_the_roster_or_says_there_is_none() {
+        let registry = SubagentRegistry::default();
+        let crew = Crew::parse(&json!({"crew":{"version":1,"policy":"crew-first","roles":[
+            {"id":"scout","label":"Scout","selection":{"agentKind":"a","model":"m"}}]}}));
+        for (crew, expected) in [
+            (crew.as_ref(), "- scout (Scout): a/m."),
+            (None, ABSENT_TEXT),
+        ] {
+            let mut context = context(&registry);
+            context.crew = crew;
+            let reply = call(
+                "crew_instructions",
+                &json!({}),
+                "parent",
+                &[],
+                &context,
+                || Value::Null,
+            );
+            let text = reply["content"][0]["text"].as_str().unwrap_or_default();
+            assert!(text.contains(expected), "{text}");
+        }
     }
 }

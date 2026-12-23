@@ -22,6 +22,8 @@ pub mod binary_exec;
 mod browser_mcp;
 mod claude_mcp;
 mod claude_profile;
+pub(crate) mod crossagent_crew;
+pub(crate) mod crossagent_instructions;
 pub(crate) mod crossagent_mcp;
 pub mod detection;
 pub mod detection_usage;
@@ -597,6 +599,23 @@ impl NativeSupervisor {
         grant_id: &str,
     ) -> Option<sessions::child_launch::ParentThread> {
         self.sessions_service.crossagent_parent(thread_id, grant_id)
+    }
+
+    /// The `initialize` instructions for a delegation grant.
+    pub(crate) fn crossagent_instructions(
+        &self,
+        thread_id: &str,
+        grant_id: &str,
+        crew_tool: bool,
+    ) -> String {
+        let (config, guide) = self
+            .sessions_service
+            .crossagent_briefing(thread_id, grant_id);
+        crossagent_instructions::instructions(
+            crossagent_crew::Crew::parse(&config).as_ref(),
+            crew_tool,
+            guide.as_deref(),
+        )
     }
 
     /// Open a child of `parent` and hand it `prompt`.

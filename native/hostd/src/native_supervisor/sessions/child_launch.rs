@@ -79,6 +79,36 @@ impl ThreadSessionService {
         })
     }
 
+    /// The thread's settings and the user's routing guide, for a lead that is
+    /// connecting. It may not have a turn yet.
+    pub(crate) fn crossagent_briefing(
+        &self,
+        thread_id: &str,
+        grant_id: &str,
+    ) -> (Value, Option<String>) {
+        let config = lock_unpoisoned(&self.inner.state)
+            .sessions
+            .get(thread_id)
+            .filter(|session| {
+                session
+                    .crossagent_access
+                    .as_ref()
+                    .is_some_and(|grant| grant.grant_id() == grant_id && !grant.is_revoked())
+            })
+            .map_or(Value::Null, |session| session.config.clone());
+        let guide = crate::settings_authority::read_compat_shared_object(
+            self.inner.settings.as_deref(),
+            Some(&self.inner.db),
+        )
+        .ok()
+        .and_then(|(settings, _)| {
+            settings["crossagentRoutingGuide"]
+                .as_str()
+                .map(str::to_owned)
+        });
+        (config, guide)
+    }
+
     pub(crate) fn child_launch(
         &self,
         parent: &ParentThread,

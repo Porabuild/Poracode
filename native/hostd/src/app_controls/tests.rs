@@ -265,6 +265,16 @@ fn crossagent_grants_are_separate_and_follow_policy() {
             .iter()
             .any(|tool| tool["name"] == "get_agent" || tool["name"] == "poracode_read")
     );
+    let initialized = request(
+        &cross_headers,
+        json!({"jsonrpc":"2.0","id":9,"method":"initialize"}),
+    );
+    assert!(
+        initialized["result"]["instructions"]
+            .as_str()
+            .expect("delegation instructions")
+            .starts_with("Delegate only after the user's explicit request")
+    );
     let app_list = request(&app_headers, list);
     assert!(
         !app_list["result"]["tools"]

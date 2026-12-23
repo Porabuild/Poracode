@@ -325,11 +325,26 @@ impl AppControlsMcpServer {
         let method = obj.get("method").and_then(Value::as_str)?;
         let id = obj.get("id").cloned().unwrap_or(Value::Null);
         let result = match method {
-            "initialize" => json!({
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "crossagents", "version": self.app_version }
-            }),
+            "initialize" => {
+                let mut result = json!({
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "crossagents", "version": self.app_version }
+                });
+                let crew_tool = !identity
+                    .disabled_tools
+                    .iter()
+                    .any(|tool| tool == "crew_instructions");
+                let native = self.native_supervisor.as_ref().and_then(Weak::upgrade);
+                result["instructions"] = json!(match (identity.thread_id.as_deref(), native) {
+                    (Some(parent), Some(native)) =>
+                        native.crossagent_instructions(parent, grant_id, crew_tool),
+                    _ => crate::native_supervisor::crossagent_instructions::instructions(
+                        None, crew_tool, None,
+                    ),
+                });
+                result
+            }
             "notifications/initialized" | "initialized" => return None,
             "ping" => json!({}),
             "tools/list" => crossagent_mcp::tools_list(&identity.disabled_tools),
@@ -352,7 +367,9 @@ impl AppControlsMcpServer {
                 let delegate = |request: &crossagent_mcp::Delegation| {
                     native.delegate(&thread, grant_id, request)
                 };
+                let crew = crate::native_supervisor::crossagent_crew::Crew::parse(&thread.config);
                 let context = crossagent_mcp::CrossagentContext {
+                    crew: crew.as_ref(),
                     registry: &registry,
                     runs: Some(native.subagent_runs().as_ref()),
                     delegate: Some(&delegate),
