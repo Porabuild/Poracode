@@ -365,11 +365,10 @@ impl LiveThreadSession {
     }
 
     fn cross_host_thread_reads_available(&self) -> bool {
-        self.app_controls_access.is_some()
-            && !self
-                .disabled_built_in_mcp_tools
-                .get("app-controls")
-                .is_some_and(|tools| tools.iter().any(|t| t == "read_thread"))
+        offers_read_thread(
+            self.app_controls_access.is_some(),
+            &self.disabled_built_in_mcp_tools,
+        )
     }
 
     fn snapshot_json(&self) -> Value {
@@ -548,6 +547,8 @@ pub struct ThreadSessionService {
 pub(crate) enum ThreadCommandError {
     MissingSession(String),
     LaunchFailed(String),
+    /// A launch mentioning a thread its agent could not read; nothing ran.
+    ReadUnavailable,
     Other(String),
 }
 
@@ -555,6 +556,7 @@ impl ThreadCommandError {
     pub(crate) fn into_message(self) -> String {
         match self {
             Self::MissingSession(msg) | Self::LaunchFailed(msg) | Self::Other(msg) => msg,
+            Self::ReadUnavailable => turn_prep::MENTION_TOOLS_UNAVAILABLE.to_owned(),
         }
     }
 }
@@ -563,6 +565,13 @@ impl From<String> for ThreadCommandError {
     fn from(message: String) -> Self {
         Self::Other(message)
     }
+}
+
+fn offers_read_thread(app_controls: bool, disabled: &HashMap<String, Vec<String>>) -> bool {
+    app_controls
+        && !disabled
+            .get("app-controls")
+            .is_some_and(|tools| tools.iter().any(|tool| tool == "read_thread"))
 }
 
 struct AgentStartGuard<'a>(&'a ThreadSessionInner, String);

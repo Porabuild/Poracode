@@ -407,6 +407,18 @@ impl ThreadSessionService {
                 mcp.relay_into_wsl(&target.distro, &target.cwd, &agent_kind);
             }
         }
+        // Refused before the earlier session is given up. A fork reads its
+        // source through a mention it did not type, so it starts without it.
+        if launch_plan.is_ok()
+            && turn_prep::has_thread_mention(segments.as_ref())
+            && payload["mentionHandoff"] != true
+            && !offers_read_thread(mcp.app_controls_access.is_some(), &policies.1)
+        {
+            if has_provider_switch || self.has_session(&thread_id) {
+                return Err(turn_prep::MENTION_TOOLS_UNAVAILABLE.to_owned().into());
+            }
+            return Err(ThreadCommandError::ReadUnavailable);
+        }
         let agent_settings = super::launch_profile::effective_agent_settings(
             &settings,
             &agent_kind,
@@ -842,6 +854,12 @@ impl ThreadSessionService {
             self.inner.expect_model_switch(&thread_id, payload);
         }
 
+        let fork_unreadable = payload["mentionHandoff"] == true
+            && turn_prep::has_thread_mention(segments.as_ref())
+            && !lock_unpoisoned(&self.inner.state)
+                .sessions
+                .get(&thread_id)
+                .is_some_and(|session| session.thread_mention_tools_available);
         let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
         let has_sendable = !formatted.is_empty() || has_attachment_segment(segments.as_ref());
         if has_sendable {
@@ -879,6 +897,17 @@ impl ThreadSessionService {
         if let Some(message) = mcp_warning {
             self.inner
                 .emit_runtime_event(&thread_id, notice_warning(&thread_id, &message));
+        }
+
+        if fork_unreadable {
+            self.inner.emit_runtime_event(
+                &thread_id,
+                json!({
+                    "type": "warning",
+                    "threadId": thread_id,
+                    "message": format!("This thread was forked without transferring context: {agent_label} started without Poracode's read_thread tool, so it cannot read the original conversation. Re-enable the app-controls MCP tool, or summarize what it needs."),
+                }),
+            );
         }
 
         if transcript_unreadable {
@@ -1127,7 +1156,8 @@ impl ThreadSessionService {
                 .unwrap_or_else(|| command.clone().into());
             command = substitute(resolved).to_string_lossy().into_owned();
         }
-        let mut formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
+        let readable = offers_read_thread(app_controls_access.is_some(), &disabled_tools);
+        let mut formatted = turn_prep::terminal_prompt(&prompt, segments.as_ref(), readable);
         if let Some(target) = &wsl {
             formatted = super::wsl_input::localize(target, &formatted, segments.as_ref())?.0;
         }
@@ -1242,7 +1272,7 @@ impl ThreadSessionService {
             ),
             prompt => (None, prompt),
         };
-        let record = LiveThreadSession {
+        let mut record = LiveThreadSession {
             cwd: cwd.clone(),
             skill_location: super::skill_prompts::skill_location(payload, &cwd),
             wsl_distro: None,
@@ -1306,6 +1336,7 @@ impl ThreadSessionService {
             _relay_files: Vec::new(),
             omitted_mcp: Vec::new(),
         };
+        record.thread_mention_tools_available = record.cross_host_thread_reads_available();
 
         {
             let mut guard = lock_unpoisoned(&self.inner.state);

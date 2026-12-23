@@ -494,6 +494,11 @@ impl<'a> V3DispatchContext<'a> {
                         ThreadCommandError::LaunchFailed(msg) => {
                             V3Response::error(422, "thread_launch_failed", &msg)
                         }
+                        refused @ ThreadCommandError::ReadUnavailable => V3Response::error(
+                            422,
+                            "thread_read_unavailable",
+                            &refused.into_message(),
+                        ),
                         ThreadCommandError::Other(msg) => map_supervisor_reply_error(&msg),
                     },
                 );

@@ -154,6 +154,7 @@ impl ThreadSessionService {
             if !session.presentation_mode.is_gui() {
                 return Err("Pending steer is only supported for GUI threads.".to_owned());
             }
+            session.require_mention_tools(segments.as_ref())?;
             session.update_config(&config);
             let handle = session
                 .structured_handle
@@ -300,6 +301,7 @@ impl ThreadSessionService {
                 if session.presentation_mode != PresentationMode::Gui {
                     return Err("Follow-up queue is only supported for GUI threads.".to_owned());
                 }
+                session.require_mention_tools(segments.as_ref())?;
                 session.status
             };
             let queue = guard
@@ -427,6 +429,9 @@ impl ThreadSessionService {
 
         let queue_event = {
             let mut guard = lock_unpoisoned(&self.inner.state);
+            if let Some(session) = guard.sessions.get(thread_id) {
+                session.require_mention_tools(segments.as_ref())?;
+            }
             let queue = guard
                 .follow_up_queues
                 .get_mut(thread_id)

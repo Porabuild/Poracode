@@ -48,6 +48,7 @@ impl ThreadSessionService {
                     ThreadCommandError::MissingSession(message)
                 });
             };
+            session.require_mention_tools(payload.get("segments"))?;
             session.update_config(&config);
             if session.mcp_title.is_none()
                 && let Some(title) = first_line_trimmed(prompt)
@@ -71,7 +72,11 @@ impl ThreadSessionService {
         };
 
         let segments = self.inner.skill_segments(thread_id, segments);
-        let formatted = format_prompt_from_segments(segments.as_ref(), prompt);
+        let formatted = if presentation == PresentationMode::Terminal {
+            turn_prep::terminal_prompt(prompt, segments.as_ref(), true)
+        } else {
+            format_prompt_from_segments(segments.as_ref(), prompt)
+        };
         let client_context = payload.get("clientContext").filter(|v| v.is_object());
 
         if presentation == PresentationMode::Terminal {
@@ -284,11 +289,28 @@ impl ThreadSessionService {
             }));
         }
 
-        let mut input = turn_prep::prepare(prompt, segments, client_context);
-        let handoff = lock_unpoisoned(&self.inner.state)
+        let (handoff, readable) = lock_unpoisoned(&self.inner.state)
             .sessions
             .get_mut(thread_id)
-            .and_then(|session| session.handoff_note.take());
+            .map_or((None, true), |session| {
+                (
+                    session.handoff_note.take(),
+                    session.thread_mention_tools_available,
+                )
+            });
+        // Only a fork gets here with a mention it cannot follow; it starts on
+        // the rest of what it was asked.
+        let unreadable = (!readable)
+            .then(|| turn_prep::mention_segments(segments, false))
+            .flatten();
+        let mut input = match &unreadable {
+            Some(left) => turn_prep::prepare(
+                &format_prompt_from_segments(Some(left), prompt),
+                Some(left),
+                client_context,
+            ),
+            None => turn_prep::prepare(prompt, segments, client_context),
+        };
         if let Some(note) = handoff {
             input.append_unless_command(&note);
         }
@@ -334,6 +356,7 @@ impl ThreadSessionService {
                     "stageThreadInput is only supported for terminal-native threads.".to_owned(),
                 );
             }
+            session.require_mention_tools(segments)?;
             session
                 .terminal
                 .as_ref()
@@ -342,7 +365,7 @@ impl ThreadSessionService {
         };
 
         let segments = self.inner.skill_segments(thread_id, segments.cloned());
-        let formatted = format_prompt_from_segments(segments.as_ref(), prompt);
+        let formatted = turn_prep::terminal_prompt(prompt, segments.as_ref(), true);
         let (formatted, _) = self
             .inner
             .agent_input(thread_id, &formatted, segments.as_ref())?;

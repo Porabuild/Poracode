@@ -562,9 +562,26 @@ fn prompts(handle: &MockProviderHandle) -> Vec<String> {
         .collect()
 }
 
+/// Gives sessions started afterwards the `read_thread` tool.
+pub(super) fn offer_read_thread(h: &Harness) -> Arc<AppControlsMcpServer> {
+    let server = Arc::new(AppControlsMcpServer::new(
+        "fixture".into(),
+        "test".into(),
+        Arc::clone(&h.db),
+        Arc::clone(&h.events),
+        Arc::new(
+            crate::settings_authority::SettingsAuthority::open(h._dir.path()).expect("settings"),
+        ),
+        None,
+    ));
+    h.service.set_app_controls(Arc::clone(&server));
+    server
+}
+
 #[test]
 fn a_thread_mention_tells_the_agent_how_to_read_it() {
     let h = harness();
+    let server = offer_read_thread(&h);
     let handle = chat(&h, "t");
     handle
         .sink
@@ -583,6 +600,7 @@ fn a_thread_mention_tells_the_agent_how_to_read_it() {
     assert!(sent.contains("read_thread using this thread_id"), "{sent}");
     assert!(sent.contains("\"other\""), "{sent}");
     assert!(!sent.contains("@thread:"), "{sent}");
+    server.stop();
 }
 
 fn switch_payload(id: &str) -> Value {
@@ -837,4 +855,37 @@ fn a_turn_the_user_stopped_is_not_marked_interrupted() {
         h.db.execute_op("read_thread", &json!({"id":"t"}))
             .expect("thread row");
     assert_ne!(thread["interruptedTurn"], "error");
+}
+
+#[test]
+fn a_mention_the_agent_cannot_read_is_refused_before_the_turn() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    let sent = prompts(&handle);
+    let segments = json!([{"kind":"thread", "threadId":"other"}]);
+    for method in ["sendThreadInput", "queueThreadFollowUp", "setPendingSteer"] {
+        let error = h
+            .service
+            .dispatch(
+                method,
+                &json!({"threadId":"t", "prompt":"see", "segments":segments, "config":{}}),
+            )
+            .expect_err(method);
+        assert!(error.contains("read_thread"), "{method}: {error}");
+    }
+    assert_eq!(prompts(&handle), sent);
+}
+
+#[test]
+fn a_launch_mentioning_an_unreadable_thread_is_refused_before_it_runs() {
+    let h = harness();
+    stored_thread(&h, "t");
+    let mut payload = gui_start_payload("t", "mock-acp", "see");
+    payload["segments"] = json!([{"kind":"thread", "threadId":"other"}]);
+    let refused = h
+        .service
+        .dispatch_thread_command("startThread", &payload)
+        .expect_err("refused");
+    assert!(matches!(refused, ThreadCommandError::ReadUnavailable));
+    assert!(h.backend.opened_configs().is_empty());
 }

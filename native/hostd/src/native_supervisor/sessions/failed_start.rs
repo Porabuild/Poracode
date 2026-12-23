@@ -24,7 +24,9 @@ impl ThreadSessionService {
             return error;
         };
         let (message, checked_first) = match &error {
-            ThreadCommandError::MissingSession(_) => return error,
+            ThreadCommandError::MissingSession(_) | ThreadCommandError::ReadUnavailable => {
+                return error;
+            }
             ThreadCommandError::LaunchFailed(message) => (message.clone(), true),
             ThreadCommandError::Other(message) => (message.clone(), false),
         };

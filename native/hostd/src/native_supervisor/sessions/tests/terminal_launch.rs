@@ -572,3 +572,58 @@ fn a_typed_prompt_is_submitted_once_the_composer_is_up() {
     let typed = std::fs::read_to_string(typed).expect("typed line");
     assert_eq!(typed.trim(), "explain this");
 }
+
+/// The line typed into the composer, unparsed by the shell.
+const RECORD_TYPED_CMD: &str =
+    "echo ? for shortcuts\r\nset /p LINE=\r\nset LINE>\"%~f0.typed\"\r\necho done";
+const RECORD_TYPED_SH: &str =
+    "echo '? for shortcuts'; read -r LINE; printf '%s' \"$LINE\" > \"$0.typed\"; echo done";
+
+fn typed_line(cli: &FakeCli) -> String {
+    let mut typed = cli.path.clone().into_os_string();
+    typed.push(".typed");
+    std::fs::read_to_string(typed).expect("typed line")
+}
+
+fn mention(text: &str) -> Value {
+    json!([{"kind":"thread", "threadId":"other"}, {"kind":"text", "content":text}])
+}
+
+#[test]
+fn a_terminal_mention_is_typed_as_an_instruction() {
+    let (h, cli) = scripted_provider("qoder", RECORD_TYPED_CMD, RECORD_TYPED_SH);
+    let server = super::turns::offer_read_thread(&h);
+    create_thread(&h, "mentions", "qoder");
+    let payload = start_payload("mentions", "qoder", json!({}));
+    h.start_terminal(&payload);
+    h.wait_for_event(Duration::from_secs(20), |event| {
+        event["type"] == "thread-state" && event["status"] != "launching"
+    })
+    .expect("running CLI");
+    h.service
+        .dispatch(
+            "sendThreadInput",
+            &json!({"threadId":"mentions", "prompt":"compare", "segments":mention(" compare"),
+                "config":{}}),
+        )
+        .expect("send");
+    h.wait_for_cli_exit(&payload);
+    let typed = typed_line(&cli);
+    assert!(typed.contains("read_thread"), "{typed}");
+    assert!(!typed.contains("@thread"), "{typed}");
+    server.stop();
+}
+
+#[test]
+fn a_fork_without_read_thread_types_only_what_was_asked() {
+    let (h, cli) = scripted_provider("kimi", RECORD_TYPED_CMD, RECORD_TYPED_SH);
+    create_thread(&h, "forked", "kimi");
+    let mut payload = start_payload("forked", "kimi", json!({}));
+    payload["prompt"] = json!("carry on");
+    payload["segments"] = mention("carry on");
+    payload["mentionHandoff"] = json!(true);
+    h.run_terminal(&payload);
+    let typed = typed_line(&cli);
+    assert!(typed.contains("carry on"), "{typed}");
+    assert!(!typed.contains("thread"), "{typed}");
+}
