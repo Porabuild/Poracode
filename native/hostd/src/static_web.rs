@@ -1,22 +1,17 @@
 //! Static web/PWA serving for `poracode-hostd` (`--web-root <dir>`).
 //!
-//! Serves the app document (`/` / `/index.html`), the allowlisted root files
-//! (`manifest.webmanifest`, `service-worker.js`, `app-icon.svg`), and
-//! anything under `assets/` / `icons/`, with canonicalized path-traversal
-//! protection. Unmatched non-API extension-less routes fall back to
-//! `index.html` (SPA deep links); reserved namespaces (`/api/*`, `/oauth/*`,
-//! `/ws`, `/healthz`, `/metrics`) never fall back so API errors stay truthful.
+//! Serves the bundled web client's allowlisted files (the same list as
+//! [`crate::managed_static`]) with canonicalized path-traversal protection.
+//! A browser navigation to an unmatched non-API extension-less route falls
+//! back to `index.html` (SPA deep links); reserved namespaces (`/api/*`,
+//! `/oauth/*`, `/ws`, `/healthz`, `/metrics`) never fall back so API errors
+//! stay truthful.
 //! The bytes and headers of each file come from [`crate::managed_static`].
 
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
-
-/// Root files the PWA shell loads directly.
-const ROOT_FILES: [&str; 3] = ["manifest.webmanifest", "service-worker.js", "app-icon.svg"];
-/// Asset directories served verbatim.
-const ASSET_DIRS: [&str; 2] = ["assets", "icons"];
 
 /// Outcome of one static lookup.
 pub enum StaticOutcome {
@@ -66,6 +61,7 @@ impl StaticWeb {
         path: &str,
         range: Option<&str>,
         accept_encoding: Option<&str>,
+        accept: Option<&str>,
     ) -> StaticOutcome {
         if is_reserved(path) {
             return StaticOutcome::NotFound;
@@ -86,15 +82,14 @@ impl StaticWeb {
             return serve_relative("index.html");
         }
         let relative = segments.join("/");
-        if relative == "index.html" || ROOT_FILES.contains(&relative.as_str()) {
+        if crate::managed_static::allowed_relative_path(&format!("/{relative}")).is_some() {
             return serve_relative(&relative);
         }
-        if ASSET_DIRS.contains(&segments[0]) && segments.len() > 1 {
-            return serve_relative(&relative);
-        }
-        // SPA fallback: extension-less navigation paths get the app shell.
+        // SPA fallback: only a browser navigating to an extension-less route
+        // gets the app shell; anything else is told the path does not exist.
+        let navigation = accept.is_some_and(|accept| accept.contains("text/html"));
         let last = segments.last().copied().unwrap_or("");
-        if !last.contains('.') {
+        if navigation && !last.contains('.') {
             return serve_relative("index.html");
         }
         StaticOutcome::NotFound
@@ -213,7 +208,7 @@ mod tests {
         let dir = web_root("app-shell");
         let web = StaticWeb::new(dir.path()).expect("web root");
         assert!(matches!(
-            web.serve("GET", "/", None, None),
+            web.serve("GET", "/", None, None, None),
             StaticOutcome::Found { .. }
         ));
         for path in [
@@ -223,8 +218,46 @@ mod tests {
             "/.well-known/poracode/environment",
         ] {
             assert!(
-                matches!(web.serve("GET", path, None, None), StaticOutcome::NotFound),
+                matches!(
+                    web.serve("GET", path, None, None, None),
+                    StaticOutcome::NotFound
+                ),
                 "{path} must not fall back to the app shell"
+            );
+        }
+    }
+
+    #[test]
+    fn every_bundled_root_file_is_served_and_only_navigations_get_the_shell() {
+        let dir = web_root("app-shell");
+        std::fs::create_dir(dir.path().join("poracode-ssh-runtime")).expect("runtime dir");
+        let bundled = [
+            "app-icon-nightly.svg",
+            "notification.mp3",
+            "robots.txt",
+            "poracode-ssh-runtime/manifest.json",
+            "poracode-ssh-runtime/runtime.bin",
+        ];
+        for name in bundled {
+            std::fs::write(dir.path().join(name), "bundled").expect("file");
+        }
+        let web = StaticWeb::new(dir.path()).expect("web root");
+        let get = |path: &str, accept| web.serve("GET", path, None, None, accept);
+        for name in bundled {
+            assert!(
+                matches!(get(&format!("/{name}"), None), StaticOutcome::Found { .. }),
+                "{name}"
+            );
+        }
+        let browser = Some("text/html,application/xhtml+xml,*/*;q=0.8");
+        assert!(matches!(
+            get("/thread/abc", browser),
+            StaticOutcome::Found { .. }
+        ));
+        for accept in [None, Some("application/json"), Some("*/*")] {
+            assert!(
+                matches!(get("/thread/abc", accept), StaticOutcome::NotFound),
+                "{accept:?} is not a navigation"
             );
         }
     }
@@ -233,7 +266,7 @@ mod tests {
     fn get_content_length_matches_the_read_body() {
         let dir = web_root("app-shell");
         let web = StaticWeb::new(dir.path()).expect("web root");
-        match web.serve("GET", "/index.html", None, None) {
+        match web.serve("GET", "/index.html", None, None, None) {
             StaticOutcome::Found {
                 body,
                 content_length,
@@ -244,7 +277,7 @@ mod tests {
             }
             _ => panic!("GET must find the index"),
         }
-        match web.serve("HEAD", "/index.html", None, None) {
+        match web.serve("HEAD", "/index.html", None, None, None) {
             StaticOutcome::Found {
                 body,
                 content_length,

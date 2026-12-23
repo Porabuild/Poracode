@@ -4448,6 +4448,7 @@ fn static_response(web: &StaticWeb, request: &Request) -> Response {
         &request.path,
         request.header("range"),
         request.header("accept-encoding"),
+        request.header("accept"),
     );
     match outcome {
         StaticOutcome::Found {

@@ -2921,7 +2921,7 @@ fn the_web_app_is_served_like_a_hosted_build() {
     };
 
     // A deep link must still find the assets at the root.
-    let shell = get("/thread/abc", &[]);
+    let shell = get("/thread/abc", &[("accept", "text/html")]);
     assert_eq!(shell.status, 200);
     assert!(body_text(&shell).contains("src=\"/assets/entry.js\""));
     assert!(body_text(&shell).contains("name=\"poracode-build-asset-base\""));
