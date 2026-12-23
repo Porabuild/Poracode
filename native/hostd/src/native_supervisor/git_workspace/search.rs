@@ -1,6 +1,8 @@
 //! Ranked file and folder search.
 
 use super::*;
+use unicode_normalization::UnicodeNormalization as _;
+use unicode_normalization::char::is_combining_mark;
 
 pub(super) struct SearchCaches {
     pub(super) tree: Mutex<SearchIndexCache<ProjectTreeEntry>>,
@@ -655,8 +657,16 @@ pub(super) fn partition_exclude_patterns(patterns: &[String]) -> (HashSet<String
     (ignore_names, residual)
 }
 
+/// Case and accents are ignored, however the accents are encoded.
 pub(super) fn fold_search_text(input: &str) -> String {
-    input.to_lowercase()
+    if input.is_ascii() {
+        return input.to_ascii_lowercase();
+    }
+    input
+        .nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .collect::<String>()
+        .to_lowercase()
 }
 
 pub(super) fn match_search_term(text: &str, term: &str, fuzzy: bool) -> Option<f64> {

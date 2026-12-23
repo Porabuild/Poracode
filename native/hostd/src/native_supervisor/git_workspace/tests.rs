@@ -2323,6 +2323,39 @@ fn glob_braces_name_alternatives() {
 }
 
 #[test]
+fn tree_search_ignores_accents_and_a_missing_folder_reads_as_missing() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    // Decomposed, as some filesystems hand names back.
+    fs::write(repo.join("Re\u{301}sume\u{301}.md"), "cv").unwrap();
+    let (svc, _) = make_service(tmp.path());
+    let loc = posix_loc(&repo);
+    for query in ["resume", "r\u{e9}sum\u{e9}"] {
+        let found = svc
+            .dispatch(
+                "searchProjectTree",
+                &json!({ "projectLocation": loc, "query": query, "limit": 10 }),
+            )
+            .unwrap();
+        assert_eq!(
+            found["entries"].as_array().unwrap().len(),
+            1,
+            "{query}: {found}"
+        );
+    }
+    let read = svc
+        .dispatch(
+            "readAbsoluteFile",
+            &json!({ "projectLocation": loc, "absolutePath": "src/removed-dir/file.ts" }),
+        )
+        .unwrap();
+    assert_eq!(read, json!({ "status": "missing" }));
+    svc.clean_shutdown();
+}
+
+#[test]
 fn experiments_snapshot_stats_and_removal() {
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().join("repo");
