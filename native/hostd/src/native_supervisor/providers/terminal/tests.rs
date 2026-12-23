@@ -344,6 +344,8 @@ fn codex_forwards_sandbox_approval_and_context_window() {
             "-c",
             "tui.notifications=true",
             "-c",
+            "tui.notification_condition=\"always\"",
+            "-c",
             "tui.notification_method=\"osc9\"",
         ]
     );

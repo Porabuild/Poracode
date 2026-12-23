@@ -27,6 +27,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     status: TerminalStatus {
         rules: STATUS,
         osc: Some(osc_status),
+        working_silence: None,
         ..TerminalStatus::NONE
     },
     takes_hooks: false,

@@ -13,7 +13,10 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
-    status: TerminalStatus::NONE,
+    status: TerminalStatus {
+        working_silence: None,
+        ..TerminalStatus::NONE
+    },
     takes_hooks: false,
     launch_prompt: LaunchPrompt::Typed,
     composer: Composer {

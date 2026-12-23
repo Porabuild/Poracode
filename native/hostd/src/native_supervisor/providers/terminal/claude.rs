@@ -21,6 +21,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     status: TerminalStatus {
         osc: Some(progress_or_spinner),
         announce_iterm2: true,
+        working_silence: None,
         ..TerminalStatus::NONE
     },
     takes_hooks: true,

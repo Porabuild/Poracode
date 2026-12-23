@@ -20,6 +20,7 @@ pub(super) struct TerminalRuntimeState {
     pub(super) resume: Option<super::ResumeAttempt>,
     /// A prompt was already answered automatically.
     pub(super) auto_answered: bool,
+    pub(super) clock: super::TerminalClock,
 }
 
 /// The first prompt of a launch, held until the composer can take it.

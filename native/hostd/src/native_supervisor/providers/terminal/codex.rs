@@ -77,8 +77,10 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
         launch.push(&["-c", &format!("approvals_reviewer=\"{reviewer}\"")]);
     }
     launch.flag("-s", request.text("sandboxMode"));
-    // Turn-end and approval notifications are what report its status.
+    // Turn-end and approval notifications are what report its status. By default
+    // they are sent only while the terminal is unfocused.
     launch.push(&["-c", "tui.notifications=true"]);
+    launch.push(&["-c", "tui.notification_condition=\"always\""]);
     launch.push(&["-c", "tui.notification_method=\"osc9\""]);
     launch.options.extend(codex_agent_setting_args(
         request.agent_settings,

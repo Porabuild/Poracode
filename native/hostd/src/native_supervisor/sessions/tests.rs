@@ -658,6 +658,7 @@ mod profile_launch;
 mod sidecar_events;
 mod terminal_launch;
 mod thread_started;
+mod terminal_status;
 mod turns;
 
 fn fake_manifest(id: &str) -> AcpProviderManifest {

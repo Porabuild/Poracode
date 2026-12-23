@@ -1285,6 +1285,7 @@ impl ThreadSessionService {
             terminal: Some(TerminalRuntimeState {
                 initial_submission,
                 auto_answered: false,
+                clock: Default::default(),
                 session_watch,
                 resume,
                 instance_id: term_instance_id.clone(),
@@ -1340,7 +1341,7 @@ impl ThreadSessionService {
             generation,
             term_instance_id.clone(),
             files,
-            terminal.and_then(|terminal| terminal.status.osc),
+            terminal.map(|terminal| &terminal.status),
         );
         let handle = match self.inner.backend.execd().open_execution(params, callbacks) {
             Ok(h) => h,
@@ -1424,8 +1425,10 @@ impl ThreadSessionService {
         generation: ExecutionGeneration,
         term_instance_id: String,
         files: Vec<super::super::private_mcp::PrivateMcpFile>,
-        read_osc: Option<super::super::providers::OscStatusFn>,
+        reads: Option<&'static super::super::providers::TerminalStatus>,
     ) -> ExecutionCallbacks {
+        let read_osc = reads.and_then(|status| status.osc);
+        let working_silence = reads.and_then(|status| status.working_silence);
         let inner_out = Arc::downgrade(&self.inner);
         let tid_out = thread_id.clone();
         let inst_out = term_instance_id.clone();
@@ -1477,6 +1480,7 @@ impl ThreadSessionService {
                     );
                     state_ev = Some(session.thread_state_event(false));
                 }
+                note_terminal_output(&inner, session, working_silence);
                 (text, to, from, col_opt, state_ev, submission)
             };
             dispatch_terminal_input(
@@ -1572,8 +1576,18 @@ impl ThreadSessionService {
 
             let current = lock_unpoisoned(&inner.state)
                 .sessions
-                .get(&tid_status)
-                .is_some_and(|session| session.generation == generation);
+                .get_mut(&tid_status)
+                .filter(|session| session.generation == generation)
+                .map(|session| {
+                    if let (Some(state), Some(term)) = (
+                        parsed_status.zip(parsed_attention),
+                        session.terminal.as_mut(),
+                    ) && frame["corroborated"] != false
+                    {
+                        term.clock.note_screen_state(state);
+                    }
+                })
+                .is_some();
             if !current {
                 return;
             }

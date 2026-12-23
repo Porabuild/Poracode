@@ -8,6 +8,60 @@ use std::time::Instant;
 /// never do: Claude runs no hook for it, and Codex only stops its spinner.
 const INTERRUPT_GRACE: Duration = Duration::from_millis(1_200);
 
+/// Status changes a terminal is still waiting for.
+#[derive(Default)]
+pub(super) struct TerminalClock {
+    /// A screen pattern said the CLI is busy in the chunk being delivered.
+    screen_busy: bool,
+    /// When a `working` terminal that stays silent becomes idle.
+    quiet_at: Option<Instant>,
+    /// A thread is waiting for the deadline.
+    waiting: bool,
+}
+
+impl TerminalClock {
+    pub(super) fn note_screen_state(&mut self, (status, _): TerminalState) {
+        self.screen_busy |= status != ThreadStatus::Idle;
+    }
+}
+
+/// Start over the silence allowed after a chunk of output.
+pub(super) fn note_terminal_output(
+    inner: &Arc<ThreadSessionInner>,
+    session: &mut LiveThreadSession,
+    silence: Option<Duration>,
+) {
+    let working = session.status == ThreadStatus::Working && !session.has_cli_hook_plugin_activity;
+    let Some(term) = session.terminal.as_mut() else {
+        return;
+    };
+    let busy = std::mem::take(&mut term.clock.screen_busy);
+    term.clock.quiet_at = silence
+        .filter(|_| working && !busy)
+        .map(|silence| Instant::now() + silence);
+    if term.clock.quiet_at.is_none() || term.clock.waiting {
+        return;
+    }
+    term.clock.waiting = true;
+    let inner = Arc::downgrade(inner);
+    let thread_id = session.thread_id.clone();
+    let generation = session.generation;
+    let waiter = std::thread::Builder::new()
+        .name("terminal-silence".into())
+        .spawn(move || {
+            while let Some(wait) = inner
+                .upgrade()
+                .and_then(|inner| inner.settle_silent_terminal(&thread_id, generation))
+            {
+                std::thread::sleep(wait);
+            }
+        });
+    if let Err(error) = waiter {
+        term.clock.waiting = false;
+        eprintln!("Cannot watch for a silent terminal: {error}");
+    }
+}
+
 /// An interrupt typed into a terminal, until the CLI's state is known again.
 #[derive(Default)]
 pub(super) struct TerminalInterrupt {
@@ -76,6 +130,37 @@ impl ThreadSessionInner {
             self.set_terminal_state(session, (ThreadStatus::Idle, ThreadAttention::None))
         };
         self.publish_thread_state(&event);
+    }
+
+    /// Show a terminal idle once its silence has lasted. Returns how much
+    /// longer to wait, or `None` when there is nothing left to watch.
+    fn settle_silent_terminal(
+        &self,
+        thread_id: &str,
+        generation: ExecutionGeneration,
+    ) -> Option<Duration> {
+        let event = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let session = guard
+                .sessions
+                .get_mut(thread_id)
+                .filter(|session| session.generation == generation)?;
+            let clock = &mut session.terminal.as_mut()?.clock;
+            let left = clock
+                .quiet_at
+                .map(|at| at.saturating_duration_since(Instant::now()));
+            if let Some(left) = left.filter(|left| !left.is_zero()) {
+                return Some(left);
+            }
+            clock.waiting = false;
+            clock.quiet_at.take()?;
+            if session.status != ThreadStatus::Working || session.has_cli_hook_plugin_activity {
+                return None;
+            }
+            self.set_terminal_state(session, (ThreadStatus::Idle, ThreadAttention::None))
+        };
+        self.publish_thread_state(&event);
+        None
     }
 
     fn set_terminal_state(

@@ -1,0 +1,117 @@
+//! Status a terminal reports while its CLI runs, including what it stops saying.
+
+use std::time::Duration;
+
+use super::super::super::providers::{TerminalStatus, terminal_provider};
+use super::terminal_launch::{FakeCli, start_payload};
+use super::*;
+
+/// A live terminal of `provider`, and the callbacks its executor would call.
+struct Terminal {
+    h: Harness,
+    callbacks: super::super::super::execd_client::ExecutionCallbacks,
+    _cli: FakeCli,
+}
+
+impl Terminal {
+    fn start(provider: &'static str) -> Self {
+        let cli = FakeCli::new("ping -n 20 127.0.0.1 >nul", "sleep 20");
+        let manifest = AcpProviderManifest {
+            binary: cli.path.to_string_lossy().into_owned(),
+            ..fake_manifest(provider)
+        };
+        let h = Harness::new(vec![manifest]);
+        h.service
+            .dispatch("startThread", &start_payload("t", provider, json!({})))
+            .expect("start terminal thread");
+        let (generation, instance) = {
+            let state = lock_unpoisoned(&h.service.inner.state);
+            let session = &state.sessions["t"];
+            let term = session.terminal.as_ref().expect("terminal");
+            (session.generation, term.instance_id.clone())
+        };
+        let callbacks = h.service.build_terminal_callbacks(
+            "t".to_owned(),
+            generation,
+            instance,
+            Vec::new(),
+            Some(&terminal_provider(provider).expect("provider").status),
+        );
+        Self {
+            h,
+            callbacks,
+            _cli: cli,
+        }
+    }
+
+    fn print(&self, text: &str) {
+        (self.callbacks.on_output)(super::super::super::execd_client::ExecdOutputChunk {
+            from_byte: 0,
+            to_byte: text.len() as u64,
+            data: text.as_bytes(),
+            stream_commit: None,
+        });
+    }
+
+    /// iTerm2 progress, the CLI saying it started working.
+    fn progress_started(&self) {
+        let frame = json!({"events":[{"kind":"notification", "code":9, "body":"4;3"}]});
+        (self.callbacks.on_osc.as_ref().expect("osc"))(&frame);
+        self.print("thinking");
+    }
+
+    /// A line the provider's screen patterns matched, as the executor reports it.
+    fn matched(&self, status: &str, line: &str) {
+        let attention = if status == "idle" { "none" } else { status };
+        let frame = json!({"status":status, "attention":attention, "line":line});
+        (self.callbacks.on_status.as_ref().expect("status"))(&frame);
+        self.print(line);
+    }
+
+    fn status(&self) -> ThreadStatus {
+        self.h.registry.get("t").expect("registered").status()
+    }
+
+    fn wait_for(&self, status: ThreadStatus, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            if self.status() == status {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+}
+
+fn silence_of(provider: &str) -> Option<Duration> {
+    let status: &TerminalStatus = &terminal_provider(provider).expect("provider").status;
+    status.working_silence
+}
+
+#[test]
+fn progress_that_stops_without_a_notice_ends_the_turn() {
+    let terminal = Terminal::start("qwen");
+    terminal.progress_started();
+    assert!(terminal.wait_for(ThreadStatus::Working, Duration::from_secs(5)));
+    let spun = Instant::now();
+    assert!(terminal.wait_for(ThreadStatus::Idle, Duration::from_secs(8)));
+    assert!(spun.elapsed() >= silence_of("qwen").expect("fallback"));
+}
+
+#[test]
+fn a_busy_row_left_on_screen_keeps_the_terminal_working() {
+    let terminal = Terminal::start("kimi");
+    terminal.matched("working", "esc to interrupt");
+    assert!(terminal.wait_for(ThreadStatus::Working, Duration::from_secs(5)));
+    let silence = silence_of("kimi").expect("fallback");
+    assert!(!terminal.wait_for(ThreadStatus::Idle, silence + Duration::from_secs(1)));
+}
+
+#[test]
+fn clis_that_work_in_silence_declare_no_fallback() {
+    for provider in ["claude", "fx", "opencode"] {
+        assert_eq!(silence_of(provider), None, "{provider}");
+    }
+    assert_eq!(silence_of("codex"), Some(Duration::from_secs(2)));
+}

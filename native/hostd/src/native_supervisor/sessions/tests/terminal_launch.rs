@@ -348,10 +348,11 @@ fn status_reports_move_a_running_terminal_thread() {
         generation,
         "instance".to_owned(),
         Vec::new(),
-        super::super::super::providers::terminal_provider("gemini")
-            .expect("gemini")
-            .status
-            .osc,
+        Some(
+            &super::super::super::providers::terminal_provider("gemini")
+                .expect("gemini")
+                .status,
+        ),
     );
     let on_status = callbacks.on_status.expect("status");
     on_status(&json!({"status":"needs_approval", "attention":"needs_approval"}));

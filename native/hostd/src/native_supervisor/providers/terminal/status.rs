@@ -1,6 +1,8 @@
 //! How a terminal reports what its CLI is doing: screen patterns the PTY owner
 //! evaluates, and the terminal notifications CLIs emit.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use poracode_supervisor::{ThreadAttention, ThreadStatus};
@@ -33,6 +35,9 @@ pub(crate) struct TerminalStatus {
     /// The CLI only reports progress to a terminal it knows, so it is told it
     /// runs in iTerm2.
     pub(crate) announce_iterm2: bool,
+    /// A `working` screen that then prints nothing for this long has ended its
+    /// turn. `None` for CLIs that stay quiet while they work.
+    pub(crate) working_silence: Option<Duration>,
 }
 
 impl TerminalStatus {
@@ -42,6 +47,7 @@ impl TerminalStatus {
         auto_response: None,
         osc: None,
         announce_iterm2: false,
+        working_silence: Some(Duration::from_secs(2)),
     };
 
     pub(crate) fn rule_specs(&self) -> Option<Vec<Value>> {
