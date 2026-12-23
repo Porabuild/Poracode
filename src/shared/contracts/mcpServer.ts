@@ -194,6 +194,8 @@ export const BUILT_IN_MCP_SERVER_TOOL_NAMES = {
     "update_thread",
     "list_terminals",
     "read_terminal",
+    "link_thread_pr",
+    "unlink_thread_pr",
     "steer_thread",
     "stage_thread_input",
     "rollback_thread",

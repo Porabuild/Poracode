@@ -1046,6 +1046,11 @@ impl ThreadSessionService {
     /// Cleanly retire every live session, PTY, and pending scrollback buffer.
     /// Idempotent.
     pub fn clean_shutdown(&self) {
+        if self.inner.disposed.load(Ordering::SeqCst) {
+            return;
+        }
+        // A disposed service accepts no more events.
+        self.inner.settle_open_rows(|_, _| true);
         if self.inner.disposed.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -1058,6 +1063,7 @@ impl ThreadSessionService {
         if self.inner.disposed.load(Ordering::SeqCst) {
             return;
         }
+        self.inner.settle_open_rows(|_, _| true);
         self.drain_sessions();
     }
 

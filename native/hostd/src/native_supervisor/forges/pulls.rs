@@ -306,10 +306,39 @@ impl ForgeService {
             serde_json::from_str(&stdout).map_err(|e| format!("Invalid gh pr list JSON: {e}"))?
         };
         let viewer_login = repo.account.as_ref().map(|a| a.login.as_str());
-        Ok(raw_rows
+        let mut summaries: Vec<Value> = raw_rows
             .into_iter()
             .map(|row| map_gh_pr_summary(&row, repo, viewer_login))
-            .collect())
+            .collect();
+        if !matches!(state, "closed" | "merged") {
+            self.gh_enrich_open_pr_merge_queue(repo, &mut summaries, branch.is_some());
+        }
+        Ok(summaries)
+    }
+
+    pub(super) fn enqueue_pr(&self, params: &Value) -> Result<Value, String> {
+        let repo = self.require_repo(params)?;
+        if repo.forge != ForgeKind::GitHub {
+            return Err(unsupported(&repo));
+        }
+        require_capability(&repo, "mergeQueue")?;
+        let pr_number = params["prNumber"]
+            .as_u64()
+            .ok_or_else(|| "prNumber is required".to_owned())?;
+        let expected_head = params["expectedHeadSha"].as_str();
+        self.gh_enqueue_pr(&repo, pr_number, expected_head)
+    }
+
+    pub(super) fn dequeue_pr(&self, params: &Value) -> Result<Value, String> {
+        let repo = self.require_repo(params)?;
+        if repo.forge != ForgeKind::GitHub {
+            return Err(unsupported(&repo));
+        }
+        require_capability(&repo, "mergeQueue")?;
+        let pr_number = params["prNumber"]
+            .as_u64()
+            .ok_or_else(|| "prNumber is required".to_owned())?;
+        self.gh_dequeue_pr(&repo, pr_number)
     }
 
     pub(super) fn merge_pr(&self, params: &Value) -> Result<Value, String> {
@@ -330,6 +359,25 @@ impl ForgeService {
                 require_capability(&repo, "expectedHeadMerge")?;
             }
             return self.api_merge_pr(&repo, pr_number, method, expected_head, admin);
+        }
+
+        if !admin && let Ok(queue_state) = self.gh_pr_queue_state(&repo, pr_number) {
+            if let Some(expected) = expected_head
+                && let Some(live) = queue_state["headRefOid"].as_str()
+                && !live.is_empty()
+                && live != expected
+            {
+                return Err(
+                    "The pull request head changed or is unavailable. Refresh and review it before merging."
+                        .to_owned(),
+                );
+            }
+            if queue_state["isInMergeQueue"] == true {
+                return Ok(Value::Null);
+            }
+            if queue_state["isMergeQueueEnabled"] == true {
+                return self.gh_enqueue_pr(&repo, pr_number, expected_head);
+            }
         }
 
         let num_str = pr_number.to_string();
@@ -561,13 +609,20 @@ impl ForgeService {
         if repo.forge != ForgeKind::GitHub {
             return Err(unsupported(&repo));
         }
-        let pr_number = params["prNumber"]
+        let pr_num = params["prNumber"]
             .as_u64()
-            .ok_or_else(|| "prNumber is required".to_owned())?
-            .to_string();
+            .ok_or_else(|| "prNumber is required".to_owned())?;
+        let pr_number = pr_num.to_string();
         let enabled = params["enabled"]
             .as_bool()
             .ok_or_else(|| "enabled is required".to_owned())?;
+        if !enabled
+            && self
+                .gh_pr_queue_state(&repo, pr_num)
+                .is_ok_and(|state| state["isInMergeQueue"] == true)
+        {
+            return self.gh_dequeue_pr(&repo, pr_num);
+        }
         let method_flag = params["method"]
             .as_str()
             .filter(|_| enabled)

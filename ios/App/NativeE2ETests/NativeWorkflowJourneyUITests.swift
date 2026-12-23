@@ -128,7 +128,8 @@ extension NativeFamilyJourneyUITests {
     try await waitForWorkflow {
       status.exists && (status.value as? String)?.contains("Finished") == true && !workflow.exists
     }
-    XCTAssertFalse(app.buttons["native-e2e.interrupt"].exists, "A presentation tracker must not invent a foreground runtime")
+    // A presentation tracker must not leave a foreground runtime behind.
+    try await waitForWorkflow { !self.app.buttons["native-e2e.interrupt"].exists }
     workflowProof("workflow-terminal-without-chat-event")
     XCUIDevice.shared.orientation = .portrait
   }

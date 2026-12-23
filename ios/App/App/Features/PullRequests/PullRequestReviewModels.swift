@@ -58,6 +58,37 @@ struct PullRequestReviewThread: Identifiable, Equatable, Sendable {
   let comments: [PullRequestReviewComment]
 }
 
+struct PullRequestMergeQueueInfo: Equatable, Sendable {
+  let state: String
+  let position: Int64?
+  let estimatedTimeToMerge: Int64?
+}
+
+struct PullRequestMergeQueueRemoval: Equatable, Sendable {
+  let id: String
+  let removedAt: String
+  let reason: String?
+}
+
+struct PullRequestStackLayer: Identifiable, Equatable, Sendable {
+  let number: Int64
+  let title: String
+  let state: String
+  let isDraft: Bool
+  let isInMergeQueue: Bool
+  let headBranch: String
+  let baseBranch: String?
+  let headSha: String?
+  var id: Int64 { number }
+}
+
+struct PullRequestStackInfo: Equatable, Sendable {
+  let kind: String
+  let number: Int64?
+  let base: String
+  let layers: [PullRequestStackLayer]
+}
+
 struct PullRequestReviewDetails: Equatable, Sendable {
   let number: Int64
   let title: String
@@ -76,6 +107,12 @@ struct PullRequestReviewDetails: Equatable, Sendable {
   let labels: [GitHubReviewLabel]
   let requestedReviewers: [GitHubReviewerSummary]
   let timeline: [PullRequestTimelineEvent]
+  var isInMergeQueue: Bool = false
+  var isMergeQueueEnabled: Bool = false
+  var headSha: String? = nil
+  var mergeQueue: PullRequestMergeQueueInfo? = nil
+  var mergeQueueRemoval: PullRequestMergeQueueRemoval? = nil
+  var stack: PullRequestStackInfo? = nil
 }
 
 struct PullRequestReviewConversation: Equatable, Sendable {
@@ -95,6 +132,7 @@ enum PullRequestReviewProjection {
       let deletions = object.int("deletions"),
       let changedFiles = object.int("changedFiles")
     else { return nil }
+    let prObject = document?["pr"]?.objectValue
 
     return PullRequestReviewDetails(
       number: number,
@@ -113,7 +151,68 @@ enum PullRequestReviewProjection {
       checks: object.array("checks").compactMap(check),
       labels: GitHubResultProjection.labels(object["labels"]),
       requestedReviewers: GitHubResultProjection.reviewers(object["requestedReviewers"]),
-      timeline: PullRequestTimelineProjection.events(object["timeline"])
+      timeline: PullRequestTimelineProjection.events(object["timeline"]),
+      isInMergeQueue: object.bool("isInMergeQueue") ?? prObject?.bool("isInMergeQueue") ?? false,
+      isMergeQueueEnabled: object.bool("isMergeQueueEnabled") ?? prObject?.bool("isMergeQueueEnabled") ?? false,
+      headSha: prObject?.string("headSha") ?? object.string("headSha"),
+      mergeQueue: mergeQueueInfo(object["mergeQueue"] ?? prObject?["mergeQueue"]),
+      mergeQueueRemoval: mergeQueueRemovalInfo(object["mergeQueueRemoval"] ?? prObject?["mergeQueueRemoval"]),
+      stack: stackInfo(object["stack"])
+    )
+  }
+
+  static func stack(_ document: GitHubDocument?) -> PullRequestStackInfo? {
+    stackInfo(document?["stack"])
+  }
+
+  private static func mergeQueueInfo(_ value: GitHubJSONValue?) -> PullRequestMergeQueueInfo? {
+    guard let object = value?.objectValue, let state = object.string("state") else { return nil }
+    return PullRequestMergeQueueInfo(
+      state: state,
+      position: object.int("position"),
+      estimatedTimeToMerge: object.int("estimatedTimeToMerge")
+    )
+  }
+
+  private static func mergeQueueRemovalInfo(_ value: GitHubJSONValue?) -> PullRequestMergeQueueRemoval? {
+    guard let object = value?.objectValue,
+      let id = object.string("id"),
+      let removedAt = object.string("removedAt")
+    else { return nil }
+    return PullRequestMergeQueueRemoval(
+      id: id,
+      removedAt: removedAt,
+      reason: object.string("reason")
+    )
+  }
+
+  private static func stackInfo(_ value: GitHubJSONValue?) -> PullRequestStackInfo? {
+    guard let object = value?.objectValue,
+      let kind = object.string("kind"),
+      let base = object.string("base")
+    else { return nil }
+    let layers = object.array("layers").compactMap { raw -> PullRequestStackLayer? in
+      guard let item = raw.objectValue,
+        let number = item.int("number"),
+        let headBranch = item.string("headBranch"),
+        let state = item.string("state")
+      else { return nil }
+      return PullRequestStackLayer(
+        number: number,
+        title: item.string("title") ?? headBranch,
+        state: state,
+        isDraft: item.bool("isDraft") ?? (state == "draft"),
+        isInMergeQueue: item.bool("isInMergeQueue") ?? false,
+        headBranch: headBranch,
+        baseBranch: item.string("baseBranch"),
+        headSha: item.string("headSha")
+      )
+    }
+    return PullRequestStackInfo(
+      kind: kind,
+      number: object.int("number"),
+      base: base,
+      layers: layers
     )
   }
 

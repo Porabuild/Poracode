@@ -251,8 +251,18 @@ pub(super) fn open_devin_session(
         &sent_mcp,
     );
 
+    let steering = devin_steering(&init.raw);
     let (tx, rx) = mpsc::channel::<WorkerCommand>();
     let exited_emitted = Arc::new(AtomicBool::new(false));
+    let cancel_requested = Arc::new(AtomicBool::new(false));
+    let dispatch_gate = Arc::new(Mutex::new(AcpDispatch::default()));
+    let worker_gate = Arc::clone(&dispatch_gate);
+    let steers = AcpSteers::new(
+        client.oob_waiters(),
+        Arc::clone(&dispatch_gate),
+        Arc::clone(&cancel_requested),
+    );
+    let worker_steers = Arc::clone(&steers);
     let worker_sink = Arc::clone(&sink);
     let worker_thread_id = config.thread_id.clone();
     let worker_sid = session.session_id.clone();
@@ -285,10 +295,27 @@ pub(super) fn open_devin_session(
                                 turn_config["effort"].as_str(),
                             )
                         {
+                            if !lock_unpoisoned(&worker_gate).queued.remove(&turn_id) {
+                                mapper.emit_turn_completed(
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "cancelled",
+                                );
+                                continue;
+                            }
                             mapper.emit_error(worker_sink.as_ref(), &err);
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
                             continue;
                         }
+                        // Held until the prompt is written, so neither a cancel
+                        // nor a steer can precede it.
+                        let mut gate = lock_unpoisoned(&worker_gate);
+                        if !gate.begin(&turn_id) {
+                            drop(gate);
+                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
+                            continue;
+                        }
+                        let mut dispatch = Some(gate);
                         let mut saw_error = false;
                         let mut on_event = |event: &DevinEvent| match event {
                             DevinEvent::TextDelta { text, .. } => {
@@ -315,7 +342,23 @@ pub(super) fn open_devin_session(
                             | DevinEvent::ServerRequest { .. }
                             | DevinEvent::Notification { .. } => {}
                         };
-                        match client.send_prompt(&worker_sid, &prompt, &mut on_event) {
+                        let content = devin_prompt_content(&prompt);
+                        let result = client.send_prompt_content(
+                            &worker_sid,
+                            &content,
+                            &mut on_event,
+                            &mut || drop(dispatch.take()),
+                        );
+                        drop(dispatch);
+                        let result = worker_steers.settle(
+                            result,
+                            &mut DevinTurn {
+                                client: &mut client,
+                                session_id: &worker_sid,
+                                on_event: &mut on_event,
+                            },
+                        );
+                        match result {
                             Ok(completion) => {
                                 let state = match completion.status {
                                     DevinTurnStatus::Completed => "completed",
@@ -391,15 +434,17 @@ pub(super) fn open_devin_session(
             .to_string();
             writer.write_line(&line)
         }),
-        steer_fn: None,
+        steer_fn: steering.map(|profile| {
+            steers.sender(profile, Box::new(|prompt, _| devin_prompt_content(prompt)))
+        }),
         rollback_fn: None,
         create_anchor_fn: None,
         restore_anchor_fn: None,
         goal_fn: None,
         voice: None,
         active_turn_id: Mutex::new(None),
-        cancel_requested: Arc::new(AtomicBool::new(false)),
-        acp_dispatch: None,
+        cancel_requested,
+        acp_dispatch: Some(dispatch_gate),
         acp_terminals: None,
         closed: AtomicBool::new(false),
         exited_emitted,

@@ -222,15 +222,15 @@ public enum ProcedureghPollPullRequestsResultU2DOptionU2D1U2DStatus_0200f968d2: 
   case `ready` = "ready"
 }
 
-public struct ProcedureghPollPullRequestsResultU2DOptionU2D1_cbf9eddea4: Codable, Sendable, RemoteModelMetadata {
-  public var prs: ProcedureforgeListPrsResultU2DPrs_a7a958b1f6
-  public var pullRequests: [ProcedureforgeListPullRequestsInStateResultU2DPullRequestsU2DItem_11f2043035]
+public struct ProcedureghPollPullRequestsResultU2DOptionU2D1_5bcbba7c39: Codable, Sendable, RemoteModelMetadata {
+  public var prs: ProcedureforgeListPrsResultU2DPrs_8bc2611b35
+  public var pullRequests: [ProcedureforgeListPullRequestsInStateResultU2DPullRequestsU2DItem_010fecee83]
   public var status: ProcedureghPollPullRequestsResultU2DOptionU2D1U2DStatus_0200f968d2
   public var viewerLogin: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = .missing
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
-    .init(wireName: "prs", typeName: "ProcedureforgeListPrsResultU2DPrs_a7a958b1f6", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "pullRequests", typeName: "[ProcedureforgeListPullRequestsInStateResultU2DPullRequestsU2DItem_11f2043035]", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "prs", typeName: "ProcedureforgeListPrsResultU2DPrs_8bc2611b35", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "pullRequests", typeName: "[ProcedureforgeListPullRequestsInStateResultU2DPullRequestsU2DItem_010fecee83]", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "status", typeName: "ProcedureghPollPullRequestsResultU2DOptionU2D1U2DStatus_0200f968d2", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "viewerLogin", typeName: "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]
@@ -285,21 +285,21 @@ public struct ProcedureghPollPullRequestsResultU2DOptionU2D2_938eaedae8: Codable
   }
 }
 
-public enum ProcedureghPollPullRequestsResult_729d8ec224: Codable, Sendable {
-  case option1(ProcedureghPollPullRequestsResultU2DOptionU2D1_cbf9eddea4)
+public enum ProcedureghPollPullRequestsResult_a36e8fc6ac: Codable, Sendable {
+  case option1(ProcedureghPollPullRequestsResultU2DOptionU2D1_5bcbba7c39)
   case option2(ProcedureghPollPullRequestsResultU2DOptionU2D2_938eaedae8)
   public init(from decoder: Decoder) throws {
     let container = try decoder.singleValueContainer()
-    var matches: [(Int, ProcedureghPollPullRequestsResult_729d8ec224)] = []
-    if RemoteUnionProbe.matchesProperty(decoder, property: "status", literals: [.string("ready")]), let value = try? container.decode(ProcedureghPollPullRequestsResultU2DOptionU2D1_cbf9eddea4.self) {
+    var matches: [(Int, ProcedureghPollPullRequestsResult_a36e8fc6ac)] = []
+    if RemoteUnionProbe.matchesProperty(decoder, property: "status", literals: [.string("ready")]), let value = try? container.decode(ProcedureghPollPullRequestsResultU2DOptionU2D1_5bcbba7c39.self) {
       matches.append((1, .option1(value)))
     }
     if RemoteUnionProbe.matchesProperty(decoder, property: "status", literals: [.string("blocked")]), let value = try? container.decode(ProcedureghPollPullRequestsResultU2DOptionU2D2_938eaedae8.self) {
       matches.append((2, .option2(value)))
     }
     guard matches.count == 1 else {
-      let detail = matches.isEmpty ? "No union option matched ProcedureghPollPullRequestsResult_729d8ec224" : "Ambiguous union ProcedureghPollPullRequestsResult_729d8ec224 matched options " + matches.map { String($0.0) }.joined(separator: ", ")
-      throw DecodingError.typeMismatch(ProcedureghPollPullRequestsResult_729d8ec224.self, .init(codingPath: decoder.codingPath, debugDescription: detail))
+      let detail = matches.isEmpty ? "No union option matched ProcedureghPollPullRequestsResult_a36e8fc6ac" : "Ambiguous union ProcedureghPollPullRequestsResult_a36e8fc6ac matched options " + matches.map { String($0.0) }.joined(separator: ", ")
+      throw DecodingError.typeMismatch(ProcedureghPollPullRequestsResult_a36e8fc6ac.self, .init(codingPath: decoder.codingPath, debugDescription: detail))
     }
     self = matches[0].1
   }

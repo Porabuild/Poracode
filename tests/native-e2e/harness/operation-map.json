@@ -3,11 +3,11 @@
   "contract": "poracode.remote",
   "protocolVersion": 17,
   "bindingFormatVersion": 2,
-  "manifestHash": "sha256:38c36c7e7b7c1d816aae7691ca1ca45cad13237450f6ffaa752651992029240e",
-  "keyCount": 393,
+  "manifestHash": "sha256:839ad143f54a8fa67da6434d0595d74a0b76d78837df9e96e4f45bc087520233",
+  "keyCount": 399,
   "counts": {
     "route": 136,
-    "procedure": 195,
+    "procedure": 201,
     "ws-client": 13,
     "ws-server": 14,
     "replay": 19,
@@ -110,6 +110,10 @@
       "kind": "procedure",
       "id": "forgeCreatePr"
     },
+    "procedure:forgeDequeuePr": {
+      "kind": "procedure",
+      "id": "forgeDequeuePr"
+    },
     "procedure:forgeEditPr": {
       "kind": "procedure",
       "id": "forgeEditPr"
@@ -117,6 +121,10 @@
     "procedure:forgeEditPrComment": {
       "kind": "procedure",
       "id": "forgeEditPrComment"
+    },
+    "procedure:forgeEnqueuePr": {
+      "kind": "procedure",
+      "id": "forgeEnqueuePr"
     },
     "procedure:forgeGetPrChecks": {
       "kind": "procedure",
@@ -150,6 +158,10 @@
       "kind": "procedure",
       "id": "forgeGetPrReviewGuide"
     },
+    "procedure:forgeGetPrStack": {
+      "kind": "procedure",
+      "id": "forgeGetPrStack"
+    },
     "procedure:forgeGetPrViewedFiles": {
       "kind": "procedure",
       "id": "forgeGetPrViewedFiles"
@@ -157,6 +169,10 @@
     "procedure:forgeGetRepository": {
       "kind": "procedure",
       "id": "forgeGetRepository"
+    },
+    "procedure:forgeLinkPrStack": {
+      "kind": "procedure",
+      "id": "forgeLinkPrStack"
     },
     "procedure:forgeListPrLabelCandidates": {
       "kind": "procedure",
@@ -190,6 +206,10 @@
       "kind": "procedure",
       "id": "forgeMergePrAtHead"
     },
+    "procedure:forgeMergePrStack": {
+      "kind": "procedure",
+      "id": "forgeMergePrStack"
+    },
     "procedure:forgePostPrComment": {
       "kind": "procedure",
       "id": "forgePostPrComment"
@@ -201,6 +221,10 @@
     "procedure:forgeRequestPrReviewers": {
       "kind": "procedure",
       "id": "forgeRequestPrReviewers"
+    },
+    "procedure:forgeRestackPr": {
+      "kind": "procedure",
+      "id": "forgeRestackPr"
     },
     "procedure:forgeSetPrFileViewed": {
       "kind": "procedure",

@@ -38,6 +38,7 @@ export function ThreadComposerBubbles({
       ) : null}
       {awaitingWorktree ? null : (
         <ThreadChangesBubble
+          threadId={thread.id}
           projectId={thread.projectId}
           {...(thread.worktreePath ? { worktreePath: thread.worktreePath } : {})}
           {...(thread.worktreePath && branchName ? { worktreeName: branchName } : {})}

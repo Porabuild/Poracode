@@ -10,8 +10,10 @@ import {
   normalizeThreadDocksOrder,
   reorderVisibleThreadDocks,
   sharedSettingsSchema,
+  stripChangesThreadDock,
   stripSplitAgentThreadDocks,
   threadDocksOrderRequiresV5,
+  threadDocksOrderRequiresV6,
 } from "./settings";
 import { QWEN_RETIRED_PREVIEW_MODEL_ID } from "./agents/qwenModels";
 import { MAX_CREW_ROLE_PARALLEL, MAX_CREW_ROLES, MAX_SAVED_CREWS } from "./crew";
@@ -488,6 +490,7 @@ describe("shared settings defaults", () => {
       "images",
       "files",
       "artifacts",
+      "changes",
       "info",
       "context",
       "usage",
@@ -524,6 +527,7 @@ describe("shared settings defaults", () => {
       "goal",
       "backgroundTasks",
       "vision",
+      "changes",
       "info",
       "context",
       "usage",
@@ -546,6 +550,7 @@ describe("shared settings defaults", () => {
       "goal",
       "backgroundTasks",
       "vision",
+      "changes",
       "info",
       "plan",
       "context",
@@ -577,6 +582,7 @@ describe("shared settings defaults", () => {
         "images",
         "files",
         "artifacts",
+        "changes",
         "info",
         "context",
         "usage",
@@ -598,6 +604,7 @@ describe("shared settings defaults", () => {
         "crossagents",
         "workflows",
         "backgroundTasks",
+        "changes",
         "info",
         "context",
       ]);
@@ -608,6 +615,7 @@ describe("shared settings defaults", () => {
       expect(normalizeThreadDocksOrder(["artifacts", "info", "context", "images"])).toEqual([
         "files",
         "artifacts",
+        "changes",
         "info",
         "context",
         "images",
@@ -628,6 +636,7 @@ describe("shared settings defaults", () => {
         normalizeThreadDocksOrder(["artifacts", "info", "files", "context", "images"]),
       ).toEqual([
         "artifacts",
+        "changes",
         "info",
         "files",
         "context",
@@ -669,6 +678,7 @@ describe("shared settings defaults", () => {
         "images",
         "files",
         "artifacts",
+        "changes",
         "info",
         "context",
         "usage",
@@ -684,12 +694,30 @@ describe("shared settings defaults", () => {
         "images",
         "files",
         "artifacts",
+        "changes",
         "info",
         "workflows",
         "context",
         "usage",
       ] as const;
       expect(normalizeThreadDocksOrder(custom)).toEqual([...custom]);
+
+      const legacyV5 = [
+        "crossagents",
+        "vision",
+        "goal",
+        "plan",
+        "agents",
+        "backgroundTasks",
+        "images",
+        "files",
+        "artifacts",
+        "info",
+        "workflows",
+        "context",
+        "usage",
+      ] as const;
+      expect(normalizeThreadDocksOrder(legacyV5)).toEqual([...custom]);
     });
   });
 
@@ -773,8 +801,36 @@ describe("shared settings defaults", () => {
     });
   });
 
+  describe("threadDocksOrderRequiresV6", () => {
+    it("returns false only when changes immediately precedes info", () => {
+      expect(threadDocksOrderRequiresV6(defaultSharedSettings.threadDocksOrder)).toBe(false);
+      expect(threadDocksOrderRequiresV6(["plan", "info", "context"])).toBe(false);
+      expect(threadDocksOrderRequiresV6(["changes", "vision", "info", "context"])).toBe(true);
+    });
+  });
+
+  describe("stripChangesThreadDock", () => {
+    it("normalizes and strips changes for V5 disk serialization", () => {
+      expect(stripChangesThreadDock(["plan", "agents", "info"])).toEqual([
+        "plan",
+        "agents",
+        "crossagents",
+        "workflows",
+        "info",
+        "vision",
+        "goal",
+        "backgroundTasks",
+        "images",
+        "files",
+        "artifacts",
+        "context",
+        "usage",
+      ]);
+    });
+  });
+
   describe("stripSplitAgentThreadDocks", () => {
-    it("normalizes and strips crossagents and workflows for V3/V4 disk serialization", () => {
+    it("normalizes and strips crossagents, workflows, and changes for V3/V4 disk serialization", () => {
       expect(stripSplitAgentThreadDocks(["plan", "agents"])).toEqual([
         "plan",
         "agents",

@@ -19,6 +19,8 @@ struct GitThreadSummary: Sendable, Equatable {
     var url: String
     var isDraft: Bool
     var checksStatus: String?
+    var isInMergeQueue: Bool? = nil
+    var mergeQueuePosition: Int? = nil
   }
 
   var isRepo: Bool
@@ -28,6 +30,8 @@ struct GitThreadSummary: Sendable, Equatable {
   var ahead: Int
   var behind: Int
   var pullRequest: PullRequest?
+  /// Optional host-persisted multi-PR links; absent on older hosts.
+  var pullRequests: [RemoteThreadPullRequestLink]? = nil
   /// Present only when the summary is derived from a host git status whose last fetch failed.
   var remoteFetchProblem: ProjectGitRemoteFetchProblem?
 
@@ -42,6 +46,7 @@ struct GitThreadSummary: Sendable, Equatable {
     ahead = status.ahead
     behind = status.behind
     pullRequest = nil
+    pullRequests = nil
     remoteFetchProblem = status.remoteFetchProblem
   }
 
@@ -62,6 +67,13 @@ struct GitThreadSummary: Sendable, Equatable {
       throw GitStateDecoding.invalid("RemoteThreadGitSummary.pr")
     }
     self.pullRequest = pr.isNull ? nil : try Self.pullRequest(pr)
+    if let rawLinks = object["pullRequests"], !rawLinks.isNull,
+      let data = try? JSONEncoder().encode(rawLinks),
+      let decoded = try? JSONDecoder().decode([RemoteThreadPullRequestLink].self, from: data) {
+      self.pullRequests = decoded
+    } else {
+      self.pullRequests = nil
+    }
     self.remoteFetchProblem = try Self.fetchProblem(object["remoteFetchProblem"])
   }
 
@@ -120,7 +132,10 @@ struct GitThreadSummary: Sendable, Equatable {
       title: title,
       url: url,
       isDraft: isDraft,
-      checksStatus: checksStatus
+      checksStatus: checksStatus,
+      isInMergeQueue: object["isInMergeQueue"]?.boolValue,
+      mergeQueuePosition: object["mergeQueue"]?["position"]?.numberInt
+        ?? object["mergeQueuePosition"]?.numberInt
     )
   }
 }

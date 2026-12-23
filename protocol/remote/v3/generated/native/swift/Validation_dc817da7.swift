@@ -173,10 +173,6 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_5a5c14edb225a7dc = RemoteSchema(type: "object", required: Set(["nextCursor", "runtimeSummariesByThread", "threads"]), properties: ["gitSummariesByThread": RemoteSchemas.schema_a70493f61e4a639a, "inventoryFrontier": RemoteSchemas.schema_36fea325bf1aca70, "inventoryIds": RemoteSchemas.schema_39d8d7cbf4384109, "nextCursor": RemoteSchemas.schema_2d0b6ec9f2b2decf, "reads": RemoteSchemas.schema_4659e6d395f41e16, "runtimeSummariesByThread": RemoteSchemas.schema_fc9d6f4c2617a24d, "threads": RemoteSchemas.schema_0e3f0faf622a804a], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
   static let schema_5a704f7ccb489059 = RemoteSchema(type: "object", required: Set(["code", "message", "scope", "severity"]), properties: ["code": RemoteSchemas.schema_36fea325bf1aca70, "message": RemoteSchemas.schema_36fea325bf1aca70, "scope": RemoteSchemas.schema_b414b8c354764ff5, "severity": RemoteSchemas.schema_b966eed60d2ff4bb, "target": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: false, unknownPolicy: .reject)
 }
 
@@ -205,6 +201,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_5af22a81d7559fb8 = RemoteSchema(type: "array", items: RemoteSchemas.schema_010fecee836e9cbb, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_5b7ea40b417951bc = RemoteSchema(type: "string", literals: [.string("remove-package")], unknownPolicy: .strip)
 }
 
@@ -218,6 +218,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_5bbcf9e4750fbaa3 = RemoteSchema(type: "string", literals: [.string("ai-evaluated")], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_5bcbba7c39f1d434 = RemoteSchema(type: "object", required: Set(["prs", "pullRequests", "status"]), properties: ["prs": RemoteSchemas.schema_8bc2611b35e1c84f, "pullRequests": RemoteSchemas.schema_5af22a81d7559fb8, "status": RemoteSchemas.schema_0200f968d21b338b, "viewerLogin": RemoteSchemas.schema_bf0b727f7b1c6d07], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

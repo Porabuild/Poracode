@@ -1,7 +1,8 @@
 import { useLingui } from "@lingui/react/macro";
-import { Folder, GitBranch, GitPullRequest } from "lucide-react";
+import { Folder, GitBranch } from "lucide-react";
 import type { Thread } from "@/shared/contracts";
 import { openFilesPanel, showGitReviewPage } from "@/renderer/actions/panelActions";
+import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
 import { getPrStatusTone, PR_TONE_TEXT_CLASS } from "@/renderer/utils/prStatus";
@@ -17,9 +18,17 @@ export function CompactThreadWorkspaceBar(props: { thread: Thread; projectLabel:
   const pr = useGitStore(
     (state) => state.prData[resolvePrKey(thread.projectId, thread.worktreePath)],
   );
+  const detailsIsInMergeQueue = useGitStore((state) =>
+    pr?.number ? state.prDetails[`${thread.projectId}#${pr.number}`]?.isInMergeQueue : undefined,
+  );
   const isRepo = status?.isRepo === true;
   const hasVisiblePr = pr && pr.state !== "closed";
-  const prTone = hasVisiblePr ? getPrStatusTone(pr.state, pr.checksStatus) : null;
+  const isInMergeQueue = Boolean(
+    hasVisiblePr && (detailsIsInMergeQueue ?? pr.isInMergeQueue ?? false),
+  );
+  const prTone = hasVisiblePr
+    ? getPrStatusTone(pr.state, pr.checksStatus, undefined, isInMergeQueue)
+    : null;
 
   return (
     <div className="m-thread-bar">
@@ -28,7 +37,7 @@ export function CompactThreadWorkspaceBar(props: { thread: Thread; projectLabel:
         className="m-ws-chip"
         onClick={() => {
           if (isRepo) {
-            showGitReviewPage(thread.projectId, thread.worktreePath);
+            showGitReviewPage(thread.projectId, thread.worktreePath, thread.id);
           } else {
             openFilesPanel(thread.projectId, thread.worktreePath);
           }
@@ -70,9 +79,12 @@ export function CompactThreadWorkspaceBar(props: { thread: Thread; projectLabel:
             ) : null}
             {hasVisiblePr && prTone ? (
               <span className={`m-git-pr ${PR_TONE_TEXT_CLASS[prTone]}`}>
-                <GitPullRequest
-                  className="size-3 shrink-0"
-                  aria-label={t`Pull request ${pr.state}`}
+                <PrStateIcon
+                  state={pr.state}
+                  isDraft={pr.isDraft}
+                  isInMergeQueue={isInMergeQueue}
+                  tone={prTone}
+                  size={12}
                 />
                 <span>#{pr.number}</span>
               </span>

@@ -1,6 +1,6 @@
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Write};
 use std::sync::{Arc, Mutex, mpsc};
 
 /// Out-of-band response waiter map keyed by JSON-RPC / command response id.
@@ -43,6 +43,15 @@ pub(crate) fn try_deliver_oob_response(
 }
 
 pub(super) const MAX_JSON_LINE_BYTES: usize = 64 * 1024 * 1024 + 64 * 1024;
+
+/// Writes one message as a single write. Other threads send steers and interrupts
+/// through the same pipe, and each write is one request to the executor.
+pub(super) fn write_message(writer: &mut impl Write, message: &Value) -> io::Result<()> {
+    let mut line = serde_json::to_vec(message)?;
+    line.push(b'\n');
+    writer.write_all(&line)?;
+    writer.flush()
+}
 
 /// Read exactly one line without waiting for a nonblank message.
 pub(super) fn read_single_message<E: From<io::Error>>(
@@ -180,6 +189,29 @@ pub(super) fn read_bounded_line(
 mod tests {
     use super::*;
     use crate::AcpClientError;
+
+    #[test]
+    fn a_message_is_written_in_one_piece() {
+        struct Pieces(Vec<Vec<u8>>);
+        impl Write for Pieces {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let message = serde_json::json!({"id": 1, "params": {"text": "a\nb"}});
+        let mut pieces = Pieces(Vec::new());
+        assert!(write_message(&mut pieces, &message).is_ok());
+        assert_eq!(pieces.0.len(), 1);
+        assert!(pieces.0[0].ends_with(b"}\n"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&pieces.0[0]).ok(),
+            Some(message)
+        );
+    }
 
     #[test]
     fn late_voice_acknowledgements_do_not_require_a_waiter() {

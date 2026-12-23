@@ -608,6 +608,7 @@ describe("ProjectAuxiliaryPanel", () => {
       expect(usePanelStore.getState().gitReviewContext).toEqual({
         projectId: threadC.projectId,
         worktreePath: threadC.worktreePath!,
+        originComposerId: threadC.id,
       });
     });
   });

@@ -19,6 +19,7 @@
     <string name="home_edit_workspace">编辑工作区</string>
     <string name="home_workspace_name_placeholder">工作区名称</string>
     <string name="settings_pinned_shortcuts">固定的设置</string>
+    <string name="inspector_changes">更改</string>
     <string name="inspector_tab_info">对话信息</string>
     <string name="inspector_show">显示检查器</string>
     <string name="inspector_hide">隐藏检查器</string>

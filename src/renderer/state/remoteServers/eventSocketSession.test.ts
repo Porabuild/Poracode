@@ -309,6 +309,7 @@ vi.mock("@/renderer/utils/shellStartRegistry", () => ({
 }));
 
 vi.mock("@/renderer/remoteProcedureRouter", () => ({
+  registerRemoteProcedureHost: vi.fn<() => void>(),
   releaseRemoteTerminal: vi.fn<() => void>(),
   remoteTerminalOwner: vi.fn<() => null>(() => null),
 }));

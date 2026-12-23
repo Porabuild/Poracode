@@ -57,4 +57,5 @@
     <string name="workspace_pr_search_placeholder">Pull request filtrele…</string>
     <string name="workspace_workflow_pin">İş akışını sabitle</string>
     <string name="workspace_workflow_unpin">Sabitlemeyi kaldır</string>
+    <string name="workspace_pr_filter_queued">Sırada</string>
 </resources>

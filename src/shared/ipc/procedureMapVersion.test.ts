@@ -168,18 +168,36 @@ const gitTools = [
   "forgeAttachPrFiles",
   "forgeSetPrAutoMerge",
 ] as const;
+// Merge queue & stacked PRs: 6 additive supervisor-backed forge procedures.
+// Older peers reject unknown names before side effects and all new fields are
+// optional, so hop 19 stays compatible after this map review.
+const mergeQueueAndStackProcedures = [
+  "forgeEnqueuePr",
+  "forgeDequeuePr",
+  "forgeGetPrStack",
+  "forgeLinkPrStack",
+  "forgeRestackPr",
+  "forgeMergePrStack",
+] as const;
 const beforeGitTools = (line: string) => !gitTools.some((name) => line.startsWith(name + ":"));
-const HOP_PIN = `${IPC_PROCEDURE_MAP_VERSION}:4e5298e882e3fd9e5a9815294038e2f07d0c2f1ca120ffe3d11866be09fa9044`;
+const beforeMergeQueueAndStacks = (line: string) =>
+  !mergeQueueAndStackProcedures.some((name) => line.startsWith(name + ":"));
+const HOP_PIN = `${IPC_PROCEDURE_MAP_VERSION}:9b06523b410682a74714bdb668ea20cc0221dd17f72cad44ce49fbe1beacdb9a`;
 
 const preWorkspaceTerminalMap = (line: string) =>
   beforeGitTools(line) &&
+  beforeMergeQueueAndStacks(line) &&
   !/^(controlWorkspaceTerminal|appThreadRequests|gitWorktreeSourceBranchBatch|resolveMcpSessionIdentity|showEmojiPanel|gitReconcileTrackingRef):/u.test(
     line,
   );
 
 describe("IPC procedure map versioning", () => {
   it("keeps the previous map intact and Git tool procedures off remote transports", () => {
-    const previous = ipcProcedureMapFingerprint().split("\n").filter(beforeGitTools).join("\n");
+    const previous = ipcProcedureMapFingerprint()
+      .split("\n")
+      .filter(beforeGitTools)
+      .filter(beforeMergeQueueAndStacks)
+      .join("\n");
     expect(createHash("sha256").update(previous).digest("hex")).toBe(
       "84f948f99b5e14674dbf4d2d95aaade77b1bfdee16038daa4f1e8b42184ee818",
     );
@@ -192,6 +210,7 @@ describe("IPC procedure map versioning", () => {
     const prior = ipcProcedureMapFingerprint()
       .split("\n")
       .filter(beforeGitTools)
+      .filter(beforeMergeQueueAndStacks)
       .filter(
         (line) =>
           !/^(appThreadRequests|gitWorktreeSourceBranchBatch|resolveMcpSessionIdentity|showEmojiPanel|gitReconcileTrackingRef):/u.test(
@@ -540,6 +559,21 @@ describe("IPC procedure map versioning", () => {
     for (const name of ["readClientDraftFile", "browserPreviewClientPdf"] as const) {
       expect(isRemoteProcedure(name)).toBe(false);
       expect(ipcProcedureMap[name].transport).toBe("main-local");
+    }
+  });
+
+  it("registers additive merge-queue and stack forge procedures on the supervisor with explicit scopes", () => {
+    for (const [name, scope] of [
+      ["forgeEnqueuePr", "session:operate"],
+      ["forgeDequeuePr", "session:operate"],
+      ["forgeGetPrStack", "session:read"],
+      ["forgeLinkPrStack", "session:operate"],
+      ["forgeRestackPr", "session:operate"],
+      ["forgeMergePrStack", "session:operate"],
+    ] as const) {
+      expect(ipcProcedureMap[name].transport).toBe("supervisor");
+      expect(isRemoteProcedure(name)).toBe(true);
+      expect(REMOTE_PROCEDURE_SPECS[name].scope).toBe(scope);
     }
   });
 

@@ -22,8 +22,21 @@ export function usePrMergeFlow() {
   } | null>(null);
   const [bypass, setBypass] = useState(false);
   const method = pending !== null && pending.head === scope.headSha ? pending.method : null;
-  const { mergeMethods, preferredMethod, isBlocked } = readiness;
+  const {
+    mergeMethods,
+    preferredMethod,
+    isBlocked,
+    isInMergeQueue,
+    isMergeQueueEnabled,
+    capabilities,
+  } = readiness;
+  const supportsMergeQueue = capabilities?.mergeQueue === true;
   const busy = actions.prLoading || scope.readOnly;
+  const enqueueDisabled =
+    busy ||
+    readiness.mergeable === "CONFLICTING" ||
+    readiness.mergeStateStatus === "DIRTY" ||
+    readiness.reviewDecision === "CHANGES_REQUESTED";
   const disabled = busy || mergeMethods.length === 0 || (isBlocked && !bypass);
   // The bypass switch lives inside the confirmation, so a blocked-but-bypassable
   // merge must still let the user open it.
@@ -41,15 +54,33 @@ export function usePrMergeFlow() {
     selected,
     bypass,
     setBypass,
+    busy,
+    enqueueDisabled,
     disabled,
     triggerDisabled,
+    isInMergeQueue,
+    isMergeQueueEnabled,
+    supportsMergeQueue,
+    queueing: actions.pendingAction === "enqueue" || actions.pendingAction === "dequeue",
     merging: actions.pendingAction === "merge",
+    enqueue: () => {
+      dismiss();
+      void actions.handleEnqueuePr();
+    },
+    dequeue: () => {
+      dismiss();
+      void actions.handleDequeuePr();
+    },
     ask: (next: PrMergeMethod) => setPending({ method: next, head: scope.headSha }),
     dismiss,
     confirm: () => {
       const admin = bypass;
       dismiss();
-      void actions.handleMergePr(selected, admin);
+      if (isMergeQueueEnabled && supportsMergeQueue && !admin) {
+        void actions.handleEnqueuePr();
+      } else {
+        void actions.handleMergePr(selected, admin);
+      }
     },
   };
 }

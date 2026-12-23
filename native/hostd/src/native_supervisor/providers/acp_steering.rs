@@ -21,6 +21,56 @@ struct PendingSteer {
     sent: Option<(String, mpsc::Receiver<Result<Value, String>>)>,
 }
 
+/// The connection that ran a turn, as settling its steers needs it.
+pub(super) trait SteeredTurn {
+    type Reply;
+    type Error;
+    /// Waits for the answer to a steer the agent has not given yet.
+    fn steer_reply(&mut self, steer_id: &str) -> Result<Self::Reply, Self::Error>;
+    /// Sends a message the turn did not take as an ordinary prompt.
+    fn prompt(&mut self, content: &[ContentBlock]) -> Result<Self::Reply, Self::Error>;
+    /// The outcome of a steer the agent refused or never received.
+    fn not_taken() -> Self::Error;
+    /// Whether the agent can no longer be reached.
+    fn transport_lost(error: &Self::Error) -> bool;
+}
+
+/// A turn on an agent spoken to through the shared ACP client.
+pub(super) struct AcpTurn<'a, R: Read, W: Write> {
+    pub(super) backend: &'a mut AcpBackend<R, W>,
+    pub(super) session_id: &'a str,
+    pub(super) on_update: &'a mut dyn FnMut(&SessionUpdate),
+    pub(super) handler: &'a mut dyn AcpClientHandler,
+}
+
+impl<R: Read, W: Write> SteeredTurn for AcpTurn<'_, R, W> {
+    type Reply = PromptResponse;
+    type Error = AcpClientError;
+
+    fn steer_reply(&mut self, steer_id: &str) -> Result<PromptResponse, AcpClientError> {
+        self.backend
+            .steer_reply(steer_id, self.on_update, self.handler)
+    }
+
+    fn prompt(&mut self, content: &[ContentBlock]) -> Result<PromptResponse, AcpClientError> {
+        self.backend.send_prompt_with_handler(
+            self.session_id,
+            content,
+            self.on_update,
+            self.handler,
+            &mut || {},
+        )
+    }
+
+    fn not_taken() -> AcpClientError {
+        AcpClientError::InvalidMessage("steer not taken".to_owned())
+    }
+
+    fn transport_lost(error: &AcpClientError) -> bool {
+        matches!(error, AcpClientError::Io(_) | AcpClientError::Closed)
+    }
+}
+
 /// Steers sent into the running turn. The agent answers each one only when the
 /// turn that received it ends, so silence until then is not a refusal.
 pub(super) struct AcpSteers {
@@ -96,14 +146,11 @@ impl AcpSteers {
     /// Settles the steers of a turn whose own prompt returned `result`, then
     /// marks the turn as no longer running. A steer the agent did not take is sent
     /// as an ordinary prompt, unless the user stopped the turn.
-    pub(super) fn settle<R: Read, W: Write>(
+    pub(super) fn settle<T: SteeredTurn>(
         &self,
-        mut result: Result<PromptResponse, AcpClientError>,
-        session_id: &str,
-        backend: &mut AcpBackend<R, W>,
-        on_update: &mut dyn FnMut(&SessionUpdate),
-        handler: &mut dyn AcpClientHandler,
-    ) -> Result<PromptResponse, AcpClientError> {
+        mut result: Result<T::Reply, T::Error>,
+        turn: &mut T,
+    ) -> Result<T::Reply, T::Error> {
         loop {
             let steer = {
                 let mut gate = lock_unpoisoned(&self.gate);
@@ -124,21 +171,15 @@ impl AcpSteers {
                 continue;
             }
             let reply = match &steer.sent {
-                Some((id, _)) if unanswered => backend.steer_reply(id, on_update, handler),
+                Some((id, _)) if unanswered => turn.steer_reply(id),
                 Some((_, reply)) if matches!(reply.try_recv(), Ok(Ok(_))) => continue,
-                _ => Err(AcpClientError::InvalidMessage("steer not taken".to_owned())),
+                _ => Err(T::not_taken()),
             };
             result = match reply {
-                Err(AcpClientError::Io(_) | AcpClientError::Closed) => reply,
+                Err(error) if T::transport_lost(&error) => Err(error),
                 Err(_) if self.stopped.load(Ordering::Acquire) => continue,
-                Err(_) => backend.send_prompt_with_handler(
-                    session_id,
-                    &steer.content,
-                    on_update,
-                    handler,
-                    &mut || {},
-                ),
-                Ok(_) => reply,
+                Err(_) => turn.prompt(&steer.content),
+                Ok(reply) => Ok(reply),
             };
         }
     }

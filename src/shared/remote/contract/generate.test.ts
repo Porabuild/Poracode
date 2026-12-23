@@ -159,9 +159,9 @@ describe("remote v3 generator", () => {
       expect(ir.sourceHash).toMatch(/^sha256:[a-f0-9]{64}$/);
       expect(ir.manifestHash).toMatch(/^sha256:[a-f0-9]{64}$/);
       expect(ir.inventory.routes).toBe(136);
-      expect(ir.inventory.procedures).toBe(195);
-      expect(ir.inventory.voidProcedureResults).toBe(67);
-      expect(ir.inventory.jsonProcedureResults).toBe(128);
+      expect(ir.inventory.procedures).toBe(201);
+      expect(ir.inventory.voidProcedureResults).toBe(69);
+      expect(ir.inventory.jsonProcedureResults).toBe(132);
       expect(ir.routes.map((route) => route.id)).toEqual(
         [...ir.routes.map((route) => route.id)].sort(compareUnicodeCodePoints),
       );

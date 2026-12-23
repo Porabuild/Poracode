@@ -21,7 +21,8 @@ struct SettingsModelVisibilityView: View {
 
   var body: some View {
     let hidden = catalog.effectiveHidden(saved: controller.composition.document.document?.hiddenModels ?? [:])
-    let groups = catalog.groups.filter { rows(in: $0).contains { $0.matches(search) } }
+    // Matches in another runtime keep the group, so its runtime picker stays reachable.
+    let groups = catalog.groups.filter { $0.rows.contains { $0.matches(search) } }
     let displayedRows = groups.flatMap { group in rows(in: group).filter { $0.matches(search) } }
     let count = ModelVisibilityStrings.count(ModelVisibilityCatalog.visibleCount(displayedRows, hidden: hidden), total: displayedRows.count)
     NavigationStack {
@@ -130,6 +131,7 @@ struct SettingsModelVisibilityView: View {
       selectionRow(group.label, rows: rows, hidden: hidden, identifier: "provider.\(group.id)", isGroup: true) {
         HomeProviderIcon(kind: group.id, agentLabel: group.label).frame(width: 22, height: 22)
       } detail: { EmptyView() }
+      .disabled(rows.isEmpty)
       if group.surfaces.count > 1 {
         Picker(ModelVisibilityStrings.surface, selection: Binding(
           get: { selectedSurfaces[group.id] ?? "" }, set: { selectedSurfaces[group.id] = $0 }

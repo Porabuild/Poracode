@@ -460,15 +460,23 @@ export function showGitReviewPanel(
 }
 
 /** Open Git review as a full page, independent of the desktop panel preference. */
-export function showGitReviewPage(projectId: string, worktreePath?: string): void {
+export function showGitReviewPage(
+  projectId: string,
+  worktreePath?: string,
+  originComposerId?: string,
+): void {
   if (openInMainWindowFromThread({ kind: "review" })) return;
   const panelStore = usePanelStore.getState();
   if (isCompactLayoutViewport()) {
-    showGitReviewPanel(projectId, worktreePath);
+    showGitReviewPanel(projectId, worktreePath, originComposerId);
     panelStore.openMobileUtilityPage("workspace");
     return;
   }
-  panelStore.setGitReviewContext({ projectId, ...(worktreePath ? { worktreePath } : {}) });
+  panelStore.setGitReviewContext({
+    projectId,
+    ...(worktreePath ? { worktreePath } : {}),
+    ...(originComposerId ? { originComposerId } : {}),
+  });
   panelStore.setGitReviewAsPanel(false);
   panelStore.setGitOverlayOpen(true);
 }
@@ -478,7 +486,11 @@ export function openGitOverlay(): void {
 }
 
 /** Project/worktree scope of the focused thread, falling back to the first project. */
-function resolveCurrentThreadScope(): { projectId: string; worktreePath?: string } | null {
+function resolveCurrentThreadScope(): {
+  projectId: string;
+  worktreePath?: string;
+  threadId?: string;
+} | null {
   const appState = useAppStore.getState();
   if (appState.view.kind === "thread") {
     const paneId = resolveActivePaneId(appState.view.panes, appState.focusedPaneId);
@@ -487,6 +499,7 @@ function resolveCurrentThreadScope(): { projectId: string; worktreePath?: string
       return {
         projectId: thread.projectId,
         ...(thread.worktreePath ? { worktreePath: thread.worktreePath } : {}),
+        ...(thread.id ? { threadId: thread.id } : {}),
       };
     }
   }
@@ -523,7 +536,7 @@ function ensurePanelTabContent(tab: RightPanelTab): void {
       }
       const scope = resolveCurrentThreadScope();
       if (!scope) return;
-      showGitReviewPanel(scope.projectId, scope.worktreePath);
+      showGitReviewPanel(scope.projectId, scope.worktreePath, scope.threadId);
       usePanelStore.getState().setRightPanelTab(previousTab);
       return;
     }

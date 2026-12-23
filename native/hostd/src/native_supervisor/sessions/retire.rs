@@ -145,6 +145,7 @@ impl ThreadSessionService {
             companion.stop();
         }
 
+        self.inner.settle_open_rows(|id, _| id == thread_id);
         let routing = lock_unpoisoned(&self.inner.runtime_routing);
         let batches = lock_unpoisoned(&self.inner.state)
             .subagents

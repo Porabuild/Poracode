@@ -625,6 +625,30 @@ describe("remote follow-up queue snapshots", () => {
     ]);
     expect(projectRemoteThreadSnapshot("desktop", snapshot())).not.toHaveProperty("followUpQueue");
   });
+
+  it("projects linked pull request projectIds onto the owning desktop", () => {
+    const base = snapshot();
+    const projected = projectRemoteThreadSnapshot("desktop", {
+      ...base,
+      thread: {
+        ...base.thread,
+        pullRequests: [
+          {
+            projectId: "proj-1",
+            repository: "acme/app",
+            number: 42,
+            url: "https://github.com/acme/app/pull/42",
+            source: "manual",
+            state: "open",
+            isDraft: false,
+            linkedAt: "2026-12-22T00:00:00.000Z",
+            updatedAt: "2026-12-22T00:00:00.000Z",
+          },
+        ],
+      },
+    });
+    expect(projected.thread.pullRequests?.[0]?.projectId).toBe("remote:desktop:project:proj-1");
+  });
 });
 
 describe("remote foreign-read eligibility snapshots", () => {

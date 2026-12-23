@@ -67,6 +67,9 @@ impl ForgeKind {
                 "commitDiffs": true,
                 "reactions": all_reactions,
                 "reviewDrafts": true,
+                "mergeQueue": true,
+                "stacks": true,
+                "stackActions": true,
             }),
             // Only what this host's adapter performs. An automatic fix needs the
             // checks, conflicts and reviews that some adapters cannot read.

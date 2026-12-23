@@ -1187,10 +1187,12 @@ pub(super) fn open_acp_session(
                         drop(dispatch);
                         let result = worker_steers.settle(
                             result,
-                            &worker_sid,
-                            &mut backend,
-                            &mut on_update,
-                            &mut handler,
+                            &mut AcpTurn {
+                                backend: &mut backend,
+                                session_id: &worker_sid,
+                                on_update: &mut on_update,
+                                handler: &mut handler,
+                            },
                         );
                         match result {
                             Ok(resp) => {

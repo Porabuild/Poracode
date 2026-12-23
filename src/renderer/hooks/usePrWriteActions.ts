@@ -31,7 +31,19 @@ export interface UsePrWriteActionsArgs {
 }
 
 /** Which PR write action is currently in flight, so only its button shows a spinner. */
-export type PrWriteAction = "merge" | "close" | "reopen" | "ready" | "draft" | "update" | "edit";
+export type PrWriteAction =
+  | "merge"
+  | "enqueue"
+  | "dequeue"
+  | "close"
+  | "reopen"
+  | "ready"
+  | "draft"
+  | "update"
+  | "edit"
+  | "link-stack"
+  | "restack"
+  | "merge-stack";
 
 export interface UsePrWriteActionsResult {
   prLoading: boolean;
@@ -39,6 +51,18 @@ export interface UsePrWriteActionsResult {
   /** True while an on-demand PR refresh is in flight (independent of `prLoading`). */
   isRefreshing: boolean;
   handleMergePr: (method: PrMergeMethod, admin?: boolean) => Promise<void>;
+  handleEnqueuePr: () => Promise<void>;
+  handleDequeuePr: () => Promise<void>;
+  handleLinkPrStack: () => Promise<void>;
+  handleRestackPr: (
+    expectedLayers: { number: number; headBranch: string; headSha: string }[],
+    targetBaseBranch?: string,
+  ) => Promise<void>;
+  handleMergePrStack: (
+    expectedLayers: { number: number; headBranch: string; headSha: string }[],
+    method: PrMergeMethod,
+    stackNumber?: number,
+  ) => Promise<void>;
   handleClosePr: () => Promise<void>;
   handleMarkPrReady: () => Promise<void>;
   handleReopenPr: () => Promise<void>;
@@ -387,11 +411,184 @@ export function usePrWriteActions(args: UsePrWriteActionsArgs): UsePrWriteAction
     }
   }
 
+  async function handleEnqueuePr(): Promise<void> {
+    const prData = getCurrentPrData();
+    if (!prData) return;
+    const generation = beginAction("enqueue");
+    try {
+      const client = reviewClient(prData.source);
+      await client.enqueue({
+        projectLocation,
+        prNumber: prData.number,
+        ...(prData.headSha ? { expectedHeadSha: prData.headSha } : {}),
+      });
+      if (getCurrentPrData() !== prData) return;
+      if (prKey) {
+        useGitStore.getState().setPrData(prKey, {
+          ...prData,
+          isMergeQueueEnabled: true,
+          isInMergeQueue: true,
+        });
+      }
+      if (projectId) {
+        const detailsKey = `${projectId}#${prData.number}`;
+        const existing = useGitStore.getState().prDetails[detailsKey];
+        if (existing) {
+          useGitStore.getState().setPrDetails(detailsKey, {
+            ...existing,
+            isMergeQueueEnabled: true,
+            isInMergeQueue: true,
+          });
+        }
+      }
+      toast.success(i18n._(msg`Added pull request #${prData.number} to the merge queue.`));
+      onRefresh();
+    } catch (err) {
+      if (getCurrentPrData() !== prData) return;
+      toast.danger(friendlyError(err));
+    } finally {
+      finishAction(generation);
+    }
+  }
+
+  async function handleDequeuePr(): Promise<void> {
+    const prData = getCurrentPrData();
+    if (!prData) return;
+    const generation = beginAction("dequeue");
+    try {
+      const client = reviewClient(prData.source);
+      await client.dequeue({ projectLocation, prNumber: prData.number });
+      if (getCurrentPrData() !== prData) return;
+      if (prKey) {
+        const { mergeQueue: _, ...rest } = prData;
+        useGitStore.getState().setPrData(prKey, { ...rest, isInMergeQueue: false });
+      }
+      if (projectId) {
+        const detailsKey = `${projectId}#${prData.number}`;
+        const existing = useGitStore.getState().prDetails[detailsKey];
+        if (existing) {
+          const { mergeQueue: _, ...rest } = existing;
+          useGitStore.getState().setPrDetails(detailsKey, { ...rest, isInMergeQueue: false });
+        }
+      }
+      toast.info(i18n._(msg`Removed pull request #${prData.number} from the merge queue.`));
+      onRefresh();
+    } catch (err) {
+      if (getCurrentPrData() !== prData) return;
+      toast.danger(friendlyError(err));
+    } finally {
+      finishAction(generation);
+    }
+  }
+
+  async function handleLinkPrStack(): Promise<void> {
+    const prData = getCurrentPrData();
+    if (!prData) return;
+    const generation = beginAction("link-stack");
+    try {
+      const result = await reviewClient(prData.source).linkStack({
+        projectLocation,
+        prNumber: prData.number,
+      });
+      if (getCurrentPrData() !== prData) return;
+      if (projectId) {
+        useGitStore.getState().setPrStack(`${projectId}#${prData.number}`, result.stack);
+      }
+      if (result.stack) {
+        toast.success(i18n._(msg`Linked pull request stack.`));
+      } else {
+        toast.info(i18n._(msg`Native stacks are unavailable for this repository.`));
+      }
+      onRefresh();
+    } catch (err) {
+      if (getCurrentPrData() !== prData) return;
+      toast.danger(friendlyError(err));
+    } finally {
+      finishAction(generation);
+    }
+  }
+
+  async function handleRestackPr(
+    expectedLayers: { number: number; headBranch: string; headSha: string }[],
+    targetBaseBranch?: string,
+  ): Promise<void> {
+    const prData = getCurrentPrData();
+    if (!prData) return;
+    const generation = beginAction("restack");
+    try {
+      const result = await reviewClient(prData.source).restack({
+        projectLocation,
+        prNumber: prData.number,
+        expectedLayers,
+        ...(targetBaseBranch ? { targetBaseBranch } : {}),
+      });
+      if (getCurrentPrData() !== prData) return;
+      if (projectId) {
+        useGitStore.getState().setPrStack(`${projectId}#${prData.number}`, result.stack);
+      }
+      toast.success(
+        result.updatedCount > 0
+          ? i18n._(msg`Restacked ${result.updatedCount} layer(s).`)
+          : i18n._(msg`Stack is already up to date.`),
+      );
+      onRefresh();
+    } catch (err) {
+      if (getCurrentPrData() !== prData) return;
+      toast.danger(friendlyError(err));
+    } finally {
+      finishAction(generation);
+    }
+  }
+
+  async function handleMergePrStack(
+    expectedLayers: { number: number; headBranch: string; headSha: string }[],
+    method: PrMergeMethod,
+    stackNumber?: number,
+  ): Promise<void> {
+    const prData = getCurrentPrData();
+    if (!prData) return;
+    const generation = beginAction("merge-stack");
+    try {
+      const result = await reviewClient(prData.source).mergeStack({
+        projectLocation,
+        prNumber: prData.number,
+        expectedLayers,
+        method,
+        ...(stackNumber !== undefined ? { stackNumber } : {}),
+      });
+      if (getCurrentPrData() !== prData) return;
+      if (result.status === "queued") {
+        toast.info(
+          result.queuedNumber
+            ? i18n._(msg`Stack merge paused: #${result.queuedNumber} is in the merge queue.`)
+            : i18n._(msg`Stack merge queued.`),
+        );
+      } else if (result.status === "merged") {
+        toast.success(i18n._(msg`Merged ${result.completedNumbers.length} pull request(s).`));
+      } else {
+        toast.info(
+          i18n._(msg`Merged ${result.completedNumbers.length} layer(s). Refresh to check status.`),
+        );
+      }
+      onRefresh();
+    } catch (err) {
+      if (getCurrentPrData() !== prData) return;
+      toast.danger(friendlyError(err));
+    } finally {
+      finishAction(generation);
+    }
+  }
+
   return {
     prLoading,
     pendingAction,
     isRefreshing,
     handleMergePr,
+    handleEnqueuePr,
+    handleDequeuePr,
+    handleLinkPrStack,
+    handleRestackPr,
+    handleMergePrStack,
     handleClosePr,
     handleMarkPrReady,
     handleReopenPr,

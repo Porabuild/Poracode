@@ -1,4 +1,5 @@
 import { awaitProcessTermination } from "@/shared/awaitProcessTermination";
+import { LATEST_SCHEMA_VERSION } from "./databaseRegistry";
 import { writerResponseLines } from "./writerResponseLines";
 /**
  * Drive the Rust `native/hostdb-writer` child process: one-shot `--migrate`
@@ -289,12 +290,12 @@ export function migrateDatabaseWithRustWriter(
       `poracode-hostdb-writer --migrate exited ${String(result.status)}: ${result.stderr?.toString("utf8") ?? ""}`,
     );
   const stdout = result.stdout.toString("utf8").trim();
-  if (!stdout) return { schemaVersion: 84 };
+  if (!stdout) return { schemaVersion: LATEST_SCHEMA_VERSION };
   try {
     const parsed = JSON.parse(stdout) as { schemaVersion?: number };
-    return { schemaVersion: parsed.schemaVersion ?? 84 };
+    return { schemaVersion: parsed.schemaVersion ?? LATEST_SCHEMA_VERSION };
   } catch {
-    return { schemaVersion: 84 };
+    return { schemaVersion: LATEST_SCHEMA_VERSION };
   }
 }
 

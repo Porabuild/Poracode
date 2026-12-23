@@ -89,7 +89,9 @@ describe("iOS simulator keyboard readiness", () => {
     await vi.advanceTimersByTimeAsync(readinessTimeoutMs);
     expect(second.kill).toHaveBeenCalledWith("SIGTERM");
     second.emit("close", null, "SIGTERM");
-    expect(await result).toMatchObject({ message: "idb_companion readiness timed out." });
+    expect(await result).toMatchObject({
+      message: expect.stringContaining("idb_companion readiness timed out."),
+    });
     expect(spawn).toHaveBeenCalledTimes(2);
   });
 
@@ -102,7 +104,26 @@ describe("iOS simulator keyboard readiness", () => {
     first.emit("exit", null, "SIGTERM");
     await cleanup.shutdown();
     first.emit("close", null, "SIGTERM");
-    expect(await result).toMatchObject({ message: "idb_companion readiness timed out." });
+    expect(await result).toMatchObject({
+      message: expect.stringContaining("idb_companion readiness timed out."),
+    });
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports both causes when a timed-out companion cannot be closed", async () => {
+    const child = companion();
+    const result = startKeyboard().catch((error: unknown) => error);
+
+    // The spawn happens after the asynchronous PATH lookup.
+    await vi.advanceTimersByTimeAsync(0);
+    child.stderr?.emit("data", Buffer.from("waiting for simulator"));
+    // Readiness deadline, then the SIGTERM grace and SIGKILL windows.
+    await vi.advanceTimersByTimeAsync(readinessTimeoutMs + 3_000);
+    expect(await result).toMatchObject({
+      message: expect.stringMatching(
+        /Startup: Error: idb_companion readiness timed out\..*waiting for simulator.*Cleanup: Error: Owned child exit and pipe closure remain unconfirmed\./s,
+      ),
+    });
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 

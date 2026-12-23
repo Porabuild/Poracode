@@ -19,6 +19,7 @@
     <string name="home_edit_workspace">Edit workspace</string>
     <string name="home_workspace_name_placeholder">Workspace name</string>
     <string name="settings_pinned_shortcuts">Pinned settings</string>
+    <string name="inspector_changes">Changes</string>
     <string name="inspector_tab_info">Thread info</string>
     <string name="inspector_show">Show inspector</string>
     <string name="inspector_hide">Hide inspector</string>

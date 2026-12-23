@@ -4,6 +4,49 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
 @Serializable
+data class RemoteThreadPullRequestLink(
+    val projectId: String,
+    val repository: String,
+    val number: Int,
+    val url: String,
+    val source: String,
+    val headBranch: String? = null,
+    val baseBranch: String? = null,
+    val title: String? = null,
+    val state: String? = null,
+    val isDraft: Boolean? = null,
+    val isInMergeQueue: Boolean? = null,
+    val mergeQueue: MergeQueueRef? = null,
+    val additions: Int? = null,
+    val deletions: Int? = null,
+    val checksStatus: String? = null,
+    val reviewDecision: String? = null,
+    val mergeable: String? = null,
+    val mergeStateStatus: String? = null,
+    val stack: StackRef? = null,
+    val linkedAt: String,
+    val updatedAt: String,
+) {
+    @Serializable
+    data class MergeQueueRef(
+        val state: String,
+        val position: Int? = null,
+        val estimatedTimeToMerge: Int? = null,
+    )
+
+    @Serializable
+    data class StackRef(
+        val kind: String? = null,
+        val number: Int? = null,
+        val position: Int,
+        val size: Int,
+        val base: String? = null,
+    )
+
+    val id: String get() = "$projectId:${repository.lowercase()}#$number"
+}
+
+@Serializable
 data class RemoteThread(
     val id: String,
     val remoteServerId: String? = null,
@@ -46,6 +89,8 @@ data class RemoteThread(
      * unfinished without Stop; absent on older hosts and once a turn starts.
      */
     val interruptedTurn: String? = null,
+    /** Optional host-persisted multi-PR links; absent on older hosts. */
+    val pullRequests: List<RemoteThreadPullRequestLink>? = null,
 ) {
     val isArchived: Boolean get() = archived == true
     val isDone: Boolean get() = done == true

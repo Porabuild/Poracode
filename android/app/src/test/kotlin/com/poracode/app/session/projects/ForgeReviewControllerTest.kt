@@ -96,4 +96,129 @@ class ForgeReviewControllerTest {
         controller.close(target.identity)
         assertTrue(controller.state.value.isEmpty())
     }
+
+    @Test fun stackReadIsBestEffortAndStackMutationsRetainReturnedStack() = runTest {
+        var failStackRead = true
+        val returnedStack = buildJsonObject {
+            put("kind", "native")
+            put("number", 9)
+            put("base", "main")
+            put("layers", buildJsonArray {
+                add(buildJsonObject {
+                    put("number", 7)
+                    put("headBranch", "feat-1")
+                    put("state", "open")
+                })
+            })
+        }
+        val controller = ForgeReviewController(MutableStateFlow(lease()), object : ForgeReviewGateway {
+            override suspend fun callForge(
+                lease: ProjectHostLease,
+                target: ProjectWorkspaceTarget,
+                operation: ForgeReviewOperation,
+                payload: JsonObject,
+            ): JsonElement = when (operation) {
+                ForgeReviewOperation.GetPrStack -> {
+                    if (failStackRead) throw ProjectGatewayException(404, "not_found", false)
+                    buildJsonObject { put("stack", returnedStack) }
+                }
+                ForgeReviewOperation.LinkPrStack -> buildJsonObject { put("stack", returnedStack) }
+                ForgeReviewOperation.RestackPr -> buildJsonObject {
+                    put("updatedCount", 1)
+                    put("stack", returnedStack)
+                }
+                else -> buildJsonObject {}
+            }
+        })
+
+        controller.select(target, source("alice"), 7)
+        val initial = controller.state.value.getValue(target.identity)
+        assertFalse(initial.loading)
+        assertNull(initial.failure)
+        assertNull(initial.documents[ForgeReviewOperation.GetPrStack])
+
+        failStackRead = false
+        assertTrue(controller.mutate(target, initial, ForgeReviewOperation.LinkPrStack, emptyMap()))
+        val afterLink = controller.state.value.getValue(target.identity)
+        assertEquals(
+            buildJsonObject { put("stack", returnedStack) },
+            afterLink.documents[ForgeReviewOperation.GetPrStack],
+        )
+    }
+
+    @Test fun mergeQueueAndStackOperationsMatchGeneratedContractCodecs() {
+        val sha = "a".repeat(40)
+        val location = RemoteJson.encodeToJsonElement(ProjectLocation.serializer(), target.location)
+        val account = source("alice").getValue("account")
+        fun scoped(extra: Map<String, JsonElement> = emptyMap()) = JsonObject(
+            extra + mapOf(
+                "projectLocation" to location,
+                "prNumber" to JsonPrimitive(7),
+                "forgeAccount" to account,
+                "forgeRepository" to JsonPrimitive("team/repo"),
+            ),
+        )
+        val pin = buildJsonArray {
+            add(buildJsonObject {
+                put("number", 7)
+                put("headBranch", "feat-1")
+                put("headSha", sha)
+            })
+        }
+
+        val expected = listOf(
+            ForgeReviewOperation.EnqueuePr to ("session:operate" to true),
+            ForgeReviewOperation.DequeuePr to ("session:operate" to true),
+            ForgeReviewOperation.GetPrStack to ("session:read" to false),
+            ForgeReviewOperation.LinkPrStack to ("session:operate" to true),
+            ForgeReviewOperation.RestackPr to ("session:operate" to true),
+            ForgeReviewOperation.MergePrStack to ("session:operate" to true),
+        )
+        expected.forEach { (op, spec) ->
+            assertEquals(op.wireName, spec.first, op.scope)
+            assertEquals(op.wireName, spec.second, op.isMutation)
+        }
+
+        com.poracode.app.protocol.forge.RemoteV3ForgeReviewContract.request(
+            ForgeReviewOperation.EnqueuePr,
+            scoped(mapOf("expectedHeadSha" to JsonPrimitive(sha))),
+        )
+        assertEquals(
+            JsonNull,
+            com.poracode.app.protocol.forge.RemoteV3ForgeReviewContract.result(ForgeReviewOperation.EnqueuePr, "{}"),
+        )
+        com.poracode.app.protocol.forge.RemoteV3ForgeReviewContract.request(ForgeReviewOperation.DequeuePr, scoped())
+        assertEquals(
+            JsonNull,
+            com.poracode.app.protocol.forge.RemoteV3ForgeReviewContract.result(ForgeReviewOperation.DequeuePr, "{}"),
+        )
+        com.poracode.app.protocol.forge.RemoteV3ForgeReviewContract.request(ForgeReviewOperation.GetPrStack, scoped())
+        assertNotNull(
+            com.poracode.app.protocol.forge.RemoteV3ForgeReviewContract.result(
+                ForgeReviewOperation.GetPrStack,
+                """{"result":{"stack":null}}""",
+            ),
+        )
+        com.poracode.app.protocol.forge.RemoteV3ForgeReviewContract.request(ForgeReviewOperation.LinkPrStack, scoped())
+        com.poracode.app.protocol.forge.RemoteV3ForgeReviewContract.request(
+            ForgeReviewOperation.RestackPr,
+            scoped(mapOf("expectedLayers" to pin)),
+        )
+        assertNotNull(
+            com.poracode.app.protocol.forge.RemoteV3ForgeReviewContract.result(
+                ForgeReviewOperation.RestackPr,
+                """{"result":{"updatedCount":1,"stack":null}}""",
+            ),
+        )
+        com.poracode.app.protocol.forge.RemoteV3ForgeReviewContract.request(
+            ForgeReviewOperation.MergePrStack,
+            scoped(mapOf("expectedLayers" to pin, "method" to JsonPrimitive("squash"))),
+        )
+        assertNotNull(
+            com.poracode.app.protocol.forge.RemoteV3ForgeReviewContract.result(
+                ForgeReviewOperation.MergePrStack,
+                """{"result":{"status":"merged","completedNumbers":[7]}}""",
+            ),
+        )
+    }
 }

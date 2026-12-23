@@ -2565,6 +2565,8 @@ mod tests {
                     }
                     let end = header_end.unwrap_or(buf.len());
                     let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+                    // Closing with a chunked body unread would reset the connection.
+                    assert!(!head.to_ascii_lowercase().contains("transfer-encoding"));
                     let first_line = head.lines().next().unwrap_or("");
                     let mut parts = first_line.split_whitespace();
                     let method = parts.next().unwrap_or("").to_owned();

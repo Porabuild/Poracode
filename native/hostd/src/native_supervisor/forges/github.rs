@@ -9,6 +9,52 @@ const METADATA_QUERY: &str = r#"query($owner: String!, $name: String!, $number: 
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       baseRefName headRefOid isMergeQueueEnabled isInMergeQueue
+      mergeQueueEntry { state position estimatedTimeToMerge }
+      latestCommit: commits(last: 1) { nodes { commit { committedDate } } }
+      reactionGroups { ...reactions }
+      comments(last: 100) { nodes { id reactionGroups { ...reactions } } }
+      mergeQueueEvents: timelineItems(last: 10, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+        nodes {
+          __typename
+          ... on AddedToMergeQueueEvent { id createdAt enqueuer { ...actor } actor { ...actor } }
+          ... on RemovedFromMergeQueueEvent { id createdAt actor { ...actor } reason }
+        }
+      }
+      timelineItems(last: 100, itemTypes: [CLOSED_EVENT, REOPENED_EVENT, MERGED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, LABELED_EVENT, UNLABELED_EVENT, REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT, BASE_REF_CHANGED_EVENT, RENAMED_TITLE_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+        nodes {
+          __typename
+          ... on ClosedEvent { id createdAt actor { ...actor } }
+          ... on ReopenedEvent { id createdAt actor { ...actor } }
+          ... on MergedEvent { id createdAt actor { ...actor } mergeRefName }
+          ... on ReadyForReviewEvent { id createdAt actor { ...actor } }
+          ... on ConvertToDraftEvent { id createdAt actor { ...actor } }
+          ... on LabeledEvent { id createdAt actor { ...actor } label { ...label } }
+          ... on UnlabeledEvent { id createdAt actor { ...actor } label { ...label } }
+          ... on ReviewRequestedEvent { id createdAt actor { ...actor } requestedReviewer { ...reviewer } }
+          ... on ReviewRequestRemovedEvent { id createdAt actor { ...actor } requestedReviewer { ...reviewer } }
+          ... on HeadRefForcePushedEvent { id createdAt actor { ...actor } beforeCommit { oid } afterCommit { oid } }
+          ... on BaseRefChangedEvent { id createdAt actor { ...actor } previousRefName currentRefName }
+          ... on RenamedTitleEvent { id createdAt actor { ...actor } previousTitle currentTitle }
+          ... on AddedToMergeQueueEvent { id createdAt enqueuer { ...actor } actor { ...actor } }
+          ... on RemovedFromMergeQueueEvent { id createdAt actor { ...actor } reason }
+        }
+      }
+    }
+  }
+}
+fragment reactions on ReactionGroup { content viewerHasReacted reactors { totalCount } }
+fragment actor on Actor { login avatarUrl }
+fragment label on Label { name color description }
+fragment reviewer on RequestedReviewer {
+  __typename
+  ... on User { login name avatarUrl }
+  ... on Team { combinedSlug teamName: name teamAvatarUrl: avatarUrl }
+}"#;
+
+const METADATA_QUERY_LEGACY: &str = r#"query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      baseRefName headRefOid
       reactionGroups { ...reactions }
       comments(last: 100) { nodes { id reactionGroups { ...reactions } } }
       timelineItems(last: 100, itemTypes: [CLOSED_EVENT, REOPENED_EVENT, MERGED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, LABELED_EVENT, UNLABELED_EVENT, REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT, BASE_REF_CHANGED_EVENT, RENAMED_TITLE_EVENT]) {
@@ -38,6 +84,26 @@ fragment reviewer on RequestedReviewer {
   __typename
   ... on User { login name avatarUrl }
   ... on Team { combinedSlug teamName: name teamAvatarUrl: avatarUrl }
+}"#;
+
+const QUEUE_STATE_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      id headRefOid isMergeQueueEnabled isInMergeQueue
+      mergeQueueEntry { state position estimatedTimeToMerge }
+    }
+  }
+}"#;
+
+const OPEN_PRS_QUEUE_QUERY: &str = r#"query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: [OPEN], first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      nodes {
+        number headRefOid isMergeQueueEnabled isInMergeQueue
+        mergeQueueEntry { state position estimatedTimeToMerge }
+      }
+    }
+  }
 }"#;
 
 const THREADS_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
@@ -77,6 +143,47 @@ const REACTIONS: [(&str, &str); 8] = [
 
 const RESPONSE_INVALID: &str = "The source host returned an unreadable response.";
 
+pub(super) fn normalize_merge_queue_state(raw: &str) -> String {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "QUEUED" => "queued".to_owned(),
+        "AWAITING_CHECKS" => "awaiting-checks".to_owned(),
+        "MERGEABLE" => "mergeable".to_owned(),
+        "UNMERGEABLE" => "unmergeable".to_owned(),
+        "LOCKED" => "locked".to_owned(),
+        other => other.to_ascii_lowercase().replace('_', "-"),
+    }
+}
+
+pub(super) fn normalize_removal_reason(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(match trimmed.to_ascii_uppercase().as_str() {
+        "MERGE_CONFLICT" => "merge-conflict".to_owned(),
+        "CHECKS_FAILED" => "checks-failed".to_owned(),
+        "MANUAL" => "manual".to_owned(),
+        "STALE" => "stale".to_owned(),
+        other => other.to_ascii_lowercase().replace('_', "-"),
+    })
+}
+
+fn map_merge_queue_entry(raw: &Value) -> Option<Value> {
+    let state = raw["state"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(normalize_merge_queue_state)?;
+    let mut entry = Map::new();
+    entry.insert("state".into(), Value::String(state));
+    if let Some(position) = raw["position"].as_u64() {
+        entry.insert("position".into(), Value::from(position));
+    }
+    if let Some(eta) = raw["estimatedTimeToMerge"].as_u64() {
+        entry.insert("estimatedTimeToMerge".into(), Value::from(eta));
+    }
+    Some(Value::Object(entry))
+}
+
 fn graphql_args(query: &str, variables: &[(&str, &str)]) -> Vec<String> {
     let mut args = vec!["api".to_owned(), "graphql".to_owned()];
     for (flag, value) in variables {
@@ -86,6 +193,16 @@ fn graphql_args(query: &str, variables: &[(&str, &str)]) -> Vec<String> {
     args.push("-f".to_owned());
     args.push(format!("query={query}"));
     args
+}
+
+fn is_graphql_schema_rejection(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("doesn't exist on type")
+        || lower.contains("does not exist on type")
+        || lower.contains("unknown argument")
+        || lower.contains("mergequeue")
+        || lower.contains("removed_from_merge_queue")
+        || lower.contains("added_to_merge_queue")
 }
 
 impl ForgeService {
@@ -141,22 +258,197 @@ impl ForgeService {
         let mut result = json!({ "pr": pr, "details": details });
         // Reactions and the timeline are extras: the review reads without them.
         let number_variable = format!("number={number}");
-        let metadata = self.graphql(
-            repo,
-            METADATA_QUERY,
-            &[
-                ("-F", "owner={owner}"),
-                ("-F", "name={repo}"),
-                ("-F", &number_variable),
-            ],
-        );
-        if let Some(metadata) = metadata
-            .ok()
+        let vars = [
+            ("-F", "owner={owner}"),
+            ("-F", "name={repo}"),
+            ("-F", number_variable.as_str()),
+        ];
+        let query = METADATA_QUERY;
+        let metadata = match self.graphql(repo, query, &vars) {
+            Ok(text) => Some(text),
+            Err(error) if is_graphql_schema_rejection(&error) => {
+                self.graphql(repo, METADATA_QUERY_LEGACY, &vars).ok()
+            }
+            Err(_) => None,
+        };
+        let parsed = metadata
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        {
+            .and_then(|value| {
+                if query == METADATA_QUERY
+                    && value.get("errors").is_some_and(|e| e.is_array())
+                    && value["data"]["repository"]["pullRequest"].is_null()
+                {
+                    let fallback = self.graphql(repo, METADATA_QUERY_LEGACY, &vars).ok()?;
+                    serde_json::from_str::<Value>(&fallback).ok()
+                } else {
+                    Some(value)
+                }
+            });
+        if let Some(metadata) = parsed {
             apply_metadata(&mut result, &metadata["data"]["repository"]["pullRequest"]);
         }
         Ok(result)
+    }
+
+    pub(super) fn gh_enrich_open_pr_merge_queue(
+        &self,
+        repo: &ResolvedRepo,
+        summaries: &mut [Value],
+        branch_scoped: bool,
+    ) {
+        if repo.forge != ForgeKind::GitHub {
+            return;
+        }
+        let open_numbers: Vec<u64> = summaries
+            .iter()
+            .filter(|s| matches!(s["pr"]["state"].as_str(), Some("open" | "draft")))
+            .filter_map(|s| s["pr"]["number"].as_u64())
+            .take(100)
+            .collect();
+        if open_numbers.is_empty() {
+            return;
+        }
+        let raw = if branch_scoped && open_numbers.len() <= 20 {
+            let mut fields = String::new();
+            for (idx, num) in open_numbers.iter().enumerate() {
+                fields.push_str(&format!(
+                    " pr_{idx}: pullRequest(number: {num}) {{ number headRefOid isMergeQueueEnabled isInMergeQueue mergeQueueEntry {{ state position estimatedTimeToMerge }} }}"
+                ));
+            }
+            let query = format!(
+                "query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{{fields} }} }}"
+            );
+            self.graphql(
+                repo,
+                &query,
+                &[("-F", "owner={owner}"), ("-F", "name={repo}")],
+            )
+        } else {
+            self.graphql(
+                repo,
+                OPEN_PRS_QUEUE_QUERY,
+                &[("-F", "owner={owner}"), ("-F", "name={repo}")],
+            )
+        };
+        let Ok(text) = raw else {
+            return;
+        };
+        let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
+            return;
+        };
+        let repo_node = &parsed["data"]["repository"];
+        let mut by_number: HashMap<u64, &Value> = HashMap::new();
+        if let Some(nodes) = repo_node["pullRequests"]["nodes"].as_array() {
+            for node in nodes {
+                if let Some(num) = node["number"].as_u64() {
+                    by_number.insert(num, node);
+                }
+            }
+        } else if let Some(obj) = repo_node.as_object() {
+            for node in obj.values() {
+                if let Some(num) = node["number"].as_u64() {
+                    by_number.insert(num, node);
+                }
+            }
+        }
+        for summary in summaries {
+            let Some(num) = summary["pr"]["number"].as_u64() else {
+                continue;
+            };
+            let Some(node) = by_number.get(&num) else {
+                continue;
+            };
+            if let Some(expected_sha) = summary["pr"]["headSha"].as_str()
+                && let Some(node_sha) = node["headRefOid"].as_str()
+                && !expected_sha.is_empty()
+                && !node_sha.is_empty()
+                && expected_sha != node_sha
+            {
+                continue;
+            }
+            if let Some(enabled) = node["isMergeQueueEnabled"].as_bool() {
+                summary["pr"]["isMergeQueueEnabled"] = json!(enabled);
+            }
+            if let Some(queued) = node["isInMergeQueue"].as_bool() {
+                summary["pr"]["isInMergeQueue"] = json!(queued);
+                if queued && let Some(entry) = map_merge_queue_entry(&node["mergeQueueEntry"]) {
+                    summary["pr"]["mergeQueue"] = entry;
+                }
+            }
+        }
+    }
+
+    pub(super) fn gh_pr_queue_state(
+        &self,
+        repo: &ResolvedRepo,
+        number: u64,
+    ) -> Result<Value, String> {
+        let number_var = format!("number={number}");
+        let out = self.graphql(
+            repo,
+            QUEUE_STATE_QUERY,
+            &[
+                ("-F", "owner={owner}"),
+                ("-F", "name={repo}"),
+                ("-F", &number_var),
+            ],
+        )?;
+        let parsed: Value = serde_json::from_str(&out).map_err(|_| RESPONSE_INVALID.to_owned())?;
+        let pr = &parsed["data"]["repository"]["pullRequest"];
+        if !pr.is_object() {
+            return Err("Could not read pull request merge queue state.".to_owned());
+        }
+        Ok(pr.clone())
+    }
+
+    pub(super) fn gh_enqueue_pr(
+        &self,
+        repo: &ResolvedRepo,
+        number: u64,
+        expected_head_sha: Option<&str>,
+    ) -> Result<Value, String> {
+        let state = self.gh_pr_queue_state(repo, number)?;
+        let live_head = state["headRefOid"].as_str();
+        if let Some(expected) = expected_head_sha
+            && live_head != Some(expected)
+        {
+            return Err(
+                "The pull request head changed or is unavailable. Refresh and review it before queueing."
+                    .to_owned(),
+            );
+        }
+        if state["isInMergeQueue"] == true {
+            return Ok(Value::Null);
+        }
+        let pr_id = state["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| "Pull request node id is unavailable.".to_owned())?;
+        let id_var = format!("id={pr_id}");
+        if let Some(expected) = expected_head_sha {
+            let head_var = format!("head={expected}");
+            let query = "mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { state position estimatedTimeToMerge } } }";
+            self.graphql(repo, query, &[("-f", &id_var), ("-f", &head_var)])?;
+        } else {
+            let query = "mutation($id: ID!) { enqueuePullRequest(input: { pullRequestId: $id }) { mergeQueueEntry { state position estimatedTimeToMerge } } }";
+            self.graphql(repo, query, &[("-f", &id_var)])?;
+        }
+        Ok(Value::Null)
+    }
+
+    pub(super) fn gh_dequeue_pr(&self, repo: &ResolvedRepo, number: u64) -> Result<Value, String> {
+        let state = self.gh_pr_queue_state(repo, number)?;
+        if state["isInMergeQueue"] != true {
+            return Ok(Value::Null);
+        }
+        let pr_id = state["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| "Pull request node id is unavailable.".to_owned())?;
+        let id_var = format!("id={pr_id}");
+        let query = "mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { id } } }";
+        self.graphql(repo, query, &[("-f", &id_var)])?;
+        Ok(Value::Null)
     }
 
     pub(super) fn gh_review_threads(
@@ -344,6 +636,8 @@ fn map_reactions(groups: &Value) -> Value {
 
 fn map_timeline_event(raw: &Value) -> Option<Value> {
     let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let mut actor_override: Option<Value> = None;
+    let mut body_text: Option<String> = None;
     let (kind, from, to) = match raw["__typename"].as_str()? {
         "ClosedEvent" => ("closed", None, None),
         "ReopenedEvent" => ("reopened", None, None),
@@ -370,6 +664,14 @@ fn map_timeline_event(raw: &Value) -> Option<Value> {
             text(&raw["previousTitle"]),
             text(&raw["currentTitle"]),
         ),
+        "AddedToMergeQueueEvent" => {
+            actor_override = map_author(&raw["enqueuer"]);
+            ("queued", None, None)
+        }
+        "RemovedFromMergeQueueEvent" => {
+            body_text = raw["reason"].as_str().and_then(normalize_removal_reason);
+            ("dequeued", None, None)
+        }
         _ => return None,
     };
     let mut event = json!({
@@ -378,17 +680,82 @@ fn map_timeline_event(raw: &Value) -> Option<Value> {
         "kind": kind,
     });
     for (key, value) in [
-        ("actor", map_author(&raw["actor"])),
+        (
+            "actor",
+            actor_override.or_else(|| map_author(&raw["actor"])),
+        ),
         ("label", map_label(&raw["label"])),
         ("reviewer", map_reviewer(&raw["requestedReviewer"])),
         ("fromRef", from.map(Value::from)),
         ("toRef", to.map(Value::from)),
+        ("text", body_text.map(Value::from)),
     ] {
         if let Some(value) = value {
             event[key] = value;
         }
     }
     Some(event)
+}
+
+fn detect_merge_queue_removal(metadata: &Value) -> Option<Value> {
+    let nodes = metadata["mergeQueueEvents"]["nodes"]
+        .as_array()
+        .or_else(|| metadata["timelineItems"]["nodes"].as_array())?;
+    let mut latest_added: Option<&str> = None;
+    let mut latest_removed: Option<(&str, &Value)> = None;
+    let mut latest_force_push: Option<&str> = None;
+    for node in nodes {
+        let Some(created_at) = node["createdAt"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        match node["__typename"].as_str() {
+            Some("AddedToMergeQueueEvent") => {
+                if latest_added.is_none_or(|prev| created_at > prev) {
+                    latest_added = Some(created_at);
+                }
+            }
+            Some("RemovedFromMergeQueueEvent")
+                if latest_removed.is_none_or(|(prev, _)| created_at >= prev) =>
+            {
+                latest_removed = Some((created_at, node));
+            }
+            _ => {}
+        }
+    }
+    if let Some(timeline_nodes) = metadata["timelineItems"]["nodes"].as_array() {
+        for node in timeline_nodes {
+            if node["__typename"].as_str() == Some("HeadRefForcePushedEvent")
+                && let Some(created_at) = node["createdAt"].as_str().filter(|s| !s.is_empty())
+                && latest_force_push.is_none_or(|prev| created_at > prev)
+            {
+                latest_force_push = Some(created_at);
+            }
+        }
+    }
+    let (removed_at, node) = latest_removed?;
+    if latest_added.is_some_and(|added_at| added_at >= removed_at) {
+        return None;
+    }
+    let latest_commit_at = metadata["latestCommit"]["nodes"][0]["commit"]["committedDate"]
+        .as_str()
+        .filter(|s| !s.is_empty());
+    if latest_commit_at.is_some_and(|committed_at| committed_at > removed_at) {
+        return None;
+    }
+    if latest_force_push.is_some_and(|pushed_at| pushed_at > removed_at) {
+        return None;
+    }
+    let id = node["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("dequeued:{removed_at}"));
+    let reason = node["reason"].as_str().and_then(normalize_removal_reason);
+    let mut removal = Map::new();
+    removal.insert("id".into(), Value::String(id));
+    removal.insert("removedAt".into(), Value::String(removed_at.to_owned()));
+    removal.insert("reason".into(), reason.map_or(Value::Null, Value::String));
+    Some(Value::Object(removal))
 }
 
 /// Add what the metadata query knows to a mapped `{pr, details}`.
@@ -404,6 +771,21 @@ fn apply_metadata(result: &mut Value, metadata: &Value) {
     {
         result["isMergeQueueEnabled"] = json!(enabled);
         result["isInMergeQueue"] = json!(queued);
+        result["pr"]["isMergeQueueEnabled"] = json!(enabled);
+        result["pr"]["isInMergeQueue"] = json!(queued);
+        result["details"]["isMergeQueueEnabled"] = json!(enabled);
+        result["details"]["isInMergeQueue"] = json!(queued);
+        if queued && let Some(entry) = map_merge_queue_entry(&metadata["mergeQueueEntry"]) {
+            result["mergeQueue"] = entry.clone();
+            result["pr"]["mergeQueue"] = entry.clone();
+            result["details"]["mergeQueue"] = entry;
+        } else if !queued
+            && result["pr"]["state"] == "open"
+            && let Some(removal) = detect_merge_queue_removal(metadata)
+        {
+            result["mergeQueueRemoval"] = removal.clone();
+            result["details"]["mergeQueueRemoval"] = removal;
+        }
     }
     let Some(events) = metadata["timelineItems"]["nodes"].as_array() else {
         return;

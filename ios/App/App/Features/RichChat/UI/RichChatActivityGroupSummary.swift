@@ -157,9 +157,37 @@ struct RichChatActivityGroupSummaryView: View {
     .foregroundStyle(.secondary)
   }
 
+  static let segmentSlots = 8
+
+  /// One slot per category, built while `body` runs. `ViewThatFits` can first
+  /// build a fallback on SwiftUI's render thread, where the main-actor closure
+  /// of a `ForEach` traps and ends the app.
+  @ViewBuilder
+  private func eachSegment<Content: View>(
+    @ViewBuilder _ content: (Int, RichChatActivitySegment) -> Content
+  ) -> some View {
+    slot(0, content)
+    slot(1, content)
+    slot(2, content)
+    slot(3, content)
+    slot(4, content)
+    slot(5, content)
+    slot(6, content)
+    slot(7, content)
+  }
+
+  @ViewBuilder
+  private func slot<Content: View>(
+    _ index: Int, _ content: (Int, RichChatActivitySegment) -> Content
+  ) -> some View {
+    if index < segments.count {
+      content(index, segments[index])
+    }
+  }
+
   private var labeledLayout: some View {
     HStack(spacing: 5) {
-      ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+      eachSegment { index, segment in
         if index > 0 {
           Text("·")
             .foregroundStyle(.quaternary)
@@ -199,7 +227,7 @@ struct RichChatActivityGroupSummaryView: View {
   /// before its pair and is clipped when that pair starts a row.
   private var compactLayout: some View {
     PoracodeWrappingLayout(spacing: Self.compactSpacing, rowSpacing: 2) {
-      ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+      eachSegment { index, segment in
         compactSegment(segment, showsSeparator: index > 0)
       }
     }

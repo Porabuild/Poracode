@@ -43,4 +43,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">Execução #%1$d · tentativa %2$d · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">Na fila</string>
+    <string name="github_pr_queued_position">Na fila #%1$d</string>
+    <string name="github_merge_queue_add">Adicionar à fila de merge</string>
+    <string name="github_merge_queue_remove">Remover da fila de merge</string>
+    <string name="github_merge_queue_confirm_notice">Adiciona este pull request à fila de merge para que as verificações rodem na branch base mais recente antes de mesclar.</string>
+    <string name="github_merge_queue_removed">Removido da fila de merge</string>
+    <string name="github_merge_queue_removed_checks_failed">Removido da fila de merge: verificações falharam</string>
+    <string name="github_merge_queue_removed_conflict">Removido da fila de merge: conflito de merge</string>
+    <string name="github_stack_pill">Pilha %1$d/%2$d</string>
+    <string name="github_stack_title">Pull requests empilhados</string>
+    <string name="github_stack_number">Pilha #%1$d</string>
+    <string name="github_stack_link">Vincular no GitHub</string>
+    <string name="github_stack_restack">Reempilhar</string>
+    <string name="github_stack_restack_confirm_title">Reempilhar %1$d pull requests?</string>
+    <string name="github_stack_restack_confirm_message">Isso faz rebase de cada camada aberta sobre o pai atualizado em um espaço isolado e envia push com lease.</string>
+    <string name="github_stack_merge">Mesclar pilha</string>
+    <string name="github_stack_draft_blocker">As camadas inferiores incluem um PR em rascunho.</string>
+    <string name="github_stack_closed_blocker">As camadas inferiores incluem um PR fechado.</string>
+    <string name="github_stack_missing_sha_blocker">Atualize para carregar os commits head antes de mesclar a pilha.</string>
+    <string name="github_linked_pull_requests">Pull requests vinculados</string>
+    <string name="github_unlink_from_thread">Desvincular da conversa</string>
 </resources>

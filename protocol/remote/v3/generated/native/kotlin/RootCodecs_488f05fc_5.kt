@@ -5,6 +5,36 @@ import kotlinx.serialization.*
 import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
+val RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DGapU2DAcknowledgeU2EPath: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d>
+    get() = RemoteRootCodec("route.thread-runtime-gap-acknowledge.path", serializer<ProcedurecancelExtractContextRequest_09b78d9c1d>(), schema_09b78d9c1d4c3a6b)
+
+val RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DGapU2DAcknowledgeU2EQuery: RemoteRootCodec<RoutethreadU2DRuntimeU2DGapU2DAcknowledgeQuery_3b681a533b>
+    get() = RemoteRootCodec("route.thread-runtime-gap-acknowledge.query", serializer<RoutethreadU2DRuntimeU2DGapU2DAcknowledgeQuery_3b681a533b>(), schema_3b681a533b5fa621)
+
+val RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DGapU2DAcknowledgeU2ERequest: RemoteRootCodec<RoutethreadU2DRuntimeU2DGapU2DAcknowledgeRequest_d4605651db>
+    get() = RemoteRootCodec("route.thread-runtime-gap-acknowledge.request", serializer<RoutethreadU2DRuntimeU2DGapU2DAcknowledgeRequest_d4605651db>(), schema_d4605651dbf9d167)
+
+val RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DGapU2DAcknowledgeU2EResponse: RemoteRootCodec<RoutethreadU2DRuntimeU2DGapU2DAcknowledgeResponse_3224b26610>
+    get() = RemoteRootCodec("route.thread-runtime-gap-acknowledge.response", serializer<RoutethreadU2DRuntimeU2DGapU2DAcknowledgeResponse_3224b26610>(), schema_3224b2661089874d)
+
+val RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DGapU2EPath: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d>
+    get() = RemoteRootCodec("route.thread-runtime-gap.path", serializer<ProcedurecancelExtractContextRequest_09b78d9c1d>(), schema_09b78d9c1d4c3a6b)
+
+val RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DGapU2EQuery: RemoteRootCodec<RoutethreadU2DRuntimeU2DGapU2DAcknowledgeQuery_3b681a533b>
+    get() = RemoteRootCodec("route.thread-runtime-gap.query", serializer<RoutethreadU2DRuntimeU2DGapU2DAcknowledgeQuery_3b681a533b>(), schema_3b681a533b5fa621)
+
+val RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DGapU2EResponse: RemoteRootCodec<RoutethreadU2DRuntimeU2DGapResponse_6da82c72b2>
+    get() = RemoteRootCodec("route.thread-runtime-gap.response", serializer<RoutethreadU2DRuntimeU2DGapResponse_6da82c72b2>(), schema_6da82c72b226f41d)
+
+val RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DProcedureU2ERequest: RemoteRootCodec<RouteprocedureU2DCallRequest_d054d497c1>
+    get() = RemoteRootCodec("route.thread-runtime-procedure.request", serializer<RouteprocedureU2DCallRequest_d054d497c1>(), schema_d054d497c18f42ff)
+
+val RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DStartU2ERequest: RemoteRootCodec<RoutethreadU2DRuntimeU2DStartRequest_dc4474dee5>
+    get() = RemoteRootCodec("route.thread-runtime-start.request", serializer<RoutethreadU2DRuntimeU2DStartRequest_dc4474dee5>(), schema_dc4474dee500b417)
+
+val RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DStartU2EResponse: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d>
+    get() = RemoteRootCodec("route.thread-runtime-start.response", serializer<ProcedurecancelExtractContextRequest_09b78d9c1d>(), schema_09b78d9c1d4c3a6b)
+
 val RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DTruncateU2EPath: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d>
     get() = RemoteRootCodec("route.thread-runtime-truncate.path", serializer<ProcedurecancelExtractContextRequest_09b78d9c1d>(), schema_09b78d9c1d4c3a6b)
 
@@ -50,8 +80,8 @@ val RemoteRootCodecs.routeU2EThreadU2DSteerU2DSetU2EResponse: RemoteRootCodec<Ro
 val RemoteRootCodecs.routeU2EThreadU2DTransferU2DCommandU2ERequest: RemoteRootCodec<RoutethreadU2DTransferU2DCommandRequest_5c6f88592e>
     get() = RemoteRootCodec("route.thread-transfer-command.request", serializer<RoutethreadU2DTransferU2DCommandRequest_5c6f88592e>(), schema_5c6f88592e81f2fd)
 
-val RemoteRootCodecs.routeU2EThreadU2DTransferU2DCommandU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DCommandResponse_7f35bace73>
-    get() = RemoteRootCodec("route.thread-transfer-command.response", serializer<RoutethreadU2DTransferU2DCommandResponse_7f35bace73>(), schema_7f35bace73965f73)
+val RemoteRootCodecs.routeU2EThreadU2DTransferU2DCommandU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DCommandResponse_404288757c>
+    get() = RemoteRootCodec("route.thread-transfer-command.response", serializer<RoutethreadU2DTransferU2DCommandResponse_404288757c>(), schema_404288757ce05560)
 
 val RemoteRootCodecs.routeU2EThreadU2DTransferU2DUploadU2EPath: RemoteRootCodec<RoutethreadU2DTransferU2DUploadPath_faf4eaef48>
     get() = RemoteRootCodec("route.thread-transfer-upload.path", serializer<RoutethreadU2DTransferU2DUploadPath_faf4eaef48>(), schema_faf4eaef48627bb6)

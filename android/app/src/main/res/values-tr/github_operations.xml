@@ -43,4 +43,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">Çalıştırma #%1$d · deneme %2$d · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">Sırada</string>
+    <string name="github_pr_queued_position">Sırada #%1$d</string>
+    <string name="github_merge_queue_add">Birleştirme kuyruğuna ekle</string>
+    <string name="github_merge_queue_remove">Birleştirme kuyruğundan çıkar</string>
+    <string name="github_merge_queue_confirm_notice">Birleştirmeden önce kontrollerin en güncel temel dalda çalışması için bu çekme isteğini birleştirme kuyruğuna ekler.</string>
+    <string name="github_merge_queue_removed">Birleştirme kuyruğundan çıkarıldı</string>
+    <string name="github_merge_queue_removed_checks_failed">Birleştirme kuyruğundan çıkarıldı: kontroller başarısız</string>
+    <string name="github_merge_queue_removed_conflict">Birleştirme kuyruğundan çıkarıldı: birleştirme çakışması</string>
+    <string name="github_stack_pill">Yığın %1$d/%2$d</string>
+    <string name="github_stack_title">Yığınlanmış çekme istekleri</string>
+    <string name="github_stack_number">Yığın #%1$d</string>
+    <string name="github_stack_link">GitHub üzerinde bağla</string>
+    <string name="github_stack_restack">Yeniden yığınla</string>
+    <string name="github_stack_restack_confirm_title">%1$d çekme isteği yeniden yığınlansın mı?</string>
+    <string name="github_stack_restack_confirm_message">Bu işlem her açık katmanı yalıtılmış bir çalışma alanında güncel üst katmanına rebase eder ve lease ile gönderir.</string>
+    <string name="github_stack_merge">Yığını birleştir</string>
+    <string name="github_stack_draft_blocker">Alt katmanlarda taslak PR var.</string>
+    <string name="github_stack_closed_blocker">Alt katmanlarda kapalı PR var.</string>
+    <string name="github_stack_missing_sha_blocker">Yığını birleştirmeden önce head commitlerini yüklemek için yenileyin.</string>
+    <string name="github_linked_pull_requests">Bağlı çekme istekleri</string>
+    <string name="github_unlink_from_thread">Konudan bağlantıyı kes</string>
 </resources>

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ChevronDown,
@@ -12,8 +12,17 @@ import {
 } from "lucide-react";
 import { Button, ButtonGroup, Dropdown, Label, Modal, Separator } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { GitBranchInfo, GitStatusResult, PrCreateMode, Project } from "@/shared/contracts";
+import type {
+  GitBranchInfo,
+  GitStatusResult,
+  PrCreateMode,
+  Project,
+  PullRequestSummary,
+  ThreadPullRequestLink,
+} from "@/shared/contracts";
 import { branchNameFromRemoteRef } from "@/shared/gitUtils";
+import { readBridge } from "@/renderer/bridge";
+import { useAppStore } from "@/renderer/state/appStore";
 import { findExperimentByWorktree } from "@/renderer/state/experimentStore";
 import { gitReviewActionStoreKey } from "@/renderer/state/gitReviewActionStore";
 import { useGitStore } from "@/renderer/state/gitStore";
@@ -29,6 +38,8 @@ import {
   useSourceBranch,
 } from "@/renderer/state/gitSelectors";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { linkThreadPullRequest, unlinkThreadPullRequest } from "@/renderer/actions/threadPrActions";
+import { reviewClient } from "@/renderer/utils/forgeReviews";
 import { PixelLoader, SidebarButton } from "@/renderer/components/common";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { isPrActive } from "@/renderer/utils/prStatus";
@@ -49,6 +60,8 @@ import { useConflictResolver, type ConflictResolverLaunchInput } from "./parts/u
 import { ConflictResolutionActions } from "./parts/ConflictResolutionActions";
 import { CommitSyncPanel } from "./parts/CommitSyncPanel";
 import { PrSection } from "./parts/PrSection";
+import { ThreadPrListSection } from "./parts/ThreadPrListSection";
+import { LinkPrModal } from "./parts/LinkPrModal";
 import { GithubPollingNotice } from "@/renderer/components/common/GithubPollingNotice";
 import { CreatePrModal } from "./parts/CreatePrModal";
 import { ActionPhaseLabel } from "./parts/ActionPhaseLabel";
@@ -56,6 +69,7 @@ import { GitReviewSection } from "./parts/GitReviewSection";
 import { GitReviewPadXProvider } from "./gitReviewPadXContext";
 
 const EMPTY_BRANCHES: readonly GitBranchInfo[] = [];
+const EMPTY_PULL_REQUESTS: readonly PullRequestSummary[] = [];
 
 export function GitReviewSidebar(props: {
   project: Project;
@@ -81,6 +95,8 @@ export function GitReviewSidebar(props: {
   /** Override conflict-agent launch for remote/mobile shells that cannot queue
    * local renderer threads directly. */
   onLaunchConflictResolverThread?: ((input: ConflictResolverLaunchInput) => void) | undefined;
+  /** Optional explicit thread id for linked pull-request actions. */
+  threadId?: string | undefined;
 }) {
   const {
     project,
@@ -101,6 +117,7 @@ export function GitReviewSidebar(props: {
     wrapLines = false,
     hideFooterNav = false,
     onLaunchConflictResolverThread,
+    threadId,
   } = props;
   const { t } = useLingui();
   const storeKey = gitReviewActionStoreKey(project.id, statusKey);
@@ -127,6 +144,58 @@ export function GitReviewSidebar(props: {
   const effectiveBranch = worktreeBranch ?? gitStatus?.branch;
   const effectivePrKey =
     worktreePath ?? (gitStatus?.branch ? buildBranchPrKey(project.id) : undefined);
+  const activeThread = useAppStore((s) => {
+    const explicitThread = threadId ? s.threads.find((item) => item.id === threadId) : undefined;
+    if (
+      explicitThread &&
+      explicitThread.projectId === project.id &&
+      explicitThread.worktreePath === worktreePath
+    ) {
+      return explicitThread;
+    }
+    if (s.view.kind === "thread") {
+      const focused =
+        s.focusedPaneId && s.view.panes.includes(s.focusedPaneId)
+          ? s.focusedPaneId
+          : s.view.panes[0];
+      const focusedThread = focused ? s.threads.find((item) => item.id === focused) : undefined;
+      if (
+        focusedThread &&
+        focusedThread.projectId === project.id &&
+        focusedThread.worktreePath === worktreePath
+      ) {
+        return focusedThread;
+      }
+    }
+    if (worktreePath) {
+      return s.threads.find(
+        (item) =>
+          !item.archived && item.projectId === project.id && item.worktreePath === worktreePath,
+      );
+    }
+    return undefined;
+  });
+  const activePrSource = useGitStore((s) =>
+    effectivePrKey ? s.prData[effectivePrKey]?.source : undefined,
+  );
+  const [linkPrModalOpen, setLinkPrModalOpen] = useState(false);
+  const [availablePullRequests, setAvailablePullRequests] =
+    useState<readonly PullRequestSummary[]>(EMPTY_PULL_REQUESTS);
+  useEffect(() => {
+    if (!linkPrModalOpen || !supportsReviews || !ghAvailable) return;
+    let cancelled = false;
+    void readBridge()
+      .forgeListPullRequestsInState({ projectLocation: project.location, state: "all" })
+      .then((res) => {
+        if (!cancelled) setAvailablePullRequests(res.pullRequests);
+      })
+      .catch(() => {
+        if (!cancelled) setAvailablePullRequests(EMPTY_PULL_REQUESTS);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ghAvailable, linkPrModalOpen, project.location, supportsReviews]);
   const hasPr = useHasPr(effectivePrKey);
   const prNumber = usePrNumber(effectivePrKey);
   const prState = usePrState(effectivePrKey);
@@ -188,6 +257,8 @@ export function GitReviewSidebar(props: {
     handleCreatePr,
     handleCommitAndCreatePr,
     handleMergePr,
+    handleEnqueuePr,
+    handleDequeuePr,
     handleClosePr,
     handleMarkPrReady,
     handleUpdatePrBranch,
@@ -207,6 +278,7 @@ export function GitReviewSidebar(props: {
     effectivePrKey,
     sourceBranch,
     defaultPrTargetBranch,
+    ...(activeThread ? { threadId: activeThread.id } : {}),
   });
 
   const { canResolveWithAgent, handleResolveWithAgent } = useConflictResolver({
@@ -555,27 +627,101 @@ export function GitReviewSidebar(props: {
           )}
 
           <GithubPollingNotice project={project} onRecovered={onRefresh} />
-          {showPrSection && ghAvailable && hasPr && effectivePrKey && (
-            <PrSection
-              prKey={effectivePrKey}
-              projectId={project.id}
-              worktreePath={worktreePath}
-              prLoading={prLoading}
-              pendingAction={prPendingAction}
-              handleMergePr={handleMergePr}
-              handleClosePr={handleClosePr}
-              handleMarkPrReady={handleMarkPrReady}
-              handleUpdatePrBranch={handleUpdatePrBranch}
-              onRefreshPr={handleRefreshPr}
-              isRefreshingPr={isRefreshingPr}
-              {...(initialPrWatch
-                ? {
-                    initialWatch: initialPrWatch.watch,
-                    onInitialWatchUsed: clearCreatedPrWatch,
-                  }
-                : {})}
-            />
-          )}
+          {(() => {
+            const showLinkedPrList = Boolean(
+              activeThread &&
+              (activeThread.pullRequests?.length ?? 0) > 0 &&
+              !(
+                activeThread.pullRequests!.length === 1 &&
+                showPrSection &&
+                ghAvailable &&
+                hasPr &&
+                prNumber !== undefined &&
+                activeThread.pullRequests![0]!.number === prNumber
+              ),
+            );
+            return (
+              <>
+                {showLinkedPrList && activeThread ? (
+                  <ThreadPrListSection
+                    projectId={project.id}
+                    worktreePath={worktreePath}
+                    pullRequests={activeThread.pullRequests!}
+                    activePrNumber={showPrSection && ghAvailable && hasPr ? prNumber : undefined}
+                    onLinkPr={
+                      supportsReviews && ghAvailable ? () => setLinkPrModalOpen(true) : undefined
+                    }
+                    supportsMergeQueue={
+                      activePrSource?.capabilities.mergeQueue ??
+                      activeThread.pullRequests?.some(
+                        (item) => item.isInMergeQueue || item.mergeQueue !== undefined,
+                      )
+                    }
+                    onUnlink={async (link: ThreadPullRequestLink) => {
+                      await unlinkThreadPullRequest({
+                        threadId: activeThread.id,
+                        projectId: link.projectId,
+                        repository: link.repository,
+                        prNumber: link.number,
+                      });
+                    }}
+                    onEnqueue={async (link: ThreadPullRequestLink) => {
+                      await reviewClient(activePrSource).enqueue({
+                        projectLocation: project.location,
+                        prNumber: link.number,
+                      });
+                      onRefresh();
+                    }}
+                    onDequeue={async (link: ThreadPullRequestLink) => {
+                      await reviewClient(activePrSource).dequeue({
+                        projectLocation: project.location,
+                        prNumber: link.number,
+                      });
+                      onRefresh();
+                    }}
+                  />
+                ) : null}
+
+                {showPrSection && ghAvailable && hasPr && effectivePrKey && (
+                  <PrSection
+                    prKey={effectivePrKey}
+                    projectId={project.id}
+                    worktreePath={worktreePath}
+                    prLoading={prLoading}
+                    pendingAction={prPendingAction}
+                    handleMergePr={handleMergePr}
+                    handleEnqueuePr={handleEnqueuePr}
+                    handleDequeuePr={handleDequeuePr}
+                    handleClosePr={handleClosePr}
+                    handleMarkPrReady={handleMarkPrReady}
+                    handleUpdatePrBranch={handleUpdatePrBranch}
+                    onRefreshPr={handleRefreshPr}
+                    isRefreshingPr={isRefreshingPr}
+                    {...(initialPrWatch
+                      ? {
+                          initialWatch: initialPrWatch.watch,
+                          onInitialWatchUsed: clearCreatedPrWatch,
+                        }
+                      : {})}
+                  />
+                )}
+
+                {activeThread && supportsReviews && ghAvailable && !showLinkedPrList && (
+                  <GitReviewSection>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px] text-muted hover:text-foreground"
+                      onPress={() => setLinkPrModalOpen(true)}
+                    >
+                      <Link2 className="size-3" />
+                      <Trans>Link PR…</Trans>
+                    </Button>
+                  </GitReviewSection>
+                )}
+              </>
+            );
+          })()}
 
           {showCreatePrButton && (
             <GitReviewSection>
@@ -608,6 +754,7 @@ export function GitReviewSidebar(props: {
                         // item's id mutates between renders, so the alt mode is
                         // resolved here rather than baked into the id.
                         if (key === "pr-mode") selectPrMode(altPrMode);
+                        else if (key === "link-pr") setLinkPrModalOpen(true);
                         else if (key === "merge-only") void handleMergeOnly();
                         else if (key === "merge-and-remove") void handleMergeAndRemove();
                       }}
@@ -616,6 +763,14 @@ export function GitReviewSidebar(props: {
                         <GitPullRequest className="size-3.5" />
                         <Label>{altPrModeLabel}</Label>
                       </Dropdown.Item>
+                      {activeThread ? (
+                        <Dropdown.Item id="link-pr" textValue={t`Link PR…`}>
+                          <Link2 className="size-3.5" />
+                          <Label>
+                            <Trans>Link PR…</Trans>
+                          </Label>
+                        </Dropdown.Item>
+                      ) : null}
                       {showMergeActions ? (
                         <>
                           <Separator />
@@ -641,6 +796,20 @@ export function GitReviewSidebar(props: {
                 </Dropdown>
               </ButtonGroup>
             </GitReviewSection>
+          )}
+
+          {activeThread && linkPrModalOpen && (
+            <LinkPrModal
+              isOpen={linkPrModalOpen}
+              onOpenChange={setLinkPrModalOpen}
+              project={project}
+              repository={activePrSource?.repository}
+              availablePullRequests={availablePullRequests}
+              linkedNumbers={new Set((activeThread.pullRequests ?? []).map((item) => item.number))}
+              onLink={async (link) => {
+                await linkThreadPullRequest(activeThread.id, link, { force: true });
+              }}
+            />
           )}
 
           <CreatePrModal

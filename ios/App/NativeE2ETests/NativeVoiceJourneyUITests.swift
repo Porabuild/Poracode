@@ -25,7 +25,8 @@ extension NativeFamilyJourneyUITests {
     if combined.exists {
       let summary = combined.value as? String ?? ""
       XCTAssertTrue(summary.contains("128K"))
-      XCTAssertTrue(summary.contains("Ask When Needed"), "Narrow visuals retain the complete accessible selection")
+      // a913ac2646: a new draft starts on Trusted unless all permission modes are shown.
+      XCTAssertTrue(summary.contains("Trusted"), "Narrow visuals retain the complete accessible selection")
       XCTAssertFalse(summary.contains("Fast"), "Disabled Fast stays out of the summary")
       XCTAssertFalse(summary.contains("Work"), "The ordinary mode stays out of the summary")
       XCTAssertFalse(summary.contains("Plan"), "Plan appears only when enabled")
@@ -34,7 +35,7 @@ extension NativeFamilyJourneyUITests {
       XCTAssertLessThanOrEqual(detail.frame.height, 17, "The secondary caption must remain a single line")
     } else {
       try assertRenderedText("128K")
-      try assertRenderedText("Ask When Needed")
+      try assertRenderedText("Trusted")
     }
     let addButton = app.buttons["native-e2e.new-thread-add"]
     let microphone = app.buttons["native-e2e.voice.start"]

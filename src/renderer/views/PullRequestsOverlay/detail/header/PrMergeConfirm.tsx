@@ -26,19 +26,31 @@ export function PrMergeConfirm(props: {
   const { flow } = props;
   const Heading = props.heading ?? "p";
   const { isBlocked, isSoftBlock, canBypass, blockReason, mergeMethods } = flow.readiness;
+  const willEnqueue = flow.isMergeQueueEnabled && flow.supportsMergeQueue && !flow.bypass;
   return (
     <div className="space-y-3 p-3">
       {props.showMethod === false ? null : (
         <Heading className="text-xs font-medium text-foreground">
-          <MergeMethodLabel method={flow.selected} />
+          {willEnqueue ? (
+            <Trans>Add to merge queue</Trans>
+          ) : (
+            <MergeMethodLabel method={flow.selected} />
+          )}
         </Heading>
       )}
       <p className="text-xs text-muted">
-        <Trans>
-          The review's changes are merged into its base branch. This cannot be undone here.
-        </Trans>
+        {willEnqueue ? (
+          <Trans>
+            Adds this pull request to the merge queue so checks run against the latest base branch
+            before merging.
+          </Trans>
+        ) : (
+          <Trans>
+            The review's changes are merged into its base branch. This cannot be undone here.
+          </Trans>
+        )}
       </p>
-      {isBlocked ? (
+      {isBlocked && (!willEnqueue || canBypass) ? (
         <div className={`space-y-1.5 text-xs ${isSoftBlock ? "text-warning" : "text-danger"}`}>
           {blockReason ? <p>{blockReason}</p> : null}
           {canBypass ? (
@@ -61,10 +73,14 @@ export function PrMergeConfirm(props: {
         <Button
           size="sm"
           variant="primary"
-          isDisabled={flow.disabled || !mergeMethods.includes(flow.selected)}
+          isDisabled={
+            willEnqueue
+              ? flow.enqueueDisabled || flow.busy
+              : flow.disabled || !mergeMethods.includes(flow.selected)
+          }
           onPress={flow.confirm}
         >
-          <Trans>Confirm merge</Trans>
+          {willEnqueue ? <Trans>Add to merge queue</Trans> : <Trans>Confirm merge</Trans>}
         </Button>
       </div>
     </div>

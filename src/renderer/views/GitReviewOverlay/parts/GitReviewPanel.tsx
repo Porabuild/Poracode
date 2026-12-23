@@ -56,6 +56,7 @@ export function GitReviewPanel(props: {
   hideToolbar?: boolean;
   touchMode?: boolean;
   compactHeaderActions?: boolean;
+  threadId?: string | undefined;
 }) {
   const {
     project,
@@ -71,6 +72,7 @@ export function GitReviewPanel(props: {
     hideToolbar,
     touchMode,
     compactHeaderActions,
+    threadId,
   } = props;
   const { t } = useLingui();
   const threadRemoveAction = useSharedSettings((s) => s.threadRemoveAction);
@@ -213,6 +215,7 @@ export function GitReviewPanel(props: {
       statusKey={statusKey}
       mode="panel"
       wrapLines={wrapLines}
+      {...(threadId ? { threadId } : {})}
     />
   );
 

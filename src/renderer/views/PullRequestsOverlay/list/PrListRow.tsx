@@ -1,18 +1,11 @@
-import {
-  CircleCheck,
-  CircleDot,
-  CircleX,
-  Eye,
-  GitMerge,
-  GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft,
-} from "lucide-react";
+import { CircleCheck, CircleDot, CircleX, Eye } from "lucide-react";
 import { Tooltip } from "@heroui/react";
-import { useLingui } from "@lingui/react/macro";
+import { Trans, useLingui } from "@lingui/react/macro";
 import { RelativeTime } from "@/renderer/components/common/RelativeTime";
+import { PrStateIcon as SharedPrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { sidebarRowClass } from "@/renderer/components/common/SidebarButton";
-import { getPrStatusTone, PR_TONE_TEXT_CLASS } from "@/renderer/utils/prStatus";
+import { getPrStatusTone } from "@/renderer/utils/prStatus";
+import { PrStackPill } from "../detail/PrStackPill";
 import { PrAvatar } from "../parts/PrAvatar";
 import { PrLabelChip } from "../parts/PrLabelChip";
 import type { PullRequestEntry } from "./prListModel";
@@ -22,12 +15,25 @@ export function PrStateIcon(props: {
   className?: string;
 }) {
   const { entry: pr } = props;
-  const tone = PR_TONE_TEXT_CLASS[getPrStatusTone(pr.state, pr.checksStatus, pr)];
-  const className = `size-3.5 shrink-0 ${tone} ${props.className ?? ""}`;
-  if (pr.state === "merged") return <GitMerge className={className} aria-hidden />;
-  if (pr.state === "closed") return <GitPullRequestClosed className={className} aria-hidden />;
-  if (pr.isDraft) return <GitPullRequestDraft className={className} aria-hidden />;
-  return <GitPullRequest className={className} aria-hidden />;
+  return (
+    <SharedPrStateIcon
+      state={pr.state}
+      isDraft={pr.isDraft}
+      isInMergeQueue={pr.isInMergeQueue}
+      tone={getPrStatusTone(
+        pr.state,
+        pr.checksStatus,
+        {
+          reviewDecision: pr.reviewDecision,
+          mergeable: pr.mergeable,
+          mergeStateStatus: pr.mergeStateStatus,
+        },
+        pr.isInMergeQueue,
+      )}
+      size={14}
+      className={props.className}
+    />
+  );
 }
 
 function ChecksIcon(props: { status: string | undefined }) {
@@ -56,10 +62,13 @@ export function PrListRow(props: {
   entry: PullRequestEntry;
   selected: boolean;
   showRepository: boolean;
+  stackPosition?: { position: number; size: number } | undefined;
   onOpen: () => void;
 }) {
   const { t } = useLingui();
   const { summary } = props.entry;
+  const isQueued = Boolean(summary.pr.isInMergeQueue && summary.pr.state === "open");
+  const queuePos = summary.pr.mergeQueue?.position;
   const sharedClass = sidebarRowClass({ size: "xs", density: "compact" }).replace(
     "items-center",
     "items-start",
@@ -133,9 +142,26 @@ export function PrListRow(props: {
                 />
               </span>
             </span>
-            {summary.labels && summary.labels.length > 0 ? (
-              <span className="flex min-w-0 flex-wrap gap-1 pt-0.5">
-                {summary.labels.map((label) => (
+            {isQueued ||
+            (props.stackPosition && props.stackPosition.size > 1) ||
+            (summary.labels && summary.labels.length > 0) ? (
+              <span className="flex min-w-0 flex-wrap items-center gap-1 pt-0.5">
+                {isQueued ? (
+                  <span className="inline-flex h-4 shrink-0 items-center gap-0.5 rounded-2xl border border-warning/25 bg-warning/12 px-1.5 text-[10px] font-medium leading-none text-warning tabular-nums">
+                    {queuePos && queuePos > 0 ? (
+                      <Trans>Queued #{queuePos}</Trans>
+                    ) : (
+                      <Trans>Queued</Trans>
+                    )}
+                  </span>
+                ) : null}
+                {props.stackPosition && props.stackPosition.size > 1 ? (
+                  <PrStackPill
+                    position={props.stackPosition.position}
+                    size={props.stackPosition.size}
+                  />
+                ) : null}
+                {summary.labels?.map((label) => (
                   <PrLabelChip key={label.name} label={label} size="xs" />
                 ))}
               </span>

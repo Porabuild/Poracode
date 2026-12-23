@@ -33,8 +33,8 @@ impl ForgeService {
                 .insert("Content-Type".to_owned(), "application/json".to_owned());
             request.body = Some(body.to_string());
         } else if matches!(method, "POST" | "PUT" | "PATCH") {
-            // Without a body the client would send an empty chunked one, which
-            // some servers and proxies refuse.
+            // Without one the client sends an empty chunked body, which some
+            // servers refuse. This sends `Content-Length: 0`.
             request.body = Some(String::new());
         }
         let raw = self.send(&repo.place, request)?;

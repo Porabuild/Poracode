@@ -112,6 +112,13 @@ export function makeTestActions(
     pendingAction: null,
     isRefreshing: false,
     handleMergePr: vi.fn<UsePrWriteActionsResult["handleMergePr"]>(() => Promise.resolve()),
+    handleEnqueuePr: vi.fn<UsePrWriteActionsResult["handleEnqueuePr"]>(() => Promise.resolve()),
+    handleDequeuePr: vi.fn<UsePrWriteActionsResult["handleDequeuePr"]>(() => Promise.resolve()),
+    handleLinkPrStack: vi.fn<UsePrWriteActionsResult["handleLinkPrStack"]>(() => Promise.resolve()),
+    handleRestackPr: vi.fn<UsePrWriteActionsResult["handleRestackPr"]>(() => Promise.resolve()),
+    handleMergePrStack: vi.fn<UsePrWriteActionsResult["handleMergePrStack"]>(() =>
+      Promise.resolve(),
+    ),
     handleClosePr: vi.fn<UsePrWriteActionsResult["handleClosePr"]>(() => Promise.resolve()),
     handleMarkPrReady: vi.fn<UsePrWriteActionsResult["handleMarkPrReady"]>(() => Promise.resolve()),
     handleReopenPr: vi.fn<UsePrWriteActionsResult["handleReopenPr"]>(() => Promise.resolve()),

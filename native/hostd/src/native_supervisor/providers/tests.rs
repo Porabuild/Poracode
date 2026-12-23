@@ -2264,6 +2264,7 @@ mod codex_app_server;
 mod commandcode_steps;
 mod gemini_env;
 mod muse_msp;
+mod opencode_transcript;
 mod pi_session;
 
 #[cfg(unix)]

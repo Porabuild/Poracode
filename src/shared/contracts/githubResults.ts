@@ -40,6 +40,49 @@ export const prAuthorSchema = z.object({
   avatarUrl: z.string().optional(),
 });
 
+export const prMergeQueueEntrySchema = z.object({
+  // Open string so native decoders accept future host merge-queue states.
+  state: z.string().min(1).max(64),
+  position: safeNonNegInt.optional(),
+  estimatedTimeToMerge: safeNonNegInt.optional(),
+});
+
+export const prMergeQueueRemovalSchema = z.object({
+  id: z.string().min(1),
+  removedAt: z.string(),
+  reason: z.string().nullable().optional(),
+});
+
+export const prStackLayerSchema = z.object({
+  number: safePosInt,
+  headBranch: z.string().min(1),
+  baseBranch: z.string().min(1).optional(),
+  headSha: z.string().optional(),
+  title: z.string().optional(),
+  state: prStateSchema,
+  isDraft: z.boolean().optional(),
+  isInMergeQueue: z.boolean().optional(),
+  url: z.string().optional(),
+});
+
+export const prStackInfoSchema = z.object({
+  // Open string ("native" | "derived") for forward compatibility.
+  kind: z.string().min(1).max(32),
+  number: safePosInt.optional(),
+  id: z.string().min(1).optional(),
+  url: z.string().optional(),
+  base: z.string().min(1),
+  layers: z.array(prStackLayerSchema),
+});
+
+export const prStackMembershipSchema = z.object({
+  kind: z.string().min(1).max(32),
+  number: safePosInt.optional(),
+  position: safePosInt,
+  size: safePosInt,
+  base: z.string().min(1),
+});
+
 export const prDataSchema = z.object({
   source: forgeRepositorySchema.optional(),
   number: safePosInt,
@@ -55,6 +98,10 @@ export const prDataSchema = z.object({
   mergeable: prMergeableSchema.optional(),
   mergeStateStatus: prMergeStateStatusSchema.optional(),
   viewerDidAuthor: z.boolean().optional(),
+  isMergeQueueEnabled: z.boolean().optional(),
+  isInMergeQueue: z.boolean().optional(),
+  mergeQueue: prMergeQueueEntrySchema.optional(),
+  stack: prStackMembershipSchema.optional(),
   updatedAt: z.string(),
 });
 
@@ -156,6 +203,11 @@ export const prDetailsSchema = z.object({
   requestedReviewers: z.array(prReviewerSchema).optional(),
   timeline: z.array(prTimelineEventSchema).optional(),
   reactions: z.array(prReactionSchema).optional(),
+  isMergeQueueEnabled: z.boolean().optional(),
+  isInMergeQueue: z.boolean().optional(),
+  mergeQueue: prMergeQueueEntrySchema.optional(),
+  mergeQueueRemoval: prMergeQueueRemovalSchema.optional(),
+  stack: prStackInfoSchema.optional(),
 });
 
 export const ghCheckAvailableResultSchema = z.object({
@@ -312,6 +364,9 @@ export const ghGetPrDetailsResultSchema = z.object({
   details: prDetailsSchema,
   isMergeQueueEnabled: z.boolean().optional(),
   isInMergeQueue: z.boolean().optional(),
+  mergeQueue: prMergeQueueEntrySchema.optional(),
+  mergeQueueRemoval: prMergeQueueRemovalSchema.optional(),
+  stack: prStackInfoSchema.optional(),
   pr: prDataSchema.optional(),
 });
 

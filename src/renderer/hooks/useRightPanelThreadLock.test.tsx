@@ -103,6 +103,7 @@ describe("useRightPanelThreadLock", () => {
     expect(usePanelStore.getState().gitReviewContext).toEqual({
       projectId: "project-b",
       worktreePath: threadB.worktreePath,
+      originComposerId: "thread-b",
     });
     expect(usePanelStore.getState().rightPanelTab).toBe("git");
   });
@@ -143,6 +144,7 @@ describe("useRightPanelThreadLock", () => {
     expect(usePanelStore.getState().gitReviewContext).toEqual({
       projectId: "project-b",
       worktreePath: threadB.worktreePath,
+      originComposerId: "thread-b",
     });
   });
 

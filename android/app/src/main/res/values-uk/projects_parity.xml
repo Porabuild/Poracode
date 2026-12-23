@@ -57,4 +57,5 @@
     <string name="workspace_pr_search_placeholder">Фільтрувати pull request…</string>
     <string name="workspace_workflow_pin">Закріпити процес</string>
     <string name="workspace_workflow_unpin">Відкріпити процес</string>
+    <string name="workspace_pr_filter_queued">У черзі</string>
 </resources>

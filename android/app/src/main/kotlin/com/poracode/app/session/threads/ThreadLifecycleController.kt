@@ -13,7 +13,7 @@ import kotlinx.coroutines.sync.withLock
 
 enum class ThreadLifecycleOperation {
     Start, PrepareWorktree, Relaunch, Group, Rename, Acknowledge, Done, Starred, Worktree,
-    DeleteWorktreeGroup, Archive, Unarchive, Delete,
+    DeleteWorktreeGroup, Archive, Unarchive, Delete, LinkPullRequest, UnlinkPullRequest,
 }
 
 data class ThreadLifecycleControllerState(
@@ -133,6 +133,8 @@ private fun operationFor(command: ThreadLifecycleCommand): ThreadLifecycleOperat
     is ThreadLifecycleCommand.Archive -> ThreadLifecycleOperation.Archive
     is ThreadLifecycleCommand.Unarchive -> ThreadLifecycleOperation.Unarchive
     is ThreadLifecycleCommand.Delete -> ThreadLifecycleOperation.Delete
+    is ThreadLifecycleCommand.LinkPullRequest -> ThreadLifecycleOperation.LinkPullRequest
+    is ThreadLifecycleCommand.UnlinkPullRequest -> ThreadLifecycleOperation.UnlinkPullRequest
 }
 
 private fun ThreadLifecycleCommand.requiresConfirmation(): Boolean = when (this) {

@@ -11,7 +11,7 @@ enum PullRequestReviewSection: String, CaseIterable, Identifiable {
 }
 
 struct PullRequestReviewPageView: View {
-  @Environment(\.openURL) private var openURL
+  @Environment(\.openURL) var openURL
 
   let context: GitHubControllerContext?
   let route: PullRequestReviewRoute
@@ -19,16 +19,17 @@ struct PullRequestReviewPageView: View {
   @Bindable var mutations: GitHubPullRequestMutationController
   @Bindable var forge: ForgeReviewController
   let guideWriters: [AgentStatusRecord]
-  private let forgeSource: GitHubDocument?
+  let forgeSource: GitHubDocument?
 
   @State private var section = PullRequestReviewSection.overview
   @State private var guideDraft = PullRequestGuideDraft()
-  @State private var sheet: PullRequestReviewSheet?
-  @State private var metadataSheet: PullRequestMetadataSheet?
-  @State private var presentedState: String?
-  @State private var presentedAsDraft: Bool
-  @State private var pendingForgeRequest: GitHubOperationRequest?
-  @State private var dismissedFailure: GitHubOperationsFailure?
+  @State var activeNumber: Int64
+  @State var sheet: PullRequestReviewSheet?
+  @State var metadataSheet: PullRequestMetadataSheet?
+  @State var presentedState: String?
+  @State var presentedAsDraft: Bool
+  @State var pendingForgeRequest: GitHubOperationRequest?
+  @State var dismissedFailure: GitHubOperationsFailure?
 
   init(
     context: GitHubControllerContext?,
@@ -47,11 +48,12 @@ struct PullRequestReviewPageView: View {
     forgeSource = route.forgeSourceData.flatMap { data in
       (try? JSONDecoder().decode(GitHubJSONValue.self, from: data)).map(GitHubDocument.init(value:))
     }
+    _activeNumber = State(initialValue: route.number)
     _presentedState = State(initialValue: route.state)
     _presentedAsDraft = State(initialValue: route.isDraft)
   }
 
-  private var details: PullRequestReviewDetails? {
+  var details: PullRequestReviewDetails? {
     PullRequestReviewProjection.details(isScoped ? forgeDocuments[.forgeGetPrDetails] : controller.documents[.ghGetPrDetails])
   }
 
@@ -67,17 +69,17 @@ struct PullRequestReviewPageView: View {
     PullRequestReviewProjection.conversation(isScoped ? forgeDocuments[.forgeGetPrReviewComments] : controller.documents[.ghGetPrReviewComments])
   }
 
-  private var isScoped: Bool { route.forgeSourceData != nil }
-  private var forgeTarget: ForgeReviewTarget? {
+  var isScoped: Bool { route.forgeSourceData != nil }
+  var forgeTarget: ForgeReviewTarget? {
     guard let target = forge.reviewTarget, target.lease == context?.lease,
-      target.number == route.number, target.source == forgeSource
+      target.number == activeNumber, target.source == forgeSource
     else { return nil }
     return target
   }
   private var forgeDocuments: [ForgeReviewOperation: GitHubDocument] {
     forgeTarget != nil ? forge.documents : [:]
   }
-  private var isLoading: Bool { isScoped ? forge.loading : controller.loadState.isLoading }
+  var isLoading: Bool { isScoped ? forge.loading : controller.loadState.isLoading }
   private var failure: GitHubOperationsFailure? { isScoped ? forge.failure : controller.failure }
   private var sections: [PullRequestReviewSection] {
     PullRequestReviewSection.allCases.filter {
@@ -106,8 +108,9 @@ struct PullRequestReviewPageView: View {
         PullRequestReviewActionSheet(
           sheet: sheet,
           location: context?.lease.location,
-          pullRequestNumber: route.number,
+          pullRequestNumber: activeNumber,
           capabilities: isScoped ? forge.capabilities : nil,
+          isMergeQueueEnabled: details?.isMergeQueueEnabled ?? false,
           failure: activeFailure,
           submit: submit
         )
@@ -186,7 +189,54 @@ struct PullRequestReviewPageView: View {
     } else {
       switch section {
       case .overview:
-        PullRequestOverviewView(details: details, route: route)
+        PullRequestOverviewView(
+          details: details,
+          route: route,
+          currentPrNumber: activeNumber,
+          stack: activeStack,
+          supportsStacks: isScoped && forge.offers("stacks"),
+          supportsStackActions: isScoped && forge.offers("stackActions"),
+          canMutate: isScoped && forge.canMutate,
+          onSelectPr: isScoped
+            ? { number in
+                guard number != activeNumber else { return }
+                if let layer = activeStack?.layers.first(where: { $0.number == number }) {
+                  presentedState = layer.state
+                  presentedAsDraft = layer.isDraft
+                } else {
+                  presentedState = nil
+                  presentedAsDraft = false
+                }
+                activeNumber = number
+              }
+            : nil,
+          onLinkStack: isScoped
+            ? {
+                let target = forgeTarget
+                Task { await forge.linkPrStack(expectedTarget: target) }
+              }
+            : nil,
+          onRestack: isScoped
+            ? { pins in
+                let target = forgeTarget
+                Task { await forge.restackPr(expectedLayers: pins, expectedTarget: target) }
+              }
+            : nil,
+          onMergeStack: isScoped
+            ? { pins, stackNumber in
+                let target = forgeTarget
+                let method = forge.capabilities["mergeMethods"]?.arrayValue?.first?.stringValue ?? "squash"
+                Task {
+                  await forge.mergePrStack(
+                    expectedLayers: pins,
+                    method: method,
+                    stackNumber: stackNumber,
+                    expectedTarget: target
+                  )
+                }
+              }
+            : nil
+        )
       case .files:
         PullRequestFilesView(files: files, diff: diff, forge: isScoped ? forge : nil)
       case .checks:
@@ -212,145 +262,8 @@ struct PullRequestReviewPageView: View {
     }
   }
 
-  @ToolbarContentBuilder
-  private var toolbarContent: some ToolbarContent {
-    ToolbarItem(placement: .topBarTrailing) {
-      Menu {
-        Button(PullRequestsStrings.refresh, systemImage: "arrow.clockwise") {
-          Task { await load() }
-        }
-        .disabled(context?.isUsable != true || isLoading)
-
-        Divider()
-
-        Group {
-        Button {
-          sheet = .review
-        } label: {
-          Label(
-            GitHubOperationsStrings.action(.ghSubmitPrReview),
-            systemImage: "checkmark.bubble"
-          )
-        }
-        .disabled(isScoped && (forge.capabilities["reviewDecisions"]?.arrayValue?.isEmpty != false))
-        Button {
-          sheet = .comment
-        } label: {
-          Label(
-            GitHubOperationsStrings.action(.ghPostPrComment),
-            systemImage: "bubble.left"
-          )
-        }
-        Button {
-          submitDirect(
-            .ghUpdatePrBranch(
-              .init(
-                projectLocation: context?.lease.location ?? route.location,
-                prNumber: route.number,
-                rebase: isScoped && forge.capabilities["updateBranch"]?.boolValue != true
-              )
-            )
-          )
-        } label: {
-          Label(
-            GitHubOperationsStrings.action(.ghUpdatePrBranch),
-            systemImage: "arrow.triangle.2.circlepath"
-          )
-        }
-        .disabled(isScoped && forge.capabilities["updateBranch"]?.boolValue != true && forge.capabilities["rebaseBranch"]?.boolValue != true)
-
-        if presentedAsDraft {
-          Button {
-            submitDirect(prRequest(.ghMarkPrReady))
-          } label: {
-            Label(
-              GitHubOperationsStrings.action(.ghMarkPrReady),
-              systemImage: "checkmark.seal"
-            )
-          }
-        }
-
-        if isScoped, presentedState == "open", !presentedAsDraft, forge.offers("convertToDraft") {
-          Button {
-            Task {
-              if await forge.convertToDraft() {
-                presentedAsDraft = true
-                presentedState = "draft"
-              }
-            }
-          } label: {
-            Label(PullRequestsStrings.convertToDraft, systemImage: "pencil.circle")
-          }
-        }
-
-        if isScoped, presentedState == "open" || presentedState == "draft" {
-          if let target = forgeTarget, forge.offers("labels") {
-            Button {
-              metadataSheet = .labels(PullRequestLabelsDraft(target: target, current: details?.labels ?? []))
-            } label: {
-              Label(PullRequestsStrings.editLabels, systemImage: "tag")
-            }
-            .accessibilityIdentifier("native-e2e.pull-requests.open-labels")
-          }
-          if let target = forgeTarget, forge.offers("reviewRequests") {
-            Button {
-              metadataSheet = .reviewers(PullRequestReviewersDraft(target: target, requested: details?.requestedReviewers ?? []))
-            } label: {
-              Label(PullRequestsStrings.requestReview, systemImage: "person.crop.circle.badge.plus")
-            }
-            .accessibilityIdentifier("native-e2e.pull-requests.open-reviewers")
-          }
-        }
-
-        if presentedState == "open" || presentedState == "draft" {
-          Button {
-            sheet = .merge
-          } label: {
-            Label(
-              GitHubOperationsStrings.action(.ghMergePr),
-              systemImage: "arrow.triangle.merge"
-            )
-          }
-          .disabled(isScoped && (forge.capabilities["mergeMethods"]?.arrayValue?.isEmpty != false))
-          Button(role: .destructive) {
-            submitDirect(prRequest(.ghClosePr))
-          } label: {
-            Label(
-              GitHubOperationsStrings.action(.ghClosePr),
-              systemImage: "xmark.circle"
-            )
-          }
-        } else if presentedState == "closed" {
-          Button {
-            submitDirect(prRequest(.ghReopenPr))
-          } label: {
-            Label(
-              GitHubOperationsStrings.action(.ghReopenPr),
-              systemImage: "arrow.uturn.backward.circle"
-            )
-          }
-          .disabled(isScoped && forge.capabilities["reopen"]?.boolValue != true)
-        }
-        }
-        .disabled(presentedState == nil && details?.number != route.number)
-        .disabled(isScoped ? forgeTarget == nil || !forge.canMutate : context?.permits(.operate) != true || mutations.state.activeMutation != nil)
-
-        if let url = route.url.flatMap(URL.init(string:)) {
-          Divider()
-          Button {
-            openURL(url)
-          } label: {
-            Label(PullRequestsStrings.openExternally, systemImage: "safari")
-          }
-        }
-      } label: {
-        Label(PullRequestsStrings.actions, systemImage: "ellipsis")
-          .symbolRenderingMode(.monochrome)
-      }
-      .tint(.primary)
-      .accessibilityIdentifier("native-e2e.pull-requests.review-actions")
-      .disabled(context == nil)
-    }
+  private var activeStack: PullRequestStackInfo? {
+    PullRequestReviewProjection.stack(forgeDocuments[.forgeGetPrStack]) ?? details?.stack
   }
 
   private var mergedComments: [PullRequestReviewComment] {
@@ -364,7 +277,7 @@ struct PullRequestReviewPageView: View {
   private var loadIdentity: PullRequestReviewLoadIdentity {
     PullRequestReviewLoadIdentity(
       activation: GitHubOperationsActivationID(context),
-      number: route.number,
+      number: activeNumber,
       sourceData: route.forgeSourceData
     )
   }
@@ -375,23 +288,23 @@ struct PullRequestReviewPageView: View {
     } ?? GitHubOperationsStrings.confirm
   }
 
-  private func load() async {
+  func load() async {
     guard let context else { return }
     pendingForgeRequest = nil
     if let sourceData = route.forgeSourceData {
-      await forge.select(context: context, sourceData: sourceData, number: route.number)
+      await forge.select(context: context, sourceData: sourceData, number: activeNumber)
       return
     }
     controller.activate(context)
     mutations.activate(context)
     let value = GitHubPullRequestNumberRequest(
       projectLocation: context.lease.location,
-      prNumber: route.number
+      prNumber: activeNumber
     )
     await controller.load(.ghGetPrDetails(value))
     guard !Task.isCancelled, let document = controller.documents[.ghGetPrDetails] else { return }
     // A link has no list row to supply the initial action state.
-    if let summary = GitHubResultProjection.reviewSummary(document, number: route.number) {
+    if let summary = GitHubResultProjection.reviewSummary(document, number: activeNumber) {
       presentedState = summary.state
       presentedAsDraft = summary.isDraft
     }
@@ -403,83 +316,5 @@ struct PullRequestReviewPageView: View {
       guard !Task.isCancelled else { return }
       await controller.load(request)
     }
-  }
-
-  @discardableResult
-  private func submit(_ request: GitHubOperationRequest) async -> Bool {
-    dismissedFailure = nil
-    if isScoped {
-      if request.procedure.requiresConfirmation { pendingForgeRequest = request; return true }
-      return await submitScoped(request)
-    }
-    await mutations.submit(request)
-    if mutations.state.pendingConfirmation == nil, mutations.state.failure == nil {
-      applyMutationPresentation(request)
-      await load()
-    }
-    return mutations.state.failure == nil
-  }
-
-  @discardableResult
-  private func submitScoped(_ request: GitHubOperationRequest) async -> Bool {
-    guard let forgeTarget,
-      let envelope = try? JSONDecoder().decode(GitHubJSONValue.self, from: GitHubOperationsRemoteV3Contract.request(request)),
-      var fields = envelope.objectValue?["payload"]?.objectValue,
-      var operation = ForgeReviewOperation(rawValue: "forge" + request.procedure.rawValue.dropFirst(2))
-    else { return false }
-    if operation == .forgeMergePr, forge.capabilities["expectedHeadMerge"]?.boolValue == true {
-      guard let sha = forge.documents[.forgeGetPrDetails]?["pr"]?.objectValue?["headSha"]?.stringValue else { return false }
-      operation = .forgeMergePrAtHead
-      fields["expectedHeadSha"] = .string(sha)
-    }
-    let accepted = await forge.mutate(operation, fields: fields, expectedTarget: forgeTarget)
-    if accepted { applyMutationPresentation(request) }
-    return accepted
-  }
-
-  private func submitDirect(_ request: GitHubOperationRequest) {
-    Task { await submit(request) }
-  }
-
-  private func prRequest(_ procedure: GitHubProcedure) -> GitHubOperationRequest {
-    let value = GitHubPullRequestNumberRequest(
-      projectLocation: context?.lease.location ?? route.location,
-      prNumber: route.number
-    )
-    switch procedure {
-    case .ghClosePr: return .ghClosePr(value)
-    case .ghReopenPr: return .ghReopenPr(value)
-    case .ghMarkPrReady: return .ghMarkPrReady(value)
-    default: preconditionFailure("Unsupported direct pull request action")
-    }
-  }
-
-  private func applyMutationPresentation(_ request: GitHubOperationRequest) {
-    switch request {
-    case .ghClosePr:
-      presentedState = "closed"
-    case .ghReopenPr:
-      presentedState = "open"
-    case .ghMarkPrReady:
-      presentedAsDraft = false
-      presentedState = "open"
-    case .ghMergePr:
-      presentedState = "merged"
-    default:
-      break
-    }
-  }
-}
-
-private struct PullRequestReviewLoadIdentity: Hashable {
-  let activation: GitHubOperationsActivationID
-  let number: Int64
-  let sourceData: Data?
-}
-
-extension GitHubLoadState {
-  fileprivate var isLoading: Bool {
-    if case .loading = self { return true }
-    return false
   }
 }

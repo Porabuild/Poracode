@@ -454,7 +454,15 @@ function ProjectAuxiliaryPanelContent(props: {
   function handleOpenGit() {
     const scope = resolveNextProjectScope();
     if (!scope) return;
-    showGitReviewPanel(scope.projectId, scope.worktreePath);
+    const matchesCurrentThread =
+      currentThreadId !== null &&
+      currentThreadProjectId === scope.projectId &&
+      currentThreadWorktreePath === scope.worktreePath;
+    showGitReviewPanel(
+      scope.projectId,
+      scope.worktreePath,
+      matchesCurrentThread ? currentThreadId : undefined,
+    );
   }
 
   function handleOpenFiles() {

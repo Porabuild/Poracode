@@ -134,6 +134,7 @@ export const DATABASE_REGISTRY = [
   { version: 82, name: "cross-host thread read grants", rollback: "rollback-compatible" },
   { version: 83, name: "terminal generation boundaries", rollback: "rollback-compatible" },
   { version: 84, name: "terminal stream write-back ledger", rollback: "rollback-compatible" },
+  { version: 85, name: "thread pull request links", rollback: "rollback-compatible" },
 ] as const satisfies readonly DatabaseMigrationMetadata[];
 
 // Worktree link reconciliation refreshes existing path/branch columns from Git;

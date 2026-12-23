@@ -17,6 +17,7 @@ impl ReviewCall<'_> {
                 self.picked(&["prNumber", "query"]),
             )),
             "viewed_files" => Some(("forgeGetPrViewedFiles", self.picked(&number))),
+            "get_stack" => Some(("forgeGetPrStack", self.picked(&number))),
             "commit_diff" => {
                 let result =
                     self.forge("forgeGetPrCommitDiff", self.picked(&["prNumber", "commit"]))?;
@@ -76,6 +77,14 @@ impl ReviewCall<'_> {
                 "forgeSubmitPrReviewDraft",
                 &["decision", "body", "expectedHeadSha", "comments"],
             ),
+            "enqueue" => ("forgeEnqueuePr", &["expectedHeadSha"]),
+            "dequeue" => ("forgeDequeuePr", &[]),
+            "link_stack" => ("forgeLinkPrStack", &[]),
+            "restack" => ("forgeRestackPr", &["expectedLayers", "targetBaseBranch"]),
+            "merge_stack" => (
+                "forgeMergePrStack",
+                &["stackNumber", "expectedLayers", "method"],
+            ),
             other => return Err(format!("Unsupported review action: {other}")),
         };
         let mut payload = self.picked(fields);
@@ -83,6 +92,9 @@ impl ReviewCall<'_> {
         let done = self.forge(method, payload)?;
         if action == "set_file_viewed" {
             return Ok(json!({ "updated": true, "viewedFiles": done }));
+        }
+        if matches!(action, "link_stack" | "restack" | "merge_stack") {
+            return Ok(done);
         }
         Ok(self.with_pull_request(&self.pr_number(), json!({ "updated": true })))
     }

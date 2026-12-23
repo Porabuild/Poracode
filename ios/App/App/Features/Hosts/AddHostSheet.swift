@@ -28,11 +28,11 @@ struct AddHostSheet: View {
             if let pairingError {
               PoracodeNoticeBanner(
                 message: pairingError,
+                messageIdentifier: "native-e2e.add-host.error",
                 tone: .error,
                 onDismiss: { self.pairingError = nil }
               )
               .accessibilityLabel(OnboardingStrings.errorAccessibility(pairingError))
-              .accessibilityIdentifier("native-e2e.add-host.error")
               .id("add-host-error")
             }
             if let savedNotice {

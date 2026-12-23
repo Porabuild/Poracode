@@ -29,6 +29,7 @@ import {
 } from "./mcpServer";
 import { goalControlActionSchema, questionAnswerItemPayloadSchema } from "./runtimeEvent";
 import { turnClientContextSchema } from "./turnClientContext";
+import { threadPullRequestLinkSchema } from "./threadPullRequest";
 
 /** How thread status/attention is derived for terminal agents (supervisor → renderer). */
 export const threadStatusSourceSchema = z.enum(["cli_hook", "terminal_parse", "server"]);
@@ -104,6 +105,8 @@ export const threadSchema = z.object({
   worktreePath: z.string().optional(),
   worktreeBranch: z.string().optional(),
   prNumber: z.number().optional(),
+  /** All pull requests linked to this thread; omitted when empty. */
+  pullRequests: z.array(threadPullRequestLinkSchema).optional(),
   groupId: z.string().optional(),
   groupName: z.string().optional(),
   archived: z.boolean().default(false),
@@ -933,6 +936,19 @@ export const remoteThreadCommandSchema = z.discriminatedUnion("kind", [
       parentThreadId: true,
     })
     .extend({ kind: z.literal("create"), threadId: z.string().min(1) }),
+  z.object({
+    kind: z.literal("link-pull-request"),
+    threadId: z.string().min(1),
+    link: threadPullRequestLinkSchema,
+    force: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal("unlink-pull-request"),
+    threadId: z.string().min(1),
+    projectId: z.string().min(1),
+    repository: z.string().min(1),
+    prNumber: z.number().int().positive(),
+  }),
 ]);
 export type RemoteThreadCommand = z.infer<typeof remoteThreadCommandSchema>;
 

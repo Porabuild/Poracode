@@ -5106,6 +5106,246 @@
         }
       },
       {
+        "id": "forgeEnqueuePr",
+        "batch": "settings-integrations",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/GitHubOperations/ForgeReviewRemoteV3Contract.swift",
+              "ios/App/App/Transport/Projects/GitHubOperations/GitHubOperationsHTTPTransport.swift",
+              "ios/App/App/Transport/Projects/GitHubOperations/SelectedGitHubOperationsGateway.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/Projects/GitHubOperations/ForgeReviewController.swift",
+              "ios/App/App/Features/PullRequests/PullRequestReviewPageView.swift"
+            ],
+            "note": "Merge queue and stacked PR controls are wired; independent iOS device evidence is still required."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/forge/RemoteV3ForgeReviewContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/transport/ProjectWorkspaceRemoteApiClient.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/projects/GithubOperationsGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/session/projects/ForgeReviewController.kt",
+              "android/app/src/main/kotlin/com/poracode/app/ui/projects/workspace/GithubPullRequestDetailHost.kt"
+            ],
+            "note": "Merge queue and stacked PR controls are wired; independent Android device evidence is still required."
+          }
+        }
+      },
+      {
+        "id": "forgeDequeuePr",
+        "batch": "settings-integrations",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/GitHubOperations/ForgeReviewRemoteV3Contract.swift",
+              "ios/App/App/Transport/Projects/GitHubOperations/GitHubOperationsHTTPTransport.swift",
+              "ios/App/App/Transport/Projects/GitHubOperations/SelectedGitHubOperationsGateway.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/Projects/GitHubOperations/ForgeReviewController.swift",
+              "ios/App/App/Features/PullRequests/PullRequestReviewPageView.swift"
+            ],
+            "note": "Merge queue and stacked PR controls are wired; independent iOS device evidence is still required."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/forge/RemoteV3ForgeReviewContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/transport/ProjectWorkspaceRemoteApiClient.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/projects/GithubOperationsGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/session/projects/ForgeReviewController.kt",
+              "android/app/src/main/kotlin/com/poracode/app/ui/projects/workspace/GithubPullRequestDetailHost.kt"
+            ],
+            "note": "Merge queue and stacked PR controls are wired; independent Android device evidence is still required."
+          }
+        }
+      },
+      {
+        "id": "forgeGetPrStack",
+        "batch": "settings-integrations",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/GitHubOperations/ForgeReviewRemoteV3Contract.swift",
+              "ios/App/App/Transport/Projects/GitHubOperations/GitHubOperationsHTTPTransport.swift",
+              "ios/App/App/Transport/Projects/GitHubOperations/SelectedGitHubOperationsGateway.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/Projects/GitHubOperations/ForgeReviewController.swift",
+              "ios/App/App/Features/PullRequests/PullRequestReviewPageView.swift"
+            ],
+            "note": "Merge queue and stacked PR controls are wired; independent iOS device evidence is still required."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/forge/RemoteV3ForgeReviewContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/transport/ProjectWorkspaceRemoteApiClient.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/projects/GithubOperationsGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/session/projects/ForgeReviewController.kt",
+              "android/app/src/main/kotlin/com/poracode/app/ui/projects/workspace/GithubPullRequestDetailHost.kt"
+            ],
+            "note": "Merge queue and stacked PR controls are wired; independent Android device evidence is still required."
+          }
+        }
+      },
+      {
+        "id": "forgeLinkPrStack",
+        "batch": "settings-integrations",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/GitHubOperations/ForgeReviewRemoteV3Contract.swift",
+              "ios/App/App/Transport/Projects/GitHubOperations/GitHubOperationsHTTPTransport.swift",
+              "ios/App/App/Transport/Projects/GitHubOperations/SelectedGitHubOperationsGateway.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/Projects/GitHubOperations/ForgeReviewController.swift",
+              "ios/App/App/Features/PullRequests/PullRequestReviewPageView.swift"
+            ],
+            "note": "Merge queue and stacked PR controls are wired; independent iOS device evidence is still required."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/forge/RemoteV3ForgeReviewContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/transport/ProjectWorkspaceRemoteApiClient.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/projects/GithubOperationsGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/session/projects/ForgeReviewController.kt",
+              "android/app/src/main/kotlin/com/poracode/app/ui/projects/workspace/GithubPullRequestDetailHost.kt"
+            ],
+            "note": "Merge queue and stacked PR controls are wired; independent Android device evidence is still required."
+          }
+        }
+      },
+      {
+        "id": "forgeRestackPr",
+        "batch": "settings-integrations",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/GitHubOperations/ForgeReviewRemoteV3Contract.swift",
+              "ios/App/App/Transport/Projects/GitHubOperations/GitHubOperationsHTTPTransport.swift",
+              "ios/App/App/Transport/Projects/GitHubOperations/SelectedGitHubOperationsGateway.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/Projects/GitHubOperations/ForgeReviewController.swift",
+              "ios/App/App/Features/PullRequests/PullRequestReviewPageView.swift"
+            ],
+            "note": "Merge queue and stacked PR controls are wired; independent iOS device evidence is still required."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/forge/RemoteV3ForgeReviewContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/transport/ProjectWorkspaceRemoteApiClient.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/projects/GithubOperationsGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/session/projects/ForgeReviewController.kt",
+              "android/app/src/main/kotlin/com/poracode/app/ui/projects/workspace/GithubPullRequestDetailHost.kt"
+            ],
+            "note": "Merge queue and stacked PR controls are wired; independent Android device evidence is still required."
+          }
+        }
+      },
+      {
+        "id": "forgeMergePrStack",
+        "batch": "settings-integrations",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/GitHubOperations/ForgeReviewRemoteV3Contract.swift",
+              "ios/App/App/Transport/Projects/GitHubOperations/GitHubOperationsHTTPTransport.swift",
+              "ios/App/App/Transport/Projects/GitHubOperations/SelectedGitHubOperationsGateway.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/Projects/GitHubOperations/ForgeReviewController.swift",
+              "ios/App/App/Features/PullRequests/PullRequestReviewPageView.swift"
+            ],
+            "note": "Merge queue and stacked PR controls are wired; independent iOS device evidence is still required."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/forge/RemoteV3ForgeReviewContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/transport/ProjectWorkspaceRemoteApiClient.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/projects/GithubOperationsGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/session/projects/ForgeReviewController.kt",
+              "android/app/src/main/kotlin/com/poracode/app/ui/projects/workspace/GithubPullRequestDetailHost.kt"
+            ],
+            "note": "Merge queue and stacked PR controls are wired; independent Android device evidence is still required."
+          }
+        }
+      },
+      {
         "id": "forgeConvertPrToDraft",
         "batch": "settings-integrations",
         "ios": {

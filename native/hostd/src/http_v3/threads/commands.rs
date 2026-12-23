@@ -329,6 +329,51 @@ pub(super) fn handle_thread_command(
         return V3Response::error(error.status, &error.code, &error.message);
     }
     match kind.as_str() {
+        "link-pull-request" | "unlink-pull-request" => {
+            let receipt = match CommandReceipt::claim(
+                cmd_id.as_deref().map(|id| (db, id)),
+                req.path,
+                session,
+                &body,
+            ) {
+                Ok(receipt) => receipt,
+                Err(resp) => return resp,
+            };
+            let db_res = if kind == "link-pull-request" {
+                db.execute_op(
+                    "link_thread_pull_request",
+                    &json!({
+                        "threadId": thread_id,
+                        "link": body.get("link").cloned().unwrap_or(Value::Null),
+                        "force": body.get("force").and_then(Value::as_bool).unwrap_or(false),
+                    }),
+                )
+            } else {
+                db.execute_op(
+                    "unlink_thread_pull_request",
+                    &json!({
+                        "threadId": thread_id,
+                        "projectId": body.get("projectId").cloned().unwrap_or(Value::Null),
+                        "repository": body.get("repository").cloned().unwrap_or(Value::Null),
+                        "prNumber": body.get("prNumber").cloned().unwrap_or(Value::Null),
+                    }),
+                )
+            };
+            let response = match db_res {
+                Ok(_) => {
+                    ctx.events.publish(json!({
+                        "type": "remote-threads-changed",
+                        "threadIds": [thread_id],
+                    }));
+                    V3Response::json(200, json!({ "ok": true }))
+                }
+                Err(err) => {
+                    let status = if err.code == "not-found" { 404 } else { 400 };
+                    V3Response::error(status, &err.code, &err.message)
+                }
+            };
+            finish_thread_ack(&receipt, response)
+        }
         "prepare-worktree" | "import-session" => {
             let receipt = match CommandReceipt::claim(
                 cmd_id.as_deref().map(|id| (db, id)),

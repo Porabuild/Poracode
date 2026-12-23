@@ -334,6 +334,7 @@ export const THREAD_DOCK_KINDS = [
   "images",
   "files",
   "artifacts",
+  "changes",
   "info",
   "context",
   "usage",
@@ -393,10 +394,27 @@ export function threadDocksOrderRequiresV5(order: readonly ThreadDockKind[]): bo
   );
 }
 
-/** Drops `crossagents` and `workflows` from a normalized order for V3/V4 disk serialization. */
+/**
+ * Whether `order` places the `changes` dock outside its default slot right
+ * before `info`. Orders where `changes` sits immediately before `info` are
+ * losslessly representable in legacy V3/V4/V5 settings files by omitting it
+ * on disk.
+ */
+export function threadDocksOrderRequiresV6(order: readonly ThreadDockKind[]): boolean {
+  const normalized = normalizeThreadDocksOrder(order);
+  const infoIndex = normalized.indexOf("info");
+  return !(infoIndex > 0 && normalized[infoIndex - 1] === "changes");
+}
+
+/** Drops `changes` from a normalized order for V5 disk serialization. */
+export function stripChangesThreadDock(order: readonly ThreadDockKind[]): ThreadDockKind[] {
+  return normalizeThreadDocksOrder(order).filter((kind) => kind !== "changes");
+}
+
+/** Drops `crossagents`, `workflows`, and `changes` from a normalized order for V3/V4 disk serialization. */
 export function stripSplitAgentThreadDocks(order: readonly ThreadDockKind[]): ThreadDockKind[] {
   return normalizeThreadDocksOrder(order).filter(
-    (kind) => !SPLIT_AGENT_THREAD_DOCK_KIND_SET.has(kind),
+    (kind) => !SPLIT_AGENT_THREAD_DOCK_KIND_SET.has(kind) && kind !== "changes",
   );
 }
 
@@ -437,6 +455,12 @@ export function normalizeThreadDocksOrder(order: readonly ThreadDockKind[]): Thr
   // of appending it at the end. No settings version bump needed.
   if (!normalized.includes("info") && normalized.includes("context")) {
     normalized.splice(normalized.indexOf("context"), 0, "info");
+  }
+  // Compatibility: orders saved before the "changes" dock split out of "info"
+  // stay valid; insert it immediately before "info". Moving it elsewhere
+  // stamps V6 in settings_authority.
+  if (!normalized.includes("changes") && normalized.includes("info")) {
+    normalized.splice(normalized.indexOf("info"), 0, "changes");
   }
   for (const kind of THREAD_DOCK_KINDS) {
     if (!normalized.includes(kind)) normalized.push(kind);
