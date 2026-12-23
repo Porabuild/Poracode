@@ -170,6 +170,8 @@ pub struct PairOptions {
 pub struct StopOptions {
     /// Explicit host root; `None` resolves the profile default at run time.
     pub root: Option<PathBuf>,
+    /// Stop only if this process is the owner or the `serve` that started it.
+    pub if_pid: Option<u32>,
 }
 
 /// Options for `up`.
@@ -255,7 +257,7 @@ Usage:
              [--trusted-proxies <list>] [--framed-ipc] [-- <hostd args>]
   {HELPER_NAME} relay [--host <ip>] [--port <port>] [-- <relay args>]
   {HELPER_NAME} pair [--root <dir>] [--json]
-  {HELPER_NAME} stop [--root <dir>]
+  {HELPER_NAME} stop [--root <dir>] [--if-pid <pid>]
   {HELPER_NAME} up [--local-only|--tailnet|--lan|--bind-mode <mode>] [--no-service] [--root <dir>] [--host <ip>] [--port <port>] [--relay-host <url>]
   {HELPER_NAME} update [<version>] [--channel stable|nightly] [--prefix <dir>] [--json]
   {HELPER_NAME} uninstall [--yes] [--json] [--bin-dir <dir>] [--prefix <dir>]
@@ -604,6 +606,16 @@ fn parse_stop(mut parser: Parser) -> Result<Command, String> {
         let (name, inline) = split_flag(&argument);
         match name {
             "--root" => options.root = Some(PathBuf::from(parser.value(inline, "--root")?)),
+            "--if-pid" => {
+                let value = parser.value(inline, "--if-pid")?;
+                options.if_pid = Some(
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|pid| *pid > 0)
+                        .ok_or_else(|| format!("--if-pid must be a process id, got {value}"))?,
+                );
+            }
             _ => return Err(format!("unknown stop argument: {argument}")),
         }
     }
@@ -1153,8 +1165,17 @@ mod tests {
             parse_ok(&["stop", "--root=/tmp/root"]),
             Command::Stop(StopOptions {
                 root: Some(PathBuf::from("/tmp/root")),
+                if_pid: None,
             })
         );
+        assert_eq!(
+            parse_ok(&["stop", "--if-pid", "4242"]),
+            Command::Stop(StopOptions {
+                root: None,
+                if_pid: Some(4242),
+            })
+        );
+        assert!(parse_err(&["stop", "--if-pid", "0"]).contains("process id"));
         assert_eq!(
             parse_ok(&["up", "--local-only", "--no-service", "--port", "49200"]),
             Command::Up(UpOptions {

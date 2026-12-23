@@ -131,14 +131,7 @@ export function execServer(input) {
   let childFinished = false;
   const stopImpl =
     input.stopServer ??
-    (isNative
-      ? (stopInput) =>
-          runServerStop({
-            ...stopInput,
-            spawnImpl: (cmd, stopArgs, opts) =>
-              spawnImpl(cmd, stopArgs[0] === entry ? stopArgs.slice(1) : stopArgs, opts),
-          })
-      : runServerStop);
+    (isNative ? (stopInput) => runServerStop({ ...stopInput, spawnImpl }) : runServerStop);
   const detach = attachChildSignalHandling({
     child,
     platform,

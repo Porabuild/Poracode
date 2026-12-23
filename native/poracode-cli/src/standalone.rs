@@ -21,7 +21,7 @@ use crate::resolve::{
     binary_file_name, executable_directory, release_root, release_version, resolve_helper,
     resources_roots, target_ids,
 };
-use crate::status::{OwnerState, default_host_root, inspect};
+use crate::status::{OwnerState, default_host_root, inspect, owner_generation, parent_pid};
 use crate::up_reachability::{Addresses, has_saved_tls};
 
 const SETTINGS_FILE: &str = "settings.json";
@@ -199,9 +199,26 @@ pub fn run_pair(options: &PairOptions) -> i32 {
     0
 }
 
+/// The running owner's generation, only if `pid` is that owner or started it
+/// (a launcher knows the `serve` process, not the host inside it).
+fn owner_if_started_by(root: &Path, pid: u32) -> Result<String, String> {
+    let owner = inspect(root)
+        .pid
+        .filter(|owner| *owner == pid || parent_pid(*owner) == Some(pid))
+        .ok_or("the running owner is not the expected child process; refusing to stop it")?;
+    owner_generation(root, owner)
+}
+
 /// Request graceful shutdown of the live `HostControlServer`.
 pub fn run_stop(options: &StopOptions) -> i32 {
     let root = options.root.clone().unwrap_or_else(default_host_root);
+    let expected_generation = match options.if_pid.map(|pid| owner_if_started_by(&root, pid)) {
+        Some(Err(error)) => {
+            eprintln!("poracode-cli: {error}");
+            return 1;
+        }
+        generation => generation.and_then(Result::ok),
+    };
     let hostd = match resolve_hostd() {
         Ok(path) => path,
         Err(error) => {
@@ -209,11 +226,12 @@ pub fn run_stop(options: &StopOptions) -> i32 {
             return 1;
         }
     };
-    let output = match background_command(&hostd)
-        .args(["--host-stop", "--root"])
-        .arg(&root)
-        .output()
-    {
+    let mut command = background_command(&hostd);
+    command.args(["--host-stop", "--root"]).arg(&root);
+    if let Some(generation) = expected_generation {
+        command.args(["--owner-generation", &generation]);
+    }
+    let output = match command.output() {
         Ok(output) => output,
         Err(error) => {
             eprintln!("poracode-cli: could not run {}: {error}", hostd.display());
@@ -388,7 +406,7 @@ pub fn run_up(options: &UpOptions) -> i32 {
                             if inspect(root).pid != Some(pid) {
                                 return Err("host owner changed before shutdown".into());
                             }
-                            let generation = crate::status::owner_generation(root, pid)?;
+                            let generation = owner_generation(root, pid)?;
                             let control =
                                 release_hostd(&release_root().ok_or("Missing service release.")?)?;
                             if !owner_executable_matches(pid, &control) {
@@ -2288,7 +2306,7 @@ fn capture_pre_swap_recovery(
     if let Some((profile, executable, definitions)) = &service {
         crate::service_native::qualify_running(profile, executable, definitions, pid)?;
     }
-    let generation = crate::status::owner_generation(root, pid)?;
+    let generation = owner_generation(root, pid)?;
     // Use the candidate's control client so an older release need not implement
     // the newer CLI handshake.
     let status = candidate.control(root, &generation, false)?;
@@ -2435,7 +2453,7 @@ fn recover_pre_swap_host(
     if let Some((_, executable, definitions)) = &recovery.service {
         crate::service_native::qualify_running(root, executable, definitions, pid)?;
     }
-    let generation = crate::status::owner_generation(root, pid)?;
+    let generation = owner_generation(root, pid)?;
     if generation == recovery.prior_generation {
         return Err("The previous owner generation was not retired.".into());
     }
@@ -3698,7 +3716,7 @@ pub(crate) fn wait_for_upgraded_daemon(root: &Path, hostd: &Path) -> Result<(), 
     if !owner_executable_matches(pid, hostd) {
         return Err("The replacement host is outside the staged release.".into());
     }
-    let generation = crate::status::owner_generation(root, pid)?;
+    let generation = owner_generation(root, pid)?;
     // Discovery is published just before the listener binds. Check the
     // authenticated endpoint for this generation, never an arbitrary open port.
     let mut delay = Duration::from_millis(50);

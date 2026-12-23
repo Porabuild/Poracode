@@ -245,6 +245,29 @@ fn logs_rejects_invalid_line_counts() {
 }
 
 #[test]
+fn stop_if_pid_leaves_an_owner_it_did_not_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let record = format!(
+        r#"{{"formatVersion":1,"pid":{},"ownerGeneration":"generation"}}"#,
+        std::process::id()
+    );
+    std::fs::write(dir.path().join("owner.json"), record).expect("owner record");
+    let output = run(&[
+        "stop",
+        "--root",
+        &dir.path().to_string_lossy(),
+        "--if-pid",
+        "4294967294",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("not the expected child process"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn unknown_and_empty_commands_exit_two() {
     for args in [Vec::<&str>::new(), vec!["--bogus"]] {
         let output = run(&args);
