@@ -4,17 +4,17 @@ use super::*;
 fn relay_requests_never_receive_direct_loopback_privileges() {
     let peer: SocketAddr = "127.0.0.1:12345".parse().expect("peer");
     let mut request = v1_request("GET", "/ws", "token");
-    assert!(is_direct_loopback(&request, peer));
+    assert!(is_direct_loopback(&request, peer, &state()));
     request
         .headers
         .push(("x-poracode-relay-request".into(), "1".into()));
-    assert!(!is_direct_loopback(&request, peer));
+    assert!(!is_direct_loopback(&request, peer, &state()));
     assert!(
         matches!(ws_dispatch(&request, peer, &state()), Dispatch::Respond(response) if response.status == 403)
     );
     request.headers.pop();
     let remote: SocketAddr = "192.0.2.1:12345".parse().expect("peer");
-    assert!(!is_direct_loopback(&request, remote));
+    assert!(!is_direct_loopback(&request, remote, &state()));
 }
 fn state() -> ServerState {
     ServerState::new("owner-gen".to_owned(), json!({}))
@@ -2640,4 +2640,56 @@ fn a_pending_advertised_endpoint_answers_retry_instead_of_refusal() {
     assert_eq!(error_code(&response), "host_starting");
     state.update_trust(|trust| trust.set_endpoint_pending(false));
     assert_eq!(status_for(&state, &request, loopback_peer()), 403);
+}
+
+#[test]
+fn proxied_requests_are_never_direct_loopback() {
+    let state = state();
+    let metrics = |headers: &[(&str, &str)], state: &ServerState| {
+        let mut request = get_with_host("/metrics", None);
+        request.headers = headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        status_for(state, &request, loopback_peer())
+    };
+    assert_eq!(metrics(&[], &state), 200);
+    for header in ["x-forwarded-for", "forwarded", "x-real-ip"] {
+        assert_eq!(metrics(&[(header, "203.0.113.9")], &state), 403, "{header}");
+        assert_eq!(metrics(&[(header, "")], &state), 403, "{header} empty");
+    }
+    state.update_trust(|trust| trust.set_proxies(vec!["127.0.0.0/8".to_owned()]));
+    assert_eq!(metrics(&[], &state), 403);
+}
+
+#[test]
+fn token_exchange_budget_follows_the_visitor_only_behind_a_trusted_proxy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth = Arc::new(AuthStore::open(dir.path()));
+    let state = state().with_auth(auth);
+    let exchange = |visitor: &str| {
+        let mut request = request_with_body(
+            "POST",
+            "/oauth/token",
+            "",
+            json!({ "grantType": "pairing-token", "credential": "invalid" }),
+        );
+        request
+            .headers
+            .push(("x-forwarded-for".to_owned(), visitor.to_owned()));
+        oauth_token(&request, loopback_peer(), &state).status
+    };
+    // Untrusted: a client-chosen header cannot mint a fresh budget.
+    for attempt in 0..20 {
+        assert_eq!(exchange(&format!("203.0.113.{attempt}")), 401);
+    }
+    assert_eq!(exchange("203.0.113.200"), 429);
+
+    state.update_trust(|trust| trust.set_proxies(vec!["127.0.0.1".to_owned()]));
+    for _ in 0..20 {
+        // The entry nearest the proxy is the visitor; earlier ones are its claims.
+        assert_eq!(exchange("198.51.100.99, 198.51.100.1"), 401);
+    }
+    assert_eq!(exchange("198.51.100.98, 198.51.100.1"), 429);
+    assert_eq!(exchange("198.51.100.2"), 401);
 }

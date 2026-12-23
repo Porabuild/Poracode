@@ -776,7 +776,7 @@ impl DesktopRemoteAccessController {
 
         // With Remote Access off the listener answers loopback names only.
         if !remote_enabled {
-            server_state.update_trust(|trust| *trust = Default::default());
+            server_state.update_trust(|trust| trust.restrict_to_loopback());
         }
 
         // Desktop owners intentionally keep host-control's attach endpoint as `null`

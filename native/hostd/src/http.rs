@@ -218,7 +218,7 @@ impl ServerState {
             app_version: crate::HELPER_VERSION.to_owned(),
             tls_enabled: false,
             advertised_http_base_url: Mutex::new(None),
-            trust: Mutex::default(),
+            trust: Mutex::new(RemoteTrust::from_env()),
             service_support: None,
             native_requests: None,
             host_capabilities: Arc::new(Mutex::new(None)),
@@ -1249,7 +1249,7 @@ fn handle_connection(
                     return;
                 };
                 let mut cors = Response::json(200, Value::Null);
-                let (_, origin) = evaluate_cors_origin(&request, peer);
+                let (_, origin) = evaluate_cors_origin(&request, peer, &state);
                 apply_cors_headers(&mut cors, origin.as_deref(), false);
                 drop((request.raw_target, request.path, request.query));
                 if let Err(response) = crate::environment_proxy::stream_media_request(
@@ -1899,12 +1899,16 @@ fn push_header_if_absent(headers: &mut Vec<(String, String)>, name: &str, value:
     }
 }
 
-fn evaluate_cors_origin(request: &Request, peer: SocketAddr) -> (bool, Option<String>) {
+fn evaluate_cors_origin(
+    request: &Request,
+    peer: SocketAddr,
+    state: &ServerState,
+) -> (bool, Option<String>) {
     let raw_origin = request.header("origin").unwrap_or("").trim();
     if raw_origin.is_empty() {
         return (true, None);
     }
-    if is_direct_loopback(request, peer) && raw_origin.eq_ignore_ascii_case("file://") {
+    if is_direct_loopback(request, peer, state) && raw_origin.eq_ignore_ascii_case("file://") {
         // Packaged Electron renders from file:// against the local loopback listener only.
         return (true, Some("file://".to_owned()));
     }
@@ -1912,7 +1916,7 @@ fn evaluate_cors_origin(request: &Request, peer: SocketAddr) -> (bool, Option<St
         return (false, None);
     };
     let chrome_extension =
-        is_direct_loopback(request, peer) && origin.starts_with("chrome-extension://");
+        is_direct_loopback(request, peer, state) && origin.starts_with("chrome-extension://");
     let is_http = origin.starts_with("http://") || origin.starts_with("https://");
     let loopback = is_http
         && crate::managed_routes::origin_host(&origin)
@@ -2000,7 +2004,7 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
         return ws_dispatch(request, peer, state);
     }
 
-    let (origin_allowed, cors_origin) = evaluate_cors_origin(request, peer);
+    let (origin_allowed, cors_origin) = evaluate_cors_origin(request, peer, state);
     if !origin_allowed {
         let mut response =
             Response::error_with_message(403, "origin_not_allowed", "Origin is not allowed.");
@@ -2077,7 +2081,7 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         return Dispatch::Respond(Response::json(200, state.environment_descriptor()));
     }
     if method == "GET" && route_path == "/metrics" {
-        if !is_direct_loopback(request, peer) {
+        if !is_direct_loopback(request, peer, state) {
             return Dispatch::Respond(Response::error(403, "metrics_loopback_only"));
         }
         let schema_version = state.schema_version();
@@ -2143,7 +2147,7 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
             &host_label,
             &http_base_url,
             &ws_base_url,
-            is_direct_loopback(request, peer),
+            is_direct_loopback(request, peer, state),
         );
         let v3_req = crate::http_v3::V3Request {
             method,
@@ -2207,8 +2211,19 @@ fn is_relay_hop(request: &Request, peer: SocketAddr, state: &ServerState) -> boo
             .is_some_and(|marker| secret_matches(marker, &state.relay_hop))
 }
 
-fn is_direct_loopback(request: &Request, peer: SocketAddr) -> bool {
-    peer.ip().is_loopback() && request.header("x-poracode-relay-request").is_none()
+/// A loopback socket with nobody behind it. The relay adapter, a tunnel and a
+/// same-machine reverse proxy all dial from loopback for a remote visitor.
+fn is_direct_loopback(request: &Request, peer: SocketAddr, state: &ServerState) -> bool {
+    peer.ip().is_loopback()
+        && [
+            "x-poracode-relay-request",
+            "x-forwarded-for",
+            "forwarded",
+            "x-real-ip",
+        ]
+        .iter()
+        .all(|name| request.header(name).is_none())
+        && !state.trust().is_trusted_proxy(peer.ip())
 }
 
 fn register_proxy(
@@ -2467,8 +2482,8 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
     if !auth.session_exists(&session_id) {
         crate::ws::revoke_ws_session(&state.ws_revocations, &session_id);
     }
-    let desktop_internal =
-        request.query_param("desktopInternal") == Some("1") && is_direct_loopback(request, peer);
+    let desktop_internal = request.query_param("desktopInternal") == Some("1")
+        && is_direct_loopback(request, peer, state);
     let last_desktop_seq = if desktop_internal {
         parse_cursor("lastDesktopSeq").or_else(|| parse_cursor("desktopSeq"))
     } else {
@@ -2483,7 +2498,7 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
     // A bare ticket always resumes the public snapshot sequence, even on
     // loopback. Only a local operator can explicitly request raw mutations.
     let local_admin = request.header("x-poracode-local-events") == Some("v1")
-        && is_direct_loopback(request, peer)
+        && is_direct_loopback(request, peer, state)
         && request.header("origin").is_none()
         && crate::auth::OPERATOR_SCOPES
             .iter()
@@ -2618,10 +2633,14 @@ fn oauth_token(request: &Request, peer: SocketAddr, state: &ServerState) -> Resp
             .header("x-forwarded-for")
             .unwrap_or("relay:legacy")
             .to_owned()
-    } else if peer.ip().is_loopback() {
-        "direct:loopback".to_owned()
     } else {
-        peer.ip().to_string()
+        forwarded_visitor(request, peer, state).unwrap_or_else(|| {
+            if peer.ip().is_loopback() {
+                "direct:loopback".to_owned()
+            } else {
+                peer.ip().to_string()
+            }
+        })
     };
     let admitted = {
         let mut limits = state
@@ -2689,6 +2708,21 @@ fn oauth_token(request: &Request, peer: SocketAddr, state: &ServerState) -> Resp
         }
     }
     Response::json(200, result)
+}
+
+/// The rate-limit identity a trusted proxy vouches for.
+fn forwarded_visitor(request: &Request, peer: SocketAddr, state: &ServerState) -> Option<String> {
+    let trust = state.trust();
+    if !trust.is_trusted_proxy(peer.ip()) {
+        return None;
+    }
+    let hops: Vec<&str> = request
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "x-forwarded-for")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    trust.forwarded_client(&hops.join(","))
 }
 
 /// Validate the optional pairing-exchange `client` field against the
@@ -2768,7 +2802,7 @@ fn agent_event_ingress(request: &Request, peer: SocketAddr, state: &ServerState)
     let Some(secret) = &state.hook_secret else {
         return Response::error(404, "not_found");
     };
-    if !is_direct_loopback(request, peer) {
+    if !is_direct_loopback(request, peer, state) {
         return Response::error(403, "forbidden");
     }
     if request.method != "POST" {
@@ -3100,7 +3134,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             &host_label,
             &http_base_url,
             &ws_base_url,
-            is_direct_loopback(request, peer),
+            is_direct_loopback(request, peer, state),
         );
         let v3_req = crate::http_v3::V3Request {
             method,
@@ -3397,7 +3431,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                 &host_label,
                 &http_base_url,
                 &ws_base_url,
-                is_direct_loopback(request, peer),
+                is_direct_loopback(request, peer, state),
             );
             let v3_req = crate::http_v3::V3Request {
                 method,

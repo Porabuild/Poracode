@@ -12,6 +12,8 @@ pub(crate) struct RemoteTrust {
     published: Vec<String>,
     /// Bare advertised name, from `PORACODE_REMOTE_ACCESS_ADVERTISED_HOST`.
     advertised_host: Option<String>,
+    /// Addresses or CIDRs whose `X-Forwarded-For` names the real visitor.
+    proxies: Vec<String>,
     /// An advertised URL is still being set up.
     pending: bool,
 }
@@ -40,8 +42,54 @@ impl RemoteTrust {
         RemoteTrust {
             direct,
             advertised_host: env("PORACODE_REMOTE_ACCESS_ADVERTISED_HOST"),
+            ..Self::from_env()
+        }
+    }
+
+    /// The trust every host process starts with, bound or not.
+    pub(crate) fn from_env() -> Self {
+        RemoteTrust {
+            proxies: env("PORACODE_REMOTE_TRUSTED_PROXIES")
+                .map(|raw| parse_proxies(&raw))
+                .unwrap_or_default(),
             ..Self::default()
         }
+    }
+
+    /// With Remote Access off, only loopback names are answered.
+    pub(crate) fn restrict_to_loopback(&mut self) {
+        self.direct.clear();
+        self.published.clear();
+        self.advertised_host = None;
+        self.pending = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_proxies(&mut self, proxies: Vec<String>) {
+        self.proxies = proxies;
+    }
+
+    pub(crate) fn is_trusted_proxy(&self, address: IpAddr) -> bool {
+        let address = address.to_canonical();
+        self.proxies.iter().any(|entry| contains(entry, address))
+    }
+
+    /// The visitor behind trusted proxies: the hop nearest to us that is not a
+    /// proxy itself. Earlier entries are whatever the client claimed.
+    pub(crate) fn forwarded_client(&self, forwarded_for: &str) -> Option<String> {
+        let hops: Vec<&str> = forwarded_for
+            .split(',')
+            .map(|hop| unbracket(hop.trim()))
+            .filter(|hop| !hop.is_empty())
+            .collect();
+        hops.iter()
+            .rev()
+            .find(|hop| {
+                !hop.parse::<IpAddr>()
+                    .is_ok_and(|ip| self.is_trusted_proxy(ip))
+            })
+            .or_else(|| hops.last())
+            .map(|hop| (*hop).to_owned())
     }
 
     pub(crate) fn set_published(&mut self, urls: Vec<String>) {
@@ -87,6 +135,53 @@ impl RemoteTrust {
             .find(|(host, _)| *host == name)
             .is_some_and(|(_, ports)| port.is_none_or(|port| ports.contains(&port)))
     }
+}
+
+fn parse_proxies(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a canonical `address` is `entry` or inside its CIDR. A malformed
+/// entry matches nothing.
+fn contains(entry: &str, address: IpAddr) -> bool {
+    let Some((network, prefix)) = entry.split_once('/') else {
+        return entry
+            .parse::<IpAddr>()
+            .is_ok_and(|entry| entry.to_canonical() == address);
+    };
+    if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let (Ok(network), Ok(prefix)) = (network.parse::<IpAddr>(), prefix.parse::<u32>()) else {
+        return false;
+    };
+    let (network, address, width) = match (network, address) {
+        (IpAddr::V4(network), IpAddr::V4(address)) => (
+            u128::from(u32::from(network)),
+            u128::from(u32::from(address)),
+            32,
+        ),
+        (IpAddr::V6(network), IpAddr::V6(address)) => {
+            (u128::from(network), u128::from(address), 128)
+        }
+        _ => return false,
+    };
+    prefix <= width
+        && (network ^ address)
+            .checked_shr(width - prefix)
+            .unwrap_or_default()
+            == 0
+}
+
+/// `[2001:db8::1]:443` as the bare address a proxy entry is written as.
+fn unbracket(hop: &str) -> &str {
+    hop.strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .map_or(hop, |(address, _)| address)
 }
 
 /// `name[:port]` from a `Host` value, with brackets removed. Anything else a
@@ -159,5 +254,37 @@ mod tests {
         assert!(trust.admits_host("mybox.local", 49152, false));
         assert!(!trust.admits_host("mybox.local:443", 49152, false));
         assert!(!trust.admits_host("other.local:49152", 49152, false));
+    }
+
+    #[test]
+    fn only_listed_addresses_and_ranges_are_trusted_proxies() {
+        let ip = |value: &str| value.parse::<IpAddr>().expect("ip");
+        let mut trust = RemoteTrust::default();
+        assert!(!trust.is_trusted_proxy(ip("127.0.0.1")));
+        trust.set_proxies(parse_proxies(
+            " 127.0.0.1 ,10.1.0.0/16, fd00::/8,, not-an-ip, 10.2.0.0/33, 10.3.0.0/x",
+        ));
+        for trusted in ["127.0.0.1", "::ffff:127.0.0.1", "10.1.200.3", "fd00::5"] {
+            assert!(trust.is_trusted_proxy(ip(trusted)), "{trusted}");
+        }
+        for other in ["127.0.0.2", "10.2.0.1", "10.3.0.1", "fe80::1", "::1"] {
+            assert!(!trust.is_trusted_proxy(ip(other)), "{other}");
+        }
+        assert!(parse_proxies(" , ").is_empty());
+    }
+
+    #[test]
+    fn the_forwarded_visitor_is_the_nearest_untrusted_hop() {
+        let mut trust = RemoteTrust::default();
+        trust.set_proxies(vec!["10.0.0.0/8".to_owned()]);
+        let visitor = |hops: &str| trust.forwarded_client(hops);
+        assert_eq!(
+            visitor("1.1.1.1, 2.2.2.2, 10.0.0.1").as_deref(),
+            Some("2.2.2.2")
+        );
+        assert_eq!(visitor("[2001:db8::1]:443").as_deref(), Some("2001:db8::1"));
+        // Every hop trusted: keep the one our own proxy appended.
+        assert_eq!(visitor("10.0.0.9, 10.0.0.1").as_deref(), Some("10.0.0.1"));
+        assert_eq!(visitor(" , "), None);
     }
 }
