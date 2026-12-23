@@ -2812,3 +2812,46 @@ fn a_wildcard_listener_holds_and_serves_its_loopback_port() {
     signal.trigger();
     serving.join().expect("server thread");
 }
+
+/// Send `body` in `pieces`, pausing `gap` before each.
+fn read_dripped_body(path: &str, pieces: usize, gap: Duration) -> HeadRead {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let mut client = TcpStream::connect(addr).expect("connect");
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        read_request_head(
+            &mut Connection::from(stream),
+            Duration::from_millis(400),
+            None,
+        )
+    });
+    let head = format!("POST {path} HTTP/1.1\r\nContent-Length: {pieces}\r\n\r\n");
+    client.write_all(head.as_bytes()).expect("head");
+    for _ in 0..pieces {
+        std::thread::sleep(gap);
+        if client.write_all(b"x").is_err() {
+            break;
+        }
+    }
+    server.join().expect("reader thread")
+}
+
+#[test]
+fn only_a_progressing_upload_outlives_the_request_deadline() {
+    // Ten pieces 80 ms apart take twice the 400 ms budget.
+    let gap = Duration::from_millis(80);
+    assert!(matches!(
+        read_dripped_body("/api/files/attachment", 10, gap),
+        HeadRead::Complete(..)
+    ));
+    assert!(matches!(
+        read_dripped_body("/api/projects/command", 10, gap),
+        HeadRead::TimedOut
+    ));
+    // A stalled upload still frees its handler.
+    assert!(matches!(
+        read_dripped_body("/api/files/attachment", 2, Duration::from_millis(900)),
+        HeadRead::TimedOut
+    ));
+}

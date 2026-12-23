@@ -103,6 +103,10 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Total wall-clock budget for reading one request head plus body. Per-read
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
+/// Total budget for the body of an upload route (Node's `requestTimeout`); a
+/// slow link needs it. A stall longer than [`REQUEST_READ_DEADLINE`] still ends
+/// the request.
+const UPLOAD_READ_DEADLINE: Duration = Duration::from_secs(300);
 
 /// Standalone control servers may run without writable profile storage.
 fn read_or_create_identity(base_dir: &Path, default_label: &str) -> (String, String) {
@@ -1670,14 +1674,17 @@ fn read_step(
 }
 
 /// Read a request head (up to `\r\n\r\n`) plus exactly `Content-Length`
-/// body bytes within a total wall-clock `deadline`. Extra bytes past the body
+/// body bytes within a total wall-clock `deadline`; an upload body instead has
+/// [`UPLOAD_READ_DEADLINE`] and `deadline` as its longest stall. Extra bytes past the body
 /// (pipelined WS frames) are returned as `leftover` for the upgrade handler.
 fn read_request_head(
     stream: &mut Connection,
     deadline: Duration,
     wake: Option<&crate::ws::WsWake>,
 ) -> HeadRead {
-    let deadline = Instant::now() + deadline;
+    let stall = deadline;
+    let started = Instant::now();
+    let deadline = started + stall;
     let mut data: Vec<u8> = Vec::new();
     let mut buffer = [0u8; 8192];
     let head_end = loop {
@@ -1701,7 +1708,8 @@ fn read_request_head(
     let Some((content_length, reusable)) = request_framing(&head) else {
         return HeadRead::Malformed;
     };
-    let body_limit = if head_allows_large_body(&head) {
+    let upload = head_allows_large_body(&head);
+    let body_limit = if upload {
         crate::attachments::MAX_UPLOAD_BODY_BYTES
     } else {
         MAX_BODY_BYTES
@@ -1710,7 +1718,12 @@ fn read_request_head(
         return HeadRead::BodyTooLarge;
     }
     while data.len() < content_length {
-        match read_step(stream, &mut buffer, deadline, wake) {
+        let step_deadline = if upload {
+            (Instant::now() + stall).min(started + UPLOAD_READ_DEADLINE)
+        } else {
+            deadline
+        };
+        match read_step(stream, &mut buffer, step_deadline, wake) {
             ReadStep::Data(0) => return HeadRead::Incomplete,
             ReadStep::Data(count) => data.extend_from_slice(&buffer[..count]),
             ReadStep::Timeout => return HeadRead::TimedOut,
