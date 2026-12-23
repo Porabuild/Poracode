@@ -242,6 +242,9 @@ pub fn probe_devin(
                     .collect(),
             );
             gui_caps.approval_policies = Some(gui_policies);
+            // The same CLI serves the Terminal, so both offer its commands.
+            caps.slash_commands = (!acp.slash_commands.is_empty()).then_some(acp.slash_commands);
+            gui_caps.slash_commands = caps.slash_commands.clone();
             gui_caps.live_input_mode = Some("server".to_owned());
             caps.presentation_capabilities = Some(json!({ "gui": base_cap_json(&gui_caps) }));
             // Logged-out sessions can initialize successfully. Only an
@@ -1724,6 +1727,49 @@ pub fn probe_fx(
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devin_offers_the_commands_its_agent_advertises() {
+        let dir = tempfile::tempdir().expect("dir");
+        let replies = [
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"review","description":"Review changes"}]}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#,
+        ];
+        #[cfg(windows)]
+        let script = {
+            let script = dir.path().join("devin.cmd");
+            let body = format!(
+                "@echo off\r\nif not \"%1\"==\"acp\" exit /b 1\r\nset /p request=\r\necho {}\r\n\
+                 set /p request=\r\necho {}\r\necho {}\r\nset /p request=\r\n",
+                replies[0], replies[1], replies[2]
+            );
+            std::fs::write(&script, body).expect("script");
+            script
+        };
+        #[cfg(unix)]
+        let script = {
+            let script = dir.path().join("devin");
+            let body = format!(
+                "#!/bin/sh\n[ \"$1\" = acp ] || exit 1\nread -r request\nprintf '%s\\n' '{}'\n\
+                 read -r request\nprintf '%s\\n' '{}' '{}'\nread -r request\n",
+                replies[0], replies[1], replies[2]
+            );
+            crate::test_script::write_executable(&script, &body);
+            script
+        };
+        // Keep the probe away from any real sign-in on this machine.
+        let home = dir.path().to_string_lossy().into_owned();
+        let env: BTreeMap<String, String> = ["APPDATA", "XDG_DATA_HOME", "HOME", "USERPROFILE"]
+            .map(|name| (name.to_owned(), home.clone()))
+            .into();
+
+        let overlay = probe_devin(Some(&script), None, Some(&env));
+        let caps = overlay.capabilities;
+        let caps = json!([caps.slash_commands, caps.presentation_capabilities]).to_string();
+        // Each command carries its description twice, for chat and terminal.
+        assert_eq!(caps.matches("Review changes").count(), 4, "{caps}");
+    }
 
     #[test]
     fn commandcode_model_names_cache_coalesces_and_preserves_stale_public_names() {

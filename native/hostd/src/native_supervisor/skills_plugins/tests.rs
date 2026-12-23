@@ -565,7 +565,7 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
 }
 
 #[test]
-fn scan_skills_returns_exact_invocation_for_all_nine_providers() {
+fn scan_skills_returns_exact_invocation_for_each_provider() {
     let dir = tempfile::tempdir().expect("tempdir");
     let base_dir = dir.path().join("poracode");
     let proj_dir = dir.path().join("project");
@@ -588,6 +588,7 @@ fn scan_skills_returns_exact_invocation_for_all_nine_providers() {
         ("grok", "slash"),
         ("antigravity", "prompt"),
         ("pi", "skill"),
+        ("devin", "slash"),
     ];
 
     for (agent_kind, invocation) in expected {
