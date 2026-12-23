@@ -11,6 +11,7 @@ use crate::events::{BusMessage, V3LiveSink};
 
 use super::*;
 
+mod pulls;
 mod refresh;
 #[cfg(test)]
 mod tests;
@@ -31,12 +32,21 @@ struct TargetWork {
     details: bool,
 }
 
+#[derive(Default)]
+struct PullWork {
+    branch: Option<String>,
+    bundle: bool,
+}
+
 /// What is left to read in one project.
 #[derive(Default)]
 struct Work {
     /// Fetch when the last fetch is at least this old.
     fetch_older_than: Option<u64>,
     targets: BTreeMap<Option<String>, TargetWork>,
+    /// The project's open pull requests.
+    list: bool,
+    pulls: BTreeMap<u64, PullWork>,
     /// Checkouts whose turn refresh this work answers.
     turns: BTreeSet<Option<String>>,
 }
@@ -75,15 +85,30 @@ impl State {
             let Some(project) = interest["projectId"].as_str() else {
                 continue;
             };
-            if interest["kind"] == "target" {
-                let path = interest["worktreePath"].as_str().map(str::to_owned);
-                let work = self.work(project);
-                work.fetch_within(FETCH_MS);
-                let target = work.targets.entry(path).or_default();
-                target.details |= interest["includePrDetails"] == true;
-                if let Some(branch) = interest["branch"].as_str() {
-                    target.branch = Some(branch.to_owned());
+            let branch = interest["branch"].as_str().map(str::to_owned);
+            match interest["kind"].as_str() {
+                Some("target") => {
+                    let path = interest["worktreePath"].as_str().map(str::to_owned);
+                    let work = self.work(project);
+                    // Only checkouts need the remote's refs.
+                    work.fetch_within(FETCH_MS);
+                    let target = work.targets.entry(path).or_default();
+                    target.details |= interest["includePrDetails"] == true;
+                    target.branch = branch.or(target.branch.take());
                 }
+                Some("project-pull-requests") => self.work(project).list = true,
+                Some("pull-request") => {
+                    let Some(number) = interest["prNumber"].as_u64() else {
+                        continue;
+                    };
+                    let bundle = interest["includeReviewBundle"] == true;
+                    if bundle || branch.is_some() {
+                        let pull = self.work(project).pulls.entry(number).or_default();
+                        pull.bundle |= bundle;
+                        pull.branch = branch.or(pull.branch.take());
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -204,6 +229,7 @@ impl DurableServices {
             .filter_map(|(thread, ended)| Some((self.turn_checkout(&thread)?, ended)))
             .collect();
         let interests = self.events.all_git_interests();
+        self.release_review_bundles(&interests);
         let mut state = lock_unpoisoned(&self.git_read.state);
         for (checkout, ended) in checkouts {
             state.turns.request(checkout, Some(ended), now);

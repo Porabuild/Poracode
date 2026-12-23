@@ -52,8 +52,13 @@ fn host() -> Host {
             "ghPollPullRequests" if world.blocked => json!({"status": "blocked", "problem": {
                 "kind": "authentication", "executionHost": "localhost", "retryAt": AT
             }}),
-            "ghPollPullRequests" => json!({"status": "ready", "prs": {"feat/x": world.pr}}),
-            "ghGetPrDetails" => json!({"details": {"title": "Add it"}}),
+            "ghPollPullRequests" => json!({"status": "ready", "prs": {"feat/x": world.pr},
+                "pullRequests": [{"pr": world.pr, "headBranch": "feat/x"}],
+                "viewerLogin": "me"}),
+            "ghGetPrDetails" => json!({"pr": world.pr, "details": {"title": "Add it"}}),
+            "ghGetPrFiles" => json!({"files": [{"path": "a.rs"}]}),
+            "ghGetPrDiff" => json!({"diff": "+a"}),
+            "ghGetPrReviewComments" => json!({"threads": []}),
             _ => Value::Null,
         })
     });
@@ -250,4 +255,51 @@ fn a_merged_pull_request_stays_merged_and_a_blocked_poll_keeps_it() {
     assert!(merged(&host));
     let project = host.entry("projects", "project", &["p"]);
     assert_eq!(project["githubPollingProblem"]["kind"], "authentication");
+}
+
+#[test]
+fn a_project_list_is_published_without_fetching() {
+    let host = host();
+    host.record(&[json!({"kind": "project-pull-requests", "projectId": "p"})]);
+    host.work(0);
+    assert_eq!(count(&host.calls(), "gitFetch"), 0);
+    let list = host.entry("projectPullRequestLists", "project", &["p"]);
+    assert_eq!(list["viewerLogin"], "me");
+    let key = list["pullRequestKeys"][0]
+        .as_str()
+        .expect("listed")
+        .to_owned();
+    let snapshot = host.svc.events.git_snapshot();
+    assert_eq!(snapshot["pullRequests"][&key]["data"]["number"], 7);
+    let alias = host.entry("pullRequestKeyByBranch", "pr-branch", &["p", "feat/x"]);
+    assert_eq!(alias, json!(key));
+}
+
+#[test]
+fn a_review_bundle_lasts_as_long_as_somebody_has_it_open() {
+    let host = host();
+    host.record(&[
+        json!({"kind": "pull-request", "projectId": "p", "prNumber": 7,
+        "includeReviewBundle": true}),
+    ]);
+    host.work(0);
+    let key = git_key("pr", &[host.svc.git_host_id(), "p", "7"]);
+    let held = || {
+        host.svc
+            .events
+            .read_git(|model| model.entry("pullRequests", &key).cloned())
+            .expect("pull request")
+    };
+    assert_eq!(held()["diff"], "+a");
+    assert_eq!(held()["files"][0]["path"], "a.rs");
+    assert!(held()["reviewThreads"].is_array());
+    assert_eq!(held()["details"]["title"], "Add it");
+    // Bodies never ride along with a snapshot.
+    assert!(host.svc.events.git_snapshot()["pullRequests"][&key]["diff"].is_null());
+
+    host.svc.events.unsubscribe("c");
+    host.work(POLL_MS);
+    assert!(held().get("diff").is_none());
+    assert!(held()["freshness"].get("files").is_none());
+    assert_eq!(held()["details"]["title"], "Add it");
 }

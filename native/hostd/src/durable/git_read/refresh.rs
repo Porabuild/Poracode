@@ -1,16 +1,17 @@
 //! Reading one project: fetch, then each checkout's status and pull request.
 
 use crate::durable::schedule_launch::thread_location;
-use crate::events::{GitModel, git_key};
+use crate::events::git_key;
 
+use super::pulls::usable_branch;
 use super::*;
 
 /// A project being read.
-struct Project<'a> {
-    svc: &'a DurableServices,
-    host: &'a str,
-    id: &'a str,
-    location: Value,
+pub(super) struct Project<'a> {
+    pub(super) svc: &'a DurableServices,
+    pub(super) host: &'a str,
+    pub(super) id: &'a str,
+    pub(super) location: Value,
 }
 
 impl DurableServices {
@@ -61,16 +62,17 @@ impl DurableServices {
         if let Some(fetch_failed) = fetch_failed {
             project.reread_after_fetch(&work, fetch_failed);
         }
+        project.refresh_pulls(&work);
         failed
     }
 }
 
 impl Project<'_> {
-    fn call(&self, method: &str, payload: Value) -> Result<Value, String> {
+    pub(super) fn call(&self, method: &str, payload: Value) -> Result<Value, String> {
         self.svc.source_call(method, payload)
     }
 
-    fn reference(&self, path: Option<&str>) -> Value {
+    pub(super) fn reference(&self, path: Option<&str>) -> Value {
         let mut reference = json!({ "hostId": self.host, "projectId": self.id });
         if let Some(path) = path {
             reference["worktreePath"] = json!(path);
@@ -78,7 +80,7 @@ impl Project<'_> {
         reference
     }
 
-    fn project_key(&self) -> String {
+    pub(super) fn project_key(&self) -> String {
         git_key("project", &[self.host, self.id])
     }
 
@@ -191,8 +193,7 @@ impl Project<'_> {
             .branch
             .as_deref()
             .or_else(|| status["branch"].as_str())
-            // A leading dash would be read as an option.
-            .filter(|branch| !branch.is_empty() && !branch.starts_with('-'));
+            .filter(|branch| usable_branch(branch));
         let source = branch.and_then(|branch| {
             self.call(
                 "gitGetWorktreeSourceBranch",
@@ -213,111 +214,6 @@ impl Project<'_> {
             self.poll_branch(branch, work.details)?;
         }
         Ok(())
-    }
-
-    /// Read the pull request of one branch and link its checkouts to it.
-    fn poll_branch(&self, branch: &str, details: bool) -> Result<(), String> {
-        let result = self.call(
-            "ghPollPullRequests",
-            json!({ "projectLocation": self.location, "branch": branch }),
-        )?;
-        let blocked = result["status"] == "blocked";
-        self.publish_polling_problem(if blocked {
-            &result["problem"]
-        } else {
-            &Value::Null
-        });
-        if blocked {
-            return Ok(());
-        }
-        let data = &result["prs"][branch];
-        let number = data["number"].as_i64();
-        let details = number.filter(|_| details).and_then(|number| {
-            self.call(
-                "ghGetPrDetails",
-                json!({ "projectLocation": self.location, "prNumber": number }),
-            )
-            .ok()
-            .map(|reply| reply["details"].clone())
-            .filter(Value::is_object)
-        });
-        let alias = git_key("pr-branch", &[self.host, self.id, branch]);
-        self.svc.events.update_git(|model| {
-            let current = model
-                .entry("pullRequestKeyByBranch", &alias)
-                .and_then(Value::as_str)
-                .and_then(|key| model.entry("pullRequests", key));
-            // A merged or newer pull request is not undone by a lagging read.
-            if let Some(current) = current
-                && number.map_or(current["data"]["state"] == "merged", |number| {
-                    current["data"]["number"].as_i64() > Some(number)
-                })
-            {
-                return None;
-            }
-            let Some(number) = number else {
-                let targets = self.link_branch(model, branch, &Value::Null);
-                return Some(json!({
-                    "pullRequestKeyByBranch": { (alias.as_str()): null },
-                    "targets": targets,
-                }));
-            };
-            let number_text = number.to_string();
-            let key = git_key("pr", &[self.host, self.id, &number_text]);
-            let at = format_iso_ms(now_ms());
-            let mut entry = model
-                .entry("pullRequests", &key)
-                .cloned()
-                .unwrap_or(json!({ "freshness": {} }));
-            if entry["data"]["state"] != "merged" || data["state"] == "merged" {
-                entry["ref"] = json!({ "hostId": self.host, "projectId": self.id,
-                    "prNumber": number });
-                entry["data"] = data.clone();
-                entry["freshness"]["core"] = json!(at);
-                if let Some(details) = details {
-                    entry["details"] = details;
-                    entry["freshness"]["details"] = json!(at);
-                }
-            }
-            let targets = self.link_branch(model, branch, &json!(key));
-            Some(json!({
-                "pullRequests": { (key.as_str()): entry },
-                "pullRequestKeyByBranch": { (alias.as_str()): key },
-                "targets": targets,
-            }))
-        });
-        Ok(())
-    }
-
-    /// The project's checkouts on `branch`, pointed at `pull_request`.
-    fn link_branch(&self, model: &GitModel, branch: &str, pull_request: &Value) -> Value {
-        model
-            .section("targets")
-            .filter(|(_, target)| {
-                target["ref"]["projectId"] == self.id && target["status"]["branch"] == branch
-            })
-            .map(|(key, target)| {
-                let mut target = target.clone();
-                target["pullRequestKey"] = pull_request.clone();
-                (key.clone(), target)
-            })
-            .collect::<serde_json::Map<_, _>>()
-            .into()
-    }
-
-    fn publish_polling_problem(&self, problem: &Value) {
-        self.svc.events.update_git(|model| {
-            let key = self.project_key();
-            let existing = model.entry("projects", &key);
-            if existing.map_or(&Value::Null, |entry| &entry["githubPollingProblem"]) == problem {
-                return None;
-            }
-            let mut entry = existing.cloned().unwrap_or_else(
-                || json!({ "ref": self.reference(None), "refreshedAt": format_iso_ms(now_ms()) }),
-            );
-            entry["githubPollingProblem"] = problem.clone();
-            Some(json!({ "projects": { (key): entry } }))
-        });
     }
 
     /// Re-read the checkouts a fetch made stale: the project's own, and the
