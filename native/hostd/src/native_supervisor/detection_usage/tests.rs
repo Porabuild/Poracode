@@ -481,6 +481,46 @@ fn acp_registry_reads_cached_manifest_when_offline() {
 }
 
 #[test]
+fn listing_the_registry_brings_installed_agents_up_to_its_version() {
+    let newer = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let serve_newer = Arc::clone(&newer);
+    let (url, _) = crate::native_supervisor::usage::collectors::test_server::server(move |_| {
+        if serve_newer.load(std::sync::atomic::Ordering::Acquire) {
+            (
+                200,
+                r#"{"agents":[{"id":"demo-acp","name":"Demo ACP","version":"0.6.0",
+                    "distribution":{"npx":{"package":"@demo/acp@0.6.0"}}}]}"#,
+            )
+        } else {
+            (
+                200,
+                r#"{"agents":[{"id":"demo-acp","name":"Demo ACP","version":"0.5.0",
+                    "distribution":{"npx":{"package":"@demo/acp@0.5.0"}}}]}"#,
+            )
+        }
+    });
+    let (_dir, mut svc) = test_service();
+    svc.acp_registry_url = url;
+    svc.acp_skip_warm_probe = true;
+    svc.dispatch("installAcpRegistryAgent", &json!({ "agentId": "demo-acp" }))
+        .expect("install");
+
+    newer.store(true, std::sync::atomic::Ordering::Release);
+    svc.dispatch("listAcpRegistry", &json!({})).expect("list");
+
+    let (settings, _) = crate::settings_authority::read_compat_shared_object(None, Some(&svc.db))
+        .expect("settings");
+    assert_eq!(
+        settings["acpRegistryInstalledAgents"]["demo-acp"]["installations"]["native"]["version"],
+        "0.6.0"
+    );
+    assert_eq!(
+        settings["agentInstances"]["demo-acp"]["config"]["args"],
+        json!(["-y", "@demo/acp@0.6.0"])
+    );
+}
+
+#[test]
 fn hook_plugins_are_not_offered_and_never_claim_an_installation() {
     let (dir, svc) = test_service();
     let params = json!({ "agentKind": "codex", "env": { "kind": "native" } });

@@ -32,6 +32,8 @@ use tar::{Archive, EntryType};
 use url::Url;
 use uuid::Uuid;
 
+pub(super) mod auto_update;
+
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 use crate::runtime_download::download_verified;
@@ -211,29 +213,8 @@ fn icons_dir(base_dir: &Path) -> PathBuf {
 
 pub fn list_registry(ctx: &AcpRegistryContext<'_>) -> Result<Value, String> {
     let path = cache_path(ctx.base_dir);
-    if let Ok(resp) = ctx
-        .http_agent
-        .get(ctx.registry_url)
-        .header("Accept", "application/json")
-        .call()
-        && (200..300).contains(&resp.status().as_u16())
-    {
-        let mut raw = Vec::new();
-        if resp
-            .into_body()
-            .as_reader()
-            .take(MAX_REGISTRY_BYTES)
-            .read_to_end(&mut raw)
-            .is_ok()
-            && let Ok(parsed) = serde_json::from_slice::<Value>(&raw)
-            && parsed.get("agents").is_some_and(Value::is_array)
-        {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = write_atomic_bytes(&path, &raw);
-            return Ok(filter_retired_agents(parsed));
-        }
+    if let Some(manifest) = fetch_registry(ctx, &path) {
+        return Ok(manifest);
     }
 
     if let Ok(text) = fs::read_to_string(&path)
@@ -243,6 +224,31 @@ pub fn list_registry(ctx: &AcpRegistryContext<'_>) -> Result<Value, String> {
     }
 
     Ok(json!({ "version": "1.0.0", "agents": [] }))
+}
+
+/// The published manifest, kept at `path` for when it cannot be reached.
+fn fetch_registry(ctx: &AcpRegistryContext<'_>, path: &Path) -> Option<Value> {
+    let response = ctx
+        .http_agent
+        .get(ctx.registry_url)
+        .header("Accept", "application/json")
+        .call()
+        .ok()
+        .filter(|response| response.status().is_success())?;
+    let mut raw = Vec::new();
+    response
+        .into_body()
+        .as_reader()
+        .take(MAX_REGISTRY_BYTES)
+        .read_to_end(&mut raw)
+        .ok()?;
+    let parsed: Value = serde_json::from_slice(&raw).ok()?;
+    parsed.get("agents").filter(|agents| agents.is_array())?;
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = write_atomic_bytes(path, &raw);
+    Some(filter_retired_agents(parsed))
 }
 
 fn filter_retired_agents(mut manifest: Value) -> Value {
@@ -258,6 +264,16 @@ fn filter_retired_agents(mut manifest: Value) -> Value {
 }
 
 pub fn install_agent(ctx: &AcpRegistryContext<'_>, params: &Value) -> Result<Value, String> {
+    check_install_directory(&install_root(ctx.base_dir))?;
+    prune_acp_registry_pending_deletes(ctx.base_dir);
+    install_from(ctx, params, &list_registry(ctx)?)
+}
+
+fn install_from(
+    ctx: &AcpRegistryContext<'_>,
+    params: &Value,
+    manifest: &Value,
+) -> Result<Value, String> {
     let agent_id = params
         .get("agentId")
         .and_then(Value::as_str)
@@ -276,10 +292,6 @@ pub fn install_agent(ctx: &AcpRegistryContext<'_>, params: &Value) -> Result<Val
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    check_install_directory(&install_root(ctx.base_dir))?;
-    prune_acp_registry_pending_deletes(ctx.base_dir);
-
-    let manifest = list_registry(ctx)?;
     let agent = manifest
         .get("agents")
         .and_then(Value::as_array)

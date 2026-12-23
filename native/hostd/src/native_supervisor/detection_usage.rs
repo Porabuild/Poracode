@@ -1946,7 +1946,34 @@ impl DetectionUsageService {
     }
 
     fn list_acp_registry(&self) -> Result<Value, String> {
-        super::acp_registry::list_registry(&self.acp_registry_ctx())
+        let (manifest, updated) = super::acp_registry::auto_update::list_and_update(
+            &self.acp_registry_ctx(),
+            &self.wsl_project_distros(),
+        )?;
+        for install in updated {
+            let env = if install.distro.is_some() {
+                "wsl"
+            } else {
+                "windows"
+            };
+            self.reprobe_installation(&install.kind, env, install.distro.as_deref());
+        }
+        Ok(manifest)
+    }
+
+    fn wsl_project_distros(&self) -> Vec<String> {
+        let projects = self.db.execute_op("read_projects", &json!({}));
+        projects
+            .ok()
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|project| project["disabled"] != true)
+            .filter(|project| project["location"]["kind"] == "wsl")
+            .filter_map(|project| project["location"]["distro"].as_str())
+            .map(str::to_owned)
+            .collect()
     }
 
     fn install_acp_registry_agent(&self, params: &Value) -> Result<Value, String> {
