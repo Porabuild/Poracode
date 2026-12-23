@@ -8,9 +8,11 @@ mod claude_token;
 pub mod cloud_and_cli;
 mod factory_credentials;
 mod grok_token;
+mod grok_web;
 mod kimi_token;
 pub(super) mod local_activity;
 pub mod oauth_providers;
+mod opencode_web;
 #[cfg(test)]
 mod test_server;
 mod token_file;
@@ -148,6 +150,8 @@ pub struct HttpReply {
     pub status: u16,
     pub headers: HashMap<String, String>,
     pub body: String,
+    /// The body as received, for answers that are not text.
+    pub bytes: Vec<u8>,
 }
 
 pub type CollectorFn = fn(&CollectorContext) -> Value;
@@ -638,6 +642,7 @@ pub fn http_request(
             status,
             headers: hdrs,
             body: text,
+            bytes: raw,
         })
     };
 
