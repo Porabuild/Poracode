@@ -7,8 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::{Map, Value, json};
 
 use crate::app_controls::{
-    contains_mcp_redaction, redact_mcp_server, redact_shared_settings,
-    restore_redacted_mcp_transport,
+    contains_mcp_redaction, redact_mcp_server, restore_redacted_mcp_transport,
 };
 use crate::auth::{AuthenticatedSession, OPERATOR_SCOPES};
 use crate::db::{EmbeddedDb, ProjectMcpEditError, ProjectNotesSave};
@@ -1303,9 +1302,10 @@ fn remote_settings(raw: &Value) -> Value {
         settings[format!("{prefix}Effort")] = json!("");
         settings[format!("{prefix}Fast")] = json!(false);
     }
-    if let (Value::Object(out), Value::Object(stored)) =
-        (&mut settings, redact_shared_settings(raw))
-    {
+    if let (Value::Object(out), Value::Object(stored)) = (
+        &mut settings,
+        crate::settings_authority::remote_settings_view(raw),
+    ) {
         out.extend(stored);
     }
     settings

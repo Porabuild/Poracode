@@ -2332,6 +2332,7 @@ fn metrics_includes_process_and_remote_sections_and_legacy_settings_redacts_secr
     assert_eq!(legacy_resp.status, 200);
     let raw = String::from_utf8_lossy(&legacy_resp.body);
     assert!(!raw.contains("super-secret-token"));
+    assert!(!raw.contains("mcpServers"), "{raw}");
     let put = Request {
         method: "PUT".to_owned(),
         body: hyper::body::Bytes::from_static(br#"{"themeMode":"dark"}"#),
@@ -2340,6 +2341,7 @@ fn metrics_includes_process_and_remote_sections_and_legacy_settings_redacts_secr
     let response = put_settings(&put, &state, &db);
     assert_eq!(response.status, 200);
     assert!(!String::from_utf8_lossy(&response.body).contains("super-secret-token"));
+    assert!(!String::from_utf8_lossy(&response.body).contains("mcpServers"));
     assert!(settings.read_full().expect("settings").settings["mcpServers"][0]["transport"]["headers"]["Authorization"].is_string());
 }
 

@@ -1620,7 +1620,8 @@ fn seed_host_database(root: &Path) {
     .expect("seed thread");
     db.execute_op(
         "set_state",
-        &json!({"key": "shared-settings", "value": "{\"theme\":\"dark\"}"}),
+        &json!({"key": "shared-settings",
+            "value": "{\"theme\":\"dark\",\"titleGenModel\":\"seeded\"}"}),
     )
     .expect("seed settings");
     db.clean_shutdown();
@@ -1794,7 +1795,12 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
     let (status, body) = http_json(&addr, "GET", "/api/settings", Some(&access), None);
     assert_eq!(status, 200, "{body}");
     assert_eq!(
-        body["settings"]["shared-settings"]["theme"], "dark",
+        body["settings"]["shared-settings"]["titleGenModel"], "seeded",
+        "{body}"
+    );
+    // Only settings a paired client may see leave the host.
+    assert!(
+        body["settings"]["shared-settings"].get("theme").is_none(),
         "{body}"
     );
 

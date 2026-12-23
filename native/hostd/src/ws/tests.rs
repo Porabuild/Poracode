@@ -386,16 +386,24 @@ fn settings_events_are_redacted_for_websocket_delivery() {
     for event_type in ["settings-changed", "settings-updated"] {
         let event = json!({
             "type": event_type,
-            "settings": {"agentSettings": {"grok": {"sdkApiKey": "secret"}}, "themeMode": "dark"}
+            "settings": {"agentSettings": {"grok": {"sdkApiKey": "fake-secret"}},
+                "themeMode": "dark", "mcpServers": [], "providerOrder": []}
         });
-        let (projected, _) = out.filter_outbound_event(&event).expect("event");
+        let (paired, _) = out.filter_outbound_event(&event).expect("event");
         assert_eq!(
-            projected["settings"]["agentSettings"]["grok"]["sdkApiKey"],
+            paired["settings"],
+            json!({"agentSettings": {"grok": {}}, "providerOrder": []})
+        );
+        out.desktop_internal = true;
+        let (desktop, _) = out.filter_outbound_event(&event).expect("event");
+        assert_eq!(
+            desktop["settings"]["agentSettings"]["grok"]["sdkApiKey"],
             crate::app_controls::REDACTED_VALUE
         );
-        assert_eq!(projected["settings"]["themeMode"], "dark");
+        assert_eq!(desktop["settings"]["themeMode"], "dark");
+        out.desktop_internal = false;
     }
-    let event = json!({"type":"settings-subject-changed", "subject":{"field":"sdkApiKey"}, "value":"secret"});
+    let event = json!({"type":"settings-subject-changed", "subject":{"field":"sdkApiKey"}, "value":"fake-secret"});
     let (projected, _) = out.filter_outbound_event(&event).expect("event");
     assert!(projected.get("value").is_none());
     assert_eq!(projected["subject"], event["subject"]);

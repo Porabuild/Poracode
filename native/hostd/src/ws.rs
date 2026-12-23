@@ -1366,7 +1366,11 @@ impl WsOutbound {
         if matches!(event_type, Some("settings-changed" | "settings-updated")) {
             let mut projected = event.clone();
             if let Some(settings) = projected.get_mut("settings") {
-                *settings = crate::app_controls::redact_shared_settings(settings);
+                *settings = if self.desktop_internal {
+                    crate::app_controls::redact_shared_settings(settings)
+                } else {
+                    crate::settings_authority::remote_settings_view(settings)
+                };
             }
             return Some((projected, Vec::new()));
         }

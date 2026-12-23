@@ -1840,11 +1840,17 @@ fn check_agent_settings_shape(patch: &Map<String, Value>) -> Result<(), Settings
     ))
 }
 
+/// Agent settings that clients never read: the secrets, and a key older builds
+/// saved. A write that was built from such a read keeps them.
+pub(crate) fn withheld_agent_settings() -> impl Iterator<Item = (&'static str, &'static str)> {
+    crate::native_supervisor::providers::account_support::SENSITIVE_AGENT_SETTINGS
+        .into_iter()
+        .chain([("cursor", "sdkApiKey")])
+}
+
 /// Keep the stored secrets of the `agentSettings` in one scope.
 fn keep_agent_secrets(saved: &Map<String, Value>, incoming: &mut Map<String, Value>) {
-    for (agent, key) in
-        crate::native_supervisor::providers::account_support::SENSITIVE_AGENT_SETTINGS
-    {
+    for (agent, key) in withheld_agent_settings() {
         let stored = saved
             .get("agentSettings")
             .and_then(|agents| agents[agent].get(key));
@@ -2698,6 +2704,50 @@ pub fn read_compat_shared_object(
     Ok((obj, ver))
 }
 
+/// The settings a paired client may change.
+static REMOTE_SETTINGS_KEYS: std::sync::LazyLock<HashSet<String>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("remote_settings_keys.json")).unwrap_or_default()
+    });
+
+/// What a paired client may read, as `remoteSettingsSchema` does: the settings
+/// it may change and two it only displays, without agent secrets. Everything
+/// else, such as MCP definitions and profiles, stays on the host.
+pub(crate) fn remote_settings_view(settings: &Value) -> Value {
+    let mut view: Map<String, Value> = settings
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| {
+            REMOTE_SETTINGS_KEYS.contains(*key)
+                || matches!(key.as_str(), "newsLineEnabled" | "newsLineActivity")
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if let Some(agents) = view.get_mut("agentSettings") {
+        for (agent, key) in withheld_agent_settings() {
+            if let Some(values) = agents.get_mut(agent).and_then(Value::as_object_mut) {
+                values.remove(key);
+            }
+        }
+    }
+    Value::Object(view)
+}
+
+/// [`remote_settings_view`] of the document [`read_compat_settings_doc`] returns,
+/// for the reads that keep its shape.
+pub(crate) fn remote_settings_document(doc: &Value) -> Value {
+    let view = remote_settings_view(&doc["settings"][crate::db::SETTINGS_KEY]);
+    let mut settings = view.clone();
+    settings[crate::db::SETTINGS_KEY] = view.clone();
+    json!({
+        "settings": settings,
+        "appState": { crate::db::SETTINGS_KEY: view },
+        "version": doc["version"],
+        "settingsVersion": doc["settingsVersion"],
+    })
+}
+
 /// Merge a top-level patch into `<root>/settings.json` via [`SettingsAuthority`]
 /// (or legacy SQLite when [`SettingsAuthority`] is unset), enforcing forbidden
 /// secret-key checks, optimistic CAS, and `EventBus` broadcast.
@@ -2706,14 +2756,10 @@ pub fn read_compat_shared_object(
 /// client's own schema does. Secret keys stay in, for the write to refuse.
 /// `protocol.test.ts` keeps the key list equal to `REMOTE_SETTINGS_KEYS`.
 pub(crate) fn remote_settings_patch(patch: &Value) -> Value {
-    static KEYS: std::sync::LazyLock<std::collections::HashSet<String>> =
-        std::sync::LazyLock::new(|| {
-            serde_json::from_str(include_str!("remote_settings_keys.json")).unwrap_or_default()
-        });
     let mut patch = patch.clone();
     if let Some(fields) = patch.as_object_mut() {
         fields.retain(|key, value| {
-            KEYS.contains(key)
+            REMOTE_SETTINGS_KEYS.contains(key)
                 || crate::db::find_forbidden_setting_key(&json!({ key.as_str(): value })).is_some()
         });
     }

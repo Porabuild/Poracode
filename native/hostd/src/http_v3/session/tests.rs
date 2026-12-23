@@ -866,3 +866,90 @@ fn remote_profile_commands_write_the_profile_and_mask_its_secret() {
     assert_eq!(status, 409, "{error}");
     assert!(error.contains("profile_already_exists"));
 }
+
+#[test]
+fn settings_responses_carry_only_the_remote_subset() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let settings =
+        crate::settings_authority::SettingsAuthority::open(tmp.path()).expect("settings");
+    settings
+        .patch(
+            json!({
+                "providerOrder": ["sample"],
+                "mcpServers": [{"id": "srv", "name": "docs", "transport": {
+                    "type": "stdio", "command": "node", "args": ["--api-key", "fake-arg-secret"]}}],
+                "agentInstances": {"work": {"displayName": "fake-profile"}},
+                "lastUsedProjectDirs": {"sample": "/fake/dir"},
+                "providerConfigs": {"sample": {"token": "fake-config-secret"}},
+                "privacy": {"usage": false},
+                "newsLineEnabled": false,
+            })
+            .as_object()
+            .cloned()
+            .expect("object"),
+            None,
+            crate::settings_authority::SettingsWriteOptions::user_ui(),
+        )
+        .expect("seed");
+    // Keys a patch cannot set, as the secret writer saves them.
+    for (agent, key) in [("grok", "sdkApiKey"), ("grok-sdk", "sdkApiKey")] {
+        settings
+            .update_subject(
+                crate::settings_authority::SettingsSubject::AgentSetting {
+                    agent_kind: agent.to_owned(),
+                    key: key.to_owned(),
+                },
+                Some(json!("fake-sealed-secret")),
+                None,
+                false,
+            )
+            .expect("seed secret");
+    }
+    let (mut ctx, token) = test_ctx(&db, &auth, &events, "helper");
+    ctx.settings = Some(&settings);
+    let headers = [
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    for (method, body) in [
+        ("GET", b"".as_slice()),
+        ("POST", br#"{"usage":{"autoRefresh":false}}"#.as_slice()),
+    ] {
+        let response = dispatch_v3_api(
+            &V3Request {
+                method,
+                path: "/api/settings",
+                query: &[],
+                headers: &headers,
+                body,
+            },
+            &ctx,
+        )
+        .expect("matched");
+        assert_eq!(response.status, 200);
+        let text = String::from_utf8_lossy(&response.body);
+        assert!(!text.contains("fake-"), "{text}");
+        let body: Value = serde_json::from_slice(&response.body).expect("json");
+        let view = body["settings"].as_object().expect("settings");
+        assert_eq!(view["providerOrder"], json!(["sample"]));
+        assert_eq!(view["newsLineEnabled"], false);
+        for hidden in [
+            "mcpServers",
+            "agentInstances",
+            "lastUsedProjectDirs",
+            "providerConfigs",
+            "privacy",
+        ] {
+            assert!(!view.contains_key(hidden), "{hidden}");
+        }
+        for agent in ["grok", "grok-sdk"] {
+            assert_eq!(view["agentSettings"][agent], json!({}), "{agent}");
+        }
+    }
+}

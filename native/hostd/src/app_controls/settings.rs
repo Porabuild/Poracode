@@ -451,12 +451,9 @@ pub(super) fn redact_agent_settings(settings: &mut Value) {
     let Some(agents) = settings.as_object_mut() else {
         return;
     };
-    for (kind, settings) in agents {
-        if (kind == "grok" || kind == "cursor")
-            && let Some(settings) = settings.as_object_mut()
-            && let Some(key) = settings.get_mut("sdkApiKey")
-        {
-            *key = Value::String(REDACTED_VALUE.to_owned());
+    for (kind, key) in crate::settings_authority::withheld_agent_settings() {
+        if let Some(value) = agents.get_mut(kind).and_then(|values| values.get_mut(key)) {
+            *value = Value::String(REDACTED_VALUE.to_owned());
         }
     }
 }

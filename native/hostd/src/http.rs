@@ -3273,24 +3273,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
         }
         ("GET", ["api", "settings"]) => {
             crate::settings_authority::read_compat_settings_doc(state.settings.as_deref(), Some(db))
-                .map(|mut doc| {
-                    if let Some(root_settings) = doc.get_mut("settings").filter(|v| v.is_object()) {
-                        *root_settings = crate::app_controls::redact_shared_settings(root_settings);
-                    }
-                    if let Some(shared) = doc
-                        .pointer_mut("/settings/shared-settings")
-                        .filter(|v| v.is_object())
-                    {
-                        *shared = crate::app_controls::redact_shared_settings(shared);
-                    }
-                    if let Some(app_shared) = doc
-                        .pointer_mut("/appState/shared-settings")
-                        .filter(|v| v.is_object())
-                    {
-                        *app_shared = crate::app_controls::redact_shared_settings(app_shared);
-                    }
-                    doc
-                })
+                .map(|doc| crate::settings_authority::remote_settings_document(&doc))
         }
         ("GET", ["api", "schedules"]) => db.schedules(),
         ("GET", ["api", "pr-watches"]) => db.pr_watches(),
@@ -3722,12 +3705,12 @@ fn put_settings(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Resp
         true,
     ) {
         Ok((merged, version)) => {
-            let redacted = crate::app_controls::redact_shared_settings(&merged);
+            let view = crate::settings_authority::remote_settings_view(&merged);
             Response::json(
                 200,
                 json!({
-                    "settings": redacted,
-                    "sharedSettings": redacted,
+                    "settings": view,
+                    "sharedSettings": view,
                     "version": version,
                     "settingsVersion": version,
                 }),
