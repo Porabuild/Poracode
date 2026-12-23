@@ -2250,6 +2250,7 @@ fn codex_goal_notifications_preserve_identity_and_filter_threads() {
     assert!(mapper.goal_seen);
 }
 
+mod acp_agy_rows;
 mod acp_bypass_launch;
 mod acp_config_options;
 mod acp_config_sync;

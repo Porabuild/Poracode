@@ -66,6 +66,9 @@ struct Call<'a> {
     raw_output: &'a Value,
     content: &'a Value,
     locations: Vec<Value>,
+    /// Set by a provider hook; see [`acp_meta_tools::TOOL_NAME_META`].
+    tool_name: Option<&'a str>,
+    exit_code: Option<i64>,
 }
 
 impl<'a> Call<'a> {
@@ -89,6 +92,8 @@ impl<'a> Call<'a> {
             raw_output: &update["rawOutput"],
             content: &update["content"],
             locations,
+            tool_name: trimmed(&update["_meta"][acp_meta_tools::TOOL_NAME_META]),
+            exit_code: update["_meta"][acp_meta_tools::EXIT_CODE_META].as_i64(),
         }
     }
 
@@ -686,7 +691,7 @@ fn opening(
     };
     // A call with neither title nor kind stays unnamed, and so hidden, until a
     // later update names it.
-    if let Some(name) = call.title.or(call.kind) {
+    if let Some(name) = call.tool_name.or(call.title).or(call.kind) {
         put("name", json!(name));
     }
     if !call.raw_input.is_null() {
@@ -709,6 +714,9 @@ fn opening(
                 .or_else(|| command_title(call))
                 .unwrap_or("");
             put("command", json!(command));
+            if let Some(code) = call.exit_code {
+                put("exitCode", json!(code));
+            }
             if let Some(cwd) = field(call.raw_input, &["cwd"]) {
                 put("cwd", json!(cwd));
             }
@@ -768,7 +776,11 @@ fn changes(
         .or_else(|| known.get("kind").and_then(Value::as_str));
     let search = kind.is_some_and(|k| k.eq_ignore_ascii_case("search"));
     let named = known.get("name").and_then(Value::as_str).is_some();
-    if let Some(name) = call.title.or(call.kind.filter(|_| !named)) {
+    if let Some(name) = call
+        .tool_name
+        .or(call.title)
+        .or(call.kind.filter(|_| !named))
+    {
         put("name", json!(name));
     }
     if !call.raw_input.is_null() {
@@ -798,6 +810,9 @@ fn changes(
     }
     match item_type {
         "command_execution" => {
+            if let Some(code) = call.exit_code {
+                put("exitCode", json!(code));
+            }
             for key in ["command", "cwd"] {
                 if let Some(value) = field(call.raw_input, &[key]) {
                     put(key, json!(value));

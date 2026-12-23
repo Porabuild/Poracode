@@ -103,7 +103,14 @@ pub(super) fn update_shape(
         }
         "antigravity" => {
             let mut steps = super::antigravity_acp::PlanSteps::default();
-            Some(Box::new(move |update| steps.update(&mut update.payload)))
+            let mut names = super::antigravity_acp_shape::ToolNames::default();
+            Some(Box::new(move |update| {
+                if !steps.update(&mut update.payload) {
+                    return false;
+                }
+                names.update(&mut update.payload);
+                true
+            }))
         }
         "qwen" => {
             let mut shape = super::qwen_acp_shape::Shape::default();
@@ -180,9 +187,17 @@ pub(super) fn bypass_launch_args(provider_id: &str) -> &'static [&'static str] {
     }
 }
 
-/// Whether `/goal` prompts are the only record of the agent's goal.
-pub(super) fn goal_commands(provider_id: &str) -> bool {
-    provider_id == "qoder"
+/// The goal card changes a prompt asks for.
+pub(super) type GoalCommand =
+    fn(&str, &mut super::canonical_mapper::CanonicalTurnMapper, &dyn super::ProviderEventSink);
+
+/// For agents whose `/goal` prompts are the record of their goal.
+pub(super) fn goal_commands(provider_id: &str) -> Option<GoalCommand> {
+    match provider_id {
+        "qoder" => Some(super::acp_meta_tools::goal_command),
+        "antigravity" => Some(super::antigravity_reader::goal_command),
+        _ => None,
+    }
 }
 
 pub(super) fn sign_in_check(provider_id: &str) -> Option<SignInCheck> {
@@ -209,12 +224,16 @@ pub(super) trait UpdateReader: Send {
         mapper: &mut CanonicalTurnMapper,
         sink: &dyn ProviderEventSink,
     ) -> bool;
+
+    /// A turn is about to complete.
+    fn turn_ended(&mut self, _mapper: &mut CanonicalTurnMapper, _sink: &dyn ProviderEventSink) {}
 }
 
 /// One per session, for providers that have a reading of their own.
 pub(super) fn update_reader(manifest_id: &str) -> Option<Box<dyn UpdateReader>> {
     match manifest_id {
         "commandcode" => Some(Box::new(super::commandcode_acp::SubAgentSteps::default())),
+        "antigravity" => Some(Box::new(super::antigravity_reader::Reader::default())),
         _ => None,
     }
 }

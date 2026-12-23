@@ -359,6 +359,28 @@ impl CanonicalTurnMapper {
         }));
     }
 
+    /// Closes one running call as succeeded. Returns whether it was running.
+    pub(super) fn finish_call(&mut self, call_id: &str, sink: &dyn ProviderEventSink) -> bool {
+        let Some((item_id, name)) = self.open_tools.remove(call_id) else {
+            return false;
+        };
+        let mut payload = self
+            .acp_tools
+            .remove(call_id)
+            .map(|(_, payload)| payload)
+            .unwrap_or_default();
+        payload.insert("status".to_owned(), json!("success"));
+        payload.insert("name".to_owned(), json!(name));
+        sink.on_runtime_event(json!({
+            "type": "item.completed",
+            "threadId": self.thread_id,
+            "itemId": item_id,
+            "payload": payload,
+        }));
+        lock_unpoisoned(&self.acp_call_args).remove(call_id);
+        true
+    }
+
     /// Keeps every running command's row open past the end of the turn.
     pub(super) fn detach_commands(&mut self) {
         let running: Vec<String> = self

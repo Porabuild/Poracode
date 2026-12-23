@@ -14,6 +14,12 @@ pub(super) const GOAL_META: &str = "poracodeGoal";
 /// reports its work as updates of its own.
 pub(super) const PARENT_CALL_META: &str = "poracodeParentCall";
 
+/// Where a provider names a call's tool when the title says something else.
+pub(super) const TOOL_NAME_META: &str = "poracodeToolName";
+
+/// Where a provider puts the exit code of a command call.
+pub(super) const EXIT_CODE_META: &str = "poracodeExitCode";
+
 /// Puts everything a sub-agent emits under the row of the call that runs it.
 pub(super) struct NestedSink<'a> {
     pub(super) sink: &'a dyn ProviderEventSink,
@@ -35,6 +41,17 @@ pub(super) struct AcpGoal {
     item_id: Option<String>,
     objective: Option<String>,
     status: Option<String>,
+}
+
+impl AcpGoal {
+    /// Whether a goal is being shown.
+    pub(super) fn is_open(&self) -> bool {
+        self.item_id.is_some()
+    }
+
+    pub(super) fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
 }
 
 fn now_seconds() -> f64 {

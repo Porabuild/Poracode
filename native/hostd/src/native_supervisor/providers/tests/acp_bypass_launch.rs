@@ -57,6 +57,10 @@ impl ProviderEventSink for Sink {
 }
 
 impl Sink {
+    pub(super) fn events(&self) -> Vec<Value> {
+        lock_unpoisoned(&self.0).clone()
+    }
+
     pub(super) fn wait(&self, what: &str, kind: &str, count: usize) -> Value {
         let found = |events: &[Value]| {
             events

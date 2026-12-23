@@ -924,7 +924,7 @@ fn open_acp_process(
         config.resume_session_id.is_some(),
         acp_profiles::tool_call_normalizer(manifest.map_or(&config.provider_id, |m| &m.id)),
     );
-    activity.reader = manifest.and_then(|m| acp_profiles::update_reader(&m.id));
+    activity.reader = acp_profiles::update_reader(manifest.map_or(&config.provider_id, |m| &m.id));
     activity.shape =
         acp_profiles::update_shape(manifest.map_or(&config.provider_id, |m| &m.id), config);
     activity.publish_controls(sink.as_ref(), acp_options.as_ref());
@@ -1033,6 +1033,7 @@ fn open_acp_process(
                                         if let Some(turn) =
                                             lock_unpoisoned(&worker_gate).self_started.take()
                                         {
+                                            activity.turn_ended(&mut mapper, worker_sink.as_ref());
                                             mapper.emit_turn_completed(
                                                 worker_sink.as_ref(),
                                                 &turn,
@@ -1103,17 +1104,14 @@ fn open_acp_process(
                         if let Some(turn) = lock_unpoisoned(&worker_gate).self_started.take()
                             && turn != turn_id
                         {
+                            activity.turn_ended(&mut mapper, worker_sink.as_ref());
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn, "completed");
                         }
                         if !retry {
                             mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         }
-                        if goal_commands && !retry {
-                            acp_meta_tools::goal_command(
-                                &prompt,
-                                &mut mapper,
-                                worker_sink.as_ref(),
-                            );
+                        if let Some(command) = goal_commands.filter(|_| !retry) {
+                            command(&prompt, &mut mapper, worker_sink.as_ref());
                         }
                         let model = turn_config
                             .as_deref()
@@ -1359,6 +1357,7 @@ fn open_acp_process(
                                 handler: &mut handler,
                             },
                         );
+                        activity.turn_ended(&mut mapper, worker_sink.as_ref());
                         if handler.reply_ended_out_of_band() {
                             mapper.detach_commands();
                         }
@@ -1433,6 +1432,7 @@ fn open_acp_process(
                         {
                             activity.quiet_at = None;
                             activity.muted = true;
+                            activity.turn_ended(&mut mapper, worker_sink.as_ref());
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn, "cancelled");
                         }
                         if !backend.has_buffered_input() && !pipe_has_data(&pipe_core) {
@@ -1471,6 +1471,7 @@ fn open_acp_process(
                             && let Some(turn) = lock_unpoisoned(&worker_gate).self_started.take()
                         {
                             activity.quiet_at = None;
+                            activity.turn_ended(&mut mapper, worker_sink.as_ref());
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn, "completed");
                         }
                         match pumped {

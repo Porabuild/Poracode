@@ -152,6 +152,17 @@ impl SessionActivity {
         self.replay_until = None;
     }
 
+    /// Lets the provider's reader release what it held for the turn.
+    pub(super) fn turn_ended(
+        &mut self,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        if let Some(reader) = &mut self.reader {
+            reader.turn_ended(mapper, sink);
+        }
+    }
+
     pub(super) fn keep_open(&mut self) {
         self.quiet_at = Some(Instant::now() + SELF_STARTED_QUIET);
     }

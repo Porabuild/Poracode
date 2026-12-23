@@ -85,6 +85,15 @@ prompt's late answer is dropped. Do not launch the server with `--debug` to get
 the stderr line: debug output logs request headers including an API key, and
 about 380 KB per process start.
 
+**Rows and goals.** `providers/antigravity_acp_shape.rs` rewrites `agy`'s tool
+calls (`/E:/` paths, PascalCase arguments, command output and exit code,
+`search_web`, MCP tool names, `Run <tool>` titles, the phase-handoff tools).
+`providers/antigravity_reader.rs` maps `/goal <objective>`, `/goal
+cancel|stop|status|clear` and the hidden `<!-- GOAL_COMPLETE -->` /
+`<!-- GOAL_CANCELLED -->` markers to the goal card, and settles `read` rows at
+the next reply text or thought, because `agy` reports them completed only at the
+end of the reply.
+
 **Subagents.** The protocol's stable subagent sessions (`subagent_update`, ACP
 v1, 2026-11-20) are not implemented by `agy_acp_server` through 1.5.18, and the
 shared client does not advertise `clientCapabilities.subagents`. Antigravity's
