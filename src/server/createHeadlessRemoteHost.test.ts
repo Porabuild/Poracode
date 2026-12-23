@@ -84,6 +84,34 @@ describe("createHeadlessRemoteHost", () => {
     }
   });
 
+  async function hostdSpawn(overrides: Partial<HeadlessRemoteHostOptions>) {
+    vi.stubEnv("PORACODE_HOSTD_BIN", process.execPath);
+    vi.mocked(childProcess.spawn).mockClear();
+    vi.mocked(childProcess.spawn).mockImplementationOnce(() => {
+      throw new Error("synthetic spawn failure");
+    });
+    await expect(
+      createHeadlessRemoteHost(baseOptions(scratchProfile(), overrides)),
+    ).rejects.toThrow("synthetic spawn failure");
+    const [, args = [], spawnOptions] = vi.mocked(childProcess.spawn).mock.calls[0] ?? [];
+    return { args: [...args], env: spawnOptions?.env ?? {} };
+  }
+
+  it("hands the relay URL to hostd and keeps the secret out of its arguments", async () => {
+    try {
+      const { args, env } = await hostdSpawn({
+        relayUrl: "wss://relay.example/host",
+        relaySecret: "relay-secret-value",
+      });
+      expect(args[args.indexOf("--relay-url") + 1]).toBe("wss://relay.example/host");
+      expect(args).not.toContain("--relay-addr");
+      expect(args).not.toContain("relay-secret-value");
+      expect(env.PORACODE_REMOTE_RELAY_SECRET).toBe("relay-secret-value");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("rejects pre-cancelled construction and invalid localAdministrationOnly combinations", async () => {
     const baseDir = scratchProfile();
     const controller = new AbortController();

@@ -141,10 +141,8 @@ function buildHostdServeArgs(paths: HostRootPaths, options: HeadlessRemoteHostOp
     args.push("--build-root", options.buildIdentity.root);
     args.push("--build-layout-kind", options.buildIdentity.layoutKind);
   }
-  if (options.relayUrl) {
-    args.push("--relay-addr", options.relayUrl);
-    if (options.relaySecret) args.push("--relay-secret", options.relaySecret);
-  }
+  // hostd supplies the host identity and the stored secret for a relay URL.
+  if (options.relayUrl) args.push("--relay-url", options.relayUrl);
   return args;
 }
 
@@ -226,6 +224,7 @@ export async function createHeadlessRemoteHost(
     ...(options.computerUseHelperRoot !== undefined
       ? { PORACODE_COMPUTER_USE_HELPER_ROOT: options.computerUseHelperRoot }
       : {}),
+    ...(options.relaySecret ? { PORACODE_REMOTE_RELAY_SECRET: options.relaySecret } : {}),
   };
 
   const cleanupChild = async (): Promise<void> => {
