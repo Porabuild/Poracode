@@ -2553,3 +2553,91 @@ fn legacy_environment_proxy_rejects_http_and_ws_without_dialing() {
     srv_signal.trigger();
     let _ = srv_thread.join();
 }
+
+fn get_with_host(path: &str, host: Option<&str>) -> Request {
+    Request {
+        method: "GET".to_owned(),
+        raw_target: path.to_owned(),
+        path: path.to_owned(),
+        query: Vec::new(),
+        headers: host
+            .map(|host| ("host".to_owned(), host.to_owned()))
+            .into_iter()
+            .collect(),
+        body: hyper::body::Bytes::new(),
+    }
+}
+
+fn status_for(state: &ServerState, request: &Request, peer: SocketAddr) -> u16 {
+    match dispatch(request, peer, state) {
+        Dispatch::Respond(response) => response.status,
+        _ => panic!("unexpected upgrade"),
+    }
+}
+
+#[test]
+fn rebound_host_names_are_refused_before_any_route() {
+    let mut state = state();
+    state.listen = Some("0.0.0.0:49152".parse().expect("listen"));
+    state.update_trust(|trust| {
+        trust.set_published(vec!["https://mybox.tailnet-example.ts.net".to_owned()]);
+    });
+    let lan: SocketAddr = "192.168.1.20:50000".parse().expect("lan peer");
+    for path in ["/metrics", "/.well-known/poracode/environment", "/healthz"] {
+        for host in [
+            Some("attacker.example.net"),
+            Some("attacker.example.net:49152"),
+            Some("elsewhere.tailnet-example.ts.net"),
+            Some("mybox.tailnet-example.ts.net:8443"),
+            None,
+        ] {
+            let Dispatch::Respond(response) =
+                dispatch(&get_with_host(path, host), loopback_peer(), &state)
+            else {
+                panic!("unexpected upgrade");
+            };
+            assert_eq!(response.status, 403, "{path} {host:?}");
+            assert_eq!(error_code(&response), "host_not_allowed", "{path} {host:?}");
+        }
+    }
+    // A device on the network must name the bound port.
+    for host in ["192.168.1.5:80", "192.168.1.5:49153", "localhost:8000"] {
+        let request = get_with_host("/healthz", Some(host));
+        assert_eq!(status_for(&state, &request, lan), 403, "{host}");
+    }
+    for host in [
+        "127.0.0.1:49152",
+        "localhost:49152",
+        "[::1]:49152",
+        "192.168.1.5:49152",
+        "192.168.1.5",
+        "mybox.tailnet-example.ts.net",
+        "mybox.tailnet-example.ts.net:443",
+        "mybox.tailnet-example.ts.net:49152",
+    ] {
+        let request = get_with_host("/healthz", Some(host));
+        assert_eq!(status_for(&state, &request, lan), 200, "{host}");
+    }
+    // An SSH or adb tunnel arrives from loopback naming the client's own port.
+    for host in ["127.0.0.1:61000", "localhost:61000"] {
+        let request = get_with_host("/healthz", Some(host));
+        assert_eq!(status_for(&state, &request, loopback_peer()), 200, "{host}");
+    }
+    let request = get_with_host("/healthz", Some("192.168.1.5:61000"));
+    assert_eq!(status_for(&state, &request, loopback_peer()), 403);
+}
+
+#[test]
+fn a_pending_advertised_endpoint_answers_retry_instead_of_refusal() {
+    let mut state = state();
+    state.listen = Some("127.0.0.1:49152".parse().expect("listen"));
+    state.update_trust(|trust| trust.set_endpoint_pending(true));
+    let request = get_with_host("/healthz", Some("mybox.tailnet-example.ts.net"));
+    let Dispatch::Respond(response) = dispatch(&request, loopback_peer(), &state) else {
+        panic!("unexpected upgrade");
+    };
+    assert_eq!(response.status, 503);
+    assert_eq!(error_code(&response), "host_starting");
+    state.update_trust(|trust| trust.set_endpoint_pending(false));
+    assert_eq!(status_for(&state, &request, loopback_peer()), 403);
+}

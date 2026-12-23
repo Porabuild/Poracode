@@ -82,6 +82,7 @@ use crate::attachments::{AttachmentError, AttachmentStore};
 use crate::auth::{AuthStore, parse_bearer};
 use crate::db::{EmbeddedDb, ProjectNotesSave, SingleHistoryItem};
 use crate::events::EventBus;
+use crate::remote_trust::RemoteTrust;
 use crate::static_web::{StaticOutcome, StaticWeb, is_reserved, normalized_path};
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
@@ -163,6 +164,7 @@ pub struct ServerState {
     app_version: String,
     tls_enabled: bool,
     advertised_http_base_url: Mutex<Option<String>>,
+    trust: Mutex<RemoteTrust>,
     service_support: Option<Arc<crate::desktop_ipc::service_rpc::EmbeddedServiceSupport>>,
     native_requests: Option<Arc<crate::desktop_ipc::protocol::NativeRequestManager>>,
     host_capabilities: Arc<Mutex<Option<Value>>>,
@@ -216,6 +218,7 @@ impl ServerState {
             app_version: crate::HELPER_VERSION.to_owned(),
             tls_enabled: false,
             advertised_http_base_url: Mutex::new(None),
+            trust: Mutex::default(),
             service_support: None,
             native_requests: None,
             host_capabilities: Arc::new(Mutex::new(None)),
@@ -259,6 +262,39 @@ impl ServerState {
             .advertised_http_base_url
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = normalized;
+    }
+
+    fn trust(&self) -> std::sync::MutexGuard<'_, RemoteTrust> {
+        self.trust
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Change what this listener trusts beyond loopback.
+    pub(crate) fn update_trust(&self, update: impl FnOnce(&mut RemoteTrust)) {
+        update(&mut self.trust());
+    }
+
+    /// The refusal for a `Host` this listener does not answer to. Unbound
+    /// state has no port to compare against and serves no socket.
+    fn host_refusal(&self, request: &Request, peer: SocketAddr) -> Option<Response> {
+        let port = self.listen?.port();
+        let trust = self.trust();
+        if request
+            .header("host")
+            .is_some_and(|host| trust.admits_host(host, port, peer.ip().is_loopback()))
+        {
+            return None;
+        }
+        Some(if trust.endpoint_pending() {
+            endpoint_pending_response()
+        } else {
+            Response::error_with_message(
+                403,
+                "host_not_allowed",
+                "Request host is not allowed for this server.",
+            )
+        })
     }
 
     /// Attach desktop service support (update status cache, window presence).
@@ -719,6 +755,9 @@ impl HttpServer {
         let listener = TcpListener::bind((host, port))?;
         let address = listener.local_addr()?;
         state.listen = Some(address);
+        state.update_trust(|trust| {
+            *trust = RemoteTrust::for_listener(host, address.port(), tls.is_some());
+        });
         if let Some(auth) = &state.auth {
             let registry = crate::forward_registry::ForwardRegistry::new(Arc::clone(auth), address)
                 .map_err(std::io::Error::other)?;
@@ -1896,6 +1935,18 @@ fn evaluate_cors_origin(request: &Request, peer: SocketAddr) -> (bool, Option<St
     }
 }
 
+fn endpoint_pending_response() -> Response {
+    let mut response = Response::error_with_message(
+        503,
+        "host_starting",
+        "The remote access endpoint is still starting. Retry shortly.",
+    );
+    response
+        .headers
+        .push(("Retry-After".to_owned(), "1".to_owned()));
+    response
+}
+
 fn apply_cors_headers(
     response: &mut Response,
     cors_origin: Option<&str>,
@@ -1967,6 +2018,11 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
             headers: Vec::new(),
         };
         apply_cors_headers(&mut response, cors_origin.as_deref(), true);
+        return Dispatch::Respond(response);
+    }
+
+    if let Some(mut response) = state.host_refusal(request, peer) {
+        apply_cors_headers(&mut response, cors_origin.as_deref(), false);
         return Dispatch::Respond(response);
     }
 

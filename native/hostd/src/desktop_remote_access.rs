@@ -592,6 +592,14 @@ impl DesktopRemoteAccessController {
             self.deps
                 .durable
                 .set_pairing_endpoints(primary.clone(), local_http);
+            let published = [
+                Some(primary.clone()),
+                guard.tailscale_serve_url.clone(),
+                guard.advertised_url.clone(),
+            ];
+            listener.server_state.update_trust(|trust| {
+                trust.set_published(published.into_iter().flatten().collect())
+            });
             listener
                 .server_state
                 .set_advertised_http_base_url(Some(primary));
@@ -740,7 +748,9 @@ impl DesktopRemoteAccessController {
         if remote_enabled {
             let _ = remote_profile::remember_port(&self.deps.base_dir, &bind_host, addr.port());
             if tailscale_https {
+                server_state.update_trust(|trust| trust.set_endpoint_pending(true));
                 self.configure_tailscale_serve(addr.port());
+                server_state.update_trust(|trust| trust.set_endpoint_pending(false));
             } else {
                 let mut guard = lock_unpoisoned(&self.state);
                 guard.tailscale_serve_url = None;
@@ -762,6 +772,11 @@ impl DesktopRemoteAccessController {
                 .durable
                 .set_pairing_endpoints(url.clone(), local_http);
             server_state.set_advertised_http_base_url(Some(url));
+        }
+
+        // With Remote Access off the listener answers loopback names only.
+        if !remote_enabled {
+            server_state.update_trust(|trust| *trust = Default::default());
         }
 
         // Desktop owners intentionally keep host-control's attach endpoint as `null`
