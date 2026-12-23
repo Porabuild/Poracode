@@ -1,6 +1,6 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
 
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use super::*;
 use crate::durable::schedule_launch::tests::launching;
@@ -9,11 +9,19 @@ use crate::events::git_key;
 const AT: &str = "2026-01-01T00:00:00.000Z";
 const WORKTREE: &str = "/wt/feat";
 
+/// Says when a fetch runs and holds it until the other end of `held` is dropped.
+#[derive(Clone)]
+struct SlowRemote {
+    started: Sender<()>,
+    held: Arc<Mutex<Receiver<()>>>,
+}
+
 /// What git and the forge answer; tests change it between reads.
 #[derive(Clone)]
 struct World {
     pr: Value,
     blocked: bool,
+    fetch: Option<SlowRemote>,
 }
 
 struct Host {
@@ -29,15 +37,32 @@ fn pull_request(state: &str) -> Value {
         "baseBranch": "main", "isDraft": false, "updatedAt": AT})
 }
 
+fn thread_in(checkout: &str) -> Value {
+    json!({
+        "id": "t", "projectId": "p", "title": "T", "agentKind": "codex",
+        "config": {}, "status": "inactive", "attention": "none",
+        "canResumeWithConfig": false, "archived": false, "done": false,
+        "starred": false, "presentationMode": "gui", "worktreePath": checkout,
+        "createdAt": AT, "updatedAt": AT
+    })
+}
+
 fn host() -> Host {
     let dir = tempfile::tempdir().expect("tempdir");
     let world = Arc::new(Mutex::new(World {
         pr: pull_request("open"),
         blocked: false,
+        fetch: None,
     }));
     let replies = Arc::clone(&world);
     let (svc, lease, requests) = launching(dir.path(), move |method| {
         let world = lock_unpoisoned(&replies).clone();
+        if method == "gitFetch"
+            && let Some(remote) = &world.fetch
+        {
+            let _ = remote.started.send(());
+            let _ = lock_unpoisoned(&remote.held).recv();
+        }
         let status = json!({"isRepo": true, "branch": "feat/x", "tracking": "origin/feat/x",
             "ahead": 1, "behind": 0});
         Ok(match method {
@@ -78,17 +103,7 @@ fn host() -> Host {
         )
         .expect("project");
     svc.db
-        .upsert_thread(
-            &json!({
-                "id": "t", "projectId": "p", "title": "T", "agentKind": "codex",
-                "config": {}, "status": "inactive", "attention": "none",
-                "canResumeWithConfig": false, "archived": false, "done": false,
-                "starred": false, "presentationMode": "gui", "worktreePath": WORKTREE,
-                "createdAt": AT, "updatedAt": AT
-            }),
-            0,
-            &svc.events,
-        )
+        .upsert_thread(&thread_in(WORKTREE), 0, &svc.events)
         .expect("thread");
     Host {
         svc,
@@ -511,7 +526,7 @@ fn a_worktree_interest_lists_worktrees_and_follows_a_moved_one() {
 }
 
 #[test]
-fn the_startup_warm_up_reads_recent_checkouts_once() {
+fn the_startup_warm_up_reads_recent_checkouts() {
     let host = host();
     host.svc.prewarm_git_checkouts(|_| true);
     host.work(0);
@@ -522,6 +537,22 @@ fn the_startup_warm_up_reads_recent_checkouts_once() {
             && payload["projectLocation"]["path"] == WORKTREE)
     );
     assert_eq!(count(&calls, "ghGetPrDetails"), 1);
+}
+
+#[test]
+fn a_worker_runs_the_startup_warm_up_once() {
+    let host = host();
+    let checkout = host._dir.path().to_string_lossy().into_owned();
+    host.svc
+        .db
+        .upsert_thread(&thread_in(&checkout), 0, &host.svc.events)
+        .expect("thread");
+    host.svc.prewarm_git_read();
+    // The caller opens its listener next, so it neither reads the catalog nor
+    // probes a folder.
+    assert!(lock_unpoisoned(&host.svc.git_read.state).queue.is_empty());
+    host.work(0);
+    assert_eq!(count(&host.calls(), "gitFetch"), 1);
 
     host.svc.prewarm_git_read();
     host.work(0);
@@ -534,4 +565,42 @@ fn the_startup_warm_up_leaves_checkouts_that_are_gone_alone() {
     host.svc.prewarm_git_read();
     host.work(0);
     assert!(host.calls().is_empty());
+}
+
+#[test]
+fn a_stopping_host_does_not_wait_for_a_slow_remote() {
+    let host = host();
+    let (started, fetching) = channel();
+    let (release, held) = channel();
+    lock_unpoisoned(&host.world).fetch = Some(SlowRemote {
+        started,
+        held: Arc::new(Mutex::new(held)),
+    });
+    spawn_git_read(&host.svc).expect("workers");
+    host.svc
+        .events
+        .record_git_interests("c", vec![interest(None)]);
+    fetching
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a running fetch");
+
+    // Returns although the remote has not answered.
+    host.svc.shutdown();
+    assert!(host.calls().is_empty());
+
+    drop(release);
+    let read = &host.svc.git_read;
+    let (state, waited) = read
+        .wake
+        .wait_timeout_while(
+            lock_unpoisoned(&read.state),
+            Duration::from_secs(10),
+            |state| state.workers > 0,
+        )
+        .expect("state");
+    assert!(!waited.timed_out());
+    drop(state);
+    // The late answer led to nothing.
+    let calls: Vec<_> = host.calls().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(calls, ["gitFetch"]);
 }

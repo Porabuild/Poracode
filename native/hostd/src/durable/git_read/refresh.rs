@@ -42,6 +42,9 @@ impl DurableServices {
         let fetch_failed = work
             .fetch_older_than
             .and_then(|age| project.fetch(age, now));
+        if self.shutdown.is_triggered() {
+            return Vec::new();
+        }
         // The project's own checkout lists its worktrees as part of its read.
         if work.targets.keys().any(Option::is_some) && !work.targets.contains_key(&None) {
             project.refresh_worktrees();
@@ -76,7 +79,12 @@ impl DurableServices {
 
 impl Project<'_> {
     pub(super) fn call(&self, method: &str, payload: Value) -> Result<Value, String> {
-        self.svc.source_call(method, payload)
+        let result = self.svc.source_call(method, payload);
+        // A read may outlive the services it would write to.
+        if self.svc.shutdown.is_triggered() {
+            return Err("The host is stopping.".to_owned());
+        }
+        result
     }
 
     pub(super) fn reference(&self, path: Option<&str>) -> Value {
@@ -135,7 +143,9 @@ impl Project<'_> {
                 Some(false)
             }
             Err(error) => {
-                if state.fetch_errors.get(self.id) != Some(&error) {
+                if state.fetch_errors.get(self.id) != Some(&error)
+                    && !self.svc.shutdown.is_triggered()
+                {
                     eprintln!("poracode-hostd: background git fetch failed: {error}");
                     state.fetch_errors.insert(self.id.to_owned(), error);
                 }

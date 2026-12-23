@@ -29,6 +29,8 @@ const FETCH_MS: u64 = 3 * 60_000;
 const TURN_FETCH_MS: u64 = 30_000;
 /// Bounds the git and forge processes the read model runs at once.
 const READERS: usize = 2;
+/// How long a stopping host waits for reads that are under way.
+const STOP_GRACE: Duration = Duration::from_secs(1);
 /// Changes this close together reach clients as one set of summaries.
 const SUMMARY_DEBOUNCE_MS: u64 = 500;
 
@@ -77,14 +79,15 @@ struct State {
     turns: TurnRefresh,
     /// When each tracking-ref repair may be tried again.
     reconciled: HashMap<String, u64>,
-    /// The startup warm-up has been queued.
-    prewarmed: bool,
+    prewarm: prewarm::Prewarm,
     subscription: Option<String>,
     summaries_due: Option<u64>,
     /// The threads the summaries cover may have changed.
     threads_changed: bool,
     /// Counts what a waiting worker has to look at again.
     changes: u64,
+    /// Workers that have not ended.
+    workers: usize,
 }
 
 impl State {
@@ -182,6 +185,17 @@ impl GitRead {
         if let Some(id) = subscription {
             events.unsubscribe(&id);
         }
+    }
+
+    /// Wait for the workers to end after `stop`. One that waits for a slow
+    /// remote is left behind: its answer is dropped, and the process is about
+    /// to exit.
+    pub(super) fn wait_stopped(&self) {
+        let state = lock_unpoisoned(&self.state);
+        drop(
+            self.wake
+                .wait_timeout_while(state, STOP_GRACE, |state| state.workers > 0),
+        );
     }
 }
 
@@ -341,6 +355,9 @@ impl DurableServices {
 
     /// Read one queued project. `false` when nothing can run now.
     fn run_git_work(&self, now: u64) -> bool {
+        if self.run_due_prewarm() {
+            return true;
+        }
         let Some((project, mut work)) = lock_unpoisoned(&self.git_read.state).take() else {
             return false;
         };
@@ -373,17 +390,23 @@ fn is_turn_status(status: &str) -> bool {
 
 /// One thread keeps time, so a slow remote never delays a timer or a summary;
 /// the readers run the queued work.
-pub(super) fn spawn_git_read(svc: &Arc<DurableServices>) -> Result<Vec<JoinHandle<()>>, String> {
+pub(super) fn spawn_git_read(svc: &Arc<DurableServices>) -> Result<(), String> {
     svc.watch_git_read();
-    (0..=READERS)
-        .map(|index| {
-            let svc = Arc::clone(svc);
-            thread::Builder::new()
-                .name(format!("hostd-git-read-{index}"))
-                .spawn(move || run(&svc, index == 0))
-                .map_err(|error| format!("failed to spawn hostd-git-read: {error}"))
-        })
-        .collect()
+    for index in 0..=READERS {
+        let worker = Arc::clone(svc);
+        svc.git_read.change(|state| state.workers += 1);
+        thread::Builder::new()
+            .name(format!("hostd-git-read-{index}"))
+            .spawn(move || {
+                run(&worker, index == 0);
+                worker.git_read.change(|state| state.workers -= 1);
+            })
+            .map_err(|error| {
+                svc.git_read.change(|state| state.workers -= 1);
+                format!("failed to spawn hostd-git-read: {error}")
+            })?;
+    }
+    Ok(())
 }
 
 fn run(svc: &DurableServices, keeps_time: bool) {

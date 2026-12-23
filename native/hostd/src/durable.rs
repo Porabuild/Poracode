@@ -439,7 +439,7 @@ impl DurableServices {
         workers.push(spawn_schedule_timer(Arc::clone(self))?);
         workers.push(spawn_pr_watch_loop(Arc::clone(self))?);
         workers.push(spawn_forge_activity_observer(Arc::clone(self))?);
-        workers.extend(git_read::spawn_git_read(self)?);
+        git_read::spawn_git_read(self)?;
         workers.push(spawn_memory_capture_loop(Arc::clone(self))?);
         workers.push(spawn_housekeeping(Arc::clone(self))?);
         workers.push(spawn_project_icons(Arc::clone(self))?);
@@ -479,6 +479,7 @@ impl DurableServices {
         for handle in handles {
             let _ = handle.join();
         }
+        self.git_read.wait_stopped();
         self.interrupt_active_schedule_runs();
         self.retry_unsaved_schedule_runs();
         if let Some(mut control) = lock_unpoisoned(&self.control).take() {
