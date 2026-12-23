@@ -33,7 +33,8 @@ import { runtimeEventLines } from "./runtimeEventFrames";
  * Rust `SIDECAR_PROTOCOL_VERSION`. Version 5 replaces the narrowed text, tool,
  * request and warning events with `runtime_event` carrying any canonical
  * `RuntimeEvent`, so neither side can read the other's version 4 stream.
- * Version 6 adds `start_session.agentSettings` and `invoke_session_action`.
+ * Version 6 adds `start_session.agentSettings`, `invoke_session_action` and the
+ * `thinking` and `workflows` prompt settings.
  */
 export const SIDECAR_PROTOCOL_VERSION = 6;
 
@@ -119,6 +120,8 @@ const sidecarPromptConfigSchema = threadConfigSchema
     effort: true,
     contextSize: true,
     fast: true,
+    thinking: true,
+    workflows: true,
     mode: true,
     approvalPolicy: true,
     approvalsReviewer: true,
@@ -132,6 +135,8 @@ export type SidecarPromptConfig = Pick<
   | "effort"
   | "contextSize"
   | "fast"
+  | "thinking"
+  | "workflows"
   | "mode"
   | "approvalPolicy"
   | "approvalsReviewer"

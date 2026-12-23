@@ -1297,14 +1297,14 @@ fn codex_context_matches_composer_presets_and_custom_sizes() {
 #[test]
 fn sidecar_turns_apply_current_policy_without_forwarding_private_fields() {
     let launch = json!({"model":"alias","contextSize":"128k"});
-    let latest = json!({"model":"new","fast":true,"mode":"plan","approvalPolicy":"never","env":{"SECRET":"private"}});
+    let latest = json!({"model":"new","fast":true,"thinking":false,"workflows":true,"mode":"plan","approvalPolicy":"never","env":{"SECRET":"private"}});
     assert_eq!(
         sidecar_turn_settings(&latest, &launch, true),
-        json!({"model":"alias","contextSize":"128k","mode":"plan","approvalPolicy":"never"})
+        json!({"model":"alias","contextSize":"128k","thinking":false,"workflows":true,"mode":"plan","approvalPolicy":"never"})
     );
     assert_eq!(
         sidecar_turn_settings(&latest, &launch, false),
-        json!({"model":"new","fast":true,"mode":"plan","approvalPolicy":"never"})
+        json!({"model":"new","fast":true,"thinking":false,"workflows":true,"mode":"plan","approvalPolicy":"never"})
     );
 }
 

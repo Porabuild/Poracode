@@ -253,6 +253,8 @@ describe("runSidecarLoop", () => {
       mode: "plan",
       fast: false,
       effort: "high",
+      workflows: true,
+      thinking: false,
       sandboxMode: "read-only",
     };
     const segments = [{ kind: "attachment", path: "/work/shot.png" }];

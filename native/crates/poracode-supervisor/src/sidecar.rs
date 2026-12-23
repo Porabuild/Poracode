@@ -30,8 +30,9 @@ use serde_json::Value;
 
 /// Version of the request/event contract in this module; keep equal to the
 /// TypeScript `SIDECAR_PROTOCOL_VERSION`. Version 6 adds the provider's saved
-/// agent settings to `start_session` and `invoke_session_action`; a version 5
-/// sidecar would start the session with defaults and refuse the request.
+/// agent settings to `start_session`, `invoke_session_action`, and the
+/// `thinking` and `workflows` prompt settings; a version 5 sidecar would start
+/// the session with defaults and refuse the rest.
 pub const SIDECAR_PROTOCOL_VERSION: u32 = 6;
 
 /// A validated WSL location for a provider launched inside a distribution.

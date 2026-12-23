@@ -138,6 +138,8 @@ pub(super) fn sidecar_turn_settings(config: &Value, launch: &Value, local: bool)
         "effort",
         "contextSize",
         "fast",
+        "thinking",
+        "workflows",
         "mode",
         "approvalPolicy",
         "approvalsReviewer",
