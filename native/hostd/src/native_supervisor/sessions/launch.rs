@@ -454,13 +454,16 @@ impl ThreadSessionService {
             super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config)
                 .as_deref(),
         );
-        let sdk_account = launch_plan
-            .as_ref()
-            .ok()
-            .and_then(super::launch_profile::plan_sidecar_account);
-        let saved_sdk_key = match sdk_account {
-            Some(account) => self.saved_sdk_key(account, &settings, payload, &config, &cwd)?,
-            None => None,
+        let sdk_sign_in = match &launch_plan {
+            Ok(plan) => self.sdk_sign_in(
+                plan,
+                instance.as_ref(),
+                &settings,
+                &payload["projectLocation"],
+                &config,
+                &cwd,
+            )?,
+            Err(_) => None,
         };
         let launch_instructions = (presentation_mode == PresentationMode::Gui)
             .then(|| {
@@ -515,7 +518,7 @@ impl ThreadSessionService {
                     started_at_ms,
                     payload,
                     agent_settings,
-                    saved_sdk_key,
+                    sdk_sign_in,
                     policies,
                     mcp,
                     launch_instructions,
@@ -598,7 +601,7 @@ impl ThreadSessionService {
         started_at_ms: u64,
         payload: &Value,
         agent_settings: Value,
-        saved_sdk_key: Option<BTreeMap<String, String>>,
+        sdk_sign_in: Option<BTreeMap<String, String>>,
         policies: ExtractedMcpPolicies,
         mcp: LaunchMcp,
         launch_instructions: Option<super::launch_instructions::LaunchInstructions>,
@@ -639,7 +642,7 @@ impl ThreadSessionService {
                 args_override: parse_string_array(payload.get("argsOverride")),
                 collected_env: self.inner.collect_mcp_env(),
                 payload_env: parse_env_map(payload.get("env")),
-                saved_sdk_key,
+                sdk_sign_in,
             },
         )?;
         let approval_policy = config

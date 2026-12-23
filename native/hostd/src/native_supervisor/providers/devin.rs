@@ -6,6 +6,13 @@ use super::*;
 // DevinAcp lane
 // ---------------------------------------------------------------------------
 
+fn usage_key(response: &Value) -> Option<String> {
+    response["_meta"]["cognition.ai/userMessageId"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty() && id.len() <= 200)
+        .map(|id| format!("native:{id}"))
+}
+
 pub(super) fn devin_option_has_value(options: &Value, value: &str) -> bool {
     options.as_array().is_some_and(|options| {
         options.iter().any(|option| {
@@ -181,6 +188,7 @@ pub(super) fn open_devin_session(
     let terminals = AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd, config.wsl.clone());
     let call_args = super::acp_permissions::ReportedArgs::default();
     client.set_request_handler(permission_requests(HostAcpHandler {
+        services: AcpClientCapabilities::all(),
         broker: Arc::clone(&broker),
         terminals: Arc::clone(&terminals),
         auto_approve: false,
@@ -263,12 +271,34 @@ pub(super) fn open_devin_session(
         Arc::clone(&dispatch_gate),
         Arc::clone(&cancel_requested),
     );
-    let worker_steers = Arc::clone(&steers);
+    let worker_cancelled = Arc::clone(&cancel_requested);
     let worker_sink = Arc::clone(&sink);
     let worker_thread_id = config.thread_id.clone();
     let worker_sid = session.session_id.clone();
     let worker_exited = Arc::clone(&exited_emitted);
     let launch_policy = config.approval_mode.clone();
+    let mut fresh_usage = config.resume_session_id.is_none();
+    let mut model = config.model.clone();
+    let capabilities = serde_json::from_value::<InitializeResponse>(init.raw).ok();
+    let prompt_capabilities = capabilities
+        .as_ref()
+        .map(|init| init.agent_capabilities.prompt_capabilities.clone())
+        .unwrap_or_default();
+    let prompt_cwd = config.cwd.clone();
+    let prompt_wsl = config.wsl.clone();
+    let steer_fn = steering.map(|profile| {
+        let (cwd, wsl, caps) = (
+            prompt_cwd.clone(),
+            prompt_wsl.clone(),
+            prompt_capabilities.clone(),
+        );
+        steers.sender(
+            profile,
+            Box::new(move |prompt, segments| {
+                acp_content::prompt_blocks(prompt, segments, &cwd, wsl.as_ref(), &caps)
+            }),
+        )
+    });
 
     let worker = thread::Builder::new()
         .name(format!("provider-devin-{}", config.thread_id))
@@ -280,18 +310,19 @@ pub(super) fn open_devin_session(
                     WorkerCommand::Prompt {
                         turn_id,
                         prompt,
+                        segments,
                         turn_config,
                         ..
                     } => {
                         shape.turn_started();
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
-                        if let Some(turn_config) = turn_config
+                        if let Some(turn_config) = turn_config.as_deref()
                             && let Err(err) = configure_devin_session(
                                 &mut client,
                                 &worker_sid,
                                 &mut devin_options,
                                 Some(&acp_modes::Posture::of_turn(
-                                    Some(&turn_config),
+                                    Some(turn_config),
                                     launch_policy.as_deref(),
                                 )),
                                 turn_config["model"].as_str(),
@@ -310,10 +341,22 @@ pub(super) fn open_devin_session(
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
                             continue;
                         }
+                        if let Some(selected) =
+                            turn_config.as_ref().and_then(|c| c["model"].as_str())
+                        {
+                            model = Some(selected.to_owned());
+                        }
+                        let blocks = acp_content::prompt_blocks(
+                            &prompt,
+                            segments.as_ref(),
+                            &prompt_cwd,
+                            prompt_wsl.as_ref(),
+                            &prompt_capabilities,
+                        );
                         // Held until the prompt is written, so neither a cancel
                         // nor a steer can precede it.
                         let mut gate = lock_unpoisoned(&worker_gate);
-                        if !gate.begin(&turn_id) {
+                        if !gate.begin(&turn_id, &worker_cancelled) {
                             drop(gate);
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
                             continue;
@@ -324,6 +367,11 @@ pub(super) fn open_devin_session(
                             DevinEvent::Error(err) => {
                                 saw_error = true;
                                 mapper.emit_error(worker_sink.as_ref(), &err.message);
+                            }
+                            DevinEvent::SessionUpdate { kind, raw } if kind == "usage_update" => {
+                                if let Some(event) = acp_usage::context(&worker_thread_id, raw) {
+                                    worker_sink.on_runtime_event(event);
+                                }
                             }
                             DevinEvent::TextDelta { .. }
                             | DevinEvent::ReasoningDelta { .. }
@@ -344,20 +392,55 @@ pub(super) fn open_devin_session(
                             | DevinEvent::ServerRequest { .. }
                             | DevinEvent::Notification { .. } => {}
                         };
-                        let content = devin_prompt_content(&prompt);
                         let result = client.send_prompt_content(
                             &worker_sid,
-                            &content,
+                            &blocks,
                             &mut on_event,
                             &mut || drop(dispatch.take()),
                         );
                         drop(dispatch);
-                        let result = worker_steers.settle(
+                        let mut sample_index = 0;
+                        let result = steers.settle(
                             result,
-                            &mut DevinTurn {
-                                client: &mut client,
-                                session_id: &worker_sid,
-                                on_event: &mut on_event,
+                            |request| {
+                                match request {
+                                    SteerRequest::Await(id, _) => {
+                                        client.session_prompt_reply(&worker_sid, id, &mut on_event)
+                                    }
+                                    SteerRequest::Retry(content) => client.send_prompt_content(
+                                        &worker_sid,
+                                        content,
+                                        &mut on_event,
+                                        &mut || {},
+                                    ),
+                                }
+                                .map(SteerReply::Prompt)
+                            },
+                            |err| matches!(err, DevinClientError::Io(_) | DevinClientError::Closed),
+                            DevinClientError::InvalidMessage,
+                            |sample| {
+                                let response = match sample {
+                                    SteerSample::Prompt(prompt) => &prompt.raw,
+                                    SteerSample::Buffered(response) => response,
+                                };
+                                let key = usage_key(response).or_else(|| {
+                                    (sample_index > 0)
+                                        .then(|| format!("{turn_id}:steer-{sample_index}"))
+                                });
+                                sample_index += 1;
+                                let usage = acp_usage::Prompt {
+                                    profile: acp_usage::PromptUsage::PerCall,
+                                    session: &worker_sid,
+                                    thread: &worker_thread_id,
+                                    turn: &turn_id,
+                                    model: model.as_deref(),
+                                    sample_key: key.as_deref(),
+                                    provider_usd: None,
+                                };
+                                if usage.emit(&response["usage"], worker_sink.as_ref(), fresh_usage)
+                                {
+                                    fresh_usage = false;
+                                }
                             },
                         );
                         match result {
@@ -436,9 +519,7 @@ pub(super) fn open_devin_session(
             .to_string();
             writer.write_line(&line)
         }),
-        steer_fn: steering.map(|profile| {
-            steers.sender(profile, Box::new(|prompt, _| devin_prompt_content(prompt)))
-        }),
+        steer_fn,
         rollback_fn: None,
         create_anchor_fn: None,
         restore_anchor_fn: None,
@@ -691,6 +772,7 @@ mod tests {
         .expect("execd");
         let mut handler = permission_requests(HostAcpHandler {
             broker: Arc::clone(&broker),
+            services: AcpClientCapabilities::all(),
             terminals: AcpTerminalRegistry::new(Arc::new(execd), ".", None),
             auto_approve: false,
             agent_dirs: &[],
@@ -722,6 +804,14 @@ mod tests {
             answer.join().expect("handler"),
             Some(json!({"outcome":{"outcome":"selected","optionId":"allow"}}))
         );
+    }
+
+    #[test]
+    fn repeated_devin_responses_share_the_native_sample_key() {
+        let key = |id: &str| usage_key(&json!({"_meta":{"cognition.ai/userMessageId":id}}));
+        assert_eq!(key("message").as_deref(), Some("native:message"));
+        assert_eq!(key(" "), None);
+        assert_eq!(key(&"x".repeat(201)), None);
     }
 
     #[test]

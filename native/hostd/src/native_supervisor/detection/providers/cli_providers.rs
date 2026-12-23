@@ -1254,6 +1254,25 @@ fn humanize_commandcode_label(id: &str) -> String {
         .join(" ")
 }
 
+// Cold Windows launches can miss the version deadline before the JS CLI loads.
+fn commandcode_shim_version(bin: &Path) -> Option<String> {
+    if bin.file_name()?.to_str()? != "command-code.cmd" {
+        return None;
+    }
+    let shim = fs::read_to_string(bin).ok()?;
+    if !shim.contains(r"%dp0%\node_modules\command-code\dist\index.mjs") {
+        return None;
+    }
+    let package = bin.parent()?.join("node_modules/command-code");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(package.join("package.json")).ok()?).ok()?;
+    if manifest["name"] != "command-code" || !package.join("dist/index.mjs").is_file() {
+        return None;
+    }
+    let version = manifest["version"].as_str()?;
+    parse_semver_triplet(version).map(|_| version.to_owned())
+}
+
 fn commandcode_supports_acp(version: Option<&str>) -> bool {
     version
         .and_then(parse_semver_triplet)
@@ -1306,7 +1325,10 @@ pub fn probe_commandcode(
         None
     };
 
-    let supports_acp = commandcode_supports_acp(version);
+    let shim_version = bin
+        .filter(|_| version.is_none())
+        .and_then(commandcode_shim_version);
+    let supports_acp = commandcode_supports_acp(version.or(shim_version.as_deref()));
     let mut caps = ProbedCapabilities {
         models: Vec::new(),
         default_effort: Some("medium".to_owned()),
@@ -1438,6 +1460,7 @@ pub fn probe_commandcode(
 
     ProviderStatusOverlay {
         auth_state,
+        version: shim_version,
         login_command: Some("command-code login".to_owned()),
         prefer_terminal_login: Some(true),
         auth_methods: Some(vec![json!({
@@ -1458,6 +1481,7 @@ pub fn probe_commandcode(
 
 pub(crate) const FX_BACKENDS: &[(&str, &str, &str)] = &[
     ("vercel-ai-gateway", "vercel", "Vercel AI Gateway"),
+    ("google", "google", "Google"),
     ("codex", "codex", "Codex"),
     ("grok", "grok", "Grok"),
 ];
@@ -1827,6 +1851,29 @@ mod tests {
     }
 
     #[test]
+    fn commandcode_version_fallback_requires_the_matching_launcher_and_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("command-code.cmd");
+        let package = dir.path().join("node_modules/command-code");
+        fs::create_dir_all(package.join("dist")).unwrap();
+        fs::write(
+            package.join("package.json"),
+            r#"{"name":"command-code","version":"1.100.1"}"#,
+        )
+        .unwrap();
+        fs::write(
+            &shim,
+            r#""%dp0%\node_modules\command-code\dist\index.mjs" %*"#,
+        )
+        .unwrap();
+        assert!(commandcode_shim_version(&shim).is_none());
+        fs::write(package.join("dist/index.mjs"), "").unwrap();
+        assert_eq!(commandcode_shim_version(&shim).as_deref(), Some("1.100.1"));
+        fs::write(&shim, "other.cmd").unwrap();
+        assert!(commandcode_shim_version(&shim).is_none());
+    }
+
+    #[test]
     fn commandcode_maps_mixed_case_and_dated_acp_ids_without_guessing_effort() {
         let models = [
             json!({"id":"moonshotai/kimi-k3"}),
@@ -1924,13 +1971,14 @@ mod tests {
         );
         assert!(parse_fx_models_json("{\"kind\":\"other\",\"models\":[]}").is_none());
         let connected = parse_fx_connected_providers(
-            "{\"kind\":\"status\",\"connected_providers\":[\"grok\",\"vercel-ai-gateway\"]}",
+            "{\"kind\":\"status\",\"connected_providers\":[\"grok\",\"vercel-ai-gateway\",\"google\"]}",
         )
         .expect("connected");
         assert_eq!(
             connected,
             vec![
                 json!({ "id": "vercel", "label": "Vercel AI Gateway" }),
+                json!({ "id": "google", "label": "Google" }),
                 json!({ "id": "grok", "label": "Grok" }),
             ]
         );

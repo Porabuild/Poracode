@@ -22,7 +22,7 @@ use super::agent_cli::AgentTarget;
 use super::binary_exec::{command_for_binary, run_command_with_timeout};
 use super::detection::acp_probe::{AcpProbeOptions, probe_acp_capabilities};
 use super::detection::binary::{
-    invalidate_binary_caches, read_binary_version_bounded, resolve_binary,
+    extract_semver_like, invalidate_binary_caches, read_binary_version_bounded, resolve_binary,
     resolve_binary_with_search, user_home_dir,
 };
 use super::detection::capabilities::{ProviderStatusOverlay, apply_status_overlay};
@@ -115,7 +115,8 @@ pub struct AgentDetectionSpec {
     pub verify_built_in_version_change: bool,
     /// After an update, confirm that the CLI starts and repair it once if not.
     pub verify_install_after_update: bool,
-    /// A failed self-update must not install a second copy through npm or brew.
+    /// Prefer the owning package manager. Native self-updates must not
+    /// fall back to installing a second copy through npm or brew.
     pub self_update_only: bool,
     pub prefer_package_manager_on_windows: &'static [&'static str],
     pub windows_npm_install_args: &'static [&'static str],
@@ -362,16 +363,33 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         self_update_only: false,
         prefer_package_manager_on_windows: &[],
         windows_npm_install_args: &[],
-        npm_package: Some("@qwen-code/qwen-code"),
+        npm_package: None,
         homebrew_cask: None,
-        brew_formula: Some("qwen-code"),
+        brew_formula: None,
         winget: None,
-        installer_posix: None,
-        installer_windows: None,
-        latest_version_urls: &[],
+        installer_posix: Some((
+            "sh",
+            &[
+                "-c",
+                "curl -fsSL https://qwen-code.oss-accelerate.aliyuncs.com/install.sh | bash",
+            ],
+        )),
+        installer_windows: Some((
+            "powershell.exe",
+            &[
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "irm https://qwen-code.oss-accelerate.aliyuncs.com/install.ps1 | iex",
+            ],
+        )),
+        latest_version_urls: &[
+            "https://qwen-code.oss-accelerate.aliyuncs.com/channels/manifest.json",
+        ],
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
-        hook_plugin_bundled_version: "0.0.0",
+        hook_plugin_bundled_version: "1.0.0",
         supports_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
@@ -379,7 +397,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         wsl_presentation_modes: None,
         mcp_scope_terminal: "launch",
         mcp_scope_gui: "launch",
-        default_models: &[("qwen3.8-max", "Qwen3.8 Max")],
+        default_models: &[("qwen3.8-flash", "Qwen3.8 Flash")],
         default_efforts: &[],
         default_effort: None,
         default_approval_policies: &[],
@@ -561,7 +579,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
                 "irm https://dev.meta.ai/install.ps1 | iex",
             ],
         )),
-        latest_version_urls: &[],
+        latest_version_urls: &["https://api.meta.ai/muse-code/channels/muse-stable"],
         auth_logout_supported: true,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
@@ -686,7 +704,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
             "sh",
             &[
                 "-c",
-                "npm install --ignore-scripts --include=optional --prefix \"$HOME/.opencode2\" \"@opencode/cli@^2.0.0\" && npm --prefix \"$HOME/.opencode2/node_modules/@opencode/cli\" run postinstall && \"$HOME/.opencode2/node_modules/@opencode/cli/bin/opencode.exe\" --version",
+                "npm install --ignore-scripts --include=optional --prefix \"$HOME/.opencode2\" \"@opencode/cli@^2.4.1\" && npm --prefix \"$HOME/.opencode2/node_modules/@opencode/cli\" run postinstall && \"$HOME/.opencode2/node_modules/@opencode/cli/bin/opencode.exe\" --version",
             ],
         )),
         installer_windows: Some((
@@ -694,7 +712,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
             &[
                 "-NoProfile",
                 "-Command",
-                "$ErrorActionPreference = \"Stop\"; npm install --ignore-scripts --include=optional --prefix \"$env:USERPROFILE/.opencode2\" \"@opencode/cli@^2.0.0\"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm --prefix \"$env:USERPROFILE/.opencode2/node_modules/@opencode/cli\" run postinstall; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & \"$env:USERPROFILE/.opencode2/node_modules/@opencode/cli/bin/opencode.exe\" --version; exit $LASTEXITCODE",
+                "$ErrorActionPreference = \"Stop\"; npm install --ignore-scripts --include=optional --prefix \"$env:USERPROFILE/.opencode2\" \"@opencode/cli@^2.4.1\"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm --prefix \"$env:USERPROFILE/.opencode2/node_modules/@opencode/cli\" run postinstall; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & \"$env:USERPROFILE/.opencode2/node_modules/@opencode/cli/bin/opencode.exe\" --version; exit $LASTEXITCODE",
             ],
         )),
         latest_version_urls: &["https://registry.npmjs.org/@opencode%2Fcli/latest"],
@@ -913,7 +931,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         version_args: &["--version"],
         auth_env_vars: &["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
         auth_files: &[],
-        config_files: &[".fx/config.json"],
+        config_files: &[".fx/settings.json"],
         login_command: Some("fx login"),
         base_spawn_env: &[("FX_AUTO_UPGRADE", "0")],
         built_in_update: Some(("fx", &["upgrade"])),
@@ -1201,6 +1219,7 @@ pub(super) type AcceptedStatuses = Arc<Mutex<(Vec<Value>, Vec<Value>)>>;
 type SessionCloser = Box<dyn Fn(&str) + Send + Sync>;
 
 pub struct DetectionUsageService {
+    pub(super) sidecar_config: Option<super::sidecar_host::SidecarHostConfig>,
     base_dir: PathBuf,
     db: Arc<EmbeddedDb>,
     settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
@@ -1274,6 +1293,7 @@ impl DetectionUsageService {
             usage_auth_sources: Mutex::new(HashMap::new()),
             sweep_commit_lock: Arc::new(Mutex::new(())),
             probe_slots: Arc::new(DiscoveryProbeSlots::default()),
+            sidecar_config: None,
             usage,
             acp_auth_ops: Mutex::new(HashMap::new()),
             retired_logins: Mutex::new(VecDeque::new()),
@@ -1569,6 +1589,7 @@ impl DetectionUsageService {
                         &status_cache_complete,
                         &sweep_commit_lock,
                         &probe_slots,
+                        None,
                         start_native,
                         true,
                         true,
@@ -1748,6 +1769,7 @@ impl DetectionUsageService {
             &self.status_cache_complete,
             &self.sweep_commit_lock,
             &self.probe_slots,
+            self.sidecar_config.as_ref(),
             scope.include_native,
             publish_wsl_bulk,
             false,
@@ -1985,7 +2007,10 @@ impl DetectionUsageService {
             executable_path.as_deref(),
             install_path.as_deref(),
             env_kind,
-            false,
+            super::detection::providers::requires_channel_install(
+                spec.kind,
+                pre_version.as_deref(),
+            ),
         );
         let mut fallback = command
             .as_ref()
@@ -2338,23 +2363,54 @@ impl DetectionUsageService {
                 }
             });
 
+        let install_path = executable_path
+            .as_deref()
+            .filter(|_| {
+                env_kind != "wsl"
+                    && (spec.self_update_only
+                        || (env_kind != "windows"
+                            && spec.brew_formula.is_some()
+                            && spec.built_in_update.is_none()))
+            })
+            .and_then(|path| fs::canonicalize(path).ok())
+            .map(|path| path.to_string_lossy().into_owned());
+        let manager = resolve_update_command_with_install_path(
+            spec,
+            executable_path.as_deref(),
+            install_path.as_deref(),
+            env_kind,
+            false,
+        );
+        // A release check may run before discovery. Only execute the provider's
+        // locally resolved command, never an executable path supplied by a client.
+        let release_status = cached_status.or_else(|| {
+            if !spec.self_update_only || env_kind == "wsl" || params["executablePath"].is_string() {
+                return None;
+            }
+            let version = executable_path.as_deref().and_then(|path| {
+                read_binary_version_bounded(
+                    Path::new(path),
+                    spec.version_args,
+                    &BTreeMap::new(),
+                    Duration::from_secs(3),
+                )
+            });
+            Some(
+                json!({"envKind":env_kind,"installed":executable_path.is_some(),"version":version}),
+            )
+        });
+        let Some(spec) = release_spec(*spec, release_status.as_ref(), manager.as_ref()) else {
+            return Ok(json!({ "source": "unknown" }));
+        };
         let use_brew_formula = if let Some(formula) = spec.brew_formula
             && spec.built_in_update.is_none()
             && env_kind != "windows"
-            && let Some(exec_path) = executable_path.as_deref()
+            && executable_path.is_some()
         {
-            let install_path = fs::canonicalize(exec_path)
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned());
-            resolve_update_command_with_install_path(
-                spec,
-                Some(exec_path),
-                install_path.as_deref(),
-                env_kind,
-                false,
-            )
-            .is_some_and(|cmd| cmd.strategy == "brew")
-            .then_some(formula)
+            manager
+                .as_ref()
+                .is_some_and(|cmd| cmd.strategy == "brew")
+                .then_some(formula)
         } else {
             None
         };
@@ -2827,13 +2883,13 @@ fn resolve_shared_update_command(
         && !installed_package_manager_only
         && let Some((bin, args)) = spec.built_in_update
     {
-        if env_kind == "windows"
-            && !spec.prefer_package_manager_on_windows.is_empty()
+        if (spec.self_update_only || env_kind == "windows")
             && let Some(manager) =
                 resolve_shared_update_command(spec, executable_path, env_kind, true, true)
-            && spec
-                .prefer_package_manager_on_windows
-                .contains(&manager.strategy)
+            && (spec.self_update_only
+                || spec
+                    .prefer_package_manager_on_windows
+                    .contains(&manager.strategy))
         {
             return Some(manager);
         }
@@ -2972,6 +3028,31 @@ fn resolve_update_command_with_install_path(
     resolve_shared_update_command(spec, executable_path, env_kind, skip_built_in, false)
 }
 
+/// Match the release feed to the updater before looking in the version cache.
+fn release_spec(
+    mut spec: AgentDetectionSpec,
+    status: Option<&Value>,
+    plan: Option<&UpdateCommandPlan>,
+) -> Option<AgentDetectionSpec> {
+    if spec.self_update_only {
+        match plan?.strategy {
+            "brew" => spec.latest_version_urls = &[],
+            "npm-global" | "pnpm-global" | "bun-global" => {
+                spec.latest_version_urls = &[];
+                spec.homebrew_cask = None;
+            }
+            _ => {
+                spec.latest_version_urls = super::detection::providers::native_release_urls(
+                    spec.kind,
+                    status?,
+                    spec.latest_version_urls,
+                )?;
+            }
+        }
+    }
+    Some(spec)
+}
+
 fn encode_npm_package_for_url(pkg: &str) -> String {
     pkg.trim().replace('/', "%2F")
 }
@@ -2985,6 +3066,7 @@ fn parse_version_from_url_body(body: &str) -> Option<String> {
         let raw = val["version"]
             .as_str()
             .or_else(|| val["tag_name"].as_str())
+            .or_else(|| val["latest"].as_str())
             .map(|s| s.trim().trim_start_matches('v'))
             .filter(|s| !s.is_empty());
         if let Some(v) = raw {
@@ -3159,6 +3241,7 @@ fn run_native_discovery_sweep(
     status_cache_complete: &AtomicBool,
     sweep_commit_lock: &Mutex<()>,
     probe_slots: &DiscoveryProbeSlots,
+    sidecar_config: Option<&super::sidecar_host::SidecarHostConfig>,
     include_native: bool,
     publish_wsl_bulk: bool,
     passive_startup: bool,
@@ -3249,7 +3332,7 @@ fn run_native_discovery_sweep(
                                 ) else {
                                     break;
                                 };
-                                match target {
+                                let mut status = match target {
                                     SweepTarget::Builtin(spec) => probe_spec_instance_mode(
                                         spec,
                                         None,
@@ -3267,7 +3350,26 @@ fn run_native_discovery_sweep(
                                         (!is_mock).then_some(&versions),
                                     ),
                                     SweepTarget::AcpGeneric(inst) => probe_acp_generic(inst),
+                                };
+                                if !is_mock
+                                    && path_override.is_none()
+                                    && let Some(sidecar) = sidecar_config
+                                    && let Some(spec) = target.spec()
+                                {
+                                    let env = match target {
+                                        SweepTarget::Profile(_, inst) => Some(&inst.env),
+                                        _ => None,
+                                    };
+                                    super::providers::probe_sdk_variant(
+                                        spec.kind,
+                                        &mut status,
+                                        sidecar,
+                                        base_dir,
+                                        &shared_settings,
+                                        env,
+                                    );
                                 }
+                                status
                             };
                             if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
                                 break;
@@ -3278,6 +3380,13 @@ fn run_native_discovery_sweep(
                                 break;
                             }
                             let mut status = status;
+                            if passive_startup && let Some(spec) = target.spec() {
+                                super::providers::restore_sdk_variant(
+                                    spec.kind,
+                                    &mut status,
+                                    &publication_guard.0,
+                                );
+                            }
                             if passive_startup
                                 && target
                                     .spec()
@@ -3735,12 +3844,16 @@ fn probe_spec_instance_mode(
 ) -> Value {
     let is_mock = path_override.is_none() && DetectionUsageService::is_mock_agents_mode();
     let mut local_model = None;
-    let profile_env = if let Some(inst) =
-        instance.filter(|inst| matches!(inst.driver.as_str(), "codex" | "claude"))
+    let own_account = super::providers::profile_probe_env(spec.kind);
+    let profile_env = if let Some(inst) = instance
+        .filter(|inst| own_account.is_some() || matches!(inst.driver.as_str(), "codex" | "claude"))
     {
         let env = base_dir
             .ok_or_else(|| "Profile data root unavailable".to_owned())
             .and_then(|root| {
+                if let Some(profile) = own_account {
+                    return profile(root, &inst.id);
+                }
                 if inst.driver == "claude" {
                     let launch = super::claude_profile::claude_profile_launch(
                         root,
@@ -3935,46 +4048,6 @@ fn read_binary_version(
         String::from_utf8_lossy(&out.stderr)
     );
     extract_semver_like(&text)
-}
-
-fn is_numeric_part(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
-}
-
-fn parse_semver_token(raw: &str) -> Option<(String, bool)> {
-    let cleaned = raw
-        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
-        .trim_start_matches(['v', 'V'])
-        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    if cleaned.is_empty() {
-        return None;
-    }
-    let core = cleaned.split('-').next().unwrap_or(cleaned);
-    let parts: Vec<&str> = core.split('.').collect();
-    if parts.len() >= 3 && parts.iter().take(3).all(|p| is_numeric_part(p)) {
-        return Some((cleaned.to_owned(), true));
-    }
-    if parts.len() == 2 && is_numeric_part(parts[0]) && is_numeric_part(parts[1]) {
-        return Some((cleaned.to_owned(), false));
-    }
-    None
-}
-
-fn extract_semver_like(text: &str) -> Option<String> {
-    let mut fallback_two_part: Option<String> = None;
-    for token in
-        text.split(|c: char| c.is_whitespace() || matches!(c, '/' | ',' | '=' | ':' | '(' | ')'))
-    {
-        if let Some((ver, is_three_part)) = parse_semver_token(token) {
-            if is_three_part {
-                return Some(ver);
-            }
-            if fallback_two_part.is_none() {
-                fallback_two_part = Some(ver);
-            }
-        }
-    }
-    fallback_two_part
 }
 
 fn read_account_from_spec(spec: &AgentDetectionSpec) -> Option<Value> {

@@ -8,7 +8,7 @@ export const antigravityStatusCachePolicy = {
   retiredKinds: [LEGACY_ANTIGRAVITY_ACP_KIND],
 } as const;
 
-export const claudeStatusCachePolicy = { kind: "claude", minimumVersion: 97 };
+export const claudeStatusCachePolicy = { kind: "claude", minimumVersion: 98 };
 
 export const codexStatusCachePolicy = { kind: "codex", minimumVersion: 94 };
 
@@ -28,7 +28,7 @@ export const geminiStatusCachePolicy = { kind: "gemini", minimumVersion: 93 };
 
 export const grokStatusCachePolicy = {
   kind: "grok",
-  minimumVersion: 94,
+  minimumVersion: 97,
   retiredKinds: ["cursor", "acp-generic:cursor"],
 } as const;
 
@@ -42,4 +42,4 @@ export const piStatusCachePolicy = { kind: "pi", minimumVersion: 93 };
 
 export const qoderStatusCachePolicy = { kind: "qoder", minimumVersion: 94 };
 
-export const qwenStatusCachePolicy = { kind: "qwen", minimumVersion: 94 };
+export const qwenStatusCachePolicy = { kind: "qwen", minimumVersion: 97 };

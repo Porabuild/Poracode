@@ -13,7 +13,7 @@ pub(super) struct InstanceRequest<'a> {
     pub(super) args_override: Vec<String>,
     pub(super) collected_env: BTreeMap<String, String>,
     pub(super) payload_env: BTreeMap<String, String>,
-    pub(super) saved_sdk_key: Option<BTreeMap<String, String>>,
+    pub(super) sdk_sign_in: Option<BTreeMap<String, String>>,
 }
 
 pub(super) struct InstanceLaunch {
@@ -41,7 +41,7 @@ pub(super) fn apply_instance(
         mut args_override,
         collected_env: mut env,
         payload_env,
-        saved_sdk_key,
+        sdk_sign_in,
     } = request;
     let mut model = config
         .get("model")
@@ -102,21 +102,6 @@ pub(super) fn apply_instance(
                 local_profile = inst.codex_local.clone();
             }
         }
-        if let Some(account) = super::launch_profile::plan_sidecar_account(plan) {
-            // A profile borrowing another provider's SDK signs in only with
-            // its own key, never with the saved or inherited one.
-            let borrowed =
-                super::super::providers::sidecar_provider_id(&plan.provider_id) != plan.provider_id;
-            if borrowed && !inst.env.contains_key(account.key_env) {
-                return Err(format!(
-                    "This profile's SDK runtime requires a {}.",
-                    account.key_env
-                ));
-            }
-            if !inst.env.is_empty() {
-                sidecar_profile_env = Some(inst.env.clone());
-            }
-        }
         if let Some(profile) = inst.claude {
             if let Some(pinned) = profile.model {
                 local_claude = true;
@@ -145,7 +130,7 @@ pub(super) fn apply_instance(
         env.extend(inst.env);
         profile_env.extend(support.env);
     }
-    sidecar_profile_env = sidecar_profile_env.or(saved_sdk_key);
+    sidecar_profile_env = sidecar_profile_env.or(sdk_sign_in);
     env.extend(payload_env);
     for (key, value) in profile_env {
         env.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));

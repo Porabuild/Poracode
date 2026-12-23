@@ -819,11 +819,13 @@ fn probe_with_auth_context(
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-    if bin.is_some() {
-        let variants: Vec<_> = if version
-            .and_then(parse_semver_triplet)
-            .is_some_and(|v| v >= (1, 5, 32))
-        {
+    let cli_version = version.and_then(parse_semver_triplet);
+    if bin.is_some() && cli_version.is_none() {
+        // A cold version probe can time out. Let the CLI choose until refresh
+        // rather than saving a retired model from the older catalog.
+        cli_caps.models = vec![make_model_option("auto", "Auto", None, None)];
+    } else if bin.is_some() {
+        let variants: Vec<_> = if cli_version.is_some_and(|v| v >= (1, 5, 32)) {
             parse_antigravity_model_variants_output(ANTIGRAVITY_1532_CLI_MODELS, &effort_slugs)
         } else {
             [
@@ -1145,6 +1147,10 @@ mod tests {
         let probe = |version| {
             probe_with_auth_context(Some(&binary), Some(version), false, Some(dir.path()), None)
         };
+        let cold = probe_with_auth_context(Some(&binary), None, false, Some(dir.path()), None);
+        assert_eq!(cold.capabilities.models.len(), 1);
+        assert_eq!(cold.capabilities.models[0]["id"], "auto");
+        assert_eq!(cold.capabilities.presentation_modes.unwrap(), ["terminal"]);
         let clean = probe("1.5.4");
         assert_eq!(clean.login_command.as_deref(), Some("agy"));
         assert_eq!(

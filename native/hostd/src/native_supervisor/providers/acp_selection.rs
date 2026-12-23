@@ -2,10 +2,27 @@
 use super::ProviderSessionConfig;
 use serde_json::Value;
 
+/// Some agents expose several selects in a category. Bind those by exact id.
+#[derive(Clone, Copy)]
+pub(super) struct Controls {
+    pub(super) normalize: fn(&str) -> &str,
+    pub(super) ids: Option<(&'static str, &'static str, &'static str)>,
+}
+
+impl Controls {
+    pub(super) fn by_category(normalize: fn(&str) -> &str) -> Self {
+        Self {
+            normalize,
+            ids: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Selection {
     model: Option<String>,
     effort: Option<String>,
+    fast: Option<bool>,
 }
 
 impl Selection {
@@ -13,6 +30,7 @@ impl Selection {
         Self {
             model: config.model.clone(),
             effort: config.reasoning_effort.clone(),
+            fast: config.extra["config"]["fast"].as_bool(),
         }
     }
 
@@ -23,6 +41,7 @@ impl Selection {
                 .as_str()
                 .or_else(|| config["reasoningEffort"].as_str())
                 .map(str::to_owned),
+            fast: config["fast"].as_bool(),
         }
     }
 }
@@ -50,17 +69,33 @@ pub(super) fn fast_variant(
     }
 }
 
-fn control<'a>(options: &'a Option<Value>, category: &str) -> Result<&'a Value, String> {
+fn control<'a>(
+    options: &'a Option<Value>,
+    category: &str,
+    ids: Option<(&str, &str, &str)>,
+) -> Result<&'a Value, String> {
     options
         .as_ref()
         .and_then(Value::as_array)
-        .and_then(|items| items.iter().find(|o| o["category"] == category))
+        .and_then(|items| {
+            items.iter().find(|o| match ids {
+                Some((model, effort, fast)) => {
+                    o["id"]
+                        == match category {
+                            "model" => model,
+                            "thought_level" => effort,
+                            _ => fast,
+                        }
+                }
+                None => o["category"] == category,
+            })
+        })
         .ok_or_else(|| format!("Agent did not advertise ACP {category} selection"))
 }
 
 pub(super) fn apply(
     options: &mut Option<Value>,
-    normalize_model: fn(&str) -> &str,
+    controls: Controls,
     active: &mut Selection,
     current: Option<&Selection>,
     mut update: impl FnMut(&str, &str) -> Result<Value, String>,
@@ -69,32 +104,51 @@ pub(super) fn apply(
         if turn.model.is_some() && turn.model != active.model {
             active.model.clone_from(&turn.model);
             active.effort = None;
+            active.fast = None;
         }
         if turn.effort.is_some() {
             active.effort.clone_from(&turn.effort);
+        }
+        if turn.fast.is_some() {
+            active.fast = turn.fast;
         }
     }
     let model = active.model.as_deref();
     let effort = active.effort.as_deref();
     let mut expected_model = None;
-    for (category, requested) in [("model", model), ("thought_level", effort)] {
+    let fast = controls
+        .ids
+        .and(active.fast)
+        .map(|enabled| if enabled { "true" } else { "false" });
+    for (category, requested) in [("model", model), ("thought_level", effort), ("fast", fast)] {
         let Some(requested) = requested.filter(|v| !v.is_empty()) else {
             continue;
         };
-        let option = control(options, category)?;
+        let option = match control(options, category, controls.ids) {
+            Err(_) if category == "fast" && requested == "false" => continue,
+            result => result?,
+        };
         let id = option["id"].as_str().ok_or("Missing ACP control id")?;
-        let mut matches = option["options"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v["value"].as_str())
-            .filter(|v| {
-                if category == "model" {
-                    normalize_model(v) == requested
-                } else {
-                    *v == requested
-                }
-            });
+        let mut values = Vec::new();
+        super::acp_modes::option_values(&option["options"], &mut values);
+        if category == "fast"
+            && (option["type"] != "select"
+                || values.len() != 2
+                || !values.iter().any(|v| v == "true")
+                || !values.iter().any(|v| v == "false"))
+        {
+            if requested == "false" {
+                continue;
+            }
+            return Err("Agent did not advertise a two-state ACP fast selector".into());
+        }
+        let mut matches = values.iter().map(String::as_str).filter(|v| {
+            if category == "model" {
+                (controls.normalize)(v) == requested
+            } else {
+                *v == requested
+            }
+        });
         let value = matches
             .next()
             .ok_or_else(|| format!("Agent does not support selected ACP {category}"))?
@@ -104,7 +158,7 @@ pub(super) fn apply(
         }
         if option["currentValue"] != value {
             *options = Some(update(id, &value)?);
-            if control(options, category)?["currentValue"] != value {
+            if control(options, category, controls.ids)?["currentValue"] != value {
                 return Err(format!("Agent did not confirm ACP {category} selection"));
             }
         }
@@ -113,7 +167,7 @@ pub(super) fn apply(
         }
     }
     if let Some(expected) = expected_model
-        && control(options, "model")?["currentValue"] != expected
+        && control(options, "model", controls.ids)?["currentValue"] != expected
     {
         return Err("Agent changed models during effort selection".into());
     }
@@ -135,7 +189,7 @@ mod tests {
         let mut calls = Vec::new();
         apply(
             &mut options,
-            |s| s.split('@').next().unwrap_or(s),
+            Controls::by_category(|s| s.split('@').next().unwrap_or(s)),
             &mut initial,
             Some(&turn),
             |id, v| {
@@ -155,7 +209,7 @@ mod tests {
         );
         apply(
             &mut options,
-            |s| s.split('@').next().unwrap_or(s),
+            Controls::by_category(|s| s.split('@').next().unwrap_or(s)),
             &mut initial,
             None,
             |_, _| Err("redundant update".into()),
@@ -169,13 +223,22 @@ mod tests {
         assert!(
             apply(
                 &mut Some(unchanged.clone()),
-                |s| s,
+                Controls::by_category(|s| s),
                 &mut config,
                 None,
                 |_, _| Ok(unchanged.clone())
             )
             .is_err()
         );
-        assert!(apply(&mut None, |s| s, &mut config, None, |_, _| Ok(Value::Null)).is_err());
+        assert!(
+            apply(
+                &mut None,
+                Controls::by_category(|s| s),
+                &mut config,
+                None,
+                |_, _| Ok(Value::Null)
+            )
+            .is_err()
+        );
     }
 }

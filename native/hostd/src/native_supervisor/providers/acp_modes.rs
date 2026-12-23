@@ -81,7 +81,7 @@ pub(super) fn standard_mode(posture: &Posture<'_>, available: &[String]) -> Opti
     let aliases: &[&str] = match policy {
         "autopilot" => &["autopilot", "yolo"],
         "never" => &["yolo", "autopilot"],
-        "auto_edit" => &["autoedit"],
+        "auto_edit" | "auto-edit" => &["autoedit", "acceptEdits"],
         _ if posture.autopilot => &["autopilot", "yolo"],
         _ => &[],
     };
@@ -97,7 +97,7 @@ pub(super) fn has_native(posture: &Posture<'_>, available: &[String]) -> bool {
     };
     let aliases: &[&str] = match policy {
         "never" | "autopilot" => &["yolo", "autopilot"],
-        "auto_edit" => &["autoedit"],
+        "auto_edit" | "auto-edit" => &["autoedit", "acceptEdits"],
         _ => &[],
     };
     offered(available, &[policy]).is_some() || offered(available, aliases).is_some()
@@ -110,7 +110,7 @@ fn mode_option(options: Option<&Value>) -> Option<&Value> {
     })
 }
 
-fn option_values(options: &Value, into: &mut Vec<String>) {
+pub(super) fn option_values(options: &Value, into: &mut Vec<String>) {
     for option in options.as_array().into_iter().flatten() {
         if let Some(value) = option["value"].as_str() {
             into.push(value.to_owned());
@@ -253,6 +253,15 @@ mod tests {
                 Some(expected),
                 "{config}"
             );
+        }
+        let available = modes(&["default", "acceptEdits", "yolo"]);
+        for policy in ["auto_edit", "auto-edit"] {
+            let posture = turn(json!({"approvalPolicy":policy}));
+            assert_eq!(
+                standard_mode(&posture, &available).as_deref(),
+                Some("acceptEdits")
+            );
+            assert!(has_native(&posture, &available));
         }
         let urls = modes(&["https://agent/modes#agent", "https://agent/modes#plan"]);
         assert_eq!(

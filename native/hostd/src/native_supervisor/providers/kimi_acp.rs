@@ -1,4 +1,4 @@
-//! Kimi's ACP mode mapping and the shape of its `Agent` calls.
+//! Kimi's ACP modes, mid-turn input and the shape of its `Agent` calls.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -7,7 +7,21 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use super::acp_modes::{ModeProfile, Posture, standard_mode};
+use super::acp_steering::{SteeringProfile, SteeringWire};
 use super::mcp_delivery::McpAssumption;
+
+pub(super) const STEERING: SteeringProfile = SteeringProfile {
+    offered: |init| init.meta["steering"]["supported"] == true,
+    accepts_non_text: true,
+    wire: SteeringWire::Extension {
+        method: "_session/steering",
+        requires_prompt: |reply| match reply["outcome"].as_str() {
+            Some("injected") => Ok(false),
+            Some("promptRequired") if reply["reason"] == "noRunningTurn" => Ok(true),
+            _ => Err("unexpected Kimi steering acknowledgement"),
+        },
+    },
+};
 
 /// Full access is Kimi's auto mode, and Kimi's own requests always reach the
 /// user.
@@ -155,5 +169,27 @@ pub(super) fn arguments_from_content(call: &mut Value) {
     // Partial fragments do not parse; the finished object does.
     if let Ok(Value::Object(arguments)) = serde_json::from_str(text.trim()) {
         call["rawInput"] = Value::Object(arguments);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_confirmed_idle_steer_requires_another_prompt() {
+        let SteeringWire::Extension {
+            requires_prompt, ..
+        } = STEERING.wire
+        else {
+            unreachable!("Kimi steering uses a separate request")
+        };
+        assert_eq!(
+            requires_prompt(&json!({"outcome":"promptRequired","reason":"noRunningTurn"})),
+            Ok(true)
+        );
+        assert_eq!(requires_prompt(&json!({"outcome":"injected"})), Ok(false));
+        assert!(requires_prompt(&json!({"outcome":"unknown"})).is_err());
     }
 }

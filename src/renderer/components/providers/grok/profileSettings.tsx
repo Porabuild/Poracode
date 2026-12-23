@@ -8,7 +8,8 @@ import type {
 } from "@/renderer/views/SettingsOverlay/parts/agentRegistryNative";
 import { useAgentSettingsHost, useHostAgentInstance } from "../settings/AgentSettingsHostContext";
 import { GrokProfileIdentity } from "./GrokProfileIdentity";
-import { CursorProviderSettings } from "../settings/CursorProviderSettings";
+import { CursorProviderSettings, useRefreshSdkPackage } from "../settings/CursorProviderSettings";
+import { cursorRuntimeInstallState } from "../cursor/runtimeInstall";
 
 function GrokProfileRuntimeLabel({ instance }: { instance: AgentInstanceConfig }) {
   const { t } = useLingui();
@@ -40,6 +41,7 @@ export const grokProfileSupport: NativeAgentProfileSupport = {
 export function GrokProviderSettings(props: NativeAgentSettingsPanelProps) {
   const { t } = useLingui();
   const settingsHost = useAgentSettingsHost();
+  const refreshPackageStatus = useRefreshSdkPackage(props.agentKind, props.wslDistros);
   const instanceId = parseAgentProfileKind(props.agentKind)?.instanceId;
   const instance = useHostAgentInstance(instanceId);
   if (!instanceId) {
@@ -56,9 +58,10 @@ export function GrokProviderSettings(props: NativeAgentSettingsPanelProps) {
   }
   if (instance?.driver !== "grok") return null;
   const sdk = props.statuses?.[0]?.runtimeVariants?.sdk;
-  const packageStatus =
-    props.hostStatuses?.find((status) => status.kind === grokProfileSupport.driver) ??
-    props.statuses?.[0];
+  const base = props.hostStatuses?.find((status) => status.kind === grokProfileSupport.driver);
+  const packageStatus = cursorRuntimeInstallState(base).sdkInstalled
+    ? base
+    : (props.statuses[0] ?? base);
   const accountEmail = sdk?.providerMetadata?.authenticatedAs?.trim();
   const authDescription = !instance.environment?.CURSOR_API_KEY?.value
     ? t`Optional SDK API key`
@@ -75,6 +78,7 @@ export function GrokProviderSettings(props: NativeAgentSettingsPanelProps) {
       agentKind={props.agentKind}
       profileInstanceId={instanceId}
       sdkPackageStatus={packageStatus}
+      refreshPackageStatus={refreshPackageStatus}
       authDescription={authDescription}
       refreshStatus={() =>
         settingsHost.rediscoverAgents(props.wslDistros, {

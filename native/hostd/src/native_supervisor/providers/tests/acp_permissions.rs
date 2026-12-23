@@ -46,6 +46,7 @@ impl Session {
         let project: &Path = dir.path();
         let mapper = CanonicalTurnMapper::new("thread");
         let handler = HostAcpHandler {
+            services: AcpClientCapabilities::all(),
             broker,
             terminals: AcpTerminalRegistry::new(
                 Arc::new(execd),

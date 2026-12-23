@@ -222,3 +222,74 @@ function handle(message) {
     assert_eq!(resolved["requestId"], request["requestId"]);
     assert_eq!(resolved["outcome"], "cancelled");
 }
+
+#[test]
+fn a_dialog_is_withdrawn_at_its_deadline_and_the_command_goes_on() {
+    let pi = pi_host(
+        r#"
+function handle(message) {
+  if (message.type === 'prompt') {
+    accept(message);
+    event('extension_ui_request', { id: 'd1', method: 'input', title: 'Name?', timeout: 1800 });
+    return true;
+  }
+  if (message.type === 'extension_ui_response') {
+    // Longer than a poll, well inside the time a command may stay silent.
+    setTimeout(() => { event('agent_start'); text('went on'); settle(); }, 200);
+    return true;
+  }
+}
+"#,
+    );
+    pi.start("one", "/ask");
+    let request = pi.events.of_type("request.opened");
+    let resolved = pi.events.of_type("request.resolved");
+    assert_eq!(resolved["requestId"], request["requestId"]);
+    assert_eq!(resolved["outcome"], "cancelled");
+    assert_eq!(pi.events.turn_ended("one"), "completed");
+    assert_eq!(
+        pi.wait_received("extension_ui_response"),
+        json!({"type":"extension_ui_response","id":"d1","cancelled":true})
+    );
+    assert!(
+        pi.events
+            .all()
+            .iter()
+            .any(|event| event["delta"] == "went on")
+    );
+}
+
+#[test]
+fn a_command_pi_handled_itself_ends_at_once_and_leaves_no_run_to_wait_for() {
+    let pi = pi_host(
+        r#"
+function handle(message) {
+  if (message.type !== 'prompt') return false;
+  accept(message, { disposition: message.message === '/reload' ? 'handled' : 'started' });
+  if (message.message === '/reload') return true;
+  event('agent_start');
+  event('agent_end', { messages: [] });
+  setTimeout(() => {
+    event('agent_start');
+    text('queued work');
+    event('agent_end', { messages: [] });
+    event('agent_settled', { aborted: true });
+  }, 2000);
+  return true;
+}
+"#,
+    );
+    let started = Instant::now();
+    pi.start("one", "/reload");
+    assert_eq!(pi.events.turn_ended("one"), "completed");
+    assert!(started.elapsed() < Duration::from_millis(1400));
+    pi.start("two", "hello");
+    // An announced run is over only once it settles, however long it is silent.
+    assert_eq!(pi.events.turn_ended("two"), "cancelled");
+    assert!(
+        pi.events
+            .all()
+            .iter()
+            .any(|event| event["delta"] == "queued work")
+    );
+}

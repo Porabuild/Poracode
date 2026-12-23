@@ -480,6 +480,83 @@ fn devin_without_mid_turn_prompts_offers_no_steer() {
 }
 
 #[test]
+fn kimi_steering_resubmits_only_unconsumed_input_before_or_after_prompt_completion() {
+    for late in [false, true] {
+        for retry in [false, true] {
+            let ack = if retry {
+                r#""result":{"outcome":"promptRequired","reason":"noRunningTurn"}"#
+            } else {
+                r#""result":{"outcome":"injected"}"#
+            };
+            let original = r#"id="$first"; reply '"result":{"stopReason":"end_turn"}'"#;
+            let response = format!(r#"id="$steer"; reply '{ack}'"#);
+            let answers = if late {
+                format!("{original}; {response}")
+            } else {
+                format!("{response}; {original}")
+            };
+            let cases = r#"
+    *'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"_meta":{"steering":{"supported":true}}}' ;;
+    *'"method":"session/new"'*) reply '"result":{"sessionId":"s1"}' ;;
+    *'"method":"_session/steering"'*) steer="$id"; ANSWERS ;;
+    *'"method":"session/prompt"'*)
+      prompts=$((prompts+1))
+      if [ "$prompts" = 1 ]; then first="$id"
+      else reply '"result":{"stopReason":"end_turn"}'; fi ;;
+"#.replace("ANSWERS", &answers);
+            let agent = agent("kimi", &cases, |_| {});
+            steer(&agent, None);
+            let prompts = prompts_after_turn(&agent);
+            assert_eq!(prompts.len(), if retry { 2 } else { 1 });
+            let requests: Vec<_> = agent
+                .received()
+                .into_iter()
+                .filter(|message| message["method"] == "_session/steering")
+                .collect();
+            assert_eq!(requests.len(), 1);
+            let params = &requests[0]["params"];
+            assert_eq!(
+                params,
+                &json!({"sessionId":"s1","prompt":[{"type":"text","text":"also this"}]})
+            );
+            if retry {
+                assert_eq!(prompts[1]["params"], *params);
+            }
+        }
+    }
+}
+
+#[test]
+fn devin_steers_share_the_native_message_usage_key() {
+    let agent = agent(
+        "devin",
+        r#"
+    *'"method":"initialize"'*) reply '"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"cognition.ai/midTurnPrompts":true}}}' ;;
+    *'"method":"session/new"'*) reply '"result":{"sessionId":"s1"}' ;;
+    *poracode-steer-*)
+      response='"result":{"stopReason":"end_turn","usage":{"totalTokens":12},"_meta":{"cognition.ai/userMessageId":"u1"}}'
+      reply "$response"
+      id="$first"; reply "$response" ;;
+    *'"method":"session/prompt"'*) first="$id" ;;
+"#,
+        |_| {},
+    );
+    steer(&agent, None);
+    let prompts = prompts_after_turn(&agent);
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[1]["params"]["_meta"], json!({}));
+    let samples: Vec<_> = agent
+        .sink
+        .snapshot()
+        .into_iter()
+        .filter(|event| event["type"] == "usage.spent")
+        .map(|event| event["usage"]["sampleId"].clone())
+        .collect();
+    assert_eq!(samples, vec![json!("acp-prompt-v1:s1:0:native:u1"); 2]);
+    assert!(agent.session.steer_turn("one", "late", None).is_err());
+}
+
+#[test]
 fn a_steer_answered_with_the_turn_is_sent_once() {
     let agent = steered_agent(
         r#"      id="$first"; reply '"result":{"stopReason":"end_turn"}'
@@ -505,6 +582,38 @@ fn a_refused_steer_is_sent_again_in_the_same_turn() {
     let prompts = prompts_after_turn(&agent);
     assert_eq!(prompts.len(), 3, "{prompts:?}");
     assert!(prompts[2]["params"]["_meta"].is_null());
+}
+
+#[test]
+fn queuing_a_successor_does_not_replay_a_stopped_steer() {
+    let agent = steered(
+        "devin",
+        DEVIN_WITH_STEERING,
+        r#"      while [ ! -e "$trace.go" ]; do sleep 0.05; done
+      id="$steer"; reply '"error":{"code":-32000,"message":"turn closed"}'
+      id="$first"; reply '"result":{"stopReason":"cancelled"}'"#,
+    );
+    steer(&agent, None);
+    agent.session.interrupt(Some("one")).expect("stop");
+    agent
+        .session
+        .start_turn("two", "next", None)
+        .expect("enqueue");
+    let mut go = agent.trace.clone().into_os_string();
+    go.push(".go");
+    fs::write(go, "").expect("release first turn");
+    assert!(
+        agent
+            .sink
+            .wait_until(WAIT, |events| events.iter().any(|event| {
+                event["type"] == "turn.completed"
+                    && event["turnId"] == "two"
+                    && event["state"] == "completed"
+            }))
+    );
+    let prompts = prompts_after_turn(&agent);
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
+    assert_eq!(prompts[2]["params"]["prompt"][0]["text"], "next");
 }
 
 #[test]

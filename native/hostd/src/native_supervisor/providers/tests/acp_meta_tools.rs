@@ -136,37 +136,6 @@ fn a_goal_keeps_one_card_until_it_ends() {
 }
 
 #[test]
-fn goal_commands_drive_the_goal_card() {
-    let mut mapper = CanonicalTurnMapper::new("thread");
-    let sink = Sink::default();
-    for prompt in [
-        "/goal pause",
-        "/goal set Ship it",
-        "/goal pause",
-        "/goal clear",
-        "hello",
-    ] {
-        acp_meta_tools::goal_command(prompt, &mut mapper, &sink);
-    }
-    let cards: Vec<_> = lock_unpoisoned(&sink.0)
-        .iter()
-        .filter(|event| event["type"] != "item.completed")
-        .map(|event| {
-            let payload = &event["payload"];
-            (
-                payload["action"].as_str().unwrap_or("").to_owned(),
-                payload["status"].as_str().unwrap_or("").to_owned(),
-            )
-        })
-        .collect();
-    let expected = [("set", "active"), ("updated", "paused"), ("cleared", "")];
-    assert_eq!(
-        cards,
-        expected.map(|(action, status)| (action.to_owned(), status.to_owned()))
-    );
-}
-
-#[test]
 fn text_that_carries_a_goal_change_is_still_shown() {
     let mut mapper = CanonicalTurnMapper::new("thread");
     let update = SessionUpdate {

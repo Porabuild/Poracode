@@ -74,17 +74,18 @@ describe("fx provider settings", () => {
     fireEvent.click(addTrigger());
 
     expect(await screen.findByRole("menuitem", { name: "Vercel AI Gateway" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Google" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Grok" })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Codex" })).not.toBeInTheDocument();
   });
 
-  it("logs in with the chosen backend slug", async () => {
+  it.each(["Grok", "Google"])("logs in with the %s backend slug", async (name) => {
     renderPanel();
     fireEvent.click(addTrigger());
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Grok" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name }));
 
     expect(runAgentLoginCommandMock).toHaveBeenCalledWith(
-      expect.objectContaining({ command: "fx login grok" }),
+      expect.objectContaining({ command: `fx login ${name.toLowerCase()}` }),
     );
   });
 

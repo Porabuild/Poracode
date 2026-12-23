@@ -446,6 +446,64 @@ fn a_session_on_an_sdk_runtime_opens_in_the_sidecar_with_its_own_key() {
 }
 
 #[test]
+fn grok_routes_saved_sessions_by_id_and_new_sessions_by_variant() {
+    let h = Harness::new(vec![]);
+    std::fs::write(h._dir.path().join("settings.json"), json!({"agentInstances":{
+        "work":{"driver":"grok","environment":{"GROK_BUILD_API_KEY":{"value":"work-key"},"OTHER":{"value":"private"}}},
+        "empty":{"driver":"cursor"},
+        "foreign":{"driver":"claude","environment":{"CURSOR_API_KEY":{"value":"wrong"}}}
+    }}).to_string()).unwrap();
+    for (thread, variant, resume, expected) in [
+        ("new", "sdk", None, RuntimeLane::NodeSidecar),
+        ("resume", "acp", Some("sdk:saved"), RuntimeLane::NodeSidecar),
+        ("cli", "sdk", Some("native"), RuntimeLane::GrokAcp),
+        ("default", "acp", None, RuntimeLane::GrokAcp),
+    ] {
+        let mut payload = gui_start_payload(thread, "grok", "hello");
+        payload["config"]["runtimeVariant"] = json!(variant);
+        if let Some(id) = resume {
+            payload["sessionRef"] = json!({"providerSessionId":id});
+        }
+        h.service.dispatch("startThread", &payload).unwrap();
+        let configs = h.backend.opened_configs();
+        let plan = configs.last().unwrap().launch_plan.clone().unwrap();
+        assert_eq!(plan.lane, expected, "{thread}");
+    }
+    for id in ["work", "empty", "foreign", "missing"] {
+        let mut payload = gui_start_payload(id, "grok", "hello");
+        payload["agentInstanceId"] = json!(id);
+        payload["config"]["runtimeVariant"] = json!("sdk");
+        let result = h.service.dispatch("startThread", &payload);
+        if id != "work" {
+            result.expect_err("cannot use a different account");
+            continue;
+        }
+        result.unwrap();
+        let configs = h.backend.opened_configs();
+        let cfg = configs.last().unwrap();
+        assert_eq!(
+            cfg.launch_plan.as_ref().unwrap().instance_id.as_deref(),
+            Some("work")
+        );
+        assert_eq!(
+            cfg.sidecar_profile_env.as_ref().unwrap(),
+            &BTreeMap::from([("CURSOR_API_KEY".into(), "work-key".into())])
+        );
+    }
+    let mut payload = gui_start_payload("wsl", "grok", "hello");
+    payload["agentInstanceId"] = json!("work");
+    payload["config"]["runtimeVariant"] = json!("sdk");
+    payload["projectLocation"] = json!({"kind":"wsl","distro":"Ubuntu","linuxPath":"/work"});
+    payload["cwd"] = json!("/work");
+    let error = h
+        .service
+        .dispatch("startThread", &payload)
+        .expect_err("no host key in WSL");
+    assert!(error.to_string().contains("host SDK profile"), "{error}");
+    assert_eq!(h.backend.opened_configs().len(), 5);
+}
+
+#[test]
 fn managed_profile_home_matches_node_owned_data_root() {
     #[cfg(windows)]
     let (root, namespace) = (r"C:\qa\profile.host-v1", "60834af856e283c1");

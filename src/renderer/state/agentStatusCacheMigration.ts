@@ -60,6 +60,7 @@ export function migrateAgentStatusCache(
     90: 95,
     91: 96,
     92: 97,
+    93: 98,
   };
   const cached = decodeAgentStatusCache({
     version: hostVersions[version] ?? 1,

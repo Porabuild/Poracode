@@ -6,6 +6,40 @@ use super::*;
 // Shared canonical event mapping & pending server request broker
 // ---------------------------------------------------------------------------
 
+pub(super) fn emit_goal_item(
+    identity: &mut Option<String>,
+    thread: &str,
+    sink: &dyn ProviderEventSink,
+    mut payload: Value,
+) {
+    let started = identity.is_none();
+    let item = identity.get_or_insert_with(|| format!("goal-{}", Uuid::new_v4()));
+    if payload["status"] == "active" {
+        if payload.get("updatedAt").is_none() {
+            payload["updatedAt"] = json!(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0.0, |t| t.as_secs_f64())
+            );
+        }
+        if started && payload.get("timeUsedSeconds").is_none() {
+            payload["timeUsedSeconds"] = json!(0);
+        }
+    }
+    let clear = payload["action"] == "cleared";
+    if started {
+        sink.on_runtime_event(json!({"type":"item.started","threadId":thread,"itemId":item,"itemType":"goal","payload":payload}));
+    } else {
+        sink.on_runtime_event(
+            json!({"type":"item.updated","threadId":thread,"itemId":item,"payload":payload}),
+        );
+    }
+    sink.on_runtime_event(json!({"type":"item.completed","threadId":thread,"itemId":item}));
+    if clear {
+        *identity = None;
+    }
+}
+
 pub(super) struct CodexGoalIdentity {
     pub(super) item_id: String,
     pub(super) created_at: Option<f64>,

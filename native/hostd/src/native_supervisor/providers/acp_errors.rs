@@ -23,13 +23,24 @@ pub(super) struct Failure {
     pub(super) auth_required: bool,
 }
 
-fn detail(data: Option<&Value>) -> Option<&str> {
-    ["details", "detail"].iter().find_map(|key| {
-        data?[*key]
-            .as_str()
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-    })
+const MAX_DETAIL_CHARS: usize = 2048;
+
+/// Agents put raw diagnostics here, which can quote a request's headers.
+fn detail(data: Option<&Value>) -> Option<String> {
+    ["details", "detail"]
+        .iter()
+        .find_map(|key| {
+            data?[*key]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        })
+        .map(|text| {
+            crate::host_admin::redact_diagnostic_line(text)
+                .chars()
+                .take(MAX_DETAIL_CHARS)
+                .collect()
+        })
 }
 
 /// The agent's own words, preferring the details behind a bare "Internal
@@ -39,7 +50,7 @@ fn agent_message(message: &str, data: Option<&Value>) -> Option<String> {
     let lower = message.to_lowercase();
     let generic = lower == "internal error" || lower.starts_with("internal error:");
     match detail(data) {
-        Some(detail) if generic || message.is_empty() => Some(detail.to_owned()),
+        Some(detail) if generic || message.is_empty() => Some(detail),
         _ => (!message.is_empty()).then(|| message.to_owned()),
     }
 }

@@ -61,7 +61,7 @@ pub(super) fn without_secrets(mut settings: Value) -> Value {
 }
 
 /// The sidecar SDK sign-in of a launch, when it runs in the sidecar.
-pub(super) fn plan_sidecar_account(
+fn plan_sidecar_account(
     plan: &RuntimeLaunchPlan,
 ) -> Option<&'static super::super::providers::SidecarAccount> {
     if plan.lane != RuntimeLane::NodeSidecar {
@@ -73,32 +73,47 @@ pub(super) fn plan_sidecar_account(
 }
 
 impl ThreadSessionService {
-    /// The API key saved in settings for the SDK runtime, as the environment
-    /// that carries it to the sidecar. A WSL sidecar accepts no host
-    /// environment and reads the key from the distribution instead.
-    pub(super) fn saved_sdk_key(
+    /// How a session on a sidecar SDK signs in, as the environment that carries
+    /// the key. A profile uses its own key alone: the saved and inherited ones
+    /// belong to another account. A WSL sidecar accepts no host environment and
+    /// reads the key from the distribution instead.
+    pub(super) fn sdk_sign_in(
         &self,
-        account: &super::super::providers::SidecarAccount,
+        plan: &RuntimeLaunchPlan,
+        profile: Option<&AgentInstanceLaunch>,
         settings: &Value,
-        payload: &Value,
+        location: &Value,
         config: &Value,
         cwd: &str,
     ) -> Result<Option<BTreeMap<String, String>>, String> {
-        if super::super::providers::sidecar_wsl_location(
-            &payload["projectLocation"],
+        let Some(account) = plan_sidecar_account(plan) else {
+            return Ok(None);
+        };
+        let wsl = super::super::providers::sidecar_wsl_location(
+            location,
             &config["executionEnvironment"],
             cwd,
         )?
-        .is_some()
-        {
+        .is_some();
+        if plan.instance_id.is_some() {
+            if wsl {
+                return Err(
+                    "WSL cannot use a host SDK profile. Select the SDK configured in the distribution."
+                        .to_owned(),
+                );
+            }
+            let key = profile
+                .and_then(|profile| account.profile_key(&profile.env))
+                .ok_or_else(|| format!("The selected SDK profile requires {}.", account.key_env))?;
+            return Ok(Some(BTreeMap::from([(
+                account.key_env.to_owned(),
+                key.to_owned(),
+            )])));
+        }
+        if wsl {
             return Ok(None);
         }
-        let saved = account
-            .key_settings
-            .iter()
-            .filter_map(|kind| settings["agentSettings"][kind]["sdkApiKey"].as_str())
-            .find(|key| !key.trim().is_empty());
-        let Some(saved) = saved else {
+        let Some(saved) = account.saved_key(settings) else {
             return Ok(None);
         };
         let mut env = BTreeMap::from([(account.key_env.to_owned(), saved.to_owned())]);

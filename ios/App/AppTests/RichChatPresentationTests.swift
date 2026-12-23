@@ -473,7 +473,7 @@ final class RichChatPresentationTests: XCTestCase {
       projectId: "p1",
       title: "Linked",
       agentKind: "codex",
-      config: ThreadConfig(),
+      config: ThreadConfig(model: "gpt-5.5"),
       status: "idle",
       attention: "none",
       createdAt: "2026-10-19T00:00:00Z",

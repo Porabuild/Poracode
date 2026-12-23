@@ -189,64 +189,6 @@ fn emit_goal(goal: &Value, mapper: &mut CanonicalTurnMapper, sink: &dyn Provider
     }));
 }
 
-/// The card changes a `/goal` prompt asks for, for agents that report nothing
-/// about their goal.
-pub(super) fn goal_command(
-    prompt: &str,
-    mapper: &mut CanonicalTurnMapper,
-    sink: &dyn ProviderEventSink,
-) {
-    let trimmed = prompt.trim();
-    let Some(head) = trimmed
-        .get(..5)
-        .filter(|head| head.eq_ignore_ascii_case("/goal"))
-    else {
-        return;
-    };
-    let rest = &trimmed[head.len()..];
-    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
-        return;
-    }
-    let args = rest.trim();
-    let lower = args.to_lowercase();
-    let mut words = args.splitn(2, char::is_whitespace);
-    if words
-        .next()
-        .is_some_and(|word| word.eq_ignore_ascii_case("set"))
-    {
-        if let Some(objective) = words.next().map(str::trim).filter(|text| !text.is_empty()) {
-            let goal = json!({"action":"set", "objective":objective, "status":"active"});
-            emit_goal(&goal, mapper, sink);
-        }
-        return;
-    }
-    if lower == "clear" {
-        emit_goal(&json!({"action":"cleared"}), mapper, sink);
-        return;
-    }
-    if !matches!(lower.as_str(), "pause" | "resume" | "status" | "")
-        || mapper.acp_goal.item_id.is_none()
-        || mapper.acp_goal.objective.is_none()
-    {
-        return;
-    }
-    let status = match lower.as_str() {
-        "pause" => "paused".to_owned(),
-        "resume" => "active".to_owned(),
-        _ => mapper
-            .acp_goal
-            .status
-            .clone()
-            .unwrap_or_else(|| "active".to_owned()),
-    };
-    let action = if matches!(lower.as_str(), "status" | "") {
-        "viewed"
-    } else {
-        "updated"
-    };
-    emit_goal(&json!({"action":action, "status":status}), mapper, sink);
-}
-
 fn named(update: &Value, keys: &[&str], names: &[&str]) -> bool {
     keys.iter().any(|key| {
         update[*key]

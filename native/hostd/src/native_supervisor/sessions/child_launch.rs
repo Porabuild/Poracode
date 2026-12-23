@@ -182,12 +182,14 @@ impl ThreadSessionService {
             }
             None => None,
         };
-        let saved_sdk_key = match super::launch_profile::plan_sidecar_account(&plan) {
-            Some(account) => {
-                self.saved_sdk_key(account, &settings, &payload, &config, &parent.cwd)?
-            }
-            None => None,
-        };
+        let sdk_sign_in = self.sdk_sign_in(
+            &plan,
+            instance.as_ref(),
+            &settings,
+            &parent.location,
+            &config,
+            &parent.cwd,
+        )?;
         let wsl =
             parent.location["kind"] == "wsl" || config["executionEnvironment"]["kind"] == "wsl";
         // Saved servers reach a child the way they reach a thread on the host.
@@ -233,7 +235,7 @@ impl ThreadSessionService {
                 args_override: Vec::new(),
                 collected_env: self.inner.collect_mcp_env(),
                 payload_env: BTreeMap::new(),
-                saved_sdk_key,
+                sdk_sign_in,
             },
         )?;
         let mut extra = build_provider_extra(&payload, &config);

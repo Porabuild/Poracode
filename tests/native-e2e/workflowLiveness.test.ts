@@ -23,6 +23,11 @@ it("keeps canonical workflow metadata after foreground completion and retires th
   expect(snapshot.status).toBe(200);
   const thread = (await snapshot.json()).threads[0];
   expect(thread.status).toBe("finished");
+  // Running background tasks would keep the app's Stop button up on their own.
+  const history = await fetch(new URL(`api/threads/${thread.id}/history`, lab.httpBaseUrl), {
+    headers,
+  });
+  expect((await history.json()).backgroundTasks).toEqual([]);
   const call = async () => {
     const response = await fetch(new URL("api/git/call", lab!.httpBaseUrl), {
       method: "POST",

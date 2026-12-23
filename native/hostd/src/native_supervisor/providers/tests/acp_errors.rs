@@ -27,6 +27,18 @@ fn details_replace_a_bare_internal_error() {
         Some(json!({"details":" Quota used up "})),
     );
     assert_eq!(failure(&error, None).message, "Quota used up");
+    let private = rpc(
+        -32603,
+        "internal error: RPC",
+        Some(json!({"details":" ", "detail":" 401 Bearer private ", "debug":"hidden"})),
+    );
+    assert_eq!(failure(&private, None).message, "401 Bearer [redacted]");
+    let structured = rpc(
+        -32603,
+        "Internal error",
+        Some(json!({"details":{"key":"private"}})),
+    );
+    assert_eq!(failure(&structured, None).message, "Internal error");
     let named = rpc(
         -32603,
         "Model unavailable",

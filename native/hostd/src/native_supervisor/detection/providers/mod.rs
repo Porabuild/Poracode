@@ -88,6 +88,16 @@ pub(crate) fn launch_command(
     Ok(path.map_or_else(kept, |path| path.to_string_lossy().into_owned()))
 }
 
+/// The native Windows installers coexist with legacy npm command shims.
+#[cfg(windows)]
+pub(super) fn windows_native_bin(name: &str) -> Option<&'static str> {
+    match name {
+        "grok" => Some(".grok/bin"),
+        "qwen" => Some(".qwen/bin/qwen"),
+        _ => None,
+    }
+}
+
 /// Provider installation checks used only for implicit PATH lookups.
 #[cfg(target_os = "macos")]
 pub(super) fn incomplete_installation(name: &str, path: &Path) -> bool {
@@ -115,6 +125,18 @@ pub(crate) fn config_defaults(
     match base_kind {
         "codex" => Some(codex::config_defaults(instance, base_dir)),
         _ => None,
+    }
+}
+
+/// A native updater can publish separate release feeds for different installed majors.
+pub(crate) fn native_release_urls(
+    kind: &str,
+    status: &Value,
+    default: &'static [&'static str],
+) -> Option<&'static [&'static str]> {
+    match kind {
+        "grok" => acp_providers::grok_release_urls(status, default),
+        _ => Some(default),
     }
 }
 
@@ -189,7 +211,7 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "claude",
-        minimum_version: 97,
+        minimum_version: 98,
         retired_kinds: &[],
     },
     StatusCachePolicy {
@@ -234,7 +256,7 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "grok",
-        minimum_version: 94,
+        minimum_version: 97,
         retired_kinds: &["cursor", "acp-generic:cursor"],
     },
     StatusCachePolicy {
@@ -264,10 +286,15 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "qwen",
-        minimum_version: 94,
+        minimum_version: 97,
         retired_kinds: &[],
     },
 ];
+
+/// The npm 0.x CLI's built-in updater stays on the legacy release channel.
+pub(crate) fn requires_channel_install(kind: &str, version: Option<&str>) -> bool {
+    kind == "qwen" && version.is_none_or(|v| v.trim_start_matches('v').starts_with("0."))
+}
 
 pub struct AcpNpxArgRewritePolicy {
     pub registry_id: &'static str,
@@ -369,6 +396,8 @@ fn parse_single_agent_instance(
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
+    let driver =
+        crate::agent_profiles::profile_driver(driver).map_or(driver, |profile| profile.driver);
     let id = entry["id"]
         .as_str()
         .map(str::trim)
@@ -561,6 +590,16 @@ pub fn probe_acp_generic(instance: &ConfiguredAgentInstance) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_sdk_profiles_are_discovered_under_the_combined_provider() {
+        let profiles = parse_configured_agent_instances(&json!({
+            "agentInstances":{"work":{"driver":"cursor","environment":{"CURSOR_API_KEY":{"value":"work"}}}}
+        }));
+        assert_eq!(profiles[0].kind, "grok:work");
+        assert_eq!(profiles[0].driver, "grok");
+        assert_eq!(profiles[0].env["CURSOR_API_KEY"], "work");
+    }
 
     #[test]
     fn probes_get_opened_values_and_never_ciphertext() {

@@ -46,7 +46,7 @@ impl PendingRequestBroker {
 
     /// [`Self::ask`] with the whole `request.opened` payload.
     pub(super) fn ask_with(&self, request_type: &str, payload: Value) -> Option<Value> {
-        let pending = self.open_with(request_type, &payload)?;
+        let pending = self.open_with(request_type, &payload, None)?;
         self.wait(pending)
     }
 
@@ -59,6 +59,19 @@ impl PendingRequestBroker {
         details: Option<Value>,
         options: Option<Value>,
     ) -> Option<PendingRequest> {
+        self.open_unless(None, request_type, summary, details, options)
+    }
+
+    /// [`Self::open`], refused once `cancelled` is set: a Stop sets it before
+    /// it withdraws the open requests.
+    pub(super) fn open_unless(
+        &self,
+        cancelled: Option<&AtomicBool>,
+        request_type: &str,
+        summary: &str,
+        details: Option<Value>,
+        options: Option<Value>,
+    ) -> Option<PendingRequest> {
         let mut payload = json!({ "summary": summary });
         if let Some(d) = details {
             payload["details"] = d;
@@ -66,15 +79,20 @@ impl PendingRequestBroker {
         if let Some(opts) = options {
             payload["options"] = opts;
         }
-        self.open_with(request_type, &payload)
+        self.open_with(request_type, &payload, cancelled)
     }
 
-    fn open_with(&self, request_type: &str, payload: &Value) -> Option<PendingRequest> {
+    fn open_with(
+        &self,
+        request_type: &str,
+        payload: &Value,
+        cancelled: Option<&AtomicBool>,
+    ) -> Option<PendingRequest> {
         let request_id = format!("req-{}", Uuid::new_v4());
         let (tx, rx) = mpsc::channel::<Value>();
         {
             let mut state = lock_unpoisoned(&self.state);
-            if !state.accepting {
+            if !state.accepting || cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 return None;
             }
             state.waiters.insert(request_id.clone(), tx);
@@ -95,10 +113,38 @@ impl PendingRequestBroker {
     }
 
     pub(super) fn wait(&self, pending: PendingRequest) -> Option<Value> {
+        self.wait_until(pending, None)
+    }
+
+    /// [`Self::wait`] for a question its provider withdraws after `timeout`.
+    pub(super) fn wait_until(
+        &self,
+        pending: PendingRequest,
+        timeout: Option<Duration>,
+    ) -> Option<Value> {
         let PendingRequest { request_id, answer } = pending;
-        match answer.recv() {
-            Ok(response) => Some(response),
-            Err(_) => {
+        let response = match timeout {
+            None => answer.recv().ok(),
+            Some(limit) => match answer.recv_timeout(limit) {
+                Ok(value) => Some(value),
+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // A concurrent resolve may already own the sender.
+                    if lock_unpoisoned(&self.state)
+                        .waiters
+                        .remove(&request_id)
+                        .is_some()
+                    {
+                        None
+                    } else {
+                        answer.recv().ok()
+                    }
+                }
+            },
+        };
+        match response {
+            Some(response) => Some(response),
+            None => {
                 // A concurrent cancellation can drop the sender before the
                 // opening event reaches the sink. Publish both in order here.
                 self.sink.on_runtime_event(json!({

@@ -1194,7 +1194,7 @@ describe("AcpRegistrySettings", () => {
       'ln -sf "$prefix/bin/command-code" "$HOME/.local/bin/command-code"',
     );
     expect(entries.get("qwen")?.installCommand(wslProject)).toContain(
-      "curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash",
+      "curl -fsSL https://qwen-code.oss-accelerate.aliyuncs.com/install.sh | bash",
     );
     expect(entries.get("qwen")?.installCommand(wslProject)).not.toContain("brew install");
     expect(entries.get("copilot")?.installCommand(wslProject)).toContain(
@@ -1219,7 +1219,9 @@ describe("AcpRegistrySettings", () => {
       expect(geminiMacInstall!.indexOf("npm install -g @google/gemini-cli")).toBeLessThan(
         geminiMacInstall!.indexOf("brew install gemini-cli"),
       );
-      expect(entries.get("qwen")?.installCommand(macProject)).toContain("brew install qwen-code");
+      expect(entries.get("qwen")?.installCommand(macProject)).toContain(
+        "https://qwen-code.oss-accelerate.aliyuncs.com/install.sh",
+      );
       expect(entries.get("copilot")?.installCommand(macProject)).toContain(
         "brew install --cask copilot-cli",
       );
@@ -1251,7 +1253,7 @@ describe("AcpRegistrySettings", () => {
         "npm install -g @google/gemini-cli",
       );
       expect(entries.get("qwen")?.installCommand(windowsProject)).toContain(
-        "irm https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.ps1 | iex",
+        "irm https://qwen-code.oss-accelerate.aliyuncs.com/install.ps1 | iex",
       );
       expect(entries.get("copilot")?.installCommand(windowsProject)).toContain(
         "winget install GitHub.Copilot",

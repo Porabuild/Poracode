@@ -48,6 +48,7 @@ impl Asking {
         let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path())).expect("execd");
         let project: &Path = dir.path();
         let handler = HostAcpHandler {
+            services: AcpClientCapabilities::all(),
             broker,
             terminals: AcpTerminalRegistry::new(
                 Arc::new(execd),

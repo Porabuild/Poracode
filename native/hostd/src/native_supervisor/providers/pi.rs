@@ -3,8 +3,9 @@
 use super::pi_dialogs::PiDialogs;
 use super::*;
 
-/// How long an accepted prompt may take to start an agent run. An extension
-/// command starts none, and nothing then reports it as settled.
+/// How long an accepted prompt may take to start an agent run, or a finished
+/// one to go on. An extension command starts none, and older versions do not
+/// report either as settled.
 const NO_RUN_GRACE: Duration = Duration::from_millis(1500);
 
 // ---------------------------------------------------------------------------
@@ -17,12 +18,11 @@ fn thinking_level(effort: &str) -> Option<&str> {
     PI_THINKING_LEVELS.contains(&effort).then_some(effort)
 }
 
-/// Why the running attempt failed. A later successful attempt clears it.
+/// Why the running attempt failed. A later successful attempt clears it, so it
+/// is shown only once the run has settled.
 #[derive(Default)]
 struct PiFailure {
     message: Option<String>,
-    /// Already shown as the run streamed.
-    reported: bool,
 }
 
 impl PiFailure {
@@ -38,7 +38,6 @@ impl PiFailure {
                             .filter(|reason| !reason.is_empty());
                         if let Some(reason) = reason {
                             self.message = Some(reason.to_owned());
-                            self.reported = false;
                         } else {
                             self.message
                                 .get_or_insert_with(|| "Pi model request failed.".to_owned());
@@ -118,6 +117,48 @@ fn launch_args(config: &ProviderSessionConfig) -> Vec<String> {
     args
 }
 
+fn spent(stats: &Value, scope: &mut usage::Cumulative, model: Option<&str>) -> Option<Value> {
+    let tokens = &stats["tokens"];
+    let total = usage::count(&tokens["total"])?;
+    let mut sample = scope.sample(total, model);
+    if let [Some(input), Some(output), Some(read), Some(write)] =
+        ["input", "output", "cacheRead", "cacheWrite"].map(|key| usage::count(&tokens[key]))
+        && input + output + read + write == total
+    {
+        sample["tokens"] =
+            json!({"input":input,"output":output,"cacheRead":read,"cacheWrite":write});
+    }
+    usage::add_usd(&mut sample, &stats["cost"]);
+    Some(sample)
+}
+
+fn images(
+    segments: Option<&Value>,
+    cwd: &str,
+    wsl: Option<&super::super::wsl_launch::WslTarget>,
+) -> Vec<Value> {
+    let Some(segments) = segments else {
+        return Vec::new();
+    };
+    let capabilities = poracode_supervisor::PromptCapabilities {
+        image: true,
+        ..Default::default()
+    };
+    acp_content::prompt_blocks("", Some(segments), cwd, wsl, &capabilities)
+        .into_iter()
+        .filter_map(|block| {
+            if let ContentBlock::Image {
+                data, mime_type, ..
+            } = block
+            {
+                Some(json!({"type":"image","data":data,"mimeType":mime_type}))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 pub(super) fn open_pi_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
@@ -141,22 +182,35 @@ pub(super) fn open_pi_session(
     let (reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
+    let cancel_requested = Arc::new(AtomicBool::new(false));
     let dialogs = PiDialogs::new(
         Arc::clone(&broker),
         writer_for_handle.clone(),
         &config.thread_id,
         Arc::clone(&sink),
+        Arc::clone(&cancel_requested),
     );
     let pipe_core = Arc::clone(&writer_for_handle.core);
 
     let mut client = PiClient::new(reader, writer);
     let pi_oob_waiters = client.oob_waiters();
+    // No session handle can answer an extension dialog during the startup query.
+    broker.pause(false);
+    let handled = dialogs.clone();
+    client.set_extension_handler(move |request| {
+        handled.handle(request);
+        None
+    });
     // Recorded so the thread can resume this conversation.
     let session_id = client.get_session_id().map_err(|err| {
         let _ = writer_for_handle.close();
         format!("Pi did not report its session identity: {err}")
     })?;
+    broker.resume();
     sink.on_session_ref(&session_id);
+    let mut scope = usage::Cumulative::new(&session_id, config.resume_session_id.is_none());
+    let session_id = Arc::new(Mutex::new(Some(session_id)));
+    let worker_session = Arc::clone(&session_id);
     let mut selection = PiSelection {
         model: config.model.clone(),
         effort: config.reasoning_effort.clone(),
@@ -167,7 +221,8 @@ pub(super) fn open_pi_session(
 
     let (tx, rx) = mpsc::channel::<WorkerCommand>();
     let exited_emitted = Arc::new(AtomicBool::new(false));
-    let cancel_requested = Arc::new(AtomicBool::new(false));
+    let worker_cwd = config.cwd.clone();
+    let worker_wsl = config.wsl.clone();
     let worker_sink = Arc::clone(&sink);
     let worker_thread_id = config.thread_id.clone();
     let worker_exited = Arc::clone(&exited_emitted);
@@ -177,17 +232,20 @@ pub(super) fn open_pi_session(
         .name(format!("provider-pi-{}", config.thread_id))
         .spawn(move || {
             let _mcp_files = mcp_files;
+            let mut extensions = pi_extensions::Extensions::default();
             let mut exit_reason: Option<String> = None;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
                         turn_id,
                         prompt,
+                        segments,
                         turn_config,
                         ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         let mut failure = PiFailure::default();
+                        let mut aborted = false;
                         let mut on_event = |event: &PiEvent| match event {
                             PiEvent::MessageUpdate(update) => {
                                 match &update.assistant_message_event {
@@ -198,9 +256,7 @@ pub(super) fn open_pi_session(
                                         mapper.emit_reasoning_delta(worker_sink.as_ref(), delta);
                                     }
                                     PiAssistantMessageEvent::Error { message, .. } => {
-                                        failure.message.get_or_insert_with(|| message.clone());
-                                        failure.reported = true;
-                                        mapper.emit_error(worker_sink.as_ref(), message);
+                                        failure.message = Some(message.clone());
                                     }
                                     PiAssistantMessageEvent::Other { .. } => {}
                                 }
@@ -231,20 +287,30 @@ pub(super) fn open_pi_session(
                                     failure.message.get_or_insert_with(|| reason.to_owned());
                                 }
                             }
-                            PiEvent::Other { event_type, raw } => {
-                                if event_type == "extension_ui_request" {
-                                    dialogs.handle(raw);
-                                } else {
-                                    failure.observe(event_type, raw);
+                            PiEvent::Other { event_type, raw } => match event_type.as_str() {
+                                "extension_ui_request" if raw["method"] == "setStatus" => {
+                                    extensions.status(raw, &worker_thread_id, worker_sink.as_ref());
                                 }
-                            }
+                                "entry_appended" => extensions.entry(
+                                    &raw["entry"],
+                                    &worker_thread_id,
+                                    worker_sink.as_ref(),
+                                ),
+                                "agent_settled" => aborted = raw["aborted"] == true,
+                                _ => failure.observe(event_type, raw),
+                            },
                         };
-                        let mut waiting_since = None;
-                        let mut no_run = || {
-                            let since = *waiting_since.get_or_insert_with(Instant::now);
+                        let mut answering = None;
+                        let mut no_more = |quiet_since: Instant| {
                             while !pipe_has_data(&pipe_core) {
                                 // A command waiting on a dialog is still running.
-                                if since.elapsed() >= NO_RUN_GRACE && !dialogs.open() {
+                                if dialogs.open() {
+                                    answering = Some(Instant::now());
+                                } else if answering
+                                    .map_or(quiet_since, |at: Instant| at.max(quiet_since))
+                                    .elapsed()
+                                    >= NO_RUN_GRACE
+                                {
                                     return true;
                                 }
                                 thread::sleep(Duration::from_millis(20));
@@ -254,26 +320,44 @@ pub(super) fn open_pi_session(
                         let result = selection
                             .apply(&mut client, turn_config.as_deref())
                             .and_then(|()| {
-                                client.prompt_until(&prompt, &mut on_event, &mut no_run)
+                                client.prompt_until(
+                                    &prompt,
+                                    images(segments.as_ref(), &worker_cwd, worker_wsl.as_ref()),
+                                    &mut on_event,
+                                    &mut no_more,
+                                )
                             });
                         match result {
                             Ok(_) => {
-                                let state = if worker_cancel.load(Ordering::Acquire) {
+                                let state = if aborted || worker_cancel.load(Ordering::Acquire) {
                                     "cancelled"
                                 } else if let Some(reason) = &failure.message {
-                                    if !failure.reported {
-                                        mapper.emit_error(worker_sink.as_ref(), reason);
-                                    }
+                                    mapper.emit_error(worker_sink.as_ref(), reason);
                                     "failed"
                                 } else {
                                     "completed"
                                 };
+                                if let Ok(Some(stats)) = client.request("get_session_stats", Value::Null) {
+                                    if let Some(id) = stats["sessionId"].as_str().filter(|id| !id.is_empty()) {
+                                        if id != scope.session {
+                                            scope.switch(id);
+                                            extensions = pi_extensions::Extensions::default();
+                                            *lock_unpoisoned(&worker_session) = Some(id.to_owned());
+                                            worker_sink.on_session_ref(id);
+                                        }
+                                        if let Some(usage) = spent(&stats, &mut scope, selection.model.as_deref()) {
+                                            worker_sink.on_runtime_event(json!({"type":"usage.spent","threadId":worker_thread_id,"usage":usage}));
+                                        }
+                                    }
+                                    let context = &stats["contextUsage"];
+                                    if let Some(event) = usage::context(&worker_thread_id, &context["tokens"], &context["contextWindow"]) {
+                                        worker_sink.on_runtime_event(event);
+                                    }
+                                }
                                 mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
                             }
                             Err(err) => {
-                                if !failure.reported {
-                                    mapper.emit_error(worker_sink.as_ref(), &err.to_string());
-                                }
+                                mapper.emit_error(worker_sink.as_ref(), &err.to_string());
                                 mapper.emit_turn_completed(
                                     worker_sink.as_ref(),
                                     &turn_id,
@@ -306,22 +390,27 @@ pub(super) fn open_pi_session(
             format!("failed to spawn Pi worker thread: {err}")
         })?;
 
-    let steer_fn: SteerSessionFn = Box::new(move |writer, _, _, prompt, _, _| {
+    let cwd = config.cwd.clone();
+    let wsl = config.wsl.clone();
+    let steer_fn: SteerSessionFn = Box::new(move |writer, _, _, prompt, _, segments| {
         let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
-        let line = json!({
+        let mut line = json!({
             "id": steer_id,
             "type": "steer",
             "message": prompt,
-        })
-        .to_string();
-        send_oob_steer_line(writer, &pi_oob_waiters, &steer_id, &line)
+        });
+        let attachments = images(segments, &cwd, wsl.as_ref());
+        if !attachments.is_empty() {
+            line["images"] = Value::Array(attachments);
+        }
+        send_oob_steer_line(writer, &pi_oob_waiters, &steer_id, &line.to_string())
     });
 
     Ok(Arc::new(StdioSessionHandle {
         codex_turns: None,
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
-        session_id: Arc::new(Mutex::new(Some(session_id))),
+        session_id,
         lane: RuntimeLane::PiJsonl,
         tx: Mutex::new(Some(tx)),
         worker: Mutex::new(Some(worker)),
@@ -348,6 +437,24 @@ pub(super) fn open_pi_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_totals_are_independent_of_context_and_resume() {
+        let mut scope = usage::Cumulative::new("one", true);
+        let stats = json!({"tokens":{"total":23,"input":10,"output":3,"cacheRead":8,"cacheWrite":2},
+            "cost":0.1,"contextUsage":{"tokens":4}});
+        let first = spent(&stats, &mut scope, None).unwrap_or_default();
+        assert_eq!(first["counter"], 23);
+        assert_eq!(first["tokens"]["cacheRead"], 8);
+        assert_eq!(first["fresh"], true);
+        assert!(spent(&stats, &mut scope, None).unwrap_or_default()["fresh"].is_null());
+        scope.switch("two");
+        let next = spent(&stats, &mut scope, None).unwrap_or_default();
+        assert_eq!(next["sampleId"], "two:1:23");
+        assert!(next["fresh"].is_null());
+        let mut resumed = usage::Cumulative::new("one", false);
+        assert!(spent(&stats, &mut resumed, None).unwrap_or_default()["fresh"].is_null());
+    }
 
     #[test]
     fn custom_arguments_keep_the_conversation() {

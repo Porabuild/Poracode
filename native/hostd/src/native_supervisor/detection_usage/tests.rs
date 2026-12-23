@@ -58,14 +58,29 @@ fn gemini_startup_reuses_only_compatible_dynamic_inventory() {
 #[test]
 fn grok_startup_does_not_authenticate_but_refresh_can() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let bin = dir.path().join("grok-fixture");
-    let invoked = dir.path().join("grok-fixture.invoked");
+    // The managed profile resolves under HOME. Isolate it without changing other tests' environment.
+    if std::env::var_os("PORACODE_TEST_GROK_HOME").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .arg("--exact")
+            .arg(std::thread::current().name().expect("test name"))
+            .env("HOME", dir.path())
+            .env("PORACODE_TEST_GROK_HOME", dir.path())
+            .status()
+            .expect("run with isolated home");
+        assert!(status.success());
+        assert!(dir.path().join("grok-fixture.invoked").exists());
+        return;
+    }
+    let root = PathBuf::from(std::env::var_os("PORACODE_TEST_GROK_HOME").unwrap());
+    let bin = root.join("grok-fixture");
+    let invoked = root.join("grok-fixture.invoked");
     crate::test_script::write_executable(
         &bin,
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.2.3; else echo invoked > \"$0.invoked\"; fi\n",
     );
     let spec = find_detection_spec("grok").expect("grok spec");
     let instance = ConfiguredAgentInstance {
+        id: "fixture".to_owned(),
         kind: "grok:fixture".to_owned(),
         driver: "grok".to_owned(),
         binary: Some(bin.to_string_lossy().into_owned()),
@@ -78,6 +93,16 @@ fn grok_startup_does_not_authenticate_but_refresh_can() {
         ]),
         ..ConfiguredAgentInstance::default()
     };
+    let env = super::super::providers::grok::profile_env(dir.path(), &instance.id, None, false)
+        .expect("profile");
+    let home = Path::new(&env["GROK_HOME"]);
+    assert!(home.starts_with(&root));
+    let missing =
+        probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true, None);
+    assert_eq!(missing["authState"], "missing");
+    assert!(!invoked.exists());
+    std::fs::create_dir_all(home).expect("profile home");
+    std::fs::write(&env["GROK_AUTH_PATH"], r#"{"access_token":"fixture"}"#).expect("local login");
     let status =
         probe_spec_instance_mode(spec, Some(&instance), None, Some(dir.path()), true, None);
     assert_eq!(status["authState"], "authenticated");
@@ -760,6 +785,7 @@ fn cancelled_discovery_sweep_does_not_overwrite_cache_or_accepted_statuses() {
         &svc.status_cache_complete,
         &svc.sweep_commit_lock,
         &svc.probe_slots,
+        None,
         true,
         true,
         false,
@@ -843,6 +869,15 @@ fn probes_windows_cmd_shim_and_extracts_version() {
 }
 
 #[test]
+fn opencode_installers_stay_in_the_supported_protocol_window() {
+    let spec = find_detection_spec("opencode").expect("registered");
+    for installer in [spec.installer_windows, spec.installer_posix] {
+        let (_, args) = installer.expect("platform installer");
+        assert!(args.iter().any(|arg| arg.contains("@opencode/cli@^2.4.1")));
+    }
+}
+
+#[test]
 fn extract_semver_like_handles_various_cli_version_formats() {
     assert_eq!(
         extract_semver_like("2.1.348 (Claude Code)").as_deref(),
@@ -865,6 +900,55 @@ fn extract_semver_like_handles_various_cli_version_formats() {
         Some("1.0.128")
     );
     assert_eq!(extract_semver_like("(v1.2.3).").as_deref(), Some("1.2.3"));
+}
+
+#[test]
+fn release_lookup_matches_the_installer_channel() {
+    let muse = find_detection_spec("muse").expect("muse");
+    assert_eq!(
+        muse.latest_version_urls,
+        ["https://api.meta.ai/muse-code/channels/muse-stable"]
+    );
+    let grok = find_detection_spec("grok").expect("grok");
+    let native = resolve_update_command_with_install_path(grok, None, None, "windows", false);
+    let feed = |status: Value| {
+        release_spec(*grok, Some(&status), native.as_ref()).map(|spec| spec.latest_version_urls[0])
+    };
+    assert_eq!(feed(json!({"installed":true})), None);
+    assert_eq!(
+        feed(json!({"installed":true,"version":"1.0.116"})),
+        Some("https://x.ai/cli/stable")
+    );
+    assert_eq!(
+        feed(json!({"envKind":"windows","installed":true,"version":"2.0.25"})),
+        Some("https://x.ai/cli/unified/latest-windows")
+    );
+    assert_eq!(
+        feed(json!({"envKind":"wsl","installed":true,"version":"2.0.25"})),
+        Some("https://x.ai/cli/unified/latest")
+    );
+    assert_eq!(
+        feed(json!({"installed":true,"runtimeVariants":{"acp":{"installed":false}}})),
+        Some("https://x.ai/cli/unified/latest")
+    );
+    for (path, expected) in [
+        ("/opt/homebrew/Caskroom/grok-build/bin/grok", "brew"),
+        (
+            "/usr/lib/node_modules/@xai-official/grok/bin/grok",
+            "npm-global",
+        ),
+        ("/home/me/.grok/bin/grok", "built-in"),
+    ] {
+        let plan = resolve_update_command_with_install_path(
+            grok,
+            Some("/usr/local/bin/grok"),
+            Some(path),
+            "posix",
+            false,
+        )
+        .expect("update plan");
+        assert_eq!(plan.strategy, expected, "{path}");
+    }
 }
 
 #[test]
@@ -978,6 +1062,26 @@ fn an_update_installs_into_the_npm_prefix_the_launcher_came_from() {
 }
 
 #[test]
+fn preview_upgrades_use_the_installer_instead_of_the_legacy_update_channel() {
+    use crate::native_supervisor::detection::providers::requires_channel_install;
+    let spec = find_detection_spec("qwen").unwrap();
+    for (version, expected) in [
+        (Some("0.31.0"), "installer"),
+        (Some("1.0.0-preview.2"), "built-in"),
+    ] {
+        let plan = resolve_update_command_with_install_path(
+            spec,
+            None,
+            None,
+            "windows",
+            requires_channel_install(spec.kind, version),
+        )
+        .unwrap();
+        assert_eq!(plan.strategy, expected);
+    }
+}
+
+#[test]
 fn update_falls_back_on_builtin_failure_or_unchanged_version() {
     let qwen = find_detection_spec("qwen").expect("qwen");
     let primary = UpdateCommandPlan {
@@ -985,15 +1089,8 @@ fn update_falls_back_on_builtin_failure_or_unchanged_version() {
         args: vec!["update".to_owned()],
         strategy: "built-in",
     };
-    let fallback = UpdateCommandPlan {
-        binary: "npm".to_owned(),
-        args: vec![
-            "install".to_owned(),
-            "-g".to_owned(),
-            "@qwen-code/qwen-code@latest".to_owned(),
-        ],
-        strategy: "npm-global",
-    };
+    let fallback = resolve_shared_update_command(qwen, None, "posix", true, false).unwrap();
+    assert_eq!(fallback.strategy, "installer");
 
     // Built-in exits 0 without changing version when verify_built_in_version_change = true.
     let mut called = Vec::new();
@@ -1009,9 +1106,9 @@ fn update_falls_back_on_builtin_failure_or_unchanged_version() {
         || Some("1.0.0".to_owned()),
         None,
     );
-    assert_eq!(called, vec!["built-in", "npm-global"]);
+    assert_eq!(called, vec!["built-in", "installer"]);
     assert_eq!(res["ok"], json!(true));
-    assert_eq!(res["strategy"], json!("npm-global"));
+    assert_eq!(res["strategy"], json!("installer"));
 
     // Both primary and fallback fail -> combined error tail.
     let res_fail = update_run::run_update(
@@ -1024,11 +1121,11 @@ fn update_falls_back_on_builtin_failure_or_unchanged_version() {
         None,
     );
     assert_eq!(res_fail["ok"], json!(false));
-    assert_eq!(res_fail["strategy"], json!("npm-global"));
+    assert_eq!(res_fail["strategy"], json!("installer"));
     let err_out = res_fail["output"].as_str().unwrap();
     assert!(err_out.contains("Built-in updater failed (qwen update):"));
     assert!(
-        err_out.contains("Fallback updater failed (npm install -g @qwen-code/qwen-code@latest):")
+        err_out.contains("Fallback updater failed (sh -c curl -fsSL https://qwen-code.oss-accelerate.aliyuncs.com/install.sh | bash):")
     );
 }
 
@@ -1052,6 +1149,10 @@ fn version_window_and_url_body_parsing_match_update_resolver() {
     assert_eq!(
         parse_version_from_url_body("v0.5.1\n").as_deref(),
         Some("0.5.1")
+    );
+    assert_eq!(
+        parse_version_from_url_body(r#"{"latest":"1.0.0-preview.2"}"#).as_deref(),
+        Some("1.0.0-preview.2")
     );
     assert_eq!(parse_version_from_url_body("<html>login</html>"), None);
     assert_eq!(parse_version_from_url_body("404 Not Found"), None);
@@ -1637,6 +1738,7 @@ fn wsl_only_sweep_skips_writing_empty_windows_disk_cache() {
         &svc.status_cache_complete,
         &svc.sweep_commit_lock,
         &svc.probe_slots,
+        None,
         false,
         true,
         false,

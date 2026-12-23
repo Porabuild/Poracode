@@ -191,7 +191,11 @@ export class BackendHostClient {
       args.push("--owner-generation", init.desktop.localControl.ownerGeneration);
     }
     if (init.desktop?.localControl) {
-      args.push("--host-control");
+      args.push(
+        "--profile-namespace",
+        init.desktop.localControl.profileNamespace,
+        "--host-control",
+      );
     }
     args.push("--supervisor-executable", process.execPath);
     if (init.supervisor.supervisorPath) {

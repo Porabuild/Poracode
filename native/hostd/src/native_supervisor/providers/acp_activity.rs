@@ -95,6 +95,9 @@ pub(super) struct SessionActivity {
     normalize_call: Option<fn(&mut Value)>,
     /// The provider's rewrite of every update.
     pub(super) shape: Option<super::acp_profiles::UpdateShape>,
+    /// The only session whose updates belong here; `None` when the provider's
+    /// shape sorts out those of its child sessions.
+    pub(super) only_session: Option<String>,
     /// When the self-started turn counts as finished.
     pub(super) quiet_at: Option<Instant>,
 }
@@ -113,6 +116,7 @@ impl SessionActivity {
             reader: None,
             normalize_call,
             shape: None,
+            only_session: None,
             quiet_at: None,
         }
     }
@@ -128,9 +132,15 @@ impl SessionActivity {
             .is_some_and(|until| Instant::now() < until)
     }
 
+    pub(super) fn accepts(&self, update: &SessionUpdate) -> bool {
+        self.only_session
+            .as_ref()
+            .is_none_or(|session| *session == update.session_id)
+    }
+
     /// Whether an update arriving with no turn open is the agent working.
     pub(super) fn starts_turn(&self, update: &SessionUpdate) -> bool {
-        if self.replaying() {
+        if self.replaying() || !self.accepts(update) {
             return false;
         }
         let status = update.payload["status"].as_str();
@@ -163,11 +173,26 @@ impl SessionActivity {
         }
     }
 
+    /// Lets the provider's reader act on a prompt the agent carried out.
+    pub(super) fn prompt_completed(
+        &mut self,
+        prompt: &str,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        if let Some(reader) = &mut self.reader {
+            reader.prompt_completed(prompt, mapper, sink);
+        }
+    }
+
     pub(super) fn keep_open(&mut self) {
         self.quiet_at = Some(Instant::now() + SELF_STARTED_QUIET);
     }
 
     pub(super) fn apply(&mut self, update: &SessionUpdate, view: SessionView<'_>) {
+        if !self.accepts(update) {
+            return;
+        }
         let shaped;
         let update = match self.shape.as_mut() {
             Some(shape) => {

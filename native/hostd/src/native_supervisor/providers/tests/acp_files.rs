@@ -14,6 +14,7 @@ impl ProviderEventSink for Sink {
 fn handler(state: &Path, project: &Path) -> HostAcpHandler {
     let execd = ExecdClient::new(ExecdClientConfig::direct_only(state)).expect("execd");
     HostAcpHandler {
+        services: AcpClientCapabilities::all(),
         broker: PendingRequestBroker::new("thread", Arc::new(Sink)),
         terminals: AcpTerminalRegistry::new(
             Arc::new(execd),

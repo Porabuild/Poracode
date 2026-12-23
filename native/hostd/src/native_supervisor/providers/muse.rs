@@ -335,6 +335,10 @@ pub(super) fn open_muse_session(
             Arc::clone(&sink),
             config.approval_mode.clone(),
         ),
+        usage: MuseUsage {
+            scope: usage::Cumulative::new(&muse_session_id, config.resume_session_id.is_none()),
+            unsplit_cache: false,
+        },
     };
     mapper.emit_session_started(sink.as_ref());
     if let Some(goal) = &session.goal {
@@ -834,10 +838,73 @@ pub(super) fn map_muse_goal(
     );
 }
 
+struct MuseUsage {
+    scope: usage::Cumulative,
+    unsplit_cache: bool,
+}
+
+impl MuseUsage {
+    fn sample(&mut self, params: &Value) -> Option<Value> {
+        let cumulative = &params["cumulative"];
+        let total = usage::count(&cumulative["totalTokens"])?;
+        let mut sample = self.scope.sample(total, params["modelId"].as_str());
+        if let Some(turn) = params["turnId"].as_str().filter(|s| !s.is_empty()) {
+            sample["turnId"] = json!(turn);
+        }
+        let delta = &params["usage"];
+        self.unsplit_cache |= usage::count(&delta["cachedTokens"]).is_some_and(|n| n > 0)
+            && delta.get("cacheReadTokens").is_none()
+            && delta.get("cacheWriteTokens").is_none();
+        let optional = |v: &Value| {
+            if v.is_null() {
+                Some(0)
+            } else {
+                usage::count(v)
+            }
+        };
+        if !self.unsplit_cache
+            && let Some(prompt) = usage::count(&cumulative["promptTokens"])
+            && let Some(output) = usage::count(&cumulative["outputTokens"])
+            && let Some(read) = optional(&cumulative["cacheReadTokens"])
+            && let Some(write) = optional(&cumulative["cacheWriteTokens"])
+            && let Some(input) = prompt.checked_sub(read + write)
+            && prompt + output == total
+        {
+            sample["tokens"] =
+                json!({"input":input,"output":output,"cacheRead":read,"cacheWrite":write});
+        }
+        if cumulative["cost"]["partial"] == false {
+            usage::add_usd(&mut sample, &cumulative["cost"]["usd"]);
+        }
+        Some(sample)
+    }
+}
+
+#[test]
+fn muse_does_not_invent_cache_splits_or_report_partial_cost() {
+    let mut state = MuseUsage {
+        scope: usage::Cumulative::new("s", true),
+        unsplit_cache: false,
+    };
+    let mut sample = json!({"cumulative":{"totalTokens":15,"promptTokens":12,"outputTokens":3,
+        "cacheReadTokens":4,"cost":{"partial":true,"usd":0.25}}});
+    let first = state.sample(&sample).unwrap_or_default();
+    assert_eq!(first["tokens"]["input"], 8);
+    assert!(first["cost"].is_null());
+    sample["usage"] = json!({"cachedTokens":1});
+    sample["cumulative"]["cost"]["partial"] = json!(false);
+    let next = state.sample(&sample).unwrap_or_default();
+    assert!(next["tokens"].is_null());
+    assert_eq!(next["cost"]["amount"], 0.25);
+    sample["usage"] = Value::Null;
+    assert!(state.sample(&sample).unwrap_or_default()["tokens"].is_null());
+}
+
 /// What one Muse session keeps between events.
 pub(super) struct MuseView {
     requests: MuseRequests,
     items: MuseItems,
+    usage: MuseUsage,
 }
 
 pub(super) fn map_muse_event(
@@ -866,6 +933,22 @@ pub(super) fn map_muse_event(
                 mapper.emit_text_delta(sink, text);
             }
             view.items.item(item, mapper, sink);
+        }
+        MuseEvent::Notification { method, params } if method == "session/contextUsage" => {
+            if let Some(event) = usage::context(
+                &mapper.thread_id,
+                &params["usedTokens"],
+                &params["windowTokens"],
+            ) {
+                sink.on_runtime_event(event);
+            }
+        }
+        MuseEvent::Notification { method, params } if method == "session/tokenUsage" => {
+            if let Some(sample) = view.usage.sample(params) {
+                sink.on_runtime_event(
+                    json!({"type":"usage.spent","threadId":mapper.thread_id,"usage":sample}),
+                );
+            }
         }
         MuseEvent::Notification { method, params } if method == "session/goalChanged" => {
             map_muse_goal(params, mapper, sink);

@@ -311,6 +311,7 @@ impl NativeSupervisor {
             cfg
         });
         sidecar_cfg.data_dir = Some(base_dir.clone());
+        detection_usage.sidecar_config = Some(sidecar_cfg.clone());
         let sidecar = Arc::new(SidecarManager::new(sidecar_cfg));
         let executor = Arc::new(ProviderExecutor::new(
             Arc::clone(&execd),

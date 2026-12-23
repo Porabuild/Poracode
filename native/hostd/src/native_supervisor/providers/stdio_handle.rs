@@ -55,7 +55,10 @@ impl StdioSessionHandle {
             return Err("turn_id and prompt must not be empty".to_owned());
         }
         let mut dispatch = self.acp_dispatch.as_deref().map(lock_unpoisoned);
-        self.cancel_requested.store(false, Ordering::Release);
+        // A queued ACP turn must not clear Stop while its predecessor settles steers.
+        if dispatch.is_none() {
+            self.cancel_requested.store(false, Ordering::Release);
+        }
         *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
         let tx = lock_unpoisoned(&self.tx)
             .as_ref()
@@ -100,7 +103,10 @@ impl StdioSessionHandle {
             turn_id: turn_id.to_owned(),
             prompt: prompt.to_owned(),
             segments: segments
-                .filter(|_| self.lane == RuntimeLane::CodexJsonRpc || self.acp_dispatch.is_some())
+                .filter(|_| {
+                    matches!(self.lane, RuntimeLane::CodexJsonRpc | RuntimeLane::PiJsonl)
+                        || self.acp_dispatch.is_some()
+                })
                 .cloned(),
             settings,
             turn_config,

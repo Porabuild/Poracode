@@ -5,6 +5,7 @@
  */
 export const FX_BACKENDS = [
   { slug: "vercel", statusId: "vercel-ai-gateway", label: "Vercel AI Gateway" },
+  { slug: "google", statusId: "google", label: "Google" },
   { slug: "codex", statusId: "codex", label: "Codex" },
   { slug: "grok", statusId: "grok", label: "Grok" },
 ] as const;

@@ -91,6 +91,7 @@ mod gemini_acp_shape;
 mod kimi_acp;
 #[path = "opencode_mcp.rs"]
 mod opencode_mcp;
+mod qoder_acp;
 use codex_voice_transcript::CodexVoiceTranscript;
 
 pub(crate) mod account_support;
@@ -108,6 +109,7 @@ mod acp_recovery;
 mod acp_steering;
 mod acp_terminals;
 mod acp_tool_calls;
+mod acp_usage;
 mod canonical_mapper;
 pub(crate) mod child_access;
 mod claude_account;
@@ -136,7 +138,7 @@ mod gemini_import;
 mod gemini_profile;
 mod grok_acp;
 mod grok_acp_shape;
-mod grok_profile;
+pub(crate) mod grok_profile;
 mod kimi_account;
 mod kimi_trust;
 mod line_diff;
@@ -157,11 +159,12 @@ mod opencode_profile;
 mod opencode_rows;
 mod opencode_subagents;
 mod opencode_tools;
+mod opencode_usage;
 mod pi;
 mod pi_dialogs;
+mod pi_extensions;
 mod pipe_io;
 pub(crate) mod profile_launch;
-mod qoder_acp;
 mod qwen_acp_shape;
 mod request_broker;
 mod sdk_runtime;
@@ -171,6 +174,7 @@ mod sidecar_events;
 pub(crate) mod skill_support;
 mod stdio_handle;
 mod terminal;
+mod usage;
 mod worker;
 
 use acp::*;
@@ -210,18 +214,68 @@ pub(crate) use sdk_runtime::{sidecar_provider_id, structured_session_plan};
 pub(crate) use sidecar_bridge::*;
 use stdio_handle::*;
 pub(crate) use worker::launch_cli_version;
-/// How a sidecar SDK signs in with an API key from its environment. Such a
-/// runtime also takes the environment of the selected agent instance.
+/// How a sidecar SDK signs in with an API key from its environment.
 pub(super) struct SidecarAccount {
     pub(super) key_env: &'static str,
+    pub(super) aliases: &'static [&'static str],
     /// Agent settings entries that can hold the key; the first filled one wins.
     pub(super) key_settings: &'static [&'static str],
+}
+
+impl SidecarAccount {
+    pub(super) fn saved_key<'a>(&self, settings: &'a Value) -> Option<&'a str> {
+        self.key_settings
+            .iter()
+            .filter_map(|kind| settings["agentSettings"][kind]["sdkApiKey"].as_str())
+            .find(|key| !key.trim().is_empty())
+    }
+
+    pub(super) fn profile_key<'a>(&self, env: &'a BTreeMap<String, String>) -> Option<&'a str> {
+        std::iter::once(self.key_env)
+            .chain(self.aliases.iter().copied())
+            .filter_map(|name| env.get(name))
+            .map(|value| value.trim())
+            .find(|key| !key.is_empty())
+    }
+}
+
+/// The environment that detection reads a profile's own account with, for
+/// agents that keep one per profile.
+pub(super) type ProfileProbeEnv =
+    fn(&std::path::Path, &str) -> Result<BTreeMap<String, String>, String>;
+
+pub(super) fn profile_probe_env(driver: &str) -> Option<ProfileProbeEnv> {
+    match driver {
+        "grok" => Some(grok_profile::probe_env),
+        _ => None,
+    }
+}
+
+/// Keeps what the last discovery learned of an SDK installation.
+pub(super) fn restore_sdk_variant(driver: &str, status: &mut Value, previous: &[Value]) {
+    if driver == cursor_sdk::PROVIDER {
+        cursor_sdk::restore_variant(status, previous);
+    }
+}
+
+/// Query independent SDK installations only during active native discovery.
+pub(super) fn probe_sdk_variant(
+    driver: &str,
+    status: &mut Value,
+    sidecar: &super::sidecar_host::SidecarHostConfig,
+    root: &std::path::Path,
+    settings: &Value,
+    profile: Option<&BTreeMap<String, String>>,
+) {
+    if driver == cursor_sdk::PROVIDER {
+        cursor_sdk::probe(status, sidecar, root, settings, profile);
+    }
 }
 
 /// Providers whose SDK signs in some other way have no entry.
 pub(super) fn sidecar_account(provider: &str) -> Option<&'static SidecarAccount> {
     Some(match provider {
-        "cursor" => &cursor_sdk::ACCOUNT,
+        cursor_sdk::DRIVER => &cursor_sdk::ACCOUNT,
         _ => return None,
     })
 }
@@ -287,7 +341,7 @@ pub fn default_class1_acp_manifests() -> Vec<AcpProviderManifest> {
             supports_mcp: true,
             supports_steering: false,
             supports_session_resume: true,
-            hook_supported: false,
+            hook_supported: true,
         },
         AcpProviderManifest {
             id: "qoder".to_owned(),
@@ -369,7 +423,7 @@ pub fn default_class1_acp_manifests() -> Vec<AcpProviderManifest> {
             binary: "kimi".to_owned(),
             acp_args: vec!["acp".to_owned()],
             supports_mcp: true,
-            supports_steering: false,
+            supports_steering: true,
             supports_session_resume: true,
             hook_supported: false,
         },

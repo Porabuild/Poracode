@@ -12,6 +12,8 @@ pub(super) struct PiDialogs {
     writer: ExecdPipeWriter,
     thread_id: String,
     sink: Arc<dyn ProviderEventSink>,
+    /// Set by a Stop, before it dismisses the open dialogs.
+    cancelled: Arc<AtomicBool>,
     open: Arc<AtomicUsize>,
 }
 
@@ -21,12 +23,14 @@ impl PiDialogs {
         writer: ExecdPipeWriter,
         thread_id: &str,
         sink: Arc<dyn ProviderEventSink>,
+        cancelled: Arc<AtomicBool>,
     ) -> Self {
         Self {
             broker,
             writer,
             thread_id: thread_id.to_owned(),
             sink,
+            cancelled,
             open: Arc::default(),
         }
     }
@@ -84,7 +88,8 @@ impl PiDialogs {
         if !options.is_empty() {
             form["options"] = json!(options);
         }
-        let Some(pending) = self.broker.open(
+        let Some(pending) = self.broker.open_unless(
+            Some(&self.cancelled),
             "tool_user_input",
             &title,
             Some(json!({"userInputForm":{"questions":[form]}})),
@@ -93,19 +98,25 @@ impl PiDialogs {
             self.send(&id, "cancelled", json!(true));
             return;
         };
+        // Pi settles the dialog itself at its deadline.
+        let deadline = event["timeout"]
+            .as_u64()
+            .filter(|limit| *limit > 0)
+            .map(Duration::from_millis);
         self.open.fetch_add(1, Ordering::AcqRel);
         let dialogs = self.clone();
         let spawned = thread::Builder::new()
             .name("pi-dialog".into())
             .spawn(move || {
-                let response = dialogs.broker.wait(pending);
-                // Stop dismisses the dialog; anything else is the user's answer.
-                let stopped = response.is_none();
+                let response = dialogs.broker.wait_until(pending, deadline);
+                // Stop or the deadline withdraws the dialog; anything else is
+                // the user's answer.
+                let withdrawn = response.is_none();
                 let answer = response.and_then(answer_value);
                 if let Some(answer) = &answer {
                     dialogs.record(&title, &question, answer);
                 }
-                if confirm && !stopped {
+                if confirm && !withdrawn {
                     let confirmed = answer.as_ref().is_some_and(|answer| {
                         answer == &json!(true)
                             || matches!(answer.as_str(), Some("yes" | "accept" | "allow"))
@@ -168,14 +179,39 @@ fn answer_value(response: Value) -> Option<Value> {
     if let Some(ids) = response["optionIds"].as_array() {
         return ids.first().cloned();
     }
-    match response["answers"].as_object() {
-        Some(answers) => answers
-            .values()
-            .next()
-            .map(|answer| match answer.as_array() {
-                Some(many) => many.first().cloned().unwrap_or(Value::Null),
-                None => answer.clone(),
-            }),
-        None => Some(response),
+    let Some(answers) = response["answers"].as_object() else {
+        return Some(response);
+    };
+    let answer = answers.values().next()?;
+    // Clients send the answer alone, in a list, or in a list under its question.
+    let answer = answer.get("answers").unwrap_or(answer);
+    match answer.as_array() {
+        Some(many) => many.first().cloned(),
+        None => Some(answer.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_are_read_from_every_shape_a_client_sends() {
+        for (response, answer) in [
+            (json!({"optionId":"yes"}), Some(json!("yes"))),
+            (json!({"optionIds":["yes"]}), Some(json!("yes"))),
+            (json!({"answers":{"d":"yes"}}), Some(json!("yes"))),
+            (json!({"answers":{"d":["yes"]}}), Some(json!("yes"))),
+            (
+                json!({"answers":{"d":{"answers":["yes"]}}}),
+                Some(json!("yes")),
+            ),
+            (json!(true), Some(json!(true))),
+            (json!({"action":"cancel", "optionId":"yes"}), None),
+            (json!({"cancelled":true}), None),
+            (Value::Null, None),
+        ] {
+            assert_eq!(answer_value(response.clone()), answer, "{response}");
+        }
     }
 }

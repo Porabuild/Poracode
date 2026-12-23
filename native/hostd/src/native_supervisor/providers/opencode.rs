@@ -1070,6 +1070,7 @@ pub(super) fn open_opencode_session(
     let sse_sink = Arc::clone(&sink);
     let sse_thread_id = config.thread_id.clone();
     let sse_sid = opencode_session_id.clone();
+    let mut steps = opencode_usage::Steps::new(config.resume_session_id.is_none());
     let sse_turn_slot = Arc::clone(&active_turn_id);
     let sse_interrupted_turns = Arc::clone(&interrupted_turns);
     let sse_requests = Arc::clone(&pending_requests);
@@ -1145,6 +1146,13 @@ pub(super) fn open_opencode_session(
                     }
                 }
 
+                if matches!(event_type, "session.step.ended" | "session.step.failed")
+                    && let Some(usage) = steps.finish(&sse_sid, data)
+                {
+                    sse_sink.on_runtime_event(
+                        json!({"type":"usage.spent","threadId":sse_thread_id,"usage":usage}),
+                    );
+                }
                 match event_type {
                     "rpc.opencode.goal.changed" => {
                         if data["sessionID"].as_str() == Some(sse_sid.as_str())
@@ -1160,7 +1168,9 @@ pub(super) fn open_opencode_session(
                             sse_goal_signal.notify_all();
                         }
                     }
+                    "session.step.started" => steps.start(data),
                     "session.execution.started" => {
+                        steps.begin_execution();
                         transcript.errors.reset();
                         if let Some(tid) = observe_opencode_output(&mut active_turn, &sse_turn_slot)
                         {

@@ -19,7 +19,6 @@ const REVIEW_GUIDES: &str = "review-guides.json";
 const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long shutdown waits for cancelled writers to remove their checkouts.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
-const INVALID: &str = "The guide did not cover every changed file or contained an invalid excerpt. Rewrite the guide.";
 
 /// The agent side of writing a guide.
 pub(in crate::native_supervisor) trait ReviewGuideWriter:
@@ -565,7 +564,7 @@ impl Content {
     }
 
     /// Every changed file is in a stop, and every excerpt is really in the diff.
-    fn describes(&self, snapshot: &Snapshot) -> bool {
+    fn describes(&self, snapshot: &Snapshot) -> Result<(), String> {
         let changed: BTreeSet<&str> = snapshot
             .files
             .as_array()
@@ -578,22 +577,33 @@ impl Content {
         for stop in &self.stops {
             for path in &stop.files {
                 if !changed.contains(path.as_str()) {
-                    return false;
+                    return Err(format!("{path:?} is not a changed file"));
                 }
                 covered.insert(path.as_str());
             }
-            let quoted = stop.excerpts.iter().all(|excerpt| {
-                stop.files.contains(&excerpt.path)
+            for excerpt in &stop.excerpts {
+                let quoted = stop.files.contains(&excerpt.path)
                     && patches
                         .get(&excerpt.path)
                         .and_then(|patch| excerpt.lines_of(patch))
-                        .is_some_and(|lines| lines == excerpt.text)
-            });
-            if !quoted {
-                return false;
+                        .is_some_and(|lines| lines == excerpt.text);
+                if !quoted {
+                    let Excerpt {
+                        path,
+                        start_line,
+                        end_line,
+                        ..
+                    } = excerpt;
+                    return Err(format!(
+                        "the excerpt of {path:?}, lines {start_line} to {end_line}, is not in the diff"
+                    ));
+                }
             }
         }
-        covered.len() == changed.len()
+        match changed.difference(&covered).next() {
+            Some(path) => Err(format!("{path:?} is in no stop")),
+            None => Ok(()),
+        }
     }
 }
 
@@ -646,7 +656,8 @@ fn hunk_start(line: &str) -> Option<(u64, u64)> {
     Some((first(old)?, first(new)?))
 }
 
-/// The guide in an agent's answer, which may be fenced as Markdown.
+/// The guide in an agent's answer, which may be fenced as Markdown. An error
+/// says what to look for in the answer, without repeating it.
 fn parse_guide(answer: &str, snapshot: &Snapshot) -> Result<Value, String> {
     let mut text = answer.trim();
     if let Some(inner) = text
@@ -658,11 +669,16 @@ fn parse_guide(answer: &str, snapshot: &Snapshot) -> Result<Value, String> {
             .is_some_and(|tag| tag.eq_ignore_ascii_case("json"));
         text = inner[if tagged { 4 } else { 0 }..].trim();
     }
-    let content: Content = serde_json::from_str(text).map_err(|_| INVALID.to_owned())?;
-    if !content.fits_the_wire() || !content.describes(snapshot) {
-        return Err(INVALID.to_owned());
+    let unreadable = |error: serde_json::Error| {
+        let (line, column) = (error.line(), error.column());
+        format!("the answer is not a guide from line {line}, column {column}")
+    };
+    let content: Content = serde_json::from_str(text).map_err(unreadable)?;
+    if !content.fits_the_wire() {
+        return Err("the guide has an empty, missing or oversized part".to_owned());
     }
-    serde_json::to_value(content).map_err(|_| INVALID.to_owned())
+    content.describes(snapshot)?;
+    serde_json::to_value(content).map_err(unreadable)
 }
 
 #[cfg(test)]
@@ -726,7 +742,7 @@ mod tests {
         more.files = json!([{ "path": "a.ts" }, { "path": "missing.ts" }]);
         assert_eq!(
             parse_guide(&good.to_string(), &more),
-            Err(INVALID.to_owned())
+            Err("\"missing.ts\" is in no stop".to_owned())
         );
         let mut foreign = good.clone();
         foreign["stops"][0]["files"] = json!(["a.ts", "foreign.ts"]);

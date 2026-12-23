@@ -14,9 +14,9 @@ describe("decodeAgentStatusCache", () => {
         capabilities: agentCapabilitySchema.parse({}),
       };
       const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
-      // v92 rows predate the v93 parity fixes; v96 rows do not report the
+      // v92 rows predate the v93 parity fixes; v97 rows do not report the
       // read-only one-shot workspace.
-      for (const version of [92, 96]) {
+      for (const version of [92, 97]) {
         expect(decodeAgentStatusCache({ version, windows: [cached, unaffected], wsl: [] })).toEqual(
           {
             state: "available",
@@ -40,10 +40,10 @@ describe("decodeAgentStatusCache", () => {
       };
       const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
       expect(
-        decodeAgentStatusCache({ version: 97, windows: [cached, unaffected], wsl: [] }),
+        decodeAgentStatusCache({ version: 98, windows: [cached, unaffected], wsl: [] }),
       ).toEqual({
         state: "available",
-        version: 97,
+        version: 98,
         statuses: { windows: [cached, unaffected], wsl: [], fromCache: true },
       });
     },
