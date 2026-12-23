@@ -95,6 +95,7 @@ use subagent_routing::*;
 use terminal_session_ref::*;
 use terminal_state::*;
 use terminal_status::*;
+use user_message::*;
 use voice::*;
 
 /// All 35 thread-session supervisor IPC procedure names handled by [`ThreadSessionService`].
@@ -495,6 +496,8 @@ struct SessionsState {
     last_turn_model: HashMap<String, String>,
     /// The id a client already gave the divider it painted for a model switch.
     model_switch_items: HashMap<String, String>,
+    /// The newest message of each thread.
+    user_messages: HashMap<String, UserMessageState>,
     /// Replaces the default wait for an interrupt to be confirmed.
     interrupt_deadline: Option<Duration>,
 }

@@ -133,6 +133,22 @@ impl ThreadSessionService {
         }
     }
 
+    /// Shows a chat as working while the agent that answers it still opens.
+    fn publish_starting_turn(&self, thread_id: &str, generation: ExecutionGeneration) {
+        let state = lock_unpoisoned(&self.inner.state)
+            .sessions
+            .get_mut(thread_id)
+            .filter(|session| session.generation == generation)
+            .map(|session| {
+                session.attention = ThreadAttention::Working;
+                session.thread_state_event(false)
+            });
+        if let Some(mut state) = state {
+            state["status"] = json!(ThreadStatus::Working.as_str());
+            self.inner.publish_thread_state(&state);
+        }
+    }
+
     pub(super) fn admit_agent_start(
         &self,
         thread_id: &str,
@@ -220,8 +236,13 @@ impl ThreadSessionService {
             self.assert_unowned(thread_id)?;
         }
         let replacing = requested.is_some_and(|id| self.has_session(id));
-        self.launch_thread(payload)
-            .map_err(|error| self.settle_failed_start(payload, replacing, error))
+        // One id for the message, whether the start delivers it or fails.
+        let mut payload = payload.clone();
+        if starts_with_message(&payload) {
+            payload["userMessageItemId"] = json!(message_item_id(&payload));
+        }
+        self.launch_thread(&payload)
+            .map_err(|error| self.settle_failed_start(&payload, replacing, error))
     }
 
     fn launch_thread(&self, payload: &Value) -> Result<Value, ThreadCommandError> {
@@ -775,6 +796,7 @@ impl ThreadSessionService {
             }
         }
 
+        let lane = launch_plan.lane;
         let mut extra = build_provider_extra(payload, &config);
         extra["localClaude"] = json!(local_claude);
         extra["agentSettings"] = super::launch_profile::without_secrets(agent_settings);
@@ -817,6 +839,32 @@ impl ThreadSessionService {
             thread_id: thread_id.clone(),
             generation,
         });
+
+        let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
+        let has_sendable = !formatted.is_empty() || has_attachment_segment(segments.as_ref());
+        let runs_turn = lane != RuntimeLane::CodexJsonRpc || codex_slash_command(&prompt).is_none();
+        let user_item_id = has_sendable.then(|| self.inner.expect_message(&thread_id, payload));
+        let automatic = payload["automaticPrompt"] == true;
+        let switch = &payload["providerSwitch"];
+        // Opening can take a while or fail, so the message is recorded first and
+        // its turn counts from here. A new provider's divider goes above it and
+        // has to wait.
+        if !switch.is_object() {
+            self.inner.expect_model_switch(&thread_id, payload);
+            if let Some(item_id) = &user_item_id {
+                self.inner.emit_user_message(
+                    &thread_id,
+                    item_id,
+                    &formatted,
+                    segments.as_ref(),
+                    config["model"].as_str(),
+                    automatic,
+                );
+                if runs_turn {
+                    self.publish_starting_turn(&thread_id, generation);
+                }
+            }
+        }
 
         let handle = match self.inner.backend.open_session(session_config, sink) {
             Ok(h) => h,
@@ -864,13 +912,9 @@ impl ThreadSessionService {
             return Err(failed_start::SESSION_REPLACED.to_owned().into());
         }
 
-        // The divider goes above the prompt that the new provider or model answers.
-        let switch = &payload["providerSwitch"];
         if switch.is_object() {
             self.inner
                 .emit_provider_handoff(&thread_id, switch, &agent_label);
-        } else {
-            self.inner.expect_model_switch(&thread_id, payload);
         }
 
         let fork_unreadable = payload["mentionHandoff"] == true
@@ -879,8 +923,6 @@ impl ThreadSessionService {
                 .sessions
                 .get(&thread_id)
                 .is_some_and(|session| session.thread_mention_tools_available);
-        let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
-        let has_sendable = !formatted.is_empty() || has_attachment_segment(segments.as_ref());
         let delivered = if !has_sendable {
             Ok(())
         } else if lock_unpoisoned(&self.inner.state)
@@ -889,14 +931,6 @@ impl ThreadSessionService {
         {
             Err("Thread was stopped before the prompt was delivered.".to_owned())
         } else {
-            let user_item_id = payload
-                .get("userMessageItemId")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let automatic = payload
-                .get("automaticPrompt")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             let turn_id = Uuid::new_v4().to_string();
             self.dispatch_structured_turn(
                 &thread_id,

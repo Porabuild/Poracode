@@ -62,8 +62,9 @@ fn a_failed_first_chat_launch_leaves_an_error_row_that_can_be_retried() {
     assert!(matches!(result, Err(ThreadCommandError::LaunchFailed(_))));
     let events = h.drain_events();
     assert_eq!(runtime_errors(&events), ["sign in required"]);
-    let states = thread_states(&events, "chat");
-    assert_eq!(states.len(), 1);
+    let mut states = thread_states(&events, "chat");
+    assert_eq!(states.len(), 2);
+    assert_eq!(states.remove(0)["status"], "working");
     assert_eq!(states[0]["status"], "error");
     assert_eq!(states[0]["attention"], "error");
     assert_eq!(states[0]["errorMessage"], "sign in required");
@@ -118,4 +119,65 @@ fn a_definite_reopen_failure_stays_definite() {
         &gui_start_payload("chat", "mock-acp", ""),
     );
     assert!(matches!(result, Err(ThreadCommandError::LaunchFailed(_))));
+}
+
+/// The runtime events of `thread_id` in order, without their batches.
+fn runtime_events(events: &[Value], thread_id: &str) -> Vec<Value> {
+    events
+        .iter()
+        .filter(|event| event["threadId"] == thread_id)
+        .filter_map(|event| event["events"].as_array())
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_chat_keeps_the_message_of_a_start_that_failed() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    *lock_unpoisoned(&h.backend.open_error) = Some("sign in required".to_owned());
+    let mut payload = gui_start_payload("chat", "mock-acp", "hello");
+    payload["userMessageItemId"] = json!("user-1");
+    let _ = h.service.dispatch_thread_command("startThread", &payload);
+    let events = runtime_events(&h.drain_events(), "chat");
+    let kinds: Vec<_> = events
+        .iter()
+        .map(|event| (event["type"].as_str().unwrap_or(""), &event["itemId"]))
+        .collect();
+    let message = json!("user-1");
+    assert_eq!(
+        kinds,
+        [
+            ("item.started", &message),
+            ("item.completed", &message),
+            ("error", &Value::Null)
+        ]
+    );
+    assert_eq!(events[0]["itemType"], "user_message");
+    assert_eq!(events[0]["payload"]["content"][0]["text"], "hello");
+    assert_eq!(events[0]["payload"]["model"], "test-model");
+}
+
+#[test]
+fn a_message_refused_before_the_agent_opens_is_kept_too() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    h.db.update_shared_settings(
+        &json!({"hostResourceAdmission": {"maxActiveAgentSessions": 1}}),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    for (thread, prompt) in [("first", ""), ("second", "hello")] {
+        let _ = h.service.dispatch_thread_command(
+            "startThread",
+            &gui_start_payload(thread, "mock-acp", prompt),
+        );
+    }
+    let events = runtime_events(&h.drain_events(), "second");
+    let started: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "item.started")
+        .collect();
+    assert_eq!(started.len(), 1, "{events:?}");
+    assert_eq!(started[0]["payload"]["content"][0]["text"], "hello");
 }

@@ -52,16 +52,15 @@ impl ThreadSessionService {
     }
 
     /// No runtime will settle what clients already show, so the host does. A
-    /// chat start that carried a message was a turn and stays resumable.
+    /// chat start that carried a message was a turn: the message is kept and
+    /// the chat stays resumable.
     fn publish_failed_start(&self, thread_id: &str, payload: &Value, message: &str) {
         let gui = payload["presentationMode"] == "gui";
-        let carried_prompt = gui
-            && (payload["prompt"]
-                .as_str()
-                .is_some_and(|prompt| !prompt.trim().is_empty())
-                || payload["segments"]
-                    .as_array()
-                    .is_some_and(|segments| !segments.is_empty()));
+        let carried_prompt = starts_with_message(payload);
+        // After a provider switch it would follow a divider that never came.
+        if carried_prompt && payload["providerSwitch"].is_null() {
+            self.inner.record_unsent_message(thread_id, payload);
+        }
         let mut state = json!({
             "type": "thread-state",
             "threadId": thread_id,

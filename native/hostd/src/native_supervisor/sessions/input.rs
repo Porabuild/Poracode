@@ -92,6 +92,7 @@ impl ThreadSessionService {
                 .map_err(Into::into);
         }
         self.inner.expect_model_switch(thread_id, payload);
+        let user_item_id = self.inner.expect_message(thread_id, payload);
 
         let handle = structured_handle
             .ok_or_else(|| format!("Thread {thread_id} has no live structured session."))?;
@@ -110,7 +111,7 @@ impl ThreadSessionService {
                     &handle,
                     &formatted,
                     segments.as_ref(),
-                    payload.get("userMessageItemId").and_then(Value::as_str),
+                    Some(&user_item_id),
                     &config,
                     true,
                 )
@@ -118,11 +119,6 @@ impl ThreadSessionService {
             {
                 return Ok(());
             }
-            let user_item_id = payload
-                .get("userMessageItemId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
             if let Some(turn_id) = active_turn_id.as_deref()
                 && self.inner.try_native_steer(
                     thread_id,
@@ -152,11 +148,6 @@ impl ThreadSessionService {
         }
 
         if has_pending_steer || interrupting {
-            let user_item_id = payload
-                .get("userMessageItemId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
             self.stage_pending_steer_slot(
                 thread_id,
                 generation,
@@ -170,10 +161,6 @@ impl ThreadSessionService {
             return Ok(());
         }
 
-        let user_item_id = payload
-            .get("userMessageItemId")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
         let automatic = payload
             .get("automaticPrompt")
             .and_then(Value::as_bool)
@@ -187,7 +174,7 @@ impl ThreadSessionService {
             segments.as_ref(),
             &config,
             client_context,
-            user_item_id.as_deref(),
+            Some(&user_item_id),
             automatic,
             false,
         )

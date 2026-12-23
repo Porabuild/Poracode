@@ -976,3 +976,29 @@ fn a_mention_queued_or_steered_during_a_turn_grants_the_cross_host_read() {
         server.stop();
     }
 }
+
+#[test]
+fn an_answer_to_a_question_form_names_the_form() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    h.service
+        .dispatch("startThread", &gui_start_payload("t", "mock-acp", ""))
+        .expect("start");
+    h.drain_events();
+    let answer = json!({"sourceItemId":"form-2", "questions":[
+        {"question":"Which colour?", "selected":[{"label":"Blue"}]}]});
+    h.service
+        .dispatch(
+            "sendThreadInput",
+            &json!({"threadId":"t", "prompt":"Which colour?\nBlue",
+                "config":{"model":"test-model"}, "questionAnswer":answer}),
+        )
+        .expect("send");
+    let events = h.drain_events();
+    let message = events
+        .iter()
+        .filter_map(|event| event["events"].as_array())
+        .flatten()
+        .find(|event| event["itemType"] == "user_message")
+        .expect("user message");
+    assert_eq!(message["payload"]["questionAnswer"], answer);
+}

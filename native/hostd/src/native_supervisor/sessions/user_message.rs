@@ -2,7 +2,75 @@
 
 use super::*;
 
+#[derive(Default)]
+pub(super) struct UserMessageState {
+    item_id: String,
+    /// The user's reply to a question form, which this message carries.
+    question_answer: Option<Value>,
+    recorded: bool,
+}
+
+/// The id a client gave its message, or a new one.
+pub(super) fn message_item_id(payload: &Value) -> String {
+    payload["userMessageItemId"]
+        .as_str()
+        .map_or_else(|| format!("user-{}", Uuid::new_v4()), str::to_owned)
+}
+
+/// Whether a chat starts with something the user wrote.
+pub(super) fn starts_with_message(payload: &Value) -> bool {
+    payload["presentationMode"] == "gui"
+        && (payload["prompt"]
+            .as_str()
+            .is_some_and(|prompt| !prompt.trim().is_empty())
+            || payload["segments"]
+                .as_array()
+                .is_some_and(|segments| !segments.is_empty()))
+}
+
 impl ThreadSessionInner {
+    /// Takes the message a client is sending and returns its id. A message that
+    /// answers a question form keeps the answer, which closes the right form.
+    pub(super) fn expect_message(&self, thread_id: &str, payload: &Value) -> String {
+        let item_id = message_item_id(payload);
+        lock_unpoisoned(&self.state).user_messages.insert(
+            thread_id.to_owned(),
+            UserMessageState {
+                item_id: item_id.clone(),
+                question_answer: payload
+                    .get("questionAnswer")
+                    .filter(|answer| answer.is_object())
+                    .cloned(),
+                recorded: false,
+            },
+        );
+        item_id
+    }
+
+    /// Keeps the message of a chat whose start was refused before the message
+    /// was recorded.
+    pub(super) fn record_unsent_message(&self, thread_id: &str, payload: &Value) {
+        let item_id = message_item_id(payload);
+        if lock_unpoisoned(&self.state)
+            .user_messages
+            .get(thread_id)
+            .is_some_and(|message| message.recorded && message.item_id == item_id)
+        {
+            return;
+        }
+        self.expect_model_switch(thread_id, payload);
+        self.expect_message(thread_id, payload);
+        let segments = payload.get("segments").filter(|value| value.is_array());
+        self.emit_user_message(
+            thread_id,
+            &item_id,
+            &format_prompt_from_segments(segments, payload["prompt"].as_str().unwrap_or("")),
+            segments,
+            payload["config"]["model"].as_str(),
+            payload["automaticPrompt"] == true,
+        );
+    }
+
     /// Takes what a client knows about the model before its next message: the
     /// model of the previous turn, for threads this host has not run yet, and
     /// the id of the divider it already painted.
@@ -95,6 +163,16 @@ impl ThreadSessionInner {
         }
         if automatic {
             payload["automatic"] = json!(true);
+        }
+        if let Some(message) = lock_unpoisoned(&self.state)
+            .user_messages
+            .get_mut(thread_id)
+            .filter(|message| message.item_id == item_id)
+        {
+            message.recorded = true;
+            if let Some(answer) = &message.question_answer {
+                payload["questionAnswer"] = answer.clone();
+            }
         }
         self.emit_runtime_event(
             thread_id,

@@ -176,11 +176,7 @@ impl ThreadSessionService {
         } else {
             format_prompt_from_segments(segments.as_ref(), prompt)
         };
-        let user_item_id = payload
-            .get("userMessageItemId")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
+        let user_item_id = self.inner.expect_message(thread_id, payload);
 
         if status == ThreadStatus::Working
             && !has_existing_steer
