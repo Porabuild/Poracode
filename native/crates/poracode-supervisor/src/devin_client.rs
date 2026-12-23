@@ -289,11 +289,16 @@ impl From<io::Error> for DevinClientError {
     }
 }
 
+/// Answers a request the agent makes of this client; `None` for a method it
+/// does not serve.
+pub type DevinRequestHandler = Box<dyn FnMut(&str, &Value) -> Option<Value> + Send>;
+
 /// A blocking Devin JSONL client over a [`Read`]/[`Write`] pair.
 pub struct DevinClient<R, W> {
     reader: BufReader<R>,
     writer: W,
     next_id: u64,
+    request_handler: Option<DevinRequestHandler>,
 }
 
 impl<R: Read, W: Write> DevinClient<R, W> {
@@ -303,7 +308,13 @@ impl<R: Read, W: Write> DevinClient<R, W> {
             reader: BufReader::new(reader),
             writer,
             next_id: 1,
+            request_handler: None,
         }
+    }
+
+    /// Serve the agent's own requests; without this every one is refused.
+    pub fn set_request_handler(&mut self, handler: DevinRequestHandler) {
+        self.request_handler = Some(handler);
     }
 
     /// The writer side, for tests and diagnostics.
@@ -526,7 +537,7 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                     method: request_method,
                     params: request_params,
                 } => {
-                    self.answer_agent_request(&request_id, request_method)?;
+                    self.answer_agent_request(&request_id, request_method, &request_params)?;
                     on_event(&DevinEvent::ServerRequest {
                         id: request_id,
                         method: request_method.to_owned(),
@@ -612,7 +623,7 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                     });
                 }
                 DevinFrame::ServerRequest { id, method, params } => {
-                    self.answer_agent_request(&id, method)?;
+                    self.answer_agent_request(&id, method, &params)?;
                     on_event(&DevinEvent::ServerRequest {
                         id,
                         method: method.to_owned(),
@@ -670,21 +681,31 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                 DevinFrame::ServerRequest {
                     id: request_id,
                     method: request_method,
-                    ..
+                    params,
                 } => {
-                    self.answer_agent_request(&request_id, request_method)?;
+                    self.answer_agent_request(&request_id, request_method, &params)?;
                 }
                 DevinFrame::Notification { .. } | DevinFrame::Unknown => {}
             }
         }
     }
 
-    fn answer_agent_request(&mut self, id: &Value, method: &str) -> Result<(), DevinClientError> {
-        self.send_message(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": { "code": -32601, "message": format!("Unknown method: {method}") }
-        }))
+    fn answer_agent_request(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: &Value,
+    ) -> Result<(), DevinClientError> {
+        let handler = self.request_handler.as_mut();
+        let message = match handler.and_then(|handler| handler(method, params)) {
+            Some(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            None => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("Unknown method: {method}") }
+            }),
+        };
+        self.send_message(&message)
     }
 
     fn read_message(&mut self) -> Result<Value, DevinClientError> {
@@ -972,6 +993,27 @@ mod tests {
             input.push(b'\n');
         }
         DevinClient::new(Cursor::new(input), Vec::new())
+    }
+
+    #[test]
+    fn a_served_agent_request_is_answered_with_its_result() {
+        let mut client = scripted(&[
+            json!({"jsonrpc":"2.0","id":7,"method":"session/request_permission",
+                "params":{"sessionId":"session-1"}}),
+            json!({"jsonrpc":"2.0","id":8,"method":"fs/read_text_file","params":{}}),
+            response(1, json!({"stopReason":"end_turn"})),
+        ]);
+        client.set_request_handler(Box::new(|method, params| {
+            (method == "session/request_permission")
+                .then(|| json!({ "asked": params["sessionId"] }))
+        }));
+        client
+            .send_prompt("session-1", "hello", &mut |_| {})
+            .expect("prompt");
+        let written = written_messages(client.writer());
+        assert_eq!(written[1]["id"], 7);
+        assert_eq!(written[1]["result"], json!({"asked":"session-1"}));
+        assert_eq!(written[2]["error"]["code"], -32601);
     }
 
     fn client_with_raw_input(input: &str) -> DevinClient<Cursor<Vec<u8>>, Vec<u8>> {

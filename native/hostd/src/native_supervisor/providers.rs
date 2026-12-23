@@ -44,8 +44,8 @@ use poracode_supervisor::codex_client::{
     CodexThreadStartParams, CodexTurnStartParams, server_reply,
 };
 use poracode_supervisor::devin_client::{
-    DevinClient, DevinClientError, DevinEvent, DevinStartSession, DevinToolCallPhase,
-    DevinTurnStatus,
+    DevinClient, DevinClientError, DevinEvent, DevinRequestHandler, DevinStartSession,
+    DevinToolCallPhase, DevinTurnStatus,
 };
 use poracode_supervisor::dispatcher::{ProviderRuntimeDispatcher, RuntimeLane, RuntimeLaunchPlan};
 use poracode_supervisor::grok_client::{GrokClient, GrokClientError, GrokLaunchConfig};

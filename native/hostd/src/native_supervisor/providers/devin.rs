@@ -177,6 +177,12 @@ pub(super) fn open_devin_session(
     let writer_for_handle = writer.clone();
 
     let mut client = DevinClient::new(reader, writer);
+    let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
+    client.set_request_handler(permission_requests(HostAcpHandler {
+        broker: Arc::clone(&broker),
+        terminals: AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd, config.wsl.clone()),
+        auto_approve: false,
+    }));
     let init = client
         .initialize(&config.client_name, &config.client_version)
         .map_err(|err| {
@@ -378,7 +384,7 @@ pub(super) fn open_devin_session(
         lane: RuntimeLane::DevinAcp,
         tx: Mutex::new(Some(tx)),
         worker: Mutex::new(Some(worker)),
-        broker: PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink)),
+        broker,
         pipe_writer: writer_for_handle,
         cancel_fn: Box::new(|writer, session_id, _| {
             let Some(sid) = session_id else {
@@ -409,9 +415,62 @@ pub(super) fn open_devin_session(
     }))
 }
 
+/// Devin asks before it runs a tool in every mode but bypass; the user
+/// answers on the same card as for other ACP sessions.
+fn permission_requests(mut handler: HostAcpHandler) -> DevinRequestHandler {
+    Box::new(move |method, params| {
+        (method == "session/request_permission")
+            .then(|| handler.request_permission(params.clone()).ok())
+            .flatten()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_permission_request_waits_for_the_users_choice() {
+        struct Card(mpsc::Sender<Value>);
+        impl ProviderEventSink for Card {
+            fn on_runtime_event(&self, event: Value) {
+                if event["type"] == "request.opened" {
+                    let _ = self.0.send(event);
+                }
+            }
+        }
+        let (tx, opened) = mpsc::channel();
+        let broker = PendingRequestBroker::new("thread", Arc::new(Card(tx)));
+        let state = tempfile::tempdir().expect("fixture");
+        let execd = ExecdClient::new(
+            super::super::super::execd_client::ExecdClientConfig::direct_only(state.path()),
+        )
+        .expect("execd");
+        let mut handler = permission_requests(HostAcpHandler {
+            broker: Arc::clone(&broker),
+            terminals: AcpTerminalRegistry::new(Arc::new(execd), ".", None),
+            auto_approve: false,
+        });
+        let request = json!({
+            "toolCall": {"title":"Run tests", "kind":"execute"},
+            "options": [{"optionId":"allow", "name":"Allow", "kind":"allow_once"}],
+        });
+        let answer = thread::spawn(move || handler("session/request_permission", &request));
+        let card = opened
+            .recv_timeout(Duration::from_secs(10))
+            .expect("approval card");
+        assert_eq!(card["requestType"], "command_execution_approval");
+        broker
+            .resolve(
+                card["requestId"].as_str().expect("request id"),
+                json!({"optionId":"allow"}),
+            )
+            .expect("resolve");
+        assert_eq!(
+            answer.join().expect("handler"),
+            Some(json!({"outcome":{"outcome":"selected","optionId":"allow"}}))
+        );
+    }
 
     #[test]
     fn devin_keeps_the_selected_permission_level() {
