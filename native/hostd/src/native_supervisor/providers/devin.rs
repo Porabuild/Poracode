@@ -183,6 +183,7 @@ pub(super) fn open_devin_session(
         broker: Arc::clone(&broker),
         terminals: Arc::clone(&terminals),
         auto_approve: false,
+        agent_dirs: &[],
     }));
     let init = client
         .initialize(&config.client_name, &config.client_version)
@@ -518,6 +519,7 @@ mod tests {
             broker: Arc::clone(&broker),
             terminals: AcpTerminalRegistry::new(Arc::new(execd), ".", None),
             auto_approve: false,
+            agent_dirs: &[],
         });
         let request = json!({
             "toolCall": {"title":"Run tests", "kind":"execute"},
