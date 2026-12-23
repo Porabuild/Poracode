@@ -24,7 +24,9 @@ use poracode_hostdb_writer::export_session::export_session;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::auth::{ALL_SCOPES, AuthError, AuthStore, OPERATOR_SCOPES, PairingOptions};
+use crate::auth::{
+    ALL_SCOPES, AuthError, AuthStore, OPERATOR_SCOPES, PairingOptions, VIEWER_SCOPES,
+};
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 use crate::settings_authority::{SettingsAuthority, SettingsAuthorityError, SettingsWriteOptions};
@@ -78,8 +80,6 @@ pub const HOST_ADMIN_PAIRING_DEFAULT_TTL_MS: u64 = 10 * 60 * 1_000;
 pub const HOST_ADMIN_PAIRING_MAX_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const CUSTOM_ACP_AGENTS_VERSION: u64 = 1;
 const ENCRYPTED_SECRET_PREFIXES: [&str; 3] = ["safe:", "lc-safe:v1:", "plaintext:"];
-
-const VIEWER_SCOPES: [&str; 1] = ["session:read"];
 
 #[derive(Clone, Debug)]
 pub struct HostAdminConfig {

@@ -44,6 +44,8 @@ pub const OPERATOR_SCOPES: [&str; 7] = [
     "ports:forward",
 ];
 pub const ALL_SCOPES: [&str; 7] = OPERATOR_SCOPES;
+/// The viewer preset: watch sessions and terminals, change nothing.
+pub const VIEWER_SCOPES: [&str; 2] = ["session:read", "terminal:read"];
 
 /// Parameters for a single-use pairing grant. `session_ttl_ms` applies to the
 /// access leg produced by exchange; refresh remains available for persisted

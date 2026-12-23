@@ -405,6 +405,11 @@ fn clients_and_pairings_crud_roundtrip() {
 
     let listed = exec_ok(&fix.service, 1, json!({ "action": "pairings-list" }));
     assert_eq!(listed["pairings"].as_array().expect("arr").len(), 1);
+    // A viewer watches terminals but drives nothing.
+    assert_eq!(
+        listed["pairings"][0]["scopes"],
+        json!(["session:read", "terminal:read"])
+    );
 
     let revoked = exec_ok(
         &fix.service,

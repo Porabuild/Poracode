@@ -752,7 +752,7 @@ pub(super) fn dispatch_control_operation(
                 .and_then(Value::as_str)
                 .unwrap_or("operator");
             let scopes: Vec<String> = if preset == "viewer" {
-                vec!["session:read".to_owned()]
+                crate::auth::VIEWER_SCOPES.map(str::to_owned).to_vec()
             } else {
                 OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect()
             };

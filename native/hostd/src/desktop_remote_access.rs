@@ -516,7 +516,7 @@ impl DesktopRemoteAccessController {
         preset: Option<&str>,
     ) -> Result<(String, String, u64), ServiceRpcError> {
         let scopes = if preset == Some("viewer") {
-            vec!["session:read".to_owned()]
+            crate::auth::VIEWER_SCOPES.map(str::to_owned).to_vec()
         } else {
             crate::auth::OPERATOR_SCOPES
                 .iter()
