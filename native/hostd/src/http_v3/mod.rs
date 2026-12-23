@@ -481,7 +481,10 @@ impl<'a> V3DispatchContext<'a> {
         let thread_lock = ThreadProcedureLock::new(method, &payload);
         let _thread_guard = thread_lock.as_ref().map(ThreadProcedureLock::guard);
         if let Some(native) = self.native_supervisor {
-            if matches!(method, "startThread" | "sendThreadInput") {
+            if matches!(
+                method,
+                "startThread" | "sendThreadInput" | "ensureThreadRunning"
+            ) {
                 use crate::native_supervisor::sessions::ThreadCommandError;
                 return native.dispatch_thread_command(method, &payload).map_err(
                     |error| match error {
@@ -589,17 +592,19 @@ fn map_supervisor_reply_error(msg: &str) -> V3Response {
     if msg == FILE_SAVE_CONFLICT_MESSAGE {
         return V3Response::error(409, "file_save_conflict", msg);
     }
-    for code in [
-        "git_admission_queue_full",
-        "git_admission_wait_timeout",
-        "git_admission_cancelled",
-        "host_resource_busy",
-        "host_resource_policy_unavailable",
+    // A host that will not start more work says so definitely; a client reads
+    // any 5xx as "may have happened".
+    for (status, code) in [
+        (503, "git_admission_queue_full"),
+        (503, "git_admission_wait_timeout"),
+        (503, "git_admission_cancelled"),
+        (429, "host_resource_busy"),
+        (429, "host_resource_policy_unavailable"),
     ] {
         if let Some(rest) = msg.strip_prefix(code)
             && rest.starts_with(':')
         {
-            return V3Response::error(503, code, msg);
+            return V3Response::error(status, code, msg);
         }
     }
     V3Response::error(502, "supervisor_bridge_error", msg)

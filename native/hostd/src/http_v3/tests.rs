@@ -453,6 +453,108 @@ fn runtime_routes_admit_only_explicit_launches_and_reopen_the_saved_owner() {
 }
 
 #[test]
+fn every_start_route_answers_a_launch_that_never_ran_as_a_definite_refusal() {
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap());
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = Arc::new(EventBus::new());
+    let supervisor = crate::native_supervisor::NativeSupervisor::new_direct(
+        dir.path().join("home"),
+        db.clone(),
+        events.clone(),
+        Arc::new(crate::scrollback::TerminalScrollbackPersistence::with_defaults(db.clone())),
+        Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+    );
+    let token = mint_token(&auth, &OPERATOR_SCOPES);
+    let post = |path: &str, body: Value, id: &str| {
+        let mut ctx = test_ctx(&db, &auth, &events);
+        ctx.native_supervisor = Some(&supervisor);
+        let request = V3Request {
+            method: "POST",
+            path,
+            query: &[],
+            headers: &[
+                ("authorization".to_owned(), format!("Bearer {token}")),
+                (
+                    REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                    crate::REMOTE_PROTOCOL_VERSION.to_string(),
+                ),
+                (REMOTE_COMMAND_ID_HEADER.to_owned(), id.to_owned()),
+            ],
+            body: &serde_json::to_vec(&body).unwrap(),
+        };
+        let response = dispatch_v3_api(&request, &ctx).unwrap();
+        (
+            response.status,
+            serde_json::from_slice::<Value>(&response.body).unwrap(),
+        )
+    };
+    let location = json!({"kind":"posix","path":dir.path()});
+    db.upsert_project(
+        &json!({"id":"p","name":"Repo","location":location,"createdAt":"2026-01-01T00:00:00.000Z"}),
+        0,
+        &events,
+    )
+    .unwrap();
+    let create = json!({"kind":"create","projectId":"p","title":"Draft",
+        "agentKind":"missing-provider","config":{"model":"default"},"presentationMode":"terminal"});
+    let (status, created) = post("/api/threads/t/command", create, "draft");
+    assert_eq!(status, 200, "{created}");
+    let launch = json!({"threadId":"t","projectLocation":location,"agentKind":"missing-provider",
+        "config":{"model":"default"},"presentationMode":"terminal","prompt":"hello"});
+
+    let mut new_thread = launch.clone();
+    new_thread["kind"] = json!("start");
+    new_thread["projectId"] = json!("p");
+    let procedure = json!({"procedure":"startThread","payload":launch});
+    let reopen = json!({"threadId":"t","ensureRunning":true});
+    for (path, body, id) in [
+        ("/api/threads/start", launch.clone(), "a"),
+        ("/api/threads/t/command", new_thread, "b"),
+        ("/api/git/call", procedure, "c"),
+        ("/api/threads/start", reopen, "d"),
+    ] {
+        let (status, error) = post(path, body.clone(), id);
+        assert_eq!(status, 422, "{path} {error}");
+        assert_eq!(error["error"]["code"], "thread_launch_failed", "{path}");
+        let saved = db.execute_op("read_thread", &json!({"id":"t"})).unwrap();
+        assert_eq!(saved["status"], "error", "{path}");
+        assert_eq!(saved["errorMessage"], error["error"]["message"], "{path}");
+    }
+
+    db.update_shared_settings(
+        &json!({"hostResourceAdmission": {"maxActiveAgentSessions": 1}}),
+        None,
+        &events,
+    )
+    .unwrap();
+    // One agent already running fills the limit.
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    let mut running = launch.clone();
+    running["threadId"] = json!("other");
+    running["commandOverride"] = json!(shell);
+    running["prompt"] = json!("");
+    supervisor
+        .dispatch_thread_command("startThread", &running)
+        .map_err(crate::native_supervisor::sessions::ThreadCommandError::into_message)
+        .unwrap();
+    for (path, id) in [("/api/threads/start", "e"), ("/api/git/call", "f")] {
+        let body = if path == "/api/git/call" {
+            json!({"procedure":"startThread","payload":launch})
+        } else {
+            launch.clone()
+        };
+        let (status, error) = post(path, body.clone(), id);
+        assert_eq!(status, 429, "{path} {error}");
+        assert_eq!(error["error"]["code"], "host_resource_busy");
+        let (_, replay) = post(path, body, id);
+        assert_eq!(replay["error"]["code"], "command_failed", "{path}");
+    }
+}
+
+#[test]
 fn paired_thread_receipts_distinguish_refused_input_from_uncertain_delivery() {
     use std::sync::Arc;
 

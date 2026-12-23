@@ -58,6 +58,7 @@ mod activity;
 pub(crate) mod child_launch;
 mod controlled;
 mod delegated;
+mod failed_start;
 mod follow_ups;
 mod hook_launch;
 mod inherited_history;
@@ -815,14 +816,13 @@ impl ThreadSessionService {
         }
         match method {
             "getThreadSnapshots" => Ok(self.get_thread_snapshots()),
-            "startThread" | "sendThreadInput" => self
+            "startThread" | "sendThreadInput" | "ensureThreadRunning" => self
                 .dispatch_thread_command(method, payload)
                 .map_err(ThreadCommandError::into_message),
             "controlThreadExecution" => self.control_thread_execution(payload),
             "reserveThreadExecution" => self.reserve_thread_execution(payload),
             "controlledThreadRequest" => self.controlled_thread_request(payload),
             "appThreadRequests" => self.app_thread_requests(payload),
-            "ensureThreadRunning" => self.ensure_thread_running(payload),
             "interruptThread" => self.interrupt_thread(payload).map(|()| Value::Null),
             "controlThreadGoal" => self.control_thread_goal(payload).map(|()| Value::Null),
             "listThreadSessionActions" => self.list_thread_session_actions(payload),

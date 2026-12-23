@@ -452,7 +452,7 @@ pub(super) fn handle_thread_command(
                     V3Response::json(200, result)
                 }
                 // Refused before any agent process existed.
-                Err(refused) if refused.status == 422 => {
+                Err(refused) if matches!(refused.status, 422 | 429) => {
                     receipt.fail();
                     refused
                 }

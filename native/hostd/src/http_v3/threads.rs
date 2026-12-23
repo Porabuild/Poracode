@@ -593,7 +593,8 @@ fn run_receipted_supervisor_call(
             V3Response::json(200, result)
         }
         Err(resp) => {
-            if resp.status == 422 {
+            // Refused before anything ran.
+            if matches!(resp.status, 422 | 429) {
                 receipt.fail();
             } else {
                 receipt.uncertain();

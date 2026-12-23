@@ -7,12 +7,16 @@ use super::instance_launch::{InstanceLaunch, InstanceRequest, apply_instance};
 use super::*;
 
 impl ThreadSessionService {
-    pub(super) fn ensure_thread_running(&self, payload: &Value) -> Result<Value, String> {
+    pub(super) fn ensure_thread_running(
+        &self,
+        payload: &Value,
+    ) -> Result<Value, ThreadCommandError> {
         let thread_id = req_str(payload, "threadId")?;
         if has_reopen_input_or_switch(payload) {
             return Err(
                 "Thread reopen requires an existing id and no new input or provider switch."
-                    .to_owned(),
+                    .to_owned()
+                    .into(),
             );
         }
 
@@ -33,9 +37,7 @@ impl ThreadSessionService {
                 .get("projectLocation")
                 .is_some_and(|v| v.is_object());
         if !needs_hydration {
-            return self
-                .start_thread(payload, false)
-                .map_err(ThreadCommandError::into_message);
+            return self.start_thread(payload, false);
         }
 
         let persisted = self
@@ -44,7 +46,7 @@ impl ThreadSessionService {
             .execute_op("read_thread", &json!({ "id": thread_id }))
             .map_err(|e| e.message)?;
         if persisted.is_null() {
-            return Err(format!("Thread \"{thread_id}\" not found."));
+            return Err(format!("Thread \"{thread_id}\" not found.").into());
         }
         let project_id = persisted
             .get("projectId")
@@ -56,7 +58,7 @@ impl ThreadSessionService {
             .execute_op("read_project", &json!({ "id": project_id }))
             .map_err(|e| e.message)?;
         if project.is_null() {
-            return Err(format!("Project \"{project_id}\" not found."));
+            return Err(format!("Project \"{project_id}\" not found.").into());
         }
 
         let mut hydrated = payload.as_object().cloned().unwrap_or_default();
@@ -108,11 +110,10 @@ impl ThreadSessionService {
             hydrated.insert("canResumeWithConfig".to_owned(), json!(can_resume));
         }
         self.start_thread(&Value::Object(hydrated), false)
-            .map_err(ThreadCommandError::into_message)
     }
 
     /// Refuses a start in a thread or project that is being removed.
-    fn refuse_removed(&self, thread_id: &str, payload: &Value) -> Result<(), String> {
+    pub(super) fn refuse_removed(&self, thread_id: &str, payload: &Value) -> Result<(), String> {
         let stored;
         let project = match payload["projectId"].as_str() {
             Some(id) => Some(id),
@@ -144,7 +145,7 @@ impl ThreadSessionService {
         let limit = super::super::generation::admission_limit(&document, "maxActiveAgentSessions")?;
         let mut state = lock_unpoisoned(&self.inner.state);
         if state.pending_starts.contains_key(thread_id) {
-            return Err("Agent session is already starting.".to_owned());
+            return Err(failed_start::ALREADY_STARTING.to_owned());
         }
         let pending = state
             .pending_starts
@@ -178,6 +179,7 @@ impl ThreadSessionService {
         let grant = self.inner.events.relay.stage(&self.inner.db, payload)?;
         let result = match method {
             "startThread" => self.start_thread(payload, false),
+            "ensureThreadRunning" => self.ensure_thread_running(payload),
             "sendThreadInput" => self
                 .with_activity(payload, || self.send_thread_input(payload))
                 .map(|()| Value::Null),
@@ -203,16 +205,22 @@ impl ThreadSessionService {
         payload: &Value,
         controlled: bool,
     ) -> Result<Value, ThreadCommandError> {
+        let requested = payload["threadId"].as_str();
+        if !controlled && let Some(thread_id) = requested {
+            self.assert_unowned(thread_id)?;
+        }
+        let replacing = requested.is_some_and(|id| self.has_session(id));
+        self.launch_thread(payload)
+            .map_err(|error| self.settle_failed_start(payload, replacing, error))
+    }
+
+    fn launch_thread(&self, payload: &Value) -> Result<Value, ThreadCommandError> {
         let thread_id = payload
             .get("threadId")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-
-        if !controlled {
-            self.assert_unowned(&thread_id)?;
-        }
 
         let agent_kind = req_str(payload, "agentKind")?.trim().to_owned();
         if agent_kind.is_empty() {
@@ -778,11 +786,14 @@ impl ThreadSessionService {
         let handle = match self.inner.backend.open_session(session_config, sink) {
             Ok(h) => h,
             Err(err) => {
-                let removed = self.cleanup_failed_start(&thread_id, generation, &err);
-                if removed
-                    && !replacing
-                    && self.inner.backend.execd().thread_scopes_clear(&thread_id)
-                {
+                if !self.cleanup_failed_start(&thread_id, generation) {
+                    return Err(failed_start::SESSION_REPLACED.to_owned().into());
+                }
+                // A switch gives up the chat's previous provider, even a stopped one.
+                if replacing {
+                    return Err(err.into());
+                }
+                if self.inner.backend.execd().thread_scopes_clear(&thread_id) {
                     return Err(ThreadCommandError::LaunchFailed(err));
                 }
                 return Err(err.into());
@@ -815,9 +826,7 @@ impl ThreadSessionService {
         }
         if let Some(stale) = handle_to_close_if_stale {
             let _ = stale.close();
-            return Err("Session was replaced before startup completed."
-                .to_owned()
-                .into());
+            return Err(failed_start::SESSION_REPLACED.to_owned().into());
         }
         if let Some(ev) = initial_state_event {
             self.inner.publish_thread_state(&ev);
@@ -1301,7 +1310,7 @@ impl ThreadSessionService {
             if guard.stopped_starts.remove(&thread_id) {
                 drop(guard);
                 let _ = self.inner.sessions_registry.remove(&thread_id, generation);
-                return Err("Thread was stopped before its terminal opened.".to_owned());
+                return Err(failed_start::STOPPED_BEFORE_OPEN.to_owned());
             }
             guard.retained_terminals.remove(&thread_id);
             guard.sessions.insert(thread_id.clone(), record);
@@ -1346,7 +1355,9 @@ impl ThreadSessionService {
                     session.session_ref = None;
                     session.can_resume_with_config = false;
                 }
-                self.cleanup_failed_start(&thread_id, generation, &err);
+                if !self.cleanup_failed_start(&thread_id, generation) {
+                    return Err(failed_start::SESSION_REPLACED.to_owned());
+                }
                 return Err(err);
             }
         };
@@ -1380,7 +1391,7 @@ impl ThreadSessionService {
         }
         if let Some(stale) = stale_handle {
             let _ = stale.close();
-            return Err("Terminal session was replaced before startup completed.".to_owned());
+            return Err(failed_start::SESSION_REPLACED.to_owned());
         }
         dispatch_terminal_input(
             &self.inner,
@@ -1405,37 +1416,6 @@ impl ThreadSessionService {
         }
 
         Ok(json!({ "threadId": thread_id }))
-    }
-
-    pub(super) fn cleanup_failed_start(
-        &self,
-        thread_id: &str,
-        generation: ExecutionGeneration,
-        err: &str,
-    ) -> bool {
-        let mut state_event: Option<Value> = None;
-        {
-            let mut guard = lock_unpoisoned(&self.inner.state);
-            if let Some(existing) = guard.sessions.get(thread_id)
-                && existing.generation == generation
-                && let Some(mut removed) = guard.sessions.remove(thread_id)
-            {
-                if let Some(sid) = removed.provider_session_id().map(str::to_owned) {
-                    guard.index_session_ref(thread_id, Some(&sid), None);
-                }
-                removed.status = ThreadStatus::Error;
-                removed.attention = ThreadAttention::Error;
-                removed.error_message = Some(err.to_owned());
-                state_event = Some(removed.thread_state_event(true));
-            }
-        }
-        self.inner.request_companion_stop(thread_id, generation);
-        let _ = self.inner.sessions_registry.remove(thread_id, generation);
-        if let Some(ev) = state_event {
-            self.inner.publish_thread_state(&ev);
-            return true;
-        }
-        false
     }
 
     pub(super) fn build_terminal_callbacks(

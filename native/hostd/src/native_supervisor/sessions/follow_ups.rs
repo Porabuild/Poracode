@@ -573,7 +573,8 @@ impl ThreadSessionService {
             .sessions
             .contains_key(thread_id);
         if !live {
-            self.ensure_thread_running(&json!({ "threadId": thread_id }))?;
+            self.ensure_thread_running(&json!({ "threadId": thread_id }))
+                .map_err(ThreadCommandError::into_message)?;
         }
         Ok(())
     }
