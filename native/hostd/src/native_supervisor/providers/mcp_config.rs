@@ -13,6 +13,12 @@ pub(crate) fn builtin_mcp_timeout_ms(name: &str) -> u64 {
     }
 }
 
+/// Whether an agent may call a built-in server's tools without asking first.
+/// A delegated agent never gets more access than its parent has.
+pub(crate) fn builtin_mcp_is_approved(name: &str) -> bool {
+    name == "crossagents"
+}
+
 /// Agents that reach the host's loopback, so their saved servers' sign-ins can
 /// stay behind the host's relay. The others are handed a current token.
 pub(crate) fn relays_mcp_oauth(provider_id: &str) -> bool {
@@ -92,15 +98,16 @@ pub(crate) fn codex_builtin_mcp_config(
             name.to_uppercase(),
             scope.to_uppercase()
         );
-        config.insert(
-            key,
-            json!({
-                "url": url,
-                "bearer_token_env_var": env_var,
-                "tool_timeout_sec": builtin_mcp_timeout_ms(name) / 1000,
-                "startup_timeout_sec": 30
-            }),
-        );
+        let mut entry = json!({
+            "url": url,
+            "bearer_token_env_var": env_var,
+            "tool_timeout_sec": builtin_mcp_timeout_ms(name) / 1000,
+            "startup_timeout_sec": 30
+        });
+        if builtin_mcp_is_approved(name) {
+            entry["default_tools_approval_mode"] = json!("approve");
+        }
+        config.insert(key, entry);
         env.insert(env_var, token.to_owned());
     }
     Ok(((!config.is_empty()).then_some(Value::Object(config)), env))

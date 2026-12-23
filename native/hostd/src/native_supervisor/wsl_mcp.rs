@@ -400,14 +400,18 @@ fn prepare_with_relay(
         }
         let file = PrivateMcpFile::stage(encoded.as_bytes())?;
         let path = file.path().to_str().ok_or("Invalid private MCP path.")?;
+        let mut entry = json!({
+            "command": relay,
+            "args": ["--launch-file", path],
+            "tool_timeout_sec": timeout_secs,
+            "startup_timeout_sec": 30
+        });
+        if super::providers::builtin_mcp_is_approved(name) {
+            entry["default_tools_approval_mode"] = json!("approve");
+        }
         config.insert(
             format!("mcp_servers.poracode_{name}_{}", &scope[..16]),
-            json!({
-                "command": relay,
-                "args": ["--launch-file", path],
-                "tool_timeout_sec": timeout_secs,
-                "startup_timeout_sec": 30
-            }),
+            entry,
         );
         staged.push(file);
     }
@@ -786,6 +790,7 @@ mod tests {
             .next()
             .expect("server");
         assert_eq!(entry["tool_timeout_sec"], 600);
+        assert_eq!(entry["default_tools_approval_mode"], "approve");
         assert_eq!(entry["startup_timeout_sec"], 30);
         let encoded = std::fs::read(files[0].path()).expect("read");
         let envelope: Value =
@@ -802,6 +807,7 @@ mod tests {
         let config = config.expect("configuration");
         for entry in config.as_object().expect("map").values() {
             assert_eq!(entry["tool_timeout_sec"], 1_860);
+            assert!(entry.get("default_tools_approval_mode").is_none());
         }
         assert_eq!(with_builtins(&builtins, &[])[0].timeout_ms, 1_860_000);
     }

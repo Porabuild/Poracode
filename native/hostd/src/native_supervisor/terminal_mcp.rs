@@ -67,7 +67,8 @@ fn prepare_with_relay(
                     | "url"
                     | "bearer_token_env_var"
                     | "tool_timeout_sec"
-                    | "startup_timeout_sec" => value.to_string(),
+                    | "startup_timeout_sec"
+                    | "default_tools_approval_mode" => value.to_string(),
                     "env" if value.as_object().is_some_and(|map| map.is_empty()) => continue,
                     "env_http_headers" => {
                         let headers = value
@@ -112,6 +113,32 @@ mod tests {
             approval_mode: None,
             transport,
         }
+    }
+
+    #[test]
+    fn only_delegation_tools_run_without_asking() {
+        let builtin = |name: &str| McpServer::Http {
+            name: name.to_owned(),
+            url: "http://127.0.0.1:1234/mcp".to_owned(),
+            headers: vec![poracode_supervisor::acp_client::HttpHeader {
+                name: "Authorization".to_owned(),
+                value: "Bearer token".to_owned(),
+            }],
+        };
+        let (args, _) = prepare_with_relay(
+            &mut [],
+            &[builtin("crossagents"), builtin("poracode")],
+            None,
+            &mut Vec::new(),
+        )
+        .expect("prepare");
+        let approved: Vec<_> = args
+            .iter()
+            .filter(|arg| arg.contains("default_tools_approval_mode"))
+            .collect();
+        assert_eq!(approved.len(), 1, "{approved:?}");
+        assert!(approved[0].starts_with("mcp_servers.poracode_crossagents_"));
+        assert!(approved[0].ends_with(".default_tools_approval_mode=\"approve\""));
     }
 
     #[test]

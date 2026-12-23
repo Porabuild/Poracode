@@ -1907,6 +1907,7 @@ fn app_controls_calls_outlast_the_longest_bounded_wait() {
         .expect("codex config");
     for entry in codex.as_object().expect("servers").values() {
         assert_eq!(entry["tool_timeout_sec"], 1_860);
+        assert!(entry.get("default_tools_approval_mode").is_none());
     }
     let sidecar = sidecar_mcp_servers("claude", &[], servers).expect("sidecar");
     assert_eq!(sidecar[0]["timeoutMs"], 1_860_000);
@@ -1984,7 +1985,8 @@ fn builtins_preserve_distinct_servers_and_reject_unsafe_endpoints() {
             .as_object()
             .expect("servers")
             .values()
-            .any(|entry| entry["tool_timeout_sec"] == 600)
+            .any(|entry| entry["tool_timeout_sec"] == 600
+                && entry["default_tools_approval_mode"] == "approve")
     );
     for url in [
         "http://example.com:1235/mcp",
