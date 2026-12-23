@@ -17,6 +17,8 @@ pub(super) struct OpenCodeTranscript {
     rows: OpenCodeRows,
     pub(super) errors: OpenCodeTurnErrors,
     pub(super) subagents: OpenCodeSubagents,
+    /// The session is about to be removed; later events would reopen rows.
+    pub(super) settled: bool,
 }
 
 impl OpenCodeTranscript {
@@ -25,6 +27,7 @@ impl OpenCodeTranscript {
             rows: OpenCodeRows::default(),
             errors: OpenCodeTurnErrors::default(),
             subagents: OpenCodeSubagents::new(session, thread_id),
+            settled: false,
         }
     }
 
@@ -67,7 +70,7 @@ impl OpenCodeTranscript {
     }
 }
 
-/// Closes the transcript from outside the event reader. The reader holds the
+/// Closes the transcript for good from outside the event reader. The reader holds the
 /// lock while the host handles an event, which can itself wait for the caller,
 /// so a busy transcript is given up on.
 pub(super) fn settle_opencode_transcript(
@@ -76,22 +79,18 @@ pub(super) fn settle_opencode_transcript(
     sink: &dyn ProviderEventSink,
 ) {
     let deadline = Instant::now() + SETTLE_WAIT;
-    loop {
+    let mut transcript = loop {
         match transcript.try_lock() {
-            Ok(mut transcript) => {
-                return transcript.close(&CanonicalTurnMapper::new(thread_id), sink);
-            }
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
-                return poisoned
-                    .into_inner()
-                    .close(&CanonicalTurnMapper::new(thread_id), sink);
-            }
+            Ok(transcript) => break transcript,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(5));
             }
             Err(std::sync::TryLockError::WouldBlock) => return,
         }
-    }
+    };
+    transcript.settled = true;
+    transcript.close(&CanonicalTurnMapper::new(thread_id), sink);
 }
 
 /// The open operation rows of one session.

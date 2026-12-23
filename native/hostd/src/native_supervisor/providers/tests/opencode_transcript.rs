@@ -211,7 +211,9 @@ fn settling_from_outside_closes_open_rows_and_never_waits_for_a_busy_reader() {
         settle_opencode_transcript(&transcript, "thread", &rig.sink);
         assert!(rig.sink.take().is_empty());
     }
+    assert!(!lock_unpoisoned(&transcript).settled);
     settle_opencode_transcript(&transcript, "thread", &rig.sink);
+    assert!(lock_unpoisoned(&transcript).settled);
     let closed = rig.sink.take();
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0]["itemId"], "opencode-shell-sh_1");

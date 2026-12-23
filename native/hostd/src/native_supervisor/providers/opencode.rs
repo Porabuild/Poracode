@@ -962,6 +962,9 @@ pub(super) fn open_opencode_session(
                 };
                 lock_unpoisoned(&sse_children).observe(&sse_sid, event_type, data);
                 let mut transcript = lock_unpoisoned(&sse_transcript);
+                if transcript.settled {
+                    continue;
+                }
                 if let Some(ev_sid) = data
                     .get("sessionID")
                     .or_else(|| data.get("info").and_then(|i| i.get("sessionID")))
