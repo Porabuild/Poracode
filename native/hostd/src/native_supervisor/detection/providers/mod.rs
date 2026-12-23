@@ -6,6 +6,7 @@ pub mod antigravity;
 pub mod claude;
 pub mod cli_providers;
 pub mod codex;
+mod commandcode_update;
 pub(super) mod devin_models;
 pub mod opencode;
 
@@ -295,6 +296,19 @@ pub fn acp_registry_retired_reason(id: &str) -> Option<&'static str> {
         )
     } else {
         None
+    }
+}
+
+/// An update command a provider derives from where its CLI is installed, in
+/// place of the CLI's own updater.
+pub(crate) fn install_path_update(
+    kind: &str,
+    env_kind: &str,
+    install_path: &str,
+) -> Option<(&'static str, Vec<String>)> {
+    match kind {
+        "commandcode" => commandcode_update::from_install_path(env_kind, install_path),
+        _ => None,
     }
 }
 

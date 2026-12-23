@@ -3420,6 +3420,17 @@ fn resolve_update_command_with_install_path(
     env_kind: &str,
     skip_built_in: bool,
 ) -> Option<UpdateCommandPlan> {
+    if !skip_built_in
+        && let Some(path) = install_path.or(executable_path)
+        && let Some((binary, args)) =
+            super::detection::providers::install_path_update(spec.kind, env_kind, path)
+    {
+        return Some(UpdateCommandPlan {
+            binary: binary.to_owned(),
+            args,
+            strategy: "npm-global",
+        });
+    }
     if let Some(install_p) = install_path
         && Some(install_p) != executable_path
         && let Some(manager) =

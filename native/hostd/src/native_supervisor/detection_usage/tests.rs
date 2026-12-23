@@ -979,6 +979,26 @@ fn resolve_update_command_respects_windows_pm_precedence_winget_pnpm_bun_and_ins
 }
 
 #[test]
+fn an_update_installs_into_the_npm_prefix_the_launcher_came_from() {
+    let spec = find_detection_spec("commandcode").expect("commandcode");
+    let update = |env_kind| {
+        resolve_update_command_with_install_path(
+            spec,
+            Some("/usr/local/bin/command-code"),
+            Some("/opt/node-18/lib/node_modules/command-code/dist/index.mjs"),
+            env_kind,
+            false,
+        )
+        .expect("update")
+    };
+    assert_eq!(
+        update("posix").command_line(),
+        "npm install -g command-code@latest --prefix /opt/node-18"
+    );
+    assert_eq!(update("wsl").strategy, "built-in");
+}
+
+#[test]
 fn update_falls_back_on_builtin_failure_or_unchanged_version() {
     let qwen = find_detection_spec("qwen").expect("qwen");
     let primary = UpdateCommandPlan {
