@@ -35,13 +35,22 @@ impl SkillsPluginsService {
             }
         };
         let support = skill_support(agent_kind);
+        let profiles = self.skill_profiles();
+        let profile = profiles.iter().find(|profile| profile.kind == agent_kind);
+        let lookup = |name: &str| {
+            profile
+                .and_then(|profile| profile.variables.get(name).cloned())
+                .or_else(|| environment.variable(name, self.hosts.variable.as_ref()))
+        };
         let native = support
             .iter()
-            .flat_map(|support| support.roots)
-            .flat_map(|root| {
-                ["global", "project"].map(|scope| {
-                    environment.provider_root(root, scope, self.hosts.variable.as_ref())
+            .flat_map(|support| {
+                support.roots.iter().filter(|root| {
+                    profile.is_none() || !support.profile_excluded_roots.contains(&root.id)
                 })
+            })
+            .flat_map(|root| {
+                ["global", "project"].map(|scope| environment.provider_root(root, scope, &lookup))
             })
             .flatten()
             .map(|folder| folder.display)

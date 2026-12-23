@@ -29,6 +29,7 @@ mod listing;
 mod manifest;
 mod marketplace;
 mod plugin_skills;
+mod profiles;
 mod projection;
 mod prompt;
 mod roots;
@@ -97,6 +98,8 @@ pub struct SkillsPluginsService {
     configured_skills_dir: Option<PathBuf>,
     /// The `installedPlugins` setting; null when it cannot be read.
     installed_plugins: Arc<dyn Fn() -> Value + Send + Sync>,
+    /// The `agentInstances` setting; null when it cannot be read.
+    agent_instances: Arc<dyn Fn() -> Value + Send + Sync>,
     disabled_skill_names: Arc<DisabledSkillNames>,
     events: Arc<EventBus>,
     http: Arc<dyn marketplace::Fetch>,
@@ -130,6 +133,7 @@ impl SkillsPluginsService {
             configured_plugins_dir: env::var_os("PORACODE_BUNDLED_PLUGINS_DIR").map(PathBuf::from),
             configured_skills_dir: env::var_os("PORACODE_BUNDLED_SKILLS_DIR").map(PathBuf::from),
             installed_plugins: Arc::new(|| Value::Null),
+            agent_instances: Arc::new(|| Value::Null),
             disabled_skill_names: Arc::new(|_, _| Vec::new()),
             events,
             http: Arc::new(http_agent),
@@ -158,6 +162,19 @@ impl SkillsPluginsService {
     ) -> Self {
         self.installed_plugins = Arc::new(read);
         self
+    }
+
+    #[must_use]
+    pub(super) fn with_agent_instances(
+        mut self,
+        read: impl Fn() -> Value + Send + Sync + 'static,
+    ) -> Self {
+        self.agent_instances = Arc::new(read);
+        self
+    }
+
+    fn skill_profiles(&self) -> Vec<profiles::SkillProfile> {
+        profiles::skill_profiles(&self.base_dir, &(self.agent_instances)())
     }
 
     /// Where to read the skill names an agent reports as switched off in its
@@ -242,13 +259,10 @@ impl SkillsPluginsService {
             environment,
             agent_kind,
             &|name| {
-                launch_env.get(name).cloned().or_else(|| {
-                    environment
-                        .distro
-                        .is_none()
-                        .then(|| (self.hosts.variable)(name))
-                        .flatten()
-                })
+                launch_env
+                    .get(name)
+                    .cloned()
+                    .or_else(|| environment.variable(name, self.hosts.variable.as_ref()))
             },
             &|folder| {
                 disabled_state.contains(&*folder.to_string_lossy())

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::super::binary_exec::user_home_dir;
 use super::profile_launch::{ProfileContext, ProfileProvider, ProfileSettings};
+use super::skill_support::ProfileHome;
 
 pub(super) const PROFILE: ProfileProvider = ProfileProvider {
     legacy_drivers: &[],
@@ -143,8 +144,24 @@ fn accounts_base() -> Result<PathBuf, String> {
     Ok(base.join("Poracode").join("devin-accounts"))
 }
 
-/// The owner's account root, created on first use, as the launch sees it.
-fn account_env(base: &Path, owner: &str) -> Result<BTreeMap<String, String>, String> {
+/// An isolated account keeps its skills under its own config folder.
+pub(super) fn skill_home(profile: &ProfileHome<'_>) -> Option<(&'static str, String)> {
+    let auth = &profile.config["auth"];
+    let owner = match auth["kind"].as_str()? {
+        "isolated-owner" => profile.id,
+        "owner-reference" => auth["ownerId"].as_str()?,
+        _ => return None,
+    };
+    let root = account_root(&accounts_base().ok()?, owner);
+    let config = if cfg!(windows) {
+        root
+    } else {
+        root.join("config")
+    };
+    Some(("XDG_CONFIG_HOME", config.to_string_lossy().into_owned()))
+}
+
+fn account_root(base: &Path, owner: &str) -> PathBuf {
     let label: String = owner
         .encode_utf16()
         .take(48)
@@ -156,7 +173,12 @@ fn account_env(base: &Path, owner: &str) -> Result<BTreeMap<String, String>, Str
         })
         .collect();
     let label = if label.is_empty() { "_" } else { &label };
-    let root = base.join(format!("{label}-{}", crate::auth::sha256_hex(owner)));
+    base.join(format!("{label}-{}", crate::auth::sha256_hex(owner)))
+}
+
+/// The owner's account root, created on first use, as the launch sees it.
+fn account_env(base: &Path, owner: &str) -> Result<BTreeMap<String, String>, String> {
+    let root = account_root(base, owner);
     let (config, data) = if cfg!(windows) {
         (root.clone(), root.clone())
     } else {

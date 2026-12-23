@@ -1,6 +1,10 @@
 //! Each provider's skill folders and how its prompt names a skill. Shared skill
 //! code asks this table and names no provider itself.
 
+use std::path::Path;
+
+use serde_json::Value;
+
 /// How a skill is named in a prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Invocation {
@@ -63,6 +67,20 @@ pub(crate) struct SkillSupport {
     /// Folders Poracode copies its shared skills into, because the provider does
     /// not read `.agents/skills`.
     pub(crate) projection_roots: &'static [SkillRoot],
+    /// The variable a `kind:profile` launch points at the profile's own home,
+    /// and that home. `None` when profiles share the provider's folders.
+    pub(crate) profile_home: Option<ProfileHomeVariable>,
+    /// Folders a profile does not read, by root id.
+    pub(crate) profile_excluded_roots: &'static [&'static str],
+}
+
+pub(crate) type ProfileHomeVariable = fn(&ProfileHome<'_>) -> Option<(&'static str, String)>;
+
+/// A saved profile, as far as finding its home goes.
+pub(crate) struct ProfileHome<'a> {
+    pub(crate) data_root: &'a Path,
+    pub(crate) id: &'a str,
+    pub(crate) config: &'a Value,
 }
 
 impl SkillSupport {
@@ -112,6 +130,8 @@ const fn support(
         user_skills_first: false,
         roots,
         projection_roots: &[],
+        profile_home: None,
+        profile_excluded_roots: &[],
     }
 }
 
@@ -158,6 +178,7 @@ const FACTORY: SkillRoot = root(
     None,
 );
 
+use super::{claude_account, codex_account, devin_profile, gemini_account, grok_profile};
 use Invocation::{Dollar, Prompt, Skill, Slash};
 
 pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
@@ -183,9 +204,13 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
         plain_request_key: Some("user-invocable"),
         user_skills_first: true,
         projection_roots: &[CLAUDE],
+        profile_home: Some(claude_account::skill_home),
         ..support("claude", Slash, &[CLAUDE])
     },
-    support("codex", Dollar, &[AGENTS, CODEX]),
+    SkillSupport {
+        profile_home: Some(codex_account::skill_home),
+        ..support("codex", Dollar, &[AGENTS, CODEX])
+    },
     support(
         "commandcode",
         Slash,
@@ -246,27 +271,30 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
             ),
         ],
     ),
-    support(
-        "devin",
-        Slash,
-        &[
-            root(
-                "devin",
-                "Devin",
-                Some(".config/devin/skills"),
-                Some(".devin/skills"),
-                Some(("XDG_CONFIG_HOME", "devin/skills")),
-            ),
-            root(
-                "cognition",
-                "Cognition",
-                Some(".config/cognition/skills"),
-                Some(".cognition/skills"),
-                Some(("XDG_CONFIG_HOME", "cognition/skills")),
-            ),
-            AGENTS,
-        ],
-    ),
+    SkillSupport {
+        profile_home: Some(devin_profile::skill_home),
+        ..support(
+            "devin",
+            Slash,
+            &[
+                root(
+                    "devin",
+                    "Devin",
+                    Some(".config/devin/skills"),
+                    Some(".devin/skills"),
+                    Some(("XDG_CONFIG_HOME", "devin/skills")),
+                ),
+                root(
+                    "cognition",
+                    "Cognition",
+                    Some(".config/cognition/skills"),
+                    Some(".cognition/skills"),
+                    Some(("XDG_CONFIG_HOME", "cognition/skills")),
+                ),
+                AGENTS,
+            ],
+        )
+    },
     SkillSupport {
         projection_roots: &[FACTORY],
         ..support(
@@ -287,35 +315,43 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
             AGENTS,
         ],
     ),
-    support(
-        "gemini",
-        Prompt,
-        &[
-            AGENTS,
-            root(
-                "gemini",
-                "Gemini",
-                Some(".gemini/skills"),
-                Some(".gemini/skills"),
-                Some(("GEMINI_CLI_HOME", ".gemini/skills")),
-            ),
-        ],
-    ),
-    support(
-        "grok",
-        Slash,
-        &[
-            root(
-                "grok",
-                "Grok",
-                Some(".grok/skills"),
-                Some(".grok/skills"),
-                Some(("GROK_HOME", "skills")),
-            ),
-            AGENTS,
-            CLAUDE,
-        ],
-    ),
+    SkillSupport {
+        profile_home: Some(gemini_account::skill_home),
+        ..support(
+            "gemini",
+            Prompt,
+            &[
+                AGENTS,
+                root(
+                    "gemini",
+                    "Gemini",
+                    Some(".gemini/skills"),
+                    Some(".gemini/skills"),
+                    Some(("GEMINI_CLI_HOME", ".gemini/skills")),
+                ),
+            ],
+        )
+    },
+    SkillSupport {
+        profile_home: Some(grok_profile::skill_home),
+        // A profile's launch switches the compatible folders off.
+        profile_excluded_roots: &["claude"],
+        ..support(
+            "grok",
+            Slash,
+            &[
+                root(
+                    "grok",
+                    "Grok",
+                    Some(".grok/skills"),
+                    Some(".grok/skills"),
+                    Some(("GROK_HOME", "skills")),
+                ),
+                AGENTS,
+                CLAUDE,
+            ],
+        )
+    },
     support(
         "kimi",
         Slash,

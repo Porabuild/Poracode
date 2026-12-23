@@ -31,7 +31,7 @@ impl SkillsPluginsService {
         path: &Path,
     ) -> Result<(SkillEntry, bool), String> {
         environment
-            .roots(None, self.hosts.variable.as_ref())
+            .roots(None, self.hosts.variable.as_ref(), &self.skill_profiles())
             .iter()
             .filter(|root| root.changeable())
             .find_map(|root| {

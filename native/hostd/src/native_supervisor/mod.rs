@@ -283,18 +283,8 @@ impl NativeSupervisor {
                         detection_usage::disabled_skill_names(&statuses, agent_kind, distro)
                     }
                 })
-                .with_installed_plugins({
-                    let (settings, db) = (settings.clone(), Arc::clone(&db));
-                    move || {
-                        crate::settings_authority::read_compat_shared_object(
-                            settings.as_deref(),
-                            Some(&db),
-                        )
-                        .map_or(serde_json::Value::Null, |(mut settings, _)| {
-                            settings["installedPlugins"].take()
-                        })
-                    }
-                }),
+                .with_installed_plugins(shared_setting(&settings, &db, "installedPlugins"))
+                .with_agent_instances(shared_setting(&settings, &db, "agentInstances")),
         );
         let terminal = Arc::new(terminal.with_routing_statuses(detection_usage.routing_statuses()));
 
@@ -902,5 +892,20 @@ pub fn dispatch_native_or_bridge(
         None => Err(crate::supervisor_bridge::SupervisorBridgeError::Closed(
             "supervisor bridge is not configured".to_owned(),
         )),
+    }
+}
+
+/// Reads one shared setting on demand; null when settings cannot be read.
+fn shared_setting(
+    settings: &Option<Arc<crate::settings_authority::SettingsAuthority>>,
+    db: &Arc<crate::db::EmbeddedDb>,
+    key: &'static str,
+) -> impl Fn() -> serde_json::Value + Send + Sync + 'static {
+    let (settings, db) = (settings.clone(), Arc::clone(db));
+    move || {
+        crate::settings_authority::read_compat_shared_object(settings.as_deref(), Some(&db))
+            .map_or(serde_json::Value::Null, |(mut settings, _)| {
+                settings[key].take()
+            })
     }
 }

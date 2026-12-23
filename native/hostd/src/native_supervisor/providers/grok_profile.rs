@@ -2,6 +2,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::sessions::managed_profile_home;
 use super::profile_launch::{ProfileContext, ProfileProvider, ProfileSettings};
+use super::skill_support::ProfileHome;
 
 pub(super) const PROFILE: ProfileProvider = ProfileProvider {
     // Grok Build profiles were first saved as `cursor`.
@@ -36,6 +37,11 @@ const DISABLED: [&str; 6] = [
     "GROK_CURSOR_MCPS_ENABLED",
     "GROK_CURSOR_SKILLS_ENABLED",
 ];
+
+pub(super) fn skill_home(profile: &ProfileHome<'_>) -> Option<(&'static str, String)> {
+    let home = managed_profile_home(profile.data_root, "grok", profile.id).ok()?;
+    Some(("GROK_HOME", home))
+}
 
 fn launch(context: &ProfileContext<'_>) -> Result<ProfileSettings, String> {
     let owned = managed_profile_home(context.data_root, "grok", context.id)?;

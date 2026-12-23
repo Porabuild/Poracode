@@ -136,3 +136,54 @@ fn the_providers_own_order_decides_which_skill_of_a_name_is_used() {
     assert!(used(json!({ "agentKind": "codex" })).starts_with("poracode:global:"));
     assert!(used(in_project("claude")).starts_with("claude:global:"));
 }
+
+#[test]
+fn a_profile_thread_uses_the_profiles_own_skills() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, home) = service(dir.path());
+    let work = dir.path().join("work");
+    skill(&under(&home, ".claude/skills/default-only"), "default-only");
+    skill(&under(&work, "skills/work-only"), "work-only");
+    let instances = json!({"work": {"driver": "claude", "label": "Work",
+        "config": {"configDir": work}}});
+    let service = service.with_agent_instances(move || instances.clone());
+    let names = |skills: &[Value]| -> Vec<String> {
+        let name = |skill: &Value| skill["name"].as_str().unwrap().to_owned();
+        skills.iter().map(name).collect()
+    };
+
+    let (profile, _) = scan(&service, json!({"agentKind": "claude:work"}));
+    assert_eq!(names(&profile), ["work-only"]);
+    assert_eq!(profile[0]["providerGroupId"], "claude:work");
+    assert_eq!(profile[0]["providerGroupLabel"], "Work");
+    let (base, _) = scan(&service, json!({"agentKind": "claude"}));
+    assert_eq!(names(&base), ["default-only"]);
+    let (all, _) = scan(&service, json!({}));
+    assert_eq!(names(&all), ["default-only", "work-only"]);
+
+    // Listed means it can be switched off.
+    let switched = json!({"absolutePath": profile[0]["absolutePath"], "enabled": false});
+    service.dispatch("setSkillEnabled", &switched).unwrap();
+}
+
+#[test]
+fn a_folder_moved_inside_a_distro_is_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut service, _) = service(dir.path());
+    let home = under(dir.path(), "share/home/dev");
+    skill(&under(&home, "alt/skills/moved"), "moved");
+    let found = home.clone();
+    service.hosts.wsl_home = Arc::new(move |_| Some((found.clone(), "/home/dev".to_owned())));
+    service.hosts.wsl_variables = Arc::new(|_, names| {
+        assert!(names.contains(&"CLAUDE_CONFIG_DIR"));
+        [("CLAUDE_CONFIG_DIR".to_owned(), "/home/dev/alt".to_owned())].into()
+    });
+
+    let (skills, _) = scan(
+        &service,
+        json!({"agentKind": "claude", "wslDistro": "Ubuntu"}),
+    );
+
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0]["name"], "moved");
+}

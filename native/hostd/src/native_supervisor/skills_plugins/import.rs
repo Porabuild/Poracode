@@ -67,7 +67,7 @@ impl SkillsPluginsService {
         let external = elsewhere
             .as_ref()
             .unwrap_or(&environment)
-            .roots(None, self.hosts.variable.as_ref())
+            .roots(None, self.hosts.variable.as_ref(), &self.skill_profiles())
             .iter()
             .find(|root| SkillEntry::find(&source, &root.folder.path).is_some())
             .is_some_and(|root| root.origin == Origin::External);

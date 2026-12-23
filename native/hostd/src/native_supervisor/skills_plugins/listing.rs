@@ -20,7 +20,8 @@ impl SkillsPluginsService {
     pub(super) fn scan_skills_rpc(&self, params: &Value) -> Result<Value, String> {
         let agent_kind = params["agentKind"].as_str();
         let environment = self.environment(params)?;
-        let mut roots = environment.roots(agent_kind, self.hosts.variable.as_ref());
+        let profiles = self.skill_profiles();
+        let mut roots = environment.roots(agent_kind, self.hosts.variable.as_ref(), &profiles);
         roots.extend(self.bundled_skills_dir().map(LocatedRoot::bundled));
         let recorded = self.read_disabled_skill_paths();
         let support = agent_kind.and_then(skill_support);
