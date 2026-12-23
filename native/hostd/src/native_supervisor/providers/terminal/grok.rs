@@ -1,8 +1,8 @@
 use super::super::grok_acp::{AUTOMATION_RULES, fast_model};
 use super::session::{entries, is_uuid};
 use super::{
-    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider,
-    TerminalSession, TerminalStatus, status::progress_or_spinner,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, TerminalArgv, TerminalLaunchRequest,
+    TerminalProvider, TerminalSession, TerminalStatus, WslMcp, status::progress_or_spinner,
 };
 use regex::Regex;
 use std::sync::LazyLock;
@@ -15,6 +15,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::None,
     status: TerminalStatus {
         osc: Some(progress_or_spinner),
         // Grok draws its progress only in terminals it recognizes.

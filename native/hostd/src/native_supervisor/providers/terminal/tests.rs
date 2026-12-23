@@ -11,6 +11,8 @@ use super::{
     Distro, HookCommand, SessionIds, SessionScope, TerminalArgv, TerminalAttach,
     TerminalLaunchRequest, TerminalSession, is_session_id, terminal_provider,
 };
+use crate::native_supervisor::user_mcp::{UserMcpServer, UserMcpTransport};
+use crate::native_supervisor::wsl_launch::WslTarget;
 
 fn scope_at(home: &Path) -> SessionScope {
     let home = home.to_string_lossy().into_owned();
@@ -642,6 +644,7 @@ fn file_configured_clis_get_the_servers_in_their_own_shape() {
             env: &BTreeMap::new(),
             config: &Value::Null,
             hooks: None,
+            wsl: None,
         })
         .expect("MCP launch");
         assert_eq!(args[0], flag, "{provider}");
@@ -867,6 +870,7 @@ fn claude_hooks_and_session_flags_share_one_settings_file() {
         env: &BTreeMap::new(),
         config: &config,
         hooks: Some(&hooks),
+        wsl: None,
     })
     .expect("attach");
     assert_eq!(args[0], "--settings");
@@ -896,6 +900,7 @@ fn gemini_reads_hooks_and_servers_from_a_private_settings_file() {
         env: &BTreeMap::new(),
         config: &Value::Null,
         hooks: Some(&hooks),
+        wsl: None,
     })
     .expect("attach");
     assert!(args.is_empty());
@@ -995,6 +1000,7 @@ fn a_session_stored_inside_a_distribution_is_claimed_by_its_linux_project() {
         env: Default::default(),
         wsl: true,
         distro: Some(Distro {
+            name: "Ubuntu".to_owned(),
             root: root.path().to_owned(),
             home: "/home/me".to_owned(),
         }),
@@ -1008,4 +1014,103 @@ fn a_session_stored_inside_a_distribution_is_claimed_by_its_linux_project() {
         .filter_map(|session| (store.claim)(&scope, session))
         .collect();
     assert_eq!(claimed, [id]);
+}
+
+#[test]
+fn a_distribution_launch_keeps_its_agent_from_opening_a_browser_there() {
+    let added = |provider: &str| {
+        let mut env = std::collections::BTreeMap::new();
+        terminal_provider(provider)
+            .expect("provider")
+            .add_wsl_defaults(&mut env);
+        env.into_iter().collect::<Vec<_>>()
+    };
+    let pair = |key: &str, value: &str| vec![(key.to_owned(), value.to_owned())];
+    assert_eq!(added("fx"), pair("FX_NO_OPEN_BROWSER", "1"));
+    for provider in [
+        "antigravity",
+        "claude",
+        "codex",
+        "commandcode",
+        "copilot",
+        "devin",
+        "gemini",
+        "grok",
+        "kimi",
+        "muse",
+        "opencode",
+        "qoder",
+        "qwen",
+    ] {
+        assert_eq!(added(provider), pair("BROWSER", "/bin/true"), "{provider}");
+    }
+    assert!(added("pi").is_empty());
+    let mut chosen = std::collections::BTreeMap::from([("BROWSER".to_owned(), "mine".to_owned())]);
+    terminal_provider("claude")
+        .expect("claude")
+        .add_wsl_defaults(&mut chosen);
+    assert_eq!(chosen["BROWSER"], "mine");
+}
+
+/// A stdio server as the relay leaves it: a Windows program with its
+/// configuration in a private file.
+fn relayed_server() -> UserMcpServer {
+    UserMcpServer {
+        id: "poracode".to_owned(),
+        name: "poracode".to_owned(),
+        timeout_ms: 5_000,
+        approval_mode: None,
+        disabled_tools: Vec::new(),
+        transport: UserMcpTransport::Stdio {
+            command: "/mnt/c/relay.exe".to_owned(),
+            args: vec![
+                "--launch-file".to_owned(),
+                r"C:\private\mcp.json".to_owned(),
+            ],
+            env: BTreeMap::new(),
+            cwd: None,
+        },
+    }
+}
+
+fn attach_in_missing_distro(provider: &str) -> (Vec<String>, BTreeMap<String, String>) {
+    let wsl = WslTarget {
+        distro: "PoracodeMissing".to_owned(),
+        cwd: "/home/test".to_owned(),
+    };
+    let connect = terminal_provider(provider)
+        .and_then(|terminal| terminal.attach)
+        .expect("attach");
+    connect(TerminalAttach {
+        builtins: &[],
+        users: &mut vec![relayed_server()],
+        files: &mut Vec::new(),
+        command: provider,
+        cwd: ".",
+        env: &BTreeMap::new(),
+        config: &Value::Null,
+        hooks: None,
+        wsl: Some(&wsl),
+    })
+    .expect("the terminal still starts")
+}
+
+#[test]
+fn codex_in_a_distribution_takes_relayed_servers_as_they_are() {
+    let (args, env) = attach_in_missing_distro("codex");
+    let joined = args.join(" ");
+    assert!(
+        joined.contains(r#".command="/mnt/c/relay.exe""#),
+        "{joined}"
+    );
+    assert!(joined.contains(r#""--launch-file""#), "{joined}");
+    // Not wrapped in a second relay on the host's side.
+    assert!(!joined.contains("PORACODE_MCP"), "{joined}");
+    assert!(env.is_empty(), "{env:?}");
+}
+
+#[test]
+fn a_distribution_that_cannot_be_asked_does_not_stop_a_muse_terminal() {
+    let (args, env) = attach_in_missing_distro("muse");
+    assert!(args.is_empty() && env.is_empty(), "{args:?}");
 }

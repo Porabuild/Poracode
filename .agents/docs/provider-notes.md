@@ -705,6 +705,10 @@ and a watcher on `~/.fx/sessions/v2` re-runs discovery when the first prompt is
 sent later. Terminal and Chat share sessions (`fx --resume <id>` and ACP
 `session/load`); `fx: saved session not found.` marks a stale ref. fx accepts
 `--resume <id>` only as the last arguments, so launch flags go before it.
+Inside WSL the listing runs in the distribution, in the project directory, and
+terminal launches carry `FX_NO_OPEN_BROWSER=1`. Other agents' WSL terminals get
+`BROWSER=/bin/true` for the same reason: a sign-in prints its address instead
+of opening a browser there (`TerminalProvider::wsl_defaults`).
 
 fx's ACP inventory puts a `provider` select ahead of `model`, both in the
 `model` category. fx's `config_options` hook (`providers/fx_acp.rs`) drops

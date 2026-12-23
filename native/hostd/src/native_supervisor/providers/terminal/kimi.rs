@@ -1,9 +1,10 @@
 use super::super::kimi_trust::trust_folder;
 use super::session::{entries_at_depth, name, read_text_prefix};
 use super::{
-    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
-    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule,
-    status::approval, status::idle, status::reply, status::rule, status::working,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, SessionScope, SessionStore,
+    StoredSession, TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession,
+    TerminalStatus, WslMcp, status::StatusRule, status::approval, status::idle, status::reply,
+    status::rule, status::working,
 };
 use regex::Regex;
 use std::sync::LazyLock;
@@ -16,6 +17,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::None,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE

@@ -1759,6 +1759,24 @@ fn terminal_mcp_is_bound_to_the_provider_and_removed_on_exit() {
         )
         .expect("terminal MCP")
     };
+    // Relay configurations staged before the launch live as long as it does,
+    // whether or not the provider attaches anything itself.
+    let staged = super::super::private_mcp::PrivateMcpFile::stage(b"relay").expect("staged");
+    let path = staged.path().to_owned();
+    let prepared = TerminalMcpLaunch::prepare(
+        "opencode",
+        "no-such-cli",
+        (".", &BTreeMap::new()),
+        &Value::Null,
+        None,
+        LaunchMcp {
+            files: vec![staged],
+            ..LaunchMcp::default()
+        },
+    )
+    .expect("terminal MCP");
+    assert!(path.exists() && prepared.files.len() == 1);
+    drop(prepared);
     let codex = prepare("codex");
     let codex_path = codex
         .files
@@ -4055,4 +4073,110 @@ fn saved_memory_reaches_the_first_prompt_once_and_stays_out_of_the_transcript() 
         h.backend.latest_handle().calls().as_slice(),
         [RecordedCall::StartTurn { prompt, .. }] if prompt == "hello"
     ));
+}
+
+#[test]
+fn a_wsl_terminal_takes_servers_where_its_provider_declares_so() {
+    use super::super::providers::{WslMcp, terminal_provider};
+
+    // Every provider that registers servers itself takes them in WSL too.
+    for (id, takes) in [
+        ("claude", WslMcp::Relayed),
+        ("codex", WslMcp::AllRelayed),
+        ("commandcode", WslMcp::Relayed),
+        ("copilot", WslMcp::Relayed),
+        ("gemini", WslMcp::Relayed),
+        ("muse", WslMcp::Relayed),
+        ("opencode", WslMcp::Relayed),
+        ("pi", WslMcp::Relayed),
+        ("qoder", WslMcp::Relayed),
+        ("qwen", WslMcp::Relayed),
+        ("antigravity", WslMcp::None),
+        ("devin", WslMcp::None),
+        ("fx", WslMcp::None),
+        ("grok", WslMcp::None),
+        ("kimi", WslMcp::None),
+    ] {
+        let terminal = terminal_provider(id).expect("provider");
+        assert_eq!(terminal.wsl_mcp, takes, "{id}");
+        assert_eq!(
+            terminal.wsl_mcp != WslMcp::None,
+            terminal.attach.is_some() || terminal.prepare.is_some(),
+            "{id}"
+        );
+    }
+    let scope =
+        |wsl, in_distro, takes| launch_scope(wsl, in_distro, takes, RuntimeLane::Acp, "any");
+    let relayed = if cfg!(windows) {
+        McpScope::WslRelay
+    } else {
+        McpScope::WslUnsupported
+    };
+    assert!(scope(false, false, Some(WslMcp::Relayed)) == McpScope::Local);
+    assert!(scope(true, true, Some(WslMcp::Relayed)) == relayed);
+    assert!(scope(true, true, Some(WslMcp::AllRelayed)) == relayed);
+    assert!(scope(true, false, Some(WslMcp::Relayed)) == McpScope::WslUnsupported);
+    assert!(scope(true, true, Some(WslMcp::None)) == McpScope::WslUnsupported);
+}
+
+#[test]
+fn a_terminal_whose_relay_fails_starts_and_names_the_servers_it_lacks() {
+    let builtin = McpServer::Http {
+        name: "poracode".to_owned(),
+        url: "http://127.0.0.1:1234/mcp".to_owned(),
+        headers: vec![poracode_supervisor::acp_client::HttpHeader {
+            name: "Authorization".to_owned(),
+            value: "Bearer fixture-private".to_owned(),
+        }],
+    };
+    let docs = McpServer::Stdio {
+        name: "docs".to_owned(),
+        command: "docs-server".to_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+    };
+    let mut mcp = LaunchMcp {
+        builtins: vec![builtin],
+        users: vec![super::super::user_mcp::UserMcpServer::from_builtin(&docs)],
+        ..LaunchMcp::default()
+    };
+    mcp.relay_into_wsl(
+        "PoracodeMissing",
+        "/home/test",
+        false,
+        "claude",
+        "terminal session",
+    );
+    assert!(mcp.builtins.is_empty() && mcp.users.is_empty() && mcp.files.is_empty());
+    let warning = mcp.warning.expect("warning");
+    assert!(
+        warning.starts_with(
+            "claude cannot reach MCP servers from inside WSL, so this terminal session started \
+             without them: poracode, docs."
+        ),
+        "{warning}"
+    );
+    assert!(!warning.contains("fixture-private"), "{warning}");
+}
+
+#[test]
+fn relayed_built_in_servers_that_run_without_asking_still_do() {
+    let builtin = |name: &str| McpServer::Http {
+        name: name.to_owned(),
+        url: "http://127.0.0.1:1234/mcp".to_owned(),
+        headers: Vec::new(),
+    };
+    let builtins = [builtin("crossagents"), builtin("poracode")];
+    let mut relayed: Vec<_> = builtins
+        .iter()
+        .chain([&builtin("crossagents-of-the-user")])
+        .map(super::super::user_mcp::UserMcpServer::from_builtin)
+        .collect();
+    keep_builtins_approved(&mut relayed, &builtins);
+    let approved: Vec<_> = relayed
+        .iter()
+        .filter(|server| server.approval_mode.is_some())
+        .map(|server| server.name.as_str())
+        .collect();
+    assert_eq!(approved, ["crossagents"]);
 }
