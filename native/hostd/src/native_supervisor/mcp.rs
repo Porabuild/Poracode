@@ -11,7 +11,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -73,15 +73,122 @@ struct ActiveOAuthFlow {
     grant: Arc<Grant>,
     port: u16,
     shutdown: Arc<AtomicBool>,
-    callback_rx: Mutex<Option<mpsc::Receiver<Result<String, String>>>>,
+    /// Set by whichever delivery of the redirect spends the code.
+    exchanging: AtomicBool,
+    outcome: Mutex<Option<Result<(), String>>>,
+    settled: Condvar,
     listener_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl ActiveOAuthFlow {
     fn cancel(&self) {
         self.shutdown.store(true, Ordering::Release);
+        self.settle(Err("Sign-in was canceled.".to_owned()));
         // Wake blocking accept() on the loopback listener.
         let _ = TcpStream::connect(("127.0.0.1", self.port));
+    }
+
+    /// Acts on this flow's redirect as soon as it arrives, waited for or not.
+    fn accept(&self, result: Result<String, String>, credentials: &CredentialFile) {
+        if !self.exchanging.swap(true, Ordering::AcqRel) {
+            let outcome = result.and_then(|code| credentials.exchange(self, &code));
+            self.settle(outcome);
+        }
+    }
+
+    /// The first outcome stands.
+    fn settle(&self, outcome: Result<(), String>) {
+        self.outcome
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_or_insert(outcome);
+        self.settled.notify_all();
+    }
+
+    fn wait(&self, timeout: Duration) -> Result<(), String> {
+        let slot = self.outcome.lock().unwrap_or_else(|p| p.into_inner());
+        let (slot, _) = self
+            .settled
+            .wait_timeout_while(slot, timeout, |outcome| outcome.is_none())
+            .unwrap_or_else(|p| p.into_inner());
+        slot.clone()
+            .unwrap_or_else(|| Err("Sign-in timed out.".to_owned()))
+    }
+}
+
+/// What saving a sign-in needs, for threads that outlive the caller.
+#[derive(Clone)]
+struct CredentialFile {
+    base_dir: PathBuf,
+    secrets: Arc<SecretKeyring>,
+    lock: Arc<Mutex<()>>,
+}
+
+impl CredentialFile {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Callers hold the lock.
+    fn read(&self) -> OAuthStore {
+        let store = OAuthStore::read(&self.base_dir, &self.secrets);
+        if store.has_plaintext()
+            && let Err(error) = self.write(&store)
+        {
+            eprintln!("[hostd] saved MCP sign-ins could not be encrypted: {error}");
+        }
+        store
+    }
+
+    fn write(&self, store: &OAuthStore) -> Result<(), String> {
+        store.write(&self.base_dir, &self.secrets)
+    }
+
+    /// Trades the code for tokens and saves them. Nothing is saved otherwise,
+    /// nor for a flow cancelled meanwhile.
+    fn exchange(&self, flow: &ActiveOAuthFlow, code: &str) -> Result<(), String> {
+        let grant = &flow.grant;
+        let tokens = match grant.discovery.exchange(
+            &grant.client,
+            code,
+            &grant.code_verifier,
+            &grant.redirect_uri,
+        ) {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                if error.client_rejected {
+                    let _lock = self.lock();
+                    let mut store = self.read();
+                    store.remove(&flow.credential_key);
+                    self.write(&store)?;
+                }
+                return Err(error.message);
+            }
+        };
+        let now = now_ms();
+        let entry = TokenEntry {
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            token_endpoint: Some(grant.discovery.token_endpoint()?.to_string()),
+            client_id: Some(grant.client.id.clone()),
+            client_secret: grant.client.secret.clone(),
+            client_auth_method: grant.client.auth_method.clone(),
+            client_information: Some(grant.client_information.clone()),
+            issuer: Some(grant.discovery.issuer.clone()),
+            resource: grant.discovery.resource.clone(),
+            scope: tokens.scope,
+            expires_at_ms: tokens
+                .expires_in
+                .map(|seconds| now.saturating_add(u128::from(seconds) * 1000)),
+            saved_at_ms: now,
+        };
+        let _lock = self.lock();
+        if flow.shutdown.load(Ordering::Acquire) {
+            return Err("Sign-in was canceled.".to_owned());
+        }
+        let mut store = self.read();
+        store.insert(&flow.credential_key, entry);
+        self.write(&store)
     }
 }
 
@@ -153,7 +260,7 @@ pub struct McpService {
     http_agent: ureq::Agent,
     oauth_flows: Mutex<HashMap<String, Arc<ActiveOAuthFlow>>>,
     oauth_by_key: Mutex<HashMap<String, String>>,
-    oauth_store_lock: Mutex<()>,
+    oauth_store_lock: Arc<Mutex<()>>,
     oauth_relay: oauth_relay::OAuthRelay,
     oauth_refresh: Mutex<HashMap<String, Weak<Mutex<Option<bool>>>>>,
     auth_active: Mutex<HashMap<String, ActiveAuthOp>>,
@@ -188,7 +295,7 @@ impl McpService {
             http_agent,
             oauth_flows: Mutex::new(HashMap::new()),
             oauth_by_key: Mutex::new(HashMap::new()),
-            oauth_store_lock: Mutex::new(()),
+            oauth_store_lock: Default::default(),
             oauth_relay: Default::default(),
             oauth_refresh: Mutex::new(HashMap::new()),
             auth_active: Mutex::new(HashMap::new()),
@@ -640,24 +747,25 @@ impl McpService {
         });
 
         let flow_id = Uuid::new_v4().to_string();
-        let (tx, rx) = mpsc::channel();
-        let flow_shutdown = Arc::new(AtomicBool::new(false));
-        let thread_shutdown = Arc::clone(&flow_shutdown);
-        let thread_grant = Arc::clone(&grant);
-        let handle = thread::spawn(move || {
-            run_oauth_callback_listener(listener, &thread_grant, tx, thread_shutdown);
-        });
-
         let flow = Arc::new(ActiveOAuthFlow {
             flow_id: flow_id.clone(),
             server_url: server_url.to_owned(),
             credential_key: key.clone(),
             grant,
             port,
-            shutdown: flow_shutdown,
-            callback_rx: Mutex::new(Some(rx)),
-            listener_thread: Mutex::new(Some(handle)),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            exchanging: AtomicBool::new(false),
+            outcome: Mutex::new(None),
+            settled: Condvar::new(),
+            listener_thread: Mutex::new(None),
         });
+        let (listening, credentials) = (Arc::clone(&flow), self.credential_file());
+        let handle = thread::spawn(move || {
+            run_oauth_callback_listener(listener, &listening, &credentials);
+        });
+        if let Ok(mut thread) = flow.listener_thread.lock() {
+            *thread = Some(handle);
+        }
 
         if let Ok(mut flows) = self.oauth_flows.lock() {
             flows.insert(flow_id.clone(), Arc::clone(&flow));
@@ -728,8 +836,9 @@ impl McpService {
             .and_then(|m| m.get(flow_id).cloned())
             .ok_or_else(|| "The sign-in flow is no longer active.".to_owned())?;
 
-        // Direct callback override when desktop passes the redirect URL directly
-        let code_result = if let Some(cb) = params.get("callback").filter(|v| !v.is_null()) {
+        // The redirect URL, pasted by someone whose browser could not reach
+        // the listener.
+        if let Some(cb) = params.get("callback").filter(|v| !v.is_null()) {
             let cb_url = cb["url"].as_str().unwrap_or("");
             let cb_server = cb["serverUrl"].as_str().unwrap_or("");
             // A callback that is not this flow's leaves the flow waiting.
@@ -742,19 +851,9 @@ impl McpService {
                     "message": "The callback does not match this sign-in flow.",
                 }));
             };
-            result
-        } else {
-            let rx = flow
-                .callback_rx
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-                .ok_or_else(|| "OAuth wait already consumed.".to_owned())?;
-            match rx.recv_timeout(Duration::from_secs(OAUTH_FLOW_TIMEOUT_SECS)) {
-                Ok(res) => res,
-                Err(_) => Err("Sign-in timed out.".to_owned()),
-            }
-        };
+            flow.accept(result, &self.credential_file());
+        }
+        let outcome = flow.wait(Duration::from_secs(OAUTH_FLOW_TIMEOUT_SECS));
 
         flow.cancel();
         if let Ok(mut th) = flow.listener_thread.lock()
@@ -764,7 +863,7 @@ impl McpService {
         }
         self.remove_flow(&flow.flow_id, &flow.credential_key);
 
-        match code_result.and_then(|code| self.exchange_oauth_code(&flow, &code)) {
+        match outcome {
             Ok(()) => Ok(json!({ "status": "authorized" })),
             Err(msg) => Ok(json!({ "status": "error", "message": msg })),
         }
@@ -1039,49 +1138,6 @@ impl McpService {
         }
     }
 
-    /// Trades the code for tokens and saves them. Nothing is saved otherwise.
-    fn exchange_oauth_code(&self, flow: &ActiveOAuthFlow, code: &str) -> Result<(), String> {
-        let grant = &flow.grant;
-        let tokens = match grant.discovery.exchange(
-            &grant.client,
-            code,
-            &grant.code_verifier,
-            &grant.redirect_uri,
-        ) {
-            Ok(tokens) => tokens,
-            Err(error) => {
-                if error.client_rejected {
-                    let _lock = self
-                        .oauth_store_lock
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    let mut store = self.read_oauth_store();
-                    store.remove(&flow.credential_key);
-                    self.write_oauth_store(&store)?;
-                }
-                return Err(error.message);
-            }
-        };
-        let now = now_ms();
-        let entry = TokenEntry {
-            access_token: tokens.access_token,
-            refresh_token: tokens.refresh_token,
-            token_endpoint: Some(grant.discovery.token_endpoint()?.to_string()),
-            client_id: Some(grant.client.id.clone()),
-            client_secret: grant.client.secret.clone(),
-            client_auth_method: grant.client.auth_method.clone(),
-            client_information: Some(grant.client_information.clone()),
-            issuer: Some(grant.discovery.issuer.clone()),
-            resource: grant.discovery.resource.clone(),
-            scope: tokens.scope,
-            expires_at_ms: tokens
-                .expires_in
-                .map(|seconds| now.saturating_add(u128::from(seconds) * 1000)),
-            saved_at_ms: now,
-        };
-        self.save_oauth_entry(&flow.credential_key, entry)
-    }
-
     fn cancel_flow_for_key(&self, key: &str) {
         // Whoever signs in next is not the account the relay served.
         self.oauth_relay.invalidate(key);
@@ -1112,21 +1168,24 @@ impl McpService {
         }
     }
 
+    fn credential_file(&self) -> CredentialFile {
+        CredentialFile {
+            base_dir: self.base_dir.clone(),
+            secrets: Arc::clone(&self.secrets),
+            lock: Arc::clone(&self.oauth_store_lock),
+        }
+    }
+
     /// Callers hold `oauth_store_lock`.
     fn read_oauth_store(&self) -> OAuthStore {
-        let store = OAuthStore::read(&self.base_dir, &self.secrets);
-        if store.has_plaintext()
-            && let Err(error) = self.write_oauth_store(&store)
-        {
-            eprintln!("[hostd] saved MCP sign-ins could not be encrypted: {error}");
-        }
-        store
+        self.credential_file().read()
     }
 
     fn write_oauth_store(&self, store: &OAuthStore) -> Result<(), String> {
-        store.write(&self.base_dir, &self.secrets)
+        self.credential_file().write(store)
     }
 
+    #[cfg(test)]
     fn save_oauth_entry(&self, key: &str, entry: TokenEntry) -> Result<(), String> {
         let _lock = self
             .oauth_store_lock
@@ -1690,10 +1749,10 @@ impl McpService {
 
 fn run_oauth_callback_listener(
     listener: TcpListener,
-    grant: &Grant,
-    tx: mpsc::Sender<Result<String, String>>,
-    shutdown: Arc<AtomicBool>,
+    flow: &ActiveOAuthFlow,
+    credentials: &CredentialFile,
 ) {
+    let shutdown = &flow.shutdown;
     while !shutdown.load(Ordering::Acquire) {
         let Ok((mut stream, _)) = listener.accept() else {
             break;
@@ -1716,7 +1775,7 @@ fn run_oauth_callback_listener(
             continue;
         }
         let full = format!("http://127.0.0.1{path_query}");
-        let result = grant.callback(&full);
+        let result = flow.grant.callback(&full);
         let (status_line, html) = if matches!(result, Some(Ok(_))) {
             (
                 "HTTP/1.1 200 OK",
@@ -1738,7 +1797,7 @@ fn run_oauth_callback_listener(
         let Some(result) = result else {
             continue;
         };
-        let _ = tx.send(result);
+        flow.accept(result, credentials);
         break;
     }
 }
