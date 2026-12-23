@@ -159,6 +159,12 @@ refused, and tells the caller how to continue for other operations.
 `open_thread` and `notify_user` go to the desktop window and report `opened` or
 `delivered` as false when no desktop confirms.
 
+The device tools act on the calling thread's own lease in the host's device
+workspace (`device_workspace/agent.rs`), so busy, limit and expiry rules match a
+client's. They need a session token bound to the thread and the Devices plugin
+on. The lease ends with its thread, with the host, or after a lifetime without
+use. No tool folds a device: the Rust host has no fold input.
+
 Window placement, pane focus, and local draft editing are client actions.
 
 Telemetry consent (`privacy` in shared settings) is deliberately user-only:
@@ -172,13 +178,9 @@ controls live in Settings → Privacy and the first-run choice (see
 These tools are not registered until the host command behind them works. A tool
 that reports success for an action the host does not perform is worse than none.
 Keep them out of the bundled skills and `BUILT_IN_MCP_SERVER_TOOL_NAMES` too.
-The Devices plugin's in-app description still says agents can control devices;
-rewording or porting the tools is open.
 
 - `manage_provider_hooks`: the host cannot install or remove CLI hook plugins;
   the commands report them as unsupported.
-- `list_devices`, `open_device`, `inspect_device`, `control_device` and
-  `screenshot_device`: the host has no agent-owned device lease.
 - `thread_transfer`: needs the desktop client's paired connections.
 - `handoff_thread`: the handoff strategy and context formatting are not ported.
 - `project_action`: the host has no saved-script run service.

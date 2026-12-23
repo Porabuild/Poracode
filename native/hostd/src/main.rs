@@ -1961,6 +1961,17 @@ fn build_scrollback_with_execd_acks(
     }
 }
 
+/// What the host around the app tools has: the data root its device leases and
+/// identity are kept in, its client sessions, and the desktop, if any.
+struct AppControlsHost<'a> {
+    root: &'a Path,
+    auth: &'a Arc<AuthStore>,
+    desktop: Option<(
+        &'a Arc<NativeRequestManager>,
+        &'a Arc<EmbeddedServiceSupport>,
+    )>,
+}
+
 fn build_app_controls(
     native: &Arc<NativeSupervisor>,
     db: &Arc<EmbeddedDb>,
@@ -1968,7 +1979,7 @@ fn build_app_controls(
     settings: &Arc<SettingsAuthority>,
     app_version: &str,
     durable: &Arc<DurableServices>,
-    desktop: Option<(&Arc<NativeRequestManager>, &Arc<EmbeddedServiceSupport>)>,
+    host: AppControlsHost<'_>,
 ) -> Arc<poracode_hostd::app_controls::AppControlsMcpServer> {
     let token = format!(
         "{}{}",
@@ -1984,8 +1995,9 @@ fn build_app_controls(
         None,
     )
     .with_native_supervisor(Arc::clone(native))
-    .with_durable(durable);
-    Arc::new(match desktop {
+    .with_durable(durable)
+    .with_host_root(host.root.to_path_buf(), Arc::clone(host.auth));
+    Arc::new(match host.desktop {
         Some((requests, support)) => server.with_desktop(requests, support),
         None => server,
     })
@@ -2597,7 +2609,11 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             &settings,
             &app_controls_version,
             &durable,
-            None,
+            AppControlsHost {
+                root: &root,
+                auth: &auth,
+                desktop: None,
+            },
         ));
     }
     let has_supervisor_bridge = supervisor_attachment.is_some();
@@ -3755,7 +3771,11 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &settings,
         &app_version,
         &durable,
-        Some((&native_requests, &support)),
+        AppControlsHost {
+            root: &root,
+            auth: &auth,
+            desktop: Some((&native_requests, &support)),
+        },
     );
     native_supervisor.set_app_controls(build_app_controls(
         &native_supervisor,
@@ -3764,7 +3784,11 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &settings,
         &app_version,
         &durable,
-        Some((&native_requests, &support)),
+        AppControlsHost {
+            root: &root,
+            auth: &auth,
+            desktop: Some((&native_requests, &support)),
+        },
     ));
     let hook_secret_env = non_empty_env(HOOK_SECRET_ENV);
     let (hook_secret, _) = resolve_hook_secret(

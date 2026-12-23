@@ -242,6 +242,9 @@ impl AppControlsMcpServer {
         if let Some(result) = self.desktop_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.device_tool(name, args, identity) {
+            return result;
+        }
         if let Some(result) = self.schedule_tool(name, args, identity) {
             return result;
         }
@@ -359,7 +362,7 @@ const INLINE_SCHEMA_MATCHES: usize = 5;
 const ERROR_SCHEMA_CHARS: usize = 1_500;
 
 /// Domains in the order the index lists them.
-pub(super) const DISCOVERY_DOMAINS: [&str; 15] = [
+pub(super) const DISCOVERY_DOMAINS: [&str; 16] = [
     "threads",
     "terminals",
     "projects",
@@ -375,6 +378,7 @@ pub(super) const DISCOVERY_DOMAINS: [&str; 15] = [
     "settings",
     "memory",
     "experiments",
+    "devices",
 ];
 
 fn discovery_row(spec: &ToolSpec) -> Value {

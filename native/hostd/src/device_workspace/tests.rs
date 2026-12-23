@@ -443,6 +443,7 @@ fn read_only_session_can_view_but_not_control_preview() {
 
 #[test]
 fn native_device_lifecycle_fold_stripping_and_preview_ticket() {
+    let _frames = FRAME_TESTS.lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().expect("tempdir");
     let preview_srv = MockPreviewServer::start();
     let auth = AuthStore::open(&dir.path().join("auth.json"));

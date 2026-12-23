@@ -173,6 +173,20 @@ pub(super) fn serve_mcp_connection(
     let _ = stream.flush();
 }
 
+/// A device screenshot goes back as an image the model can see, not as base64
+/// text.
+fn tool_content(operation: &str, mut result: Value) -> Value {
+    let image = (operation == "screenshot_device")
+        .then(|| result.as_object_mut())
+        .flatten()
+        .and_then(|frame| Some((frame.remove("base64")?, frame.remove("mimeType")?)));
+    let mut content = vec![json!({ "type": "text", "text": result.to_string() })];
+    if let Some((data, mime_type)) = image {
+        content.push(json!({ "type": "image", "data": data, "mimeType": mime_type }));
+    }
+    Value::Array(content)
+}
+
 pub(super) fn tool_error_reply(id: Value, message: &str) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -478,16 +492,20 @@ impl AppControlsMcpServer {
                     return Some(tool_error_reply(id, &format!("Unknown tool: {name}")));
                 }
                 match self.dispatch_tool(name, &args, identity) {
-                    Ok(result) => Some(json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "content": [{
-                                "type": "text",
-                                "text": result.to_string(),
-                            }]
-                        }
-                    })),
+                    Ok(result) => {
+                        // A gateway call answers as the operation it ran.
+                        let operation = match name {
+                            "poracode_read" | "poracode_run" => {
+                                args["operation"].as_str().unwrap_or(name)
+                            }
+                            _ => name,
+                        };
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "content": tool_content(operation, result) },
+                        }))
+                    }
                     Err(err) => Some(tool_error_reply(id, &err)),
                 }
             }
