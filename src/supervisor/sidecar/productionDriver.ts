@@ -359,6 +359,12 @@ export function createProductionSidecarDriver(
 
       let handle: StructuredSessionHandle | undefined;
       try {
+        // A desktop-started host has the launcher's bare PATH; the SDK adapters
+        // read the user's shell environment from this cache.
+        if (!wslLocation) {
+          const { primeProjectShellEnv } = await import("../agents/base/processRuntime");
+          await primeProjectShellEnv(request.cwd);
+        }
         handle = await factory({
           threadId: request.threadId,
           projectLocation: wslLocation

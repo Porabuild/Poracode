@@ -14,6 +14,13 @@ import { runSidecarLoop, SIDECAR_PROTOCOL_VERSION, type SidecarEvent } from "./s
 const mockSdk = vi.hoisted(() => ({ query: vi.fn<(input: unknown) => Query>() }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: mockSdk.query }));
 vi.mock("../agents/binaryResolver", () => ({ resolveAgentBinaryPath: () => "/fixture/claude" }));
+// A real probe would start the user's login shell.
+vi.mock("../agents/base/processRuntime", async () => ({
+  ...(await vi.importActual<typeof import("../agents/base/processRuntime")>(
+    "../agents/base/processRuntime",
+  )),
+  primeProjectShellEnv: async () => undefined,
+}));
 vi.mock("../agents/base", async () => ({
   ...(await vi.importActual<typeof import("../agents/base")>("../agents/base")),
   getProjectShellEnv: () => ({}),

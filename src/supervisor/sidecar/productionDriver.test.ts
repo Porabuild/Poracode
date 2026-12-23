@@ -23,6 +23,10 @@ type SessionFactoryFn = (input: CreateStructuredSessionInput) => Promise<Structu
 
 const claudeCreateStructuredSession = vi.fn<SessionFactoryFn>();
 const cursorCreateGrokSdkSession = vi.fn<SessionFactoryFn>();
+const primeProjectShellEnv = vi.fn<(cwd: string) => Promise<undefined>>();
+
+// A real probe would start the user's login shell.
+vi.mock("@/supervisor/agents/base/processRuntime", () => ({ primeProjectShellEnv }));
 
 vi.mock("@/supervisor/agents/claude/sdkSession", () => ({
   ClaudeSdkSession: {
@@ -843,6 +847,28 @@ describe("createProductionSidecarDriver", () => {
     });
     harness.close();
     await harness.loop;
+  });
+
+  it("reads the project's shell environment before starting the provider", async () => {
+    const order: string[] = [];
+    primeProjectShellEnv.mockImplementationOnce(async (cwd) => {
+      order.push(cwd);
+      return undefined;
+    });
+    claudeCreateStructuredSession.mockImplementationOnce(async () => {
+      order.push("provider");
+      return makeFakeHandle().handle;
+    });
+    const driver = createProductionSidecarDriver();
+    await driver.startSession({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work/project",
+    });
+    expect(order).toEqual(["/work/project", "provider"]);
+    await driver.shutdown?.();
   });
 
   it("reports a session's slash commands when they change", async () => {
