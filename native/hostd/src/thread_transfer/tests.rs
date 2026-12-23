@@ -687,3 +687,18 @@ fn a_moved_worktree_goes_where_the_target_project_keeps_them() {
     let path = std::path::PathBuf::from(result["worktreePath"].as_str().expect("worktree"));
     assert!(path.starts_with(&trees), "{path:?}");
 }
+
+#[test]
+fn staging_left_by_exited_hosts_is_removed_on_first_use() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let parent = dir.path().join("cache").join("thread-transfers");
+    // No platform hands out this process id.
+    let dead = parent.join("2147483646-gone").join("exports");
+    let live = parent.join(format!("{}-other", std::process::id()));
+    fs::create_dir_all(&dead).expect("dead");
+    fs::create_dir_all(&live).expect("live");
+    fs::write(dead.join("package.bin"), b"transcript").expect("package");
+    let _ = manager_for(dir.path());
+    assert!(!parent.join("2147483646-gone").exists());
+    assert!(live.exists());
+}

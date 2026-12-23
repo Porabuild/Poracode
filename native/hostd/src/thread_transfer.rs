@@ -47,9 +47,63 @@ fn manager_for(base_dir: &Path) -> Arc<Mutex<TransferState>> {
     let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
     Arc::clone(guard.entry(key).or_insert_with(|| {
         let root_parent = base_dir.join("cache").join("thread-transfers");
+        remove_orphaned_staging(&root_parent);
         let root = root_parent.join(format!("{}-{}", std::process::id(), Uuid::new_v4()));
         Arc::new(Mutex::new(TransferState::new(root)))
     }))
+}
+
+/// Each process stages under its own `<pid>-<id>` folder, so those of exited
+/// processes hold packages nothing can finish or expire.
+fn remove_orphaned_staging(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let owner = name
+            .to_str()
+            .and_then(|name| name.split('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .filter(|pid| *pid > 0);
+        if owner.is_some_and(process_alive) {
+            continue;
+        }
+        let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => fs::remove_dir_all(entry.path()),
+            _ => fs::remove_file(entry.path()),
+        };
+        if let Err(error) = removed {
+            eprintln!("poracode-hostd: could not remove a stale transfer: {error}");
+        }
+    }
+}
+
+/// A process this one may not inspect still counts as running.
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 only probes existence and permission.
+    unsafe { libc::kill(pid, 0) == 0 }
+    || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: a successful handle is closed right here and never shared.
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(handle) => {
+            // SAFETY: `handle` was just opened and is closed exactly once.
+            let _ = unsafe { CloseHandle(handle) };
+            true
+        }
+        Err(error) => error.code() == E_ACCESSDENIED,
+    }
 }
 
 #[derive(Clone)]
