@@ -19,6 +19,7 @@ fn failed_output_ack_remains_due_until_sent() {
         latest_title: None,
         latest_cwd: None,
         report_workspace_close: false,
+        exit_slot: None,
         handle: None,
         last_acked_gen_id: None,
         last_acked_byte: 0,

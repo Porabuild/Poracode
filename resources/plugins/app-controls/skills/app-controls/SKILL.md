@@ -125,8 +125,8 @@ If `changesTransferred` is false, inspect the checkout and git stash before
 working there. If reopening is unconfirmed, inspect `get_thread` before
 reopening again.
 
-Continue in another provider, Move to another machine, running a project's
-saved scripts, and installing CLI hooks are done in the app. There is no tool
+Continue in another provider, Move to another machine and installing CLI
+hooks are done in the app. There is no tool
 for them.
 
 Use `reorder_project` and `reorder_thread` for the sidebar's manual order.
@@ -340,6 +340,13 @@ sends input verbatim. Include Enter only when submitting input on the user's
 behalf. Obtain authorization before submitting commands to or closing
 their shell. A started shell runs on the host and can be controlled through
 MCP. The user’s client manages its own Terminal tabs.
+
+For a project's saved actions (its build, test or serve scripts), use
+`project_action` instead of typing the command into a shell. `list` returns the
+action IDs and recent runs. `run` starts one in the project root or a registered
+worktree; pass a fresh `operationKey` and reuse it after a lost reply. Follow
+the returned `terminalId` with `status`, `read` or `stop`. Exit code zero means
+success. Running or stopping an action needs the user's authorization.
 
 ## Boundaries
 

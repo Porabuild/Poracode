@@ -53,6 +53,7 @@ const rustAppControlsSource = [
   "worktrees",
   "files",
   "terminals",
+  "project_actions",
   "workspaces",
   "experiments",
   "threads",

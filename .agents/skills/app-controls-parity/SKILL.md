@@ -122,6 +122,11 @@ over the host's narrow catalog command. `list_installed_agents` projects
 provider options with the same presentation and project-environment helpers
 as the New Thread composer.
 
+Saved project actions use `project_action`. The host owns the runs: each is a
+shell that ends with the action's own exit status, so no prompt is awaited and
+no command is typed. Runs live until the host stops. Clients start their own
+action shells, so there is no matching client command.
+
 Integrated workspace shells use `manage_terminal`. Launch reuses the app's
 supervisor shell start. Other actions bind the checkout at the supervisor
 before accessing the PTY. Tab focus and layout belong to the client.
@@ -179,7 +184,6 @@ rewording or porting the tools is open.
 - `open_thread`, `notify_user`: no route from the host to the desktop window.
 - `thread_transfer`: needs the desktop client's paired connections.
 - `handoff_thread`: the handoff strategy and context formatting are not ported.
-- `project_action`: the host has no saved-script run service.
 
 Registered with less than the app does:
 

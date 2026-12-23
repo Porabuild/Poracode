@@ -210,6 +210,7 @@ export const BUILT_IN_MCP_SERVER_TOOL_NAMES = {
     "list_importable_sessions",
     "import_session",
     "manage_terminal",
+    "project_action",
     "list_projects",
     "get_project",
     "create_project",

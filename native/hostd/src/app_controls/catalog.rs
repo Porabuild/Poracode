@@ -167,6 +167,7 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(git_text::specs());
     tools.extend(files::specs());
     tools.extend(terminals::specs());
+    tools.extend(project_actions::specs());
     tools.extend(workspaces::specs());
     tools.extend(experiments::specs());
     tools.extend(projects::specs());
