@@ -4,6 +4,7 @@ use super::{
     TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule,
     status::approval, status::idle, status::reply, status::working,
 };
+use crate::native_supervisor::detection::providers::antigravity::orchestrator_planner;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
@@ -81,6 +82,25 @@ pub(in crate::native_supervisor::providers) fn antigravity_model_args(
             .map_or_else(|| slugify(model), |(_, slug)| (*slug).to_owned())
     });
     launch.flag("--model", slug.as_deref());
+    let planner = model.zip(effort).and_then(|(model, effort)| {
+        let planner = orchestrator_planner(model)?;
+        Some((planner, effort))
+    });
+    // An Orchestrator row has no `--effort`: it is set on its planner, for this
+    // session only.
+    if let Some((planner, effort)) = planner {
+        let chosen = planner
+            .efforts
+            .iter()
+            .find(|candidate| candidate.eq_ignore_ascii_case(effort));
+        if let Some(chosen) = chosen {
+            let settings = serde_json::json!({
+                "orchestrator": {"planner": format!("{} ({chosen})", planner.label)}
+            });
+            launch.flag("--settings", Some(&settings.to_string()));
+        }
+        return launch.options;
+    }
     // "Thinking" is a name suffix of the Claude models, not an `--effort` value.
     let effort = effort
         .filter(|effort| !effort.eq_ignore_ascii_case("thinking"))

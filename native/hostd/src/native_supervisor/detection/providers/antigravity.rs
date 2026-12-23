@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -15,6 +16,24 @@ use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, base_cap_json, capitalize_word, make_model_option,
     strip_ansi,
 };
+
+/// The planner behind each Orchestrator row of the last model list, by row id.
+static PLANNERS: Mutex<BTreeMap<String, OrchestratorPlanner>> = Mutex::new(BTreeMap::new());
+
+/// The model an Orchestrator row plans with, which is where its effort goes.
+#[derive(Clone)]
+pub(crate) struct OrchestratorPlanner {
+    pub(crate) label: String,
+    pub(crate) efforts: Vec<String>,
+}
+
+pub(crate) fn orchestrator_planner(model_id: &str) -> Option<OrchestratorPlanner> {
+    PLANNERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(model_id)
+        .cloned()
+}
 
 const DEFAULT_EFFORT_SLUGS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const EFFORT_ORDER: &[&str] = &["Low", "Medium", "High", "XHigh", "Max"];
@@ -402,6 +421,14 @@ pub fn build_antigravity_model_capabilities(variants: &[AntigravityVariant]) -> 
                 if let Some(effs) = snapshot.get(cand_id)
                     && !effs.is_empty()
                 {
+                    let planner = OrchestratorPlanner {
+                        label: cand_label.to_owned(),
+                        efforts: effs.clone(),
+                    };
+                    PLANNERS
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(id.to_owned(), planner);
                     model_efforts.insert(id.to_owned(), effs.clone());
                     break;
                 }

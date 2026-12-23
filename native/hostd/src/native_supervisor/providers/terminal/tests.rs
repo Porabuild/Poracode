@@ -132,6 +132,31 @@ fn every_provider_honours_the_saved_model_and_effort() {
 }
 
 #[test]
+fn an_orchestrator_takes_its_effort_through_its_planner() {
+    use crate::native_supervisor::detection::providers::antigravity::{
+        AntigravityVariant, build_antigravity_model_capabilities,
+    };
+    let variant = |model: &str, label: &str, effort: Option<&str>| AntigravityVariant {
+        model: model.to_owned(),
+        label: Some(label.to_owned()),
+        effort: effort.map(str::to_owned),
+        cli_model: model.to_owned(),
+        provider: None,
+    };
+    build_antigravity_model_capabilities(&[
+        variant("planner-neon", "Gemini 4 Neon", Some("High")),
+        variant("row-neon", "Orchestrator (Neon)", None),
+    ]);
+    let args = args("antigravity", json!({"model":"row-neon","effort":"high"}));
+    let settings = r#"{"orchestrator":{"planner":"Gemini 4 Neon (High)"}}"#;
+    assert!(
+        has(&args, &["--model", "row-neon", "--settings", settings]),
+        "{args:?}"
+    );
+    assert!(!args.contains(&"--effort".to_owned()), "{args:?}");
+}
+
+#[test]
 fn a_fast_toggle_that_is_a_sibling_model_launches_it() {
     for (model, fast, expected) in [
         ("model-x", true, "model-x-build-fast"),
