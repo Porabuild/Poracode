@@ -1074,7 +1074,7 @@ pub(super) fn open_codex_session(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("codex");
-    let args = config.args_override.clone().unwrap_or_else(|| {
+    let mut args = config.args_override.clone().unwrap_or_else(|| {
         vec![
             "-c".to_owned(),
             "features.realtime_conversation=true".to_owned(),
@@ -1083,6 +1083,14 @@ pub(super) fn open_codex_session(
             "app-server".to_owned(),
         ]
     });
+    let subcommand = args
+        .iter()
+        .position(|arg| arg == "app-server")
+        .unwrap_or(args.len());
+    let overrides = codex_agent_setting_args(&config.extra["agentSettings"], &|| {
+        launch_cli_version(command, &config.env, config.wsl.as_ref())
+    });
+    args.splice(subcommand..subcommand, overrides);
     let restricted = config.restricted_mcp;
     if restricted && (!config.mcp_servers.is_empty() || !config.user_mcp_servers.is_empty()) {
         return Err("Restricted Codex sessions cannot use MCP servers.".into());

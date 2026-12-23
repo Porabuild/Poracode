@@ -48,6 +48,8 @@ pub(crate) struct TerminalLaunchRequest<'a> {
     pub(crate) config: &'a Value,
     /// `agentSettings.<provider>` from the host settings.
     pub(crate) agent_settings: &'a Value,
+    /// Reads the version of the CLI about to run, for version-gated flags.
+    pub(crate) cli_version: &'a dyn Fn() -> Option<String>,
     /// A profile already fixed the model (a local endpoint).
     pub(crate) model_pinned: bool,
     /// Status hooks are attached, so their settings carry the session flags.

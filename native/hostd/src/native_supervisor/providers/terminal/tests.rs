@@ -39,6 +39,7 @@ fn launch_session(
     let terminal = terminal_provider(provider).expect("terminal provider");
     (terminal.argv)(&TerminalLaunchRequest {
         config: &json!({}),
+        cli_version: &|| None,
         agent_settings: &Value::Null,
         model_pinned: false,
         hooked: false,
@@ -70,6 +71,7 @@ fn launch_with(provider: &str, config: Value, agent_settings: Value, pinned: boo
     let terminal = terminal_provider(provider).expect("terminal provider");
     (terminal.argv)(&TerminalLaunchRequest {
         config: &config,
+        cli_version: &|| None,
         agent_settings: &agent_settings,
         model_pinned: pinned,
         hooked: false,
@@ -634,6 +636,34 @@ fn terminal_notifications_are_read_per_provider() {
 }
 
 #[test]
+fn codex_launches_carry_the_configured_sub_agent_defaults() {
+    let settings = json!({"subagentModel":"gpt-5.4-mini", "planModeReasoningEffort":"high"});
+    let scope = SessionScope {
+        cwd: ".".to_owned(),
+        env: BTreeMap::new(),
+        wsl: false,
+    };
+    let options = (terminal_provider("codex").expect("codex").argv)(&TerminalLaunchRequest {
+        config: &json!({}),
+        cli_version: &|| Some("0.167.0".to_owned()),
+        agent_settings: &settings,
+        model_pinned: false,
+        hooked: false,
+        session: TerminalSession::Fresh,
+        scope: &scope,
+    })
+    .options;
+    assert!(has(
+        &options,
+        &["-c", "agents.default_subagent_model=\"gpt-5.4-mini\""]
+    ));
+    assert!(has(
+        &options,
+        &["-c", "plan_mode_reasoning_effort=\"high\""]
+    ));
+}
+
+#[test]
 fn claude_hooks_and_session_flags_share_one_settings_file() {
     let config = json!({"model":"opus", "fast":true});
     let request = |hooked| {
@@ -645,6 +675,7 @@ fn claude_hooks_and_session_flags_share_one_settings_file() {
         let argv = terminal_provider("claude").expect("claude").argv;
         argv(&TerminalLaunchRequest {
             config: &config,
+            cli_version: &|| None,
             agent_settings: &Value::Null,
             model_pinned: false,
             hooked,

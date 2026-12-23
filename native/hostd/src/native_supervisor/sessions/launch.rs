@@ -389,7 +389,7 @@ impl ThreadSessionService {
                 mcp.relay_into_wsl(&target.distro, &target.cwd, &agent_kind);
             }
         }
-        let terminal_settings = launch_plan
+        let agent_settings = launch_plan
             .as_ref()
             .ok()
             .and_then(|plan| settings["agentSettings"].get(&plan.provider_id).cloned())
@@ -465,6 +465,7 @@ impl ThreadSessionService {
                     started_at_ms,
                     payload,
                     deepseek_settings,
+                    agent_settings,
                     saved_sdk_key,
                     policies,
                     mcp,
@@ -509,7 +510,7 @@ impl ThreadSessionService {
                     payload,
                     policies,
                     terminal_mcp,
-                    &terminal_settings,
+                    &agent_settings,
                 )?;
                 // After the launch, so a failed start reports only its error.
                 if let Some(message) = mcp_warning {
@@ -540,6 +541,7 @@ impl ThreadSessionService {
         started_at_ms: u64,
         payload: &Value,
         deepseek_settings: Value,
+        agent_settings: Value,
         saved_sdk_key: Option<BTreeMap<String, String>>,
         policies: ExtractedMcpPolicies,
         mcp: LaunchMcp,
@@ -790,6 +792,7 @@ impl ThreadSessionService {
         if provider_id == "deepseek" {
             extra["deepseekSettings"] = deepseek_settings;
         }
+        extra["agentSettings"] = agent_settings;
         extra["localClaude"] = json!(local_claude);
         if let Some(profile) = local_profile {
             extra["codexLocalProfile"] = profile;
@@ -1114,11 +1117,14 @@ impl ThreadSessionService {
                     None => matches!(terminal.session_ids, SessionIds::Assigned)
                         .then(|| Uuid::new_v4().to_string()),
                 });
+        let cli_version =
+            || super::super::providers::launch_cli_version(&command, &scope.env, wsl.as_ref());
         let provider_launch = terminal
             .map(|terminal| {
                 (terminal.argv)(&TerminalLaunchRequest {
                     config: &config,
                     agent_settings,
+                    cli_version: &cli_version,
                     model_pinned: profile_args.iter().any(|arg| arg == "--model"),
                     session: match (&saved_session_id, &assigned_session_id) {
                         (Some(id), _) => TerminalSession::Resume(id),

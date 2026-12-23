@@ -94,6 +94,7 @@ mod claude_account;
 mod claude_stream;
 mod codex;
 mod codex_account;
+mod codex_launch;
 mod codex_requests;
 mod codex_revert;
 mod codex_voice;
@@ -133,6 +134,7 @@ use acp_terminals::*;
 use canonical_mapper::*;
 use claude_stream::*;
 pub(crate) use codex::*;
+pub(crate) use codex_launch::*;
 use codex_requests::CodexRequests;
 use codex_revert::*;
 use codex_voice::*;
@@ -149,6 +151,7 @@ pub use pipe_io::*;
 use request_broker::*;
 pub(crate) use sidecar_bridge::*;
 use stdio_handle::*;
+pub(crate) use worker::launch_cli_version;
 /// How a sidecar SDK signs in with an API key from its environment. Such a
 /// runtime also takes the environment of the selected agent instance.
 pub(super) struct SidecarAccount {

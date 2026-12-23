@@ -1967,6 +1967,27 @@ fn deepseek_privacy_preference_reaches_the_provider() {
 }
 
 #[test]
+fn chat_launches_carry_the_provider_agent_settings() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    h.db.update_shared_settings(
+        &json!({"agentSettings":{"mock-acp":{"subagentModel":"small"}}}),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    h.service
+        .dispatch(
+            "startThread",
+            &gui_start_payload("settings", "mock-acp", "hello"),
+        )
+        .expect("start");
+    assert_eq!(
+        h.backend.opened_configs()[0].extra["agentSettings"],
+        json!({"subagentModel":"small"})
+    );
+}
+
+#[test]
 fn only_a_clean_first_open_failure_proves_no_turn_was_delivered() {
     let h = Harness::new(vec![fake_manifest("mock-acp")]);
     let launch = gui_start_payload("gui-1", "mock-acp", "hello");

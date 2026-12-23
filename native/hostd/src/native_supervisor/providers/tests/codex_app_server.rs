@@ -15,6 +15,7 @@ const WAIT: Duration = Duration::from_secs(20);
 const PRELUDE: &str = r#"
 const fs = require('node:fs');
 const trace = __filename + '.trace';
+fs.appendFileSync(trace, JSON.stringify({ argv: process.argv.slice(2) }) + '\n');
 const send = (message) => process.stdout.write(JSON.stringify(message) + '\n');
 let starts = 0;
 require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
@@ -371,5 +372,18 @@ fn codex_revert_anchors_name_an_absolute_turn_and_can_be_replayed() {
         forks
             .iter()
             .all(|fork| fork["threadId"] == "t1" && fork["lastTurnId"] == "turn-a")
+    );
+}
+
+#[test]
+fn codex_chat_launches_carry_the_configured_sub_agent_defaults() {
+    let server = app_server("function handle() { return false; }", |config| {
+        config.extra = json!({"agentSettings":{"maxSubagents":"3"}});
+    });
+    // The fixture's own `--version` passes the sub-agent key gate.
+    let launch = server.wait_received("its arguments", |line| line["argv"].is_array());
+    assert_eq!(
+        launch["argv"],
+        json!(["-c", "agents.max_concurrent_threads_per_session=3"])
     );
 }

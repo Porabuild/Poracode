@@ -79,6 +79,39 @@ pub(super) type RestoreAnchorFn = Box<dyn Fn(&Value) -> Result<(), String> + Sen
 
 pub(super) type GoalSessionFn = Box<dyn Fn(&str, Option<&str>) -> Result<(), String> + Send + Sync>;
 
+/// The version of the CLI a launch is about to run, inside the distribution
+/// when it runs in one. `None` when it cannot be read.
+pub(crate) fn launch_cli_version(
+    command: &str,
+    env: &BTreeMap<String, String>,
+    wsl: Option<&super::super::wsl_launch::WslTarget>,
+) -> Option<String> {
+    use super::super::binary_exec;
+
+    let args = vec!["--version".to_owned()];
+    let (program, args, cwd, env) = match wsl {
+        Some(target) => {
+            let launch = target.process(command, &args, env).ok()?;
+            (launch.program, launch.args, Some(launch.cwd), launch.env)
+        }
+        None => {
+            let (program, args) = binary_exec::resolve_launch_command(command, &args);
+            (program, args, None, env.clone())
+        }
+    };
+    let mut probe = binary_exec::hidden_command(program);
+    probe.args(args).envs(env);
+    if let Some(cwd) = cwd {
+        probe.current_dir(cwd);
+    }
+    let output = binary_exec::run_command_with_timeout(probe, Duration::from_secs(10)).ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        .and_then(|text| super::super::detection::binary::extract_semver_like(&text))
+}
+
 pub(super) fn spawn_pipe_for_config(
     execd: &ExecdClient,
     scope_prefix: &str,

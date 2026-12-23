@@ -7,7 +7,7 @@ use super::{
     TerminalStatus, attach::TerminalAttachment, status::AutoResponse, status::IDLE,
     status::NEEDS_APPROVAL, status::spinner_title,
 };
-use crate::native_supervisor::providers::codex_context_tokens;
+use crate::native_supervisor::providers::{codex_agent_setting_args, codex_context_tokens};
 use crate::native_supervisor::terminal_mcp;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -73,6 +73,10 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     // Turn-end and approval notifications are what report its status.
     launch.push(&["-c", "tui.notifications=true"]);
     launch.push(&["-c", "tui.notification_method=\"osc9\""]);
+    launch.options.extend(codex_agent_setting_args(
+        request.agent_settings,
+        request.cli_version,
+    ));
     launch
 }
 
