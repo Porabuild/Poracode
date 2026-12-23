@@ -96,6 +96,20 @@ fn op(db: &EmbeddedDb, name: &str, params: &Value) -> Result<Value, String> {
     db.execute_op(name, params).map_err(|error| error.message)
 }
 
+/// Make `dir` read as a clone of `github.com/acme/app`.
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+pub(crate) fn bind_test_repository(dir: &Path) {
+    let git = dir.join(".git");
+    for folder in ["objects", "refs"] {
+        std::fs::create_dir_all(git.join(folder)).expect("git folder");
+    }
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("head");
+    let config = "[core]\n\trepositoryformatversion = 0\n\
+                  [remote \"origin\"]\n\turl = https://github.com/acme/app.git\n";
+    std::fs::write(git.join("config"), config).expect("config");
+}
+
 /// The repository binding of a project's notes. Home has none.
 pub(crate) fn repo_key(db: &EmbeddedDb, project_id: &str) -> Result<Option<String>, String> {
     if project_id == HOME_PROJECT_ID {
@@ -103,6 +117,14 @@ pub(crate) fn repo_key(db: &EmbeddedDb, project_id: &str) -> Result<Option<Strin
     }
     let project = op(db, "read_project", &json!({ "id": project_id }))?;
     Ok(memory_repo_key(&project["location"]))
+}
+
+/// A catalog read or write of a project also covers its repository's notes. The
+/// host names the repository, whatever the request says.
+pub(crate) fn repo_key_of(db: &EmbeddedDb, request: &Value) -> Option<String> {
+    request["projectId"]
+        .as_str()
+        .and_then(|id| repo_key(db, id).ok().flatten())
 }
 
 fn project_repo_keys(db: &EmbeddedDb) -> Result<Map<String, Value>, String> {

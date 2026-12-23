@@ -1067,3 +1067,61 @@ fn settings_responses_carry_only_the_remote_subset() {
         }
     }
 }
+
+#[test]
+fn memory_catalog_reads_include_the_same_repository_from_another_clone() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    crate::host_memory::bind_test_repository(tmp.path());
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let kind = if cfg!(windows) { "windows" } else { "posix" };
+    db.upsert_project(
+        &json!({"id": "p", "name": "P",
+            "location": {"kind": kind, "path": tmp.path().to_string_lossy()},
+            "createdAt": "2026-01-01T00:00:00.000Z"}),
+        0,
+        &events,
+    )
+    .expect("project");
+    let bound = crate::host_memory::repo_key(&db, "p")
+        .expect("key")
+        .expect("bound");
+    let at = "2026-01-01T00:00:00.000Z";
+    let entry = json!({"id": "synced", "scope": "project", "projectId": "elsewhere",
+        "repoKey": bound, "category": "project", "summary": "Use the ledger",
+        "body": "Use the ledger", "confidence": 1.0, "polarity": "fact", "quote": null,
+        "lockedByUser": true, "pinned": false, "archived": false, "usageCount": 0,
+        "lastUsedAt": null, "createdAt": at, "updatedAt": at, "source": "user"});
+    db.execute_op("upsert_memory_entry", &json!({ "entry": entry }))
+        .expect("synced");
+
+    let (ctx, token) = test_ctx(&db, &auth, &events, "desktop");
+    let headers = [
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    let call = |action: &str| {
+        // A client's idea of the repository is not the host's.
+        let body = json!({"action": action, "projectId": "p", "repoKey": "github.com/other/repo"});
+        let body = serde_json::to_vec(&body).expect("body");
+        let response = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/memory/catalog",
+                query: &[],
+                headers: &headers,
+                body: &body,
+            },
+            &ctx,
+        )
+        .expect("matched");
+        serde_json::from_slice::<Value>(&response.body).expect("json")["result"].clone()
+    };
+
+    assert_eq!(call("list")[0]["id"], "synced");
+    assert_eq!(call("status")["entryCount"], 1);
+}

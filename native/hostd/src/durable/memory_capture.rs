@@ -1,7 +1,7 @@
 //! Copying finished turns into project memory.
 
 use super::*;
-use crate::host_memory::{MemoryRole, MemorySettings};
+use crate::host_memory::{MemoryRole, MemorySettings, repo_key_of};
 
 impl DurableServices {
     /// Run one bounded memory capture pass enforcing B4 limits:
@@ -82,7 +82,7 @@ impl DurableServices {
                                 "spoolId": spool_id,
                                 "threadId": item.get("threadId").cloned().unwrap_or(Value::Null),
                                 "projectId": item.get("projectId").cloned().unwrap_or(Value::Null),
-                                "repoKey": Value::Null,
+                                "repoKey": repo_key_of(&self.db, item),
                                 "now": format_iso_ms(now_ms_val),
                                 "observations": obs,
                             }),
@@ -188,7 +188,7 @@ impl DurableServices {
                     "observations": obs,
                     "threadId": thread_id,
                     "projectId": project_id,
-                    "repoKey": Value::Null,
+                    "repoKey": repo_key_of(&self.db, &slice),
                     "now": updated_at,
                 }),
             ) {

@@ -212,7 +212,6 @@ impl DurableServices {
                 .is_none_or(|last| now_ms_val.saturating_sub(last) >= interval))
     }
 
-
     pub(crate) fn memory_dream_running(&self) -> bool {
         matches!(
             self.memory_dream.last.try_lock(),

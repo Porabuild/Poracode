@@ -49,7 +49,8 @@ impl Host {
         svc.db
             .upsert_project(
                 &json!({"id": "p", "name": "P",
-                    "location": {"kind": "posix", "path": dir.to_string_lossy()}}),
+                    "location": {"kind": if cfg!(windows) { "windows" } else { "posix" },
+                        "path": dir.to_string_lossy()}}),
                 0,
                 &svc.events,
             )
@@ -391,5 +392,40 @@ fn no_dream_is_scheduled_when_it_is_manual_or_memory_stopped_learning() {
         pending_note(&host, "a");
         host.svc.run_scheduled_dream(NOW + 30 * DAY);
         assert!(host.runs().is_empty(), "{memory}");
+    }
+}
+
+#[test]
+fn learned_project_notes_follow_the_repository() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    crate::host_memory::bind_test_repository(tmp.path());
+    let host = Host::new(tmp.path(), json!({"enabled": true}));
+    let bound = crate::host_memory::repo_key(&host.svc.db, "p").expect("key");
+    assert!(
+        bound
+            .as_deref()
+            .is_some_and(|key| key.ends_with("acme/app"))
+    );
+    let note = |statement: &str| {
+        json!({"observations": [{"scope": "project", "category": "project",
+            "statement": statement, "polarity": "fact", "explicit": true}]})
+    };
+
+    host.thread("open", PROSE);
+    host.answer(Ok(note("The billing service listens on port 8081.")));
+    host.pass(LATER);
+    host.thread("deleted", PROSE);
+    host.svc
+        .db
+        .delete_thread("deleted", &host.svc.events)
+        .expect("delete");
+    host.answer(Ok(note("Releases ship from the release branch.")));
+    assert_eq!(host.pass(LATER).spooled, 1);
+
+    let entries = host.op("read_memory_entries", json!({}));
+    let entries = entries.as_array().expect("entries");
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert_eq!(entry["repoKey"].as_str(), bound.as_deref(), "{entry}");
     }
 }

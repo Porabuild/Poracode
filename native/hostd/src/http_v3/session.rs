@@ -2149,20 +2149,24 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             Err(err) => return V3Response::error(400, &err.code, &err.message),
         }
     }
+    let mut read = body.clone();
+    if matches!(action, "status" | "list") {
+        read["repoKey"] = json!(crate::host_memory::repo_key_of(db, &body));
+    }
     let res = match action {
         "status" => {
             let mut status = match memory_settings(ctx) {
                 Ok(settings) => settings,
                 Err(resp) => return resp,
             };
-            db.execute_op("read_memory_status", &body).map(|row| {
+            db.execute_op("read_memory_status", &read).map(|row| {
                 if let (Value::Object(fields), Value::Object(counts)) = (&mut status, row) {
                     fields.extend(counts);
                 }
                 status
             })
         }
-        "list" => db.execute_op("read_memory_entries", &body),
+        "list" => db.execute_op("read_memory_entries", &read),
         "save" | "delete" => match edit_memory_catalog(db, action, &body) {
             Ok(result) => match result["refusal"].as_str() {
                 Some(refusal) => return memory_refusal(refusal),
