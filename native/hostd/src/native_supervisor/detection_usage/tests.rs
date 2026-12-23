@@ -1403,6 +1403,27 @@ fn cancelling_discovery_leaves_later_discovery_and_refreshes_running() {
 }
 
 #[test]
+fn an_account_without_a_file_comes_from_the_detected_status() {
+    let (_dir, svc) = test_service();
+    let account = |svc: &DetectionUsageService| {
+        svc.dispatch("resolveAgentAccount", &json!({ "agentKind": "copilot" }))
+            .expect("account")
+    };
+    assert_eq!(account(&svc), json!({}));
+
+    svc.accepted_statuses.lock().unwrap().0 = vec![json!({
+        "kind": "copilot",
+        "installed": true,
+        "providerMetadata": { "authenticatedAs": "dev@example.test" }
+    })];
+
+    assert_eq!(
+        account(&svc),
+        json!({ "account": { "authenticatedAs": "dev@example.test" } })
+    );
+}
+
+#[test]
 fn scoped_discovery_cannot_promote_a_partial_inventory() {
     let (dir, svc) = test_service();
     svc.accepted_statuses

@@ -2557,15 +2557,33 @@ impl DetectionUsageService {
         {
             return Ok(val.clone());
         }
-        let account = read_account_from_spec(spec);
-        let result = match account {
-            Some(acc) => json!({ "account": acc }),
-            None => json!({}),
+        let Some(account) =
+            read_account_from_spec(spec).or_else(|| self.detected_account(agent_kind, params))
+        else {
+            // Not remembered: detection may still be running.
+            return Ok(json!({}));
         };
+        let result = json!({ "account": account });
         if let Ok(mut cache) = self.account_cache.lock() {
             insert_account_cache_entry(&mut cache, agent_kind.to_owned(), now, result.clone());
         }
         Ok(result)
+    }
+
+    /// Who detection found signed in, for a provider whose sign-in is no
+    /// readable file.
+    fn detected_account(&self, agent_kind: &str, params: &Value) -> Option<Value> {
+        let distros = Self::parse_wsl_distros(params);
+        let guard = self.accepted_statuses.lock().ok()?;
+        let wsl = filter_wsl_statuses(&guard.1, distros.as_deref());
+        guard
+            .0
+            .iter()
+            .chain(&wsl)
+            .find(|status| status["kind"] == agent_kind && status["installed"] == true)
+            .map(|status| &status["providerMetadata"])
+            .filter(|account| account.as_object().is_some_and(|fields| !fields.is_empty()))
+            .cloned()
     }
 
     fn get_agent_config_defaults(&self, params: &Value) -> Result<Value, String> {
