@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::auth::{AuthError, AuthStore, AuthenticatedSession, parse_bearer};
 use crate::db::EmbeddedDb;
+use crate::desktop_ipc::supervisor_launcher::ThreadProcedureLock;
 use crate::durable::DurableServices;
 use crate::events::EventBus;
 use crate::image_store::ImageStore;
@@ -476,6 +477,9 @@ impl<'a> V3DispatchContext<'a> {
                 "Process launch overrides are not allowed.",
             ));
         }
+        // A send or start from a remote client waits out a checkpoint revert.
+        let thread_lock = ThreadProcedureLock::new(method, &payload);
+        let _thread_guard = thread_lock.as_ref().map(ThreadProcedureLock::guard);
         if let Some(native) = self.native_supervisor {
             if matches!(method, "startThread" | "sendThreadInput") {
                 use crate::native_supervisor::sessions::ThreadCommandError;

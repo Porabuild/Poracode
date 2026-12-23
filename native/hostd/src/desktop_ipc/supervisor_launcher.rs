@@ -770,8 +770,8 @@ impl SupervisorLauncher {
         if self.disposed.load(Ordering::SeqCst) {
             return Err(SupervisorLauncherError::Disposed);
         }
-        let thread_lock = self.lock_for_supervisor_method(&request.type_, &request.payload);
-        let _thread_guard = thread_lock.as_ref().map(ThreadLock::guard);
+        let thread_lock = ThreadProcedureLock::new(&request.type_, &request.payload);
+        let _thread_guard = thread_lock.as_ref().map(ThreadProcedureLock::guard);
         if let Some(native) = self.native_supervisor() {
             if let Some(outcome) = native.try_dispatch(&request.type_, &request.payload) {
                 return outcome.map_err(|msg| {
@@ -794,17 +794,6 @@ impl SupervisorLauncher {
         client
             .request(&request.type_, request.payload.clone())
             .map_err(SupervisorLauncherError::from)
-    }
-
-    fn lock_for_supervisor_method(&self, method: &str, payload: &Value) -> Option<ThreadLock<'_>> {
-        if !is_thread_exclusive_procedure(method) {
-            return None;
-        }
-        let thread_id = payload
-            .get("threadId")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())?;
-        Some(ThreadLock::new(&THREAD_LOCKS, thread_id))
     }
 
     /// Execute the backend-owned compound checkpoint revert against `db` and
@@ -850,8 +839,29 @@ impl SupervisorLauncher {
 }
 
 /// Desktop and Remote-v3 callers share one lock per thread, so a revert from
-/// one client cannot overlap a revert or a send from the desktop.
+/// one client cannot overlap a revert or a send from any other.
 static THREAD_LOCKS: LazyLock<ThreadLocks> = LazyLock::new(Default::default);
+
+/// Held around a procedure that must not overlap another on the same thread.
+pub(crate) struct ThreadProcedureLock(ThreadLock<'static>);
+
+impl ThreadProcedureLock {
+    /// `None` when the procedure does not need the thread to itself.
+    pub(crate) fn new(method: &str, payload: &Value) -> Option<Self> {
+        if !is_thread_exclusive_procedure(method) {
+            return None;
+        }
+        let thread_id = payload
+            .get("threadId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())?;
+        Some(Self(ThreadLock::new(&THREAD_LOCKS, thread_id)))
+    }
+
+    pub(crate) fn guard(&self) -> MutexGuard<'_, ()> {
+        self.0.guard()
+    }
+}
 
 /// Execute a backend-owned compound checkpoint revert from Remote-v3 HTTP
 /// using the native supervisor first and `supervisor_bridge` if present.

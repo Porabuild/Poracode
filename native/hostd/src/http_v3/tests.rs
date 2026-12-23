@@ -890,3 +890,47 @@ fn error_message_extracts_nested_and_top_level_messages() {
     let missing = V3Response::json(500, json!({ "ok": false }));
     assert_eq!(missing.error_message(), None);
 }
+
+#[test]
+fn remote_sends_wait_for_the_thread_that_is_being_reverted() {
+    use crate::desktop_ipc::supervisor_launcher::ThreadProcedureLock;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = EventBus::new();
+    // What a checkpoint revert holds while it rewinds the conversation.
+    let held = ThreadProcedureLock::new(
+        "rollbackThreadConversation",
+        &json!({ "threadId": "reverting-thread" }),
+    )
+    .expect("exclusive");
+    let guard = held.guard();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let ctx = test_ctx(&db, &auth, &events);
+            let send = |thread: &str| {
+                let payload = json!({ "threadId": thread, "prompt": "hi" });
+                let _ = ctx.call_supervisor("sendThreadInput", payload);
+                done.send(thread.to_owned()).expect("report");
+            };
+            send("another-thread");
+            send("reverting-thread");
+        });
+        let wait = std::time::Duration::from_secs(5);
+        assert_eq!(
+            finished.recv_timeout(wait).expect("other"),
+            "another-thread"
+        );
+        assert!(
+            finished
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err()
+        );
+        drop(guard);
+        assert_eq!(
+            finished.recv_timeout(wait).expect("sent"),
+            "reverting-thread"
+        );
+    });
+}
