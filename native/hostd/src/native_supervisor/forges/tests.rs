@@ -1375,3 +1375,40 @@ fn restack_rejects_cross_repository_pr() {
 mod logins;
 /// Replies as clients receive them, checked against the wire schemas.
 mod wire;
+
+#[test]
+fn review_availability_follows_the_forge_of_the_remote() {
+    // `gh` works, but one of its accounts has expired.
+    let available = |remote: &'static str, gh: bool| {
+        let (service, _runtime, _dir) = fake(move |_, invocation| {
+            let args = invocation.args.join(" ");
+            match invocation.program.as_str() {
+                "git" if args == "remote -v" => ok(remote),
+                "git" => fail(128, "fatal: no upstream configured"),
+                "gh" if args == "--version" && gh => ok("gh version 2.0.0"),
+                "gh" if args == "auth status" => fail(1, "token expired"),
+                _ => Err(RunError::Missing),
+            }
+        });
+        service
+            .dispatch(
+                "ghCheckAvailable",
+                &json!({ "projectLocation": wsl_project() }),
+            )
+            .unwrap()["available"]
+            == true
+    };
+    assert!(available(
+        "origin\tgit@github.com:acme/app.git (fetch)\n",
+        true
+    ));
+    assert!(!available(
+        "origin\tgit@github.com:acme/app.git (fetch)\n",
+        false
+    ));
+    assert!(available(
+        "origin\tgit@gitlab.com:acme/app.git (fetch)\n",
+        false
+    ));
+    assert!(!available("", true));
+}

@@ -3135,3 +3135,29 @@ fn wsl_checkpoints_leave_the_staged_changes_alone() {
     assert_eq!(external.unwrap()["content"], "new");
     assert!(hook_path.contains(".local/bin"), "{hook_path}");
 }
+
+#[test]
+fn a_project_snapshot_reports_pull_request_availability_from_the_remote() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let (svc, bus) = make_service(tmp.path());
+    let forges = crate::native_supervisor::forges::ForgeService::new(tmp.path().to_path_buf(), bus);
+    let payload = json!({ "projectLocation": posix_loc(&repo), "includeGhCheck": true });
+    let available = || {
+        svc.handle_git_project_snapshot(&payload, Some(&forges))
+            .unwrap()["ghAvailable"]
+            .clone()
+    };
+
+    assert_eq!(available(), json!(false), "there is no remote");
+    let added = Command::new("git")
+        .args(["remote", "add", "origin", "https://gitlab.com/acme/app.git"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    // Needs no `gh`.
+    assert_eq!(available(), json!(true));
+}

@@ -375,6 +375,15 @@ impl ForgeService {
     }
 
     fn resolve_repo(&self, params: &Value) -> Result<Option<ResolvedRepo>, String> {
+        let Some(mut repo) = self.locate_repo(params)? else {
+            return Ok(None);
+        };
+        self.bind_account(&mut repo)?;
+        Ok(Some(repo))
+    }
+
+    /// The repository the project's remote names, without asking its host.
+    fn locate_repo(&self, params: &Value) -> Result<Option<ResolvedRepo>, String> {
         let loc = params
             .get("projectLocation")
             .ok_or_else(|| "projectLocation is required".to_owned())?;
@@ -538,7 +547,7 @@ impl ForgeService {
             false
         };
 
-        let mut repo = ResolvedRepo {
+        Ok(Some(ResolvedRepo {
             forge,
             host,
             repository,
@@ -547,9 +556,7 @@ impl ForgeService {
             capabilities: forge.capabilities_json(auto_fix),
             place,
             gh_env: Vec::new(),
-        };
-        self.bind_account(&mut repo)?;
-        Ok(Some(repo))
+        }))
     }
 
     /// Check the selected account, or record the one that would be used.

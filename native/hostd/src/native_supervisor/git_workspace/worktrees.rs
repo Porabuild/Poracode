@@ -998,7 +998,13 @@ impl GitWorkspaceService {
         Ok(json!({ "ownerToken": owner_token }))
     }
 
-    pub(super) fn handle_git_project_snapshot(&self, payload: &Value) -> Result<Value, String> {
+    /// `gitProjectSnapshot`. The forge service says whether the project has
+    /// pull requests to show.
+    pub(in crate::native_supervisor) fn handle_git_project_snapshot(
+        &self,
+        payload: &Value,
+        forges: Option<&crate::native_supervisor::forges::ForgeService>,
+    ) -> Result<Value, String> {
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let include_gh = payload
             .get("includeGhCheck")
@@ -1017,11 +1023,9 @@ impl GitWorkspaceService {
             .list_worktrees_internal(&location)
             .ok()
             .and_then(|w| serde_json::to_value(w).ok());
-        let gh_available = if include_gh {
-            Some(self.check_gh_available(&location))
-        } else {
-            None
-        };
+        let gh_available = forges
+            .filter(|_| include_gh)
+            .map(|forges| forges.review_available(&payload["projectLocation"]));
 
         Ok(json!({
             "status": status,

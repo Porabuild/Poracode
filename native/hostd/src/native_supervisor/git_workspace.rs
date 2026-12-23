@@ -561,7 +561,7 @@ impl GitWorkspaceService {
             "gitGetWorktreeSourceBranch" => self.handle_git_get_worktree_source_branch(payload),
             "gitWorktreeSourceBranchBatch" => self.handle_git_worktree_source_branch_batch(payload),
             "gitGetWorktreeOwner" => self.handle_git_get_worktree_owner(payload),
-            "gitProjectSnapshot" => self.handle_git_project_snapshot(payload),
+            "gitProjectSnapshot" => self.handle_git_project_snapshot(payload, None),
             "gitWorktreeStatusBatch" => self.handle_git_worktree_status_batch(payload),
             "createExperimentWorktrees" => self.handle_create_experiment_worktrees(payload),
             "removeExperimentWorktrees" => self.handle_remove_experiment_worktrees(payload),
@@ -831,42 +831,6 @@ struct WorktreeSourceBranchResult {
 }
 
 impl GitWorkspaceService {
-    fn check_gh_available(&self, location: &ProjectLocation) -> bool {
-        if location.is_wsl() {
-            #[cfg(windows)]
-            {
-                if let ProjectLocation::Wsl {
-                    distro, linux_path, ..
-                } = location
-                {
-                    return run_command_bounded(
-                        super::binary_exec::hidden_command("wsl.exe"),
-                        &super::wsl::exec_args(distro, Some(linux_path), ["gh", "--version"]),
-                        Path::new("."),
-                        &[],
-                        None,
-                        GIT_STATUS_TIMEOUT,
-                        64 * 1024,
-                    )
-                    .is_ok_and(|(st, _, _)| st.success());
-                }
-            }
-            return false;
-        }
-        let cwd = Path::new(location.posix_path());
-        let dir = if cwd.is_dir() { cwd } else { Path::new(".") };
-        run_command_bounded(
-            super::binary_exec::hidden_command("gh"),
-            &["--version".to_owned()],
-            dir,
-            &[],
-            None,
-            GIT_STATUS_TIMEOUT,
-            64 * 1024,
-        )
-        .is_ok_and(|(st, _, _)| st.success())
-    }
-
     /// `cloneRepo`. A GitHub source is cloned through the account that listed it.
     pub(super) fn clone_repo(
         &self,
