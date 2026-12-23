@@ -20,6 +20,7 @@ import {
   selectIosTestDestination,
   selectPrunableIosRunDirs,
   startLoopbackForwarders,
+  waitForIdleCpu,
   waitForAndroidFrameworkServices,
   watchIosHarnessExit,
 } from "./native-e2e.mjs";
@@ -917,7 +918,7 @@ void test("a failed iOS run logs the app's crash and the failing screen without 
     const report = (bundle) => `${JSON.stringify({ bundleID: bundle })}\n${JSON.stringify(crash)}`;
     await writeFile(join(root, "Poracode.ips"), report("com.poracode.mobile"));
     await writeFile(join(root, "Other.ips"), report("com.example.other"));
-    await writeFile(join(root, "tree.txt"), "Button, label: 'Devices' https://x/#token=abc123");
+    await writeFile(join(root, "tree.mobile"), "Button, label: 'Devices' https://x/#token=abc123");
     await writeFile(join(root, "pass.txt"), "a passing screen");
     await writeFile(
       join(root, "manifest.json"),
@@ -925,8 +926,11 @@ void test("a failed iOS run logs the app's crash and the failing screen without 
         {
           testIdentifier: "Suite/testOne()",
           attachments: [
-            { exportedFileName: "tree.txt", isAssociatedWithFailure: true },
-            { exportedFileName: "pass.txt", isAssociatedWithFailure: false },
+            {
+              exportedFileName: "tree.mobile",
+              suggestedHumanReadableName: "App UI hierarchy for com.poracode_0_1.mobile",
+            },
+            { exportedFileName: "pass.txt", suggestedHumanReadableName: "UI Snapshot" },
           ],
         },
       ]),
@@ -951,4 +955,28 @@ void test("a failed iOS run logs the app's crash and the failing screen without 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+void test("the iOS harness waits for two idle samples and never waits forever", async () => {
+  const run = async (idlePercents) => {
+    let idle = 0;
+    let total = 0;
+    let samples = 0;
+    const settled = await waitForIdleCpu({
+      read: () => {
+        const result = { idle, total };
+        idle += idlePercents[samples] ?? 0;
+        total += 100;
+        samples += 1;
+        return result;
+      },
+      sleep: async () => {},
+      write: () => {},
+      maximumSamples: 5,
+    });
+    return { settled, samples: samples - 1 };
+  };
+  assert.deepEqual(await run([0, 50, 0, 50, 50]), { settled: true, samples: 5 });
+  assert.deepEqual(await run([50, 50]), { settled: true, samples: 2 });
+  assert.deepEqual(await run([]), { settled: false, samples: 5 });
 });

@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { cpus, homedir, tmpdir } from "node:os";
 import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import {
   chmod,
@@ -764,6 +764,10 @@ async function runIosUIJourney({ registerShutdown }) {
       );
     }
 
+    // A freshly booted simulator keeps indexing after bootstatus returns. On a
+    // hosted Mac that starved the harness and its keyboard helper of CPU.
+    if (!physicalTarget) await waitForIdleCpu();
+
     // Phase 2 owns the opt-in HID socket root: create ONE short-lived private
     // directory only after build + enumeration (a failed compile or shard plan
     // never leaves a stray dir) and only for the opt-in. The harness reads it
@@ -1009,6 +1013,45 @@ async function pruneIosUIRunDirs(nativeE2ERoot) {
  * attachment set must never mask the original UI test status. The result
  * bundle itself remains uploaded for the unsupported-CLI case.
  */
+function readCpuTimes() {
+  const times = { idle: 0, total: 0 };
+  for (const cpu of cpus()) {
+    times.idle += cpu.times.idle;
+    for (const value of Object.values(cpu.times)) times.total += value;
+  }
+  return times;
+}
+
+/**
+ * Waits until at least a quarter of the CPU has been idle for two samples in a
+ * row. A machine that never settles is reported, not failed: the journey's own
+ * checks decide.
+ */
+export async function waitForIdleCpu({
+  read = readCpuTimes,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  write = (text) => process.stderr.write(text),
+  sampleMs = 3_000,
+  maximumSamples = 80,
+} = {}) {
+  let previous = read();
+  let quiet = 0;
+  for (let sample = 1; sample <= maximumSamples; sample += 1) {
+    await sleep(sampleMs);
+    const current = read();
+    const total = current.total - previous.total;
+    const idle = total > 0 ? (current.idle - previous.idle) / total : 0;
+    previous = current;
+    quiet = idle >= 0.25 ? quiet + 1 : 0;
+    if (quiet === 2) {
+      write(`native iOS machine settled after ${String((sample * sampleMs) / 1000)}s\n`);
+      return true;
+    }
+  }
+  write("native iOS machine is still busy; continuing\n");
+  return false;
+}
+
 const EVIDENCE_FILE_LIMIT = 24_000;
 const EVIDENCE_FILES = 6;
 
@@ -1077,10 +1120,8 @@ export async function printIosFailureEvidence({
     const manifest = JSON.parse(await readFile(join(attachmentsPath, "manifest.json"), "utf8"));
     const hierarchies = manifest.flatMap((entry) =>
       (entry.attachments ?? [])
-        .filter(
-          (attachment) =>
-            attachment.isAssociatedWithFailure === true &&
-            /\.(?:txt|log)$/i.test(attachment.exportedFileName ?? ""),
+        .filter((attachment) =>
+          attachment.suggestedHumanReadableName?.startsWith("App UI hierarchy"),
         )
         .map((attachment) => ({ test: entry.testIdentifier, file: attachment.exportedFileName })),
     );
@@ -1091,7 +1132,7 @@ export async function printIosFailureEvidence({
       const names = manifest.flatMap((entry) =>
         (entry.attachments ?? []).map((attachment) => attachment.suggestedHumanReadableName),
       );
-      print("no screen description among the attachments", names.join("\n"));
+      print("no screen description among the attachments", [...new Set(names)].join("\n"));
     }
   } catch (error) {
     write(`native iOS failure evidence unavailable: ${String(error)}\n`);

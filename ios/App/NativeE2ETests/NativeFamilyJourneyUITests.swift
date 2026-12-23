@@ -1879,7 +1879,8 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     saved.tap()
     app.buttons["native-e2e.crew.role.sidekick"].tap()
     XCTAssertEqual(brief.value as? String, "Check the UI and retain this instruction")
-    try await poll { parallel.label.contains("2") }
+    // The Lead + Sidekick template starts at two.
+    try await poll { parallel.label.contains("3") }
     let proof = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     proof.name = "saved-crew-native-role-editor"; proof.lifetime = .keepAlways; add(proof)
     app.navigationBars["Sidekick"].buttons.element(boundBy: 0).tap()
