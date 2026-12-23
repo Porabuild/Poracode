@@ -127,6 +127,7 @@ mod codex_voice;
 mod deepseek;
 mod deepseek_model_providers;
 mod devin;
+mod devin_acp_shape;
 mod devin_profile;
 mod devin_steering;
 mod fx_account;

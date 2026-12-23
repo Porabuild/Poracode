@@ -304,9 +304,11 @@ the sidecar. The SDK-only-install default is also missing.
 
 ## Devin
 
-Gap: structured Chat shows standard ACP tool calls, plans and permission
-requests. It does not yet read the `cognition.ai` sub-agent, sidekick or goal
-fields or normalize tool rows as described below.
+`providers/devin_acp_shape.rs` reads the `cognition.ai` goal and sub-agent
+fields and normalizes the tool rows described below. Devin's worker reads only
+while a prompt runs and rows close with their turn, so a background sub-agent
+that reports later has no card left to fill. Gap: the parallel-launch hold,
+message splitting and `goalPauseInterruptsTurn` described below are not ported.
 
 - Exec input streams after the call opens, and commands run in Poracode-hosted
   terminals without content references; the adapter declares

@@ -274,6 +274,7 @@ pub(super) fn open_devin_session(
         .name(format!("provider-devin-{}", config.thread_id))
         .spawn(move || {
             let mut exit_reason: Option<String> = None;
+            let mut shape = devin_acp_shape::Shape::default();
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
@@ -282,6 +283,7 @@ pub(super) fn open_devin_session(
                         turn_config,
                         ..
                     } => {
+                        shape.turn_started();
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         if let Some(turn_config) = turn_config
                             && let Err(err) = configure_devin_session(
@@ -319,18 +321,17 @@ pub(super) fn open_devin_session(
                         let mut dispatch = Some(gate);
                         let mut saw_error = false;
                         let mut on_event = |event: &DevinEvent| match event {
-                            DevinEvent::TextDelta { text, .. } => {
-                                mapper.emit_text_delta(worker_sink.as_ref(), text);
-                            }
-                            DevinEvent::ReasoningDelta { text, .. } => {
-                                mapper.emit_reasoning_delta(worker_sink.as_ref(), text);
-                            }
                             DevinEvent::Error(err) => {
                                 saw_error = true;
                                 mapper.emit_error(worker_sink.as_ref(), &err.message);
                             }
-                            DevinEvent::ToolCall(_) | DevinEvent::SessionUpdate { .. } => {
-                                if let Some(update) = shared_update(&worker_sid, event) {
+                            DevinEvent::TextDelta { .. }
+                            | DevinEvent::ReasoningDelta { .. }
+                            | DevinEvent::ToolCall(_)
+                            | DevinEvent::SessionUpdate { .. } => {
+                                if let Some(update) =
+                                    transcript_update(&mut shape, &worker_sid, event)
+                                {
                                     map_acp_session_update(
                                         &update,
                                         &mut mapper,
@@ -454,10 +455,31 @@ pub(super) fn open_devin_session(
     }))
 }
 
-/// Tool calls and plans are standard ACP updates, so they become rows the same
-/// way as for other ACP sessions.
+/// What one event shows in the chat, with Devin's own fields read.
+fn transcript_update(
+    shape: &mut devin_acp_shape::Shape,
+    session_id: &str,
+    event: &DevinEvent,
+) -> Option<SessionUpdate> {
+    let mut update = shared_update(session_id, event)?;
+    shape.update(&mut update).then_some(update)
+}
+
+/// Replies, tool calls and plans are standard ACP updates, so they become rows
+/// the same way as for other ACP sessions.
 fn shared_update(session_id: &str, event: &DevinEvent) -> Option<SessionUpdate> {
+    let block = |text: &str| ContentBlock::Text {
+        text: text.to_owned(),
+    };
     let (kind, payload) = match event {
+        DevinEvent::TextDelta { text, raw } => (
+            SessionUpdateKind::AgentMessageChunk(block(text)),
+            raw.clone(),
+        ),
+        DevinEvent::ReasoningDelta { text, raw } => (
+            SessionUpdateKind::AgentThoughtChunk(block(text)),
+            raw.clone(),
+        ),
         DevinEvent::ToolCall(call) => {
             let tool_call_id = call.tool_call_id.clone();
             let kind = match call.phase {
@@ -549,6 +571,104 @@ mod tests {
         assert!(
             events.contains(r#""editOldText":"a","editNewText":"b""#),
             "{events}"
+        );
+    }
+
+    /// Updates of one prompt as Devin sends them: a goal, a sub-agent with a
+    /// call of its own, and a command that failed.
+    #[test]
+    fn goals_sub_agents_and_exit_codes_reach_the_chat() {
+        struct Events(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Events {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        let text = |text: &str| json!([{"type":"content", "content":{"type":"text", "text":text}}]);
+        let goal = |status: &str| {
+            json!({"sessionUpdate":"session_info_update", "_meta":{"cognition.ai/goal":
+                {"id":"0", "objective":"Ship it", "status":status, "turns":1}}})
+        };
+        let launch = json!({"cognition.ai/inferenceToolName":"run_subagent"});
+        let updates = [
+            goal("running"),
+            json!({"sessionUpdate":"tool_call", "toolCallId":"call", "title":"Ran explore subagent",
+                "rawInput":{"title":"Multiply", "task":"11 * 13", "profile":"subagent_explore",
+                    "is_background":true}, "_meta":launch}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"a0", "status":"in_progress",
+                "_meta":{"cognition.ai/subagent_started":{"agentId":"a0", "title":"Multiply",
+                    "task":"11 * 13", "profile":"Explore", "isBackground":true}}}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"call", "status":"completed",
+                "content":text("Started"), "_meta":launch}),
+            json!({"sessionUpdate":"tool_call", "toolCallId":"child", "title":"Read a.rs",
+                "kind":"read", "status":"completed", "rawInput":{"file_path":"a.rs"},
+                "_meta":{"cognition.ai/subagent_context":{"parentAgentId":"a0"}}}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"a0", "status":"completed",
+                "_meta":{"cognition.ai/subagent_completed":{"agentId":"a0", "success":true,
+                    "summary":"143"}}}),
+            json!({"sessionUpdate":"tool_call", "toolCallId":"exec", "title":"make",
+                "kind":"execute", "status":"completed", "content":text("Exited with code 2"),
+                "_meta":{"cognition.ai/inferenceToolName":"exec"}}),
+            goal("complete"),
+        ];
+        let mut input = updates
+            .map(|update| {
+                json!({"jsonrpc":"2.0", "method":"session/update",
+                    "params":{"sessionId":"session", "update":update}})
+                .to_string()
+            })
+            .join("\n");
+        input.push_str(
+            "\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n",
+        );
+        let state = tempfile::tempdir().expect("fixture");
+        let execd = ExecdClient::new(
+            super::super::super::execd_client::ExecdClientConfig::direct_only(state.path()),
+        )
+        .expect("execd");
+        let terminals = AcpTerminalRegistry::new(Arc::new(execd), ".", None);
+        let sink = Events(Mutex::new(Vec::new()));
+        let mut mapper = CanonicalTurnMapper::new("thread");
+        let mut shape = devin_acp_shape::Shape::default();
+        DevinClient::new(std::io::Cursor::new(input), Vec::new())
+            .send_prompt("session", "go", &mut |event| {
+                if let Some(update) = transcript_update(&mut shape, "session", event) {
+                    map_acp_session_update(&update, &mut mapper, &sink, &terminals);
+                }
+            })
+            .expect("turn");
+        let events = lock_unpoisoned(&sink.0).clone();
+        let of = |kind: &str| {
+            events
+                .iter()
+                .filter(|event| event["type"] == kind)
+                .collect::<Vec<_>>()
+        };
+        let started = of("item.started");
+        // The goal card, the sub-agent row, its call and the command.
+        assert_eq!(started.len(), 4, "{started:?}");
+        assert_eq!(started[0]["itemType"], "goal");
+        assert_eq!(started[0]["payload"]["objective"], "Ship it");
+        assert_eq!(started[1]["payload"]["name"], "Multiply");
+        assert_eq!(started[1]["payload"]["isSubAgent"], true);
+        // Devin names the profile properly once the agent starts.
+        assert!(
+            of("item.updated")
+                .iter()
+                .any(|event| event["payload"]["args"]["subagent_type"] == "Explore")
+        );
+        assert_eq!(started[2]["parentItemId"], started[1]["itemId"]);
+        let done: Vec<_> = of("item.completed")
+            .into_iter()
+            .filter(|event| event["itemId"] == started[1]["itemId"])
+            .collect();
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert_eq!(done[0]["payload"]["result"], "143");
+        assert!(events.iter().any(|event| event["payload"]["exitCode"] == 2));
+        assert!(
+            events
+                .iter()
+                .any(|event| event["payload"]["status"] == "complete")
         );
     }
 
