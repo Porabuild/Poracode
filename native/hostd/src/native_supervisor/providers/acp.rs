@@ -789,7 +789,7 @@ fn open_acp_process(
     let is_deepseek = manifest.is_some_and(|manifest| manifest.id == "deepseek");
     let deepseek_home = is_deepseek && deepseek_home_location(&config.extra["projectLocation"]);
     let deepseek_patch = if is_deepseek {
-        let settings = &config.extra["deepseekSettings"];
+        let settings = &config.extra["agentSettings"];
         let windows = config.extra["projectLocation"]["kind"] == "windows";
         let dir = stage_deepseek_policy(&mut args, settings, windows)?;
         if let Some(session) = config.resume_session_id.as_deref() {

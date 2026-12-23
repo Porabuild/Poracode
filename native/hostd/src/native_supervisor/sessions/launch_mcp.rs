@@ -3,8 +3,6 @@
 use super::super::providers::{HookCommand, TerminalAttach, terminal_provider};
 use super::*;
 
-/// Whether a structured launch in a distribution can be given MCP servers
-/// through the Windows relay.
 /// Who the servers are resolved for.
 #[derive(Clone, Copy)]
 pub(super) struct McpAgent<'a> {
@@ -13,6 +11,8 @@ pub(super) struct McpAgent<'a> {
     pub(super) wsl_distro: Option<&'a str>,
 }
 
+/// Whether a structured launch in a distribution can be given MCP servers
+/// through the Windows relay.
 pub(super) fn supports_wsl_relay(lane: RuntimeLane, provider: &str) -> bool {
     match lane {
         RuntimeLane::CodexJsonRpc => true,

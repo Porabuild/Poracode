@@ -454,17 +454,6 @@ impl ThreadSessionService {
             super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config)
                 .as_deref(),
         );
-        let deepseek_settings = if launch_plan
-            .as_ref()
-            .is_ok_and(|plan| plan.provider_id == "deepseek")
-        {
-            settings
-                .pointer("/agentSettings/deepseek")
-                .cloned()
-                .unwrap_or(Value::Null)
-        } else {
-            Value::Null
-        };
         let sdk_account = launch_plan
             .as_ref()
             .ok()
@@ -525,7 +514,6 @@ impl ThreadSessionService {
                     generation,
                     started_at_ms,
                     payload,
-                    deepseek_settings,
                     agent_settings,
                     saved_sdk_key,
                     policies,
@@ -609,7 +597,6 @@ impl ThreadSessionService {
         generation: ExecutionGeneration,
         started_at_ms: u64,
         payload: &Value,
-        deepseek_settings: Value,
         agent_settings: Value,
         saved_sdk_key: Option<BTreeMap<String, String>>,
         policies: ExtractedMcpPolicies,
@@ -780,9 +767,6 @@ impl ThreadSessionService {
         }
 
         let mut extra = build_provider_extra(payload, &config);
-        if provider_id == "deepseek" {
-            extra["deepseekSettings"] = deepseek_settings;
-        }
         extra["localClaude"] = json!(local_claude);
         extra["agentSettings"] = super::launch_profile::without_secrets(agent_settings);
         if let Some(profile) = local_profile {

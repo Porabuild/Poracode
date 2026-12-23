@@ -2137,11 +2137,11 @@ fn deepseek_privacy_preference_reaches_the_provider() {
         )
         .expect("start");
     assert_eq!(
-        h.backend.opened_configs()[0].extra["deepseekSettings"]["uploadSessionLog"],
+        h.backend.opened_configs()[0].extra["agentSettings"]["uploadSessionLog"],
         false
     );
     assert_eq!(
-        h.backend.opened_configs()[0].extra["deepseekSettings"]["codeMode"],
+        h.backend.opened_configs()[0].extra["agentSettings"]["codeMode"],
         true
     );
 }

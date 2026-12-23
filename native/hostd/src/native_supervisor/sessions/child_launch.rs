@@ -199,6 +199,10 @@ impl ThreadSessionService {
                 &parent.thread_id,
                 &config,
                 McpScope::Local,
+                McpAgent {
+                    provider_id: &plan.provider_id,
+                    wsl_distro: None,
+                },
                 &mut Vec::new(),
             )?
         };
@@ -240,9 +244,6 @@ impl ThreadSessionService {
                 super::super::subagent_runs::wsl_distro(&parent.location, &config).as_deref(),
             ),
         );
-        if plan.provider_id == "deepseek" {
-            extra["deepseekSettings"] = agent_settings.clone();
-        }
         extra["agentSettings"] = agent_settings;
         extra["localClaude"] = json!(local_claude);
         if let Some(profile) = local_profile {
