@@ -32,6 +32,8 @@ pub(super) struct CanonicalTurnMapper {
     /// Steps last shown for each running todo-list call.
     pub(super) acp_todo_calls: HashMap<String, Vec<Value>>,
     pub(super) acp_goal: acp_meta_tools::AcpGoal,
+    /// Open items of each running sub-agent, by the call that runs it.
+    pub(super) acp_children: HashMap<String, CanonicalTurnMapper>,
     pub(super) codex_typed_items: HashMap<String, (String, &'static str, bool)>,
     pub(super) codex_items: CodexItemState,
 }
@@ -54,6 +56,7 @@ impl CanonicalTurnMapper {
             acp_call_args: Default::default(),
             acp_todo_calls: HashMap::new(),
             acp_goal: Default::default(),
+            acp_children: HashMap::new(),
             codex_typed_items: HashMap::new(),
             codex_items: CodexItemState::default(),
         }
@@ -403,7 +406,26 @@ impl CanonicalTurnMapper {
         }
     }
 
+    /// Settle what a sub-agent left open, before its own row ends.
+    pub(super) fn close_child(
+        &mut self,
+        call_id: &str,
+        sink: &dyn ProviderEventSink,
+        failed: bool,
+    ) {
+        if let Some(mut child) = self.acp_children.remove(call_id)
+            && let Some((parent, _)) = self.open_tools.get(call_id)
+        {
+            let nested = acp_meta_tools::NestedSink { sink, parent };
+            child.close_open_items(&nested, failed);
+        }
+    }
+
     pub(super) fn close_open_items(&mut self, sink: &dyn ProviderEventSink, failed: bool) {
+        let running: Vec<String> = self.acp_children.keys().cloned().collect();
+        for call_id in running {
+            self.close_child(&call_id, sink, failed);
+        }
         self.acp_tool_terminals.clear();
         self.acp_hidden_tools.clear();
         self.acp_todo_calls.clear();

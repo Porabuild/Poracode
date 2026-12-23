@@ -161,7 +161,7 @@ impl SessionActivity {
         let update = match self.shape.as_mut() {
             Some(shape) => {
                 let mut next = update.clone();
-                if !shape(&mut next.payload) {
+                if !shape(&mut next) {
                     return;
                 }
                 shaped = next;

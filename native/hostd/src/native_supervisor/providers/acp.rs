@@ -197,6 +197,27 @@ pub(super) fn map_acp_session_update(
         }
         return;
     }
+    if let Some(call_id) = update.payload["_meta"][acp_meta_tools::PARENT_CALL_META].as_str() {
+        // A sub-agent whose row has ended has nowhere to show its work.
+        let Some((parent, _)) = mapper.open_tools.get(call_id).cloned() else {
+            return;
+        };
+        let mut child = mapper
+            .acp_children
+            .remove(call_id)
+            .unwrap_or_else(|| CanonicalTurnMapper::new(mapper.thread_id.clone()));
+        let nested = acp_meta_tools::NestedSink {
+            sink,
+            parent: &parent,
+        };
+        let mut own = update.clone();
+        if let Some(meta) = own.payload["_meta"].as_object_mut() {
+            meta.remove(acp_meta_tools::PARENT_CALL_META);
+        }
+        map_acp_session_update(&own, &mut child, &nested, terminals);
+        mapper.acp_children.insert(call_id.to_owned(), child);
+        return;
+    }
     match &update.kind {
         SessionUpdateKind::AgentMessageChunk(block) => {
             if let ContentBlock::Text { text } = block {

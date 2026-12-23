@@ -10,6 +10,25 @@ use super::*;
 /// Where a provider puts a goal change on an update for the shared mapping.
 pub(super) const GOAL_META: &str = "poracodeGoal";
 
+/// Where a provider names the call an update belongs under, when a sub-agent
+/// reports its work as updates of its own.
+pub(super) const PARENT_CALL_META: &str = "poracodeParentCall";
+
+/// Puts everything a sub-agent emits under the row of the call that runs it.
+pub(super) struct NestedSink<'a> {
+    pub(super) sink: &'a dyn ProviderEventSink,
+    pub(super) parent: &'a str,
+}
+
+impl ProviderEventSink for NestedSink<'_> {
+    fn on_runtime_event(&self, mut event: Value) {
+        if event.get("parentItemId").is_none() {
+            event["parentItemId"] = json!(self.parent);
+        }
+        self.sink.on_runtime_event(event);
+    }
+}
+
 /// The goal card being maintained for the thread.
 #[derive(Default)]
 pub(super) struct AcpGoal {

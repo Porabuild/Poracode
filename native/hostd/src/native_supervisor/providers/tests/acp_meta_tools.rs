@@ -15,6 +15,25 @@ impl ProviderEventSink for Sink {
 }
 
 fn mapped(mapper: &mut CanonicalTurnMapper, updates: &[Value]) -> Vec<Value> {
+    let updates: Vec<_> = updates
+        .iter()
+        .map(|payload| {
+            let tool_call_id = payload["toolCallId"].as_str().unwrap_or("").to_owned();
+            SessionUpdate {
+                session_id: "session".to_owned(),
+                kind: match payload["sessionUpdate"].as_str() {
+                    Some("tool_call") => SessionUpdateKind::ToolCall { tool_call_id },
+                    Some("tool_call_update") => SessionUpdateKind::ToolCallUpdate { tool_call_id },
+                    other => SessionUpdateKind::Other(other.unwrap_or("").to_owned()),
+                },
+                payload: payload.clone(),
+            }
+        })
+        .collect();
+    mapped_updates(mapper, &updates)
+}
+
+fn mapped_updates(mapper: &mut CanonicalTurnMapper, updates: &[SessionUpdate]) -> Vec<Value> {
     let dir = tempfile::tempdir().expect("temporary directory");
     let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path())).expect("execd");
     let project: &Path = dir.path();
@@ -24,18 +43,8 @@ fn mapped(mapper: &mut CanonicalTurnMapper, updates: &[Value]) -> Vec<Value> {
         None,
     );
     let sink = Sink::default();
-    for payload in updates {
-        let tool_call_id = payload["toolCallId"].as_str().unwrap_or("").to_owned();
-        let update = SessionUpdate {
-            session_id: "session".to_owned(),
-            kind: match payload["sessionUpdate"].as_str() {
-                Some("tool_call") => SessionUpdateKind::ToolCall { tool_call_id },
-                Some("tool_call_update") => SessionUpdateKind::ToolCallUpdate { tool_call_id },
-                other => SessionUpdateKind::Other(other.unwrap_or("").to_owned()),
-            },
-            payload: payload.clone(),
-        };
-        map_acp_session_update(&update, mapper, &sink, &terminals);
+    for update in updates {
+        map_acp_session_update(update, mapper, &sink, &terminals);
     }
     lock_unpoisoned(&sink.0).clone()
 }
@@ -175,4 +184,80 @@ fn a_call_that_launches_a_sub_agent_is_marked_as_one() {
         .map(|event| event["payload"]["isSubAgent"] == true)
         .collect();
     assert_eq!(marked, [true, false]);
+}
+
+#[test]
+fn a_sub_agent_session_is_nested_under_the_call_that_spawned_it() {
+    let mut mapper = CanonicalTurnMapper::new("thread");
+    let mut shape = grok_acp_shape::Shape::default();
+    let mut update = |session: &str, payload: Value| {
+        let tool_call_id = payload["toolCallId"].as_str().unwrap_or("").to_owned();
+        let mut update = SessionUpdate {
+            session_id: session.to_owned(),
+            kind: match payload["sessionUpdate"].as_str() {
+                Some("tool_call") => SessionUpdateKind::ToolCall { tool_call_id },
+                Some("tool_call_update") => SessionUpdateKind::ToolCallUpdate { tool_call_id },
+                Some("agent_message_chunk") => {
+                    SessionUpdateKind::AgentMessageChunk(ContentBlock::Text {
+                        text: payload["content"]["text"].as_str().unwrap_or("").to_owned(),
+                    })
+                }
+                other => SessionUpdateKind::Other(other.unwrap_or("").to_owned()),
+            },
+            payload,
+        };
+        shape.update(&mut update).then_some(update)
+    };
+    let text = |text: &str| json!({"sessionUpdate":"agent_message_chunk", "content":{"type":"text", "text":text}});
+    let updates: Vec<_> = [
+        update(
+            "main",
+            json!({"sessionUpdate":"tool_call", "toolCallId":"a", "title":"spawn_subagent",
+                "rawInput":{"description":"Look around"}}),
+        ),
+        update(
+            "main",
+            json!({"sessionUpdate":"subagent_spawned", "child_session_id":"child",
+                "description":"Look around"}),
+        ),
+        update("child", text("from the child")),
+        update("stranger", text("not ours")),
+        update(
+            "main",
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"a", "status":"completed"}),
+        ),
+        update(
+            "main",
+            json!({"sessionUpdate":"goal_updated", "goal_id":"g", "objective":"Ship",
+                "status":"user_paused"}),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    let events = mapped_updates(&mut mapper, &updates);
+    let row = events[0]["itemId"].clone();
+    assert_eq!(events[0]["payload"]["isSubAgent"], true);
+    let child = events
+        .iter()
+        .find(|event| event["delta"] == "from the child")
+        .expect("child text");
+    assert_eq!(child["parentItemId"], row);
+    assert!(events.iter().all(|event| event["delta"] != "not ours"));
+    let ended = |id: &Value| {
+        events
+            .iter()
+            .position(|event| event["type"] == "item.completed" && event["itemId"] == *id)
+    };
+    assert!(ended(&child["itemId"]) < ended(&row), "{events:?}");
+    let goal = events
+        .iter()
+        .find(|event| event["itemType"] == "goal")
+        .expect("goal");
+    assert_eq!(goal["payload"]["status"], "paused");
+    assert_eq!(
+        goal["payload"]["availableActions"],
+        json!(["resume", "clear"])
+    );
 }

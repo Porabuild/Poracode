@@ -894,6 +894,9 @@ pub(super) fn map_tool_call(
     mapper.close_reasoning(sink);
     mapper.close_plan(sink);
     let done = status != "running";
+    if done {
+        mapper.close_child(tool_call_id, sink, status == "error");
+    }
     let open = mapper.open_tools.get(tool_call_id).cloned();
     let is_new = open.is_none();
     let (item_id, item_type, mut item, mut delta) = if let Some((item_id, _)) = open {

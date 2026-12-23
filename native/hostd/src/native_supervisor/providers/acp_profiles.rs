@@ -86,7 +86,8 @@ pub(super) fn permission_normalizer(
 
 /// Rewrites the session's updates before anything reads them; `false` drops
 /// one.
-pub(super) type UpdateShape = Box<dyn FnMut(&mut serde_json::Value) -> bool + Send>;
+pub(super) type UpdateShape =
+    Box<dyn FnMut(&mut poracode_supervisor::acp_client::SessionUpdate) -> bool + Send>;
 
 pub(super) fn update_shape(
     provider_id: &str,
@@ -96,6 +97,10 @@ pub(super) fn update_shape(
         "gemini" => {
             let plans = super::gemini_acp_shape::PlanFiles::of(config);
             let mut shape = super::gemini_acp_shape::Shape::new(plans);
+            Some(Box::new(move |update| shape.update(&mut update.payload)))
+        }
+        "grok" => {
+            let mut shape = super::grok_acp_shape::Shape::default();
             Some(Box::new(move |update| shape.update(update)))
         }
         _ => None,
