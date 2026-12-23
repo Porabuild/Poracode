@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::native_supervisor::binary_exec::{
-    command_for_binary, resolve_binary, run_command_with_timeout,
-};
+use crate::native_supervisor::binary_exec::{command_for_binary, run_command_with_timeout};
 
 use super::super::ring_layouts::rings_from_candidate_lists;
+use super::grok_token;
+use super::kimi_token;
+use super::token_file;
 use super::{
     CollectorContext, HttpReply, clamp_percent, http_request, json_f64, parse_retry_after,
     simple_snapshot, to_epoch_ms,
@@ -65,61 +66,44 @@ const GROK_BILLING_ENDPOINT: &str = "https://cli-chat-proxy.grok.com/v1/billing"
 const GROK_CREDITS_ENDPOINT: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 const GROK_SETTINGS_ENDPOINT: &str = "https://cli-chat-proxy.grok.com/v1/settings";
 
-fn pick_first_str(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        if let Some(s) = obj.get(*key).and_then(Value::as_str).map(str::trim)
-            && !s.is_empty()
-        {
-            return Some(s.to_owned());
-        }
-    }
-    None
+const GROK_ENDPOINTS: GrokEndpoints<'_> = GrokEndpoints {
+    billing: GROK_BILLING_ENDPOINT,
+    credits: GROK_CREDITS_ENDPOINT,
+    settings: GROK_SETTINGS_ENDPOINT,
+    token: grok_token::TOKEN_ENDPOINT,
+};
+
+struct GrokEndpoints<'a> {
+    billing: &'a str,
+    credits: &'a str,
+    settings: &'a str,
+    token: &'a str,
 }
 
-fn resolve_grok_bearer(ctx: &CollectorContext) -> Option<String> {
+/// Where the CLI keeps its login, unless an API key is configured instead.
+fn grok_auth_path(ctx: &CollectorContext) -> Option<PathBuf> {
+    if let Some(home) = ctx.env_var("GROK_HOME") {
+        Some(PathBuf::from(home).join("auth.json"))
+    } else if ctx.isolated_home {
+        None
+    } else {
+        Some(ctx.home_dir()?.join(".grok").join("auth.json"))
+    }
+}
+
+/// The token to send, and the CLI's login file when it came from there.
+fn resolve_grok_bearer(
+    ctx: &CollectorContext,
+    token_endpoint: &str,
+) -> Option<(String, Option<PathBuf>)> {
     for var in ["GROK_API_KEY", "XAI_API_KEY"] {
         if let Some(val) = ctx.env_var(var) {
-            return Some(val);
+            return Some((val, None));
         }
     }
-    let auth_path = if let Some(home) = ctx.env_var("GROK_HOME") {
-        PathBuf::from(home).join("auth.json")
-    } else if !ctx.isolated_home {
-        ctx.home_dir()?.join(".grok").join("auth.json")
-    } else {
-        return None;
-    };
-    let raw = fs::read_to_string(auth_path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    let obj = val.as_object()?;
-    let token_keys = [
-        "access_token",
-        "accessToken",
-        "token",
-        "api_key",
-        "apiKey",
-        "session_token",
-        "jwt",
-        "key",
-    ];
-    if let Some(direct) = pick_first_str(obj, &token_keys) {
-        return Some(direct);
-    }
-    // OIDC-era CLI stores entries under "<issuer>::<client_id>" sub-objects.
-    let mut best: Option<(u64, String)> = None;
-    for sub in obj.values().filter_map(Value::as_object) {
-        if let Some(tok) = pick_first_str(sub, &token_keys) {
-            let exp = sub
-                .get("expires_at")
-                .or_else(|| sub.get("expiresAt"))
-                .and_then(to_epoch_ms)
-                .unwrap_or(0);
-            if best.as_ref().is_none_or(|(b_exp, _)| exp >= *b_exp) {
-                best = Some((exp, tok));
-            }
-        }
-    }
-    best.map(|(_, t)| t)
+    let path = grok_auth_path(ctx)?;
+    let token = grok_token::current(&ctx.http, token_endpoint, &path, ctx.now_ms, None)?;
+    Some((token, Some(path)))
 }
 
 fn grok_billing_has_data(billing: &Value, now_ms: u64) -> bool {
@@ -221,12 +205,15 @@ pub fn parse_grok_usage(billing: &Value, settings: Option<&Value>, now_ms: u64) 
 }
 
 pub fn collect_grok(ctx: &CollectorContext) -> Value {
-    let bearer = resolve_grok_bearer(ctx);
-    let Some(token) = bearer else {
+    collect_grok_from(ctx, &GROK_ENDPOINTS)
+}
+
+fn collect_grok_from(ctx: &CollectorContext, endpoints: &GrokEndpoints<'_>) -> Value {
+    let Some((mut token, auth_path)) = resolve_grok_bearer(ctx, endpoints.token) else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
-    let auth = format!("Bearer {token}");
-    let get = |url: &str| -> Result<HttpReply, String> {
+    let send = |token: &str, url: &str| -> Result<HttpReply, String> {
+        let auth = format!("Bearer {token}");
         http_request(
             &ctx.http,
             "GET",
@@ -240,7 +227,19 @@ pub fn collect_grok(ctx: &CollectorContext) -> Value {
         )
     };
 
-    let mut reply = match get(GROK_CREDITS_ENDPOINT) {
+    let mut first = send(&token, endpoints.credits);
+    if first
+        .as_ref()
+        .is_ok_and(|reply| matches!(reply.status, 401 | 403))
+        && let Some(path) = auth_path.as_deref()
+        && let Some(renewed) =
+            grok_token::current(&ctx.http, endpoints.token, path, ctx.now_ms, Some(&token))
+    {
+        token = renewed;
+        first = send(&token, endpoints.credits);
+    }
+    let get = |url: &str| send(&token, url);
+    let mut reply = match first {
         Ok(r) => r,
         Err(err) => {
             return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
@@ -251,7 +250,7 @@ pub fn collect_grok(ctx: &CollectorContext) -> Value {
         && parsed
             .as_ref()
             .is_none_or(|b| !grok_billing_has_data(b, ctx.now_ms));
-    if needs_plain_fallback && let Ok(plain_reply) = get(GROK_BILLING_ENDPOINT) {
+    if needs_plain_fallback && let Ok(plain_reply) = get(endpoints.billing) {
         reply = plain_reply;
         parsed = serde_json::from_str::<Value>(&reply.body).ok();
     }
@@ -293,7 +292,7 @@ pub fn collect_grok(ctx: &CollectorContext) -> Value {
         );
     };
 
-    let settings_json = get(GROK_SETTINGS_ENDPOINT)
+    let settings_json = get(endpoints.settings)
         .ok()
         .filter(|r| (200..300).contains(&r.status))
         .and_then(|r| serde_json::from_str::<Value>(&r.body).ok());
@@ -376,15 +375,14 @@ fn kimi_cli_identity(home: &std::path::Path) -> Option<(String, String)> {
     ))
 }
 
-fn resolve_kimi_token(ctx: &CollectorContext) -> Option<(String, Option<String>, bool)> {
-    if let Some(secret) = ctx.secret("apiKey") {
-        return Some((secret, None, false));
-    }
-    for var in ["KIMI_CODE_API_KEY", "KIMI_API_KEY"] {
-        if let Some(val) = ctx.env_var(var) {
-            return Some((val, ctx.env_var("KIMI_CODE_BASE_URL"), false));
-        }
-    }
+struct KimiLogin {
+    home: PathBuf,
+    name: String,
+    base: String,
+}
+
+/// The CLI's configured OAuth login, unless a key or endpoint override replaces it.
+fn kimi_cli_login(ctx: &CollectorContext) -> Option<KimiLogin> {
     if ctx.isolated_home
         || ctx.env_var("KIMI_CODE_BASE_URL").is_some()
         || ctx.env_var("KIMI_CODE_OAUTH_HOST").is_some()
@@ -394,24 +392,44 @@ fn resolve_kimi_token(ctx: &CollectorContext) -> Option<(String, Option<String>,
     }
     let home = ctx.home_dir()?.join(".kimi-code");
     let (name, base) = kimi_cli_identity(&home)?;
-    let raw: Value = serde_json::from_slice(
-        &fs::read(home.join("credentials").join(format!("{name}.json"))).ok()?,
-    )
-    .ok()?;
-    let token = raw["access_token"]
-        .as_str()
-        .or_else(|| raw["accessToken"].as_str())?
-        .trim();
-    let expiry = json_f64(&raw["expires_at"]).or_else(|| json_f64(&raw["expiresAt"]))?;
-    let expiry_ms = if expiry < 1_000_000_000_000.0 {
-        expiry * 1000.0
-    } else {
-        expiry
+    Some(KimiLogin { home, name, base })
+}
+
+/// A working token for the CLI's login. `rejected` forces a renewal.
+fn kimi_cli_token(
+    ctx: &CollectorContext,
+    login: &KimiLogin,
+    oauth_host: Option<&str>,
+    rejected: Option<&str>,
+) -> Result<Option<String>, String> {
+    let path = login
+        .home
+        .join("credentials")
+        .join(format!("{}.json", login.name));
+    let stored = token_file::read(&path);
+    let Some((_, saved)) = stored else {
+        return Ok(None);
     };
-    if token.is_empty() || !expiry_ms.is_finite() || expiry_ms <= ctx.now_ms as f64 + 60_000.0 {
-        return None;
+    if let Some(token) = kimi_token::fresh(&saved, ctx.now_ms)
+        && rejected != Some(token.as_str())
+    {
+        return Ok(Some(token));
     }
-    Some((token.to_owned(), Some(base), true))
+    // The identity check admits only Kimi's own hosts.
+    let own_host = login
+        .base
+        .trim_end_matches("/coding/v1")
+        .replacen("://api.", "://auth.", 1);
+    kimi_token::renew(
+        &kimi_token::Renewal {
+            http: &ctx.http,
+            oauth_host: oauth_host.unwrap_or(&own_host),
+            home: &login.home,
+            name: &login.name,
+            now_ms: ctx.now_ms,
+        },
+        rejected,
+    )
 }
 
 fn format_kimi_plan(level: Option<&str>) -> Option<String> {
@@ -545,45 +563,93 @@ pub fn parse_kimi_usage(body: &Value, now_ms: u64) -> Value {
     Value::Object(snap)
 }
 
+/// Test servers stand in for Kimi's hosts.
+#[derive(Default)]
+struct KimiEndpoints<'a> {
+    usages: Option<&'a str>,
+    oauth_host: Option<&'a str>,
+}
+
 pub fn collect_kimi(ctx: &CollectorContext) -> Value {
-    let Some((token, base_url, cli_identity)) = resolve_kimi_token(ctx) else {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-    };
-    let endpoint = match base_url {
-        Some(base) => {
-            let trimmed = base.trim_end_matches('/');
-            if trimmed.ends_with("/coding/v1") {
-                format!("{trimmed}/usages")
-            } else if trimmed.ends_with("/coding") {
-                format!("{trimmed}/v1/usages")
-            } else {
-                format!("{trimmed}/coding/v1/usages")
+    collect_kimi_from(ctx, &KimiEndpoints::default())
+}
+
+fn collect_kimi_from(ctx: &CollectorContext, endpoints: &KimiEndpoints<'_>) -> Value {
+    let auth_missing = || simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    let failed =
+        |error: &str| simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(error), None);
+    let api_key = ctx.secret("apiKey").map(|key| (key, None)).or_else(|| {
+        let key = ["KIMI_CODE_API_KEY", "KIMI_API_KEY"]
+            .iter()
+            .find_map(|var| ctx.env_var(var))?;
+        Some((key, ctx.env_var("KIMI_CODE_BASE_URL")))
+    });
+    let (mut token, base_url, login) = match api_key {
+        Some((key, base)) => (key, base, None),
+        None => {
+            let Some(login) = kimi_cli_login(ctx) else {
+                return auth_missing();
+            };
+            match kimi_cli_token(ctx, &login, endpoints.oauth_host, None) {
+                Ok(Some(token)) => (token, Some(login.base.clone()), Some(login)),
+                Ok(None) => return auth_missing(),
+                Err(error) => return failed(&error),
             }
         }
-        None => KIMI_USAGES_ENDPOINT.to_owned(),
     };
-    let auth = format!("Bearer {token}");
-    let device_id = cli_identity
-        .then(|| ctx.home_dir())
-        .flatten()
-        .and_then(|home| fs::read_to_string(home.join(".kimi-code/device_id")).ok())
+    let endpoint = endpoints.usages.map_or_else(
+        || match base_url {
+            Some(base) => {
+                let trimmed = base.trim_end_matches('/');
+                if trimmed.ends_with("/coding/v1") {
+                    format!("{trimmed}/usages")
+                } else if trimmed.ends_with("/coding") {
+                    format!("{trimmed}/v1/usages")
+                } else {
+                    format!("{trimmed}/coding/v1/usages")
+                }
+            }
+            None => KIMI_USAGES_ENDPOINT.to_owned(),
+        },
+        str::to_owned,
+    );
+    let device_id = login
+        .as_ref()
+        .and_then(|login| fs::read_to_string(login.home.join("device_id")).ok())
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty());
-    let mut headers = vec![
-        ("Authorization", auth.as_str()),
-        ("Accept", "application/json"),
-    ];
-    if cli_identity {
-        headers.push(("X-Msh-Platform", "kimi_code_cli"));
-        if let Some(id) = device_id.as_deref() {
-            headers.push(("X-Msh-Device-Id", id));
+    let request = |token: &str| {
+        let auth = format!("Bearer {token}");
+        let mut headers = vec![
+            ("Authorization", auth.as_str()),
+            ("Accept", "application/json"),
+        ];
+        if login.is_some() {
+            headers.push(("X-Msh-Platform", "kimi_code_cli"));
+            if let Some(id) = device_id.as_deref() {
+                headers.push(("X-Msh-Device-Id", id));
+            }
+        }
+        http_request(&ctx.http, "GET", &endpoint, &headers, None)
+    };
+    let mut reply = request(&token);
+    if reply
+        .as_ref()
+        .is_ok_and(|reply| matches!(reply.status, 401 | 403))
+        && let Some(login) = &login
+    {
+        match kimi_cli_token(ctx, login, endpoints.oauth_host, Some(&token)) {
+            Ok(Some(renewed)) => {
+                token = renewed;
+                reply = request(&token);
+            }
+            Ok(None) => {}
+            Err(error) => return failed(&error),
         }
     }
-    let reply = match http_request(&ctx.http, "GET", &endpoint, &headers, None) {
+    let reply = match reply {
         Ok(r) => r,
-        Err(err) => {
-            return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
-        }
+        Err(err) => return failed(&err),
     };
     if reply.status == 401 || reply.status == 403 {
         return simple_snapshot(
@@ -1936,7 +2002,7 @@ pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
             None,
         )
     };
-    let Some(bin) = resolve_binary("agy") else {
+    let Some(bin) = ctx.resolve_cli("agy") else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
     // Old versions may interpret unknown subcommands as user prompts.
@@ -1997,7 +2063,7 @@ pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
 // ── Muse (`muse usage --json`) ─────────────────────────────────────────────
 
 pub fn collect_muse(ctx: &CollectorContext) -> Value {
-    let Some(bin) = resolve_binary("muse") else {
+    let Some(bin) = ctx.resolve_cli("muse") else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
     let args = vec!["usage".to_owned(), "--json".to_owned()];
@@ -2495,7 +2561,7 @@ mod cli_usage_tests {
 }
 
 pub fn collect_fx(ctx: &CollectorContext) -> Value {
-    let Some(bin) = resolve_binary("fx") else {
+    let Some(bin) = ctx.resolve_cli("fx") else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
     let args = vec![
@@ -2565,6 +2631,7 @@ mod antigravity_tests {
                 .collect(),
             now_ms: 123,
             isolated_home: true,
+            home: Some(dir.path().to_path_buf()),
         };
         let snapshot = collect_antigravity(&ctx);
         assert_eq!(snapshot["providerId"], "antigravity");
@@ -2578,82 +2645,29 @@ mod antigravity_tests {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod factory_sign_in_tests {
+    use super::super::test_server::{context, server};
     use super::*;
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
     /// A loopback server that refreshes a token and reports an empty quota.
     fn factory_server() -> (String, Arc<Mutex<Vec<String>>>) {
-        let socket = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let base = format!("http://{}", socket.local_addr().expect("address"));
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let log = Arc::clone(&seen);
-        std::thread::spawn(move || {
-            for stream in socket.incoming() {
-                let Ok(mut stream) = stream else { break };
-                let mut request = Vec::new();
-                let mut buffer = [0; 2048];
-                while let Ok(read) = stream.read(&mut buffer) {
-                    request.extend_from_slice(&buffer[..read]);
-                    let text = String::from_utf8_lossy(&request);
-                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
-                        if read == 0 {
-                            break;
-                        }
-                        continue;
-                    };
-                    let length = head
-                        .to_ascii_lowercase()
-                        .lines()
-                        .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
-                        .unwrap_or(0);
-                    if read == 0 || body.len() >= length {
-                        break;
-                    }
-                }
-                let request = String::from_utf8_lossy(&request).into_owned();
-                let (status, body) = if request.starts_with("POST /sign-in") {
-                    (200, r#"{"access_token":"fresh","refresh_token":"rotated"}"#)
-                } else if request.contains("Bearer stale") {
-                    (401, "{}")
-                } else {
-                    (200, r#"{"limits":{}}"#)
-                };
-                log.lock().unwrap().push(request);
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
+        server(|request| {
+            if request.starts_with("POST /sign-in") {
+                (200, r#"{"access_token":"fresh","refresh_token":"rotated"}"#)
+            } else if request.contains("Bearer stale") {
+                (401, "{}")
+            } else {
+                (200, r#"{"limits":{}}"#)
             }
-        });
-        (base, seen)
-    }
-
-    fn context(root: &std::path::Path) -> CollectorContext {
-        CollectorContext {
-            provider_id: "factory".into(),
-            secrets: Arc::new(super::super::super::secrets::UsageSecretStore::new(
-                root.to_path_buf(),
-            )),
-            http: ureq::Agent::config_builder()
-                .proxy(None)
-                .http_status_as_error(false)
-                .build()
-                .into(),
-            env_overrides: std::collections::BTreeMap::new(),
-            now_ms: 1_000_000,
-            isolated_home: true,
-        }
+        })
     }
 
     #[test]
     fn factory_uses_the_browser_sign_in_and_rotates_it_only_when_needed() {
         let (base, seen) = factory_server();
         let root = tempfile::tempdir().expect("root");
-        let ctx = context(root.path());
+        let ctx = context("factory", root.path());
         let urls = ["billing", "me", "sign-in"].map(|path| format!("{base}/{path}"));
         let endpoints = FactoryEndpoints {
             billing_limits: &urls[0],
@@ -2686,5 +2700,116 @@ mod factory_sign_in_tests {
         ctx.set_secret("access-token", "stale");
         assert_eq!(collect_factory_from(&ctx, &endpoints)["status"], "ok");
         assert_eq!(refreshes(&seen), 2);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod renewal_tests {
+    use super::super::test_server::{context, server};
+    use super::*;
+
+    #[test]
+    fn grok_renews_an_expired_login_and_keeps_the_file_shape() {
+        let (base, seen) = server(|request| {
+            if request.starts_with("POST /token") {
+                (
+                    200,
+                    r#"{"access_token":"fresh","refresh_token":"rotated","expires_in":3600}"#,
+                )
+            } else {
+                (200, r#"{"config":{"creditUsagePercent":10}}"#)
+            }
+        });
+        let home = tempfile::tempdir().expect("home");
+        let path = home.path().join("auth.json");
+        fs::write(
+            &path,
+            r#"{"issuer::client-1":{"key":"old","refresh_token":"original","expires_at":5,"email":"a@b"}}"#,
+        )
+        .expect("auth");
+        let mut ctx = context("grok", home.path());
+        ctx.env_overrides.insert(
+            "GROK_HOME".into(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        let url = |path: &str| format!("{base}/{path}");
+        let (billing, credits, settings, token) = (
+            url("billing"),
+            url("credits"),
+            url("settings"),
+            url("token"),
+        );
+
+        let snapshot = collect_grok_from(
+            &ctx,
+            &GrokEndpoints {
+                billing: &billing,
+                credits: &credits,
+                settings: &settings,
+                token: &token,
+            },
+        );
+
+        assert_eq!(snapshot["status"], "ok");
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("auth")).expect("json");
+        let entry = &stored["issuer::client-1"];
+        assert_eq!(entry["key"], "fresh");
+        assert_eq!(entry["refresh_token"], "rotated");
+        assert_eq!(entry["expires_at"], (ctx.now_ms + 3_600_000) / 1000);
+        assert_eq!(entry["email"], "a@b");
+        let seen = seen.lock().unwrap();
+        // Requests carry tokens, so a failure must not print them.
+        assert!(seen[0].contains("client_id=client-1"));
+        assert!(seen[1].contains("Bearer fresh"));
+    }
+
+    #[test]
+    fn kimi_renews_a_rejected_token_once() {
+        let (base, seen) = server(|request| {
+            if request.starts_with("POST /api/oauth/token") {
+                (
+                    200,
+                    r#"{"access_token":"fresh","refresh_token":"rotated","expires_in":900}"#,
+                )
+            } else if request.contains("Bearer revoked") {
+                (401, "{}")
+            } else {
+                (200, r#"{"usage":{"limit":100,"used":10}}"#)
+            }
+        });
+        let home = tempfile::tempdir().expect("home");
+        let cli = home.path().join(".kimi-code");
+        fs::create_dir_all(cli.join("credentials")).expect("dirs");
+        fs::write(
+            cli.join("config.toml"),
+            "[providers.\"managed:kimi-code\"]\n[providers.\"managed:kimi-code\".oauth]\n\
+             storage = \"file\"\nkey = \"oauth/kimi-code\"\n",
+        )
+        .expect("config");
+        let path = cli.join("credentials/kimi-code.json");
+        fs::write(
+            &path,
+            r#"{"access_token":"revoked","refresh_token":"original","expires_at":9999999999}"#,
+        )
+        .expect("credential");
+        let ctx = context("kimi", home.path());
+        let usages = format!("{base}/usages");
+
+        let snapshot = collect_kimi_from(
+            &ctx,
+            &KimiEndpoints {
+                usages: Some(&usages),
+                oauth_host: Some(&base),
+            },
+        );
+
+        assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("file")).expect("json");
+        assert_eq!(stored["access_token"], "fresh");
+        assert_eq!(stored["refresh_token"], "rotated");
+        assert_eq!(seen.lock().unwrap().len(), 3);
     }
 }

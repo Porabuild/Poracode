@@ -48,14 +48,13 @@ fn decrypt_token(envelope: &str, key: &str) -> Option<String> {
     parse_token(&plaintext)
 }
 
-fn read_from_dir(dir: &Path) -> Option<String> {
+fn read_from_dir(ctx: &CollectorContext, dir: &Path) -> Option<String> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = ctx; // Only the macOS store has a keychain half.
     #[cfg(target_os = "macos")]
     match fs::read_to_string(dir.join("auth.v2.loginkeychain")) {
         Ok(envelope) => {
-            let key = super::super::secrets::read_mac_keychain_password(
-                "Factory CLI",
-                Some("auth-encryption-key-security-cli"),
-            )?;
+            let key = ctx.mac_keychain("Factory CLI", Some("auth-encryption-key-security-cli"))?;
             return decrypt_token(&envelope, &key);
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -78,7 +77,7 @@ pub(super) fn read_factory_cli_token(ctx: &CollectorContext) -> Option<String> {
     if ctx.isolated_home || ctx.provider_id != "factory" || ctx.env_var("FACTORY_HOME").is_some() {
         return None;
     }
-    read_from_dir(&ctx.home_dir()?.join(".factory"))
+    read_from_dir(ctx, &ctx.home_dir()?.join(".factory"))
 }
 
 /// A stored token may arrive as the JSON value the sign-in page kept it in.
@@ -215,14 +214,16 @@ mod tests {
 
     #[test]
     fn supports_legacy_read_only_store() -> Result<(), Box<dyn std::error::Error>> {
+        let elsewhere = tempfile::tempdir()?;
+        let ctx = super::super::test_server::context("factory", elsewhere.path());
         let dir = tempfile::tempdir()?;
         fs::write(
             dir.path().join("auth.json"),
             br#"{"access_token":"legacy"}"#,
         )?;
-        assert_eq!(read_from_dir(dir.path()).as_deref(), Some("legacy"));
+        assert_eq!(read_from_dir(&ctx, dir.path()).as_deref(), Some("legacy"));
         fs::write(dir.path().join("auth.v2.file"), "invalid")?;
-        assert!(read_from_dir(dir.path()).is_none());
+        assert!(read_from_dir(&ctx, dir.path()).is_none());
         Ok(())
     }
 }

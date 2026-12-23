@@ -4,10 +4,16 @@
 //! under [`oauth_providers`] or [`cloud_and_cli`]; shared dispatchers only look
 //! up entries by `CollectorSpec::id`.
 
+mod claude_token;
 pub mod cloud_and_cli;
 mod factory_credentials;
+mod grok_token;
+mod kimi_token;
 pub(super) mod local_activity;
 pub mod oauth_providers;
+#[cfg(test)]
+mod test_server;
+mod token_file;
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
@@ -34,25 +40,73 @@ pub struct CollectorContext {
     pub env_overrides: BTreeMap<String, String>,
     pub now_ms: u64,
     pub isolated_home: bool,
+    /// Stands in for the whole machine: with a folder here, no process
+    /// environment, OS credential store or installed CLI is consulted.
+    pub home: Option<PathBuf>,
+}
+
+/// Test builds never reach the user's home, environment or credential stores,
+/// so no test can read a real sign-in or renew it in place.
+const REAL_MACHINE: bool = !cfg!(test);
+
+fn real_home() -> Option<PathBuf> {
+    REAL_MACHINE.then(user_home_dir).flatten()
+}
+
+fn real_env(key: &str) -> Option<std::ffi::OsString> {
+    REAL_MACHINE.then(|| env::var_os(key)).flatten()
 }
 
 impl CollectorContext {
+    fn real_machine(&self) -> bool {
+        REAL_MACHINE && self.home.is_none()
+    }
+
     pub fn env_var(&self, key: &str) -> Option<String> {
         if let Some(val) = self.env_overrides.get(key) {
             let trimmed = val.trim();
             return (!trimmed.is_empty()).then(|| trimmed.to_owned());
         }
-        if self.isolated_home {
-            return None;
-        }
-        env::var(key)
-            .ok()
+        self.process_env(key)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
     }
 
+    /// The host process's own variable, which a profile never inherits.
+    fn process_env(&self, key: &str) -> Option<String> {
+        (!self.isolated_home && self.real_machine())
+            .then(|| env::var(key).ok())
+            .flatten()
+    }
+
     pub fn home_dir(&self) -> Option<PathBuf> {
-        user_home_dir()
+        self.home.clone().or_else(real_home)
+    }
+
+    fn windows_credential(&self, target: &str) -> Option<String> {
+        self.real_machine()
+            .then(|| super::secrets::read_windows_credential_target(target))
+            .flatten()
+    }
+
+    fn find_windows_credential(&self, matches: impl Fn(&str, &str) -> bool) -> Option<String> {
+        self.real_machine()
+            .then(|| super::secrets::find_windows_credential_matching(matches))
+            .flatten()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mac_keychain(&self, service: &str, account: Option<&str>) -> Option<String> {
+        self.real_machine()
+            .then(|| super::secrets::read_mac_keychain_password(service, account))
+            .flatten()
+    }
+
+    /// A provider CLI answers for the signed-in user.
+    fn resolve_cli(&self, name: &str) -> Option<PathBuf> {
+        self.real_machine()
+            .then(|| crate::native_supervisor::binary_exec::resolve_binary(name))
+            .flatten()
     }
 
     pub fn secret(&self, key: &str) -> Option<String> {
@@ -239,7 +293,7 @@ pub struct ProfileUsageTarget {
 pub fn expand_tilde_path(raw: &str) -> String {
     let trimmed = raw.trim();
     if (trimmed.starts_with("~/") || trimmed.starts_with("~\\"))
-        && let Some(home) = user_home_dir()
+        && let Some(home) = real_home()
     {
         return home.join(&trimmed[2..]).to_string_lossy().into_owned();
     }
@@ -279,13 +333,13 @@ pub(super) fn default_gemini_credential_generation() -> Option<String> {
     let home = ["GEMINI_CLI_HOME", "GEMINI_HOME"]
         .iter()
         .find_map(|key| {
-            env::var(key)
-                .ok()
+            real_env(key)
+                .and_then(|value| value.into_string().ok())
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty())
         })
         .map(PathBuf::from)
-        .or_else(|| user_home_dir().map(|home| home.join(".gemini")))?;
+        .or_else(|| real_home().map(|home| home.join(".gemini")))?;
     Some(gemini_credential_generation(&home))
 }
 
@@ -390,14 +444,14 @@ fn devin_account_dir(base: &Path, owner: &str) -> Option<PathBuf> {
 }
 
 fn devin_profile_dir(owner: &str) -> Option<PathBuf> {
-    let home = user_home_dir()?;
+    let home = real_home()?;
     let base = if cfg!(windows) {
-        env::var_os("APPDATA")
+        real_env("APPDATA")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("AppData/Roaming"))
     } else {
-        env::var_os("XDG_DATA_HOME")
+        real_env("XDG_DATA_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".local/share"))
@@ -838,5 +892,56 @@ mod devin_account_tests {
                 json!({"driver": "devin", "id": "work", "config": {"auth": {"kind": kind}}});
             assert!(profile_identity("work", &instance).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod sealed_context_tests {
+    use super::test_server::{context, server};
+    use super::*;
+
+    #[test]
+    fn an_empty_test_home_holds_no_sign_in_for_any_collector() {
+        let home = tempfile::tempdir().expect("home");
+        let (proxy, seen) = server(|_| (500, "{}"));
+        let mut ctx = context("", home.path());
+        // Any request at all would arrive here instead of leaving.
+        ctx.http = ureq::Agent::config_builder()
+            .proxy(Some(ureq::Proxy::new(&proxy).expect("proxy")))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        assert_eq!(ctx.home_dir().as_deref(), Some(home.path()));
+        assert_eq!(ctx.env_var("PATH"), None);
+        assert_eq!(ctx.resolve_cli("cargo"), None);
+
+        for isolated_home in [false, true] {
+            ctx.isolated_home = isolated_home;
+            for spec in BUILTIN_COLLECTORS {
+                ctx.provider_id = spec.id.to_owned();
+                for collect in [Some(spec.collect), explicit_collector(spec.id)]
+                    .into_iter()
+                    .flatten()
+                {
+                    let status = collect(&ctx)["status"].clone();
+                    assert!(
+                        ["auth-missing", "unsupported", "error"]
+                            .iter()
+                            .any(|expected| status == *expected),
+                        "{}: {status}",
+                        spec.id
+                    );
+                }
+            }
+        }
+        assert_eq!(seen.lock().unwrap().len(), 0, "a collector made a request");
+
+        ctx.home = None;
+        assert_eq!(
+            ctx.home_dir(),
+            None,
+            "tests have no real home to fall back to"
+        );
     }
 }

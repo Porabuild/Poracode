@@ -9,9 +9,7 @@ use serde_json::{Map, Value, json};
 #[cfg(any(target_os = "macos", test))]
 use unicode_normalization::UnicodeNormalization;
 
-#[cfg(target_os = "macos")]
-use super::super::secrets::read_mac_keychain_password;
-use super::super::secrets::{find_windows_credential_matching, read_windows_credential_target};
+use super::claude_token;
 use super::{
     CollectorContext, HttpReply, clamp_percent, http_request, json_f64, parse_retry_after,
     simple_snapshot, to_epoch_ms,
@@ -19,7 +17,15 @@ use super::{
 
 // ── Claude ─────────────────────────────────────────────────────────────────
 
-const CLAUDE_USAGE_ENDPOINT: &str = "https://api.anthropic.com/api/oauth/usage";
+const CLAUDE_ENDPOINTS: ClaudeEndpoints<'_> = ClaudeEndpoints {
+    usage: "https://api.anthropic.com/api/oauth/usage",
+    token: claude_token::TOKEN_ENDPOINT,
+};
+
+struct ClaudeEndpoints<'a> {
+    usage: &'a str,
+    token: &'a str,
+}
 const CLAUDE_OAUTH_BETA: &str = "oauth-2025-04-20";
 const CLAUDE_RATE_LIMIT_COOLDOWN_MS: u64 = 5 * 60_000;
 
@@ -147,13 +153,7 @@ fn scoped_claude_keychain(ctx: &CollectorContext) -> Option<ClaudeCreds> {
         .env_overrides
         .get("CLAUDE_SECURESTORAGE_CONFIG_DIR")
         .cloned()
-        .or_else(|| {
-            if ctx.isolated_home {
-                None
-            } else {
-                std::env::var("CLAUDE_SECURESTORAGE_CONFIG_DIR").ok()
-            }
-        });
+        .or_else(|| ctx.process_env("CLAUDE_SECURESTORAGE_CONFIG_DIR"));
     let user = ctx
         .env_var("USER")
         .or_else(|| {
@@ -181,20 +181,31 @@ fn scoped_claude_keychain(ctx: &CollectorContext) -> Option<ClaudeCreds> {
         return None;
     }
     services.iter().find_map(|service| {
-        let blob = read_mac_keychain_password(service, Some(account))?;
+        let blob = ctx.mac_keychain(service, Some(account))?;
         parse_claude_creds_blob(&blob, None)
     })
 }
 
-fn resolve_claude_creds(ctx: &CollectorContext) -> Option<ClaudeCreds> {
+/// The first usable credentials, renewing a file's token when it is due. A
+/// token the server `rejected` is renewed or passed over.
+fn resolve_claude_creds(
+    ctx: &CollectorContext,
+    token_endpoint: &str,
+    rejected: Option<&str>,
+) -> Option<ClaudeCreds> {
+    let other = |creds: &ClaudeCreds| rejected != Some(creds.access_token.as_str());
+    let from_file = |dir: &Path, email: Option<String>| {
+        let path = dir.join(".credentials.json");
+        claude_token::current(&ctx.http, token_endpoint, &path, ctx.now_ms, rejected)
+            .and_then(|raw| parse_claude_creds_blob(&raw, email))
+            .filter(other)
+    };
     if let Some(custom_dir) = ctx.env_var("CLAUDE_CONFIG_DIR") {
-        if let Ok(raw) = fs::read_to_string(Path::new(&custom_dir).join(".credentials.json"))
-            && let Some(creds) = parse_claude_creds_blob(&raw, None)
-        {
+        if let Some(creds) = from_file(Path::new(&custom_dir), None) {
             return Some(creds);
         }
         #[cfg(target_os = "macos")]
-        return scoped_claude_keychain(ctx);
+        return scoped_claude_keychain(ctx).filter(other);
         #[cfg(not(target_os = "macos"))]
         return None;
     }
@@ -213,25 +224,23 @@ fn resolve_claude_creds(ctx: &CollectorContext) -> Option<ClaudeCreds> {
 
     if let Some(home) = ctx.home_dir() {
         for dir in [home.join(".claude"), home.join(".config").join("claude")] {
-            if let Ok(raw) = fs::read_to_string(dir.join(".credentials.json"))
-                && let Some(creds) = parse_claude_creds_blob(&raw, email_fallback.clone())
-            {
+            if let Some(creds) = from_file(&dir, email_fallback.clone()) {
                 return Some(creds);
             }
         }
     }
 
-    if let Some(blob) = find_windows_credential_matching(|target, secret| {
+    if let Some(blob) = ctx.find_windows_credential(|target, secret| {
         let lower_secret = secret.to_ascii_lowercase();
         let lower_target = target.to_ascii_lowercase();
         lower_secret.contains("claudeaioauth")
             || (lower_target.contains("claude") && lower_secret.contains("accesstoken"))
-    }) && let Some(creds) = parse_claude_creds_blob(&blob, email_fallback.clone())
+    }) && let Some(creds) = parse_claude_creds_blob(&blob, email_fallback.clone()).filter(other)
     {
         return Some(creds);
     }
     #[cfg(target_os = "macos")]
-    if let Some(creds) = scoped_claude_keychain(ctx) {
+    if let Some(creds) = scoped_claude_keychain(ctx).filter(other) {
         return Some(creds);
     }
     None
@@ -372,22 +381,38 @@ pub fn parse_claude_usage(
 }
 
 pub fn collect_claude(ctx: &CollectorContext) -> Value {
-    let Some(creds) = resolve_claude_creds(ctx) else {
+    collect_claude_from(ctx, &CLAUDE_ENDPOINTS)
+}
+
+fn collect_claude_from(ctx: &CollectorContext, endpoints: &ClaudeEndpoints<'_>) -> Value {
+    let Some(mut creds) = resolve_claude_creds(ctx, endpoints.token, None) else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
-    let auth_header = format!("Bearer {}", creds.access_token);
-    let reply = match http_request(
-        &ctx.http,
-        "GET",
-        CLAUDE_USAGE_ENDPOINT,
-        &[
-            ("Authorization", &auth_header),
-            ("anthropic-beta", CLAUDE_OAUTH_BETA),
-            ("Accept", "application/json"),
-            ("User-Agent", "claude-code/2.1.0"),
-        ],
-        None,
-    ) {
+    let request = |access_token: &str| {
+        let auth_header = format!("Bearer {access_token}");
+        http_request(
+            &ctx.http,
+            "GET",
+            endpoints.usage,
+            &[
+                ("Authorization", &auth_header),
+                ("anthropic-beta", CLAUDE_OAUTH_BETA),
+                ("Accept", "application/json"),
+                ("User-Agent", "claude-code/2.1.0"),
+            ],
+            None,
+        )
+    };
+    let mut reply = request(&creds.access_token);
+    if reply
+        .as_ref()
+        .is_ok_and(|reply| matches!(reply.status, 401 | 403))
+        && let Some(renewed) = resolve_claude_creds(ctx, endpoints.token, Some(&creds.access_token))
+    {
+        creds = renewed;
+        reply = request(&creds.access_token);
+    }
+    let reply = match reply {
         Ok(r) => r,
         Err(err) => {
             return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
@@ -771,7 +796,7 @@ fn resolve_copilot_token(ctx: &CollectorContext) -> Option<String> {
             .filter(|s| !s.is_empty())
     {
         let target = format!("copilot-cli/{host}:{login}");
-        if let Some(tok) = read_windows_credential_target(&target) {
+        if let Some(tok) = ctx.windows_credential(&target) {
             return Some(tok);
         }
     }
@@ -922,12 +947,12 @@ fn zero_copilot_entitlement_does_not_report_exhausted_quota() {
 #[cfg(target_os = "macos")]
 fn github_cli_quota(ctx: &CollectorContext) -> Option<Value> {
     use crate::native_supervisor::binary_exec::{
-        command_for_binary, resolve_binary, run_command_with_output_limit,
+        command_for_binary, run_command_with_output_limit,
     };
     if ctx.isolated_home || ctx.provider_id != "copilot" || ctx.env_var("COPILOT_HOME").is_some() {
         return None;
     }
-    let gh = resolve_binary("gh")?;
+    let gh = ctx.resolve_cli("gh")?;
     let args = ["api", "--hostname", "github.com", "/copilot_internal/user"].map(String::from);
     let mut cmd = command_for_binary(&gh, &args);
     cmd.current_dir(ctx.home_dir()?)
@@ -1894,6 +1919,7 @@ mod gemini_billing_tests {
             .collect(),
             now_ms: 101,
             isolated_home: false,
+            home: Some(dir.path().to_path_buf()),
         };
         assert!(super::super::local_activity::read(&ctx).is_none());
         assert_eq!(super::collect_gemini(&ctx)["status"], "auth-missing");
@@ -1946,6 +1972,7 @@ mod gemini_billing_tests {
             .collect(),
             now_ms: 0,
             isolated_home: true,
+            home: Some(dir.path().to_path_buf()),
         };
         assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
         Ok(())
@@ -1975,6 +2002,7 @@ mod gemini_billing_tests {
             .collect(),
             now_ms: 0,
             isolated_home: true,
+            home: Some(dir.path().to_path_buf()),
         };
         assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
         std::fs::write(
@@ -1985,5 +2013,76 @@ mod gemini_billing_tests {
         std::fs::remove_file(path)?;
         assert_eq!(super::collect_gemini(&ctx)["status"], "unsupported");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod claude_renewal_tests {
+    use super::super::test_server::{context, server};
+    use super::*;
+
+    fn run(expires_at: u64, stored: &str) -> (Value, Value, Vec<String>) {
+        let (base, seen) = server(|request| {
+            if request.starts_with("POST /token") {
+                (
+                    200,
+                    r#"{"access_token":"fresh","refresh_token":"rotated","expires_in":60000}"#,
+                )
+            } else if request.contains("Bearer revoked") {
+                (401, "{}")
+            } else {
+                (200, r#"{"five_hour":{"utilization":10}}"#)
+            }
+        });
+        let home = tempfile::tempdir().expect("home");
+        let path = home.path().join(".credentials.json");
+        let credentials = json!({"claudeAiOauth": {
+            "accessToken": stored,
+            "refreshToken": "original",
+            "expiresAt": expires_at,
+            "subscriptionType": "max",
+        }});
+        fs::write(&path, credentials.to_string()).expect("credentials");
+        let mut ctx = context("claude", home.path());
+        ctx.env_overrides.insert(
+            "CLAUDE_CONFIG_DIR".into(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        let (usage, token) = (format!("{base}/usage"), format!("{base}/token"));
+        let snapshot = collect_claude_from(
+            &ctx,
+            &ClaudeEndpoints {
+                usage: &usage,
+                token: &token,
+            },
+        );
+        let file = serde_json::from_str(&fs::read_to_string(path).expect("file")).expect("json");
+        let requests = seen.lock().unwrap().clone();
+        (snapshot, file, requests)
+    }
+
+    #[test]
+    fn an_expiring_token_is_renewed_before_use_and_stored() {
+        let (snapshot, file, requests) = run(1_000_000 + 60_000, "old");
+        assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        assert_eq!(file["claudeAiOauth"]["accessToken"], "fresh");
+        assert_eq!(file["claudeAiOauth"]["refreshToken"], "rotated");
+        assert_eq!(file["claudeAiOauth"]["expiresAt"], 1_000_000 + 60_000_000);
+        assert_eq!(file["claudeAiOauth"]["subscriptionType"], "max");
+        assert_eq!(requests.len(), 2);
+    }
+
+    #[test]
+    fn a_rejected_token_is_renewed_and_a_working_one_left_alone() {
+        let (snapshot, file, requests) = run(999_000_000, "revoked");
+        assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        assert_eq!(file["claudeAiOauth"]["accessToken"], "fresh");
+        assert_eq!(requests.len(), 3);
+
+        let (snapshot, file, requests) = run(999_000_000, "working");
+        assert_eq!(snapshot["status"], "ok");
+        assert_eq!(file["claudeAiOauth"]["refreshToken"], "original");
+        assert_eq!(requests.len(), 1);
     }
 }

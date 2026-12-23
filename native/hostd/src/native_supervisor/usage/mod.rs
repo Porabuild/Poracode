@@ -852,6 +852,7 @@ impl UsageInner {
                             env_overrides: target.env_overrides.clone(),
                             now_ms: epoch_ms_now(),
                             isolated_home: target.isolated_home,
+                            home: None,
                         };
                         let mut collect = target.spec.collect;
                         if let Some(explicit) = collectors::explicit_collector(&target.provider_id)
