@@ -551,6 +551,12 @@ pub trait AcpClientHandler {
     fn terminal_release(&mut self, _params: Value) -> Result<Value, RpcError> {
         Err(RpcError::method_not_found("terminal/release"))
     }
+
+    /// Reply to an `elicitation/create` request. Elicitation is always
+    /// advertised, so a client with no way to ask declines.
+    fn elicitation(&mut self, _params: Value) -> Result<Value, RpcError> {
+        Ok(json!({ "action": "decline" }))
+    }
 }
 
 /// An [`AcpClientHandler`] that supports no client-side methods.
@@ -620,7 +626,8 @@ impl<R: Read, W: Write> AcpClient<R, W> {
                     "readTextFile": capabilities.fs_read,
                     "writeTextFile": capabilities.fs_write
                 },
-                "terminal": capabilities.terminal
+                "terminal": capabilities.terminal,
+                "elicitation": { "form": {}, "url": {} }
             },
             "clientInfo": client_info
         });
@@ -1095,6 +1102,7 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             "terminal/wait_for_exit" => handler.terminal_wait_for_exit(params),
             "terminal/kill" => handler.terminal_kill(params),
             "terminal/release" => handler.terminal_release(params),
+            "elicitation/create" => handler.elicitation(params),
             _ => Err(RpcError::method_not_found(method)),
         };
         match outcome {
@@ -2121,6 +2129,39 @@ mod tests {
             assert_eq!(messages[index + 1]["id"], 100 + index as u64);
             assert!(messages[index + 1].get("error").is_none());
         }
+    }
+
+    #[test]
+    fn elicitation_is_advertised_and_answered() {
+        let mut client = scripted(&[
+            initialize_response(PROTOCOL_VERSION),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 70,
+                "method": "elicitation/create",
+                "params": { "sessionId": "session-1", "mode": "form", "message": "Name?" }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": { "stopReason": "end_turn" }
+            }),
+        ]);
+        client
+            .initialize(&ClientInfo::new("poracode", "0.1.0"))
+            .expect("initialize");
+        client
+            .session_prompt_with_handler("session-1", &[], &mut |_| {}, &mut NoopHandler)
+            .expect("session/prompt");
+
+        let messages = written_messages(client.writer());
+        assert_eq!(
+            messages[0]["params"]["clientCapabilities"]["elicitation"],
+            json!({ "form": {}, "url": {} })
+        );
+        // A client with no way to ask turns the request down.
+        assert_eq!(messages[2]["id"], 70);
+        assert_eq!(messages[2]["result"], json!({ "action": "decline" }));
     }
 
     #[test]

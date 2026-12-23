@@ -23,6 +23,15 @@ impl HostAcpHandler {
 
 impl AcpClientHandler for HostAcpHandler {
     fn request_permission(&mut self, params: Value) -> Result<Value, RpcError> {
+        // A question stays with the user whatever the approval posture.
+        let questions = acp_questions::permission_questions(&params);
+        if !questions.is_empty() {
+            return Ok(acp_questions::ask_permission_questions(
+                &self.broker,
+                &params,
+                &questions,
+            ));
+        }
         if self.auto_approve
             && let Some(option_id) = acp_modes::auto_approval(&params)
         {
@@ -86,6 +95,10 @@ impl AcpClientHandler for HostAcpHandler {
             }));
         }
         Ok(json!({ "outcome": { "outcome": "cancelled" } }))
+    }
+
+    fn elicitation(&mut self, params: Value) -> Result<Value, RpcError> {
+        Ok(acp_questions::ask_elicitation(&self.broker, params))
     }
 
     fn fs_read_text_file(&mut self, params: Value) -> Result<Value, RpcError> {
@@ -235,6 +248,15 @@ pub(super) fn map_acp_session_update(
         }
         SessionUpdateKind::ToolCall { tool_call_id }
         | SessionUpdateKind::ToolCallUpdate { tool_call_id } => {
+            // The question form and its answer row stand in for this call.
+            if matches!(update.kind, SessionUpdateKind::ToolCall { .. })
+                && acp_questions::is_ask_user_tool(&update.payload)
+            {
+                mapper.acp_hidden_tools.insert(tool_call_id.clone());
+            }
+            if mapper.acp_hidden_tools.contains(tool_call_id) {
+                return;
+            }
             let title = update
                 .payload
                 .get("title")

@@ -89,6 +89,7 @@ pub(crate) mod account_support;
 mod acp;
 mod acp_content;
 mod acp_paths;
+mod acp_questions;
 mod acp_steering;
 mod acp_terminals;
 mod canonical_mapper;

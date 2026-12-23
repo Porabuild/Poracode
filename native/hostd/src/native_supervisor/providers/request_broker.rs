@@ -44,6 +44,12 @@ impl PendingRequestBroker {
         self.wait(pending)
     }
 
+    /// [`Self::ask`] with the whole `request.opened` payload.
+    pub(super) fn ask_with(&self, request_type: &str, payload: Value) -> Option<Value> {
+        let pending = self.open_with(request_type, &payload)?;
+        self.wait(pending)
+    }
+
     /// Publishes a request without waiting for it, for a provider that must
     /// keep reading while the user decides.
     pub(super) fn open(
@@ -53,6 +59,17 @@ impl PendingRequestBroker {
         details: Option<Value>,
         options: Option<Value>,
     ) -> Option<PendingRequest> {
+        let mut payload = json!({ "summary": summary });
+        if let Some(d) = details {
+            payload["details"] = d;
+        }
+        if let Some(opts) = options {
+            payload["options"] = opts;
+        }
+        self.open_with(request_type, &payload)
+    }
+
+    fn open_with(&self, request_type: &str, payload: &Value) -> Option<PendingRequest> {
         let request_id = format!("req-{}", Uuid::new_v4());
         let (tx, rx) = mpsc::channel::<Value>();
         {
@@ -63,13 +80,6 @@ impl PendingRequestBroker {
             state.waiters.insert(request_id.clone(), tx);
         }
 
-        let mut payload = json!({ "summary": summary });
-        if let Some(d) = details {
-            payload["details"] = d;
-        }
-        if let Some(opts) = options {
-            payload["options"] = opts;
-        }
         self.sink.on_runtime_event(json!({
             "type": "request.opened",
             "threadId": self.thread_id,
@@ -107,8 +117,12 @@ impl PendingRequestBroker {
             .waiters
             .remove(request_id)
             .ok_or_else(|| format!("unknown or already resolved server request: {request_id}"))?;
-        let outcome = if response.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        let outcome = if response.get("cancelled").and_then(Value::as_bool) == Some(true)
+            || response["action"] == "cancel"
+        {
             "cancelled"
+        } else if response["action"] == "decline" {
+            "declined"
         } else if response
             .get("optionId")
             .and_then(Value::as_str)
@@ -118,7 +132,7 @@ impl PendingRequestBroker {
             })
         {
             "declined"
-        } else if response.get("answers").is_some() {
+        } else if response.get("answers").is_some() || response.get("content").is_some() {
             "answered"
         } else {
             "accepted"
