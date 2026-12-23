@@ -54,13 +54,7 @@ impl ForgeService {
                 format!("{root}/repos/{}/pulls", repo.repository)
             }
         };
-        let raw = self.http_json(repo, "GET", &url, None)?;
-        let rows = raw
-            .as_array()
-            .cloned()
-            .or_else(|| raw["values"].as_array().cloned())
-            .or_else(|| raw["value"].as_array().cloned())
-            .unwrap_or_default();
+        let rows = self.http_list(repo, &url, None)?;
         Ok(rows
             .into_iter()
             .filter_map(|item| {
@@ -316,21 +310,17 @@ impl ForgeService {
         let root = self.api_root(repo);
         if matches!(repo.forge, ForgeKind::Gitea | ForgeKind::Forgejo) {
             let url = format!("{root}/repos/{}/pulls/{pr_number}/files", repo.repository);
-            let raw = self.http_json(repo, "GET", &url, None)?;
-            let files: Vec<Value> = raw
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .map(|f| {
-                            json!({
-                                "path": f["filename"].as_str().unwrap_or_default(),
-                                "additions": f["additions"].as_i64().unwrap_or(0),
-                                "deletions": f["deletions"].as_i64().unwrap_or(0),
-                            })
-                        })
-                        .collect()
+            let files: Vec<Value> = self
+                .http_list(repo, &url, None)?
+                .iter()
+                .map(|f| {
+                    json!({
+                        "path": f["filename"].as_str().unwrap_or_default(),
+                        "additions": f["additions"].as_i64().unwrap_or(0),
+                        "deletions": f["deletions"].as_i64().unwrap_or(0),
+                    })
                 })
-                .unwrap_or_default();
+                .collect();
             return Ok(json!({ "files": files }));
         }
         Err(unsupported(repo))

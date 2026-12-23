@@ -2,6 +2,9 @@ use super::*;
 
 /// Redirects followed for one read.
 const MAX_REDIRECTS: usize = 3;
+/// Pages read from one list before it is reported as incomplete.
+const MAX_PAGES: usize = 100;
+const PAGINATION: &str = "Source host pagination did not complete. Narrow the review query.";
 const OUTSIDE_API: &str = "The source host returned a link outside the selected API.";
 const RESPONSE_INVALID: &str = "The source host returned an invalid response. Update the integration or open the review on its source host.";
 
@@ -28,6 +31,85 @@ impl ForgeService {
         url: &str,
         body: Option<&Value>,
     ) -> Result<Value, String> {
+        Ok(self.json_reply(repo, method, url, body)?.1)
+    }
+
+    /// Every row of a paged list. `field` names the array inside each page, for
+    /// hosts that wrap it.
+    pub(in crate::native_supervisor) fn http_list(
+        &self,
+        repo: &ResolvedRepo,
+        url: &str,
+        field: Option<&str>,
+    ) -> Result<Vec<Value>, String> {
+        let mut rows = Vec::new();
+        let mut visited = BTreeSet::new();
+        let mut next = Some(url.to_owned());
+        while let Some(url) = next.take() {
+            if visited.len() >= MAX_PAGES || !visited.insert(url.clone()) {
+                return Err(PAGINATION.to_owned());
+            }
+            let (headers, mut page) = self.json_reply(repo, "GET", &url, None)?;
+            next = self.next_page(repo, &url, field, &headers, &page)?;
+            let page = match field {
+                Some(field) => page[field].take(),
+                None => page,
+            };
+            if let Value::Array(page) = page {
+                rows.extend(page);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Where the list goes on, in whichever way the host says so.
+    fn next_page(
+        &self,
+        repo: &ResolvedRepo,
+        url: &str,
+        field: Option<&str>,
+        headers: &BTreeMap<String, String>,
+        page: &Value,
+    ) -> Result<Option<String>, String> {
+        let body_next = page["next"].as_str().filter(|next| !next.is_empty());
+        let with_query = |name: &str, value: &str| {
+            let mut next = url::Url::parse(url).map_err(|_| RESPONSE_INVALID.to_owned())?;
+            let kept: Vec<(String, String)> = next
+                .query_pairs()
+                .filter(|(key, _)| key != name)
+                .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                .collect();
+            next.query_pairs_mut()
+                .clear()
+                .extend_pairs(kept)
+                .append_pair(name, value);
+            Ok::<_, String>(next.to_string())
+        };
+        let link = if let Some(link) = headers.get("link").and_then(|links| next_link(links)) {
+            link.to_owned()
+        } else if field == Some("values")
+            && let Some(link) = body_next
+        {
+            link.to_owned()
+        } else if field == Some("items")
+            && let Some(cursor) = body_next
+        {
+            with_query("after", cursor)?
+        } else if let Some(token) = headers.get("x-ms-continuationtoken") {
+            with_query("continuationToken", token)?
+        } else {
+            return Ok(None);
+        };
+        self.api_link(repo, url, &link).map(Some)
+    }
+
+    fn json_reply(
+        &self,
+        repo: &ResolvedRepo,
+        method: &str,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<(BTreeMap<String, String>, Value), String> {
         let mut request = self.api_request(repo, method, url)?;
         request
             .headers
@@ -42,11 +124,13 @@ impl ForgeService {
             // servers refuse. This sends `Content-Length: 0`.
             request.body = Some(String::new());
         }
-        let raw = self.fetch(repo, request)?.body;
-        if raw.is_empty() {
-            return Ok(Value::Null);
-        }
-        serde_json::from_slice(&raw).map_err(|e| format!("Invalid forge JSON: {e}"))
+        let reply = self.fetch(repo, request)?;
+        let value = if reply.body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&reply.body).map_err(|e| format!("Invalid forge JSON: {e}"))?
+        };
+        Ok((reply.headers, value))
     }
 
     pub(in crate::native_supervisor) fn http_text(
@@ -204,6 +288,21 @@ impl ForgeService {
             body,
         })
     }
+}
+
+/// The `rel="next"` target of a `Link` header. Targets may contain commas.
+fn next_link(links: &str) -> Option<&str> {
+    links.split('<').skip(1).find_map(|entry| {
+        let (target, parameters) = entry.split_once('>')?;
+        parameters
+            .split([';', ','])
+            .any(|parameter| {
+                let parameter = parameter.trim();
+                parameter.eq_ignore_ascii_case("rel=\"next\"")
+                    || parameter.eq_ignore_ascii_case("rel=next")
+            })
+            .then_some(target)
+    })
 }
 
 struct HttpReply {

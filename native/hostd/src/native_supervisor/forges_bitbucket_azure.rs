@@ -597,9 +597,8 @@ pub(super) fn list_prs(
                 bitbucket_pr_base(&root, repo, None),
                 query.finish()
             );
-            let raw = svc.http_json(repo, "GET", &url, None)?;
+            let rows = svc.http_list(repo, &url, Some("values"))?;
             let viewer_login = repo.account.as_ref().map(|a| a.login.as_str());
-            let rows = raw["values"].as_array().cloned().unwrap_or_default();
             Ok(rows
                 .into_iter()
                 .map(|r| {
@@ -720,26 +719,18 @@ pub(super) fn get_pr_checks_for_pr(
                 "{}/statuses?pagelen=100",
                 bitbucket_pr_base(&root, repo, Some(pr_number))
             );
-            let raw = svc.http_json(repo, "GET", &url, None)?;
-            Ok(raw["values"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .map(|s| {
-                            let name = s["name"]
-                                .as_str()
-                                .filter(|n| !n.is_empty())
-                                .or_else(|| s["key"].as_str())
-                                .unwrap_or("check");
-                            normalized_check(
-                                name,
-                                s["state"].as_str().unwrap_or(""),
-                                s["url"].as_str(),
-                            )
-                        })
-                        .collect()
+            Ok(svc
+                .http_list(repo, &url, Some("values"))?
+                .iter()
+                .map(|s| {
+                    let name = s["name"]
+                        .as_str()
+                        .filter(|n| !n.is_empty())
+                        .or_else(|| s["key"].as_str())
+                        .unwrap_or("check");
+                    normalized_check(name, s["state"].as_str().unwrap_or(""), s["url"].as_str())
                 })
-                .unwrap_or_default())
+                .collect())
         }
         ForgeKind::AzureDevOps => {
             let (enc_project, _, _, repo_prefix) = azure_project_and_repo(repo)?;
@@ -754,9 +745,8 @@ pub(super) fn get_pr_checks_for_pr(
                 &format!("{repo_prefix}/pullRequests/{pr_number}/statuses"),
                 &[],
             );
-            let statuses = svc.http_json(repo, "GET", &statuses_url, None)?;
             let mut latest: BTreeMap<String, Value> = BTreeMap::new();
-            let mut status_rows = statuses["value"].as_array().cloned().unwrap_or_default();
+            let mut status_rows = svc.http_list(repo, &statuses_url, Some("value"))?;
             status_rows.sort_by_key(|s| s["id"].as_u64().unwrap_or(0));
             for s in status_rows {
                 let genre = s["context"]["genre"].as_str().unwrap_or("");
@@ -788,9 +778,7 @@ pub(super) fn get_pr_checks_for_pr(
                         ("artifactId", &artifact_id),
                     ],
                 );
-                if let Ok(policies_json) = svc.http_json(repo, "GET", &policies_url, None)
-                    && let Some(arr) = policies_json["value"].as_array()
-                {
+                if let Ok(arr) = svc.http_list(repo, &policies_url, Some("value")) {
                     for p in arr {
                         let cfg = &p["configuration"];
                         if cfg["isEnabled"].as_bool() != Some(false)
@@ -844,26 +832,22 @@ pub(super) fn get_pr_files(
                 "{}/diffstat?pagelen=100",
                 bitbucket_pr_base(&root, repo, Some(pr_number))
             );
-            let raw = svc.http_json(repo, "GET", &url, None)?;
-            let files: Vec<Value> = raw["values"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .map(|f| {
-                            let path = f["new"]["path"]
-                                .as_str()
-                                .filter(|s| !s.is_empty())
-                                .or_else(|| f["old"]["path"].as_str())
-                                .unwrap_or_default();
-                            json!({
-                                "path": path,
-                                "additions": f["lines_added"].as_i64().unwrap_or(0),
-                                "deletions": f["lines_removed"].as_i64().unwrap_or(0),
-                            })
-                        })
-                        .collect()
+            let files: Vec<Value> = svc
+                .http_list(repo, &url, Some("values"))?
+                .iter()
+                .map(|f| {
+                    let path = f["new"]["path"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| f["old"]["path"].as_str())
+                        .unwrap_or_default();
+                    json!({
+                        "path": path,
+                        "additions": f["lines_added"].as_i64().unwrap_or(0),
+                        "deletions": f["lines_removed"].as_i64().unwrap_or(0),
+                    })
                 })
-                .unwrap_or_default();
+                .collect();
             Ok(json!({ "files": files }))
         }
         ForgeKind::AzureDevOps => Ok(json!({ "files": azure_pr_patches(svc, repo, pr_number)?.0 })),
@@ -1217,9 +1201,8 @@ pub(super) fn get_pr_review_threads(
                 "{}/comments?pagelen=100",
                 bitbucket_pr_base(&root, repo, Some(pr_number))
             );
-            let raw = svc.http_json(repo, "GET", &url, None)?;
             let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-            for c in raw["values"].as_array().into_iter().flatten() {
+            for c in &svc.http_list(repo, &url, Some("values"))? {
                 if c["deleted"].as_bool() == Some(true) {
                     continue;
                 }
@@ -1282,11 +1265,9 @@ pub(super) fn get_pr_review_threads(
                 &format!("{repo_prefix}/pullRequests/{pr_number}/threads"),
                 &[],
             );
-            let raw = svc.http_json(repo, "GET", &url, None)?;
-            let threads: Vec<Value> = raw["value"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let threads: Vec<Value> = svc
+                .http_list(repo, &url, Some("value"))?
+                .iter()
                 .filter(|t| t["isDeleted"].as_bool() != Some(true))
                 .map(|t| {
                     let tid = t["id"]
@@ -1350,21 +1331,23 @@ pub(super) fn get_pr_details(
             let base = bitbucket_pr_base(&root, repo, Some(pr_number));
             let r = svc.http_json(repo, "GET", &base, None)?;
             let mut pr = bitbucket_pr_json(repo, &r);
-            let commits_raw = svc
-                .http_json(repo, "GET", &format!("{base}/commits?pagelen=100"), None)
-                .unwrap_or_else(|_| json!({ "values": [] }));
-            let comments_raw = svc
-                .http_json(repo, "GET", &format!("{base}/comments?pagelen=100"), None)
-                .unwrap_or_else(|_| json!({ "values": [] }));
+            let commit_rows = svc
+                .http_list(repo, &format!("{base}/commits?pagelen=100"), Some("values"))
+                .unwrap_or_default();
+            let comment_rows = svc
+                .http_list(
+                    repo,
+                    &format!("{base}/comments?pagelen=100"),
+                    Some("values"),
+                )
+                .unwrap_or_default();
             let files = get_pr_files(svc, repo, pr_number)
                 .ok()
                 .and_then(|v| v["files"].as_array().cloned())
                 .unwrap_or_default();
             let checks = get_pr_checks_for_pr(svc, repo, pr_number).unwrap_or_default();
-            let commits: Vec<Value> = commits_raw["values"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let commits: Vec<Value> = commit_rows
+                .iter()
                 .map(|c| {
                     let hash = c["hash"].as_str().unwrap_or_default();
                     let msg = c["message"].as_str().unwrap_or_default();
@@ -1388,10 +1371,8 @@ pub(super) fn get_pr_details(
                     Value::Object(obj)
                 })
                 .collect();
-            let top_comments: Vec<Value> = comments_raw["values"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let top_comments: Vec<Value> = comment_rows
+                .iter()
                 .filter(|c| {
                     c["deleted"].as_bool() != Some(true)
                         && c["inline"].is_null()
@@ -1507,22 +1488,18 @@ pub(super) fn get_pr_details(
                 None,
             )?;
             let pr = azure_pr_json(repo, &r)?;
-            let commits_raw = svc
-                .http_json(
+            let commits: Vec<Value> = svc
+                .http_list(
                     repo,
-                    "GET",
                     &azure_url(
                         &root,
                         &format!("{repo_prefix}/pullRequests/{pr_number}/commits"),
                         &[],
                     ),
-                    None,
+                    Some("value"),
                 )
-                .unwrap_or_else(|_| json!({ "value": [] }));
-            let commits: Vec<Value> = commits_raw["value"]
-                .as_array()
-                .into_iter()
-                .flatten()
+                .unwrap_or_default()
+                .iter()
                 .map(|c| {
                     let oid = c["commitId"].as_str().unwrap_or_default();
                     let msg = c["comment"].as_str().unwrap_or_default();
@@ -1582,9 +1559,9 @@ pub(super) fn get_pr_details(
                 &[("api-version", AZURE_PREVIEW_VERSION)],
             );
             let labels = svc
-                .http_json(repo, "GET", &labels_url, None)
+                .http_list(repo, &labels_url, Some("value"))
                 .ok()
-                .map(|raw| azure_labels(&raw["value"]));
+                .map(|rows| azure_labels(&Value::Array(rows)));
             let files = get_pr_files(svc, repo, pr_number)?;
             let files = files["files"].as_array().cloned().unwrap_or_default();
             let additions: u64 = files.iter().filter_map(|f| f["additions"].as_u64()).sum();
@@ -2439,12 +2416,10 @@ pub(super) fn get_pr_commit_diff(
                 "{}/commits?pagelen=100",
                 bitbucket_pr_base(&root, repo, Some(pr_number))
             );
-            let commits_raw = svc.http_json(repo, "GET", &commits_url, None)?;
             let wanted = commit.to_ascii_lowercase();
-            let matches: Vec<String> = commits_raw["values"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let matches: Vec<String> = svc
+                .http_list(repo, &commits_url, Some("values"))?
+                .iter()
                 .filter_map(|c| c["hash"].as_str())
                 .filter(|hash| hash.to_ascii_lowercase().starts_with(&wanted))
                 .map(str::to_owned)

@@ -11,7 +11,10 @@ struct Project {
 
 impl Project {
     fn new(remote: &'static str, replies: Vec<MockReply>) -> Self {
-        let account = MockReply::json(200, &json!({ "username": "me", "login": "me" }));
+        let account = MockReply::json(
+            200,
+            &json!({ "username": "me", "login": "me", "authenticatedUser": { "id": "me" } }),
+        );
         let host = MockHttpServer::start_replies(std::iter::once(account).chain(replies).collect());
         let (mut service, _runtime, dir) = fake(move |_, invocation| {
             let args = invocation.args.join(" ");
@@ -162,4 +165,97 @@ fn a_redirected_write_is_an_error_and_is_not_repeated() {
 
     assert_eq!(posted, Err("Forge HTTP 302".to_owned()));
     assert_eq!(project.requests().len(), 1);
+}
+
+#[test]
+fn a_list_is_read_to_its_last_page() {
+    let linked = reply(json!([gitea_pull(1, "open", false)])).header(
+        "Link",
+        r#"<{base}/repos/acme/app/pulls?page=2&x=a,b>; rel="next", <{base}/last>; rel="last""#,
+    );
+    let project = Project::new(
+        "https://gitea.com/acme/app.git",
+        vec![linked, reply(json!([gitea_pull(2, "open", false)]))],
+    );
+
+    let found = project.call("forgeListPullRequests", json!({})).unwrap();
+
+    assert_eq!(found["pullRequests"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        project.requests()[1],
+        "GET /repos/acme/app/pulls?page=2&x=a,b"
+    );
+}
+
+#[test]
+fn a_next_page_named_in_the_body_is_read() {
+    let file = |path: &str| json!({ "new": { "path": path }, "lines_added": 1 });
+    let project = Project::new(
+        BITBUCKET,
+        vec![
+            reply(json!({ "values": [file("a")], "next": "diffstat?page=2" })),
+            reply(json!({ "values": [file("b")] })),
+        ],
+    );
+
+    let found = project
+        .call("forgeGetPrFiles", json!({ "prNumber": 7 }))
+        .unwrap();
+
+    assert_eq!(found["files"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        project.requests()[1],
+        "GET /repositories/acme/app/pullrequests/7/diffstat?page=2"
+    );
+}
+
+#[test]
+fn a_continuation_token_reads_the_next_page() {
+    let thread = |id: u64| json!({ "id": id, "comments": [] });
+    let project = Project::new(
+        "https://dev.azure.com/acme/project/_git/app",
+        vec![
+            reply(json!({ "value": [thread(1)] })).header("x-ms-continuationtoken", "more"),
+            reply(json!({ "value": [thread(2)] })),
+        ],
+    );
+
+    let found = project
+        .call("forgeGetPrReviewComments", json!({ "prNumber": 7 }))
+        .unwrap();
+
+    assert_eq!(found["threads"].as_array().unwrap().len(), 2);
+    assert!(project.requests()[1].contains("continuationToken=more"));
+}
+
+#[test]
+fn a_next_page_outside_the_api_is_not_requested() {
+    let elsewhere = MockHttpServer::start(vec![(200, json!({}))]);
+    let next = format!("{}/more", elsewhere.base_url);
+    let project = Project::new(
+        BITBUCKET,
+        vec![reply(json!({ "values": [], "next": next }))],
+    );
+
+    let found = project.call("forgeGetPrFiles", json!({ "prNumber": 7 }));
+
+    assert_eq!(
+        found,
+        Err("The source host returned a link outside the selected API.".to_owned())
+    );
+    assert!(elsewhere.requests().is_empty());
+}
+
+#[test]
+fn a_list_that_returns_to_a_page_is_incomplete() {
+    let again = || reply(json!({ "values": [], "next": "diffstat?page=2" }));
+    let project = Project::new(BITBUCKET, vec![again(), again()]);
+
+    let found = project.call("forgeGetPrFiles", json!({ "prNumber": 7 }));
+
+    assert_eq!(
+        found,
+        Err("Source host pagination did not complete. Narrow the review query.".to_owned())
+    );
+    assert_eq!(project.requests().len(), 2);
 }
