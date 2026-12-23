@@ -1,7 +1,6 @@
 //! Other tools' MCP configuration, read for the import dialog. Nothing is
 //! written, and values that look like secrets are left out.
 
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,336 +8,389 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use super::{DEFAULT_MCP_TIMEOUT_MS, MAX_CONFIG_BYTES, sha256_hex, strip_jsonc};
+use crate::native_supervisor::providers::is_project_directory;
 
-// ── External MCP Config Discovery ──────────────────────────────────────────
-
-struct JsonDiscoverySource {
-    provider_id: &'static str,
-    provider_label: &'static str,
-    rel_segments: &'static [&'static str],
-    container_key: &'static str,
-    env_override: Option<&'static str>,
+/// A directory read from, and the path the dialog shows for it.
+pub(super) struct Root {
+    path: PathBuf,
+    /// The path inside a distribution, when `path` reaches into one.
+    linux: Option<String>,
 }
 
-const USER_JSON_SOURCES: &[JsonDiscoverySource] = &[
-    JsonDiscoverySource {
-        provider_id: "claude",
-        provider_label: "Claude Code",
-        rel_segments: &[".claude.json"],
-        container_key: "mcpServers",
-        env_override: None,
+impl Root {
+    pub(super) fn host(path: PathBuf) -> Self {
+        Self { path, linux: None }
+    }
+
+    pub(super) fn wsl(path: PathBuf, linux: &str) -> Self {
+        Self {
+            path,
+            linux: Some(linux.to_owned()),
+        }
+    }
+
+    fn join(&self, segments: &[&str]) -> Self {
+        let mut path = self.path.clone();
+        path.extend(segments);
+        let linux = self.linux.as_deref().map(|base| {
+            segments
+                .iter()
+                .fold(base.trim_end_matches('/').to_owned(), |joined, segment| {
+                    format!("{joined}/{segment}")
+                })
+        });
+        Self { path, linux }
+    }
+
+    fn label(&self) -> String {
+        self.linux
+            .clone()
+            .unwrap_or_else(|| self.path.to_string_lossy().into_owned())
+    }
+}
+
+/// Reads an environment variable of the machine the files are on.
+type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+#[derive(Clone, Copy)]
+enum Format {
+    /// JSON with the servers under this key.
+    Json(&'static str),
+    Toml,
+}
+
+struct Source {
+    provider_id: &'static str,
+    label: &'static str,
+    path: &'static [&'static str],
+    /// A variable that moves the file, and where it is below that directory.
+    moved_by: Option<(&'static str, &'static [&'static str])>,
+    format: Format,
+}
+
+const fn json_source(
+    provider_id: &'static str,
+    label: &'static str,
+    path: &'static [&'static str],
+) -> Source {
+    Source {
+        provider_id,
+        label,
+        path,
+        moved_by: None,
+        format: Format::Json("mcpServers"),
+    }
+}
+
+/// OpenCode is read between these and the rest, having its own shape.
+const USER_SOURCES_FIRST: &[Source] = &[
+    json_source("claude", "Claude Code", &[".claude.json"]),
+    Source {
+        provider_id: "codex",
+        label: "Codex CLI",
+        path: &[".codex", "config.toml"],
+        moved_by: Some(("CODEX_HOME", &["config.toml"])),
+        format: Format::Toml,
     },
-    JsonDiscoverySource {
-        provider_id: "gemini",
-        provider_label: "Gemini CLI",
-        rel_segments: &[".gemini", "settings.json"],
-        container_key: "mcpServers",
-        env_override: Some("GEMINI_CLI_HOME"),
-    },
-    JsonDiscoverySource {
-        provider_id: "cursor",
-        provider_label: "Cursor",
-        rel_segments: &[".cursor", "mcp.json"],
-        container_key: "mcpServers",
-        env_override: None,
-    },
-    JsonDiscoverySource {
-        provider_id: "copilot",
-        provider_label: "GitHub Copilot",
-        rel_segments: &[".copilot", "mcp-config.json"],
-        container_key: "mcpServers",
-        env_override: Some("COPILOT_HOME"),
-    },
-    JsonDiscoverySource {
-        provider_id: "antigravity",
-        provider_label: "Antigravity",
-        rel_segments: &[".gemini", "config", "mcp_config.json"],
-        container_key: "mcpServers",
-        env_override: None,
-    },
-    JsonDiscoverySource {
-        provider_id: "commandcode",
-        provider_label: "Command Code",
-        rel_segments: &[".commandcode", "mcp.json"],
-        container_key: "mcpServers",
-        env_override: None,
-    },
-    JsonDiscoverySource {
-        provider_id: "zed",
-        provider_label: "Zed",
-        rel_segments: &[".config", "zed", "settings.json"],
-        container_key: "context_servers",
-        env_override: None,
+    Source {
+        moved_by: Some(("GEMINI_CLI_HOME", &[".gemini", "settings.json"])),
+        ..json_source("gemini", "Gemini CLI", &[".gemini", "settings.json"])
     },
 ];
 
-const WORKSPACE_JSON_SOURCES: &[JsonDiscoverySource] = &[
-    JsonDiscoverySource {
-        provider_id: "shared",
-        provider_label: ".mcp.json",
-        rel_segments: &[".mcp.json"],
-        container_key: "mcpServers",
-        env_override: None,
+const USER_SOURCES: &[Source] = &[
+    json_source("cursor", "Cursor", &[".cursor", "mcp.json"]),
+    Source {
+        moved_by: Some(("COPILOT_HOME", &["mcp-config.json"])),
+        ..json_source(
+            "copilot",
+            "GitHub Copilot",
+            &[".copilot", "mcp-config.json"],
+        )
     },
-    JsonDiscoverySource {
-        provider_id: "gemini",
-        provider_label: "Gemini CLI",
-        rel_segments: &[".gemini", "settings.json"],
-        container_key: "mcpServers",
-        env_override: None,
+    Source {
+        provider_id: "grok",
+        label: "Grok Build CLI",
+        path: &[".grok", "config.toml"],
+        moved_by: Some(("GROK_HOME", &["config.toml"])),
+        format: Format::Toml,
     },
-    JsonDiscoverySource {
-        provider_id: "cursor",
-        provider_label: "Cursor",
-        rel_segments: &[".cursor", "mcp.json"],
-        container_key: "mcpServers",
-        env_override: None,
-    },
-    JsonDiscoverySource {
-        provider_id: "vscode",
-        provider_label: "VS Code",
-        rel_segments: &[".vscode", "mcp.json"],
-        container_key: "servers",
-        env_override: None,
-    },
-    JsonDiscoverySource {
-        provider_id: "copilot",
-        provider_label: "GitHub Copilot",
-        rel_segments: &[".github", "mcp.json"],
-        container_key: "mcpServers",
-        env_override: None,
-    },
-    JsonDiscoverySource {
-        provider_id: "antigravity",
-        provider_label: "Antigravity",
-        rel_segments: &[".agents", "mcp_config.json"],
-        container_key: "mcpServers",
-        env_override: None,
+    json_source(
+        "antigravity",
+        "Antigravity",
+        &[".gemini", "config", "mcp_config.json"],
+    ),
+    json_source("commandcode", "Command Code", &[".commandcode", "mcp.json"]),
+    Source {
+        format: Format::Json("context_servers"),
+        ..json_source("zed", "Zed", &[".config", "zed", "settings.json"])
     },
 ];
 
-pub(super) fn discover_user_mcp_groups(home: &Path, display_home: Option<&str>) -> Vec<Value> {
-    let mut groups = Vec::new();
-    for src in USER_JSON_SOURCES {
-        let mut fs_path = if let Some(env_name) = src.env_override
-            && display_home.is_none()
-            && let Ok(val) = env::var(env_name)
-            && !val.trim().is_empty()
-        {
-            PathBuf::from(val)
-        } else {
-            home.to_path_buf()
+const WORKSPACE_SOURCES_FIRST: &[Source] = &[
+    json_source("shared", ".mcp.json", &[".mcp.json"]),
+    Source {
+        provider_id: "codex",
+        label: "Codex CLI",
+        path: &[".codex", "config.toml"],
+        moved_by: None,
+        format: Format::Toml,
+    },
+    json_source("gemini", "Gemini CLI", &[".gemini", "settings.json"]),
+];
+
+const WORKSPACE_SOURCES: &[Source] = &[
+    json_source("cursor", "Cursor", &[".cursor", "mcp.json"]),
+    Source {
+        format: Format::Json("servers"),
+        ..json_source("vscode", "VS Code", &[".vscode", "mcp.json"])
+    },
+    json_source("copilot", "GitHub Copilot", &[".github", "mcp.json"]),
+    Source {
+        provider_id: "grok",
+        label: "Grok Build CLI",
+        path: &[".grok", "config.toml"],
+        moved_by: None,
+        format: Format::Toml,
+    },
+    json_source(
+        "antigravity",
+        "Antigravity",
+        &[".agents", "mcp_config.json"],
+    ),
+];
+
+/// A directory named by an environment variable.
+fn named_directory(value: &str, home: &Path) -> PathBuf {
+    let path = match value.strip_prefix('~') {
+        Some("") => home.to_path_buf(),
+        Some(rest) if rest.starts_with(['/', '\\']) => home.join(&rest[1..]),
+        _ => PathBuf::from(value),
+    };
+    std::path::absolute(&path).unwrap_or(path)
+}
+
+fn set(env: Env<'_>, name: &str) -> Option<String> {
+    env(name)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn push_group(
+    groups: &mut Vec<Value>,
+    provider_id: &str,
+    label: &str,
+    source_path: &str,
+    servers: Vec<Value>,
+) {
+    if !servers.is_empty() {
+        groups.push(make_group(provider_id, label, source_path, servers));
+    }
+}
+
+fn read_sources(groups: &mut Vec<Value>, sources: &[Source], root: &Root, env: Env<'_>) {
+    for source in sources {
+        let moved = source.moved_by.and_then(|(name, below)| {
+            // A distribution has its own environment, which is not this one.
+            let value = set(env, name).filter(|_| root.linux.is_none())?;
+            Some(Root::host(named_directory(&value, &root.path)).join(below))
+        });
+        let file = moved.unwrap_or_else(|| root.join(source.path));
+        let Some(text) = read_bounded_text(&file.path) else {
+            continue;
         };
-        if src.env_override.is_some()
-            && display_home.is_none()
-            && env::var(src.env_override.unwrap_or("")).is_ok_and(|v| !v.trim().is_empty())
-        {
-            if let Some(last) = src.rel_segments.last() {
-                fs_path.push(last);
-            }
-        } else {
-            for seg in src.rel_segments {
-                fs_path.push(seg);
-            }
-        }
-        let display_path = format_display_path(home, display_home, &fs_path);
-        if let Some(text) = read_bounded_text(&fs_path) {
-            let servers =
-                parse_json_mcp_servers(src.provider_id, &display_path, &text, src.container_key);
-            if !servers.is_empty() {
-                groups.push(make_group(
-                    src.provider_id,
-                    src.provider_label,
-                    &display_path,
-                    servers,
-                ));
-            }
-        }
+        let label = file.label();
+        let servers = match source.format {
+            Format::Json(key) => parse_json_mcp_servers(source.provider_id, &label, &text, key),
+            Format::Toml => parse_toml_mcp_servers(source.provider_id, &label, &text),
+        };
+        push_group(groups, source.provider_id, source.label, &label, servers);
     }
+}
 
-    // TOML configs: Codex CLI & Grok CLI
-    let codex_path = if display_home.is_none()
-        && let Ok(v) = env::var("CODEX_HOME")
-        && !v.trim().is_empty()
-    {
-        PathBuf::from(v).join("config.toml")
+pub(super) fn discover_user_mcp_groups(home: &Root, env: Env<'_>) -> Vec<Value> {
+    let mut groups = Vec::new();
+    read_sources(&mut groups, USER_SOURCES_FIRST, home, env);
+    let native = home.linux.is_none();
+    let open_code = if let Some(dir) = set(env, "OPENCODE_CONFIG_DIR").filter(|_| native) {
+        Root::host(named_directory(&dir, &home.path))
+    } else if let Some(xdg) = set(env, "XDG_CONFIG_HOME").filter(|_| native) {
+        Root::host(named_directory(&xdg, &home.path)).join(&["opencode"])
     } else {
-        home.join(".codex").join("config.toml")
+        home.join(&[".config", "opencode"])
     };
-    let codex_display = format_display_path(home, display_home, &codex_path);
-    if let Some(text) = read_bounded_text(&codex_path) {
-        let servers = parse_toml_mcp_servers("codex", &codex_display, &text);
-        if !servers.is_empty() {
-            groups.push(make_group("codex", "Codex CLI", &codex_display, servers));
-        }
-    }
-
-    let grok_path = if display_home.is_none()
-        && let Ok(v) = env::var("GROK_HOME")
-        && !v.trim().is_empty()
-    {
-        PathBuf::from(v).join("config.toml")
-    } else {
-        home.join(".grok").join("config.toml")
-    };
-    let grok_display = format_display_path(home, display_home, &grok_path);
-    if let Some(text) = read_bounded_text(&grok_path) {
-        let servers = parse_toml_mcp_servers("grok", &grok_display, &text);
-        if !servers.is_empty() {
-            groups.push(make_group("grok", "Grok Build CLI", &grok_display, servers));
-        }
-    }
-
-    // OpenCode user config
-    let opencode_root = home.join(".config").join("opencode");
-    collect_opencode_group(&mut groups, &opencode_root, home, display_home);
-
+    collect_opencode_group(&mut groups, &open_code);
+    read_sources(&mut groups, USER_SOURCES, home, env);
     groups
 }
 
+/// `user_home` is the home of the machine or distribution the project is on.
 pub(super) fn discover_workspace_mcp_groups(
-    project_root: &Path,
-    user_home: Option<&Path>,
+    location: &Value,
+    project: &Root,
+    user_home: Option<&Root>,
 ) -> Vec<Value> {
     let mut groups = Vec::new();
-    for src in WORKSPACE_JSON_SOURCES {
-        let mut fs_path = project_root.to_path_buf();
-        for seg in src.rel_segments {
-            fs_path.push(seg);
+    let no_env = |_: &str| None;
+    read_sources(&mut groups, WORKSPACE_SOURCES_FIRST, project, &no_env);
+    collect_opencode_group(&mut groups, project);
+    read_sources(&mut groups, WORKSPACE_SOURCES, project, &no_env);
+
+    let wsl = location["kind"] == "wsl";
+    let Some((home, cwd)) =
+        user_home.zip(location[if wsl { "linuxPath" } else { "path" }].as_str())
+    else {
+        return groups;
+    };
+    let claude = home.join(&[".claude.json"]);
+    if let Some(text) = read_bounded_text(&claude.path) {
+        let label = claude.label();
+        let windows = location["kind"] == "windows";
+        let servers = parse_claude_project_servers(&label, &text, cwd, windows);
+        push_group(&mut groups, "claude", "Claude Code", &label, servers);
+    }
+    let projects = home.join(&[".commandcode", "projects"]);
+    for entry in fs::read_dir(&projects.path).into_iter().flatten().flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !is_project_directory(&name, cwd) {
+            continue;
         }
-        let display_path = fs_path.to_string_lossy().into_owned();
-        if let Some(text) = read_bounded_text(&fs_path) {
-            let servers =
-                parse_json_mcp_servers(src.provider_id, &display_path, &text, src.container_key);
-            if !servers.is_empty() {
-                groups.push(make_group(
-                    src.provider_id,
-                    src.provider_label,
-                    &display_path,
-                    servers,
-                ));
-            }
+        let file = projects.join(&[&name, "mcp.json"]);
+        if let Some(text) = read_bounded_text(&file.path) {
+            let label = file.label();
+            let servers = parse_json_mcp_servers("commandcode", &label, &text, "mcpServers");
+            push_group(&mut groups, "commandcode", "Command Code", &label, servers);
         }
     }
-
-    let codex_path = project_root.join(".codex").join("config.toml");
-    if let Some(text) = read_bounded_text(&codex_path) {
-        let display = codex_path.to_string_lossy().into_owned();
-        let servers = parse_toml_mcp_servers("codex", &display, &text);
-        if !servers.is_empty() {
-            groups.push(make_group("codex", "Codex CLI", &display, servers));
-        }
-    }
-
-    let grok_path = project_root.join(".grok").join("config.toml");
-    if let Some(text) = read_bounded_text(&grok_path) {
-        let display = grok_path.to_string_lossy().into_owned();
-        let servers = parse_toml_mcp_servers("grok", &display, &text);
-        if !servers.is_empty() {
-            groups.push(make_group("grok", "Grok Build CLI", &display, servers));
-        }
-    }
-
-    collect_opencode_group(&mut groups, project_root, project_root, None);
-
-    if let Some(home) = user_home {
-        let claude_path = home.join(".claude.json");
-        if let Some(text) = read_bounded_text(&claude_path) {
-            let display = claude_path.to_string_lossy().into_owned();
-            let servers = parse_claude_project_servers(&display, &text, project_root);
-            if !servers.is_empty() {
-                groups.push(make_group("claude", "Claude Code", &display, servers));
-            }
-        }
-    }
-
     groups
 }
 
-fn collect_opencode_group(
-    groups: &mut Vec<Value>,
-    root: &Path,
-    base_home: &Path,
-    display_home: Option<&str>,
-) {
-    let jsonc = root.join("opencode.jsonc");
-    let json_p = root.join("opencode.json");
-    let (chosen, text) = if let Some(t) = read_bounded_text(&jsonc) {
-        (jsonc, t)
-    } else if let Some(t) = read_bounded_text(&json_p) {
-        (json_p, t)
-    } else {
+/// Entries the app wrote into OpenCode's configuration are not the user's.
+const MANAGED_FILE: &str = ".poracode-managed-mcp.json";
+
+fn app_owned(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "browser"
+            | "crossagents"
+            | "chrome"
+            | "computer_use"
+            | "poracode"
+            | "poracode_browser"
+            | "poracode_subagent"
+            | "poracode_subagents"
+            | "poracode_computer_use"
+            | "poracode_chrome"
+    )
+}
+
+fn collect_opencode_group(groups: &mut Vec<Value>, root: &Root) {
+    let found = ["opencode.jsonc", "opencode.json"]
+        .into_iter()
+        .find_map(|name| {
+            let file = root.join(&[name]);
+            read_bounded_text(&file.path).map(|text| (file, text))
+        });
+    let Some((file, text)) = found else {
         return;
     };
-    let display = format_display_path(base_home, display_home, &chosen);
-    let cleaned = strip_jsonc(&text);
-    let Ok(parsed) = serde_json::from_str::<Value>(&cleaned) else {
+    let Ok(parsed) = serde_json::from_str::<Value>(&strip_jsonc(&text)) else {
         return;
     };
     let Some(mcp) = parsed["mcp"].as_object() else {
         return;
     };
-    let mut servers = Vec::new();
-    for (name, val) in mcp {
-        if let Some(obj) = val.as_object() {
-            if let Some(cmd_arr) = obj.get("command").and_then(|c| c.as_array())
-                && let Some(first) = cmd_arr
-                    .first()
-                    .and_then(|s| s.as_str())
-                    .filter(|s| !s.trim().is_empty())
-            {
-                let args: Vec<String> = cmd_arr
-                    .iter()
-                    .skip(1)
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect();
-                let env_map = string_map_from_value(obj.get("environment"));
-                let transport = json!({
-                    "type": "stdio",
-                    "command": first,
-                    "args": args,
-                    "env": env_map,
-                });
-                if let Some(cand) =
-                    build_external_candidate("opencode", &display, name, obj, transport)
-                {
-                    servers.push(cand);
-                }
-            } else if let Some(cand) = standard_entry_to_candidate("opencode", &display, name, val)
-            {
-                servers.push(cand);
+    let managed: Vec<String> = read_bounded_text(&root.join(&[MANAGED_FILE]).path)
+        .and_then(|text| serde_json::from_str::<Vec<Value>>(&strip_jsonc(&text)).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str().map(str::to_ascii_lowercase))
+        .collect();
+    let label = file.label();
+    let servers = mcp
+        .iter()
+        .filter(|(name, _)| !app_owned(name) && !managed.contains(&name.to_ascii_lowercase()))
+        .filter_map(|(name, value)| opencode_entry_to_candidate(&label, name, value))
+        .collect();
+    push_group(groups, "opencode", "OpenCode", &label, servers);
+}
+
+/// OpenCode writes a local server's command and arguments as one array.
+fn opencode_entry_to_candidate(source_path: &str, name: &str, value: &Value) -> Option<Value> {
+    let entry = value.as_object()?;
+    let command = string_array(entry.get("command")).filter(|command| {
+        command
+            .first()
+            .is_some_and(|first| !first.trim().is_empty())
+    });
+    let Some(command) = command else {
+        return standard_entry_to_candidate("opencode", source_path, name, value);
+    };
+    let mut transport = json!({
+        "type": "stdio",
+        "command": command[0],
+        "args": command[1..],
+        "env": string_record(entry.get("environment"))?,
+    });
+    if let Some(cwd) = entry
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.trim().is_empty())
+    {
+        transport["cwd"] = json!(cwd);
+    }
+    build_external_candidate("opencode", source_path, name, entry, transport)
+}
+
+/// One form for the spellings of a path: separators, `.`, `..` and, on
+/// Windows, letter case.
+fn comparable_path(path: &str, windows: bool) -> String {
+    let path = path.replace('\\', "/");
+    let root = &path[..path.len() - path.trim_start_matches('/').len()];
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
             }
+            segment => segments.push(segment),
         }
     }
-    if !servers.is_empty() {
-        groups.push(make_group("opencode", "OpenCode", &display, servers));
+    let joined = format!("{root}{}", segments.join("/"));
+    if windows {
+        joined.to_lowercase()
+    } else {
+        joined
     }
 }
 
-fn parse_claude_project_servers(source_path: &str, text: &str, project_root: &Path) -> Vec<Value> {
-    let cleaned = strip_jsonc(text);
-    let Ok(parsed) = serde_json::from_str::<Value>(&cleaned) else {
+fn parse_claude_project_servers(
+    source_path: &str,
+    text: &str,
+    cwd: &str,
+    windows: bool,
+) -> Vec<Value> {
+    let Ok(parsed) = serde_json::from_str::<Value>(&strip_jsonc(text)) else {
         return Vec::new();
     };
-    let Some(projects) = parsed["projects"].as_object() else {
-        return Vec::new();
-    };
-    let target_norm = project_root
-        .to_string_lossy()
-        .trim_end_matches(['/', '\\'])
-        .to_owned();
-    let Some((_, proj_val)) = projects
-        .iter()
-        .find(|(k, _)| k.trim_end_matches(['/', '\\']) == target_norm)
+    let target = comparable_path(cwd, windows);
+    let Some(servers) = parsed["projects"]
+        .as_object()
+        .and_then(|projects| {
+            projects
+                .iter()
+                .find(|(path, _)| comparable_path(path, windows) == target)
+        })
+        .and_then(|(_, project)| project["mcpServers"].as_object())
     else {
         return Vec::new();
     };
-    let Some(servers_obj) = proj_val["mcpServers"].as_object() else {
-        return Vec::new();
-    };
-    servers_obj
+    servers
         .iter()
-        .filter_map(|(name, val)| standard_entry_to_candidate("claude", source_path, name, val))
+        .filter_map(|(name, value)| standard_entry_to_candidate("claude", source_path, name, value))
         .collect()
 }
 
@@ -819,32 +871,12 @@ fn make_group(
     })
 }
 
-fn string_map_from_value(val: Option<&Value>) -> Map<String, Value> {
-    val.and_then(|v| v.as_object())
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), json!(s))))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn read_bounded_text(path: &Path) -> Option<String> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() as usize > MAX_CONFIG_BYTES {
         return None;
     }
     fs::read_to_string(path).ok()
-}
-
-fn format_display_path(base_home: &Path, display_home: Option<&str>, full: &Path) -> String {
-    if let Some(dhome) = display_home
-        && let Ok(rel) = full.strip_prefix(base_home)
-    {
-        let suffix = rel.to_string_lossy().replace('\\', "/");
-        return format!("{}/{}", dhome.trim_end_matches('/'), suffix);
-    }
-    full.to_string_lossy().into_owned()
 }
 
 pub(super) fn project_location_fs_path(loc: &Value) -> Result<PathBuf, String> {

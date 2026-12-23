@@ -61,23 +61,27 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     launch
 }
 
-/// Transcripts live in `projects/<slug of the cwd>/<id>.jsonl` beside sidecar
-/// files whose names are not bare ids.
-fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
-    let Some(home) = scope.home() else {
-        return Ok(Vec::new());
-    };
-    // The slug only rearranges separators, so compare without them.
+/// Whether `directory` under `.commandcode/projects` belongs to `cwd`. The
+/// CLI's slug only rearranges separators, so compare without them.
+pub(crate) fn is_project_directory(directory: &str, cwd: &str) -> bool {
     let letters = |text: &str| -> String {
         text.chars()
             .filter(char::is_ascii_alphanumeric)
             .map(|c| c.to_ascii_lowercase())
             .collect()
     };
-    let project = letters(&scope.cwd);
+    letters(directory) == letters(cwd)
+}
+
+/// Transcripts live in `projects/<slug of the cwd>/<id>.jsonl` beside sidecar
+/// files whose names are not bare ids.
+fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
+    let Some(home) = scope.home() else {
+        return Ok(Vec::new());
+    };
     let mut transcripts = Vec::new();
     for directory in entries(&home.join(".commandcode/projects"))? {
-        if letters(name(&directory.path)) == project {
+        if is_project_directory(name(&directory.path), &scope.cwd) {
             transcripts.extend(entries(&directory.path)?);
         }
     }

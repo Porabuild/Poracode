@@ -9,6 +9,7 @@ use serde_json::Value;
 
 mod antigravity;
 pub(super) use antigravity::antigravity_model_args;
+pub(crate) use commandcode::is_project_directory;
 mod attach;
 mod claude;
 mod codex;

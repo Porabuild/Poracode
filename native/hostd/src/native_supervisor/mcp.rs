@@ -33,7 +33,7 @@ mod oauth_store;
 use super::skills_plugins::accounts::CREDENTIAL_PREFIX;
 use crate::secret_keyring::SecretKeyring;
 use discovery::{
-    discover_user_mcp_groups, discover_workspace_mcp_groups, project_location_fs_path,
+    Root, discover_user_mcp_groups, discover_workspace_mcp_groups, project_location_fs_path,
 };
 use oauth_store::{OAuthStore, TokenEntry};
 
@@ -645,34 +645,40 @@ impl McpService {
         let scope = params["sourceScope"]
             .as_str()
             .ok_or_else(|| "sourceScope is required".to_owned())?;
+        let env = |name: &str| env::var(name).ok();
+        let host_home = || user_home_dir().map(Root::host);
+        let wsl_home = |distro: &str| {
+            let linux = resolve_wsl_home(distro)?;
+            let unc = format!("\\\\wsl$\\{distro}{}", linux.replace('/', "\\"));
+            Some(Root::wsl(PathBuf::from(unc), &linux))
+        };
         let groups = match scope {
             "user" => {
                 let home =
-                    user_home_dir().ok_or_else(|| "Cannot determine home directory".to_owned())?;
-                discover_user_mcp_groups(&home, None)
+                    host_home().ok_or_else(|| "Cannot determine home directory".to_owned())?;
+                discover_user_mcp_groups(&home, &env)
             }
             "wsl-user" => {
                 let distro = params["distro"]
                     .as_str()
                     .ok_or_else(|| "distro is required for wsl-user".to_owned())?;
-                if let Some(home) = resolve_wsl_home(distro) {
-                    let unc_root =
-                        PathBuf::from(format!("\\\\wsl$\\{distro}{}", home.replace('/', "\\")));
-                    if unc_root.exists() {
-                        discover_user_mcp_groups(&unc_root, Some(&home))
-                    } else {
-                        Vec::new()
-                    }
-                } else {
-                    Vec::new()
-                }
+                wsl_home(distro)
+                    .map(|home| discover_user_mcp_groups(&home, &env))
+                    .unwrap_or_default()
             }
             "workspace" => {
-                let loc = params
+                let location = params
                     .get("projectLocation")
                     .ok_or_else(|| "projectLocation is required".to_owned())?;
-                let project_root = project_location_fs_path(loc)?;
-                discover_workspace_mcp_groups(&project_root, user_home_dir().as_deref())
+                let root = project_location_fs_path(location)?;
+                let (project, home) = match (location["kind"].as_str(), &location["linuxPath"]) {
+                    (Some("wsl"), Value::String(linux)) => (
+                        Root::wsl(root, linux),
+                        location["distro"].as_str().and_then(wsl_home),
+                    ),
+                    _ => (Root::host(root), host_home()),
+                };
+                discover_workspace_mcp_groups(location, &project, home.as_ref())
             }
             other => return Err(format!("Unsupported sourceScope: {other}")),
         };
@@ -2089,14 +2095,15 @@ fn unavailable_probe(
 
 pub(crate) fn strip_jsonc(input: &str) -> String {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    // Bytes, so a character outside ASCII stays whole.
+    let mut out = Vec::with_capacity(input.len());
     let mut i = 0;
     let mut in_string = false;
     let mut escaped = false;
     while i < bytes.len() {
         let b = bytes[i];
         if in_string {
-            out.push(b as char);
+            out.push(b);
             if escaped {
                 escaped = false;
             } else if b == b'\\' {
@@ -2109,7 +2116,7 @@ pub(crate) fn strip_jsonc(input: &str) -> String {
         }
         if b == b'"' {
             in_string = true;
-            out.push('"');
+            out.push(b'"');
             i += 1;
             continue;
         }
@@ -2128,36 +2135,36 @@ pub(crate) fn strip_jsonc(input: &str) -> String {
             i = (i + 2).min(bytes.len());
             continue;
         }
-        out.push(b as char);
+        out.push(b);
         i += 1;
     }
     // Also remove trailing commas before } or ]
-    let mut final_out = String::with_capacity(out.len());
-    let out_bytes = out.as_bytes();
+    let mut final_out = Vec::with_capacity(out.len());
+    let out_bytes = out.as_slice();
     let mut j = 0;
     in_string = false;
     escaped = false;
     while j < out_bytes.len() {
-        let ch = out_bytes[j] as char;
+        let ch = out_bytes[j];
         if in_string {
             final_out.push(ch);
             if escaped {
                 escaped = false;
-            } else if ch == '\\' {
+            } else if ch == b'\\' {
                 escaped = true;
-            } else if ch == '"' {
+            } else if ch == b'"' {
                 in_string = false;
             }
             j += 1;
             continue;
         }
-        if ch == '"' {
+        if ch == b'"' {
             in_string = true;
             final_out.push(ch);
             j += 1;
             continue;
         }
-        if ch == ',' {
+        if ch == b',' {
             let mut k = j + 1;
             while k < out_bytes.len() && out_bytes[k].is_ascii_whitespace() {
                 k += 1;
@@ -2170,7 +2177,7 @@ pub(crate) fn strip_jsonc(input: &str) -> String {
         final_out.push(ch);
         j += 1;
     }
-    final_out
+    String::from_utf8_lossy(&final_out).into_owned()
 }
 
 pub(super) fn resolve_wsl_home(distro: &str) -> Option<String> {
