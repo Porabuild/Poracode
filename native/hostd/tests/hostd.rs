@@ -2847,7 +2847,8 @@ fn static_web_serves_assets_spa_fallback_and_blocks_traversal() {
     assert!(body.contains("\"name\""), "{body}");
 
     // SPA fallback: deep links serve the shell, never API errors.
-    let (status, _head, body) = http_raw(&addr, "GET", "/threads/123", &[], None);
+    let browser = [("accept", "text/html")];
+    let (status, _head, body) = http_raw(&addr, "GET", "/threads/123", &browser, None);
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("app-shell"), "{body}");
 
