@@ -590,7 +590,8 @@ fn wsl_drvfs_to_windows_path(linux_path: &str) -> Option<String> {
     ))
 }
 
-fn project_icon_cache_key(
+/// What a cached icon was resolved for: `{folder}|auto` or `{folder}|file:{path}`.
+pub fn project_icon_cache_key(
     id: &str,
     icon: Option<&str>,
     location_kind: &str,

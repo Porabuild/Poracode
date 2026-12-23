@@ -346,6 +346,7 @@ pub struct EmbeddedDb {
     schedule_revision: Mutex<u64>,
     schedule_wakeup: std::sync::Condvar,
     pr_watch_wakeup: (Mutex<bool>, std::sync::Condvar),
+    project_wakeup: (Mutex<u64>, std::sync::Condvar),
     notice_generation: std::sync::atomic::AtomicU64,
     // Always acquired after the connection lock.
     runtime: Mutex<RuntimeEvidence>,
@@ -369,6 +370,7 @@ impl EmbeddedDb {
             schedule_revision: Mutex::default(),
             schedule_wakeup: std::sync::Condvar::new(),
             pr_watch_wakeup: Default::default(),
+            project_wakeup: Default::default(),
             notice_generation: std::sync::atomic::AtomicU64::new(0),
             runtime: Mutex::default(),
             profile: Mutex::default(),
@@ -427,6 +429,38 @@ impl EmbeddedDb {
             .unwrap_or_else(|e| e.into_inner());
         *revision = revision.wrapping_add(1);
         self.schedule_wakeup.notify_all();
+    }
+
+    /// The project catalog, or a project's icon choice, may have changed.
+    pub(crate) fn wake_projects(&self) {
+        let mut revision = self
+            .project_wakeup
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *revision = revision.wrapping_add(1);
+        self.project_wakeup.1.notify_all();
+    }
+
+    pub(crate) fn project_revision(&self) -> u64 {
+        *self
+            .project_wakeup
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn wait_for_projects(&self, seen: u64, stopping: &dyn Fn() -> bool) {
+        let revision = self
+            .project_wakeup
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _unused = self
+            .project_wakeup
+            .1
+            .wait_while(revision, |revision| *revision == seen && !stopping())
+            .unwrap_or_else(|e| e.into_inner());
     }
 
     pub(crate) fn wait_for_schedules(
@@ -685,6 +719,12 @@ impl EmbeddedDb {
             )
         {
             self.wake_schedules();
+        }
+        if result.is_ok()
+            && (matches!(op, "sync_all" | "sync_changes")
+                || (op.contains("project") && !op.starts_with("read_")))
+        {
+            self.wake_projects();
         }
         let deleted = result.as_ref().is_ok_and(|receipt| {
             matches!(op, "delete_project" | "delete_thread")
@@ -2043,6 +2083,7 @@ impl EmbeddedDb {
         )
         .map_err(|error| error.message)?;
         let stored = project_row_locked(&conn, project_id);
+        self.wake_projects();
         events.publish(json!({
             "type": "project-upserted",
             "kind": "project-upserted",
@@ -2091,6 +2132,7 @@ impl EmbeddedDb {
         let conn = self.lock();
         let existed = project_row_exists_locked(&conn, project_id)?;
         execute_op(&conn, "delete_project", &params).map_err(|error| error.message)?;
+        self.wake_projects();
         self.forget_deleted_runtime_evidence(&conn);
         if existed {
             self.notice_generation

@@ -468,6 +468,7 @@ impl DurableServices {
         workers.push(spawn_pr_watch_loop(Arc::clone(self))?);
         workers.push(spawn_memory_capture_loop(Arc::clone(self))?);
         workers.push(spawn_housekeeping(Arc::clone(self))?);
+        workers.push(spawn_project_icons(Arc::clone(self))?);
         Ok(())
     }
 
@@ -481,6 +482,7 @@ impl DurableServices {
         }
         self.db.wake_schedules();
         self.db.wake_pr_watches();
+        self.db.wake_projects();
         if let Some(id) = lock_unpoisoned(&self.schedule_observer_subscription).take() {
             self.events.unsubscribe(&id);
         }
@@ -511,6 +513,15 @@ impl Drop for DurableServices {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn spawn_project_icons(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, String> {
+    std::thread::Builder::new()
+        .name("project-icons".to_owned())
+        .spawn(move || {
+            crate::project_icons::watch(&svc.db, &svc.events, &|| svc.shutdown.is_triggered());
+        })
+        .map_err(|error| format!("could not start project icon discovery: {error}"))
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

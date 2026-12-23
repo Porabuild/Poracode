@@ -168,8 +168,8 @@ wire representation.
 Project icons are cached as portable `data:image/...;base64,...` URLs
 (<= 64 KiB) in `app_state` under `project-icon-cache:v1`
 (`PROJECT_ICON_CACHE_KEY` in `native/hostdb-writer/src/reader.rs`). The cache is
-derived and disposable. Gap: nothing in the Rust host discovers icons or writes
-this cache. Projects carry the resolved value on the additive optional wire
+derived and disposable: the host (`native/hostd/src/project_icons.rs`) fills it
+at startup and after catalog changes. Projects carry the resolved value on the additive optional wire
 field `Project.iconDataUrl`; older clients ignore it and newer clients fall
 back to local probes or deterministic tinted monograms when absent.
 

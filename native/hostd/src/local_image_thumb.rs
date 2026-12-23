@@ -139,7 +139,7 @@ fn cover_dimensions(width: u32, height: u32, px: u32) -> (u32, u32) {
 }
 
 /// Decode a static PNG or JPEG with its EXIF orientation applied.
-fn decode_still(bytes: &[u8]) -> Result<DynamicImage, String> {
+pub(crate) fn decode_still(bytes: &[u8]) -> Result<DynamicImage, String> {
     if is_animated_png(bytes) {
         return Err("animated PNG".to_owned());
     }
