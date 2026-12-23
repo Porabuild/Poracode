@@ -2352,9 +2352,11 @@ fn deleting_a_chat_keeps_its_unread_notes_only_when_the_user_asked() {
 
     chat("off");
     db.delete_thread("off", &events).expect("delete");
-    settings(json!({"enabled": true, "deletePolicy": "forget"}));
-    chat("forgotten");
-    db.delete_thread("forgotten", &events).expect("delete");
+    for policy in ["never", "lifecycle"] {
+        settings(json!({"enabled": true, "deletePolicy": policy}));
+        chat(policy);
+        db.delete_thread(policy, &events).expect("delete");
+    }
     assert!(spooled().is_empty());
 
     // `spool` is the schema default.

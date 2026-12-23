@@ -26,7 +26,6 @@ impl DurableServices {
                 .0
             }
         };
-        let memory_cfg = shared_settings.get("memory").unwrap_or(&Value::Null);
         let enabled = memory_capture_enabled(&shared_settings);
         let activating = {
             let mut st = lock_unpoisoned(&self.memory_state);
@@ -52,7 +51,7 @@ impl DurableServices {
         }
 
         let mut stats = MemoryCaptureStats::default();
-        let spool_on_delete = MemorySettings::from_shared(&shared_settings).spool_on_delete;
+        let memory = MemorySettings::from_shared(&shared_settings);
 
         // Drain bounded spool rows first (at most 25 rows returned by writer).
         let spool = self
@@ -67,7 +66,7 @@ impl DurableServices {
                 if self.shutdown.is_triggered() {
                     break;
                 }
-                if spool_on_delete {
+                if memory.spool_on_delete {
                     let text = item.get("text").and_then(Value::as_str).unwrap_or("");
                     let project = item.get("projectId").and_then(Value::as_str);
                     // The chat is gone, so a failed model run settles for the rules.
@@ -100,11 +99,7 @@ impl DurableServices {
             }
         }
 
-        let settle_ms = memory_cfg
-            .get("settleSeconds")
-            .and_then(Value::as_i64)
-            .map(|s| s.saturating_mul(1000))
-            .unwrap_or(DEFAULT_MEMORY_SETTLE_MS);
+        let settle_ms = memory.settle_ms();
         let mut remaining_rows = MEMORY_CAPTURE_MAX_ROWS_PER_PASS;
         let mut remaining_bytes = MEMORY_CAPTURE_MAX_BYTES_PER_PASS;
         let mut after = String::new();

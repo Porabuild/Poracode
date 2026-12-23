@@ -289,3 +289,44 @@ fn a_dream_with_nothing_to_weigh_runs_no_model() {
 
     assert!(host.runs().is_empty());
 }
+
+const RULE: &str = "Always run the formatter first";
+
+#[test]
+fn capture_waits_for_the_chosen_idle_time() {
+    for (timing, custom, wait) in [
+        ("settle-2m", None, 120_000),
+        ("settle-90s", None, 90_000),
+        ("custom", Some(5), 300_000),
+        ("custom", None, 600_000),
+    ] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut memory = json!({"enabled": true, "captureTiming": timing});
+        if let Some(minutes) = custom {
+            memory["captureCustomMinutes"] = minutes.into();
+        }
+        let host = Host::new(tmp.path(), memory);
+        host.thread("t", RULE);
+        // The turn ended a second after `NOW`.
+        let due = NOW + 1_000 + wait;
+
+        assert_eq!(host.pass(due - 1_000).captured, 0, "{timing} {custom:?}");
+        assert_eq!(host.pass(due).captured, 1, "{timing} {custom:?}");
+    }
+}
+
+#[test]
+fn lifecycle_timing_captures_only_finished_chats() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let host = Host::new(
+        tmp.path(),
+        json!({"enabled": true, "captureTiming": "lifecycle"}),
+    );
+    host.thread("t", RULE);
+    assert_eq!(host.pass(NOW + 86_400_000).captured, 0);
+
+    let done = json!({"threadIds": ["t"], "doneAt": format_iso_ms(LATER)});
+    host.op("set_threads_done", done);
+
+    assert_eq!(host.pass(NOW + 86_400_000).captured, 1);
+}

@@ -19,6 +19,7 @@ pub(crate) struct MemorySettings {
     pub learning: bool,
     pub sync_enabled: bool,
     pub capture_timing: String,
+    pub capture_custom_minutes: u64,
     pub suggest_skills: bool,
     pub skill_threshold: u64,
     pub archive_unused_days: i64,
@@ -40,6 +41,10 @@ impl MemorySettings {
                 .filter(|value| matches!(*value, "settle-90s" | "custom" | "lifecycle"))
                 .unwrap_or("settle-2m")
                 .to_owned(),
+            capture_custom_minutes: memory["captureCustomMinutes"]
+                .as_u64()
+                .filter(|value| (1..=240).contains(value))
+                .unwrap_or(10),
             suggest_skills: flag("suggestSkills", true),
             skill_threshold: memory["skillThreshold"]
                 .as_u64()
@@ -54,7 +59,18 @@ impl MemorySettings {
                 .filter(|value| (200..=8000).contains(value))
                 .unwrap_or(2000),
             suppress_native: flag("suppressNative", false),
-            spool_on_delete: memory["deletePolicy"] != "forget",
+            spool_on_delete: memory["deletePolicy"].as_str().unwrap_or("spool") == "spool",
+        }
+    }
+
+    /// How long a chat stays idle before it is read. `None` waits until the
+    /// chat is done or archived.
+    pub(crate) fn settle_ms(&self) -> Option<u64> {
+        match self.capture_timing.as_str() {
+            "lifecycle" => None,
+            "settle-90s" => Some(90_000),
+            "custom" => Some(self.capture_custom_minutes * 60_000),
+            _ => Some(120_000),
         }
     }
 }

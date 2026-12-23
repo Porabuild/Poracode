@@ -104,7 +104,6 @@ const SCHEDULE_RETRY_MS: u64 = 15_000;
 const MAX_UNSAVED_SCHEDULE_RUNS: usize = 256;
 const PR_WATCH_TICK_INTERVAL: Duration = Duration::from_secs(60);
 const MEMORY_TICK_INTERVAL: Duration = Duration::from_secs(20);
-const DEFAULT_MEMORY_SETTLE_MS: i64 = 60_000;
 const MEMORY_RETRY_BACKOFF_MS: u64 = 10 * 60_000;
 
 /// Authenticated build identity advertised by `HostControlServer` `status`
