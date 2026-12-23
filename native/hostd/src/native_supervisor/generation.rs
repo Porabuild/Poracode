@@ -572,14 +572,14 @@ impl GenerationService {
         Self::from_runner(runner, scrollback, None, max_concurrent)
     }
 
-    /// Attach an [`EmbeddedDb`] reference for persisted terminal baseline
-    /// scrollback lookups when pending scrollback buffers are empty.
     #[must_use]
     pub(crate) fn with_profiles(mut self, profiles: Arc<dyn OneShotProfiles>) -> Self {
         self.profiles = Some(profiles);
         self
     }
 
+    /// Attach an [`EmbeddedDb`] reference for persisted terminal baseline
+    /// scrollback lookups when pending scrollback buffers are empty.
     #[must_use]
     pub fn with_db(mut self, db: Arc<EmbeddedDb>) -> Self {
         self.db = Some(db);
