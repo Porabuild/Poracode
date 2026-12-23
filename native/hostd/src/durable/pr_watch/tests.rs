@@ -533,3 +533,101 @@ fn a_merge_queue_ejection_records_error_instead_of_re_enqueueing() {
             .all(|(method, _)| method != "forgeMergePrAtHead")
     );
 }
+
+/// What the desktop is told, in order: each event's type and payload.
+fn desktop_events(events: &Receiver<BusMessage>) -> Vec<(String, Value)> {
+    events
+        .try_iter()
+        .filter_map(|message| {
+            let BusMessage::Shared(_, event) = message else {
+                return None;
+            };
+            let kind = event["type"].as_str()?;
+            matches!(kind, "pr-watch-status" | "pr-watch-merged")
+                .then(|| (kind.to_owned(), event["event"].clone()))
+        })
+        .collect()
+}
+
+#[test]
+fn every_check_shows_the_desktop_the_pull_request_it_saw() {
+    let host = host(World {
+        checks: check("", "IN_PROGRESS"),
+        pr: pull_request("PENDING", "BLOCKED"),
+        ..World::green()
+    });
+    host.watch_for(true, false);
+    let (_, events) = host.svc.events.subscribe_v3(true);
+
+    host.pass();
+
+    let seen = desktop_events(&events);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let (kind, event) = &seen[0];
+    assert_eq!(kind, "pr-watch-status");
+    assert_eq!(event["projectId"], "p");
+    assert_eq!(event["prNumber"], 7);
+    assert_eq!(event["headBranch"], "feat/x");
+    assert!(event.get("worktreePath").is_none(), "{event}");
+    assert_eq!(event["pr"]["checksStatus"], "PENDING");
+    assert_eq!(event["details"]["title"], "Fix it");
+    assert!(
+        !crate::ws_scoping::is_remotely_consumed_event_type(kind),
+        "paired clients have no handler for it"
+    );
+}
+
+#[test]
+fn a_submitted_head_is_still_shown_without_its_details() {
+    let mut world = World::green();
+    world.state_after_merge = "open";
+    let host = host(world);
+    let mut watch = input(false, true);
+    watch["worktreePath"] = json!("/wt/feat-x");
+    host.save(&watch, Some(&scope())).expect("save watch");
+    host.pass();
+    let (_, events) = host.svc.events.subscribe_v3(true);
+
+    host.pass();
+
+    let seen = desktop_events(&events);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].1["worktreePath"], "/wt/feat-x");
+    assert_eq!(seen[0].1["pr"]["state"], "open");
+    assert!(seen[0].1.get("details").is_none());
+}
+
+#[test]
+fn an_automatic_merge_shows_the_merged_pull_request_and_names_it() {
+    let host = host(World::green());
+    host.watch_for(false, true);
+    let (_, events) = host.svc.events.subscribe_v3(true);
+
+    host.pass();
+
+    let seen = desktop_events(&events);
+    let kinds: Vec<_> = seen.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["pr-watch-status", "pr-watch-status", "pr-watch-merged"]
+    );
+    assert_eq!(seen[0].1["pr"]["state"], "open");
+    assert_eq!(seen[1].1["pr"]["state"], "merged");
+    assert_eq!(seen[2].1, json!({"projectId": "p", "prNumber": 7}));
+}
+
+#[test]
+fn a_pull_request_merged_elsewhere_is_shown_before_its_watch_goes() {
+    let mut world = World::green();
+    world.pr["state"] = json!("merged");
+    let host = host(world);
+    host.watch_for(true, false);
+    let (_, events) = host.svc.events.subscribe_v3(true);
+
+    host.pass();
+
+    let seen = desktop_events(&events);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].1["pr"]["state"], "merged");
+    assert_eq!(host.watch(), None);
+}
