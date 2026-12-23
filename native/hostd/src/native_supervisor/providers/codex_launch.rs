@@ -8,6 +8,20 @@ const AGENTS_CONFIG_MIN_VERSION: (u32, u32, u32) = (0, 145, 0);
 
 const MAX_SUBAGENTS_LIMIT: u32 = 64;
 
+/// First release with the goals feature flag.
+const GOALS_MIN_VERSION: (u32, u32, u32) = (0, 130, 0);
+
+/// Whether a terminal launch can enable goals. A native CLI whose version
+/// cannot be read is taken to be current; one in a distribution is not.
+pub(crate) fn codex_supports_goals(version: Option<&str>, wsl: bool) -> bool {
+    use crate::native_supervisor::detection::binary::parse_semver_triplet;
+
+    match version.and_then(parse_semver_triplet) {
+        Some(version) => version >= GOALS_MIN_VERSION,
+        None => !wsl,
+    }
+}
+
 /// Whether `version` is known to accept the `agents.*` keys. A prerelease of
 /// the first release may predate them.
 fn accepts_agents_config(version: &str) -> bool {

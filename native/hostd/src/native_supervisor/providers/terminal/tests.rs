@@ -246,6 +246,8 @@ fn codex_forwards_sandbox_approval_and_context_window() {
                 "sandboxMode":"read-only"}),
         ),
         [
+            "--enable",
+            "goals",
             "-m",
             "gpt-x",
             "-c",
@@ -664,6 +666,34 @@ fn codex_launches_carry_the_configured_sub_agent_defaults() {
         &options,
         &["-c", "plan_mode_reasoning_effort=\"high\""]
     ));
+}
+
+#[test]
+fn codex_terminals_enable_goals_on_a_cli_that_has_them() {
+    let enabled = |version: Option<&'static str>, wsl| {
+        let scope = SessionScope {
+            cwd: ".".to_owned(),
+            env: BTreeMap::new(),
+            wsl,
+        };
+        let cli_version = move || version.map(str::to_owned);
+        let options = (terminal_provider("codex").expect("codex").argv)(&TerminalLaunchRequest {
+            config: &json!({}),
+            cli_version: &cli_version,
+            browser_tools: false,
+            agent_settings: &Value::Null,
+            model_pinned: false,
+            hooked: false,
+            session: TerminalSession::Fresh,
+            scope: &scope,
+        })
+        .options;
+        has(&options, &["--enable", "goals"])
+    };
+    assert!(enabled(Some("0.130.0"), false));
+    assert!(enabled(None, false));
+    assert!(!enabled(Some("0.129.4"), false));
+    assert!(!enabled(None, true));
 }
 
 #[test]

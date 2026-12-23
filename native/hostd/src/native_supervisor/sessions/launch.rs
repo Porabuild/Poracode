@@ -1117,8 +1117,14 @@ impl ThreadSessionService {
                     None => matches!(terminal.session_ids, SessionIds::Assigned)
                         .then(|| Uuid::new_v4().to_string()),
                 });
-        let cli_version =
-            || super::super::providers::launch_cli_version(&command, &scope.env, wsl.as_ref());
+        let probed = std::cell::OnceCell::new();
+        let cli_version = || {
+            probed
+                .get_or_init(|| {
+                    super::super::providers::launch_cli_version(&command, &scope.env, wsl.as_ref())
+                })
+                .clone()
+        };
         let provider_launch = terminal
             .map(|terminal| {
                 (terminal.argv)(&TerminalLaunchRequest {

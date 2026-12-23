@@ -10,7 +10,7 @@ use super::{
     status::NEEDS_APPROVAL, status::spinner_title,
 };
 use crate::native_supervisor::providers::{
-    browser_skill_args, codex_agent_setting_args, codex_context_tokens,
+    browser_skill_args, codex_agent_setting_args, codex_context_tokens, codex_supports_goals,
 };
 use crate::native_supervisor::terminal_mcp;
 
@@ -43,6 +43,9 @@ const DEFAULT_CONTEXT_WINDOW: u32 = 400_000;
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
+    if codex_supports_goals((request.cli_version)().as_deref(), request.scope.wsl) {
+        launch.push(&["--enable", "goals"]);
+    }
     if let TerminalSession::Resume(id) = request.session {
         launch.push(&["resume"]);
         launch.trailing = vec![id.to_owned()];
