@@ -296,8 +296,10 @@ fn claude_applies_the_saved_agent_settings() {
         session: TerminalSession::Fresh,
         scope: &SessionScope {
             cwd: String::new(),
+            command: String::new(),
             env: Default::default(),
             wsl: true,
+            distro: None,
         },
         cli_version: &|| None,
         browser_tools: false,
@@ -750,8 +752,10 @@ fn codex_launches_carry_the_configured_sub_agent_defaults() {
     let settings = json!({"subagentModel":"gpt-5.4-mini", "planModeReasoningEffort":"high"});
     let scope = SessionScope {
         cwd: ".".to_owned(),
+        command: String::new(),
         env: BTreeMap::new(),
         wsl: false,
+        distro: None,
     };
     let options = (terminal_provider("codex").expect("codex").argv)(&TerminalLaunchRequest {
         config: &json!({}),
@@ -779,8 +783,10 @@ fn codex_terminals_enable_goals_on_a_cli_that_has_them() {
     let enabled = |version: Option<&'static str>, wsl| {
         let scope = SessionScope {
             cwd: ".".to_owned(),
+            command: String::new(),
             env: BTreeMap::new(),
             wsl,
+            distro: None,
         };
         let cli_version = move || version.map(str::to_owned);
         let options = (terminal_provider("codex").expect("codex").argv)(&TerminalLaunchRequest {
