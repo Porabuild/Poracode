@@ -1,6 +1,7 @@
 //! MCP servers of a delegated child: the parent's saved and built-in servers,
 //! under the parent's switches, and never Crossagents itself.
 
+use super::super::mcp::RoutePlace;
 use super::child_launch::ParentThread;
 use super::*;
 
@@ -75,20 +76,46 @@ impl ThreadSessionService {
                 },
                 &mut mcp.omitted,
             )?;
+            let relayed_target = if scope == McpScope::WslRelay && takes_stdio_at_open(plan.lane) {
+                super::super::wsl_launch::WslTarget::select(&parent.location, config, &parent.cwd)?
+            } else {
+                None
+            };
+            // A child of a routed chat shows its apps in that chat.
+            let parent_routes = lock_unpoisoned(&self.inner.state)
+                .sessions
+                .get(&parent.thread_id)
+                .and_then(|session| session.app_routes.as_ref())
+                .map(|routes| routes.share());
+            if let Some(routes) = parent_routes
+                && (scope == McpScope::Local || relayed_target.is_some())
+                && let Some(client) = route_client(plan.lane, relayed_target.is_some())
+            {
+                let place = match &relayed_target {
+                    Some(target) => RoutePlace {
+                        cwd: target.cwd.clone(),
+                        wsl_distro: Some(target.distro.clone()),
+                    },
+                    None => RoutePlace {
+                        cwd: parent.cwd.clone(),
+                        wsl_distro: None,
+                    },
+                };
+                routes.add(place, &client, &mut mcp.users);
+            }
             if !wsl {
                 super::super::user_mcp::prepare_relays(&mut mcp.users, plan.lane)?;
             }
             self.inner
                 .add_missing_builtins(&mut mcp, thread_id, title, config, &policies, wsl)?;
-            if scope == McpScope::WslRelay
-                && takes_stdio_at_open(plan.lane)
-                && let Some(target) = super::super::wsl_launch::WslTarget::select(
-                    &parent.location,
-                    config,
-                    &parent.cwd,
-                )?
-            {
-                mcp.relay_into_wsl(&target.distro, &target.cwd, &plan.provider_id);
+            if let Some(target) = relayed_target {
+                mcp.relay_into_wsl(
+                    &target.distro,
+                    &target.cwd,
+                    false,
+                    &plan.provider_id,
+                    "chat",
+                );
             }
         }
         let grants = ChildGrants {

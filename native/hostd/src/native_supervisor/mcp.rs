@@ -35,6 +35,8 @@ mod oauth_store;
 use super::skills_plugins::accounts::CREDENTIAL_PREFIX;
 use crate::secret_keyring::SecretKeyring;
 pub use apps::McpAppSession;
+use apps::McpAppSessionStore;
+pub(super) use apps::{AppRouteLease, RouteClient, RoutePlace};
 use discovery::{
     Root, discover_user_mcp_groups, discover_workspace_mcp_groups, project_location_fs_path,
 };
@@ -212,11 +214,6 @@ struct ActiveAuthOp {
     flow_id: Option<String>,
 }
 
-#[derive(Default)]
-struct McpAppSessionStore {
-    sessions: HashMap<String, McpAppSession>,
-}
-
 struct NativeMcpSetupSpec {
     agent_kind: &'static str,
     rel_config_path: &'static [&'static str],
@@ -260,7 +257,8 @@ pub struct McpService {
     oauth_refresh: Mutex<HashMap<String, Weak<Mutex<Option<bool>>>>>,
     auth_active: Mutex<HashMap<String, ActiveAuthOp>>,
     auth_completed: Mutex<HashMap<String, AuthOpReceipt>>,
-    app_sessions: Mutex<McpAppSessionStore>,
+    app_sessions: Arc<Mutex<McpAppSessionStore>>,
+    app_routes: Arc<apps::McpAppRoutes>,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -281,7 +279,9 @@ impl McpService {
                 .build()
                 .into(),
         };
+        let app_sessions = Arc::default();
         Self {
+            app_routes: apps::McpAppRoutes::new(Arc::clone(&app_sessions)),
             secrets: SecretKeyring::for_root(&base_dir),
             base_dir,
             db,
@@ -295,7 +295,7 @@ impl McpService {
             oauth_refresh: Mutex::new(HashMap::new()),
             auth_active: Mutex::new(HashMap::new()),
             auth_completed: Mutex::new(HashMap::new()),
-            app_sessions: Mutex::new(McpAppSessionStore::default()),
+            app_sessions,
             shutdown: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -320,6 +320,7 @@ impl McpService {
                 op.cancelled.store(true, Ordering::Release);
             }
         }
+        self.app_routes.shutdown();
         if let Ok(mut apps) = self.app_sessions.lock() {
             apps.sessions.clear();
         }
@@ -1450,7 +1451,7 @@ impl McpService {
                 .sessions
                 .get_mut(session_id)
                 .filter(|session| {
-                    session.thread_id == thread_id
+                    session.allows(thread_id)
                         && session.apps.get(tool_name).map(String::as_str) == Some(resource_uri)
                 })
                 .ok_or_else(|| "MCP App session is unavailable.".to_owned())?;
@@ -1469,7 +1470,9 @@ impl McpService {
                     if context.to_string().len() > 65_536 {
                         return Err("MCP App context is too large.".to_owned());
                     }
-                    session.model_context.insert(tool_name.to_owned(), context);
+                    session
+                        .model_context
+                        .insert((thread_id.to_owned(), tool_name.to_owned()), context);
                     return Ok(json!({ "result": {} }));
                 }
                 "readResource" | "listTools" | "callTool" => {}
@@ -1491,6 +1494,16 @@ impl McpService {
         result
             .map(|result| json!({ "result": result }))
             .ok_or_else(|| "MCP App request failed.".to_owned())
+    }
+
+    /// The loopback routes chats reach their saved servers through.
+    pub(super) fn app_routes(&self) -> &Arc<apps::McpAppRoutes> {
+        &self.app_routes
+    }
+
+    /// The state the thread's apps last asked the model to know.
+    pub(super) fn app_model_context(&self, thread_id: &str) -> Option<String> {
+        self.app_sessions.lock().ok()?.model_context(thread_id)
     }
 
     fn lock_app_sessions(&self) -> Result<std::sync::MutexGuard<'_, McpAppSessionStore>, String> {

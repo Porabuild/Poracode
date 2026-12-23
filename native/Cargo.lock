@@ -2567,6 +2567,7 @@ dependencies = [
  "poracode-framing",
  "poracode-hello",
  "poracode-hostdb-writer",
+ "poracode-mcp-relay",
  "poracode-paths",
  "poracode-supervisor",
  "poracode-terminal",

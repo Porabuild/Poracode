@@ -1,5 +1,6 @@
 //! Starting and restoring thread sessions.
 
+use super::super::mcp::RoutePlace;
 use super::super::providers::{
     Composer, Distro, SessionIds, SessionScope, TerminalLaunchRequest, TerminalPreparation,
     TerminalSession,
@@ -430,6 +431,35 @@ impl ThreadSessionService {
                     mcp.warning = Some(locked_secret_warning(surface, &mcp.omitted));
                 }
             }
+            let relayed_target = if scope == McpScope::WslRelay
+                && (takes.is_some() || takes_stdio_at_open(plan.lane))
+            {
+                super::super::wsl_launch::WslTarget::select(
+                    &payload["projectLocation"],
+                    &config,
+                    &cwd,
+                )?
+            } else {
+                None
+            };
+            // A chat's saved servers, and those of an agent that shares its
+            // connections, are reached through the host where it can be.
+            if (presentation_mode.is_gui() || shares_mcp_connections(plan.lane))
+                && (scope == McpScope::Local || relayed_target.is_some())
+            {
+                let place = match &relayed_target {
+                    Some(target) => RoutePlace {
+                        cwd: target.cwd.clone(),
+                        wsl_distro: Some(target.distro.clone()),
+                    },
+                    None => RoutePlace {
+                        cwd: cwd.clone(),
+                        wsl_distro: None,
+                    },
+                };
+                self.inner
+                    .route_apps(&mut mcp, &thread_id, plan.lane, place);
+            }
             if !wsl && (presentation_mode.is_gui() || plan.provider_id != "codex") {
                 super::super::user_mcp::prepare_relays(&mut mcp.users, plan.lane)?;
             }
@@ -443,14 +473,7 @@ impl ThreadSessionService {
                     wsl,
                 )?;
             }
-            if scope == McpScope::WslRelay
-                && (takes.is_some() || takes_stdio_at_open(plan.lane))
-                && let Some(target) = super::super::wsl_launch::WslTarget::select(
-                    &payload["projectLocation"],
-                    &config,
-                    &cwd,
-                )?
-            {
+            if let Some(target) = relayed_target {
                 mcp.relay_into_wsl(
                     &target.distro,
                     &target.cwd,
@@ -645,6 +668,7 @@ impl ThreadSessionService {
             browser_access,
             builtins: mcp_servers,
             users: user_mcp_servers,
+            app_routes,
             files: relay_files,
             warning: mcp_warning,
             omitted: omitted_mcp,
@@ -762,6 +786,7 @@ impl ThreadSessionService {
             app_controls_access,
             crossagent_access,
             browser_access,
+            app_routes,
             disabled_built_in_mcp_servers: disabled_servers,
             disabled_built_in_mcp_tools: disabled_tools,
             active_turn_id: None,
@@ -1083,6 +1108,7 @@ impl ThreadSessionService {
             files,
             builtins: mcp_builtins,
             users: mcp_users,
+            app_routes,
             hooked,
         } = terminal_mcp;
         let wsl = super::super::wsl_launch::WslTarget::select(
@@ -1394,6 +1420,7 @@ impl ThreadSessionService {
             app_controls_access,
             crossagent_access,
             browser_access,
+            app_routes,
             disabled_built_in_mcp_servers: disabled_servers,
             disabled_built_in_mcp_tools: disabled_tools,
             active_turn_id: None,

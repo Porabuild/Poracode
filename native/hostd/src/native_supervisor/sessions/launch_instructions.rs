@@ -132,16 +132,32 @@ impl ThreadSessionInner {
         config: &Value,
         segments: Option<&Value>,
     ) -> Result<(), String> {
-        let owed = lock_unpoisoned(&self.state)
-            .sessions
-            .get(thread_id)
-            .filter(|session| !invokes_command(prompt, session.slash_commands.as_ref()))
-            .and_then(|session| session.launch_instructions.clone());
-        let Some(owed) = owed else {
+        let (owed, command) =
+            lock_unpoisoned(&self.state)
+                .sessions
+                .get(thread_id)
+                .map_or((None, false), |session| {
+                    if invokes_command(prompt, session.slash_commands.as_ref()) {
+                        (None, true)
+                    } else {
+                        (session.launch_instructions.clone(), false)
+                    }
+                });
+        // Read for every turn, so the model sees the app's latest state.
+        let app_context = (!command)
+            .then(|| self.app_model_context(thread_id))
+            .flatten();
+        let blocks: Vec<&str> = owed
+            .as_ref()
+            .map(|owed| owed.text.as_str())
+            .into_iter()
+            .chain(app_context.as_deref())
+            .collect();
+        if blocks.is_empty() {
             return self
                 .submit_structured_turn(handle, thread_id, turn_id, prompt, config, segments);
-        };
-        let prefix = format!("{}\n\n", owed.text);
+        }
+        let prefix = format!("{}\n\n", blocks.join("\n\n"));
         // Some providers rebuild the text from the segments.
         let segments = segments.cloned().map(|mut segments| {
             if let Some(list) = segments.as_array_mut() {
@@ -157,6 +173,9 @@ impl ThreadSessionInner {
             config,
             segments.as_ref(),
         )?;
+        let Some(owed) = owed else {
+            return Ok(());
+        };
         if let Some(session) = lock_unpoisoned(&self.state).sessions.get_mut(thread_id) {
             session.launch_instructions = None;
         }

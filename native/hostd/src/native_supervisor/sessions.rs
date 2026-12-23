@@ -299,6 +299,8 @@ struct LiveThreadSession {
     app_controls_access: Option<AppControlsSessionAccess>,
     crossagent_access: Option<CrossagentSessionAccess>,
     browser_access: Vec<(&'static str, super::browser_mcp::BrowserAccess)>,
+    /// Held so the saved servers' loopback routes last as long as the session.
+    app_routes: Option<super::mcp::AppRouteLease>,
     disabled_built_in_mcp_servers: Vec<String>,
     disabled_built_in_mcp_tools: HashMap<String, Vec<String>>,
     wsl_launch: bool,

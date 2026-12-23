@@ -630,7 +630,7 @@ impl ThreadSessionInner {
             };
             let stale = || "Session changed before MCP refresh.".to_owned();
             let mut mcp = LaunchMcp::default();
-            let (scope, title, policies, launched_in_wsl, provider_id, wsl_distro) = {
+            let (scope, title, policies, launched_in_wsl, provider_id, wsl_distro, app_routes) = {
                 let mut state = lock_unpoisoned(&self.state);
                 let session = state
                     .sessions
@@ -710,6 +710,7 @@ impl ThreadSessionInner {
                     session.wsl_launch,
                     session.provider_id.clone(),
                     session.wsl_distro.clone(),
+                    session.app_routes.as_ref().map(|routes| routes.share()),
                 )
             };
             // A chat in a distribution runs on without servers it cannot be
@@ -770,6 +771,9 @@ impl ThreadSessionInner {
                 servers
             };
             if scope == McpScope::Local {
+                if let Some(routes) = &app_routes {
+                    routes.sync(&mut servers);
+                }
                 super::super::user_mcp::prepare_relays(&mut servers, handle.lane())?;
             }
             if scope != McpScope::WslUnsupported {

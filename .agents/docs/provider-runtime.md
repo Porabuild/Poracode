@@ -87,18 +87,26 @@ The host serves the sandbox page for app views and authored HTML at
 `/mcp-apps/sandbox/v1` (`mcp_app_sandbox.rs`, held to `src/shared/mcpAppSandbox.ts`
 by its tests).
 
-An inline MCP app's actions run on the upstream connection of its session
-(`mcp/apps.rs`), which enforces tool visibility, disabled tools and the one
-resource the tool declares. Gap: no launch opens such a session, so no result
-carries `com.poracode/mcp-app` and no app renders. Missing: a loopback route per
-server that GUI launches connect through, which advertises the apps extension,
-hides app-only tools from the model, attaches the resource and reference to UI
-tool results and registers them in the session; stdio access to HTTP and SSE
-upstreams (the relay's filter proxy forwards tools only); release on thread
-close; and adding the app's model context to the next prompt.
+A GUI chat reaches each saved and plugin server through its own loopback route
+(`mcp/apps/routes.rs`), and so does every thread of an OpenCode server, which
+shares one connection per server. Built-in servers are not routed. The route
+advertises the apps extension, hides app-only and disabled tools from the
+model, attaches the declared `ui://` resource and `com.poracode/mcp-app` to UI
+tool results, and registers them in the session, so an inline app's actions run
+on the upstream connection that produced it. It reaches stdio, Streamable HTTP
+and SSE upstreams; an agent with its own connections gets the route as the
+stdio relay. Each route has its own bearer token, held only in the session's
+server configuration, and is refused to any other `Host` or `Origin` than this
+machine. Routes end when the session that holds them is closed or replaced and
+at host shutdown. A delegated child of a routed chat shows its apps in that
+chat. The app's latest model context is added to each prompt and steer that
+does not invoke a command.
 
-A proxy in the agent's environment must not catch loopback MCP routes. Gap: only
-the Devin module adds loopback hosts to `NO_PROXY`.
+Gap: WSL chats whose lane does not take stdio servers at open (Codex JSON-RPC
+and the Node sidecar) are not routed, so their apps do not render.
+
+A proxy in the agent's environment must not catch loopback MCP routes: each
+launch adds the loopback hosts to `NO_PROXY` (`bypass_proxy_for_loopback`).
 
 Command Code mods and Pi extensions share the SDK connection implementation;
 each provider maps schemas/results and owns its extension lifecycle. Pi closes
