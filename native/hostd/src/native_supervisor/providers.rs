@@ -83,6 +83,7 @@ mod cursor_sdk;
 mod factory_acp;
 mod fx_acp;
 mod gemini_acp;
+mod gemini_acp_shape;
 mod kimi_acp;
 #[path = "opencode_mcp.rs"]
 mod opencode_mcp;

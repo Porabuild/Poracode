@@ -93,6 +93,8 @@ pub(super) struct SessionActivity {
     /// The provider's own reading of updates, for rows the shared mapping cannot fill.
     pub(super) reader: Option<Box<dyn super::acp_profiles::UpdateReader>>,
     normalize_call: Option<fn(&mut Value)>,
+    /// The provider's rewrite of every update.
+    pub(super) shape: Option<super::acp_profiles::UpdateShape>,
     /// When the self-started turn counts as finished.
     pub(super) quiet_at: Option<Instant>,
 }
@@ -110,6 +112,7 @@ impl SessionActivity {
             plan_calls: PlanModeCalls::default(),
             reader: None,
             normalize_call,
+            shape: None,
             quiet_at: None,
         }
     }
@@ -154,6 +157,18 @@ impl SessionActivity {
     }
 
     pub(super) fn apply(&mut self, update: &SessionUpdate, view: SessionView<'_>) {
+        let shaped;
+        let update = match self.shape.as_mut() {
+            Some(shape) => {
+                let mut next = update.clone();
+                if !shape(&mut next.payload) {
+                    return;
+                }
+                shaped = next;
+                &shaped
+            }
+            None => update,
+        };
         let kind = update.payload["sessionUpdate"].as_str().unwrap_or("");
         if kind == "available_commands_update" {
             if let Some(commands) = update.payload["availableCommands"].as_array() {

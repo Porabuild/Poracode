@@ -10,7 +10,7 @@ pub(super) struct HostAcpHandler {
     /// Home-relative folders the provider keeps its own state in.
     pub(super) agent_dirs: &'static [&'static str],
     pub(super) call_args: acp_permissions::ReportedArgs,
-    pub(super) normalize_request: Option<fn(&mut Value)>,
+    pub(super) normalize_request: Option<acp_profiles::PermissionShape>,
     pub(super) normalize_call: Option<fn(&mut Value)>,
 }
 
@@ -26,7 +26,7 @@ impl HostAcpHandler {
 
 impl AcpClientHandler for HostAcpHandler {
     fn request_permission(&mut self, mut params: Value) -> Result<Value, RpcError> {
-        if let Some(normalize) = self.normalize_request {
+        if let Some(normalize) = &self.normalize_request {
             normalize(&mut params);
         }
         // A question stays with the user whatever the approval posture.
@@ -740,6 +740,7 @@ pub(super) fn open_acp_session(
         call_args: Arc::default(),
         normalize_request: acp_profiles::permission_normalizer(
             manifest.map_or(&config.provider_id, |m| &m.id),
+            config,
         ),
         normalize_call: acp_profiles::tool_call_normalizer(
             manifest.map_or(&config.provider_id, |m| &m.id),
@@ -815,6 +816,8 @@ pub(super) fn open_acp_session(
         acp_profiles::tool_call_normalizer(manifest.map_or(&config.provider_id, |m| &m.id)),
     );
     activity.reader = manifest.and_then(|m| acp_profiles::update_reader(&m.id));
+    activity.shape =
+        acp_profiles::update_shape(manifest.map_or(&config.provider_id, |m| &m.id), config);
     activity.publish_controls(sink.as_ref(), acp_options.as_ref());
     let fast_model = acp_profiles::fast_model(&config.provider_id);
     let initial_fast = config.extra["config"]["fast"].as_bool();

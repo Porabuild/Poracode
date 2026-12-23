@@ -156,3 +156,23 @@ fn goal_commands_drive_the_goal_card() {
         expected.map(|(action, status)| (action.to_owned(), status.to_owned()))
     );
 }
+
+#[test]
+fn a_call_that_launches_a_sub_agent_is_marked_as_one() {
+    let mut mapper = CanonicalTurnMapper::new("thread");
+    let events = mapped(
+        &mut mapper,
+        &[
+            json!({"sessionUpdate":"tool_call", "toolCallId":"a", "title":"Scout",
+                "rawInput":{"subagent_type":"scout", "prompt":"Look"}}),
+            json!({"sessionUpdate":"tool_call", "toolCallId":"b", "title":"Read",
+                "rawInput":{"prompt":"Look"}}),
+        ],
+    );
+    let marked: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "item.started")
+        .map(|event| event["payload"]["isSubAgent"] == true)
+        .collect();
+    assert_eq!(marked, [true, false]);
+}

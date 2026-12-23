@@ -65,7 +65,10 @@ non-standard sign-in errors (`sign_in_check`) and tool calls in a shape of the
 agent's own (`tool_call_normalizer`, read by both transcript rows and approval
 cards) are registered in `providers/acp_profiles.rs`. A hook reports a goal
 change by setting `_meta.poracodeGoal` on the update; `goal_commands` marks
-agents whose goal is only visible in the `/goal` prompts.
+agents whose goal is only visible in the `/goal` prompts. `update_shape` and
+`permission_normalizer` rewrite a whole session update or permission request
+before the shared code reads it, and `prepare_workspace` readies the project
+folder before the agent starts.
 
 Gap: the Node ACP hooks (`AcpSessionBehavior`, `AcpTextStreamExtension`, the
 `acp*` transforms, turn-context and steer-context delivery, prompt-steering

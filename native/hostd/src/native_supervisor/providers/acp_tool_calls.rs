@@ -638,6 +638,15 @@ fn fits_snapshot(old: &str, new: &str) -> bool {
     old.encode_utf16().count() + new.encode_utf16().count() <= MAX_SNAPSHOT_UNITS
 }
 
+/// Whether a call's arguments are those of launching a sub-agent.
+fn is_sub_agent(input: &Value) -> bool {
+    let named = |key: &str| trimmed(&input[key]).is_some();
+    input["_toolName"] == "task"
+        || named("agent_type")
+        || named("subagent_type")
+        || (named("prompt") && named("name") && named("description"))
+}
+
 /// What every notification of a call may carry.
 fn common(call: &Call, status: &str) -> Map<String, Value> {
     let mut payload = Map::new();
@@ -645,6 +654,9 @@ fn common(call: &Call, status: &str) -> Map<String, Value> {
         payload.insert(key.to_owned(), value);
     };
     put("status", json!(status));
+    if is_sub_agent(call.raw_input) {
+        put("isSubAgent", json!(true));
+    }
     let images = images(call);
     if !images.is_empty() {
         put("images", json!(images));

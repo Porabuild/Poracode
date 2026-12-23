@@ -66,9 +66,38 @@ pub(super) fn tool_call_normalizer(provider_id: &str) -> Option<fn(&mut serde_js
 
 /// Rewrites a whole permission request from the provider's shape, before it is
 /// read as a question or an approval.
-pub(super) fn permission_normalizer(provider_id: &str) -> Option<fn(&mut serde_json::Value)> {
+pub(super) type PermissionShape = Box<dyn Fn(&mut serde_json::Value) + Send>;
+
+pub(super) fn permission_normalizer(
+    provider_id: &str,
+    config: &super::ProviderSessionConfig,
+) -> Option<PermissionShape> {
     match provider_id {
-        "commandcode" => Some(super::commandcode_acp::question_from_input),
+        "commandcode" => Some(Box::new(super::commandcode_acp::question_from_input)),
+        "gemini" => {
+            let plans = super::gemini_acp_shape::PlanFiles::of(config);
+            Some(Box::new(move |request| {
+                super::gemini_acp_shape::plan_request(&plans, request);
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Rewrites the session's updates before anything reads them; `false` drops
+/// one.
+pub(super) type UpdateShape = Box<dyn FnMut(&mut serde_json::Value) -> bool + Send>;
+
+pub(super) fn update_shape(
+    provider_id: &str,
+    config: &super::ProviderSessionConfig,
+) -> Option<UpdateShape> {
+    match provider_id {
+        "gemini" => {
+            let plans = super::gemini_acp_shape::PlanFiles::of(config);
+            let mut shape = super::gemini_acp_shape::Shape::new(plans);
+            Some(Box::new(move |update| shape.update(update)))
+        }
         _ => None,
     }
 }
