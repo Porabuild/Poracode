@@ -1305,9 +1305,14 @@ fn download_names_are_safe_in_both_header_forms() {
     );
 }
 
-/// The media-ticket status a manager gets for `path` under `location`, with
-/// `root` registered as a project.
-fn media_ticket_status(root: &Path, location: Value, access: &str, path: &str) -> u16 {
+/// A manager's request against a host with `root` registered as a project.
+fn manager_request(
+    root: &Path,
+    method: &str,
+    path: &str,
+    query: &[(String, String)],
+    body: &[u8],
+) -> V3Response {
     let tmp = tempfile::tempdir().expect("tempdir");
     let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
     let auth = AuthStore::open(&tmp.path().join("auth.json"));
@@ -1374,21 +1379,25 @@ fn media_ticket_status(root: &Path, location: Value, access: &str, path: &str) -
         host_capabilities: None,
         computer_use: None,
     };
-    let body =
-        serde_json::to_vec(&json!({"access": access, "projectLocation": location, "path": path}))
-            .expect("body");
     dispatch_v3_api(
         &V3Request {
-            method: "POST",
-            path: "/api/files/media-ticket",
-            query: &[],
+            method,
+            path,
+            query,
             headers: &[("authorization".to_owned(), format!("Bearer {token}"))],
-            body: &body,
+            body,
         },
         &ctx,
     )
-    .expect("matched media-ticket")
-    .status
+    .expect("matched route")
+}
+
+/// The media-ticket status for `path` under `location`.
+fn media_ticket_status(root: &Path, location: Value, access: &str, path: &str) -> u16 {
+    let body =
+        serde_json::to_vec(&json!({"access": access, "projectLocation": location, "path": path}))
+            .expect("body");
+    manager_request(root, "POST", "/api/files/media-ticket", &[], &body).status
 }
 
 fn link_directory(target: &Path, link: &Path) {
@@ -1450,4 +1459,32 @@ fn external_media_resolves_linux_paths_of_a_wsl_project() {
         400,
         "Linux paths are only mapped for WSL projects"
     );
+}
+
+#[test]
+fn image_routes_serve_a_card_variant_only_when_asked() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let file = tmp.path().join("shot.png");
+    let noisy = image::RgbImage::from_fn(1200, 600, |x, y| {
+        let n = x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503);
+        let [_, r, g, b] = n.to_be_bytes();
+        image::Rgb([r, g, b])
+    });
+    noisy.save(&file).expect("png");
+    let original = std::fs::read(&file).expect("read");
+    let get = |variant: Option<&str>| {
+        let mut query = vec![("path".to_owned(), file.to_string_lossy().into_owned())];
+        query.extend(variant.map(|v| ("variant".to_owned(), v.to_owned())));
+        manager_request(tmp.path(), "GET", "/api/files/image", &query, &[])
+    };
+
+    let full = get(None);
+    assert_eq!((full.status, &full.body), (200, &original));
+    let card = get(Some("card"));
+    assert_eq!(
+        (card.status, card.content_type.as_str()),
+        (200, "image/jpeg")
+    );
+    assert_eq!(card.content_length, Some(card.body.len()));
+    assert!(card.body.len() < original.len());
 }

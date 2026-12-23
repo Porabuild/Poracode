@@ -183,8 +183,10 @@ pub fn handle(
             forward_env_media(req, ctx, params, "issueEnvironmentMediaTicket", session)
         }
         "local-image-ticket" => handle_local_image_ticket(req, session),
-        "local-image" => handle_local_image(req, ctx, session),
-        "runtime-image" => handle_runtime_image(req, ctx, params, session),
+        "local-image" => as_requested_variant(req, handle_local_image(req, ctx, session)),
+        "runtime-image" => {
+            as_requested_variant(req, handle_runtime_image(req, ctx, params, session))
+        }
         "attachment-upload" => handle_attachment_upload(req, ctx),
         "attachment-upload-create" => handle_attachment_upload_create(req, ctx, session),
         "attachment-upload-chunk" => handle_attachment_upload_chunk(req, ctx, params, session),
@@ -1579,6 +1581,19 @@ fn handle_runtime_image(
         return hardened_image_response(&mime, bytes);
     }
     V3Response::error(404, "image_not_found", "No inline image at that reference.")
+}
+
+/// Shrink a served image when the request asks for `?variant=card`.
+fn as_requested_variant(req: &V3Request<'_>, mut response: V3Response) -> V3Response {
+    if response.status == 200
+        && req.query_param("variant") == Some("card")
+        && let Some((mime, bytes)) = crate::local_image_thumb::create_card_variant(&response.body)
+    {
+        mime.clone_into(&mut response.content_type);
+        response.content_length = Some(bytes.len());
+        response.body = bytes;
+    }
+    response
 }
 
 fn hardened_image_response(mime: &str, bytes: Vec<u8>) -> V3Response {

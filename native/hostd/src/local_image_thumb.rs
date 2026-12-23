@@ -1,14 +1,13 @@
 //! Cover-sized PNG thumbnail generation for local images over bounded stdin/stdout CLI.
 
 use std::io::{Cursor, Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
-use image::codecs::png::PngEncoder;
+use image::codecs::jpeg::JpegEncoder;
 use image::metadata::Orientation;
-use image::{
-    DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader,
-};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
 const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
 const THUMB_INPUT_PIXEL_LIMIT: u64 = 64 * 1024 * 1024;
@@ -139,20 +138,8 @@ fn cover_dimensions(width: u32, height: u32, px: u32) -> (u32, u32) {
     }
 }
 
-/// Decodes a static PNG or JPEG, applies EXIF orientation, downscales with
-/// cover semantics (never enlarging), and encodes the thumbnail as PNG.
-pub fn create_thumbnail(bytes: &[u8], px: u32) -> Result<Vec<u8>, String> {
-    if !(1..=MAX_TARGET_PX).contains(&px) {
-        return Err(format!(
-            "px must be between 1 and {MAX_TARGET_PX}, got {px}"
-        ));
-    }
-    if bytes.is_empty() {
-        return Err("empty image input".to_owned());
-    }
-    if bytes.len() > MAX_INPUT_BYTES {
-        return Err("image input exceeds size limit".to_owned());
-    }
+/// Decode a static PNG or JPEG with its EXIF orientation applied.
+fn decode_still(bytes: &[u8]) -> Result<DynamicImage, String> {
     if is_animated_png(bytes) {
         return Err("animated PNG".to_owned());
     }
@@ -180,35 +167,89 @@ pub fn create_thumbnail(bytes: &[u8], px: u32) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("failed to decode image: {error}"))?;
     img.apply_orientation(orientation);
 
+    Ok(img)
+}
+
+fn resize(img: DynamicImage, width: u32, height: u32) -> Result<DynamicImage, String> {
+    if (width, height) == (img.width(), img.height()) {
+        return Ok(img);
+    }
+    let rgba = img.to_rgba8();
+    let src = ImageRef::new(img.width(), img.height(), rgba.as_raw(), PixelType::U8x4)
+        .map_err(|error| format!("failed to create resize source: {error}"))?;
+    let mut dst = Image::new(width, height, PixelType::U8x4);
+    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3));
+    Resizer::new()
+        .resize(&src, &mut dst, &options)
+        .map_err(|error| format!("failed to resize image: {error}"))?;
+    image::RgbaImage::from_raw(width, height, dst.into_vec())
+        .map(DynamicImage::ImageRgba8)
+        .ok_or_else(|| "failed to resize image".to_owned())
+}
+
+/// Transcript cards are a few hundred CSS pixels; this leaves retina headroom.
+const CARD_VARIANT_PX: u32 = 960;
+/// Below this the transfer saving cannot repay a re-encode.
+const CARD_VARIANT_MIN_BYTES: usize = 96 * 1024;
+/// Decodes held at once; requests past it get the original.
+const MAX_CARD_VARIANT_JOBS: usize = 4;
+
+/// A smaller re-encode of a PNG or JPEG for transcript display: fitted inside
+/// the card, JPEG unless it needs transparency. `None` keeps the original.
+pub fn create_card_variant(bytes: &[u8]) -> Option<(&'static str, Vec<u8>)> {
+    static JOBS: AtomicUsize = AtomicUsize::new(0);
+    if !(CARD_VARIANT_MIN_BYTES..=MAX_INPUT_BYTES).contains(&bytes.len()) {
+        return None;
+    }
+    let admitted = JOBS.fetch_add(1, Ordering::AcqRel) < MAX_CARD_VARIANT_JOBS;
+    let variant = admitted.then(|| encode_card(bytes)).flatten();
+    JOBS.fetch_sub(1, Ordering::AcqRel);
+    variant.filter(|(_, variant)| variant.len() < bytes.len())
+}
+
+fn encode_card(bytes: &[u8]) -> Option<(&'static str, Vec<u8>)> {
+    let img = decode_still(bytes).ok()?;
+    let scale = f64::from(CARD_VARIANT_PX) / f64::from(img.width().max(img.height()));
+    let fit = |side: u32| (f64::from(side) * scale.min(1.0)).round().max(1.0) as u32;
+    let (width, height) = (fit(img.width()), fit(img.height()));
+    let img = resize(img, width, height).ok()?;
+    let mut out = Vec::new();
+    let transparent =
+        img.color().has_alpha() && img.to_rgba8().pixels().any(|pixel| pixel.0[3] < u8::MAX);
+    if transparent {
+        img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .ok()?;
+        return Some(("image/png", out));
+    }
+    JpegEncoder::new_with_quality(&mut out, 80)
+        .encode_image(&img.to_rgb8())
+        .ok()?;
+    Some(("image/jpeg", out))
+}
+
+/// Decodes a static PNG or JPEG, applies EXIF orientation, downscales with
+/// cover semantics (never enlarging), and encodes the thumbnail as PNG.
+pub fn create_thumbnail(bytes: &[u8], px: u32) -> Result<Vec<u8>, String> {
+    if !(1..=MAX_TARGET_PX).contains(&px) {
+        return Err(format!(
+            "px must be between 1 and {MAX_TARGET_PX}, got {px}"
+        ));
+    }
+    if bytes.is_empty() {
+        return Err("empty image input".to_owned());
+    }
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err("image input exceeds size limit".to_owned());
+    }
+    let img = decode_still(bytes)?;
+
     let (cur_width, cur_height) = (img.width(), img.height());
     let (target_width, target_height) = cover_dimensions(cur_width, cur_height, px);
     if target_width == 0 || target_height == 0 {
         return Err("invalid thumbnail dimensions".to_owned());
     }
 
-    if (target_width, target_height) != (cur_width, cur_height) {
-        let rgba = img.to_rgba8();
-        let src = ImageRef::new(cur_width, cur_height, rgba.as_raw(), PixelType::U8x4)
-            .map_err(|error| format!("failed to create resize source: {error}"))?;
-        let mut dst = Image::new(target_width, target_height, PixelType::U8x4);
-        let mut resizer = Resizer::new();
-        let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3));
-        resizer
-            .resize(&src, &mut dst, &options)
-            .map_err(|error| format!("failed to resize image: {error}"))?;
-
-        let mut out = Vec::new();
-        PngEncoder::new(&mut out)
-            .write_image(
-                dst.buffer(),
-                target_width,
-                target_height,
-                ExtendedColorType::Rgba8,
-            )
-            .map_err(|error| format!("failed to encode PNG thumbnail: {error}"))?;
-        return Ok(out);
-    }
-
+    let img = resize(img, target_width, target_height)?;
     let mut out = Vec::new();
     img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
         .map_err(|error| format!("failed to encode PNG thumbnail: {error}"))?;
@@ -220,8 +261,7 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
-    use image::codecs::jpeg::JpegEncoder;
-    use image::{GenericImageView, RgbImage};
+    use image::{ExtendedColorType, GenericImageView, ImageEncoder, RgbImage};
 
     fn make_png(width: u32, height: u32) -> Vec<u8> {
         let img = RgbImage::from_pixel(width, height, image::Rgb([0x10, 0x80, 0x80]));
@@ -345,6 +385,33 @@ mod tests {
 
         let huge_png = make_raw_png(8193, 8193, false);
         assert!(create_thumbnail(&huge_png, 64).is_err());
+    }
+
+    #[test]
+    fn card_variants_fit_the_card_and_keep_transparency() {
+        let noisy = |alpha: u8| {
+            let img = image::RgbaImage::from_fn(1200, 600, |x, y| {
+                let n = x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503);
+                let [_, r, g, b] = n.to_be_bytes();
+                image::Rgba([r, g, b, alpha])
+            });
+            let mut out = Vec::new();
+            img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+                .expect("encode test PNG");
+            out
+        };
+        let (mime, opaque) = create_card_variant(&noisy(255)).expect("variant");
+        assert_eq!(mime, "image/jpeg");
+        let reader = ImageReader::new(Cursor::new(&opaque))
+            .with_guessed_format()
+            .expect("probe");
+        assert_eq!(reader.into_dimensions().expect("dimensions"), (960, 480));
+        let (mime, clear) = create_card_variant(&noisy(128)).expect("variant");
+        assert_eq!(mime, "image/png");
+        assert_eq!(decode_png_dimensions(&clear), (960, 480));
+        // Small or undecodable sources are served as they are.
+        assert!(create_card_variant(&make_png(1200, 600)).is_none());
+        assert!(create_card_variant(&vec![b'x'; CARD_VARIANT_MIN_BYTES]).is_none());
     }
 
     #[test]

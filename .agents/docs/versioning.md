@@ -471,7 +471,7 @@ back to local probes or deterministic tinted monograms when absent.
 - **Host image card-variant store**
   - Version constant: `PCV1` binary envelope in `image-card-variants-v1` (`native/hostd/src/image_store.rs`)
   - Mirrored copies / consumers: `image_store.rs`, legacy `host.imageVariant` operation
-  - Old artifacts: Derived and disposable: unknown/corrupt envelopes are deleted and regenerated on demand; a format change bumps the header magic and directory name. Gap: no native `?variant=card` route serves it.
+  - Old artifacts: Derived and disposable: unknown/corrupt envelopes are deleted and regenerated on demand; a format change bumps the header magic and directory name. Gap: the native `?variant=card` routes re-encode per request and do not read or write it.
 - **TUI binary download cache**
   - Version constant: `src/shared/tuiManifest.ts` `TUI_CACHE_MARKER_VERSION` (1; `.poracode-tui.json` under `<user cache>/poracode/tui/<appVersion>/<target>/`)
   - Mirrored copies / consumers: `src/server/cliTuiDownload.ts` reads/writes the marker after sha256-verified install
