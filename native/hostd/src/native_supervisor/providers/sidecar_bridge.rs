@@ -518,7 +518,7 @@ pub(super) fn sidecar_mcp_servers(
             _ => name,
         };
         mcp_servers.push(json!({
-            "id": id, "name": name, "enabled": true, "timeoutMs": if name == "crossagents" { 600000 } else { 30000 },
+            "id": id, "name": name, "enabled": true, "timeoutMs": builtin_mcp_timeout_ms(name),
             "transport": { "type": "http", "url": url, "headers": { "Authorization": format!("Bearer {token}") } }
         }));
     }

@@ -63,7 +63,7 @@ impl UserMcpServer {
         Self {
             id: name.clone(),
             name: name.clone(),
-            timeout_ms: 30_000,
+            timeout_ms: super::providers::builtin_mcp_timeout_ms(name),
             disabled_tools: Vec::new(),
             approval_mode: None,
             transport,

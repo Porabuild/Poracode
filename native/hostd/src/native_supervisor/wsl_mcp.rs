@@ -112,14 +112,7 @@ pub(super) fn relay_as_stdio(
 fn with_builtins(builtins: &[McpServer], users: &[UserMcpServer]) -> Vec<UserMcpServer> {
     builtins
         .iter()
-        .map(|server| {
-            let mut server = UserMcpServer::from_builtin(server);
-            // A sub-agent run is one long tool call.
-            if server.name == "crossagents" {
-                server.timeout_ms = 600_000;
-            }
-            server
-        })
+        .map(UserMcpServer::from_builtin)
         .chain(users.iter().cloned())
         .collect()
 }
@@ -387,7 +380,7 @@ fn prepare_with_relay(
         if !names.insert(name) {
             return Err("Conflicting built-in MCP server names.".to_owned());
         }
-        let timeout_secs = if name == "crossagents" { 600 } else { 30 };
+        let timeout_secs = super::providers::builtin_mcp_timeout_ms(name) / 1000;
         let envelope = json!({
             "version": 3,
             "server": {
@@ -799,6 +792,18 @@ mod tests {
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).expect("decode"))
                 .expect("parse");
         assert_eq!(envelope["server"]["timeoutMs"], 600_000);
+    }
+
+    #[test]
+    fn wsl_waits_for_slow_app_controls_calls() {
+        let builtins = [server("poracode", "http://127.0.0.1:1236/mcp")];
+        let (config, _) =
+            prepare_with_relay("/mnt/c/relay.exe", &builtins, &mut Vec::new()).expect("stage");
+        let config = config.expect("configuration");
+        for entry in config.as_object().expect("map").values() {
+            assert_eq!(entry["tool_timeout_sec"], 1_860);
+        }
+        assert_eq!(with_builtins(&builtins, &[])[0].timeout_ms, 1_860_000);
     }
 
     #[test]

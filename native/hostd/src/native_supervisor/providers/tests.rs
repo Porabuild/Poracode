@@ -1874,6 +1874,32 @@ fn builtin_mcp_rejects_invalid_servers() {
     assert!(codex_builtin_mcp_config(&[server("other")], None, &mut Vec::new()).is_err());
 }
 
+/// The host keeps running a tool after its client gives up, so every launch
+/// path waits longer than the longest `wait_for_thread` (1800 s).
+#[test]
+fn app_controls_calls_outlast_the_longest_bounded_wait() {
+    let server = McpServer::Http {
+        name: "poracode".to_owned(),
+        url: "http://127.0.0.1:1238/mcp".to_owned(),
+        headers: vec![HttpHeader {
+            name: "Authorization".to_owned(),
+            value: "Bearer fixture-token".to_owned(),
+        }],
+    };
+    let servers = std::slice::from_ref(&server);
+    let codex = codex_builtin_mcp_config(servers, None, &mut Vec::new())
+        .expect("codex")
+        .0
+        .expect("codex config");
+    for entry in codex.as_object().expect("servers").values() {
+        assert_eq!(entry["tool_timeout_sec"], 1_860);
+    }
+    let sidecar = sidecar_mcp_servers("claude", &[], servers).expect("sidecar");
+    assert_eq!(sidecar[0]["timeoutMs"], 1_860_000);
+    let terminal = super::super::user_mcp::UserMcpServer::from_builtin(&server);
+    assert_eq!(terminal.timeout_ms, 1_860_000);
+}
+
 #[test]
 fn builtins_preserve_distinct_servers_and_reject_unsafe_endpoints() {
     let server = |name: &str, url: &str| McpServer::Http {

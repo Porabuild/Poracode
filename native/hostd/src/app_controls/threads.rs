@@ -12,7 +12,7 @@ use crate::worktree_location::directory_key;
 
 /// Default and longest `wait_for_thread`, matching `appControlsMcpTiming.ts`.
 const WAIT_DEFAULT_SECONDS: u64 = 600;
-const WAIT_MAX_SECONDS: u64 = 1_800;
+pub(crate) const WAIT_MAX_SECONDS: u64 = 1_800;
 const WAIT_POLL: Duration = Duration::from_millis(500);
 const READ_DEFAULT_LIMIT: u64 = 30;
 const READ_DEFAULT_CHARS: u64 = 2_000;

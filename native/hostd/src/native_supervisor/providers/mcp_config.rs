@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// How long a client waits for one call to a built-in server. The host keeps
+/// working after a client gives up, so this stays above every bounded wait, as
+/// `appControlsMcpTiming.ts` does. A delegated run is one long call.
+pub(crate) fn builtin_mcp_timeout_ms(name: &str) -> u64 {
+    match name {
+        "poracode" => (crate::app_controls::THREAD_WAIT_MAX_SECONDS + 60) * 1_000,
+        "crossagents" => 600_000,
+        _ => 30_000,
+    }
+}
+
 pub(crate) fn builtin_mcp_http(server: &McpServer) -> Result<(&str, &str, &str), String> {
     let McpServer::Http { name, url, headers } = server else {
         return Err("Unsupported built-in MCP server.".to_owned());
@@ -80,7 +91,7 @@ pub(crate) fn codex_builtin_mcp_config(
             json!({
                 "url": url,
                 "bearer_token_env_var": env_var,
-                "tool_timeout_sec": if name == "crossagents" { 600 } else { 30 },
+                "tool_timeout_sec": builtin_mcp_timeout_ms(name) / 1000,
                 "startup_timeout_sec": 30
             }),
         );
