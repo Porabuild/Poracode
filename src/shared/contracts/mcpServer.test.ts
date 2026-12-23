@@ -66,6 +66,7 @@ const rustAppControlsSource = [
   "pr_watches",
   "desktop",
   "devices",
+  "transfer",
 ]
   .map((name) => readFileSync(`native/hostd/src/app_controls/${name}.rs`, "utf8"))
   .join("\n");

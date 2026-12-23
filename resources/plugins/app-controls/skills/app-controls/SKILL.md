@@ -125,9 +125,20 @@ If `changesTransferred` is false, inspect the checkout and git stash before
 working there. If reopening is unconfirmed, inspect `get_thread` before
 reopening again.
 
-Continue in another provider, Move to another machine, running a project's
-saved scripts, and installing CLI hooks are done in the app. There is no tool
-for them.
+Use `thread_transfer` for Move to another machine from the desktop that owns
+the source thread. List `destinations` for its paired projects, then
+`preview` the selected project. Confirm the destination and any interruption
+with the user before `move`. Choose a provider and model from the preview and
+pass the target provider's composer settings
+and an optional `continuePrompt`. Use `stopFirst: true` only when the user
+authorized interrupting the current run. Reuse the same `operationKey` after
+a lost response. The retry checks the original destination for the saved
+thread and returns its ID when confirmed. A recovered result reports
+whether the source is archived. Check the destination conversation before
+repeating any follow-up prompt.
+
+Continue in another provider, running a project's saved scripts, and
+installing CLI hooks are done in the app. There is no tool for them.
 
 Use `reorder_project` and `reorder_thread` for the sidebar's manual order.
 Pass the row to move, the reference row and where to place it, `before` or

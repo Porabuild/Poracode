@@ -245,6 +245,9 @@ impl AppControlsMcpServer {
         if let Some(result) = self.device_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.transfer_tool(name, args, identity) {
+            return result;
+        }
         if let Some(result) = self.schedule_tool(name, args, identity) {
             return result;
         }

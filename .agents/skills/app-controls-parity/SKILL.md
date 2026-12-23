@@ -61,7 +61,7 @@ What the Rust host does not offer is listed under
 | Remove a checkout and its linked conversations                | `delete_worktree_group`                                | Complete group membership check, thread custody, cleanup scripts, and Git worktree removal                                          |
 | Move a thread into a new worktree                             | `move_thread_to_worktree`                              | Confirmed retirement, Git checkout and optional change transfer, catalog assignment, and host reopen                                |
 | Continue in another provider                                  | `handoff_thread` (not offered)                         | Shared handoff strategy and context formatting, host provider switch and replacement launch                                         |
-| Move a thread to another machine                              | `thread_transfer` (not offered)                        | Existing paired desktop client selects and streams to the destination. The source host confirms archive after commit                |
+| Move a thread to another machine                              | `thread_transfer`                                      | Existing paired desktop client selects and streams to the destination. The source host confirms archive after commit                |
 | Reorder projects, threads and thread blocks                   | `reorder_project`, `reorder_thread`                    | Relative catalog transactions and bounded membership publication                                                                    |
 | Unload a runtime                                              | `stop_thread`                                          | Supervisor close. Pane dismissal is owned by the interactive client                                                                 |
 
@@ -156,6 +156,10 @@ a step it would otherwise poll from a shell, as `gh_get_pr` does with
 returns an empty list. Dispatch retries reads and staging that a busy Git queue
 refused, and tells the caller how to continue for other operations.
 
+`thread_transfer` asks the desktop client, which holds the pairing grants for
+both hosts, and refuses without it. The source host checks the thread, keys the
+move by `operationKey` in the command receipts, only looks up a move whose
+outcome it lost, and archives the source once the destination confirms.
 `open_thread` and `notify_user` go to the desktop window and report `opened` or
 `delivered` as false when no desktop confirms.
 
@@ -181,7 +185,6 @@ Keep them out of the bundled skills and `BUILT_IN_MCP_SERVER_TOOL_NAMES` too.
 
 - `manage_provider_hooks`: the host cannot install or remove CLI hook plugins;
   the commands report them as unsupported.
-- `thread_transfer`: needs the desktop client's paired connections.
 - `handoff_thread`: the handoff strategy and context formatting are not ported.
 - `project_action`: the host has no saved-script run service.
 

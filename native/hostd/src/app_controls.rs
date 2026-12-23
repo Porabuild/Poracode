@@ -53,6 +53,7 @@ mod thread_launch;
 mod thread_lifecycle;
 mod thread_runtime;
 mod threads;
+mod transfer;
 pub(crate) use threads::WAIT_MAX_SECONDS as THREAD_WAIT_MAX_SECONDS;
 mod workspaces;
 mod worktrees;

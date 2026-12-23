@@ -192,6 +192,7 @@ export const BUILT_IN_MCP_SERVER_TOOL_NAMES = {
     "delete_thread",
     "delete_worktree_group",
     "move_thread_to_worktree",
+    "thread_transfer",
     "send_to_thread",
     "interrupt_thread",
     "stop_thread",

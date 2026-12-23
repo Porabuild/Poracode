@@ -54,6 +54,14 @@ impl UnsavedSettlements {
     }
 }
 
+/// A claim for a caller that can find out what an interrupted attempt did.
+pub(crate) enum Claim<'a> {
+    New(CommandReceipt<'a>),
+    /// An earlier identical attempt may have taken effect. The caller may look,
+    /// and must not repeat it.
+    Interrupted(CommandReceipt<'a>),
+}
+
 /// One claimed command. Every exit settles it: a handler that returns without
 /// recording an outcome leaves the receipt uncertain instead of running.
 pub(crate) struct CommandReceipt<'a> {
@@ -82,12 +90,28 @@ impl<'a> CommandReceipt<'a> {
         principal: Option<&str>,
         payload: &Value,
     ) -> Result<Self, V3Response> {
+        match Self::claim_reconcilable(target, route, principal, payload)? {
+            Claim::New(receipt) => Ok(receipt),
+            Claim::Interrupted(receipt) => {
+                // Nothing looked, so the receipt stays as it is.
+                receipt.settled.set(true);
+                Err(uncertain_response())
+            }
+        }
+    }
+
+    pub(crate) fn claim_reconcilable(
+        target: Option<(&'a EmbeddedDb, &'a str)>,
+        route: &str,
+        principal: Option<&str>,
+        payload: &Value,
+    ) -> Result<Claim<'a>, V3Response> {
         let receipt = Self {
             target,
             settled: Cell::new(false),
         };
         let Some((db, command_id)) = target else {
-            return Ok(receipt);
+            return Ok(Claim::New(receipt));
         };
         // Only a successful claim makes this receipt ours to settle.
         receipt.settled.set(true);
@@ -123,7 +147,12 @@ impl<'a> CommandReceipt<'a> {
         Err(match claim["state"].as_str() {
             Some("claimed") => {
                 receipt.settled.set(false);
-                return Ok(receipt);
+                return Ok(Claim::New(receipt));
+            }
+            // Only a receipt bound to this very request says what it was.
+            Some("uncertain") if claim["bound"] == true => {
+                receipt.settled.set(false);
+                return Ok(Claim::Interrupted(receipt));
             }
             Some("completed") => V3Response::json(
                 200,
