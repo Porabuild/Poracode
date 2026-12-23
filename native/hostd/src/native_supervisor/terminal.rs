@@ -12,7 +12,7 @@
 //!   `terminal-osc`, `terminal-exited`, plus `thread-output` / `thread-exited`
 //!   / `thread-reset`).
 //! - Host utility procedures (`getResourceAdmissionStatus`, `listWslDistros`,
-//!   `getAvailableWindowsShells`, `resolveLinkMetadata`).
+//!   `getAvailableWindowsShells`).
 //! - Workflow transcript and agent chat readers (`workflowGetRun`,
 //!   `workflowAgentChat`).
 //! - Cross-agent coordination (`getCrossagentRouting`,
@@ -61,7 +61,7 @@ const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
 const OVERLOAD_RETRY_AFTER_MS: u64 = 1_000;
 
 /// All supervisor IPC procedure names handled by [`TerminalAndCoreService`].
-pub const TERMINAL_AND_CORE_METHODS: [&str; 19] = [
+pub const TERMINAL_AND_CORE_METHODS: [&str; 18] = [
     "startShell",
     "writeTerminal",
     "resizeTerminal",
@@ -75,7 +75,6 @@ pub const TERMINAL_AND_CORE_METHODS: [&str; 19] = [
     "getResourceAdmissionStatus",
     "listWslDistros",
     "getAvailableWindowsShells",
-    "resolveLinkMetadata",
     "workflowGetRun",
     "workflowAgentChat",
     "getCrossagentRouting",
@@ -441,7 +440,6 @@ impl TerminalAndCoreService {
             "getResourceAdmissionStatus" => Ok(self.get_resource_admission_status((0, 0), (0, 0))),
             "listWslDistros" => Ok(crate::managed_supervisor::wsl::list_distros()),
             "getAvailableWindowsShells" => Ok(crate::managed_supervisor::shells::list_available()),
-            "resolveLinkMetadata" => self.resolve_link_metadata(payload),
             "workflowGetRun" => self.workflow_get_run(payload),
             "workflowAgentChat" => self.workflow_agent_chat(payload),
             "getCrossagentRouting" => Ok(self.get_crossagent_routing()),
@@ -1778,18 +1776,6 @@ impl TerminalAndCoreService {
         })
     }
 
-    fn resolve_link_metadata(&self, payload: &Value) -> Result<Value, String> {
-        let url = req_str(payload, "url")?;
-        if !url.starts_with("https://") && !url.starts_with("http://") {
-            return Ok(json!({ "title": Value::Null, "description": Value::Null }));
-        }
-        let Ok(html) = crate::managed_supervisor::link_preview::fetch_blocking(url) else {
-            return Ok(json!({ "title": Value::Null, "description": Value::Null }));
-        };
-        let (title, description) = parse_link_metadata(&html);
-        Ok(json!({ "title": title, "description": description }))
-    }
-
     // -----------------------------------------------------------------------
     // Workflows (`workflowGetRun`, `workflowAgentChat`)
     // -----------------------------------------------------------------------
@@ -2318,172 +2304,6 @@ fn decode_utf16le_base64(b64: &str) -> Option<String> {
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     Some(String::from_utf16_lossy(&units))
-}
-
-/// Extract `og:title` / `<title>` and `og:description` / `description` from HTML.
-pub fn parse_link_metadata(html: &str) -> (Option<String>, Option<String>) {
-    let meta = read_meta_tags(html);
-    let raw_title = meta
-        .get("og:title")
-        .map(String::as_str)
-        .or_else(|| extract_title_tag(html));
-    let raw_desc = meta
-        .get("og:description")
-        .or_else(|| meta.get("description"))
-        .map(String::as_str);
-    (
-        raw_title.and_then(|s| clean_metadata_text(s, 240)),
-        raw_desc.and_then(|s| clean_metadata_text(s, 600)),
-    )
-}
-
-fn extract_title_tag(html: &str) -> Option<&str> {
-    let lower = html.to_ascii_lowercase();
-    let start = lower.find("<title")?;
-    let after_open = html[start..].find('>')? + start + 1;
-    let close_rel = lower[after_open..].find("</title>")?;
-    Some(&html[after_open..after_open + close_rel])
-}
-
-fn read_meta_tags(html: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    let lower = html.to_ascii_lowercase();
-    let mut cursor = 0usize;
-    while let Some(rel) = lower[cursor..].find("<meta") {
-        let start = cursor + rel;
-        let Some(end_rel) = html[start..].find('>') else {
-            break;
-        };
-        let tag = &html[start..=start + end_rel];
-        cursor = start + end_rel + 1;
-        let attrs = parse_html_attributes(tag);
-        let key = attrs
-            .get("property")
-            .or_else(|| attrs.get("name"))
-            .map(|k| k.to_ascii_lowercase());
-        if let (Some(k), Some(content)) = (key, attrs.get("content"))
-            && !k.is_empty()
-            && !content.is_empty()
-        {
-            out.entry(k).or_insert_with(|| content.clone());
-        }
-    }
-    out
-}
-
-fn parse_html_attributes(tag: &str) -> HashMap<String, String> {
-    let mut attrs = HashMap::new();
-    let bytes = tag.as_bytes();
-    let mut i = 5usize.min(bytes.len()); // skip "<meta"
-    while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-            i += 1;
-        }
-        let name_start = i;
-        while i < bytes.len()
-            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b':')
-        {
-            i += 1;
-        }
-        if i == name_start {
-            i += 1;
-            continue;
-        }
-        let name = tag[name_start..i].to_ascii_lowercase();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b'=' {
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let val = if bytes[i] == b'"' || bytes[i] == b'\'' {
-            let quote = bytes[i];
-            i += 1;
-            let start = i;
-            while i < bytes.len() && bytes[i] != quote {
-                i += 1;
-            }
-            let s = &tag[start..i];
-            if i < bytes.len() {
-                i += 1;
-            }
-            s
-        } else {
-            let start = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
-                i += 1;
-            }
-            &tag[start..i]
-        };
-        attrs.insert(name, val.to_owned());
-    }
-    attrs
-}
-
-fn clean_metadata_text(raw: &str, max_len: usize) -> Option<String> {
-    let decoded = decode_html_entities(raw);
-    let collapsed: String = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = collapsed.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.chars().count() <= max_len {
-        return Some(trimmed.to_owned());
-    }
-    let truncated: String = trimmed.chars().take(max_len.saturating_sub(1)).collect();
-    Some(format!("{}…", truncated.trim_end()))
-}
-
-fn decode_html_entities(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after = &rest[amp + 1..];
-        if let Some(semi) = after.find(';')
-            && semi > 0
-            && semi <= 12
-        {
-            let entity = &after[..semi];
-            let replacement = match entity.to_ascii_lowercase().as_str() {
-                "amp" => Some("&".to_owned()),
-                "apos" | "#39" => Some("'".to_owned()),
-                "gt" => Some(">".to_owned()),
-                "lt" => Some("<".to_owned()),
-                "quot" => Some("\"".to_owned()),
-                "nbsp" => Some(" ".to_owned()),
-                "hellip" => Some("…".to_owned()),
-                "mdash" => Some("—".to_owned()),
-                "ndash" => Some("–".to_owned()),
-                code if code.starts_with("#x") => u32::from_str_radix(&code[2..], 16)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .map(|c| c.to_string()),
-                code if code.starts_with('#') => code[1..]
-                    .parse::<u32>()
-                    .ok()
-                    .and_then(char::from_u32)
-                    .map(|c| c.to_string()),
-                _ => None,
-            };
-            if let Some(rep) = replacement {
-                out.push_str(&rep);
-                rest = &after[semi + 1..];
-                continue;
-            }
-        }
-        out.push('&');
-        rest = after;
-    }
-    out.push_str(rest);
-    out
 }
 
 // ---------------------------------------------------------------------------

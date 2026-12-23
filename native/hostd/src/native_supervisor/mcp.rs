@@ -1744,14 +1744,27 @@ impl McpService {
     }
 
     fn read_saved_mcp_servers(&self) -> Vec<Value> {
-        if let Ok((obj, _)) = crate::settings_authority::read_compat_shared_object(
+        match self.shared_settings()["mcpServers"].take() {
+            Value::Array(servers) => servers,
+            _ => Vec::new(),
+        }
+    }
+
+    /// The shared settings; null when they cannot be read.
+    pub(super) fn shared_settings(&self) -> Value {
+        crate::settings_authority::read_compat_shared_object(
             self.settings.as_deref(),
             Some(&self.db),
-        ) && let Some(arr) = obj.get("mcpServers").and_then(Value::as_array)
-        {
-            return arr.clone();
-        }
-        Vec::new()
+        )
+        .map_or(Value::Null, |(settings, _)| settings)
+    }
+
+    pub(super) fn secrets(&self) -> &SecretKeyring {
+        &self.secrets
+    }
+
+    pub(super) fn base_dir(&self) -> &Path {
+        &self.base_dir
     }
 }
 

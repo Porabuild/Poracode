@@ -472,14 +472,6 @@ fn crossagent_routing_confirmations_work() {
     assert_eq!(admission["usage"]["total"], 0);
 }
 
-#[test]
-fn link_metadata_parser_extracts_og_and_title_tags() {
-    let html = r#"<html><head><title>Fallback &amp; Title</title><meta property="og:title" content="OG &mdash; Title"><meta name="description" content="Desc &#39;here&#39;"></head></html>"#;
-    let (title, desc) = parse_link_metadata(html);
-    assert_eq!(title.as_deref(), Some("OG — Title"));
-    assert_eq!(desc.as_deref(), Some("Desc 'here'"));
-}
-
 #[cfg(unix)]
 #[test]
 fn thread_terminal_scrollback_persists_into_embedded_db_and_reads_baseline() {

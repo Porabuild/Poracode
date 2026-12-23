@@ -289,9 +289,26 @@ fn project_servers(
     Ok(resolved)
 }
 
+/// One enabled saved server, or nothing when it is disabled or invalid.
+pub(super) fn parse_saved(saved: &Value) -> Option<UserMcpServer> {
+    project_servers(std::slice::from_ref(saved), &[], &Value::Null)
+        .ok()?
+        .pop()
+}
+
 pub(super) fn wrap_relay(server: &mut UserMcpServer, relay_path: &str) {
     let stdio = server.disabled_tools.is_empty()
         && matches!(server.transport, UserMcpTransport::Stdio { .. });
+    wrap(server, relay_path, stdio);
+}
+
+/// The relay's full proxy even for stdio, which also keeps the host's
+/// environment from the server.
+pub(super) fn wrap_filter(server: &mut UserMcpServer, relay_path: &str) {
+    wrap(server, relay_path, false);
+}
+
+fn wrap(server: &mut UserMcpServer, relay_path: &str, stdio: bool) {
     let config = json!({
         "version": if stdio { 1 } else { 3 },
         "server": {"name":server.name,"timeoutMs":server.timeout_ms,"transport":server.transport},

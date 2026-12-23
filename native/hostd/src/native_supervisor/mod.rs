@@ -35,6 +35,7 @@ pub mod generation;
 pub mod git_admission;
 pub mod git_workspace;
 mod hex_voice;
+mod link_metadata;
 mod lsp;
 pub mod mcp;
 mod pi_mcp;
@@ -389,6 +390,7 @@ impl NativeSupervisor {
     /// Whether any embedded Rust supervisor subsystem owns `method`.
     pub fn handles_method(&self, method: &str) -> bool {
         method == "cancelCrossagentRun"
+            || method == "resolveLinkMetadata"
             || self.sessions_service.handles_method(method)
             || self.generation_service.handles_method(method)
             || self.terminal.handles_method(method)
@@ -501,6 +503,9 @@ impl NativeSupervisor {
         }
         if self.terminal.handles_method(method) {
             return Some(self.terminal.dispatch(method, payload));
+        }
+        if method == "resolveLinkMetadata" {
+            return Some(self.resolve_link_metadata(payload));
         }
         // Held until the worktrees exist, so a project removal takes them too.
         let _preparing = if method == "createExperimentWorktrees" {
