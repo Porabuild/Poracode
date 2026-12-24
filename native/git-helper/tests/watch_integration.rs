@@ -518,6 +518,8 @@ fn discovers_late_git_and_linked_worktree_metadata() {
     daemon.wait("changed", 2, Some("git"));
     let _ = daemon.changed_for(Duration::from_millis(400));
     root.write(".git/worktrees/topic/index.lock", "noise");
+    root.mkdir(".git/poracode-heavy-gate/slot-0");
+    root.write(".git/poracode-heavy-gate/slot-0/heartbeat", "123");
     assert!(daemon.changed_for(Duration::from_millis(500)).is_empty());
 }
 
