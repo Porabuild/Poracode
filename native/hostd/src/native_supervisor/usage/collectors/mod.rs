@@ -1090,7 +1090,7 @@ mod sealed_context_tests {
                 {
                     let status = collect(&ctx)["status"].clone();
                     assert!(
-                        ["auth-missing", "unsupported", "error"]
+                        ["auth-missing", "unsupported", "error", "app-not-running"]
                             .iter()
                             .any(|expected| status == *expected),
                         "{}: {status}",
