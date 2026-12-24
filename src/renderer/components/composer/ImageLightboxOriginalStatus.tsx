@@ -1,5 +1,6 @@
 import { ImageOff, Loader2 } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
+import { lightboxBarClass } from "./ImageLightboxChrome";
 
 /**
  * Footer status for the open image's progressive original: a spinner while the
@@ -9,7 +10,7 @@ import { useLingui } from "@lingui/react/macro";
 export function ImageLightboxOriginalStatus({ status }: { status: "loading" | "unavailable" }) {
   const { t } = useLingui();
   return (
-    <span className="poracode-image-lightbox__status" aria-live="polite">
+    <span className={`${lightboxBarClass} poracode-image-lightbox__status`} aria-live="polite">
       {status === "loading" ? (
         <>
           <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden />

@@ -4,6 +4,7 @@
 @import "katex/dist/katex.min.css";
 @import "./styles.css";
 @import "./components/common/mobileModals.css";
+@import "./components/composer/ImageCanvasEditor.css";
 
 @source "./**/*.{ts,tsx}";
 @source not "./**/*.{test,spec}.{ts,tsx}";

@@ -2430,6 +2430,10 @@ msgstr "Tem certeza de que deseja reverter todas as alterações não preparadas
 msgid "Arguments"
 msgstr "Argumentos"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Arrow"
+msgstr "Seta"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Artifact (optional)"
 msgstr "Artefato (opcional)"
@@ -2522,6 +2526,10 @@ msgstr "Anexar"
 #: src/renderer/components/thread/SideChat/SideChatBody.tsx
 msgid "Attach side chat"
 msgstr "Acoplar conversa lateral"
+
+#: src/renderer/components/composer/ImageLightboxActions.tsx
+msgid "Attach to composer"
+msgstr "Anexar ao compositor"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
 msgid "Attach to thread"
@@ -2775,6 +2783,10 @@ msgstr "Voltar ao texto mais recente"
 msgid "Back to plugins"
 msgstr "Voltar aos plugins"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
+msgid "Back to preview"
+msgstr "Voltar à visualização"
+
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Back to Thread Info"
 msgstr "Voltar às informações da conversa"
@@ -2891,6 +2903,10 @@ msgstr "Arquivo binário ou nenhuma comparação disponível"
 msgid "Binary files can't be edited here."
 msgstr "Arquivos binários não podem ser editados aqui."
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Black"
+msgstr "Preto"
+
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Blank crew"
 msgstr "Equipe em branco"
@@ -2907,6 +2923,7 @@ msgstr "Bloqueado pelo navegador. Permita notificações para este site nas conf
 msgid "blocked:"
 msgstr "bloqueado:"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Blue"
 msgstr "Azul"
@@ -5182,6 +5199,7 @@ msgstr "Converter em rascunho"
 msgid "Cookies"
 msgstr "Cookies"
 
+#: src/renderer/components/composer/ImageLightboxActions.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/CopyTextButton.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
@@ -6011,6 +6029,7 @@ msgstr "Personalizado"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "Intervalo personalizado de atualização automática em minutos. Limpe para usar o padrão."
 
+#: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
 msgstr "Cor personalizada"
@@ -7102,6 +7121,10 @@ msgstr "Arraste para reordenar; clique duas vezes para editar"
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 msgid "Draggable model"
 msgstr "Modelo arrastável"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Drawing tools"
+msgstr "Ferramentas de desenho"
 
 #. placeholder {0}: friendlyError(err)
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
@@ -9046,6 +9069,7 @@ msgstr "Permissões concedidas"
 msgid "Granted scopes"
 msgstr "Permissões concedidas"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Green"
 msgstr "Verde"
@@ -9637,6 +9661,10 @@ msgstr "Um campo desconhecido em plugin.json foi ignorado."
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Image"
 msgstr "Imagem"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Image canvas"
+msgstr "Tela da imagem"
 
 #: src/renderer/components/composer/ImageLightboxThumbnailStrip.tsx
 #: src/renderer/components/composer/ImageLightboxView.tsx
@@ -10930,6 +10958,7 @@ msgid "Loading:"
 msgstr "Carregando:"
 
 #: src/renderer/app.tsx
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
 #: src/renderer/components/composer/ImageLightboxSlide.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
@@ -14496,6 +14525,10 @@ msgstr "dia de pico"
 msgid "Peak day"
 msgstr "Dia de pico"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Pen"
+msgstr "Caneta"
+
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "pending"
@@ -15918,6 +15951,11 @@ msgstr "As gravações são processadas localmente neste host."
 msgid "Recordings are processed on {hostName}, not on this device."
 msgstr "As gravações são processadas no {hostName}, não neste dispositivo."
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Rectangle"
+msgstr "Retângulo"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Red"
 msgstr "Vermelho"
@@ -15927,6 +15965,7 @@ msgid "Redact notification content"
 msgstr "Ocultar o conteúdo das notificações"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "Redo"
 msgstr "Refazer"
 
@@ -19883,6 +19922,10 @@ msgstr "Mude este chat para o modo de agente"
 msgid "Switch this chat to plan mode"
 msgstr "Mude este chat para o modo de planejamento"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
+msgid "Switch to canvas mode"
+msgstr "Mudar para o modo de desenho"
+
 #: src/renderer/commands/registry.ts
 msgid "Switch to the next chat"
 msgstr "Mudar para o próximo chat"
@@ -20240,6 +20283,11 @@ msgstr "Testador"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Testing"
 msgstr "Testes"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Text"
+msgstr "Texto"
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemePalette.tsx
 msgid "Text color"
@@ -22066,6 +22114,10 @@ msgstr "Digite sua resposta…"
 msgid "UI"
 msgstr "Interface"
 
+#: src/renderer/components/composer/ImageLightboxActions.tsx
+msgid "Unable to attach image."
+msgstr "Não foi possível anexar a imagem."
+
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
@@ -22222,6 +22274,10 @@ msgstr "Não foi possível abrir o arquivo"
 #: src/renderer/utils/gitHelpers.ts
 msgid "Unable to open the file in the editor"
 msgstr "Não foi possível abrir o arquivo no editor"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Unable to open this image in canvas mode."
+msgstr "Não foi possível abrir esta imagem no modo de desenho."
 
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Unable to prepare voice model."
@@ -22488,6 +22544,7 @@ msgid "Undid the last Dream run."
 msgstr "Última organização desfeita."
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Undo"
 msgstr "Desfazer"
@@ -23716,6 +23773,10 @@ msgstr "Onde o painel do terminal aparece."
 msgid "Whisper with broad multilingual support."
 msgstr "Whisper com amplo suporte multilíngue."
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "White"
+msgstr "Branco"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Will run in this environment:"
 msgstr "Será executado neste ambiente:"
@@ -23998,6 +24059,10 @@ msgstr "Pasta base do WSL"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "WSL bridge unavailable for source control."
 msgstr "A ponte WSL está indisponível para o controle de código."
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Yellow"
+msgstr "Amarelo"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Yes"

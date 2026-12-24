@@ -2,7 +2,10 @@ import { forwardRef, type ReactNode } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { CaseSensitive, ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { AnimatedNumber } from "@/renderer/components/common/AnimatedNumber";
-import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
+import {
+  floatingGlassDividerClass,
+  floatingGlassSurfaceClass,
+} from "@/renderer/components/layout/floatingGlass";
 
 export interface FindBarProps {
   query: string;
@@ -99,7 +102,7 @@ export const FindBar = forwardRef<HTMLInputElement, FindBarProps>(function FindB
       <FindBarButton label={t`Match case`} pressed={caseSensitive} onPress={onToggleCaseSensitive}>
         <CaseSensitive className="size-4" />
       </FindBarButton>
-      <span className="mx-0.5 h-4 w-px shrink-0 bg-[var(--hairline-strong)]" aria-hidden />
+      <span className={floatingGlassDividerClass} aria-hidden />
       <FindBarButton label={t`Previous match`} disabled={matchCount === 0} onPress={onPrev}>
         <ChevronUp className="size-3.5" />
       </FindBarButton>

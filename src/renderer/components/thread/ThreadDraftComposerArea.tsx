@@ -45,6 +45,7 @@ import {
   providerOwnsMcpConfig,
 } from "@/renderer/components/composer/composerMcpServers";
 import { openAttachmentLightbox } from "@/renderer/components/composer/ImageLightbox";
+import { useComposerImageTarget } from "@/renderer/components/composer/composerImageTargets";
 import {
   pluginLabelsForMcpServers,
   pluginMentionsForAvailableMcp,
@@ -282,6 +283,17 @@ export function ThreadDraftComposerArea(props: {
   useBrowserAttachInboxDrain(inboxKey, (input) => {
     cancelDraftVoice();
     attachments.addPicked(input);
+  });
+  function attachImage(file: File) {
+    cancelDraftVoice();
+    void draftVoice
+      .trackOperation(() => attachments.addClipboardImage(file))
+      .catch((error: unknown) => toast.danger(friendlyError(error)));
+  }
+  // Sending clears the composer, so it takes no images until that settles.
+  useComposerImageTarget(inboxKey, !isSubmitting, (file) => {
+    attachImage(file);
+    if (!compactLayout) requestAnimationFrame(() => mentionRef.current?.focus());
   });
   const initialPendingWorktreeSelection = props.isolatedDraft
     ? null
@@ -1459,6 +1471,7 @@ export function ThreadDraftComposerArea(props: {
                   idx,
                   attachmentImageUrlForPath,
                   remoteImageReadiness,
+                  inboxKey,
                 );
             }}
             onPreviewPdf={(att) => openPdfPreview(att)}
@@ -1522,12 +1535,7 @@ export function ThreadDraftComposerArea(props: {
             threadMentions={threadMentions}
             crewMentions={crewMentions}
             onMcpMentionSelect={onMcpMentionSelect}
-            onPasteImage={(file: File) => {
-              cancelDraftVoice();
-              void draftVoice
-                .trackOperation(() => attachments.addClipboardImage(file))
-                .catch((error: unknown) => toast.danger(friendlyError(error)));
-            }}
+            onPasteImage={attachImage}
             onSubmit={(segments) =>
               dictation.submitAfterDictation((afterDictation) => {
                 const latest = mentionRef.current?.serializeSegments() ?? segments;

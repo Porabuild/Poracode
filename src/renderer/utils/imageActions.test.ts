@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchImageBytes, toClipboardPngBytes } from "./imageActions";
+import { decodeImageToCanvas, fetchImageBytes, toClipboardPngBytes } from "./imageActions";
 
 const readLocalImageFile = vi.fn<(payload: { url: string }) => Promise<Uint8Array>>();
 vi.mock("@/renderer/bridge", () => ({
@@ -63,6 +63,24 @@ describe("image action bytes", () => {
     expect(drawImage).toHaveBeenCalledOnce();
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:test");
     expect(await fetchImageBytes("poracode-local:///sample.webp")).toEqual(original);
+  });
+
+  it("scales an image down to the canvas limit, keeping its shape", async () => {
+    vi.stubGlobal("URL", { createObjectURL: () => "blob:test", revokeObjectURL: () => undefined });
+    vi.stubGlobal(
+      "Image",
+      class {
+        src = "";
+        naturalWidth = 8000;
+        naturalHeight = 4000;
+        decode = async () => {};
+      },
+    );
+    const drawImage = vi.fn<(...args: unknown[]) => void>();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as never);
+    const canvas = await decodeImageToCanvas(new Uint8Array([1]), "image/jpeg", 8_000_000);
+    expect([canvas.width, canvas.height]).toEqual([4000, 2000]);
+    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 4000, 2000);
   });
 
   it("does not silently copy undecodable data", async () => {

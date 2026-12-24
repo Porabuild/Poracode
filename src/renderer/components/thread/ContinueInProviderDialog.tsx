@@ -25,6 +25,7 @@ import { isPlanModeControl } from "../providers/composerControlBuilders";
 import { savedProviderTargetConfig, useProviderTargetSelection } from "./providerTargetSelection";
 import { AttachmentBar } from "../composer/AttachmentBar";
 import { openAttachmentLightbox } from "../composer/ImageLightbox";
+import { useComposerImageTarget } from "../composer/composerImageTargets";
 import { openPdfPreview } from "../pdf/openPdfPreview";
 import {
   MentionInput,
@@ -247,6 +248,13 @@ export function ContinueInProviderDialog(props: {
   const attachments = useAttachments({
     source: { ...(thread.remoteServerId ? { remoteServerId: thread.remoteServerId } : {}) },
   });
+  function attachImage(file: File) {
+    void attachments
+      .addClipboardImage(file)
+      .catch((error: unknown) => toast.danger(friendlyError(error)));
+  }
+  const composerImageTargetId = `continue:${thread.id}`;
+  useComposerImageTarget(composerImageTargetId, props.isOpen, attachImage);
 
   // --- Target provider config ---
   // The MCP servers this task is already running with. They seed every target
@@ -1078,7 +1086,14 @@ export function ContinueInProviderDialog(props: {
                               (a) => a.isImage,
                             );
                             const idx = imageAttachments.findIndex((a) => a.id === att.id);
-                            if (idx >= 0) openAttachmentLightbox(imageAttachments, idx);
+                            if (idx < 0) return;
+                            openAttachmentLightbox(
+                              imageAttachments,
+                              idx,
+                              undefined,
+                              undefined,
+                              composerImageTargetId,
+                            );
                           }}
                           onPreviewPdf={(att) => openPdfPreview(att)}
                         />
@@ -1104,11 +1119,7 @@ export function ContinueInProviderDialog(props: {
                               }
                             : {})}
                           onTextChange={() => undefined}
-                          onPasteImage={(file) => {
-                            void attachments
-                              .addClipboardImage(file)
-                              .catch((error: unknown) => toast.danger(friendlyError(error)));
-                          }}
+                          onPasteImage={attachImage}
                           onInterceptKey={(e) => {
                             if (!showCommandPanel) return false;
                             return handleSlashCommandPanelKeyDown(e, {

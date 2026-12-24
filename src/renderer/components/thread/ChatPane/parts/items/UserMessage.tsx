@@ -298,6 +298,7 @@ export const UserMessage = memo(function UserMessage({
                     idx,
                     imageUrlForPath,
                     hostHeldAttachmentImages ? actions?.remoteImageReadiness : undefined,
+                    threadId,
                   );
               }}
               onPreviewPdf={(att) => openPdfPreview(att)}

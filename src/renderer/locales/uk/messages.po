@@ -2430,6 +2430,10 @@ msgstr "Ви впевнені, що хочете відкотити всі не�
 msgid "Arguments"
 msgstr "Аргументи"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Arrow"
+msgstr "Стрілка"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Artifact (optional)"
 msgstr "Артефакт (необов'язково)"
@@ -2522,6 +2526,10 @@ msgstr "Прикріпити"
 #: src/renderer/components/thread/SideChat/SideChatBody.tsx
 msgid "Attach side chat"
 msgstr "Прикріпити бічний чат"
+
+#: src/renderer/components/composer/ImageLightboxActions.tsx
+msgid "Attach to composer"
+msgstr "Прикріпити до Composer"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
 msgid "Attach to thread"
@@ -2775,6 +2783,10 @@ msgstr "Повернутися до найновішого тексту"
 msgid "Back to plugins"
 msgstr "Назад до плагінів"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
+msgid "Back to preview"
+msgstr "Повернутися до перегляду"
+
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Back to Thread Info"
 msgstr "Назад до інформації про потік"
@@ -2891,6 +2903,10 @@ msgstr "Бінарний файл або diff недоступний"
 msgid "Binary files can't be edited here."
 msgstr "Двійкові файли не можна редагувати тут."
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Black"
+msgstr "Чорний"
+
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Blank crew"
 msgstr "Порожня команда"
@@ -2907,6 +2923,7 @@ msgstr "Заблоковано браузером. Дозвольте спові
 msgid "blocked:"
 msgstr "заблоковано:"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Blue"
 msgstr "Синій"
@@ -5182,6 +5199,7 @@ msgstr "Перетворити на чернетку"
 msgid "Cookies"
 msgstr "Файли cookie"
 
+#: src/renderer/components/composer/ImageLightboxActions.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/CopyTextButton.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
@@ -6011,6 +6029,7 @@ msgstr "Користувацький"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "Користувацький інтервал автооновлення у хвилинах. Очистьте, щоб використовувати значення за замовчуванням."
 
+#: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
 msgstr "Власний колір"
@@ -7102,6 +7121,10 @@ msgstr "Перетягніть для зміни порядку; подвійн�
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 msgid "Draggable model"
 msgstr "Модель для перетягування"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Drawing tools"
+msgstr "Інструменти малювання"
 
 #. placeholder {0}: friendlyError(err)
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
@@ -9046,6 +9069,7 @@ msgstr "Надані дозволи"
 msgid "Granted scopes"
 msgstr "Надані дозволи"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Green"
 msgstr "Зелений"
@@ -9637,6 +9661,10 @@ msgstr "Невідоме поле в plugin.json проігноровано."
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Image"
 msgstr "Зображення"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Image canvas"
+msgstr "Полотно зображення"
 
 #: src/renderer/components/composer/ImageLightboxThumbnailStrip.tsx
 #: src/renderer/components/composer/ImageLightboxView.tsx
@@ -10930,6 +10958,7 @@ msgid "Loading:"
 msgstr "Завантаження:"
 
 #: src/renderer/app.tsx
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
 #: src/renderer/components/composer/ImageLightboxSlide.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
@@ -14496,6 +14525,10 @@ msgstr "пік активності"
 msgid "Peak day"
 msgstr "Пік активності"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Pen"
+msgstr "Перо"
+
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "pending"
@@ -15918,6 +15951,11 @@ msgstr "Записи обробляються локально на цьому �
 msgid "Recordings are processed on {hostName}, not on this device."
 msgstr "Записи обробляються на {hostName}, а не на цьому пристрої."
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Rectangle"
+msgstr "Прямокутник"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Red"
 msgstr "Червоний"
@@ -15927,6 +15965,7 @@ msgid "Redact notification content"
 msgstr "Приховувати вміст сповіщень"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "Redo"
 msgstr "Повторити"
 
@@ -19883,6 +19922,10 @@ msgstr "Перемкнути цей чат у режим агента"
 msgid "Switch this chat to plan mode"
 msgstr "Перемкнути цей чат у режим плану"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
+msgid "Switch to canvas mode"
+msgstr "Перейти в режим полотна"
+
 #: src/renderer/commands/registry.ts
 msgid "Switch to the next chat"
 msgstr "Перейти до наступного чату"
@@ -20240,6 +20283,11 @@ msgstr "Тестувальник"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Testing"
 msgstr "Тестування"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Text"
+msgstr "Текст"
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemePalette.tsx
 msgid "Text color"
@@ -22066,6 +22114,10 @@ msgstr "Введіть відповідь…"
 msgid "UI"
 msgstr "Інтерфейс"
 
+#: src/renderer/components/composer/ImageLightboxActions.tsx
+msgid "Unable to attach image."
+msgstr "Не вдалося прикріпити зображення."
+
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
@@ -22222,6 +22274,10 @@ msgstr "Не вдалося відкрити файл"
 #: src/renderer/utils/gitHelpers.ts
 msgid "Unable to open the file in the editor"
 msgstr "Не вдалося відкрити файл у редакторі"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Unable to open this image in canvas mode."
+msgstr "Не вдалося відкрити це зображення в режимі полотна."
 
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Unable to prepare voice model."
@@ -22488,6 +22544,7 @@ msgid "Undid the last Dream run."
 msgstr "Останнє упорядкування скасовано."
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Undo"
 msgstr "Скасувати"
@@ -23716,6 +23773,10 @@ msgstr "Де з'являється панель термінала."
 msgid "Whisper with broad multilingual support."
 msgstr "Whisper із широкою багатомовною підтримкою."
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "White"
+msgstr "Білий"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Will run in this environment:"
 msgstr "Буде виконано в цьому середовищі:"
@@ -23998,6 +24059,10 @@ msgstr "Базова папка WSL"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "WSL bridge unavailable for source control."
 msgstr "Міст WSL недоступний для керування кодом."
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Yellow"
+msgstr "Жовтий"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Yes"

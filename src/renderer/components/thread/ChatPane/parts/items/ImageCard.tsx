@@ -160,6 +160,7 @@ export const ImageCard = memo(function ImageCard({
     openImageLightbox(
       [{ src: full.src, alt: imageAlt, mime: source.mime, fileName: source.fileName }],
       0,
+      threadId ? { composerId: threadId } : undefined,
     );
   };
   const openPreview = () => {
@@ -198,6 +199,7 @@ export const ImageCard = memo(function ImageCard({
         },
       ],
       0,
+      threadId ? { composerId: threadId } : undefined,
     );
     const revision = imageLightboxRevision();
     // The lightbox the user is still looking at: nothing replaced it, and no

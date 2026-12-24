@@ -2,11 +2,12 @@ import "@/renderer/testUtils/clientDraftDatabase";
 // @vitest-environment jsdom
 
 import type { ReactElement, ReactNode } from "react";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentStatus, Project, Thread } from "@/shared/contracts";
 import type { PoracodeBridge } from "@/shared/ipc";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { useCurrentComposerImageTarget } from "@/renderer/components/composer/composerImageTargets";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useBrowserAttachInbox } from "@/renderer/state/browserAttachInbox";
 import { useComposerInputInbox } from "@/renderer/state/composerInputInbox";
@@ -422,6 +423,19 @@ describe("draft live voice ownership", () => {
         },
       ],
     });
+  });
+
+  it("takes an image edited in the lightbox while it is the open composer", async () => {
+    renderComposer();
+    const { result, unmount } = renderHook(() => useCurrentComposerImageTarget(undefined));
+    const file = new File([new Uint8Array([1])], "mockup-edited.png", { type: "image/png" });
+    act(() => result.current?.(file));
+    expect(await screen.findByRole("button", { name: "Remove Image 1.png" })).toBeVisible();
+    unmount();
+
+    cleanup();
+    const closed = renderHook(() => useCurrentComposerImageTarget(undefined));
+    expect(closed.result.current).toBeUndefined();
   });
 
   it("retains a failed image import and allows voice after explicit removal", async () => {
