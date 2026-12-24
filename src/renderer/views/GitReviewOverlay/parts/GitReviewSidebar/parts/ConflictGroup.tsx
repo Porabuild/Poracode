@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { toast } from "@heroui/react";
 import { ChevronDown, ChevronRight, FileEdit, Plus } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { GitFileChange, Project } from "@/shared/contracts";
+import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { FileIcon, FileStatusBadge, PathDisplay } from "@/renderer/components/common";
@@ -63,7 +65,10 @@ export function ConflictGroup(props: {
       .gitStage({ projectLocation: project.location, filePath: path })
       .then(
         () => reconcileStagingStatus({ projectLocation: project.location, storeKey, isWorktree }),
-        () => onRefresh(),
+        (error: unknown) => {
+          toast.danger(friendlyError(error));
+          onRefresh();
+        },
       );
   }
 
@@ -75,7 +80,7 @@ export function ConflictGroup(props: {
   return (
     <div>
       <div
-        className={`flex w-full items-center gap-1 py-1 text-xs font-semibold uppercase tracking-[0.08em] text-muted ${rowPadX}`}
+        className={`flex w-full items-center gap-1 py-1 text-xs font-medium text-muted ${rowPadX}`}
       >
         <button
           type="button"
@@ -84,7 +89,7 @@ export function ConflictGroup(props: {
         >
           {expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
           <Trans>Conflicts</Trans>
-          <span className="font-normal text-muted/60">({files.length})</span>
+          <span className="font-normal tabular-nums text-muted/60">{files.length}</span>
         </button>
         <span className="ml-auto mr-1.5 flex items-center gap-0.5 text-[10px] leading-4 font-medium font-normal">
           {totalInsertions > 0 && <span className="text-success">+{totalInsertions}</span>}
@@ -202,11 +207,11 @@ function ConflictFileRow(props: {
         </span>
       ) : (
         <span className="relative w-14 shrink-0">
-          <span className="flex items-center justify-end text-[10px] leading-4 font-medium transition-opacity group-hover:opacity-0">
+          <span className="flex items-center justify-end text-[10px] leading-4 font-medium transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
             {file.insertions > 0 && <span className="text-success">+{file.insertions}</span>}
             {file.deletions > 0 && <span className="ml-0.5 text-danger">-{file.deletions}</span>}
           </span>
-          <span className="absolute inset-0 flex items-center justify-end gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+          <span className="absolute inset-0 flex items-center justify-end gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
             <div
               role="button"
               tabIndex={0}

@@ -657,6 +657,22 @@ describe("GitHubActionsView", () => {
     });
   });
 
+  it("keeps the run dialog and its branch picker when a branch cannot be read", async () => {
+    bridge.ghGetWorkflowDefinition.mockRejectedValue(new Error("Workflow file not found"));
+    render(<GitHubActionsView projectId={project.id} onClose={() => {}} />);
+    await screen.findByText(run.title);
+    const header = () => screen.getAllByRole("button", { name: "Run workflow" })[1]!;
+    await waitFor(() => expect(header()).toBeEnabled());
+
+    fireEvent.click(header());
+
+    expect(await screen.findByText("Run CI")).toBeInTheDocument();
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByRole("alert")).toHaveTextContent("Workflow file not found");
+    expect(screen.queryByText("Loading workflow inputs")).not.toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "Run" })).toBeDisabled();
+  });
+
   it("shows non-dispatchable state only after the workflow definition loads", async () => {
     let resolveDefinition: ((result: GhGetWorkflowDefinitionResult) => void) | undefined;
     bridge.ghGetWorkflowDefinition.mockImplementation(

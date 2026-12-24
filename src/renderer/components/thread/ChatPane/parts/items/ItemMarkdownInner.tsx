@@ -36,6 +36,12 @@ import { normalizeChatProjectPath } from "../../chatPathUtils";
 import { ChatExternalLink } from "./ChatExternalLink";
 import { shouldResolveChatLinkTitle } from "./chatLinkLabel";
 import { CodeBlock } from "./CodeBlock";
+import {
+  alignDiagramBorders,
+  diagramCellClass,
+  isBoxDiagram,
+  splitDiagramRuns,
+} from "./diagramCells";
 import { CopyTextButton } from "./CopyTextButton";
 import { MarkdownImage } from "./MarkdownImage";
 import { MarkdownFile } from "./MarkdownFile";
@@ -293,7 +299,7 @@ const MD_COMPONENTS: StreamdownComponents = {
         const text = flattenMdChildren(codeProps?.children).replace(/\r?\n$/, "");
         return (
           <MdCodeBlockFrame text={text}>
-            <CodeBlock text={text} lang={language} />
+            <CodeBlock text={text} lang={language} diagram />
           </MdCodeBlockFrame>
         );
       }
@@ -594,6 +600,7 @@ function MdCodeBlockFrame({ text, children }: { text: string; children?: ReactNo
       ref={surfaceRef}
       className={chatCodeFenceClass}
       data-wrap={wrapped ? "true" : "false"}
+      data-diagram={isBoxDiagram(text) ? "true" : undefined}
     >
       <div className="lc-chat-code-fence-toolbar absolute top-0 right-0 z-[1] flex items-center rounded-bl-md p-[0.25em]">
         <Tooltip delay={300}>
@@ -641,13 +648,33 @@ function MdCodeBlockFrame({ text, children }: { text: string; children?: ReactNo
   );
 }
 
+function renderDiagram(text: string): ReactNode {
+  return splitDiagramRuns(alignDiagramBorders(text)).map((run, index) =>
+    typeof run === "string" ? (
+      run
+    ) : (
+      <span
+        // Runs are positional and stateless.
+        key={index}
+        className={diagramCellClass(run)}
+      >
+        {run.text}
+      </span>
+    ),
+  );
+}
+
 function MdCode(props: { className: string; isBlock?: boolean; children?: ReactNode }) {
   const actions = useChatPaneActions();
   const isBlock =
     props.isBlock || (typeof props.className === "string" && props.className.includes("language-"));
   const text = flattenMdChildren(props.children).replace(/\n$/, "");
   if (isBlock) {
-    return <code className={props.className || undefined}>{props.children}</code>;
+    return (
+      <code className={props.className || undefined}>
+        {isBoxDiagram(text) ? renderDiagram(text) : props.children}
+      </code>
+    );
   }
   if (actions) {
     const ref = parseProjectPathRef(text, { rootNames: actions.projectRootNames });

@@ -4,10 +4,12 @@
 use serde_json::{Map, Value, json};
 
 use super::crossagent_compact;
-use super::crossagent_crew::{CREW_ONLY_TEXT, Crew, Role};
+use super::crossagent_crew::{CREW_ONLY_TEXT, Crew};
 use super::subagent_runs::{Provenance, RoleRun, RunSpec};
 
+mod roles;
 mod selection;
+use roles::role_targets;
 use selection::{Chosen, select};
 
 /// Most tasks one call may start.
@@ -294,87 +296,6 @@ fn flag(options: &Map<String, Value>, key: &str) -> Result<Option<bool>, String>
     }
 }
 
-/// A role's options the roster can run now, by their configured position.
-fn role_targets(
-    options: &Map<String, Value>,
-    catalog: &Value,
-    crew: &Crew,
-    role: &Role,
-) -> Result<Vec<(usize, Target)>, String> {
-    let chosen = &role.selection;
-    let differs = |key: &str, own: Option<Value>| {
-        options
-            .get(key)
-            .is_some_and(|value| Some(value) != own.as_ref())
-    };
-    if differs("provider", Some(chosen.provider.as_str().into()))
-        || differs("model", Some(chosen.model.as_str().into()))
-        || differs(
-            "runtimeVariant",
-            chosen.runtime_variant.as_deref().map(Value::from),
-        )
-        || differs("reasoning", chosen.effort.as_deref().map(Value::from))
-        || differs("fast", chosen.fast.map(Value::from))
-    {
-        return Err(format!(
-            "role={} sets provider, model, reasoning, Fast and context length; omit them.",
-            role.id
-        ));
-    }
-    if options.contains_key("fallbacks") {
-        return Err(format!(
-            "role={} uses the role's own fallbacks; omit fallbacks.",
-            role.id
-        ));
-    }
-    let available: Vec<_> =
-        role.options()
-            .enumerate()
-            .filter_map(|(index, option)| {
-                let provider = option.provider.as_str();
-                let default = selection::default_runtime(catalog, provider);
-                let variant = option.runtime_variant.as_deref().or(default);
-                let offered = match variant.filter(|v| Some(*v) != default) {
-                    Some(variant) => selection::runtime_models(catalog, provider, variant)
-                        .is_some_and(|models| {
-                            models
-                                .iter()
-                                .any(|model| model["value"] == option.model.as_str())
-                        }),
-                    None => catalog["ranked"].as_array().is_some_and(|ranked| {
-                        ranked.iter().any(|entry| {
-                            entry["provider"] == provider
-                                && entry["model"]["id"] == option.model.as_str()
-                        })
-                    }),
-                };
-                offered.then(|| {
-                    let target = Target {
-                        provider: option.provider.clone(),
-                        model: option.model.clone(),
-                        effort: option.effort.clone(),
-                        fast: option.fast,
-                        context_size: option.context_size.clone(),
-                        runtime_variant: variant.map(str::to_owned),
-                    };
-                    (index, target)
-                })
-            })
-            .collect();
-    if available.is_empty() {
-        let suffix = if crew.crew_only {
-            ""
-        } else {
-            " Crew first: you may spawn without a role."
-        };
-        return Err(format!(
-            "Role {} has no available agent right now ({}/{} and its fallbacks are unavailable).{suffix}",
-            role.label, chosen.provider, chosen.model
-        ));
-    }
-    Ok(available)
-}
-
 /// What one task resolved to.
 struct Resolved {
     targets: Vec<Target>,
@@ -640,11 +561,19 @@ mod tests {
     use serde_json::json;
 
     fn catalog() -> Value {
+        let model = |id: &str, efforts: &[&str], fast: bool| json!({"value":id,"label":id,"efforts":efforts,"fast":fast});
+        let mut limited = model("c", &["low", "max"], false);
+        limited["fastDisabledReason"] = json!("Fast is off for this account");
         json!({"ranked":[
             {"provider":"first","model":{"id":"a"},"reasoning":"high","fast":true},
             {"provider":"second:work","model":{"id":"b"}},
-            {"provider":"second:work","model":{"id":"c"},"reasoning":"low"}
-        ]})
+            {"provider":"second:work","model":{"id":"c"},"reasoning":"low"},
+            {"provider":"third","model":{"id":"c"}}
+        ],"catalog":{
+            "first":{"models":[model("a", &["low","high"], true)]},
+            "second:work":{"models":[model("b", &["low"], false), limited]},
+            "third":{"models":[model("c", &["ultra"], true)]}
+        }})
     }
 
     fn one_of(args: Value, crew: Option<&Crew>) -> Result<Delegation, String> {
@@ -678,6 +607,55 @@ mod tests {
         )
         .expect("chosen model");
         assert_eq!(preferred.targets[0].effort.as_deref(), Some("low"));
+        // Nothing on the first provider fits, so the next one that does is used.
+        for (asked, provider) in [
+            (json!({"prompt":"t","model":"c"}), "second:work"),
+            (
+                json!({"prompt":"t","model":"c","reasoning":"ultra"}),
+                "third",
+            ),
+            (json!({"prompt":"t","model":"c","fast":true}), "third"),
+            (json!({"prompt":"t","reasoning":"max"}), "second:work"),
+        ] {
+            let run = one_of(asked.clone(), None).expect("found");
+            assert_eq!(run.targets[0].provider, provider, "{asked}");
+        }
+        for (bad, message) in [
+            (
+                json!({"prompt":"t","model":"c","reasoning":"none"}),
+                "No available Crossagents provider supports the requested selection",
+            ),
+            (
+                json!({"prompt":"t","provider":"first","reasoning":"max"}),
+                "Provider or requested selection is not currently available: first",
+            ),
+            (
+                json!({"prompt":"t","provider":"second:work","fast":true}),
+                "Provider or requested selection is not currently available: second:work",
+            ),
+            (
+                json!({"prompt":"t","fallbacks":[{"provider":"first","reasoning":"max"}]}),
+                "fallbacks[0]: Unsupported reasoning for a: max",
+            ),
+            (
+                json!({"prompt":"t","fallbacks":[{"provider":"second:work","model":"b","fast":true}]}),
+                "fallbacks[0]: Fast is not supported by b",
+            ),
+            (
+                json!({"prompt":"t","fallbacks":[{"provider":"second:work","model":"c","fast":true}]}),
+                "fallbacks[0]: Fast is off for this account",
+            ),
+            (
+                json!({"prompt":"t","fallbacks":[{"provider":"first","model":"z"}]}),
+                "fallbacks[0]: Unknown model: z",
+            ),
+        ] {
+            assert_eq!(
+                one_of(bad.clone(), None).expect_err("refused"),
+                message,
+                "{bad}"
+            );
+        }
         for bad in [
             json!({"prompt":"t","provider":"absent"}),
             json!({"prompt":"t","provider":"first","model":"c"}),
@@ -731,5 +709,32 @@ mod tests {
         }
         assert!(one_of(json!({"prompt":"t","user_requested":true}), Some(&crew)).is_ok());
         assert!(one_of(json!({"prompt":"t","role":"scout"}), None).is_err());
+    }
+
+    #[test]
+    fn a_role_skips_options_it_cannot_run_and_says_why_when_none_can() {
+        let crew = |fallbacks: Value| {
+            Crew::parse(&json!({"crew":{"version":3,"policy":"crew-first","roles":[
+                {"id":"scout","label":"Scout",
+                 "selection":{"agentKind":"first","model":"a","effort":"max"},
+                 "fallbacks":fallbacks}]}}))
+            .expect("crew")
+        };
+        let usable = crew(json!([
+            {"agentKind":"second:work","model":"c","fast":true},
+            {"agentKind":"third","model":"c","fast":true}
+        ]));
+        let run = one_of(json!({"prompt":"t","role":"scout"}), Some(&usable)).expect("role");
+        assert_eq!(run.targets.len(), 1);
+        assert_eq!(run.targets[0].provider, "third");
+        let unusable = crew(json!([
+            {"agentKind":"second:work","model":"c","fast":true},
+            {"agentKind":"gone","model":"z"},
+            {"agentKind":"first","model":"z"}
+        ]));
+        assert_eq!(
+            one_of(json!({"prompt":"t","role":"scout"}), Some(&unusable)).expect_err("refused"),
+            "Role Scout has no available agent right now (first/a and its fallbacks are unavailable). Crew first: you may spawn without a role. Options: first/a: reasoning \"max\" is not supported (supported: low, high); second:work/c: Fast unavailable; gone/z: provider unavailable; first/z: model unavailable."
+        );
     }
 }

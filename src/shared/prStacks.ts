@@ -1,3 +1,4 @@
+import type { PrStackHeadPin } from "./contracts/forgeOperations";
 import type { PrStackInfo, PrStackLayer, PrState, PrStackMembership } from "./contracts/github";
 
 export const MAX_PR_STACK_LAYERS = 30;
@@ -36,7 +37,7 @@ export type PrStackMergeBlocker =
 export interface PrStackMergeScope {
   position: number;
   layers: PrStackLayer[];
-  expectedLayers: { number: number; headBranch: string; headSha: string }[];
+  expectedLayers: PrStackHeadPin[];
   blocker: PrStackMergeBlocker | null;
 }
 
@@ -227,6 +228,12 @@ export function findStackForPr(
   return null;
 }
 
+function pinLayers(layers: readonly PrStackLayer[]): PrStackHeadPin[] {
+  return layers.flatMap(({ number, headBranch, headSha }) =>
+    headSha ? [{ number, headBranch, headSha }] : [],
+  );
+}
+
 /** Compute the bottom-to-top layers included when merging/enqueueing through `targetNumber`. */
 export function computeStackMergeScope(
   stack: PrStackInfo,
@@ -262,11 +269,7 @@ export function computeStackMergeScope(
     chain = stack.layers.slice(0, index + 1);
   }
   const layers = chain.filter((layer) => layer.state !== "merged");
-  const expectedLayers = layers.flatMap((layer) =>
-    layer.headSha
-      ? [{ number: layer.number, headBranch: layer.headBranch, headSha: layer.headSha }]
-      : [],
-  );
+  const expectedLayers = pinLayers(layers);
   let blocker: PrStackMergeBlocker | null = null;
   if (stack.layers[index]?.state !== "open" || layers.length === 0) {
     blocker = "no-open-layers";
@@ -278,4 +281,55 @@ export function computeStackMergeScope(
     blocker = "missing-revisions";
   }
   return { position: index + 1, layers, expectedLayers, blocker };
+}
+
+/** True when an open layer still targets the branch of a layer that already merged. */
+export function stackNeedsRestack(stack: PrStackInfo): boolean {
+  return stack.layers.some((layer) => {
+    if (!isOpenLike(layer.state) || !layer.baseBranch) return false;
+    const parents = stack.layers.filter(
+      (parent) => parent.number !== layer.number && parent.headBranch === layer.baseBranch,
+    );
+    return (
+      parents.some((parent) => parent.state === "merged") &&
+      !parents.some((parent) => isOpenLike(parent.state))
+    );
+  });
+}
+
+/** Commit-pinned open layers for a restack; empty when any open layer lacks its head commit. */
+export function stackRestackPins(stack: PrStackInfo): PrStackHeadPin[] {
+  const open = stack.layers.filter((layer) => isOpenLike(layer.state));
+  const pins = pinLayers(open);
+  return pins.length === open.length ? pins : [];
+}
+
+// Branches many pull requests share. One that merges `develop` into `main` is a
+// release, not the layer below every pull request that targets `develop`. The host
+// mirrors this in `is_shared_branch` (`forges/stacks.rs`).
+const SHARED_BRANCH =
+  /^(?:main|master|trunk|dev|develop|development|next|staging|production|releases?(?:[/-].+)?)$/i;
+
+/**
+ * The part of a derived stack that `prNumber` really belongs to: layers linked
+ * only through a shared branch are dropped. Null when nothing else is left.
+ * Stacks reported by the host are returned as they are.
+ */
+export function isolatePrStack(stack: PrStackInfo, prNumber: number): PrStackInfo | null {
+  if (stack.layers.length < 2) return null;
+  if (stack.kind === "native" || !stack.layers.some((layer) => layer.baseBranch)) return stack;
+  const isChildOf = (child: PrStackLayer, parent: PrStackLayer) =>
+    child.baseBranch === parent.headBranch && !SHARED_BRANCH.test(parent.headBranch);
+  const linked = stack.layers.filter((layer) => layer.number === prNumber);
+  for (const layer of linked) {
+    for (const other of stack.layers) {
+      if (!linked.includes(other) && (isChildOf(layer, other) || isChildOf(other, layer))) {
+        linked.push(other);
+      }
+    }
+  }
+  if (linked.length < 2) return null;
+  if (linked.length === stack.layers.length) return stack;
+  const layers = stack.layers.filter((layer) => linked.includes(layer));
+  return { ...stack, base: layers[0]!.baseBranch ?? stack.base, layers };
 }

@@ -61,10 +61,16 @@ impl RunningProcess {
     }
 }
 
-fn spawn_desktop_ipc(root: &Path) -> RunningProcess {
+fn spawn_desktop_ipc(root: &Path, agent_seed: Option<&Path>) -> RunningProcess {
     let home = root.join("home");
     std::fs::create_dir_all(&home).expect("mkdir home");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"));
+    if let Some(seed) = agent_seed {
+        command
+            .env("PORACODE_IS_DEV", "1")
+            .env("PORACODE_DEV_AGENT_STATUS_SEED", seed);
+    }
+    let mut child = command
         .args(["--desktop-ipc", "--root"])
         .arg(root)
         .arg("--exit-on-stdin-eof")
@@ -322,7 +328,7 @@ fn desktop_ipc_reconciles_pending_approval_before_ready() {
           VALUES ('t','p','test','test','{}','needs_approval','working','2026-01-01','2026-01-01');
     ").expect("seed stale approval");
     drop(conn);
-    let host = spawn_desktop_ipc(root);
+    let host = spawn_desktop_ipc(root, None);
     let row: (String, String, Option<String>) = rusqlite::Connection::open(&path)
         .expect("open")
         .query_row(
@@ -350,10 +356,20 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
             .expect("serialize settings"),
     )
     .expect("write test settings.json");
+    let agent_seed = tmp.path().join("installed-agents.json");
+    std::fs::write(
+        &agent_seed,
+        json!({ "version": 99, "wsl": [], "windows": [{
+            "kind": "claude", "installed": true, "version": "2.1.0",
+            "providerMetadata": { "authenticatedAs": "someone@example.test" },
+        }] })
+        .to_string(),
+    )
+    .expect("write installed agents");
     init_temp_git_repo(&repo_dir);
 
     let db_path = root.join("state.sqlite").to_string_lossy().into_owned();
-    let proc1 = spawn_desktop_ipc(&root);
+    let proc1 = spawn_desktop_ipc(&root, Some(&agent_seed));
     let ipc_info = &proc1.ready["desktopIpc"];
     let ipc_addr: SocketAddr = format!(
         "{}:{}",
@@ -415,6 +431,50 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
     )
     .expect("start-supervisor succeeds natively");
     assert!(start_res.is_null());
+
+    // A mock session keeps the installed app's agents through a full refresh,
+    // saves nothing personal about them, and never updates a real CLI.
+    let mut call = |id: &str, type_: &str, payload: Value| {
+        desktop_request_reply(
+            &mut client,
+            &BackendHostRequest::CallSupervisor {
+                id: id.into(),
+                payload: SupervisorRequest {
+                    id: id.into(),
+                    type_: type_.into(),
+                    payload,
+                },
+            },
+        )
+    };
+    let refreshed = call("rpc-agents", "refreshAgentStatuses", json!({})).expect("refresh agents");
+    let installed: Vec<_> = refreshed["windows"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .filter(|agent| agent["installed"] == true)
+        .map(|agent| (agent["kind"].as_str(), agent["version"].as_str()))
+        .collect();
+    assert_eq!(installed, [(Some("claude"), Some("2.1.0"))]);
+    let saved = std::fs::read_to_string(root.join("cache/agent-status-cache.json"))
+        .expect("saved agent statuses");
+    assert!(!saved.contains("someone@example.test"));
+    // A WSL target has nothing to run here, should the refusal ever regress.
+    let refused = call(
+        "rpc-update",
+        "updateAgentBinary",
+        json!({ "agentKind": "claude", "envKind": "wsl", "wslDistro": "none" }),
+    )
+    .expect_err("mock sessions refuse updates");
+    assert!(refused.contains("mock agents"), "{refused}");
+
+    let refused = call(
+        "rpc-packages",
+        "manageAgentPlugins",
+        json!({ "agentKind": "opencode", "action": "list", "env": { "kind": "native" } }),
+    )
+    .expect_err("mock sessions never list packages through the CLI");
+    assert!(refused.contains("mock agents"), "{refused}");
 
     let location = local_project_location(&repo_dir);
 

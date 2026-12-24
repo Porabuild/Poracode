@@ -16,6 +16,7 @@ import { runtimeHistoryBoundary } from "@/renderer/state/runtimeHistoryBoundary"
 import type { RemoteImageReadiness } from "@/renderer/state/remoteServers/environmentSessions";
 import { remoteImageRef } from "@/shared/remote";
 import type { SubAgentSubscribePayload, SubAgentSubscribeResult } from "@/shared/ipc";
+import { localImageCoordinatePath } from "@/shared/localImageRevision";
 import { toLocalFileUrl } from "@/shared/promptContent";
 import { MCP_APP_HOST_META_KEY } from "@/shared/contracts/mcpApps";
 import { MCP_APP_MIME_TYPE } from "@/shared/mcpAppResources";
@@ -2492,12 +2493,9 @@ describe("SubAgentContent", () => {
     );
     try {
       await waitFor(() => {
-        expect(resolvePath.mock.calls.some(([path]) => path === "C:/repo/images/child.png")).toBe(
-          true,
-        );
-        expect(
-          resolvePath.mock.calls.some(([path]) => path === "C:/repo/images/canonical.png"),
-        ).toBe(true);
+        const paths = resolvePath.mock.calls.map(([path]) => localImageCoordinatePath(path));
+        expect(paths).toContain("C:/repo/images/child.png");
+        expect(paths).toContain("C:/repo/images/canonical.png");
         expect(view.container.querySelectorAll("[data-poracode-image-card]")).toHaveLength(2);
       });
       expect(

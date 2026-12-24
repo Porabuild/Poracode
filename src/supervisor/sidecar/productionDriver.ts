@@ -327,11 +327,13 @@ export function createProductionSidecarDriver(
         model: request.model ?? "auto",
         ...(request.contextSize !== undefined ? { contextSize: request.contextSize } : {}),
       };
+      // A WSL session gets a saved SDK key in its settings, not its environment.
+      const savedKey = request.agentSettings?.["sdkApiKey"];
+      const secretEnv =
+        request.profileEnv ?? (typeof savedKey === "string" ? { savedKey } : undefined);
       const session: ManagedSession = {
         secrets:
-          request.profileEnv !== undefined
-            ? diagnosticSecrets(request.profileEnv, request.mcpServers)
-            : undefined,
+          secretEnv !== undefined ? diagnosticSecrets(secretEnv, request.mcpServers) : undefined,
         isWsl: wslLocation !== undefined,
         supportsWslMcp: factory?.supportsWslMcp === true,
         ...(wslLocation?.relayPath ? { relayPath: wslLocation.relayPath } : {}),

@@ -1,4 +1,4 @@
-import { Button, ButtonGroup, Dropdown, Label } from "@heroui/react";
+import { Button, ButtonGroup, Dropdown, Label, Tooltip } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import {
   ChevronDown,
@@ -174,47 +174,59 @@ export function GitHubActionsRunDetail(props: {
                 </Dropdown>
               ) : null}
             </ButtonGroup>
-            <Button
-              isIconOnly
-              size="sm"
-              variant="ghost"
-              aria-label={t`Refresh run`}
-              isDisabled={props.loading}
-              onPress={props.onRefresh}
-            >
-              <RefreshCw className={`size-3.5 ${props.loading ? "animate-spin" : ""}`} />
-            </Button>
-            {props.run.url ? (
+            <Tooltip delay={300}>
               <Button
                 isIconOnly
                 size="sm"
                 variant="ghost"
-                aria-label={t`Open on GitHub`}
-                onPress={() => openExternalWithFeedback(props.run.url)}
+                aria-label={t`Refresh run`}
+                isDisabled={props.loading}
+                onPress={props.onRefresh}
               >
-                <ExternalLink className="size-3.5" />
+                <RefreshCw className={`size-3.5 ${props.loading ? "animate-spin" : ""}`} />
               </Button>
+              <Tooltip.Content>{t`Refresh run`}</Tooltip.Content>
+            </Tooltip>
+            {props.run.url ? (
+              <Tooltip delay={300}>
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t`Open on GitHub`}
+                  onPress={() => openExternalWithFeedback(props.run.url)}
+                >
+                  <ExternalLink className="size-3.5" />
+                </Button>
+                <Tooltip.Content>{t`Open on GitHub`}</Tooltip.Content>
+              </Tooltip>
             ) : null}
-            <Button
-              isIconOnly
-              size="sm"
-              variant="ghost"
-              className="text-danger"
-              aria-label={t`Delete workflow run`}
-              isDisabled={!completed || props.isPending}
-              onPress={props.onDelete}
-            >
-              <Trash2 className="size-3.5" />
-            </Button>
-            <Button
-              isIconOnly
-              size="sm"
-              variant="ghost"
-              aria-label={t`Close run details`}
-              onPress={props.onClose}
-            >
-              <X className="size-4" />
-            </Button>
+            <Tooltip delay={300}>
+              <Button
+                isIconOnly
+                size="sm"
+                variant="ghost"
+                className="text-danger"
+                aria-label={t`Delete workflow run`}
+                isDisabled={!completed || props.isPending}
+                onPress={props.onDelete}
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+              <Tooltip.Content>{t`Delete workflow run`}</Tooltip.Content>
+            </Tooltip>
+            <Tooltip delay={300}>
+              <Button
+                isIconOnly
+                size="sm"
+                variant="ghost"
+                aria-label={t`Close run details`}
+                onPress={props.onClose}
+              >
+                <X className="size-4" />
+              </Button>
+              <Tooltip.Content>{t`Close run details`}</Tooltip.Content>
+            </Tooltip>
           </div>
         )}
       </div>

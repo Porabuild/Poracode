@@ -1,22 +1,12 @@
 import { useEffect, useState } from "react";
 import { highlighter, setEnableFastDiffTemplate } from "@git-diff-view/react";
 import "@git-diff-view/react/styles/diff-view.css";
-import { Button } from "@heroui/react";
+import { Button, toast } from "@heroui/react";
 
 setEnableFastDiffTemplate(true);
 
 import { PathDisplay, PixelLoader } from "@/renderer/components/common";
-import {
-  ChevronDown,
-  ChevronRight,
-  CircleMinus,
-  CirclePlus,
-  FileEdit,
-  Lock,
-  Minus,
-  Plus,
-  Undo2,
-} from "lucide-react";
+import { CircleMinus, CirclePlus, FileEdit, Lock, Minus, Plus, Undo2 } from "lucide-react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import type { GitFileChange, Project } from "@/shared/contracts";
 import { isLockFile } from "@/shared/gitUtils";
@@ -42,6 +32,7 @@ import { reconcileStagingStatus } from "./GitReviewSidebar/parts/reconcileStagin
 import { revertChanges } from "./GitReviewSidebar/parts/revertChanges";
 import { DiffAnnotationView } from "./DiffAnnotationView";
 import { VirtualizedUnifiedDiff } from "./VirtualizedUnifiedDiff";
+import { friendlyError } from "@/shared/messages";
 
 // ── Helpers ──────────────────────────────────────────────────
 
@@ -292,7 +283,10 @@ export function StackedFileCard(props: {
                   isWorktree: isWorktree ?? false,
                 })
               : undefined,
-          () => onRefresh(),
+          (error: unknown) => {
+            toast.danger(friendlyError(error));
+            onRefresh();
+          },
         );
     } else {
       await readBridge()
@@ -306,7 +300,10 @@ export function StackedFileCard(props: {
                   isWorktree: isWorktree ?? false,
                 })
               : undefined,
-          () => onRefresh(),
+          (error: unknown) => {
+            toast.danger(friendlyError(error));
+            onRefresh();
+          },
         );
     }
   }
@@ -364,6 +361,7 @@ export function StackedFileCard(props: {
           <div
             role="button"
             tabIndex={0}
+            aria-expanded={isExpanded}
             draggable={!touch}
             className={`group flex cursor-pointer select-none items-center gap-1.5 ${
               touch ? "min-h-[2.75rem] px-2.5 py-2 text-sm" : "px-2 py-1 text-xs"
@@ -407,13 +405,6 @@ export function StackedFileCard(props: {
             }}
             onKeyDown={(e) => handleKeyActivate(e, () => onExpandedChange(!isExpanded))}
           >
-            {!touch ? (
-              isExpanded ? (
-                <ChevronDown className="size-3 shrink-0 text-muted/70" />
-              ) : (
-                <ChevronRight className="size-3 shrink-0 text-muted/70" />
-              )
-            ) : null}
             <FileIcon path={file.path} />
             <PathDisplay
               path={file.path}

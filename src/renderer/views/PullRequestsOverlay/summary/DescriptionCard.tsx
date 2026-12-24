@@ -10,6 +10,7 @@ import { usePrDetailScope } from "../detail/prDetailScope";
 import { PrEditSheet } from "../parts/PrEditSheet";
 import { PrReactionAdd, PrReactionChips } from "../parts/PrReactions";
 import { useSubjectReactions } from "./SubjectReactions";
+import { usePrTextDraft } from "../parts/prTextDraftStore";
 
 /**
  * The review description with its reactions. The body alone is edited here; the
@@ -24,19 +25,19 @@ export function DescriptionCard() {
   const reactions = useGitStore((s) => s.prDetails[scope.cacheKey]?.reactions);
   const subject = useSubjectReactions({ reactions });
   const hasReactions = reactions?.some((reaction) => reaction.count > 0) === true;
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draft, setDraft] = usePrTextDraft(scope.draftKey, "description");
   /** The description the open editor started from; the host refuses the save if it moved. */
-  const [startedFrom, setStartedFrom] = useState("");
+  const [startedFrom, setStartedFrom] = usePrTextDraft(scope.draftKey, "description-base");
   const [saving, setSaving] = useState(false);
   const canEdit = scope.scoped?.capabilities.edit === true && !scope.readOnly;
   const saved = body?.trim() ?? "";
 
   async function save() {
-    if (draft === null || body === undefined || scope.readOnly || saving) return;
+    if (draft === undefined || body === undefined || scope.readOnly || saving) return;
     setSaving(true);
     try {
-      if (await scope.actions.handleEditPr({ body: draft, expectedBody: startedFrom }))
-        setDraft(null);
+      if (await scope.actions.handleEditPr({ body: draft, expectedBody: startedFrom ?? "" }))
+        setDraft(undefined);
     } finally {
       setSaving(false);
     }
@@ -49,8 +50,8 @@ export function DescriptionCard() {
           <Trans>Description</Trans>
         </h3>
         <span className="ml-auto flex items-center gap-1">
-          {draft === null || compact ? <PrReactionAdd {...subject} /> : null}
-          {canEdit && draft === null ? (
+          {draft === undefined || compact ? <PrReactionAdd {...subject} /> : null}
+          {canEdit && draft === undefined ? (
             <Button
               size="sm"
               variant="ghost"
@@ -68,7 +69,7 @@ export function DescriptionCard() {
         </span>
       </div>
       <div className="px-4 py-3 text-xs">
-        {draft !== null && !compact ? (
+        {draft !== undefined && !compact ? (
           <form
             className="flex flex-col gap-2"
             onSubmit={(event) => {
@@ -79,14 +80,19 @@ export function DescriptionCard() {
             <TextArea
               aria-label={t`Description`}
               value={draft}
-              disabled={saving || scope.readOnly}
+              disabled={saving}
               onChange={(event) => setDraft(event.target.value)}
               autoSize
               maxRows={20}
               className="min-h-24 text-xs"
             />
             <div className="flex justify-end gap-2">
-              <Button size="sm" variant="ghost" isDisabled={saving} onPress={() => setDraft(null)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                isDisabled={saving}
+                onPress={() => setDraft(undefined)}
+              >
                 <Trans>Cancel</Trans>
               </Button>
               <Button
@@ -108,19 +114,19 @@ export function DescriptionCard() {
           </p>
         )}
       </div>
-      {(draft === null || compact) && hasReactions ? (
+      {(draft === undefined || compact) && hasReactions ? (
         <div className="px-4 pb-3">
           <PrReactionChips {...subject} />
         </div>
       ) : null}
-      {compact && draft !== null ? (
+      {compact && draft !== undefined ? (
         <PrEditSheet
           isOpen
           label={t`Edit description`}
           fieldLabel={t`Description`}
           value={draft}
           onChange={setDraft}
-          onCancel={() => setDraft(null)}
+          onCancel={() => setDraft(undefined)}
           onSave={() => void save()}
           saving={saving}
           saveDisabled={saving || scope.readOnly || body === undefined}

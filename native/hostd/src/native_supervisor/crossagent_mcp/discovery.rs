@@ -57,6 +57,8 @@ fn model(choice: &Value) -> Value {
     model["reasoning"] = reasoning;
     if choice["fast"] == true {
         model["fast"] = json!({"available":true});
+    } else if let Some(reason) = choice.get("fastDisabledReason") {
+        model["fast"] = json!({"available":false,"disabledReason":reason});
     }
     model
 }

@@ -16,7 +16,8 @@ let chosen = 'none';
 lines.on('line', (line) => {
   const { id, method, params } = JSON.parse(line);
   if (method === 'initialize') {
-    send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+    const agentCapabilities = { loadSession: true, promptCapabilities: { image: true } };
+    send({ id, result: { protocolVersion: 1, agentCapabilities } });
   } else if (method === 'session/load') {
     send({ id, result: {} });
   } else if (method === 'session/new') {
@@ -30,7 +31,9 @@ lines.on('line', (line) => {
     send({ id: held, error: { code: -32603, message: 'Request was aborted.' } });
   } else if (method === 'session/prompt') {
     if (params.prompt[0].text === 'hold') return void (held = id);
-    const answer = { type: 'text', text: params.prompt[0].text === 'model' ? chosen : 'answer' };
+    const first = params.prompt[0];
+    const said = first.type !== 'text' ? `got ${first.type}` : 'answer';
+    const answer = { type: 'text', text: first.text === 'model' ? chosen : said };
     update({ sessionUpdate: 'agent_message_chunk', content: answer });
     send({ id, result: { stopReason: 'end_turn' } });
     if (++prompts > 1) return process.stdout.end(() => process.exit(0));
@@ -331,4 +334,18 @@ fn a_model_the_agent_ignored_at_launch_is_selected_in_the_session() {
         .collect();
     let _ = session.close();
     assert_eq!(said, "-m picked acp runs picked");
+}
+
+#[test]
+fn deepseek_images_are_linked_even_when_it_advertises_them() {
+    for (provider, block) in [("qwen", "got image"), ("deepseek", "got resource_link")] {
+        let (session, sink, dir) = open_on(RuntimeLane::Acp, provider, None);
+        let image = dir.path().join("shot.png");
+        std::fs::write(&image, [1, 2, 3]).expect("image");
+        let segments = json!([{"kind":"attachment", "path":image}]);
+        session
+            .start_segmented_turn("one", "hello", None, Some(&segments))
+            .expect("enqueue");
+        sink.wait(block, |seen| json!(seen.events).to_string().contains(block));
+    }
 }

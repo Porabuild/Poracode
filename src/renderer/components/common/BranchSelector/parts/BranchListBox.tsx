@@ -14,7 +14,12 @@ import {
   usePrState,
   usePrTitle,
 } from "@/renderer/state/gitSelectors";
-import { getPrStatusTone, PR_TONE_TEXT_CLASS } from "@/renderer/utils/prStatus";
+import {
+  getPrStatusTone,
+  PR_TONE_TEXT_CLASS,
+  PR_STATUS_LABEL,
+  describePrStatus,
+} from "@/renderer/utils/prStatus";
 import { getStatusTone, type StatusTone } from "@/renderer/components/providers/statusTone";
 import {
   COMPACT_DROPDOWN_ROW_HEIGHT,
@@ -429,7 +434,21 @@ function BranchRowBody(props: {
               <div className="flex min-w-0 flex-col gap-0.5">
                 <span className="truncate font-medium">{prTitle || `PR #${prNumber}`}</span>
                 <span className="text-[10px] text-muted">
-                  #{prNumber} · {prIsInMergeQueue && prState === "open" ? t`Queued` : prState}
+                  #{prNumber} ·{" "}
+                  {t(
+                    PR_STATUS_LABEL[
+                      describePrStatus(
+                        prState,
+                        prChecksStatus,
+                        {
+                          reviewDecision: prReviewDecision,
+                          mergeable: prMergeable,
+                          mergeStateStatus: prMergeStateStatus,
+                        },
+                        prIsInMergeQueue,
+                      )
+                    ],
+                  )}
                 </span>
               </div>
             </Tooltip.Content>
@@ -465,7 +484,7 @@ function BranchRowBody(props: {
             <button
               type="button"
               aria-label={t`Delete ${branch.name}`}
-              className="flex items-center justify-center rounded border-0 bg-transparent p-0 text-muted/55 opacity-0 transition hover:text-danger group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100"
+              className="flex items-center justify-center rounded border-0 bg-transparent p-0 text-muted/55 opacity-0 transition hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100"
               onPointerDown={(e) => e.stopPropagation()}
               onPointerUp={(e) => e.stopPropagation()}
               onClick={(e) => {
@@ -502,7 +521,7 @@ function RowToggle(props: {
           type="button"
           aria-label={props.label}
           aria-pressed={props.isOn}
-          className={`flex items-center justify-center rounded border-0 bg-transparent p-0 transition ${props.isOn ? "text-foreground" : "text-muted/55 opacity-0 hover:text-foreground group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100"}`}
+          className={`flex items-center justify-center rounded border-0 bg-transparent p-0 transition ${props.isOn ? "text-foreground" : "text-muted/55 opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100"}`}
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}
           onClick={(e) => {

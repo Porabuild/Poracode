@@ -1,4 +1,6 @@
 import type { ProjectLocation } from "@/shared/contracts";
+import { getProjectFsPath } from "@/shared/wsl";
+import { resolveProjectLocation } from "@/shared/worktree";
 import { readBridge } from "@/renderer/bridge";
 import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
 import { hostRunsOnThisMachine } from "@/renderer/state/hostLocality";
@@ -36,4 +38,37 @@ export function resolveThreadMarkdownImageRoots(input: {
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     ...(input.homeDir ? { homeDir: input.homeDir } : {}),
   });
+}
+
+interface ThreadMarkdownRootsThread {
+  readonly agentKind: string;
+  readonly sessionRef?: { readonly providerSessionId?: string } | undefined;
+  readonly worktreePath?: string | undefined;
+  readonly remoteServerId?: string | undefined;
+}
+
+/** Roots a thread's relative transcript images resolve against, from store records. */
+export function threadMarkdownRoots(
+  thread: ThreadMarkdownRootsThread,
+  project: { readonly location: ProjectLocation },
+): {
+  projectLocation: ProjectLocation;
+  projectRoot: string;
+  extraRoots?: readonly string[];
+} {
+  const projectLocation = resolveProjectLocation(project.location, thread.worktreePath);
+  const homeDir = threadHostHomeDir(thread);
+  const extraRoots = resolveThreadMarkdownImageRoots({
+    agentKind: thread.agentKind,
+    ...(thread.sessionRef?.providerSessionId
+      ? { sessionId: thread.sessionRef.providerSessionId }
+      : {}),
+    projectLocation,
+    ...(homeDir ? { homeDir } : {}),
+  });
+  return {
+    projectLocation,
+    projectRoot: getProjectFsPath(projectLocation),
+    ...(extraRoots ? { extraRoots } : {}),
+  };
 }

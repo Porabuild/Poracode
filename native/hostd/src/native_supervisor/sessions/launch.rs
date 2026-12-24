@@ -384,6 +384,17 @@ impl ThreadSessionService {
             None
         };
         let policies = extract_mcp_policies(payload, &settings);
+        let leads_crews = self.inner.leads_crews(
+            &agent_kind,
+            driver,
+            &payload["projectLocation"],
+            presentation_mode,
+            &policies.0,
+        );
+        let config = super::crew_mcp::with_crew_tools(config, leads_crews);
+        self.inner
+            .crew_edits
+            .located(&thread_id, &payload["projectLocation"]);
         let mut mcp = LaunchMcp::default();
         let terminal = launch_plan
             .as_ref()
@@ -585,6 +596,7 @@ impl ThreadSessionService {
                     agent_settings,
                     sdk_sign_in,
                     policies,
+                    leads_crews,
                     mcp,
                     launch_instructions,
                 )
@@ -645,6 +657,7 @@ impl ThreadSessionService {
                     started_at_ms,
                     payload,
                     policies,
+                    leads_crews,
                     terminal_mcp,
                     &agent_settings,
                 )?;
@@ -679,6 +692,7 @@ impl ThreadSessionService {
         agent_settings: Value,
         sdk_sign_in: Option<BTreeMap<String, String>>,
         policies: ExtractedMcpPolicies,
+        leads_crews: bool,
         mcp: LaunchMcp,
         launch_instructions: Option<super::launch_instructions::LaunchInstructions>,
     ) -> Result<Value, ThreadCommandError> {
@@ -811,6 +825,7 @@ impl ThreadSessionService {
             browser_access,
             app_routes,
             disabled_built_in_mcp_servers: disabled_servers,
+            leads_crews,
             disabled_built_in_mcp_tools: disabled_tools,
             active_turn_id: None,
             last_completed_event_turn_id: None,
@@ -1060,6 +1075,7 @@ impl ThreadSessionService {
         started_at_ms: u64,
         payload: &Value,
         policies: ExtractedMcpPolicies,
+        leads_crews: bool,
         terminal_mcp: TerminalMcpLaunch,
         agent_settings: &Value,
     ) -> Result<Value, String> {
@@ -1453,6 +1469,7 @@ impl ThreadSessionService {
             browser_access,
             app_routes,
             disabled_built_in_mcp_servers: disabled_servers,
+            leads_crews,
             disabled_built_in_mcp_tools: disabled_tools,
             active_turn_id: None,
             last_completed_event_turn_id: None,

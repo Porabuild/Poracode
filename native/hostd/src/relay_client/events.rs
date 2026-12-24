@@ -10,7 +10,10 @@ const MAX_MESSAGE: usize = 8 * 1024 * 1024;
 const MAX_QUEUED: usize = 16 * 1024 * 1024;
 const MAX_CHANNEL_QUEUED: usize = 8 * 1024 * 1024;
 const QUEUE_MESSAGES: usize = 64;
-const MAX_OUTBOUND_MESSAGES: usize = 160;
+/// Bounds the per-message overhead; `MAX_QUEUED` bounds the payload.
+const MAX_OUTBOUND_MESSAGES: usize = 8 * 1024;
+/// Past this backlog a slow link skips stream frames instead of queueing them.
+const DROPPABLE_BACKLOG: usize = 1_500_000;
 // Leave room for the upgrade headers within the host's 128 KiB request head.
 pub(super) const MAX_PATH_BYTES: usize = 128 * 1024 - 1024;
 
@@ -22,6 +25,8 @@ pub struct EventTarget {
 }
 
 struct Channel {
+    /// The host's own event stream rather than a forwarded socket.
+    event_stream: bool,
     closed: AtomicBool,
     close_queued: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
@@ -32,6 +37,7 @@ struct Channel {
 impl Channel {
     fn new(sender: Option<SyncSender<Packet>>) -> Self {
         Self {
+            event_stream: false,
             closed: AtomicBool::new(false),
             close_queued: AtomicBool::new(false),
             socket: Mutex::new(None),
@@ -69,7 +75,22 @@ struct OutboundMessage {
     id: String,
     channel: Arc<Channel>,
     data: Option<(u8, Vec<u8>)>,
-    deadline: Instant,
+}
+
+/// Frames a client can do without: the next browser frame replaces this one,
+/// and only a cursor-synced terminal stream has to be complete.
+fn droppable(data: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Head<'a> {
+        #[serde(borrow, rename = "type")]
+        kind: std::borrow::Cow<'a, str>,
+        #[serde(rename = "cursorSync")]
+        cursor_sync: Option<serde::de::IgnoredAny>,
+    }
+    serde_json::from_slice::<Head<'_>>(data).is_ok_and(|head| {
+        head.kind == "browser-frame"
+            || (head.kind == "terminal-output" && head.cursor_sync.is_none())
+    })
 }
 
 #[derive(Default)]
@@ -121,9 +142,18 @@ impl State {
             ));
         }
         let len = data.as_ref().map_or(0, |(_, bytes)| bytes.len());
-        if outbound.queue.len() >= MAX_OUTBOUND_MESSAGES
-            || outbound.bytes.saturating_add(len) > MAX_QUEUED
+        if channel.event_stream
+            && (outbound.bytes > DROPPABLE_BACKLOG
+                || outbound.queue.len() >= MAX_OUTBOUND_MESSAGES / 2)
+            && let Some((OP_TEXT, bytes)) = &data
+            && droppable(bytes)
         {
+            return Ok(());
+        }
+        // A close notice has no payload, and refusing one would cost the whole
+        // link, so each channel has a place beyond the data limit.
+        let limit = MAX_OUTBOUND_MESSAGES + if data.is_none() { MAX_CHANNELS } else { 0 };
+        if outbound.queue.len() >= limit || outbound.bytes.saturating_add(len) > MAX_QUEUED {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "relay output congested",
@@ -134,7 +164,6 @@ impl State {
             id: id.to_owned(),
             channel: Arc::clone(channel),
             data,
-            deadline: Instant::now() + WRITE_TIMEOUT,
         });
         self.wake.notify_all();
         Ok(())
@@ -172,15 +201,11 @@ fn outbound_worker(state: Arc<State>) {
                     {
                         continue;
                     }
-                    if Instant::now() >= message.deadline {
-                        drop(outbound);
-                        state.abort();
-                        return;
-                    }
+                    // Timed from the write, not the wait behind a slow link.
                     outbound.active = Some((
                         message.id.clone(),
                         Arc::clone(&message.channel),
-                        message.deadline,
+                        Instant::now() + WRITE_TIMEOUT,
                     ));
                     state.wake.notify_all();
                     break message;
@@ -425,7 +450,10 @@ impl Events {
             return;
         }
         let (sender, receiver) = mpsc::sync_channel(QUEUE_MESSAGES);
-        let channel = Arc::new(Channel::new(Some(sender)));
+        let channel = Arc::new(Channel {
+            event_stream: forward.is_none(),
+            ..Channel::new(Some(sender))
+        });
         channels.insert(id.to_owned(), Arc::clone(&channel));
         let state = Arc::clone(&self.0);
         let id = id.to_owned();
@@ -797,6 +825,33 @@ mod tests {
         events.close();
     }
 
+    /// The first frame of a link that carried large ones.
+    fn read_client_frame_of_any_size(stream: &mut TcpStream) -> (u8, Vec<u8>) {
+        let mut head = [0; 2];
+        stream.read_exact(&mut head).unwrap();
+        let len = match head[1] & 0x7f {
+            126 => {
+                let mut extended = [0; 2];
+                stream.read_exact(&mut extended).unwrap();
+                u64::from(u16::from_be_bytes(extended))
+            }
+            127 => {
+                let mut extended = [0; 8];
+                stream.read_exact(&mut extended).unwrap();
+                u64::from_be_bytes(extended)
+            }
+            n => u64::from(n),
+        };
+        let mut mask = [0; 4];
+        stream.read_exact(&mut mask).unwrap();
+        let mut data = vec![0; usize::try_from(len).unwrap()];
+        stream.read_exact(&mut data).unwrap();
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte ^= mask[index % 4];
+        }
+        (head[0] & 0x0f, data)
+    }
+
     #[test]
     fn replaced_channel_cannot_publish_or_close_new_channel() {
         let control = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -829,5 +884,94 @@ mod tests {
             json!({"t":"ws-data","id":"channel","data":"current"})
         );
         events.close();
+    }
+
+    #[test]
+    fn a_slow_link_skips_stream_frames_and_keeps_the_channel() {
+        let control = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = control.local_addr().unwrap();
+        let control_client = TcpStream::connect(target).unwrap();
+        let (mut peer, _) = control.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let writer = Arc::new(Mutex::new(RelayTransport::Plain(control_client)));
+        let events = Events::new(
+            EventTarget {
+                target,
+                tls: None,
+                hop: "hop".to_owned(),
+                forward_registry: None,
+            },
+            Arc::clone(&writer),
+        )
+        .unwrap();
+        let channel = Arc::new(Channel {
+            event_stream: true,
+            ..Channel::new(None)
+        });
+        lock(&events.0.channels).insert("channel".to_owned(), Arc::clone(&channel));
+        let send = |frame: Value| {
+            publish(
+                &events.0,
+                &channel,
+                "channel",
+                OP_TEXT,
+                frame.to_string().into_bytes(),
+            )
+        };
+        // The link is busy with another write.
+        let stalled = lock(&writer);
+        let picture = "x".repeat(100_000);
+        for _ in 0..200 {
+            send(json!({"type": "browser-frame", "data": picture})).unwrap();
+        }
+        for _ in 0..1_000 {
+            send(json!({"type": "terminal-output", "data": "line"})).unwrap();
+        }
+        assert!(lock(&events.0.outbound).bytes <= DROPPABLE_BACKLOG + 200_000);
+        // What cannot be skipped still queues, however small and numerous.
+        let queued = lock(&events.0.outbound).queue.len();
+        for seq in 0..1_000 {
+            send(json!({"type": "terminal-output", "data": "line", "cursorSync": {"seq": seq}}))
+                .unwrap();
+        }
+        assert_eq!(lock(&events.0.outbound).queue.len(), queued + 1_000);
+        // Past the byte limit the channel closes, and the link survives it.
+        let large = "y".repeat(MAX_CHANNEL_QUEUED);
+        let full = (0..3).find_map(|_| send(json!({"type": "state", "data": large})).err());
+        assert_eq!(
+            full.map(|error| error.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        {
+            let mut outbound = lock(&events.0.outbound);
+            while outbound.queue.len() < MAX_OUTBOUND_MESSAGES {
+                outbound.queue.push_back(OutboundMessage {
+                    id: "gone".to_owned(),
+                    channel: Arc::new(Channel::new(None)),
+                    data: None,
+                });
+            }
+        }
+        events.0.close_channel("channel", &channel);
+        assert!(!lock(&events.0.outbound).stopped);
+        drop(stalled);
+        let (opcode, data) = read_client_frame_of_any_size(&mut peer);
+        assert_eq!(opcode, OP_TEXT);
+        assert!(data.starts_with(b"{"));
+        events.close();
+    }
+
+    #[test]
+    fn only_replaceable_stream_frames_are_droppable() {
+        assert!(droppable(br#"{"type":"browser-frame","data":""}"#));
+        assert!(droppable(br#"{"data":"a","type":"terminal-output"}"#));
+        for kept in [
+            &br#"{"type":"terminal-output","cursorSync":{"seq":1}}"#[..],
+            br#"{"type":"thread-state","data":"browser-frame"}"#,
+            br#"{"data":{"type":"browser-frame"}}"#,
+            b"not json",
+        ] {
+            assert!(!droppable(kept));
+        }
     }
 }

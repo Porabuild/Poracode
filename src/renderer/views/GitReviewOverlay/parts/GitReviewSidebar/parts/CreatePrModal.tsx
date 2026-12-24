@@ -22,7 +22,7 @@ export function CreatePrModal(props: {
   actionPhase: GitActionPhase | null;
   canGenerateMessage: boolean;
   branchList: readonly GitBranchInfo[];
-  handleCreatePr: (isDraft: boolean) => Promise<void>;
+  handleCreatePr: (isDraft: boolean) => Promise<boolean>;
   handleGeneratePrSummary: () => Promise<void>;
 }) {
   const {
@@ -49,6 +49,10 @@ export function CreatePrModal(props: {
   // explicit "generate summary" press keeps its spinner on the sparkle button
   // and leaves the create button captioned.
   const createPrPhase = prLoading ? actionPhase : null;
+  // A failed attempt keeps the dialog and its text, so it can be corrected and retried.
+  const create = async (isDraft: boolean) => {
+    if (await handleCreatePr(isDraft)) onOpenChange(false);
+  };
   const localBranchNames = new Set(
     branchList.filter((branch) => !branch.isRemote).map((branch) => branch.name),
   );
@@ -129,7 +133,7 @@ export function CreatePrModal(props: {
                       !actionPhase
                     ) {
                       e.preventDefault();
-                      void handleCreatePr(false).then(() => onOpenChange(false));
+                      void create(false);
                     }
                   }}
                 />
@@ -168,7 +172,7 @@ export function CreatePrModal(props: {
                 variant="tertiary"
                 isDisabled={prLoading || isGeneratingPr || Boolean(actionPhase)}
                 isPending={prLoading}
-                onPress={() => void handleCreatePr(false).then(() => onOpenChange(false))}
+                onPress={() => void create(false)}
               >
                 {({ isPending }) => (
                   <>
@@ -201,7 +205,7 @@ export function CreatePrModal(props: {
                     onAction={(key) => {
                       if (actionPhase) return;
                       if (key === "draft") {
-                        void handleCreatePr(true).then(() => onOpenChange(false));
+                        void create(true);
                       }
                     }}
                   >

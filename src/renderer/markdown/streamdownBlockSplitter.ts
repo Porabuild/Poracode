@@ -65,7 +65,7 @@ function countMathDelimiters(raw: string): number {
 }
 
 /**
- * Stateless block grouping for short messages. Streamdown 2.7.1 caches its most
+ * Stateless block grouping for short messages. Streamdown 2.8.3 caches its most
  * recent parse for incremental updates to large streaming messages.
  * Keep this paired with the untouched upstream oracle tests when upgrading
  * either dependency: the inline-token queue is unused by this projection.

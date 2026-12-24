@@ -10,6 +10,7 @@ import { reviewClient } from "@/renderer/utils/forgeReviews";
 import { usePrDetailScope } from "../detail/prDetailScope";
 import { PrField } from "../parts/PrField";
 import { useIsCurrentReview } from "./useCommentEditor";
+import { usePrTextDraft } from "../parts/prTextDraftStore";
 
 /** Posts a conversation comment; refused while the review is read-only. */
 export function ActivityComposer() {
@@ -17,7 +18,8 @@ export function ActivityComposer() {
   const scope = usePrDetailScope();
   const compact = useCompactLayout();
   const isCurrent = useIsCurrentReview();
-  const [value, setValue] = useState("");
+  const [draft, setDraft] = usePrTextDraft(scope.draftKey, "comment");
+  const value = draft ?? "";
   const [posting, setPosting] = useState(false);
   const blocked = scope.readOnly || posting;
 
@@ -31,9 +33,9 @@ export function ActivityComposer() {
         prNumber: scope.prNumber,
         body,
       });
+      setDraft(undefined);
       if (!isCurrent()) return;
       useGitStore.getState().appendPrComment(scope.cacheKey, comment);
-      setValue("");
       toast.success(t`Comment posted`);
       scope.reload();
     } catch (error) {
@@ -58,9 +60,9 @@ export function ActivityComposer() {
       ariaLabel={t`Write a comment`}
       placeholder={t`Write a comment…`}
       value={value}
-      onChange={setValue}
+      onChange={setDraft}
       onKeyDown={onKeyDown}
-      disabled={blocked}
+      disabled={posting}
       large={compact}
       maxRows={6}
       trailing={

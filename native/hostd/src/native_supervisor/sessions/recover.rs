@@ -146,6 +146,8 @@ impl ThreadSessionService {
         let config = thread["config"].clone();
         let location = saved.session["projectLocation"].clone();
         let cwd = resolve_project_cwd(&json!({ "projectLocation": location }))?;
+        // Its edits land in this project, which a crew lead may be watching.
+        self.inner.crew_edits.located(&thread_id, &location);
 
         let instance_id = thread["agentInstanceId"]
             .as_str()
@@ -226,6 +228,7 @@ impl ThreadSessionService {
             browser_access: Vec::new(),
             app_routes: None,
             disabled_built_in_mcp_servers: Vec::new(),
+            leads_crews: false,
             disabled_built_in_mcp_tools: HashMap::new(),
             active_turn_id: None,
             last_completed_event_turn_id: None,

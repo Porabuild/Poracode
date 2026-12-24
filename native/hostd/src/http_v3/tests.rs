@@ -1351,7 +1351,7 @@ fn served_images_are_sandboxed_and_host_paths_are_revalidated() {
 
     let first = get(None);
     assert_eq!(first.status, 200);
-    assert_eq!(first.cache_control.as_deref(), Some("private, max-age=300"));
+    assert_eq!(first.cache_control.as_deref(), Some("private, no-cache"));
     assert_eq!(
         header(&first, "content-security-policy").unwrap(),
         "sandbox"

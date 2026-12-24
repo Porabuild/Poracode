@@ -3220,3 +3220,37 @@ fn one_client_cannot_hold_every_socket_or_request_slot() {
     drop(running);
     assert_ne!(status(&v1_request("GET", "/api/projects", &access)), 429);
 }
+
+#[test]
+fn old_web_client_paths_redirect_to_the_root() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("index.html"), "the app").expect("index");
+    let state = state().with_web(Arc::new(StaticWeb::new(dir.path()).expect("web")));
+    let get = |target: &str| {
+        let head = format!("GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let request = parse_request(head.as_bytes(), Vec::new());
+        let Dispatch::Respond(response) = dispatch(&request, loopback_peer(), &state) else {
+            panic!("a response");
+        };
+        let location = response
+            .headers
+            .iter()
+            .find(|(name, _)| name == "location")
+            .map(|(_, value)| value.clone());
+        (response.status, location)
+    };
+
+    for (path, location) in [
+        ("/mobile.html", "/"),
+        ("/mobile.html?", "/"),
+        ("/pair?host=a%20b&v=1", "/?host=a%20b&v=1"),
+        ("/app", "/"),
+        ("/app/thread/1", "/"),
+        ("/desktop/", "/"),
+    ] {
+        assert_eq!(get(path), (308, Some(location.to_owned())), "{path}");
+    }
+    for path in ["/", "/applications", "/pairing", "/api/app"] {
+        assert_ne!(get(path).0, 308, "{path}");
+    }
+}

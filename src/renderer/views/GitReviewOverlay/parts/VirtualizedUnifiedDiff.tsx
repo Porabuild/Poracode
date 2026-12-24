@@ -20,8 +20,14 @@ type VirtualDiffRow =
       rawValue: string;
     };
 
-function buildVisibleUnifiedRows(diffFile: DiffFile): VirtualDiffRow[] {
+/** Matches the compact gutter minimum in styles.css. */
+const MIN_LINE_NUMBER_DIGITS = 3;
+
+type BaseRows = { rows: VirtualDiffRow[]; lineNumberDigits: number };
+
+function buildVisibleUnifiedRows(diffFile: DiffFile): BaseRows {
   const rows: VirtualDiffRow[] = [];
+  let maxLineNumber = 0;
   const expandEnabled = diffFile.getExpandEnabled();
   const total = diffFile.unifiedLineLength;
   for (let i = 0; i < total; i++) {
@@ -38,30 +44,34 @@ function buildVisibleUnifiedRows(diffFile: DiffFile): VirtualDiffRow[] {
     }
     const line = diffFile.getUnifiedLine(i);
     if (!line || line.isHidden) continue;
+    const diffType = line.diff?.type ?? DiffLineType.Context;
+    const shownLineNumber =
+      diffType === DiffLineType.Delete ? line.oldLineNumber : line.newLineNumber;
+    maxLineNumber = Math.max(maxLineNumber, shownLineNumber ?? 0);
     rows.push({
       kind: "line",
       key: `l:${i}`,
       index: i,
       oldLineNumber: line.oldLineNumber,
       newLineNumber: line.newLineNumber,
-      diffType: line.diff?.type ?? DiffLineType.Context,
+      diffType,
       rawValue: line.value ?? "",
     });
   }
-  return rows;
+  return { rows, lineNumberDigits: Math.max(MIN_LINE_NUMBER_DIGITS, String(maxLineNumber).length) };
 }
 
 // `DiffFile` is mutated in place (hunk expansion) and bumps its update counter;
 // rows are rebuilt only when that counter changes, not on every scroll render.
-const baseRowsCache = new WeakMap<DiffFile, { revision: number; rows: VirtualDiffRow[] }>();
+const baseRowsCache = new WeakMap<DiffFile, { revision: number; base: BaseRows }>();
 
-function getBaseRows(diffFile: DiffFile): VirtualDiffRow[] {
+function getBaseRows(diffFile: DiffFile): BaseRows {
   const revision = diffFile.getUpdateCount();
   const cached = baseRowsCache.get(diffFile);
-  if (cached?.revision === revision) return cached.rows;
-  const rows = buildVisibleUnifiedRows(diffFile);
-  baseRowsCache.set(diffFile, { revision, rows });
-  return rows;
+  if (cached?.revision === revision) return cached.base;
+  const base = buildVisibleUnifiedRows(diffFile);
+  baseRowsCache.set(diffFile, { revision, base });
+  return base;
 }
 
 function withCommentEditor(rows: VirtualDiffRow[], target: CommentTarget | null): VirtualDiffRow[] {
@@ -130,7 +140,7 @@ export function VirtualizedUnifiedDiff(props: {
   const { t } = useLingui();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [commentTarget, setCommentTarget] = useState<CommentTarget | null>(null);
-  const baseRows = useSyncExternalStore(
+  const { rows: baseRows, lineNumberDigits } = useSyncExternalStore(
     diffFile.subscribe,
     () => getBaseRows(diffFile),
     () => getBaseRows(diffFile),
@@ -246,9 +256,9 @@ export function VirtualizedUnifiedDiff(props: {
                 }}
               >
                 <span
-                  className={`flex shrink-0 select-none items-baseline px-2 text-right text-[11px] tabular-nums text-muted/45 ${gutterBg}`}
+                  className={`flex shrink-0 select-none items-baseline px-1.5 text-right text-[11px] tabular-nums text-muted/45 ${gutterBg}`}
                 >
-                  <span className="w-[4ch]">
+                  <span style={{ width: `${lineNumberDigits}ch` }}>
                     {isDelete ? row.oldLineNumber : row.newLineNumber}
                   </span>
                 </span>

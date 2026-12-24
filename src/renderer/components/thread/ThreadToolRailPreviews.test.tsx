@@ -504,8 +504,9 @@ describe("Git preview", () => {
     fireEvent.click(screen.getByRole("button", { name: /Follow-up layer/ }));
     expect(usePanelStore.getState().prReviewContext).toEqual({
       projectId: project.id,
-      worktreePath: WORKTREE,
       prNumber: 43,
+      prKey: `__review:${project.id}#43`,
+      skipLocalSync: true,
     });
     first.unmount();
 

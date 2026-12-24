@@ -72,6 +72,9 @@ describe("PrStackSection", () => {
     expect(onRestack).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Merge stack" }));
+    expect(onMergeStack).not.toHaveBeenCalled();
+    expect(await screen.findByText("Merge 2 pull requests?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm merge" }));
     expect(onMergeStack).toHaveBeenCalledWith(
       [
         { number: 1, headBranch: "feat/1", headSha: "1".repeat(40) },

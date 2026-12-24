@@ -106,7 +106,7 @@ describe("SummaryTab", () => {
     expect(screen.getByText("Removed from merge queue: merge conflict")).toBeInTheDocument();
   });
 
-  it("renders stacked pull requests and preserves worktreePath on layer selection", () => {
+  it("opens a stack layer in a row of its own, not the row of the checked-out branch", () => {
     useGitStore.setState({
       prStacks: {
         [TEST_CACHE_KEY]: {
@@ -141,8 +141,9 @@ describe("SummaryTab", () => {
     fireEvent.click(screen.getByRole("button", { name: /#41/ }));
     expect(usePanelStore.getState().prReviewContext).toEqual({
       projectId: "project-1",
-      worktreePath: "/wt/stack",
       prNumber: 41,
+      prKey: "__review:project-1#41",
+      skipLocalSync: true,
     });
     useGitStore.setState({ prStacks: {} });
   });
@@ -185,7 +186,7 @@ describe("SummaryTab", () => {
     renderInPrDetail(<SummaryTab />, { readOnly: true }, { details });
 
     expect(screen.queryByRole("button", { name: "Edit description" })).not.toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "Write a comment" })).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: "Write a comment" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Comment" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Request a reviewer" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Remove alice" })).toBeDisabled();

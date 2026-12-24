@@ -27,6 +27,8 @@ import {
   getPrStatusTone,
   isPrVisible,
   PR_TONE_TEXT_CLASS,
+  PR_STATUS_LABEL,
+  describePrStatus,
 } from "@/renderer/utils/prStatus";
 
 /**
@@ -121,6 +123,15 @@ export function ThreadChangesBubble(props: {
       ]
     : "";
 
+  // The label replaces the visible text for screen readers, so it carries the status too.
+  const prStatusText = hasVisiblePr
+    ? `#${prNumber} ${t(PR_STATUS_LABEL[describePrStatus(prState, checksStatus, { reviewDecision, mergeable, mergeStateStatus }, isInMergeQueue)])}`
+    : linkedBadge
+      ? `#${linkedBadge.primaryLink.number}`
+      : "";
+  const diffText = hasChanges ? `+${insertions} -${deletions}` : "";
+  const describe = (action: string) => [action, prStatusText, diffText].filter(Boolean).join(", ");
+
   const prIconNode = hasVisiblePr ? (
     <>
       {isInMergeQueue && prState === "open" && !prIsDraft ? (
@@ -168,7 +179,7 @@ export function ThreadChangesBubble(props: {
         type="button"
         className="m-chip"
         {...(scopeName ? { title: scopeName } : {})}
-        aria-label={t`Review changes`}
+        aria-label={describe(t`Review changes`)}
         onClick={() => openGitReview(props.projectId, props.worktreePath, props.threadId)}
       >
         {prIconNode ?? <GitBranch className="size-3.5 shrink-0 text-muted" />}
@@ -181,7 +192,7 @@ export function ThreadChangesBubble(props: {
     <button
       type="button"
       {...(!worktreeName ? { title: isOpen ? t`Close changes` : t`Review changes` } : {})}
-      aria-label={isOpen ? t`Close changes` : t`Review changes`}
+      aria-label={describe(isOpen ? t`Close changes` : t`Review changes`)}
       aria-pressed={isOpen}
       /* Sized to a 28px pill — same height as the scroll-to-bottom circle and the
          rail's icon buttons, so the floating chrome shares one scale. */

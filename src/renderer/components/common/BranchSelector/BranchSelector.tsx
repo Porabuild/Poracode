@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { Plural, Trans, useLingui } from "@lingui/react/macro";
+import { Trans, useLingui } from "@lingui/react/macro";
 import { ChevronDown, GitBranch, GitFork, Search } from "lucide-react";
 import { toast, Tooltip } from "@heroui/react";
 import type { GitBranchInfo } from "@/shared/contracts";
@@ -14,6 +14,7 @@ import { deleteWorktreeGroup } from "@/renderer/actions/worktreeActions";
 import { toggleProjectPinnedBranch } from "@/renderer/actions/projectActions";
 import { Button } from "../Button";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { RemoveWorktreeSummary } from "../RemoveWorktreeSummary";
 import { ResponsiveMenuSurface } from "../ResponsiveMenuSurface";
 import { useBranchList } from "./parts/useBranchList";
 import {
@@ -521,7 +522,11 @@ export function BranchSelector(props: BranchSelectorProps) {
 
   return (
     <div className={`flex items-center gap-1 ${props.className ?? ""}`}>
-      {worktreeMode && <span className="shrink-0 text-xs text-muted">from</span>}
+      {worktreeMode && (
+        <span className="shrink-0 text-xs text-muted">
+          <Trans comment="Before the base branch of a new worktree">from</Trans>
+        </span>
+      )}
       <ResponsiveMenuSurface
         isOpen={isOpen}
         onOpenChange={setIsOpen}
@@ -539,21 +544,10 @@ export function BranchSelector(props: BranchSelectorProps) {
         title={pendingDelete?.worktreePath ? t`Remove worktree?` : t`Delete branch?`}
         body={
           pendingDelete?.worktreePath ? (
-            pendingDelete.threadCount > 0 ? (
-              <Trans>
-                This removes the worktree on "{pendingDelete.branch.name}" and closes{" "}
-                <Plural
-                  value={pendingDelete.threadCount}
-                  one="# linked thread"
-                  other="# linked threads"
-                />
-                , then deletes the branch.
-              </Trans>
-            ) : (
-              <Trans>
-                This removes the worktree on "{pendingDelete.branch.name}", then deletes the branch.
-              </Trans>
-            )
+            <RemoveWorktreeSummary
+              branchName={pendingDelete.branch.name}
+              threadCount={pendingDelete.threadCount}
+            />
           ) : pendingDelete?.branch.isRemote ? (
             <Trans>
               This permanently deletes the branch "{pendingDelete.branch.name}" from its remote.

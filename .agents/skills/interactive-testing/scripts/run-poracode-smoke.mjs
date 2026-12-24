@@ -30,6 +30,10 @@ import {
   resolveSmokeRoot,
   writeDebugSession,
 } from "./poracode-debug-session.mjs";
+import {
+  AGENT_STATUS_SEED_ENV,
+  agentStatusSeedEnv,
+} from "../../../../scripts/lib/agent-status-seed.mjs";
 
 const scriptDir = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = resolve(scriptDir, "../../../../");
@@ -272,7 +276,11 @@ try {
       // Opt in only for an intentional live usage test, in either launch mode.
       PORACODE_DISABLE_USAGE_COLLECTION:
         process.env.PORACODE_DISABLE_USAGE_COLLECTION === "0" ? "0" : "1",
-      ...(launchOnly ? { VITE_PORACODE_SKIP_WELCOME: "1" } : {}),
+      // The scenario suite starts without agents, so its result does not
+      // depend on what this machine has installed.
+      ...(launchOnly
+        ? { VITE_PORACODE_SKIP_WELCOME: "1", ...agentStatusSeedEnv() }
+        : { [AGENT_STATUS_SEED_ENV]: "" }),
       ...identityEnv,
     };
     rendererProcess = startSmokeRenderer({
