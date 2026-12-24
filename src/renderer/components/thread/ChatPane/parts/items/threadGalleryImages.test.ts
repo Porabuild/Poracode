@@ -454,7 +454,7 @@ describe("threadGalleryImages", () => {
       expect(
         collectThreadGallery([item], {
           projectRoot: "/project",
-          remoteLocalImageUrl: (url) => (url.endsWith("/ready.png") ? "blob:ready" : ""),
+          remoteLocalImageUrl: (url) => (url.includes("/ready.png") ? "blob:ready" : ""),
         }),
       ).toEqual({
         images: [
@@ -466,9 +466,9 @@ describe("threadGalleryImages", () => {
           },
         ],
         pendingRemoteRefs: [],
-        pendingRemotePaths: ["/project/images/pending.png"],
+        pendingRemotePaths: ["/project/images/pending.png\0image"],
         readyRemoteRefs: [],
-        readyRemotePaths: ["/project/images/ready.png"],
+        readyRemotePaths: ["/project/images/ready.png\0image"],
       });
     });
 
@@ -489,13 +489,13 @@ describe("threadGalleryImages", () => {
             alt: "second",
             fileName: "pending.png",
             mime: "image/png",
-            src: "poracode-local://local/project/images/pending.png",
+            src: "poracode-local://local/project/images/pending.png?rev=image",
           },
           {
             alt: "first",
             fileName: "ready.png",
             mime: "image/png",
-            src: "poracode-local://local/project/images/ready.png",
+            src: "poracode-local://local/project/images/ready.png?rev=image",
           },
         ],
         pendingRemoteRefs: [],
@@ -988,9 +988,31 @@ describe("threadGalleryImages", () => {
           alt: "Two",
           fileName: "a.png",
           mime: "image/png",
-          src: "poracode-local://local/tmp/a.png",
+          src: "poracode-local://local/tmp/a.png?rev=a1",
         },
       ]);
+    });
+  });
+
+  describe("a file rewritten under the same name", () => {
+    const items = [
+      assistantItem("a1", [], "![Shot](/tmp/shot.png)"),
+      assistantItem("a2", [], "![Shot](/tmp/shot.png)"),
+    ];
+
+    it("gives each message its own local image URL", () => {
+      const images = collectThreadGalleryImages(items, {});
+      expect(images).toHaveLength(2);
+      expect(new Set(images.map((image) => image.src)).size).toBe(2);
+      for (const image of images) {
+        expect(new URL(image.src).pathname).toBe("/tmp/shot.png");
+        expect(image).toMatchObject({ fileName: "shot.png", mime: "image/png" });
+      }
+    });
+
+    it("watches a separate cache coordinate for each message", () => {
+      const result = collectThreadGallery(items, { remoteLocalImageUrl: () => "" });
+      expect(new Set(result.pendingRemotePaths).size).toBe(2);
     });
   });
 

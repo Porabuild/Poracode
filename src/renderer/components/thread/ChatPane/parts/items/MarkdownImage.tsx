@@ -1,6 +1,7 @@
-import type { ComponentProps } from "react";
+import { useContext, type ComponentProps } from "react";
 import type { ExtraProps } from "streamdown";
 import { resolveLocalImageDisplayUrl } from "@/shared/localImageDisplay";
+import { withLocalImageRevision } from "@/shared/localImageRevision";
 import {
   fetchRemoteImagePathUrl,
   useRemoteImagePathSnapshot,
@@ -8,6 +9,7 @@ import {
 } from "@/renderer/state/remoteServers/useRemoteImageReadiness";
 import { useChatPaneActions } from "../../chatPaneActionsContext";
 import { ImageCard } from "./ImageCard";
+import { LocalImageRevisionContext } from "./localImageRevisionContext";
 import { galleryImageResource } from "./threadGalleryImageReadiness";
 import { imageViewSourceFromMarkdownImage } from "./imageViewSource";
 import { useImageViewportPriority } from "@/renderer/components/common/useImageViewportPriority";
@@ -22,7 +24,8 @@ type MarkdownImageProps = (ComponentProps<"img"> | Record<string, unknown>) & Ex
  */
 export function MarkdownImage({ alt, className, src, width, height }: MarkdownImageProps) {
   const actions = useChatPaneActions();
-  const canonicalSrc = typeof src === "string" ? src : "";
+  const revision = useContext(LocalImageRevisionContext);
+  const canonicalSrc = withLocalImageRevision(typeof src === "string" ? src : "", revision);
   const isLocal = canonicalSrc.startsWith("poracode-local://");
   const authority = isLocal ? actions?.markdownLocalImageReadiness : undefined;
   const path = authority?.pathForUrl(canonicalSrc);

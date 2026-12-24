@@ -1608,8 +1608,9 @@ fn handle_runtime_image(
     V3Response::error(404, "image_not_found", "No inline image at that reference.")
 }
 
-/// A host path can be rewritten in place, so its bytes are reused only briefly.
-const HOST_PATH_IMAGE_CACHE: &str = "private, max-age=300";
+/// A host path can be rewritten in place, so its bytes are revalidated (by
+/// `ETag`) on every use.
+const HOST_PATH_IMAGE_CACHE: &str = "private, no-cache";
 /// A runtime item's image never changes under the same reference.
 const RUNTIME_IMAGE_CACHE: &str = "private, max-age=31536000, immutable";
 

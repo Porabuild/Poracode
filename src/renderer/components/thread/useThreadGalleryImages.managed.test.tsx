@@ -492,7 +492,7 @@ it("retains pending browser attachments and project-relative markdown in lightbo
   addLocalPathItems();
   const gallery = getThreadGalleryImages(threadId, { lightbox: true });
   expect(gallery.map((image) => image.resource?.key ?? image.src)).toEqual([
-    "path:/fixture/images/native.png",
+    "path:/fixture/images/native.png\0markdown",
     "path:/tmp/local.png",
     inline,
     'ref:managed-gallery/ref-only/["images",0]',
@@ -870,7 +870,7 @@ it("preserves inline history without authority and native attachment/markdown pa
   addLocalPathItems();
   const { result } = renderHook(() => useThreadGalleryImages(threadId));
   expect(result.current.map((image) => image.src)).toEqual([
-    toLocalFileUrl("/fixture/images/native.png"),
+    `${toLocalFileUrl("/fixture/images/native.png")}?rev=markdown`,
     toLocalFileUrl("/tmp/local.png"),
     inline,
   ]);
