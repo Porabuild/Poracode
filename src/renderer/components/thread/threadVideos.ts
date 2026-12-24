@@ -10,8 +10,6 @@ import {
 import { resolveMarkdownImageUrl } from "@/shared/markdownLocalImages";
 import { normalizeWindowsDrivePath } from "@/shared/pathUtils";
 import { fileNameFromPath, toLocalFileUrl } from "@/shared/promptContent";
-import { getProjectFsPath } from "@/shared/wsl";
-import { resolveProjectLocation } from "@/shared/worktree";
 import type { MessageItemPayload } from "@/shared/contracts";
 import { useAppStore } from "@/renderer/state/appStore";
 import type { LightboxImage } from "@/renderer/components/composer/ImageLightbox";
@@ -25,7 +23,7 @@ import {
   AUTO_PATH_FOLDER_HREF_PREFIX,
   parsePathRefUrl,
 } from "./ChatPane/parts/items/markdownPathRefs";
-import { resolveThreadMarkdownImageRoots, threadHostHomeDir } from "./threadMarkdownImageRoots";
+import { threadMarkdownRoots } from "./threadMarkdownImageRoots";
 import { resolveThreadTranscriptMarkdownFormatter } from "./threadTranscriptMarkdown";
 import {
   mergedRuntimeItemsView,
@@ -394,17 +392,8 @@ export function selectThreadVideos(
     : undefined;
   const resolvers: ThreadVideoResolvers = {};
   if (project && thread) {
-    const projectLocation = resolveProjectLocation(project.location, thread.worktreePath);
-    resolvers.projectRoot = getProjectFsPath(projectLocation);
-    const homeDir = threadHostHomeDir(thread);
-    const extraRoots = resolveThreadMarkdownImageRoots({
-      agentKind: thread.agentKind,
-      ...(thread.sessionRef?.providerSessionId
-        ? { sessionId: thread.sessionRef.providerSessionId }
-        : {}),
-      projectLocation,
-      ...(homeDir ? { homeDir } : {}),
-    });
+    const { projectRoot, extraRoots } = threadMarkdownRoots(thread, project);
+    resolvers.projectRoot = projectRoot;
     if (extraRoots) resolvers.extraRoots = extraRoots;
   }
   const resolverKey = resolversCacheKey(formatter, resolvers);

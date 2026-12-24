@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAppStore } from "@/renderer/state/appStore";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { setRemoteLocalImageResolver } from "@/shared/localImageDisplay";
 import { toLocalFileUrl } from "@/shared/promptContent";
@@ -15,6 +16,7 @@ import type { RemoteImageReadiness } from "@/renderer/state/remoteServers/enviro
 import { createMarkdownLocalImageAuthority } from "../../markdownLocalImageAuthority";
 import ItemMarkdownInner from "./ItemMarkdownInner";
 import { MarkdownImage } from "./MarkdownImage";
+import { MessageItemIdContext } from "./messageItemIdContext";
 
 const observation = vi.hoisted(() => ({ transforms: vi.fn<() => void>() }));
 
@@ -101,6 +103,58 @@ afterEach(() => {
 });
 
 describe("live Markdown image consumer", () => {
+  it("shows the agent's stored read when the embedded file is gone", () => {
+    const threadId = "stored-read-fallback";
+    const png =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const previous = useAppStore.getState();
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: ["read", "answer"] },
+      runtimeItemsByIdByThread: {
+        [threadId]: {
+          read: {
+            id: "read",
+            type: "dynamic_tool_call",
+            state: "completed",
+            streams: {},
+            payload: {
+              name: "Read",
+              args: { file_path: "/gone/shot.png" },
+              status: "success",
+              images: [png],
+            },
+          },
+          answer: {
+            id: "answer",
+            type: "assistant_message",
+            state: "completed",
+            streams: { assistant_text: "![Shot](/gone/shot.png)" },
+          },
+        },
+      },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+    try {
+      const view = render(
+        <MessageItemIdContext value="answer">
+          {fixture("![Shot](/gone/shot.png)", {
+            projectLocation: root,
+            threadId,
+            remoteLocalImageUrl: (url) => url,
+          })}
+        </MessageItemIdContext>,
+      );
+      const image = view.getByAltText("Shot");
+      expect(image).toHaveAttribute("src", "poracode-local://local/gone/shot.png");
+      fireEvent.error(image);
+      expect(view.getAllByRole("img")).toHaveLength(1);
+      expect(view.getByAltText("Shot")).toHaveAttribute("src", png);
+    } finally {
+      cleanup();
+      useAppStore.setState(previous, true);
+    }
+  });
+
   it("keeps two owners isolated through shared processors, replacement and a streaming append", () => {
     const text = "**Stable** block.\n\n![Shot](/shared-image.png)\n\nTail **one**.";
     const first: ChatPaneActions = {

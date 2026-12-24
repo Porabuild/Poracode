@@ -21,6 +21,7 @@ import {
 import type { MessageDescriptor } from "@lingui/core";
 import { msg } from "@lingui/core/macro";
 import type { ToolCallPayload } from "@/shared/contracts";
+import { isImageFileReadPayload } from "@/shared/inlineImagePayload";
 import { extractLeadingPath } from "@/shared/extractLeadingPath";
 import { isPlanToolPayload, isWorkflowTool, parseMcpName } from "@/shared/toolCallClassification";
 import { formatMcpToolTitle } from "@/shared/toolPresentationAdapters";
@@ -115,6 +116,18 @@ export interface ToolDisplayOptions {
 }
 
 export function deriveToolDisplay(
+  payload: ToolCallPayload,
+  options?: ToolDisplayOptions,
+): ToolDisplay {
+  const display = deriveBaseToolDisplay(payload, options);
+  // Reading a picture is a different action from reading text, whichever
+  // provider vocabulary named the call.
+  return display.Icon === Eye && isImageFileReadPayload(payload)
+    ? { ...display, Icon: ImageIcon }
+    : display;
+}
+
+function deriveBaseToolDisplay(
   payload: ToolCallPayload,
   options?: ToolDisplayOptions,
 ): ToolDisplay {

@@ -1,4 +1,4 @@
-import { ListChecks, Plug, Terminal } from "lucide-react";
+import { Eye, ImageIcon, ListChecks, Plug, Terminal } from "lucide-react";
 import { describe, expect, it, vi } from "vitest";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import * as commandActionsDisplay from "./commandActionsDisplay";
@@ -686,3 +686,22 @@ function makeTool(id: string, name: string): RuntimeChatItem {
   };
 }
 // @vitest-environment node
+
+describe("image view icon", () => {
+  const read = (id: string, path: string): RuntimeChatItem => ({
+    id,
+    type: "dynamic_tool_call",
+    state: "completed",
+    streams: {},
+    payload: { name: "Read", args: { file_path: path }, status: "success" },
+  });
+
+  it("marks views as images only when every view is one", () => {
+    expect(summarizeToolCalls([read("a", "/w/a.png"), read("b", "/w/b.jpg")])).toEqual([
+      { category: "viewed", count: 2, label: "views", Icon: ImageIcon },
+    ]);
+    expect(summarizeToolCalls([read("a", "/w/a.png"), read("b", "/w/b.ts")])).toEqual([
+      { category: "viewed", count: 2, label: "views", Icon: Eye },
+    ]);
+  });
+});

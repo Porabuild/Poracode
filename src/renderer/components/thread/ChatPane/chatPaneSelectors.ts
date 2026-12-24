@@ -20,6 +20,12 @@ import {
   addUserMessageAttachmentImagePaths,
   EMPTY_USER_ATTACHMENT_PATHS,
 } from "./parts/items/imageViewSource";
+import {
+  collectEmbeddedImageReads,
+  EMPTY_EMBEDDED_IMAGE_READS,
+  type EmbeddedImageReads,
+} from "./parts/items/embeddedImageReads";
+import { threadMarkdownRoots } from "../threadMarkdownImageRoots";
 
 export const EMPTY_THREAD_ITEM_IDS = Object.freeze([]) as readonly string[];
 export const EMPTY_THREAD_TIMELINE_ENTRIES = Object.freeze([]) as readonly ChatTimelineEntry[];
@@ -53,6 +59,7 @@ const timelineEntryCache = new Map<
     entryStartIndices: readonly number[];
     childParentIds: ReadonlySet<string>;
     userAttachmentPaths: ReadonlySet<string>;
+    embeddedReads: EmbeddedImageReads;
   }
 >();
 
@@ -92,6 +99,87 @@ export function selectThreadUserAttachmentImagePaths(
   if (userAttachmentPathsCache.size > 500) userAttachmentPathsCache.clear();
   userAttachmentPathsCache.set(threadId, { itemIds, structuralVersion, paths });
   return paths;
+}
+
+const embeddedImageReadsCache = new Map<
+  string,
+  {
+    itemIds: readonly string[];
+    structuralVersion: number;
+    reads: EmbeddedImageReads;
+  }
+>();
+
+/**
+ * Image reads a later answer in the same turn embeds, so the picture shows once.
+ * Reference-stable while the set is unchanged and O(1) on streaming ticks, like
+ * `selectThreadUserAttachmentImagePaths`.
+ */
+export function selectThreadEmbeddedImageReads(
+  state: AppStoreState,
+  threadId: string,
+): EmbeddedImageReads {
+  const itemIds = state.runtimeItemIdsByThread[threadId];
+  if (!itemIds?.length) return EMPTY_EMBEDDED_IMAGE_READS;
+  const structuralVersion = state.runtimeStructuralVersionByThread?.[threadId] ?? 0;
+  const cached = embeddedImageReadsCache.get(threadId);
+  if (cached && cached.itemIds === itemIds && cached.structuralVersion === structuralVersion) {
+    return cached.reads;
+  }
+  const items = state.runtimeItemsByIdByThread[threadId];
+  const hint = readRuntimeStructuralChangeHint(threadId, structuralVersion);
+  // Completed messages come after the reads they embed, so only a message change
+  // or a removal can alter the result.
+  const unaffected =
+    cached !== undefined &&
+    cached.structuralVersion + 1 === structuralVersion &&
+    hint?.itemIds?.every((itemId) => {
+      const item = items?.[itemId];
+      return item && item.type !== "assistant_message" && item.type !== "user_message";
+    }) === true;
+  let reads: EmbeddedImageReads;
+  if (unaffected) {
+    reads = cached.reads;
+  } else {
+    const thread = state.threads?.find((candidate) => candidate.id === threadId);
+    const project = thread
+      ? state.projects?.find((candidate) => candidate.id === thread.projectId)
+      : undefined;
+    reads = collectEmbeddedImageReads(
+      itemIds.map((itemId) => items?.[itemId]),
+      thread && project ? threadMarkdownRoots(thread, project) : {},
+    );
+    if (cached && sameEmbeddedImageReads(cached.reads, reads)) reads = cached.reads;
+  }
+  if (embeddedImageReadsCache.size > 500) embeddedImageReadsCache.clear();
+  embeddedImageReadsCache.set(threadId, { itemIds, structuralVersion, reads });
+  return reads;
+}
+
+function sameEmbeddedImageReads(a: EmbeddedImageReads, b: EmbeddedImageReads): boolean {
+  if (a.size !== b.size) return false;
+  for (const [itemId, read] of a) {
+    const other = b.get(itemId);
+    if (other?.path !== read.path || other.messageIds.join() !== read.messageIds.join()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** The stored read behind an image a message embeds, for when its file cannot load. */
+export function selectEmbeddedImageReadItem(
+  state: AppStoreState,
+  threadId: string,
+  messageId: string,
+  path: string,
+): RuntimeChatItem | undefined {
+  for (const [itemId, read] of selectThreadEmbeddedImageReads(state, threadId)) {
+    if (read.path === path && read.messageIds.includes(messageId)) {
+      return state.runtimeItemsByIdByThread[threadId]?.[itemId];
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -247,13 +335,15 @@ export function selectVisibleThreadTimelineEntries(
 
   const structuralVersion = state.runtimeStructuralVersionByThread?.[threadId] ?? 0;
   const userAttachmentPaths = selectThreadUserAttachmentImagePaths(state, threadId);
+  const embeddedReads = selectThreadEmbeddedImageReads(state, threadId);
   const cacheKey = `${threadId}\0${hiddenItemId ?? ""}`;
   const cached = timelineEntryCache.get(cacheKey);
   if (
     cached &&
     cached.itemIds === itemIds &&
     cached.structuralVersion === structuralVersion &&
-    cached.userAttachmentPaths === userAttachmentPaths
+    cached.userAttachmentPaths === userAttachmentPaths &&
+    cached.embeddedReads === embeddedReads
   ) {
     return cached.entries;
   }
@@ -267,6 +357,7 @@ export function selectVisibleThreadTimelineEntries(
     cached &&
     cached.structuralVersion + 1 === structuralVersion &&
     cached.userAttachmentPaths === userAttachmentPaths &&
+    cached.embeddedReads === embeddedReads &&
     visibleProjection &&
     visibleProjection.structuralVersion === structuralVersion &&
     hint?.itemIds
@@ -289,6 +380,7 @@ export function selectVisibleThreadTimelineEntries(
         itemIds.slice(itemStartIndex),
         childParentIds,
         userAttachmentPaths,
+        embeddedReads,
       );
       entries = [...cached.entries.slice(0, firstChangedEntry), ...tail.entries];
       entryStartIndices = [
@@ -303,6 +395,7 @@ export function selectVisibleThreadTimelineEntries(
       itemIds,
       childParentIds,
       userAttachmentPaths,
+      embeddedReads,
     );
     entries = projection.entries;
     entryStartIndices = projection.entryStartIndices;
@@ -315,6 +408,7 @@ export function selectVisibleThreadTimelineEntries(
     entryStartIndices,
     childParentIds,
     userAttachmentPaths,
+    embeddedReads,
   });
   return entries;
 }
@@ -391,11 +485,18 @@ function buildTimelineEntries(
   const items = state.runtimeItemsByIdByThread[threadId];
   const childParentIds = collectChildParentIds(state, threadId);
   const userAttachmentPaths = selectThreadUserAttachmentImagePaths(state, threadId);
+  const embeddedReads = selectThreadEmbeddedImageReads(state, threadId);
   const itemIds = sourceItemIds.filter((itemId) => {
     const item = items?.[itemId];
     return !item || isVisibleRuntimeItem(item);
   });
-  return buildTimelineEntryProjection(items, itemIds, childParentIds, userAttachmentPaths).entries;
+  return buildTimelineEntryProjection(
+    items,
+    itemIds,
+    childParentIds,
+    userAttachmentPaths,
+    embeddedReads,
+  ).entries;
 }
 
 function buildTimelineEntryProjection(
@@ -403,9 +504,15 @@ function buildTimelineEntryProjection(
   itemIds: readonly string[],
   childParentIds: ReadonlySet<string>,
   userAttachmentPaths: ReadonlySet<string>,
+  embeddedReads: EmbeddedImageReads,
 ): { entries: readonly ChatTimelineEntry[]; entryStartIndices: readonly number[] } {
   const entries: ChatTimelineEntry[] = [];
   const entryStartIndices: number[] = [];
+  // A read whose picture the answer embeds is an ordinary tool row.
+  const isStandaloneImage = (item: RuntimeChatItem) =>
+    !embeddedReads.has(item.id) && isStandaloneImageItem(item, userAttachmentPaths);
+  const isToolGroupMember = (item: RuntimeChatItem) =>
+    embeddedReads.has(item.id) || isToolGroupItem(item, userAttachmentPaths);
   let idx = 0;
   while (idx < itemIds.length) {
     entryStartIndices.push(idx);
@@ -416,7 +523,7 @@ function buildTimelineEntryProjection(
       idx += 1;
       continue;
     }
-    if (isStandaloneImageItem(item, userAttachmentPaths)) {
+    if (isStandaloneImage(item)) {
       const imageIds: string[] = [itemId];
       idx += 1;
       while (idx < itemIds.length) {
@@ -425,8 +532,7 @@ function buildTimelineEntryProjection(
         if (
           !next ||
           childParentIds.has(nextId) ||
-          (!isStandaloneImageItem(next, userAttachmentPaths) &&
-            !isPendingImageGroupFollower(next, userAttachmentPaths))
+          (!isStandaloneImage(next) && !isPendingImageGroupFollower(next, userAttachmentPaths))
         ) {
           break;
         }
@@ -443,7 +549,7 @@ function buildTimelineEntryProjection(
       });
       continue;
     }
-    if (!isToolGroupItem(item, userAttachmentPaths)) {
+    if (!isToolGroupMember(item)) {
       entries.push({ kind: "item", id: itemId });
       idx += 1;
       continue;
@@ -453,7 +559,7 @@ function buildTimelineEntryProjection(
     while (idx < itemIds.length) {
       const nextId = itemIds[idx]!;
       const next = items?.[nextId];
-      if (!next || !isToolGroupItem(next, userAttachmentPaths) || childParentIds.has(nextId)) {
+      if (!next || !isToolGroupMember(next) || childParentIds.has(nextId)) {
         break;
       }
       groupIds.push(nextId);
@@ -624,6 +730,7 @@ const childTimelineEntryCache = new Map<
     itemIds: readonly string[];
     structuralVersion: number;
     userAttachmentPaths: ReadonlySet<string>;
+    embeddedReads: EmbeddedImageReads;
     entries: readonly ChatTimelineEntry[];
   }
 >();
@@ -637,13 +744,15 @@ export function selectChildTimelineEntries(
   if (itemIds.length === 0) return EMPTY_THREAD_TIMELINE_ENTRIES;
   const structuralVersion = state.runtimeStructuralVersionByThread?.[threadId] ?? 0;
   const userAttachmentPaths = selectThreadUserAttachmentImagePaths(state, threadId);
+  const embeddedReads = selectThreadEmbeddedImageReads(state, threadId);
   const cacheKey = `${threadId}\0${parentItemId}`;
   const cached = childTimelineEntryCache.get(cacheKey);
   if (
     cached &&
     cached.itemIds === itemIds &&
     cached.structuralVersion === structuralVersion &&
-    cached.userAttachmentPaths === userAttachmentPaths
+    cached.userAttachmentPaths === userAttachmentPaths &&
+    cached.embeddedReads === embeddedReads
   ) {
     return cached.entries;
   }
@@ -668,6 +777,7 @@ export function selectChildTimelineEntries(
     itemIds,
     structuralVersion,
     userAttachmentPaths,
+    embeddedReads,
     entries,
   });
   return entries;
@@ -1048,6 +1158,7 @@ export function selectAssistantTurnRowState(
 export function clearRuntimeItemStoreSelectorCacheForThread(threadId: string): void {
   assistantTurnProjectionCache.delete(threadId);
   userAttachmentPathsCache.delete(threadId);
+  embeddedImageReadsCache.delete(threadId);
   clearRuntimeStructuralChangeHint(threadId);
   clearThreadTodoDockStateCache(threadId);
   const prefix = `${threadId}\0`;

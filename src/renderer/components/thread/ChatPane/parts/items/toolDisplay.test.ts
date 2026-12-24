@@ -492,3 +492,16 @@ describe("deriveToolDisplay", () => {
     expect(planHeavySummary.Icon).toBe(ListChecks);
   });
 });
+
+describe("image read icon", () => {
+  it.each([
+    [{ name: "Read", args: { file_path: "/w/shot.png" } }, ImageIcon],
+    [
+      { name: "Viewing /w/shot.png", kind: "read", locations: [{ path: "/w/shot.png" }] },
+      ImageIcon,
+    ],
+    [{ name: "Read", args: { file_path: "/w/main.ts" } }, Eye],
+  ])("picks the icon by file type for %j", (payload, Icon) => {
+    expect(deriveToolDisplay({ status: "success", ...payload } as ToolCallPayload).Icon).toBe(Icon);
+  });
+});
