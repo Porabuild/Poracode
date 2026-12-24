@@ -6,11 +6,13 @@ import {
   Transcript,
   anchoredEndSpaceFixture,
   distanceFromBottom,
+  driftOf,
   firstVisibleRow,
   frames,
   grownTail,
   makeOlderRows,
   makeRows,
+  pinnedScroller,
   rowById,
   rowOffset,
   scrollReader,
@@ -69,31 +71,48 @@ describe("transcript scroll contract (real layout)", () => {
     expect(distanceFromBottom(scroller(container))).toBeLessThanOrEqual(1);
   });
 
-  it("does not move a reader who scrolled up when new rows arrive", async () => {
-    const rows = makeRows(200);
-    const { container, rerender } = render(<Transcript rows={rows} />);
-    const element = await vi.waitFor(() => {
-      const found = scroller(container);
-      expect(distanceFromBottom(found)).toBeLessThanOrEqual(1);
-      return found;
-    });
+  // LegendList keeps measuring rows above the reader for a while after a jump
+  // and moves scrollTop to match, so what must hold still is the reader's row.
+  it.each([1, 3, 6, 20])(
+    "does not move a reader who scrolled up when new rows arrive %i frames later",
+    async (wait) => {
+      const rows = makeRows(200);
+      const { container, rerender } = render(<Transcript rows={rows} />);
+      const element = await pinnedScroller(container);
+      await scrollReader(element, Math.floor(element.scrollHeight / 3));
+      await frames(wait);
+      const anchor = firstVisibleRow(container, element);
+      const reader = { id: anchor.dataset.row!, offset: rowOffset(anchor, element) };
 
-    await scrollReader(element, Math.floor(element.scrollHeight / 3));
-    await frames();
-    const readerTop = element.scrollTop;
-    const anchor = firstVisibleRow(container, element);
-    const anchorId = anchor.dataset.row!;
-    const anchorOffset = rowOffset(anchor, element);
+      rerender(<Transcript rows={[...rows, ...makeRows(10, 200)]} />);
+      for (let frame = 0; frame < 20; frame += 1) {
+        await frames(1);
+        expect(driftOf(container, element, reader)).toBeLessThanOrEqual(1);
+      }
+      expect(distanceFromBottom(element)).toBeGreaterThan(VIEWPORT);
+    },
+  );
 
-    rerender(<Transcript rows={[...rows, ...makeRows(10, 200)]} />);
-    await frames(10);
+  // The browser has moved the content, but its scroll event is still queued.
+  it.each(["new rows arrive", "the last row grows"])(
+    "lets a reader leave the bottom in the same frame that %s",
+    async (change) => {
+      const rows = makeRows(200);
+      const { container, rerender } = render(<Transcript rows={rows} />);
+      const element = await pinnedScroller(container);
+      await frames(20);
+      element.scrollTop -= 60;
+      const anchor = firstVisibleRow(container, element);
+      const reader = { id: anchor.dataset.row!, offset: rowOffset(anchor, element) };
 
-    expect(distanceFromBottom(element)).toBeGreaterThan(VIEWPORT);
-    expect(Math.abs(element.scrollTop - readerTop)).toBeLessThanOrEqual(1);
-    expect(
-      Math.abs(rowOffset(rowById(container, anchorId), element) - anchorOffset),
-    ).toBeLessThanOrEqual(1);
-  });
+      const next =
+        change === "new rows arrive" ? [...rows, ...makeRows(10, 200)] : grownTail(rows, 300);
+      rerender(<Transcript rows={next} />);
+      await frames(20);
+      expect(driftOf(container, element, reader)).toBeLessThanOrEqual(1);
+      expect(distanceFromBottom(element)).toBeGreaterThan(300);
+    },
+  );
 });
 
 describe("transcript history paging, reply space and hidden panes", () => {

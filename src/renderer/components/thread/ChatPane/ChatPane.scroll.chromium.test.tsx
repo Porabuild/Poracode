@@ -272,6 +272,21 @@ describe("following a reply", () => {
     expect(distanceFromBottom(element)).toBeGreaterThan(PANE_HEIGHT);
   });
 
+  it("lets a reader wheel away from the bottom in the same frame that rows arrive", async () => {
+    seed("alpha", makeItems("alpha", 30));
+    const { element } = await openPane(makeThread("alpha"));
+    act(() => {
+      element.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }),
+      );
+      element.scrollTop -= 120;
+      startReply("alpha");
+      streamReply("alpha", "One paragraph.\n\nAnother paragraph.\n\nA third paragraph.");
+    });
+    await frames(20);
+    expect(distanceFromBottom(element)).toBeGreaterThan(120);
+  });
+
   it("returns to the bottom after rows change while the pane has no height", async () => {
     const thread = makeThread("alpha");
     seed("alpha", makeItems("alpha", 60));
