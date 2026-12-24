@@ -2430,6 +2430,10 @@ msgstr "您确定要恢复所有未暂存的更改吗？此操作无法撤消。
 msgid "Arguments"
 msgstr "参数"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Arrow"
+msgstr "箭头"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Artifact (optional)"
 msgstr "产物（可选）"
@@ -2522,6 +2526,10 @@ msgstr "附加"
 #: src/renderer/components/thread/SideChat/SideChatBody.tsx
 msgid "Attach side chat"
 msgstr "停靠侧边聊天"
+
+#: src/renderer/components/composer/ImageLightboxActions.tsx
+msgid "Attach to composer"
+msgstr "附加到编写器"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
 msgid "Attach to thread"
@@ -2775,6 +2783,10 @@ msgstr "返回最新文本"
 msgid "Back to plugins"
 msgstr "返回插件"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
+msgid "Back to preview"
+msgstr "返回预览"
+
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Back to Thread Info"
 msgstr "返回线程信息"
@@ -2891,6 +2903,10 @@ msgstr "二进制文件或没有可用的差异"
 msgid "Binary files can't be edited here."
 msgstr "此处无法编辑二进制文件。"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Black"
+msgstr "黑色"
+
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Blank crew"
 msgstr "空白团队"
@@ -2907,6 +2923,7 @@ msgstr "已被浏览器阻止。请在浏览器设置中允许此网站发送通
 msgid "blocked:"
 msgstr "已阻止："
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Blue"
 msgstr "蓝色"
@@ -5181,6 +5198,7 @@ msgstr "转为草稿"
 msgid "Cookies"
 msgstr "Cookie"
 
+#: src/renderer/components/composer/ImageLightboxActions.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/CopyTextButton.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
@@ -7093,6 +7111,10 @@ msgstr "拖动即可重新排序；双击进行编辑"
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 msgid "Draggable model"
 msgstr "可拖动的模型"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Drawing tools"
+msgstr "绘图工具"
 
 #. placeholder {0}: friendlyError(err)
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
@@ -9032,6 +9054,7 @@ msgstr "已授予的权限"
 msgid "Granted scopes"
 msgstr "已授予的权限"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Green"
 msgstr "绿色"
@@ -9623,6 +9646,10 @@ msgstr "已忽略 plugin.json 中一个无法识别的字段。"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Image"
 msgstr "图片"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Image canvas"
+msgstr "图像画布"
 
 #: src/renderer/components/composer/ImageLightboxThumbnailStrip.tsx
 #: src/renderer/components/composer/ImageLightboxView.tsx
@@ -10913,6 +10940,7 @@ msgid "Loading:"
 msgstr "正在加载："
 
 #: src/renderer/app.tsx
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
 #: src/renderer/components/composer/ImageLightboxSlide.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
@@ -14463,6 +14491,10 @@ msgstr "最活跃日"
 msgid "Peak day"
 msgstr "最活跃日"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Pen"
+msgstr "画笔"
+
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "pending"
@@ -15880,6 +15912,11 @@ msgstr "录音在此主机上本地处理。"
 msgid "Recordings are processed on {hostName}, not on this device."
 msgstr "录音是在 {hostName} 上处理的，而不是在此设备上处理的。"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Rectangle"
+msgstr "矩形"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Red"
 msgstr "红色"
@@ -15889,6 +15926,7 @@ msgid "Redact notification content"
 msgstr "隐藏通知内容"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "Redo"
 msgstr "重做"
 
@@ -19832,6 +19870,10 @@ msgstr "将此聊天切换到代理模式"
 msgid "Switch this chat to plan mode"
 msgstr "将此聊天切换到计划模式"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
+msgid "Switch to canvas mode"
+msgstr "切换到画布模式"
+
 #: src/renderer/commands/registry.ts
 msgid "Switch to the next chat"
 msgstr "切换到下一个聊天"
@@ -20183,6 +20225,11 @@ msgstr "测试者"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Testing"
 msgstr "测试"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Text"
+msgstr "文本"
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemePalette.tsx
 msgid "Text color"
@@ -22004,6 +22051,10 @@ msgstr "输入你的回答…"
 msgid "UI"
 msgstr "界面"
 
+#: src/renderer/components/composer/ImageLightboxActions.tsx
+msgid "Unable to attach image."
+msgstr "无法附加图像。"
+
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
@@ -22160,6 +22211,10 @@ msgstr "无法打开文件"
 #: src/renderer/utils/gitHelpers.ts
 msgid "Unable to open the file in the editor"
 msgstr "无法在编辑器中打开文件"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Unable to open this image in canvas mode."
+msgstr "无法在画布模式下打开此图像。"
 
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Unable to prepare voice model."
@@ -22426,6 +22481,7 @@ msgid "Undid the last Dream run."
 msgstr "已撤销上次整理。"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Undo"
 msgstr "撤销"
@@ -23662,6 +23718,10 @@ msgstr "终端面板出现的位置。"
 msgid "Whisper with broad multilingual support."
 msgstr "Whisper 具有广泛的多语言支持。"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "White"
+msgstr "白色"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Will run in this environment:"
 msgstr "将在这个环境运行："
@@ -23944,6 +24004,10 @@ msgstr "WSL 基础文件夹"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "WSL bridge unavailable for source control."
 msgstr "用于源代码管理的 WSL 桥接不可用。"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Yellow"
+msgstr "黄色"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Yes"

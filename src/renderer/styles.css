@@ -7109,6 +7109,9 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   position: fixed;
   inset: 0;
   z-index: 9999;
+  /* The chrome floats over a near-black backdrop in every theme, which a thinner
+     glass would let through as a muddy tint. */
+  --floating-chrome-surface: color-mix(in oklab, var(--composer-surface) 94%, transparent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -7212,51 +7215,40 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   transition: none;
 }
 
-.poracode-image-lightbox__close {
+.poracode-image-lightbox__close,
+.poracode-image-lightbox__nav {
   position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--radius-4xl);
+  color: var(--muted);
+  cursor: var(--interactive-cursor);
+  transition: color 150ms;
+  z-index: 2;
+}
+
+.poracode-image-lightbox__close {
   top: calc(env(titlebar-area-height, 32px) + 1rem);
   right: max(
     1.5rem,
     calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 1rem)
   );
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.12);
-  color: white;
-  cursor: var(--interactive-cursor);
-  transition: background 150ms;
-  z-index: 2;
 }
 
 .poracode-image-lightbox__close:hover {
-  background: rgba(255, 255, 255, 0.22);
+  color: var(--foreground);
 }
 
 .poracode-image-lightbox__nav {
-  position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.75rem;
-  height: 2.75rem;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.1);
-  color: white;
-  cursor: var(--interactive-cursor);
-  transition: background 150ms;
-  z-index: 2;
 }
 
 .poracode-image-lightbox__nav:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.22);
+  color: var(--foreground);
 }
 
 /* At the first or last image there is nothing to page to. */
@@ -7282,25 +7274,27 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   flex-direction: column;
   align-items: center;
   gap: 0.5rem;
+  /* Centering by `left: 50%` would otherwise wrap the bars at half the window. */
+  width: max-content;
   max-width: calc(100vw - 2rem);
   z-index: 2;
 }
 
 .poracode-image-lightbox__footer-controls {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: stretch;
+  justify-content: center;
   gap: 0.5rem;
 }
 
 .poracode-image-lightbox__strip {
   display: flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: 0.25rem;
   max-width: min(44rem, calc(100vw - 2rem));
-  padding: 0.35rem 0.45rem;
-  border-radius: 0.875rem;
-  background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(10px);
+  padding: 0.25rem;
+  border-radius: var(--radius-4xl);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -7317,16 +7311,15 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   width: 3.25rem;
   height: 2.375rem;
   padding: 0;
-  border: 2px solid transparent;
-  border-radius: 0.45rem;
-  background: rgba(255, 255, 255, 0.08);
+  border: 1.5px solid transparent;
+  border-radius: var(--radius-2xl);
+  background: var(--row-hover);
   overflow: hidden;
   opacity: 0.58;
   cursor: var(--interactive-cursor);
   transition:
     opacity 140ms ease,
-    border-color 140ms ease,
-    transform 140ms ease;
+    border-color 140ms ease;
 }
 
 .poracode-image-lightbox__thumb:hover,
@@ -7335,9 +7328,8 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
 }
 
 .poracode-image-lightbox__thumb--active {
-  border-color: rgba(255, 255, 255, 0.95);
+  border-color: var(--foreground);
   opacity: 1;
-  transform: scale(1.06);
 }
 
 .poracode-image-lightbox__thumb-image {
@@ -7349,48 +7341,55 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   pointer-events: none;
 }
 
-.poracode-image-lightbox__zoom,
-.poracode-image-lightbox__counter,
-.poracode-image-lightbox__status {
+/* Footer bar, 36px tall: the find bar's geometry on the shared floating glass. */
+.poracode-image-lightbox__bar {
   display: flex;
   align-items: center;
-  padding: 0.3rem 0.75rem;
-  border-radius: 1rem;
-  background: rgba(0, 0, 0, 0.5);
-  color: rgba(255, 255, 255, 0.8);
-  font-size: 0.8125rem;
+  gap: 0.125rem;
+  min-height: 2.25rem;
+  /* 28px buttons + 6px + the 2px hairline. */
+  padding: 3px 0.25rem;
+  border-radius: var(--radius-4xl);
+  color: var(--muted);
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
   user-select: none;
 }
 
-.poracode-image-lightbox__zoom {
-  gap: 0.25rem;
-  padding: 0.2rem 0.35rem;
-}
-
+.poracode-image-lightbox__counter,
 .poracode-image-lightbox__status {
   gap: 0.375rem;
-  min-height: 2rem;
-  padding-block: 0.2rem;
+  padding-inline: 0.625rem;
 }
 
-.poracode-image-lightbox__zoom-button {
+.poracode-image-lightbox__bar-button {
   display: flex;
   align-items: center;
   justify-content: center;
   width: 1.75rem;
+  min-width: 0;
   height: 1.75rem;
   border: 0;
-  border-radius: 50%;
-  color: white;
+  border-radius: var(--radius-2xl);
+  background: transparent;
+  color: var(--muted);
   cursor: var(--interactive-cursor);
-  transition: background 150ms;
+  transition:
+    background 150ms,
+    color 150ms;
 }
 
-.poracode-image-lightbox__zoom-button:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.16);
+.poracode-image-lightbox__bar-button:hover:not(:disabled) {
+  background: var(--row-hover);
+  color: var(--foreground);
 }
 
-.poracode-image-lightbox__zoom-button:disabled {
+.poracode-image-lightbox__bar-button[aria-pressed="true"]:not(:disabled) {
+  background: var(--row-active);
+  color: var(--foreground);
+}
+
+.poracode-image-lightbox__bar-button:disabled {
   opacity: 0.35;
   cursor: default;
 }
@@ -7470,18 +7469,8 @@ html[data-compact-layout] .poracode-image-lightbox__image {
 html[data-compact-layout] .poracode-image-lightbox__close {
   top: calc(var(--m-top-safe-inset, env(safe-area-inset-top)) + 0.5rem);
   right: 0.75rem;
-  background: rgba(255, 255, 255, 0.16);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-}
-
-html[data-compact-layout] .poracode-image-lightbox__nav {
-  width: 2.25rem;
-  height: 2.25rem;
-  background: rgba(0, 0, 0, 0.45);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  width: 2.5rem;
+  height: 2.5rem;
 }
 
 html[data-compact-layout] .poracode-image-lightbox__nav--prev {
@@ -7501,21 +7490,16 @@ html[data-compact-layout] .poracode-image-lightbox__footer {
 
 html[data-compact-layout] .poracode-image-lightbox__strip {
   max-width: 100%;
-  gap: 0.5rem;
-  padding: 0.375rem 0.5rem;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.08);
+  gap: 0.375rem;
 }
 
 html[data-compact-layout] .poracode-image-lightbox__thumb {
   width: 3.5rem;
   height: 2.75rem;
-  border: 1.5px solid rgba(255, 255, 255, 0.22);
   opacity: 0.82;
 }
 
 html[data-compact-layout] .poracode-image-lightbox__thumb--active {
-  border: 2px solid rgba(255, 255, 255, 0.95);
   opacity: 1;
 }
 

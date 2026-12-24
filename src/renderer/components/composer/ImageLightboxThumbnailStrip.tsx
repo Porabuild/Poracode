@@ -4,6 +4,7 @@ import { useLingui } from "@lingui/react/macro";
 import { localImageThumbUrl } from "@/shared/localImageThumb";
 import type { EnvironmentImagePriority } from "@/shared/remote/clientEnvironmentImages";
 import { useRenderOnNotify } from "@/renderer/state/remoteServers/useRemoteImageReadiness";
+import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";
 import { subscribeEmptyImage } from "./lightboxSlideSource";
 import { lightboxImageKey, type LightboxImage } from "./lightboxTypes";
 
@@ -119,7 +120,7 @@ export function LightboxThumbnailStrip({
   return (
     <div
       ref={setStrip}
-      className="poracode-image-lightbox__strip"
+      className={`${floatingGlassSurfaceClass} poracode-image-lightbox__strip`}
       data-poracode-lightbox-strip="true"
       role="list"
       aria-label={t`Image preview`}
@@ -196,7 +197,7 @@ function LightboxStripThumb({
         }}
       >
         {isVideo ? (
-          <Film className="size-4 text-white/80" aria-hidden="true" />
+          <Film className="size-4 text-muted" aria-hidden="true" />
         ) : thumbSrc ? (
           <img
             src={thumbSrc}
@@ -206,7 +207,7 @@ function LightboxStripThumb({
             className="poracode-image-lightbox__thumb-image"
           />
         ) : (
-          <ImageIcon className="size-3.5 text-white/50" aria-hidden="true" />
+          <ImageIcon className="size-3.5 text-muted" aria-hidden="true" />
         )}
       </button>
     </div>

@@ -1,0 +1,108 @@
+/* Canvas mode of the image lightbox (ImageCanvasEditor). The toolbar reuses the
+   lightbox footer bars (ImageLightboxChrome). */
+
+/* Canvas mode covers the preview, which stays mounted to keep its zoom and page. */
+.poracode-image-lightbox--canvas .poracode-image-lightbox__stage {
+  visibility: hidden;
+}
+
+.poracode-image-canvas__stage {
+  position: absolute;
+  inset: 3rem 3rem 4.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: white;
+}
+
+.poracode-image-canvas__sheet {
+  position: relative;
+  flex: none;
+  border-radius: var(--radius-4xl);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+
+.poracode-image-canvas__surface {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-4xl);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.poracode-image-canvas__surface[data-tool="text"] {
+  cursor: text;
+}
+
+/* The stroke being drawn, over the picture and out of the pointer's way. */
+.poracode-image-canvas__live {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-4xl);
+  pointer-events: none;
+}
+
+/* Most images open at once; only a slow one needs to say so. */
+.poracode-image-canvas__loading {
+  animation: poracode-lightbox-fade-in 160ms ease 250ms backwards;
+}
+
+/* No padding or border: the glyphs must sit exactly where they are drawn later. */
+.poracode-image-canvas__text {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: transparent;
+  font-family: inherit;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  resize: none;
+}
+
+.poracode-image-canvas__color {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.75rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: var(--interactive-cursor);
+}
+
+.poracode-image-canvas__color::before {
+  content: "";
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 50%;
+  background: currentColor;
+  /* An edge for inks close to the bar's own color. */
+  box-shadow: 0 0 0 1px var(--hairline-strong);
+}
+
+.poracode-image-canvas__color[aria-pressed="true"]::before {
+  box-shadow:
+    0 0 0 2px var(--composer-surface),
+    0 0 0 3.5px var(--foreground);
+}
+
+/* The two bars stack in the narrowest desktop windows. */
+@media (max-width: 32rem) {
+  .poracode-image-canvas__stage {
+    inset: 3rem 1rem 7rem;
+  }
+}
+
+/* The two bars stack on phones, so the stage leaves room for both. */
+html[data-compact-layout] .poracode-image-canvas__stage {
+  inset: calc(var(--m-top-safe-inset, env(safe-area-inset-top)) + 3.5rem) 0.75rem
+    calc(env(safe-area-inset-bottom) + 8.5rem);
+}

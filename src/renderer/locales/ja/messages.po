@@ -2429,6 +2429,10 @@ msgstr "ステージングされていない変更をすべて元に戻しても
 msgid "Arguments"
 msgstr "引数"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Arrow"
+msgstr "矢印"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Artifact (optional)"
 msgstr "アーティファクト（任意）"
@@ -2521,6 +2525,10 @@ msgstr "添付する"
 #: src/renderer/components/thread/SideChat/SideChatBody.tsx
 msgid "Attach side chat"
 msgstr "サイドチャットをドッキング"
+
+#: src/renderer/components/composer/ImageLightboxActions.tsx
+msgid "Attach to composer"
+msgstr "コンポーザーに添付"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
 msgid "Attach to thread"
@@ -2774,6 +2782,10 @@ msgstr "最新のテキストに戻る"
 msgid "Back to plugins"
 msgstr "プラグインに戻る"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
+msgid "Back to preview"
+msgstr "プレビューに戻る"
+
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Back to Thread Info"
 msgstr "スレッド情報に戻る"
@@ -2890,6 +2902,10 @@ msgstr "バイナリ ファイルまたは利用可能な差分がありませ�
 msgid "Binary files can't be edited here."
 msgstr "ここではバイナリ ファイルを編集できません。"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Black"
+msgstr "ブラック"
+
 #: src/renderer/components/crew/crewTemplates.ts
 msgid "Blank crew"
 msgstr "空のクルー"
@@ -2906,6 +2922,7 @@ msgstr "ブラウザによってブロックされています。アプリがバ
 msgid "blocked:"
 msgstr "ブロックされました:"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Blue"
 msgstr "ブルー"
@@ -5180,6 +5197,7 @@ msgstr "ドラフトに変換"
 msgid "Cookies"
 msgstr "Cookie"
 
+#: src/renderer/components/composer/ImageLightboxActions.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/CopyTextButton.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
@@ -7092,6 +7110,10 @@ msgstr "ドラッグして並べ替えます。ダブルクリックして編集
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 msgid "Draggable model"
 msgstr "ドラッグ可能なモデル"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Drawing tools"
+msgstr "描画ツール"
 
 #. placeholder {0}: friendlyError(err)
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
@@ -9031,6 +9053,7 @@ msgstr "付与された権限"
 msgid "Granted scopes"
 msgstr "付与された権限"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Green"
 msgstr "グリーン"
@@ -9622,6 +9645,10 @@ msgstr "plugin.json の不明なフィールドを無視しました。"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Image"
 msgstr "画像"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Image canvas"
+msgstr "画像キャンバス"
 
 #: src/renderer/components/composer/ImageLightboxThumbnailStrip.tsx
 #: src/renderer/components/composer/ImageLightboxView.tsx
@@ -10912,6 +10939,7 @@ msgid "Loading:"
 msgstr "読み込み中:"
 
 #: src/renderer/app.tsx
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
 #: src/renderer/components/composer/ImageLightboxSlide.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
@@ -14462,6 +14490,10 @@ msgstr "ピークの日"
 msgid "Peak day"
 msgstr "ピークの日"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Pen"
+msgstr "ペン"
+
 #: src/renderer/components/thread/ChatPane/parts/items/PlanItem.tsx
 #: src/renderer/components/thread/ThreadTodoDock.tsx
 msgid "pending"
@@ -15879,6 +15911,11 @@ msgstr "録画はこのホスト上でローカルに処理されます。"
 msgid "Recordings are processed on {hostName}, not on this device."
 msgstr "録画はこのデバイスではなく {hostName} で処理されます。"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Rectangle"
+msgstr "長方形"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/utils/projectIconColors.ts
 msgid "Red"
 msgstr "レッド"
@@ -15888,6 +15925,7 @@ msgid "Redact notification content"
 msgstr "通知内容を伏せる"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "Redo"
 msgstr "やり直す"
 
@@ -19831,6 +19869,10 @@ msgstr "このチャットをエージェント モードに切り替えます"
 msgid "Switch this chat to plan mode"
 msgstr "このチャットを計画モードに切り替えます"
 
+#: src/renderer/components/composer/ImageLightboxView.tsx
+msgid "Switch to canvas mode"
+msgstr "キャンバスモードに切り替え"
+
 #: src/renderer/commands/registry.ts
 msgid "Switch to the next chat"
 msgstr "次のチャットに切り替え"
@@ -20182,6 +20224,11 @@ msgstr "テスター"
 #: src/renderer/components/plugins/pluginCategories.ts
 msgid "Testing"
 msgstr "テスト"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Text"
+msgstr "テキスト"
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemePalette.tsx
 msgid "Text color"
@@ -22003,6 +22050,10 @@ msgstr "回答を入力…"
 msgid "UI"
 msgstr "UI"
 
+#: src/renderer/components/composer/ImageLightboxActions.tsx
+msgid "Unable to attach image."
+msgstr "画像を添付できませんでした。"
+
 #. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
@@ -22159,6 +22210,10 @@ msgstr "ファイルを開けませんでした"
 #: src/renderer/utils/gitHelpers.ts
 msgid "Unable to open the file in the editor"
 msgstr "エディターでファイルを開けませんでした"
+
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "Unable to open this image in canvas mode."
+msgstr "この画像をキャンバスモードで開けませんでした。"
 
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Unable to prepare voice model."
@@ -22425,6 +22480,7 @@ msgid "Undid the last Dream run."
 msgstr "直前の整理を元に戻しました。"
 
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Undo"
 msgstr "元に戻す"
@@ -23661,6 +23717,10 @@ msgstr "ターミナルパネルが表示される場所。"
 msgid "Whisper with broad multilingual support."
 msgstr "広範な多言語サポートを備えた Whisper。"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "White"
+msgstr "ホワイト"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Will run in this environment:"
 msgstr "この環境で実行されます:"
@@ -23943,6 +24003,10 @@ msgstr "WSL ベースフォルダー"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "WSL bridge unavailable for source control."
 msgstr "ソース管理用の WSL ブリッジを利用できません。"
+
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Yellow"
+msgstr "イエロー"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Yes"

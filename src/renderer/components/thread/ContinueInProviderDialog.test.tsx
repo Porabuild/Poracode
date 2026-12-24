@@ -1,5 +1,6 @@
 import { extractContextPayloadSchema } from "@/shared/contracts/git";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { useCurrentComposerImageTarget } from "../composer/composerImageTargets";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "@/renderer/components/providers/bootstrap";
 import type { AgentStatus, Thread } from "@/shared/contracts";
@@ -462,6 +463,16 @@ describe("ContinueInProviderDialog handoff flow", () => {
     expect(onContinue.mock.calls[0]?.[4]).toEqual([
       { kind: "attachment", path: "/tmp/spec.pdf", mimeType: "application/pdf" },
     ]);
+  });
+
+  it("takes an image edited in the lightbox instead of the thread behind it", async () => {
+    renderDialog({
+      installedAgents: [agent("claude", "Claude", "gui"), agent("codex", "Codex", "gui")],
+    });
+    const target = renderHook(() => useCurrentComposerImageTarget(`continue:${thread.id}`)).result;
+    const file = new File([new Uint8Array([1])], "mockup-edited.png", { type: "image/png" });
+    act(() => target.current?.(file));
+    expect(await screen.findByRole("button", { name: "Remove Image 1.png" })).toBeInTheDocument();
   });
 
   it("puts the Chat | CLI toggle in a right-aligned row above the composer", async () => {

@@ -1,0 +1,394 @@
+import { toast } from "@heroui/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { useComposerImageTarget } from "./composerImageTargets";
+import { editedImageFileName } from "./ImageCanvasEditor";
+import { ImageLightboxView } from "./ImageLightbox";
+
+const PNG = [0x89, 0x50, 0x4e, 0x47];
+const JPEG = [0xff, 0xd8, 0xff];
+
+const bridge = vi.hoisted(() => ({
+  copyImageToClipboard: vi.fn<(payload: { data: Uint8Array }) => Promise<boolean>>(),
+  saveImageFile:
+    vi.fn<(payload: { data: Uint8Array; suggestedName: string }) => Promise<string | null>>(),
+}));
+vi.mock("@/renderer/bridge", () => ({ readBridge: () => bridge }));
+vi.mock("../thread/useThreadGalleryImages", () => ({
+  useThreadGalleryImages: vi.fn<() => void>(),
+}));
+
+class TestPointerEvent extends MouseEvent {
+  readonly pointerId: number;
+  readonly isPrimary: boolean;
+  constructor(type: string, init: PointerEventInit = {}) {
+    super(type, init);
+    this.pointerId = init.pointerId ?? 1;
+    this.isPrimary = init.isPrimary ?? true;
+  }
+}
+
+/** Drawing calls on the picture and on every canvas but the live layer. */
+const ctx = {
+  clearRect: vi.fn<() => void>(),
+  setTransform: vi.fn<() => void>(),
+  drawImage: vi.fn<() => void>(),
+  beginPath: vi.fn<() => void>(),
+  moveTo: vi.fn<(x: number, y: number) => void>(),
+  lineTo: vi.fn<(x: number, y: number) => void>(),
+  quadraticCurveTo: vi.fn<() => void>(),
+  rect: vi.fn<(x: number, y: number, width: number, height: number) => void>(),
+  stroke: vi.fn<() => void>(),
+  fillText: vi.fn<(text: string, x: number, y: number) => void>(),
+  measureText: (text: string) => ({
+    width: text.length * 10,
+    fontBoundingBoxAscent: 16,
+    fontBoundingBoxDescent: 4,
+  }),
+  canvas: { width: 800, height: 600 },
+};
+
+/** The layer that shows only the stroke being drawn. */
+const liveCtx = {
+  ...ctx,
+  clearRect: vi.fn<() => void>(),
+  quadraticCurveTo: vi.fn<() => void>(),
+};
+
+let encodedMime: string | undefined;
+
+beforeEach(() => {
+  vi.stubGlobal("PointerEvent", TestPointerEvent);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal(
+    "Image",
+    class {
+      src = "";
+      naturalWidth = 800;
+      naturalHeight = 600;
+      decode = async () => {};
+    },
+  );
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test");
+  vi.spyOn(URL, "revokeObjectURL").mockReturnValue(undefined);
+  // The stage is half the image's size, so one screen pixel is two image pixels.
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    return (this.classList.contains("poracode-image-canvas__live") ? liveCtx : ctx) as never;
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((callback, mime) => {
+    encodedMime = mime;
+    const bytes = mime === "image/jpeg" ? JPEG : PNG;
+    callback({ arrayBuffer: async () => new Uint8Array(bytes).buffer } as Blob);
+  });
+  HTMLElement.prototype.setPointerCapture = vi.fn<(pointerId: number) => void>();
+  bridge.copyImageToClipboard.mockResolvedValue(true);
+  bridge.saveImageFile.mockResolvedValue(null);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  encodedMime = undefined;
+});
+
+function ComposerStub(props: { id: string; onAttach: (file: File) => void }) {
+  useComposerImageTarget(props.id, true, props.onAttach);
+  return null;
+}
+
+async function openCanvas(options: { bytes?: number[]; composers?: React.ReactNode } = {}) {
+  const onClose = vi.fn<() => void>();
+  const readBytes = async () => new Uint8Array(options.bytes ?? PNG);
+  render(
+    <>
+      {options.composers}
+      <ImageLightboxView
+        images={[
+          { src: "blob:one", alt: "Mockup", fileName: "mockup.webp", readBytes },
+          { src: "blob:two", alt: "Other", readBytes },
+        ]}
+        initialIndex={0}
+        composerId="thread-a"
+        onClose={onClose}
+      />
+    </>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Switch to canvas mode" }));
+  const canvas = await waitFor(() => {
+    const element = document.querySelector("canvas");
+    if (!element) throw new Error("The canvas has not loaded");
+    return element;
+  });
+  return { canvas, onClose };
+}
+
+function drag(canvas: HTMLElement, from: [number, number], to: [number, number]) {
+  fireEvent.pointerDown(canvas, { clientX: from[0], clientY: from[1], button: 0 });
+  fireEvent.pointerMove(canvas, { clientX: to[0], clientY: to[1] });
+  fireEvent.pointerUp(canvas, { clientX: to[0], clientY: to[1] });
+}
+
+const button = (name: string) => screen.getByRole("button", { name });
+
+describe("image canvas mode", () => {
+  it("draws in image pixels and copies the drawing", async () => {
+    const { canvas } = await openCanvas();
+    fireEvent.click(button("Rectangle"));
+    drag(canvas, [10, 20], [60, 50]);
+    expect(ctx.rect).toHaveBeenLastCalledWith(20, 40, 100, 60);
+
+    fireEvent.click(button("Copy image"));
+    await waitFor(() => expect(bridge.copyImageToClipboard).toHaveBeenCalledOnce());
+    expect(bridge.copyImageToClipboard.mock.calls[0]![0].data).toEqual(new Uint8Array(PNG));
+    // The picture with the mark is what was encoded.
+    expect(vi.mocked(canvas.toBlob).mock.contexts).toEqual([canvas]);
+  });
+
+  it("does not repaint the picture while a stroke is being drawn", async () => {
+    const { canvas } = await openCanvas();
+    ctx.drawImage.mockClear();
+    fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, button: 0 });
+    for (let x = 11; x < 20; x++) fireEvent.pointerMove(canvas, { clientX: x, clientY: 10 });
+    expect(liveCtx.quadraticCurveTo).toHaveBeenCalled();
+    expect(ctx.drawImage).not.toHaveBeenCalled();
+    expect(ctx.quadraticCurveTo).not.toHaveBeenCalled();
+
+    liveCtx.quadraticCurveTo.mockClear();
+    fireEvent.pointerUp(canvas, { clientX: 20, clientY: 10 });
+    expect(ctx.drawImage).toHaveBeenCalledOnce();
+    expect(ctx.quadraticCurveTo).toHaveBeenCalled();
+    // The finished stroke leaves the live layer.
+    expect(liveCtx.clearRect).toHaveBeenCalled();
+    expect(liveCtx.quadraticCurveTo).not.toHaveBeenCalled();
+  });
+
+  it("confirms a copy", async () => {
+    await openCanvas();
+    fireEvent.click(button("Copy image"));
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+  });
+
+  it("copies a photo as PNG straight from the canvas", async () => {
+    await openCanvas({ bytes: JPEG });
+    fireEvent.click(button("Copy image"));
+    await waitFor(() => expect(bridge.copyImageToClipboard).toHaveBeenCalledOnce());
+    expect(encodedMime).toBe("image/png");
+    expect(HTMLCanvasElement.prototype.toBlob).toHaveBeenCalledOnce();
+  });
+
+  it("returns to the preview when the image cannot be read", async () => {
+    const danger = vi.spyOn(toast, "danger").mockReturnValue("toast");
+    render(
+      <ImageLightboxView
+        images={[{ src: "blob:one", readBytes: () => Promise.reject(new Error("gone")) }]}
+        initialIndex={0}
+        onClose={() => undefined}
+      />,
+    );
+    fireEvent.click(button("Switch to canvas mode"));
+    expect(await screen.findByRole("button", { name: "Switch to canvas mode" })).toBeVisible();
+    expect(danger).toHaveBeenCalledWith("Unable to open this image in canvas mode.");
+  });
+
+  it("shows the actions disabled while the image loads", async () => {
+    let load!: (bytes: Uint8Array<ArrayBuffer>) => void;
+    const readBytes = () =>
+      new Promise<Uint8Array<ArrayBuffer>>((resolve) => {
+        load = resolve;
+      });
+    render(
+      <ImageLightboxView
+        images={[{ src: "blob:one", alt: "Mockup", readBytes }]}
+        initialIndex={0}
+        onClose={() => undefined}
+      />,
+    );
+    fireEvent.click(button("Switch to canvas mode"));
+    expect(button("Save image")).toBeDisabled();
+    await act(async () => load(new Uint8Array(PNG)));
+    await waitFor(() => expect(button("Save image")).toBeEnabled());
+  });
+
+  it("moves focus into the tools and back to the dialog", async () => {
+    await openCanvas();
+    expect(button("Pen")).toHaveFocus();
+    fireEvent.click(button("Back to preview"));
+    expect(button("Close preview")).toHaveFocus();
+  });
+
+  it("undoes and redoes with the keyboard", async () => {
+    const { canvas } = await openCanvas();
+    expect(button("Undo")).toBeDisabled();
+    drag(canvas, [10, 10], [40, 40]);
+    expect(button("Undo")).toBeEnabled();
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    expect(button("Undo")).toBeDisabled();
+    fireEvent.keyDown(window, { key: "z", metaKey: true, shiftKey: true });
+    expect(button("Undo")).toBeEnabled();
+  });
+
+  it("ignores a click with the arrow tool", async () => {
+    const { canvas } = await openCanvas();
+    fireEvent.click(button("Arrow"));
+    drag(canvas, [10, 10], [11, 11]);
+    expect(button("Undo")).toBeDisabled();
+  });
+
+  it("includes text that is still being typed when saving", async () => {
+    const { canvas } = await openCanvas();
+    fireEvent.click(button("Text"));
+    fireEvent.pointerDown(canvas, { clientX: 50, clientY: 50, button: 0 });
+    fireEvent.click(canvas, { clientX: 50, clientY: 50 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), {
+      target: { value: "Fix this" },
+    });
+    fireEvent.click(button("Save image"));
+    await waitFor(() => expect(bridge.saveImageFile).toHaveBeenCalledOnce());
+    expect(bridge.saveImageFile.mock.calls[0]![0].suggestedName).toBe("mockup-edited.png");
+    expect(ctx.fillText).toHaveBeenCalledWith("Fix this", 100, expect.any(Number));
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("finishes text on a press outside it without opening another field", async () => {
+    const { canvas } = await openCanvas();
+    fireEvent.click(button("Text"));
+    fireEvent.pointerDown(canvas, { clientX: 50, clientY: 50, button: 0 });
+    fireEvent.click(canvas, { clientX: 50, clientY: 50 });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Note" } });
+    fireEvent.pointerDown(canvas, { clientX: 150, clientY: 150, button: 0 });
+    fireEvent.click(canvas, { clientX: 150, clientY: 150 });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(button("Undo")).toBeEnabled();
+  });
+
+  it("Escape drops the text, then leaves canvas mode, then closes, keeping the marks", async () => {
+    const { canvas, onClose } = await openCanvas();
+    drag(canvas, [10, 10], [40, 40]);
+    fireEvent.click(button("Text"));
+    fireEvent.pointerDown(canvas, { clientX: 50, clientY: 50, button: 0 });
+    fireEvent.click(canvas, { clientX: 50, clientY: 50 });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(document.querySelector("canvas")).not.toBeNull();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.querySelector("canvas")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(button("Switch to canvas mode"));
+    await waitFor(() => expect(document.querySelector("canvas")).not.toBeNull());
+    expect(button("Undo")).toBeEnabled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("leaves input method keys to the input method", async () => {
+    const { canvas } = await openCanvas();
+    fireEvent.click(button("Text"));
+    fireEvent.pointerDown(canvas, { clientX: 50, clientY: 50, button: 0 });
+    fireEvent.click(canvas, { clientX: 50, clientY: 50 });
+    const field = screen.getByRole("textbox");
+    fireEvent.change(field, { target: { value: "にほん" } });
+    fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+    expect(screen.getByRole("textbox")).toHaveValue("にほん");
+  });
+
+  it("returns to the preview when the browser is out of canvas memory", async () => {
+    const danger = vi.spyOn(toast, "danger").mockReturnValue("toast");
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (
+      this: HTMLCanvasElement,
+    ) {
+      return (this.isConnected ? null : ctx) as never;
+    });
+    render(
+      <ImageLightboxView
+        images={[{ src: "blob:one", readBytes: async () => new Uint8Array(PNG) }]}
+        initialIndex={0}
+        onClose={() => undefined}
+      />,
+    );
+    fireEvent.click(button("Switch to canvas mode"));
+    expect(await screen.findByRole("button", { name: "Switch to canvas mode" })).toBeVisible();
+    expect(danger).toHaveBeenCalledOnce();
+  });
+
+  it("drops an attach when canvas mode is left before the picture is encoded", async () => {
+    const attached = vi.fn<(file: File) => void>();
+    const { onClose } = await openCanvas({
+      composers: <ComposerStub id="thread-a" onAttach={attached} />,
+    });
+    let encoded!: () => void;
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((callback) => {
+      encoded = () => callback({ arrayBuffer: async () => new Uint8Array(PNG).buffer } as Blob);
+    });
+    fireEvent.click(button("Attach to composer"));
+    await waitFor(() => expect(encoded).toBeDefined());
+    fireEvent.keyDown(window, { key: "Escape" });
+    await act(async () => encoded());
+    expect(attached).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("stays open on a backdrop click and does not page with the arrow keys", async () => {
+    const { onClose } = await openCanvas();
+    fireEvent.click(screen.getByRole("dialog"));
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("Mockup");
+  });
+
+  it("attaches the edited copy to the opener's composer and closes", async () => {
+    const attached = vi.fn<(file: File) => void>();
+    const other = vi.fn<(file: File) => void>();
+    const { canvas, onClose } = await openCanvas({
+      bytes: JPEG,
+      composers: (
+        <>
+          <ComposerStub id="thread-b" onAttach={other} />
+          <ComposerStub id="thread-a" onAttach={attached} />
+        </>
+      ),
+    });
+    drag(canvas, [10, 10], [40, 40]);
+    await act(async () => fireEvent.click(button("Attach to composer")));
+    await waitFor(() => expect(attached).toHaveBeenCalledOnce());
+    const file = attached.mock.calls[0]![0];
+    // A photo stays a JPEG.
+    expect(encodedMime).toBe("image/jpeg");
+    expect(file).toMatchObject({ name: "mockup-edited.jpg", type: "image/jpeg" });
+    expect(other).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("offers no attach action when no composer is open", async () => {
+    await openCanvas();
+    expect(screen.queryByRole("button", { name: "Attach to composer" })).toBeNull();
+  });
+});
+
+describe("editedImageFileName", () => {
+  it("falls back to the image's source and label", () => {
+    expect(editedImageFileName({ src: "poracode-local:///a/shot.v2.png" }, "image/png")).toBe(
+      "shot.v2-edited.png",
+    );
+    expect(editedImageFileName({ src: "blob:x", alt: "Login page" }, "image/png")).toBe(
+      "login-page-edited.png",
+    );
+  });
+});

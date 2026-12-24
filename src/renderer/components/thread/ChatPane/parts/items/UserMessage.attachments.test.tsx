@@ -10,6 +10,7 @@ const lightbox = vi.hoisted(() => ({
       index: number,
       imageUrlForPath?: (path: string) => string,
       readiness?: RemoteImageReadiness,
+      composerId?: string,
     ) => void
   >(),
 }));
@@ -140,7 +141,8 @@ it("opens the full-size original, not the thumbnail, from an own-host attachment
   renderMessage(pendingReadiness());
 
   fireEvent.click(screen.getByRole("button", { name: "Preview screenshot.png" }));
-  const [attachments, index, imageUrlForPath] = lightbox.open.mock.calls[0]!;
+  const [attachments, index, imageUrlForPath, , composerId] = lightbox.open.mock.calls[0]!;
+  expect(composerId).toBe(threadId);
   expect(attachmentImageUrl(attachments[index]!, imageUrlForPath)).toBe(toLocalFileUrl(imagePath));
 });
 

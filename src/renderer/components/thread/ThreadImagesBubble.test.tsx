@@ -594,7 +594,7 @@ describe("ThreadImagesDock", () => {
     const player = dialog.querySelector("video");
     expect(player).not.toBeNull();
     expect(player).toHaveAttribute("src", "https://example.com/walkthrough.mp4");
-    expect(dialog.querySelector(".poracode-image-lightbox__zoom")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Zoom in" })).toBeNull();
     expect(dialog.querySelector(".poracode-image-lightbox__counter")).toHaveTextContent("1 / 5");
 
     act(() => {
