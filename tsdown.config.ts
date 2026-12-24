@@ -54,6 +54,9 @@ const shared = {
   platform: "node" as const,
   format: "cjs" as const,
   target: "node24" as const,
+  // Bundles share this directory and can keep different exports of one shared
+  // chunk, so its name must follow its content or one bundle overwrites another.
+  hash: "content" as const,
   sourcemap,
   dts: false,
   minify: isProd ? ({ compress: { dropConsole: true, dropDebugger: true } } as const) : false,
