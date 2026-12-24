@@ -6,9 +6,6 @@ struct NativeAppCommands: Commands {
 
   var body: some Commands {
     CommandGroup(replacing: .newItem) { buttons(in: .newItem) }
-    // The system Find group owns Command-Shift-G (Find Previous), which left the
-    // app's Open Changes shortcut dead. The app has its own Find command.
-    CommandGroup(replacing: .textEditing) {}
     CommandMenu("Poracode") { buttons(in: .other) }
   }
 

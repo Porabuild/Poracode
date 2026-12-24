@@ -375,7 +375,9 @@ extension NativeFamilyJourneyUITests {
       keyboardProof("git-shortcut-not-opened")
       let hierarchy = XCTAttachment(string: app.debugDescription)
       hierarchy.name = "git-shortcut-ui-hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
+      let gitReads = try await journalCount(hostID: "primary", operationID: gitOperation) - gitReadsBeforeShortcut
       lostShortcut = await describeLostGitShortcut(changes: changes, file: file, search: search)
+      lostShortcut += " Git status was read \(gitReads) times after the first press."
     }
     XCTAssertTrue(gitOpened, lostShortcut)
     try await waitForJournal(hostID: "primary", operationID: gitOperation, count: gitReadsBeforeShortcut + 1)

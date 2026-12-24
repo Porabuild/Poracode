@@ -1,7 +1,7 @@
 import UIKit
 import UserNotifications
 
-final class NotificationAppDelegate: NSObject, UIApplicationDelegate,
+final class NotificationAppDelegate: UIResponder, UIApplicationDelegate,
   UNUserNotificationCenterDelegate
 {
   func application(
@@ -11,6 +11,14 @@ final class NotificationAppDelegate: NSObject, UIApplicationDelegate,
     // Install before any notification can be presented or a cold-launch response delivered.
     UNUserNotificationCenter.current().delegate = self
     return true
+  }
+
+  /// The system Find menu holds Command-F and Command-Shift-G, which the app
+  /// uses for its own Find and Open Changes. No view here uses the system Find.
+  override func buildMenu(with builder: any UIMenuBuilder) {
+    super.buildMenu(with: builder)
+    guard builder.system == .main else { return }
+    builder.remove(menu: .find)
   }
 
   func application(
