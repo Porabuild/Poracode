@@ -1,14 +1,28 @@
-//! A session whose permission level is fixed by its launch flags: a turn that
-//! asks for the other level starts the process again first and resumes the
+//! A session with a choice that is fixed when its process launches: a turn the
+//! running process cannot take starts the process again first and resumes the
 //! conversation.
 
-use super::acp_modes::is_full_bypass_policy;
 use super::*;
 
 pub(super) type Reopen =
-    Box<dyn Fn(&ProviderSessionConfig) -> Result<Arc<StdioSessionHandle>, String> + Send + Sync>;
+    Box<dyn Fn(&ProviderSessionConfig) -> Result<Launched, String> + Send + Sync>;
 
-pub(super) struct BypassRelaunch {
+/// Given what the process was launched with and a turn's settings, the launch
+/// that turn needs, or `None` when the running process can take it.
+pub(super) type Outdated = Arc<
+    dyn Fn(&ProviderSessionConfig, Option<&Value>) -> Option<ProviderSessionConfig> + Send + Sync,
+>;
+
+/// One running process and what it fixed at launch.
+pub(super) struct Launched {
+    pub(super) session: Arc<StdioSessionHandle>,
+    pub(super) outdated: Outdated,
+    /// Set by a process that stopped itself, without reporting an exit,
+    /// because it must not take another turn.
+    pub(super) withdrawn: Arc<AtomicBool>,
+}
+
+pub(super) struct Relaunching {
     open: Reopen,
     provider_id: String,
     thread_id: String,
@@ -21,7 +35,7 @@ pub(super) struct BypassRelaunch {
 }
 
 struct State {
-    session: Arc<StdioSessionHandle>,
+    process: Launched,
     /// What the running process was launched with.
     config: ProviderSessionConfig,
     /// The process was ended and no replacement has started.
@@ -33,36 +47,15 @@ struct State {
 }
 
 impl State {
-    fn policy_changes(&self, turn: &Value) -> Option<String> {
-        let policy = turn["approvalPolicy"]
-            .as_str()
-            .filter(|policy| !policy.is_empty())?;
-        (is_full_bypass_policy(Some(policy))
-            != is_full_bypass_policy(self.config.approval_mode.as_deref()))
-        .then(|| policy.to_owned())
-    }
-
-    /// The launch a turn with these settings needs, if the running one is not it.
-    fn next_launch(&self, turn: Option<&Value>) -> Option<ProviderSessionConfig> {
-        let policy = turn.and_then(|turn| self.policy_changes(turn));
-        if policy.is_none() && !self.retired {
-            return None;
-        }
-        let mut next = self.config.clone();
-        next.resume_session_id = self.session.session_id();
-        if policy.is_some() {
-            next.approval_mode = policy;
-        }
-        Some(next)
+    /// The process was ended, by this session or by itself.
+    fn gone(&self) -> bool {
+        self.retired || self.process.withdrawn.load(Ordering::Acquire)
     }
 }
 
-impl BypassRelaunch {
-    pub(super) fn new(
-        session: Arc<StdioSessionHandle>,
-        config: ProviderSessionConfig,
-        open: Reopen,
-    ) -> Self {
+impl Relaunching {
+    pub(super) fn new(process: Launched, config: ProviderSessionConfig, open: Reopen) -> Self {
+        let session = &process.session;
         Self {
             open,
             provider_id: session.provider_id.clone(),
@@ -71,7 +64,7 @@ impl BypassRelaunch {
             sink: Arc::clone(&session.sink),
             starting: Mutex::new(()),
             state: Mutex::new(State {
-                session,
+                process,
                 config,
                 retired: false,
                 pending_turn: None,
@@ -83,34 +76,56 @@ impl BypassRelaunch {
     }
 
     fn current(&self) -> Arc<StdioSessionHandle> {
-        Arc::clone(&lock_unpoisoned(&self.state).session)
+        Arc::clone(&lock_unpoisoned(&self.state).process.session)
+    }
+
+    /// The launch a turn with these settings needs, if the running one is not
+    /// it. The hook runs unlocked: it may read host settings.
+    fn next_launch(&self, turn: Option<&Value>) -> Option<ProviderSessionConfig> {
+        let (outdated, config, session, gone) = {
+            let state = lock_unpoisoned(&self.state);
+            (
+                Arc::clone(&state.process.outdated),
+                state.config.clone(),
+                Arc::clone(&state.process.session),
+                state.gone(),
+            )
+        };
+        let next = outdated(&config, turn);
+        if next.is_none() && !gone {
+            return None;
+        }
+        let mut next = next.unwrap_or(config);
+        next.resume_session_id = session.session_id();
+        Some(next)
     }
 
     /// The process that can run a turn with these settings.
     fn session_for(
         &self,
-        turn_id: &str,
+        turn_id: Option<&str>,
         turn: Option<&Value>,
     ) -> Result<Arc<StdioSessionHandle>, String> {
         let _starting = lock_unpoisoned(&self.starting);
-        let (old, next) = {
+        if lock_unpoisoned(&self.state).closed {
+            return Err("provider session is closed".to_owned());
+        }
+        let Some(next) = self.next_launch(turn) else {
+            return Ok(self.current());
+        };
+        let old = {
             let mut state = lock_unpoisoned(&self.state);
-            if state.closed {
-                return Err("provider session is closed".to_owned());
-            }
-            let Some(next) = state.next_launch(turn) else {
-                return Ok(Arc::clone(&state.session));
-            };
-            state.pending_turn = Some(turn_id.to_owned());
+            state.pending_turn = turn_id.map(str::to_owned);
             state.stop_pending = false;
             state.retired = true;
-            (Arc::clone(&state.session), next)
+            Arc::clone(&state.process.session)
         };
         let opened = old.retire().and_then(|()| (self.open)(&next));
         let mut state = lock_unpoisoned(&self.state);
         match opened {
-            Ok(session) => {
-                state.session = Arc::clone(&session);
+            Ok(process) => {
+                let session = Arc::clone(&process.session);
+                state.process = process;
                 state.config = next;
                 state.retired = false;
                 Ok(session)
@@ -129,7 +144,7 @@ impl BypassRelaunch {
         config: Option<&Value>,
         segments: Option<&Value>,
     ) -> Result<(), String> {
-        let session = self.session_for(turn_id, config)?;
+        let session = self.session_for(Some(turn_id), config)?;
         // Held while queueing, so a Stop is either seen here or finds the turn.
         let mut state = lock_unpoisoned(&self.state);
         state.pending_turn = None;
@@ -138,7 +153,7 @@ impl BypassRelaunch {
     }
 }
 
-impl ProviderSessionHandle for BypassRelaunch {
+impl ProviderSessionHandle for Relaunching {
     fn provider_id(&self) -> &str {
         &self.provider_id
     }
@@ -179,9 +194,7 @@ impl ProviderSessionHandle for BypassRelaunch {
     }
 
     fn needs_relaunch(&self, config: &Value) -> bool {
-        lock_unpoisoned(&self.state)
-            .policy_changes(config)
-            .is_some()
+        self.next_launch(Some(config)).is_some()
     }
 
     fn supports_native_steer(&self) -> bool {
@@ -208,8 +221,8 @@ impl ProviderSessionHandle for BypassRelaunch {
         config: Option<&Value>,
         segments: Option<&Value>,
     ) -> Result<(), String> {
-        if config.is_some_and(|config| self.needs_relaunch(config)) {
-            return Err("The new permission level applies from the next turn.".to_owned());
+        if self.next_launch(config).is_some() {
+            return Err("The new settings apply from the next turn.".to_owned());
         }
         self.current()
             .steer_segmented_turn(turn_id, prompt, config, segments)
@@ -229,7 +242,7 @@ impl ProviderSessionHandle for BypassRelaunch {
                 }
                 return Ok(());
             }
-            Arc::clone(&state.session)
+            Arc::clone(&state.process.session)
         };
         session.interrupt(turn_id)
     }
@@ -255,7 +268,12 @@ impl ProviderSessionHandle for BypassRelaunch {
     }
 
     fn control_goal(&self, action: &str, objective: Option<&str>) -> Option<Result<(), String>> {
-        self.current().control_goal(action, objective)
+        self.current().goal_fn.as_ref()?;
+        // Resuming or editing a goal can start a turn.
+        match self.session_for(None, None) {
+            Ok(session) => session.control_goal(action, objective),
+            Err(error) => Some(Err(error)),
+        }
     }
 
     fn invoke_session_action(&self, action_id: &str, payload: &Value) -> Result<Value, String> {
@@ -265,13 +283,13 @@ impl ProviderSessionHandle for BypassRelaunch {
     fn close(&self) -> Result<(), String> {
         lock_unpoisoned(&self.state).closed = true;
         let _starting = lock_unpoisoned(&self.starting);
-        let (session, retired) = {
+        let (session, gone) = {
             let state = lock_unpoisoned(&self.state);
-            (Arc::clone(&state.session), state.retired)
+            (Arc::clone(&state.process.session), state.gone())
         };
         session.close()?;
         // A retired process reports nothing, so the session does.
-        if retired {
+        if gone {
             emit_session_exited_once(
                 &self.exited_emitted,
                 self.sink.as_ref(),

@@ -301,8 +301,9 @@ pub(super) fn resolve_built_in_worktree_root(
     location: &ProjectLocation,
 ) -> Result<PathBuf, String> {
     if let ProjectLocation::Wsl { distro, .. } = location {
-        let home = crate::native_supervisor::mcp::resolve_wsl_home(distro)
-            .ok_or_else(|| format!("Could not find the home folder in WSL distro {distro}."))?;
+        let home = crate::native_supervisor::mcp::resolve_wsl_home(distro).ok_or_else(|| {
+            format!("Unable to resolve home directory for WSL distro \"{distro}\"")
+        })?;
         return Ok(PathBuf::from(format!(
             "{}/.poracode/worktrees",
             home.trim_end_matches('/')

@@ -320,6 +320,10 @@ pub(super) fn handle_thread_command(
     {
         return resp;
     }
+    let creates = matches!(kind.as_str(), "create" | "start");
+    if let Err(resp) = super::super::require_config_model(&body, creates) {
+        return resp;
+    }
     if kind == "import-session"
         && let Err(resp) = ctx.require_bearer(req, &["projects:manage"])
     {
@@ -431,6 +435,9 @@ pub(super) fn handle_thread_command(
                     "provider_switch_route_invalid",
                     "Provider switches must use the existing-thread start endpoint.",
                 );
+            }
+            if let Err(resp) = refuse_unsupported_start(db, thread_id, &body) {
+                return resp;
             }
             let receipt = match CommandReceipt::claim(
                 cmd_id.as_deref().map(|id| (db, id)),

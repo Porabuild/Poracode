@@ -7,6 +7,7 @@ import {
   type DevTerminalTab,
 } from "@/renderer/state/devTerminalStore";
 import { useGlobalTerminalStore } from "@/renderer/state/globalTerminalStore";
+import { isRightPanelHiddenForFocus, revealRightPanelTab } from "@/renderer/state/panelFocusScope";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import {
   useSharedSettings,
@@ -57,7 +58,7 @@ function applyTerminalPanel(
       (store.activeWorktreePath ?? undefined) === worktreePath;
     const terminalIsVisible = compactLayout
       ? panelStore.mobileUtilityPage === "terminal"
-      : isBottom || rightPanelTab === "terminal";
+      : isBottom || (rightPanelTab === "terminal" && !isRightPanelHiddenForFocus());
     if (isSameTerminal && terminalIsVisible) {
       if (compactLayout) panelStore.closeMobileUtilityPage();
       else if (!isBottom) closeAllPanels();
@@ -73,6 +74,7 @@ function applyTerminalPanel(
   }
   if (compactLayout) panelStore.openMobileUtilityPage("terminal");
   else if (!isBottom) panelStore.setRightPanelTab("terminal");
+  revealRightPanelTab("terminal");
 
   if (options.tabId) {
     const targetTab = store.tabs.find(
@@ -126,7 +128,9 @@ export function toggleGlobalTerminal(): void {
   if (
     store.isOpen &&
     store.source === "global" &&
-    (isBottom || panel.rightPanelTab === "terminal" || panel.rightPanelSplit?.tab === "terminal")
+    (isBottom ||
+      panel.rightPanelTab === "terminal" ||
+      (panel.rightPanelSplit?.tab === "terminal" && !isRightPanelHiddenForFocus()))
   ) {
     hideGlobalTerminal();
     return;
@@ -199,6 +203,7 @@ export function runProjectAction(projectId: string, actionId: string, worktreePa
     } else {
       store.openPanel(projectId);
     }
+    revealRightPanelTab("terminal");
     if (isCompactLayoutViewport()) {
       usePanelStore.getState().openMobileUtilityPage("terminal");
     }

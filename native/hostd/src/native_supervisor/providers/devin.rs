@@ -127,6 +127,39 @@ fn select_devin_option<R: Read, W: Write>(
     Ok(())
 }
 
+/// Devin's Fast mode is its `speed` select. A session without that selector
+/// cannot run fast.
+fn select_devin_speed<R: Read, W: Write>(
+    client: &mut DevinClient<R, W>,
+    session_id: &str,
+    options: &mut Value,
+    fast: bool,
+) -> Result<(), String> {
+    let binding = acp_profiles::fast_binding("devin").ok_or("Devin declares no fast selector")?;
+    let advertised = options.as_array().is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            entry["id"] == binding.config_id
+                && entry["type"] == "select"
+                && entry["options"].as_array().map(Vec::len) == Some(2)
+                && devin_option_has_value(&entry["options"], binding.disabled)
+                && devin_option_has_value(&entry["options"], binding.enabled)
+        })
+    });
+    if !advertised {
+        return if fast {
+            Err("Devin session does not advertise the requested fast mode".to_owned())
+        } else {
+            Ok(())
+        };
+    }
+    let value = if fast {
+        binding.enabled
+    } else {
+        binding.disabled
+    };
+    select_devin_option(client, session_id, options, binding.config_id, value)
+}
+
 pub(super) fn configure_devin_session<R: Read, W: Write>(
     client: &mut DevinClient<R, W>,
     session_id: &str,
@@ -134,6 +167,7 @@ pub(super) fn configure_devin_session<R: Read, W: Write>(
     posture: Option<&acp_modes::Posture<'_>>,
     model: Option<&str>,
     effort: Option<&str>,
+    fast: Option<bool>,
 ) -> Result<(), String> {
     if let Some(posture) = posture
         && let Some(option) = options.as_array().and_then(|entries| {
@@ -160,6 +194,10 @@ pub(super) fn configure_devin_session<R: Read, W: Write>(
         let Some(value) = value else { continue };
         let id = devin_config_selection(options, value, effort)?.to_owned();
         select_devin_option(client, session_id, options, &id, value)?;
+    }
+    // After the model: which models offer a speed differs.
+    if let Some(fast) = fast {
+        select_devin_speed(client, session_id, options, fast)?;
     }
     Ok(())
 }
@@ -202,10 +240,11 @@ pub(super) fn open_devin_session(
         broker: Arc::clone(&broker),
         terminals: Arc::clone(&terminals),
         auto_approve: false,
-        agent_dirs: &[],
+        agent_dirs: Vec::new(),
         call_args: Arc::clone(&call_args),
         normalize_request: None,
         normalize_call: None,
+        elicitation: None,
         reply_watch: None,
         extension: None,
     };
@@ -254,6 +293,7 @@ pub(super) fn open_devin_session(
         None,
         config.model.as_deref(),
         config.reasoning_effort.as_deref(),
+        config.extra["config"]["fast"].as_bool(),
     );
     if let Err(err) = configure {
         let _ = writer_for_handle.close();
@@ -296,6 +336,7 @@ pub(super) fn open_devin_session(
         Arc::clone(&dispatch_gate),
         Arc::clone(&cancel_requested),
     );
+    view.settle(&mut client, Some(devin_options));
     let worker_sink = Arc::clone(&sink);
     let worker_thread_id = config.thread_id.clone();
     let worker_sid = session.session_id.clone();
@@ -372,26 +413,30 @@ pub(super) fn open_devin_session(
                         view.shape.turn_started();
                         view.mapper
                             .emit_turn_started(worker_sink.as_ref(), &turn_id);
-                        if let Some(turn_config) = turn_config.as_deref()
-                            && let Err(err) = configure_devin_session(
+                        if let Some(turn_config) = turn_config.as_deref() {
+                            let mut options = view.options.clone();
+                            let configured = configure_devin_session(
                                 &mut client,
                                 &worker_sid,
-                                &mut devin_options,
+                                &mut options,
                                 Some(&acp_modes::Posture::of_turn(
                                     Some(turn_config),
                                     launch_policy.as_deref(),
                                 )),
                                 turn_config["model"].as_str(),
                                 turn_config["effort"].as_str(),
-                            )
-                        {
-                            if !lock_unpoisoned(&worker_gate).queued.remove(&turn_id) {
-                                view.complete_turn(&turn_id, "cancelled");
+                                turn_config["fast"].as_bool(),
+                            );
+                            view.settle(&mut client, configured.is_ok().then_some(options));
+                            if let Err(err) = configured {
+                                if !lock_unpoisoned(&worker_gate).queued.remove(&turn_id) {
+                                    view.complete_turn(&turn_id, "cancelled");
+                                    continue;
+                                }
+                                view.mapper.emit_error(worker_sink.as_ref(), &err);
+                                view.complete_turn(&turn_id, "failed");
                                 continue;
                             }
-                            view.mapper.emit_error(worker_sink.as_ref(), &err);
-                            view.complete_turn(&turn_id, "failed");
-                            continue;
                         }
                         if let Some(selected) =
                             turn_config.as_ref().and_then(|c| c["model"].as_str())
@@ -656,6 +701,10 @@ fn agent_requests(
 ) -> DevinRequestHandler {
     Box::new(move |method, params| match method {
         "session/request_permission" => handler.request_permission(params.clone()).ok().map(Ok),
+        "elicitation/create" => handler
+            .elicitation(devin_acp_shape::allow_other_answer(params.clone()))
+            .ok()
+            .map(Ok),
         devin_diagnostics::METHOD => {
             devin_diagnostics::answer(params, diagnostics.as_ref().map(|read| || read()))
         }
@@ -667,6 +716,56 @@ fn agent_requests(
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// `speed` as a live Devin session advertises it.
+    #[test]
+    fn the_fast_toggle_selects_devins_speed() {
+        let speed = |current: &str| {
+            json!([{"id":"speed", "name":"Speed", "category":"model_config", "type":"select",
+                "currentValue":current, "options":[{"value":"standard", "name":"Standard"},
+                {"value":"fast", "name":"Fast"}]}])
+        };
+        let writes = |mut options: Value, fast: Option<bool>, answer: &str| {
+            let reply = json!({"jsonrpc":"2.0", "id":1,
+                "result":{"configOptions":speed(answer)}});
+            let mut client =
+                DevinClient::new(std::io::Cursor::new(format!("{reply}\n")), Vec::new());
+            let result = configure_devin_session(
+                &mut client,
+                "session",
+                &mut options,
+                None,
+                None,
+                None,
+                fast,
+            );
+            let written = String::from_utf8(client.writer().clone()).expect("utf8");
+            let written: Vec<Value> = written
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("request"))
+                .collect();
+            result.map(|()| written)
+        };
+        for (current, fast, wanted) in [("standard", true, "fast"), ("fast", false, "standard")] {
+            let written = writes(speed(current), Some(fast), wanted).expect("speed");
+            assert_eq!(written.len(), 1);
+            assert_eq!(written[0]["method"], "session/set_config_option");
+            assert_eq!(written[0]["params"]["configId"], "speed");
+            assert_eq!(written[0]["params"]["value"], wanted);
+        }
+        for (options, fast) in [
+            (speed("fast"), None),
+            (speed("standard"), Some(false)),
+            (json!([]), Some(false)),
+        ] {
+            assert!(
+                writes(options, fast, "standard")
+                    .expect("no write")
+                    .is_empty()
+            );
+        }
+        assert!(writes(json!([]), Some(true), "fast").is_err());
+    }
 
     #[test]
     fn plans_and_edit_diffs_reach_the_chat() {
@@ -834,6 +933,60 @@ mod tests {
         );
     }
 
+    /// The custom-answer form as a live Devin session asks it.
+    #[test]
+    fn a_question_form_reaches_the_user_and_takes_their_own_answer() {
+        struct Card(mpsc::Sender<Value>);
+        impl ProviderEventSink for Card {
+            fn on_runtime_event(&self, event: Value) {
+                if event["type"] == "request.opened" {
+                    let _ = self.0.send(event);
+                }
+            }
+        }
+        let (tx, opened) = mpsc::channel();
+        let broker = PendingRequestBroker::new("thread", Arc::new(Card(tx)));
+        let state = tempfile::tempdir().expect("fixture");
+        let execd = ExecdClient::new(
+            super::super::super::execd_client::ExecdClientConfig::direct_only(state.path()),
+        )
+        .expect("execd");
+        let handler = HostAcpHandler {
+            broker: Arc::clone(&broker),
+            services: AcpClientCapabilities::all(),
+            terminals: AcpTerminalRegistry::new(Arc::new(execd), ".", None),
+            auto_approve: false,
+            agent_dirs: Vec::new(),
+            call_args: Arc::default(),
+            normalize_request: None,
+            normalize_call: None,
+            elicitation: None,
+            reply_watch: None,
+            extension: None,
+        };
+        let mut handler = agent_requests(handler, None::<fn() -> Option<Snapshot>>);
+        let request = json!({"sessionId":"session", "mode":"form", "message":"Pick a color",
+            "requestedSchema":{"type":"object", "required":["q0"], "properties":{"q0":
+                {"type":"string", "title":"Color", "oneOf":[{"const":"Blue", "title":"Blue"},
+                {"const":"Green", "title":"Green"}]}}},
+            "_meta":{"cognition.ai/allowOther":true}});
+        let answer = thread::spawn(move || handler("elicitation/create", &request));
+        let card = opened
+            .recv_timeout(Duration::from_secs(10))
+            .expect("question card");
+        assert_eq!(card["requestType"], "tool_user_input");
+        assert!(card.to_string().contains(r#""allowCustom":true"#), "{card}");
+        let reply = json!({"action":"accept", "content":{"q0":"Teal"},
+            "_meta":{"cognition.ai/allowOther":true}});
+        broker
+            .resolve(
+                card["requestId"].as_str().expect("request id"),
+                reply.clone(),
+            )
+            .expect("resolve");
+        assert_eq!(answer.join().expect("handler"), Some(Ok(reply)));
+    }
+
     #[test]
     fn a_permission_request_waits_for_the_users_choice() {
         struct Card(mpsc::Sender<Value>);
@@ -856,12 +1009,13 @@ mod tests {
             services: AcpClientCapabilities::all(),
             terminals: AcpTerminalRegistry::new(Arc::new(execd), ".", None),
             auto_approve: false,
-            agent_dirs: &[],
+            agent_dirs: Vec::new(),
             call_args: Arc::new(Mutex::new(
                 [("call".to_owned(), json!({"command":"cargo test"}))].into(),
             )),
             normalize_request: None,
             normalize_call: None,
+            elicitation: None,
             reply_watch: None,
             extension: None,
         };

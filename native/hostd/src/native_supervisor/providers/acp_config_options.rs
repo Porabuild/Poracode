@@ -253,6 +253,21 @@ fn roles(options: &[Value], fast: Option<FastBinding>) -> HashMap<&str, &'static
     roles
 }
 
+/// The advertised select that feeds a composer field.
+pub(super) fn role_option<'a>(
+    options: Option<&'a Value>,
+    fast: Option<FastBinding>,
+    role: &str,
+) -> Option<&'a Value> {
+    let options = options?.as_array()?;
+    let roles = roles(options, fast);
+    options.iter().find(|option| {
+        option["id"]
+            .as_str()
+            .is_some_and(|id| roles.get(id) == Some(&role))
+    })
+}
+
 /// The inventory to publish, unless it is too large to send.
 pub(super) fn inventory(options: Option<&Value>, fast: Option<FastBinding>) -> Option<Value> {
     let options = options

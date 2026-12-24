@@ -4689,7 +4689,19 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
     let addr = format!("127.0.0.1:{}", running.port);
     let access = mint_access(&addr, &running);
 
-    // Two mutations with no WS client connected: seq 1 and seq 2.
+    // First WS connection on this session with a positive lastSeenSeq and no
+    // epoch must resync, not replay.
+    let (mut ws, ready) = ws_connect(&addr, &access, "&lastSeenSeq=1");
+    assert_eq!(ready["seq"], json!(0), "{ready}");
+    let epoch = ready["epoch"].as_str().expect("local epoch").to_owned();
+    let resync = read_ws_json(&mut ws);
+    assert_eq!(resync["type"], json!("resync-required"), "{resync}");
+    assert_eq!(resync["reason"], json!("missing_epoch"), "{resync}");
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    drop(ws);
+
+    // Two mutations while that client is away: seq 1 and seq 2.
     for patch in [
         json!({ "prMergeMethod": "rebase" }),
         json!({ "staleThreadUnloadMinutes": 14 }),
@@ -4709,21 +4721,9 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
         .as_str()
         .expect("event epoch")
         .to_owned();
+    assert_ne!(epoch, remote_epoch);
     // Neither raw settings mutation belongs to the paired stream.
     assert_eq!(descriptor["eventSeq"], json!(0), "{descriptor}");
-
-    // First WS connection on this session with a positive lastSeenSeq and no
-    // epoch must resync, not replay.
-    let (mut ws, ready) = ws_connect(&addr, &access, "&lastSeenSeq=1");
-    assert_eq!(ready["seq"], json!(2), "{ready}");
-    let epoch = ready["epoch"].as_str().expect("local epoch").to_owned();
-    assert_ne!(epoch, remote_epoch);
-    let resync = read_ws_json(&mut ws);
-    assert_eq!(resync["type"], json!("resync-required"), "{resync}");
-    assert_eq!(resync["reason"], json!("missing_epoch"), "{resync}");
-    ws.send_frame(8, b"");
-    let _ = ws.read_frame();
-    drop(ws);
 
     // Reconnect after seq 1 with the right epoch: ready, then replay seq 2.
     let (mut ws, ready) = ws_connect(&addr, &access, &format!("&afterSeq=1&epoch={epoch}"));

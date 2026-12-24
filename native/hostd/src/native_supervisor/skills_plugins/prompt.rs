@@ -129,7 +129,50 @@ impl SkillsPluginsService {
                 });
             }
         }
+        if terminal
+            && reader
+                .support
+                .is_some_and(|support| support.command_only_leads)
+            && let Some(list) = segments.as_array_mut()
+        {
+            lead_with_command(list);
+        }
         segments
+    }
+
+    /// For a provider that cannot invoke a skill it did not load: the skills
+    /// inlined with this prompt are asked for by name instead.
+    pub(crate) fn request_inlined_skills(
+        &self,
+        agent_kind: &str,
+        project_location: &Value,
+        segments: &mut Value,
+    ) {
+        if !has_skill(segments) {
+            return;
+        }
+        let Some(reader) = self.reader(agent_kind, project_location) else {
+            return;
+        };
+        if !reader
+            .support
+            .is_some_and(|support| support.command_only_leads)
+        {
+            return;
+        }
+        for segment in segments.as_array_mut().into_iter().flatten() {
+            let Some((name, path)) = skill(segment) else {
+                continue;
+            };
+            if under_any(path, &reader.native)
+                || read_skill(&reader.environment, path)
+                    .is_none_or(|content| content.trim().is_empty())
+            {
+                continue;
+            }
+            let request = Invocation::Prompt.text(name);
+            segment["invocation"] = json!(request);
+        }
     }
 
     /// The invoked skills the provider would not load itself, to send with the
@@ -220,6 +263,42 @@ impl Reader {
                 .environment
                 .managed_root(scope, "shared")
                 .is_ok_and(|root| under_any(path, &[root.display]))
+    }
+}
+
+/// Puts a prompt's opening command where the CLI runs it: attachments move
+/// after the text and the blank text before the command goes. Every other skill
+/// becomes a request.
+fn lead_with_command(segments: &mut Vec<Value>) {
+    let (attachments, mut rest): (Vec<Value>, Vec<Value>) = std::mem::take(segments)
+        .into_iter()
+        .partition(|segment| segment["kind"] == "attachment");
+    let opening = rest
+        .iter()
+        .position(|segment| {
+            segment["kind"] != "text"
+                || segment["content"]
+                    .as_str()
+                    .is_some_and(|content| !content.trim().is_empty())
+        })
+        .filter(|&index| rest[index]["kind"] == "skill");
+    if let Some(index) = opening {
+        rest.drain(..index);
+    }
+    for (index, segment) in rest.iter_mut().enumerate() {
+        if let Some(name) = segment["name"].as_str()
+            && segment["kind"] == "skill"
+            && (opening.is_none() || index > 0)
+        {
+            let request = Invocation::Prompt.text(name);
+            segment["invocation"] = json!(request);
+        }
+    }
+    *segments = rest;
+    if !attachments.is_empty() {
+        segments.push(json!({ "kind": "text", "content": "\n\n" }));
+        segments.extend(attachments);
+        segments.push(json!({ "kind": "text", "content": " " }));
     }
 }
 

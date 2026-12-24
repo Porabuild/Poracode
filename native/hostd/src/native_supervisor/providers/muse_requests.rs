@@ -3,6 +3,8 @@
 //! The session reader opens them and each is answered from its own thread, so
 //! events keep flowing while the user decides.
 
+use poracode_supervisor::muse_client::{MUSE_ALREADY_RESOLVED, MUSE_REQUEST_PREFIX};
+
 use super::*;
 
 /// How long Muse has to acknowledge a decision.
@@ -67,6 +69,15 @@ impl MuseRequests {
 
     pub(super) fn set_policy(&self, policy: Option<String>) {
         *lock_unpoisoned(&self.policy) = policy;
+    }
+
+    pub(super) fn policy(&self) -> Option<String> {
+        lock_unpoisoned(&self.policy).clone()
+    }
+
+    /// Whether a notification is about this session, not a child's.
+    pub(super) fn is_session(&self, params: &Value) -> bool {
+        params["sessionId"].as_str() == Some(self.session_id.as_str())
     }
 
     /// A request, whether it arrived as a server request or a notification.
@@ -299,17 +310,28 @@ impl MuseRequests {
     }
 
     fn decide(&self, approval: &str, requirement: &Value, choice: &str) -> Result<(), String> {
-        self.call(
+        let result = self.call(
             "approval/decide",
             json!({"approvalId": approval, "requirementId": requirement, "choiceId": choice}),
-        )
+        );
+        // Another client or Muse's reviewer answered first; that answer stands.
+        if let Err(error) = &result
+            && let Some(decision) = error.strip_prefix(MUSE_ALREADY_RESOLVED)
+        {
+            self.observe(
+                "approval/resolved",
+                &json!({"approvalId": approval, "decision": decision}),
+            );
+            return Ok(());
+        }
+        result
     }
 
     /// A command whose reply the session reader hands back.
     fn call(&self, method: &str, mut params: Value) -> Result<(), String> {
         params["commandId"] = json!(poracode_supervisor::muse_client::mint_command_id());
         params["sessionId"] = json!(self.session_id);
-        let id = format!("poracode-request-{}", Uuid::new_v4());
+        let id = format!("{MUSE_REQUEST_PREFIX}{}", Uuid::new_v4());
         let line = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params});
         let (tx, rx) = mpsc::channel();
         lock_unpoisoned(&self.waiters).insert(id.clone(), tx);

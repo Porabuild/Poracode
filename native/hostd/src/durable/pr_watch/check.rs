@@ -237,7 +237,10 @@ impl DurableServices {
         let after = match self.source_call("forgeGetPrDetails", query) {
             Ok(mut after) => after["pr"].take(),
             Err(error) => {
-                eprintln!("poracode-hostd: could not read a merged pull request: {error}");
+                eprintln!(
+                    "poracode-hostd: could not read a merged pull request: {}",
+                    redact_git_error(&error)
+                );
                 Value::Null
             }
         };

@@ -1,11 +1,52 @@
 //! Calls and markers that are the agent's bookkeeping, shown as what they mean
 //! rather than as tool rows.
 
+use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use regex::Regex;
 use serde_json::Map;
 
 use super::*;
+
+/// A bullet or numbered line, with an optional checkbox.
+static TASK_LINE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[([ xX~>])\]\s+)?(.+?)\s*$").ok());
+
+/// The steps of a plan sent as entries.
+pub(super) fn listed_steps(entries: &[Value]) -> Vec<Value> {
+    entries
+        .iter()
+        .map(|entry| {
+            let status = match entry["status"].as_str() {
+                Some("completed") => "completed",
+                Some("in_progress") => "in_progress",
+                _ => "pending",
+            };
+            json!({"step": entry["content"].as_str().unwrap_or_default(), "status": status})
+        })
+        .collect()
+}
+
+/// The steps of a plan sent as a markdown task list.
+pub(super) fn markdown_steps(markdown: &str) -> Vec<Value> {
+    let Some(pattern) = TASK_LINE.as_ref() else {
+        return Vec::new();
+    };
+    markdown
+        .lines()
+        .filter_map(|line| {
+            let found = pattern.captures(line)?;
+            let status = match found.get(1).map(|mark| mark.as_str()) {
+                Some("x" | "X") => "completed",
+                Some("~" | ">") => "in_progress",
+                _ => "pending",
+            };
+            let text = found[2].split_whitespace().collect::<Vec<_>>().join(" ");
+            Some(json!({"step": text, "status": status}))
+        })
+        .collect()
+}
 
 /// Where a provider puts a goal change on an update for the shared mapping.
 pub(super) const GOAL_META: &str = "poracodeGoal";
@@ -276,7 +317,6 @@ pub(super) fn tool_call(
     mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
 ) -> bool {
-    let done = matches!(update["status"].as_str(), Some("completed" | "failed"));
     if mapper.acp_todo_calls.contains_key(id)
         || named(
             update,
@@ -290,10 +330,10 @@ pub(super) fn tool_call(
         if changed {
             mapper.emit_plan_steps(sink, steps.clone());
         }
-        if !done {
-            let kept = if changed { steps } else { previous };
-            mapper.acp_todo_calls.insert(id.to_owned(), kept);
-        }
+        // Kept for the turn: some agents send a finished call's frame again,
+        // which would open a second card for a plan already closed.
+        let kept = if changed { steps } else { previous };
+        mapper.acp_todo_calls.insert(id.to_owned(), kept);
         return true;
     }
     if is_topic_change(update) {
@@ -305,7 +345,7 @@ pub(super) fn tool_call(
         if let Some(note) = completion_note(&update["rawInput"]) {
             mapper.close_assistant(sink);
             mapper.close_reasoning(sink);
-            mapper.emit_text_delta(sink, note);
+            super::acp::keeping_plan(mapper, |mapper| mapper.emit_text_delta(sink, note));
             mapper.close_assistant(sink);
         }
         return true;

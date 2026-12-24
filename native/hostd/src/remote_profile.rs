@@ -1,6 +1,8 @@
 //! Durable remote endpoint identity and per-interface listener preferences.
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream, ToSocketAddrs as _};
+use std::time::Duration;
 use std::{fs, io, path::Path};
 
 fn read(path: &Path) -> Result<Option<Value>, String> {
@@ -63,6 +65,42 @@ pub fn update_identity(root: &Path, patch: &Value, default_label: &str) -> Resul
         "desktopId": record["desktopId"],
         "label": record["label"],
     }))
+}
+
+/// A holder on this computer accepts at once; Windows takes seconds to refuse a
+/// closed loopback port.
+const PORT_PROBE: Duration = Duration::from_millis(250);
+
+/// Whether another listener already holds `port` on an address that a listener
+/// on `host` would share it with. Windows and macOS admit a loopback listener
+/// beside a wildcard one and the reverse, so a successful bind does not show
+/// that the port is free. Ask before binding.
+pub fn port_held_elsewhere(host: &str, port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    match host.parse::<IpAddr>() {
+        // A trial bind of loopback sees a holder there without opening
+        // another network socket.
+        Ok(ip) if ip.is_unspecified() => {
+            let v6 = ip.is_ipv6().then_some(IpAddr::V6(Ipv6Addr::LOCALHOST));
+            [Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), v6]
+                .into_iter()
+                .flatten()
+                .any(|loopback| {
+                    TcpListener::bind((loopback, port)).is_err_and(|error| {
+                        !matches!(
+                            error.kind(),
+                            io::ErrorKind::AddrNotAvailable | io::ErrorKind::Unsupported
+                        )
+                    })
+                })
+        }
+        _ => (host, port).to_socket_addrs().is_ok_and(|mut addresses| {
+            addresses.any(|address| TcpStream::connect_timeout(&address, PORT_PROBE).is_ok())
+        }),
+    }
 }
 
 const PORT_FILE: &str = "remote-access-port.json";
@@ -155,6 +193,19 @@ mod tests {
         assert_eq!(migrated, json!({"desktopId":"legacy","label":"Original"}));
         assert_eq!(identity(d.path(), "Changed")?, migrated);
         assert_eq!(read(&path)?.ok_or("missing record")?["extra"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn a_loopback_holder_is_seen_before_a_wildcard_or_loopback_bind() -> io::Result<()> {
+        let holder = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = holder.local_addr()?.port();
+        assert!(port_held_elsewhere("0.0.0.0", port));
+        assert!(port_held_elsewhere("127.0.0.1", port));
+        drop(holder);
+        assert!(!port_held_elsewhere("0.0.0.0", port));
+        assert!(!port_held_elsewhere("127.0.0.1", port));
+        assert!(!port_held_elsewhere("127.0.0.1", 0));
         Ok(())
     }
 }

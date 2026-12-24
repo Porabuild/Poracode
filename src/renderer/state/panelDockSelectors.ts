@@ -4,6 +4,7 @@ import {
   type BottomPanelDocks,
   type RightPanelTab,
 } from "./panelStore";
+import { useIsRightPanelHiddenForFocus } from "./panelFocusScope";
 import { useSharedSettings } from "./sharedSettingsStore";
 
 /**
@@ -37,5 +38,6 @@ export function useIsPanelTabVisible(tab: RightPanelTab): boolean {
   const isActiveTab = usePanelStore((s) => s.rightPanelTab === tab);
   const isSplitTab = usePanelStore((s) => s.rightPanelSplit?.tab === tab);
   const docks = useBottomDockedTabs();
-  return isActiveTab || isSplitTab || docks.left === tab || docks.right === tab;
+  const hidden = useIsRightPanelHiddenForFocus();
+  return (!hidden && (isActiveTab || isSplitTab)) || docks.left === tab || docks.right === tab;
 }

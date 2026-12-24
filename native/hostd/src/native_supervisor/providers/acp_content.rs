@@ -6,7 +6,7 @@ use std::path::Path;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use poracode_supervisor::{ContentBlock, PromptCapabilities, ResourceContents};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::super::wsl_launch::WslTarget;
 
@@ -30,6 +30,43 @@ pub(super) fn prompt_blocks(
         .collect();
     blocks.push(ContentBlock::text(prompt));
     blocks
+}
+
+/// How an image or a resource link in an agent's reply shows in the chat.
+pub(super) fn reply_attachment(block: &ContentBlock) -> Option<Value> {
+    match block {
+        ContentBlock::Image {
+            data, mime_type, ..
+        } => Some(json!({
+            "kind": "image",
+            "mimeType": mime_type,
+            "dataUrl": format!("data:{mime_type};base64,{data}"),
+        })),
+        ContentBlock::ResourceLink {
+            uri,
+            name,
+            mime_type,
+            ..
+        } => {
+            // The player takes a video's URL; a file chip takes a path.
+            let video = mime_type
+                .as_deref()
+                .is_some_and(|mime| mime.starts_with("video/"))
+                || [".mp4", ".webm", ".mov", ".m4v", ".ogv"]
+                    .iter()
+                    .any(|end| uri.to_ascii_lowercase().ends_with(end));
+            let path = match uri.strip_prefix("file://") {
+                Some(path) if !video => path,
+                _ => uri,
+            };
+            let mut file = json!({ "kind": "file", "path": path, "name": name });
+            if let Some(mime) = mime_type {
+                file["mimeType"] = json!(mime);
+            }
+            Some(file)
+        }
+        _ => None,
+    }
 }
 
 fn file_block(

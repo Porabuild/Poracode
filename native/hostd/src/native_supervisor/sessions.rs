@@ -69,9 +69,11 @@ mod launch;
 mod launch_instructions;
 mod launch_mcp;
 mod launch_profile;
+pub(crate) use launch_profile::effective_agent_settings;
 pub(crate) use launch_profile::managed_profile_home;
 mod profile_resolve;
 mod provider_sink;
+mod recover;
 mod retire;
 mod skill_prompts;
 mod state_order;
@@ -143,6 +145,8 @@ const DEFAULT_TERMINAL_COLS: u16 = 120;
 const DEFAULT_TERMINAL_ROWS: u16 = 30;
 const MAX_TERMINAL_ROWS: u16 = 200;
 const MAX_CONTROLLED_EXECUTIONS: usize = 128;
+/// Finished executions still answer a repeated cancel, up to this many.
+const MAX_RETIRED_EXECUTIONS: usize = 1024;
 const MAX_GOAL_OBJECTIVE_LENGTH: usize = 4000;
 const MAX_OFFER_SDP_BYTES: usize = 64_000;
 const SUBAGENT_VIEWER_LEASE_MS: u64 = 90_000;
@@ -191,6 +195,10 @@ trait ProviderBackend: Send + Sync {
         config: ProviderSessionConfig,
         sink: Arc<dyn ProviderEventSink>,
     ) -> Result<Arc<dyn ProviderSessionHandle>, String>;
+    /// Asked before a terminal agent starts; [`Self::open_session`] asks itself.
+    fn launch_guard(&self) -> super::launch_guard::LaunchGuard {
+        super::launch_guard::LaunchGuard::default()
+    }
 }
 
 impl ProviderBackend for ProviderExecutor {
@@ -208,6 +216,10 @@ impl ProviderBackend for ProviderExecutor {
         sink: Arc<dyn ProviderEventSink>,
     ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
         ProviderExecutor::open_session(self, config, sink)
+    }
+
+    fn launch_guard(&self) -> super::launch_guard::LaunchGuard {
+        ProviderExecutor::launch_guard(self)
     }
 }
 
@@ -295,6 +307,8 @@ struct LiveThreadSession {
     handoff_note: Option<String>,
     mcp_title: Option<String>,
     launch_instructions: Option<launch_instructions::LaunchInstructions>,
+    /// The latest turn that carried `launch_instructions`.
+    launch_instructions_turn: Option<String>,
     computer_use_access: Option<ComputerUseSessionAccess>,
     app_controls_access: Option<AppControlsSessionAccess>,
     crossagent_access: Option<CrossagentSessionAccess>,
@@ -332,6 +346,22 @@ struct LiveThreadSession {
 }
 
 impl LiveThreadSession {
+    /// The status that decides how a message is sent. A thread that only waits
+    /// for background work has no turn to steer, so the message starts one.
+    fn send_status(&self) -> ThreadStatus {
+        let waits_for_background = self.status == ThreadStatus::Working
+            && self.active_turn_id.is_none()
+            && self
+                .structured_handle
+                .as_ref()
+                .is_some_and(|handle| handle.reports_settled_status());
+        if waits_for_background {
+            ThreadStatus::Idle
+        } else {
+            self.status
+        }
+    }
+
     fn update_config(&mut self, config: &Value) {
         if config["computerUse"] != true || config["executionEnvironment"]["kind"] == "wsl" {
             self.computer_use_access = None;
@@ -498,6 +528,8 @@ struct SessionsState {
     /// runtime is retired.
     companions: HashMap<String, (ExecutionGeneration, Arc<TerminalCompanion>)>,
     controlled_executions: HashMap<String, ControlledExecution>,
+    /// Finished operations, oldest first.
+    retired_executions: VecDeque<String>,
     controlled_owners: HashMap<String, String>,
     reservations: HashMap<String, ExecutionReservation>,
     subagents: SubagentSubscriptionState,
@@ -619,6 +651,8 @@ struct ThreadSessionInner {
     runtime_routing: Mutex<()>,
     /// Threads already counted as new in this process.
     started_threads: Mutex<HashSet<String>>,
+    /// The crew each thread's lead was last told of.
+    crew_briefs: super::crossagent_crew::brief::CrewBriefs,
     runtime: Arc<runtime_events::RuntimePublisher>,
     backend: Arc<dyn ProviderBackend>,
     mcp: Mutex<Option<Arc<super::mcp::McpService>>>,
@@ -769,6 +803,7 @@ impl ThreadSessionService {
         backend: Arc<dyn ProviderBackend>,
     ) -> Self {
         let inner = Arc::new(ThreadSessionInner {
+            crew_briefs: Default::default(),
             runtime_routing: Mutex::new(()),
             started_threads: Mutex::new(HashSet::new()),
             runtime: runtime_events::RuntimePublisher::new(db.clone(), events.clone()),
@@ -1145,6 +1180,7 @@ impl ThreadSessionService {
             guard.retained_terminals.clear();
             companions = std::mem::take(&mut guard.companions);
             guard.controlled_executions.clear();
+            guard.retired_executions.clear();
             guard.controlled_owners.clear();
             guard.subagents.subscribed.clear();
             guard.subagents.viewers.clear();
@@ -1205,6 +1241,22 @@ impl ThreadSessionService {
             .sessions
             .get(thread_id)
             .map(LiveThreadSession::snapshot_json)
+    }
+
+    /// The option pickers each live session offers. The database does not
+    /// store them, so snapshot rows take them from here.
+    pub(crate) fn session_config_entries(&self) -> Map<String, Value> {
+        lock_unpoisoned(&self.inner.state)
+            .sessions
+            .values()
+            .filter_map(|session| {
+                let options = session.session_config_options.as_ref()?;
+                Some((
+                    session.thread_id.clone(),
+                    json!({ "agentKind": session.agent_kind, "options": options }),
+                ))
+            })
+            .collect()
     }
 
     fn get_thread_snapshots(&self) -> Value {

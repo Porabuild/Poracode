@@ -620,6 +620,15 @@ impl fmt::Display for CodexClientError {
     }
 }
 
+/// The app-server's own words, from a JSON-RPC error shown as text. Other
+/// errors are returned whole.
+pub fn server_error_text(error: &str) -> &str {
+    error
+        .strip_prefix("app-server JSON-RPC error ")
+        .and_then(|rest| rest.split_once(": "))
+        .map_or(error, |(_, message)| message)
+}
+
 impl std::error::Error for CodexClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -3009,6 +3018,17 @@ mod tests {
             }
             other => panic!("expected an unexpected-id rejection, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn server_error_text_is_what_the_app_server_said() {
+        let refused = CodexClientError::Rpc {
+            code: -32000,
+            message: "busy: try later".to_owned(),
+            data: None,
+        };
+        assert_eq!(server_error_text(&refused.to_string()), "busy: try later");
+        assert_eq!(server_error_text("session closed"), "session closed");
     }
 
     #[test]

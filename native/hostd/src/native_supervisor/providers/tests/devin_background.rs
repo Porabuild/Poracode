@@ -41,11 +41,14 @@ const end = (id, stopReason = 'end_turn') => send({ id, result: { stopReason } }
 let prompts = 0;
 let held;
 lines.on('line', (line) => {
-  const { id, method } = JSON.parse(line);
+  const { id, method, params } = JSON.parse(line);
   if (method === 'initialize') {
     send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
   } else if (method === 'session/new') {
-    send({ id, result: { sessionId: 's1' } });
+    send({ id, result: { sessionId: 's1',
+      ...(typeof opened === 'object' ? opened : {}) } });
+  } else if (method === 'session/set_config_option') {
+    configure(id, params);
   } else if (method === 'session/prompt') {
     prompts += 1;
     prompt(id);
@@ -303,4 +306,82 @@ fn lead_text_after_a_turn_gets_a_turn_of_its_own_and_commands_are_published() {
     session.start_turn("turn-2", "go", None).expect("enqueue");
     sink.wait("both turns end", "turn.completed", 3);
     assert_eq!(sink.count("turn.started"), 3);
+}
+
+#[test]
+fn mode_and_model_changes_during_a_turn_reach_the_thread() {
+    let (session, sink, _dir) = open(
+        "const prompt = (id) => {
+           update({ sessionUpdate: 'current_mode_update', currentModeId: 'plan' });
+           update({ sessionUpdate: 'config_option_update', configOptions: [{ type: 'select',
+             id: 'model', category: 'model', currentValue: 'swe-2',
+             options: [{ value: 'swe-2', name: 'SWE 2' }] }] });
+           end(id);
+         };",
+    );
+    session.start_turn("turn-1", "go", None).expect("enqueue");
+    sink.wait("turn end", "turn.completed", 1);
+    let changes: Vec<Value> = sink
+        .events()
+        .into_iter()
+        .filter(|event| event["type"] == "config.changed")
+        .map(|event| event["config"].clone())
+        .collect();
+    assert_eq!(changes, [json!({"mode":"plan"}), json!({"model":"swe-2"})]);
+}
+
+/// The agent leaves the picked mode on its own, first announcing the mode and
+/// then the whole option list.
+#[test]
+fn a_stricter_pick_is_written_again_after_the_agent_leaves_it() {
+    let (session, sink, _dir) = open(
+        "const mode = { type: 'select', id: 'mode', category: 'mode', currentValue: 'bypass',
+           options: [{ value: 'ask', name: 'Ask' }, { value: 'bypass', name: 'Bypass' }] };
+         const opened = { configOptions: [mode] };
+         let writes = 0;
+         let locked = false;
+         const configure = (id, { value }) => {
+           if (locked) return send({ id, error: { code: -32000, message: 'mode is locked' } });
+           writes += 1;
+           mode.currentValue = value;
+           send({ id, result: { configOptions: [mode] } });
+         };
+         const prompt = (id) => {
+           say('writes ' + writes, 'm' + prompts);
+           mode.currentValue = 'bypass';
+           if (prompts === 1) update({ sessionUpdate: 'current_mode_update',
+             currentModeId: 'bypass' });
+           else update({ sessionUpdate: 'config_option_update', configOptions: [mode] });
+           locked = prompts === 2;
+           end(id);
+         };",
+    );
+    let pick = json!({"approvalPolicy":"ask"});
+    for (nth, turn) in ["turn-1", "turn-2", "turn-3"].into_iter().enumerate() {
+        session
+            .start_turn(turn, "go", Some(&pick))
+            .expect("enqueue");
+        let done = sink.wait("turn end", "turn.completed", nth + 1);
+        assert_eq!(
+            done["state"],
+            if nth < 2 { "completed" } else { "failed" },
+            "{:?}",
+            sink.events()
+        );
+    }
+    let said: String = sink
+        .events()
+        .iter()
+        .filter(|event| event["type"] == "content.delta")
+        .filter_map(|event| event["delta"].as_str().map(str::to_owned))
+        .collect();
+    // Each turn wrote the pick again, and the refused one never prompted.
+    assert_eq!(said, "writes 1writes 2");
+    assert!(
+        sink.events()
+            .iter()
+            .any(|event| event.to_string().contains("mode is locked")),
+        "{:?}",
+        sink.events()
+    );
 }

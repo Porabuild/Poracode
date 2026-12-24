@@ -977,6 +977,7 @@ msgstr "+{0}"
 msgid "+{0} more"
 msgstr "+{0}개 더"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 #: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
@@ -1829,8 +1830,8 @@ msgstr "턴이 끝난 뒤 (90초)"
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "Agent"
 msgstr "에이전트"
@@ -2799,6 +2800,7 @@ msgid "Background process restarted"
 msgstr "백그라운드 프로세스가 다시 시작되었습니다."
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 msgid "Background task"
 msgstr "백그라운드 작업"
 
@@ -4551,6 +4553,7 @@ msgid "Combine with {name} ({machines})"
 msgstr "{name}와(과) 합치기 ({machines})"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Command"
 msgstr "명령"
@@ -5182,6 +5185,7 @@ msgstr "쿠키"
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
 #: src/renderer/components/thread/CopyValueButton.tsx
+#: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/RendererCrashScreen.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
@@ -10142,6 +10146,7 @@ msgstr "설치됨, 꺼짐"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Installing"
 msgstr "설치 중"
@@ -10443,7 +10448,7 @@ msgstr "마지막 연결: 알 수 없음"
 msgid "Last evaluation:"
 msgstr "마지막 평가:"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/TaskElapsed.tsx
 msgid "Last progress {elapsed} ago"
 msgstr "마지막 진행 보고: {elapsed} 전"
 
@@ -11278,6 +11283,7 @@ msgid "Mark as viewed"
 msgstr "확인함으로 표시"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "완료로 표시"
@@ -11940,7 +11946,7 @@ msgstr "모드"
 msgid "Modified"
 msgstr "수정됨"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 msgid "Monitor"
 msgstr "모니터"
 
@@ -13248,6 +13254,7 @@ msgstr "아직 {unlinkedNames}와(과) 공유되지 않습니다. 프로젝트 �
 
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageTooltipBody.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Not signed in"
 msgstr "로그인되지 않음"
 
@@ -13536,7 +13543,6 @@ msgstr "이 풀 리퀘스트에서 자신이 작성한 댓글만 편집할 수 �
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
-#: src/renderer/notifications.ts
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -14062,7 +14068,7 @@ msgstr "조직(선택 사항)"
 
 #: src/renderer/components/plugins/pluginCategories.ts
 #: src/renderer/components/plugins/PluginMarketplace.tsx
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredCustomValues.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
@@ -17381,11 +17387,12 @@ msgstr "실행 중"
 msgid "Running"
 msgstr "실행 중"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadBackgroundTaskIndicator.tsx
 msgid "Running background tasks: {count}"
 msgstr "실행 중인 백그라운드 작업: {count}"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/TaskElapsed.tsx
 msgid "Running for {elapsed}"
 msgstr "{elapsed} 동안 실행 중"
 
@@ -21822,7 +21829,7 @@ msgstr "진행 중인 원격 요청이 너무 많습니다. 잠시 후 다시 �
 msgid "Too many visuals in this message. Showing source only."
 msgstr "이 메시지에 시각화가 너무 많습니다. 소스만 표시합니다."
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 msgid "Tool"
 msgstr "도구"
 
@@ -22282,11 +22289,8 @@ msgid "Unable to update {0} hooks."
 msgstr "{0} 후크를 업데이트할 수 없습니다."
 
 #. placeholder {0}: agent.label
-#. placeholder {0}: agentStatus.label
 #. placeholder {1}: detail.slice(0, 240)
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
-#: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
-#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 msgid "Unable to update {0}: {1}"
 msgstr "{0}을(를) 업데이트할 수 없습니다: {1}"
 
@@ -22309,10 +22313,14 @@ msgstr "{agentLabel}({envName})을 업데이트할 수 없습니다: {detailText
 msgid "Unable to update {agentLabel} ({envName})."
 msgstr "{agentLabel}({envName})을 업데이트할 수 없습니다."
 
+#: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to update {agentLabel}: {detailText}"
 msgstr "{agentLabel}을(를) 업데이트할 수 없습니다: {detailText}"
 
+#: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to update {agentLabel}."
@@ -22498,6 +22506,7 @@ msgid "Unload Thread"
 msgstr "스레드 언로드"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "완료 표시 해제"
@@ -22793,6 +22802,7 @@ msgstr "업데이트됨 {formattedUpdatedAt}"
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating"
 msgstr "업데이트 중"
@@ -23699,8 +23709,8 @@ msgstr "Chrome에 이미 열려 있는 페이지와 로그인 세션으로 작�
 msgid "Worked for {elapsed}"
 msgstr "{elapsed} 동안 작업함"
 
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Workflow"
 msgstr "워크플로"
 

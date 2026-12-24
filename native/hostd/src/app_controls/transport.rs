@@ -1,6 +1,8 @@
 //! The MCP HTTP endpoint.
 
 use super::*;
+use crate::computer_use::tools::publish_tool_input_schema;
+use crate::native_supervisor::crossagent_mcp::keepalive;
 
 /// The rules an agent has before it loads any skill or calls any tool.
 const APP_CONTROLS_INSTRUCTIONS: &str = concat!(
@@ -49,6 +51,33 @@ impl McpHttpResponse {
             body: Vec::new(),
         }
     }
+}
+
+/// DNS-rebinding defense: a rebinding page reaches this host under its own DNS
+/// name, so only `localhost` and address literals are answered. A port, when
+/// present, must be `bound_port` where the listener knows it.
+fn host_header_allowed(headers: &[(String, String)], bound_port: Option<u16>) -> bool {
+    let Some(raw) = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("host"))
+        .map(|(_, value)| value.trim())
+    else {
+        return false;
+    };
+    if raw.contains(['/', '@', '?', '#']) {
+        return false;
+    }
+    let Some((name, port)) = crate::managed_routes::authority_host(raw) else {
+        return false;
+    };
+    if port.is_some_and(|port| bound_port.is_some_and(|bound| port != bound)) {
+        return false;
+    }
+    name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok()
+}
+
+fn forbidden_host_response() -> McpHttpResponse {
+    McpHttpResponse::json(403, json!({ "error": "forbidden host" }), Vec::new())
 }
 
 pub(super) fn serve_mcp_connection(
@@ -142,8 +171,26 @@ pub(super) fn serve_mcp_connection(
         && stream
             .local_addr()
             .is_ok_and(|addr| addr.ip() == Ipv4Addr::LOCALHOST);
-    let resp = server
-        .handle_http_request_with_scope(&method, &path, &raw_query, &headers, &body, loopback);
+    let bound_port = stream.local_addr().ok().map(|addr| addr.port());
+    let handle = || {
+        server.handle_http_request_with_scope(&method, &path, &raw_query, &headers, &body, loopback)
+    };
+    let resp = if !host_header_allowed(&headers, bound_port) {
+        forbidden_host_response()
+    } else if path == "/mcp" && method == "POST" && keepalive::awaits_tool_result(&body) {
+        let session = headers
+            .iter()
+            .find(|(name, _)| name == "mcp-session-id")
+            .map(|(_, value)| value.as_str());
+        let (resp, started) = keepalive::hold(&mut stream, session, keepalive::INTERVAL, handle);
+        if started {
+            let _ = keepalive::finish(&mut stream, &resp.body);
+            return;
+        }
+        resp
+    } else {
+        handle()
+    };
     let reason = match resp.status {
         200 => "OK",
         202 => "Accepted",
@@ -152,6 +199,7 @@ pub(super) fn serve_mcp_connection(
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         _ => "Internal Server Error",
@@ -226,6 +274,10 @@ impl AppControlsMcpServer {
                 json!({ "error": "MCP ingress is shutting down." }),
                 Vec::new(),
             );
+        }
+        // The port is checked by the listener, which knows its own.
+        if !host_header_allowed(headers, None) {
+            return forbidden_host_response();
         }
         if path == super::hooks::HOOK_PATH && allow_scope {
             return self.handle_hook_event(method, headers, body);
@@ -361,7 +413,13 @@ impl AppControlsMcpServer {
             }
             "notifications/initialized" | "initialized" => return None,
             "ping" => json!({}),
-            "tools/list" => crossagent_mcp::tools_list(&identity.disabled_tools),
+            "tools/list" => {
+                let mut list = crossagent_mcp::tools_list(&identity.disabled_tools);
+                for tool in list["tools"].as_array_mut().into_iter().flatten() {
+                    tool["inputSchema"] = publish_tool_input_schema(&tool["inputSchema"]);
+                }
+                list
+            }
             "tools/call" => {
                 let params = &message["params"];
                 let name = params["name"].as_str().unwrap_or("");
@@ -485,7 +543,7 @@ impl AppControlsMcpServer {
                         json!({
                             "name": spec.name,
                             "description": spec.description,
-                            "inputSchema": spec.input_schema,
+                            "inputSchema": publish_tool_input_schema(&spec.input_schema),
                             "annotations": super::annotations::annotations(spec.name, spec.read_only),
                         })
                     })

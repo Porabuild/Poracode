@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde_json::{Value, json};
 
 use super::attach::env_references;
@@ -25,7 +27,10 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     status: TerminalStatus {
         rules: STATUS,
         osc: Some(osc_status),
+        screen_config: Some(screen_config),
         announce_iterm2: true,
+        // No Copilot hook ends a turn, so the terminal has to.
+        heeded_when_hooked: |_| true,
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
@@ -150,6 +155,92 @@ fn attach(mut launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> 
     Ok((args, env))
 }
 
+/// The notice after a `/model` switch.
+static SWITCHED: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^\s*[●•]\s*Model changed to:\s*(.+?)\s*$").ok());
+/// The line above the composer: `<path> [<branch>]    <model> (<effort>)`.
+static PROJECT_ROW: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?:~[/\\]|/|[A-Z]:).+\[[^\]]*\]\s{2,}(.+?)\s*$").ok());
+static NOTE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\s*\(([^)]*)\)").ok());
+static FOOTER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)shift\+tab\s+switch mode|Type @ to mention files, # for issues/PRs").ok()
+});
+static PLAN: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?i)\bplan mode\b").ok());
+
+/// Follows a model, effort or plan switch made inside the CLI. Screen text can
+/// only narrow what the agent may do: it enters plan mode, and never leaves it
+/// or changes the approval policy.
+fn screen_config(screen: &str, capabilities: &Value, config: &Value) -> Option<Value> {
+    let lines: Vec<&str> = screen
+        .split(['\r', '\n'])
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let mut next = config.as_object()?.clone();
+
+    let shown = |pattern: &Option<Regex>| {
+        let pattern = pattern.as_ref()?;
+        lines
+            .iter()
+            .rev()
+            .find_map(|line| Some(pattern.captures(line)?.get(1)?.as_str()))
+    };
+    if let Some(row) = shown(&SWITCHED).or_else(|| shown(&PROJECT_ROW))
+        && let Some((model, effort)) = named_model(row, capabilities)
+    {
+        let efforts = capabilities["modelEfforts"][&model]
+            .as_array()
+            .or_else(|| capabilities["efforts"].as_array())
+            .map_or(&[][..], Vec::as_slice);
+        if config["model"] != model.as_str() {
+            next.insert("model".to_owned(), json!(model));
+            if efforts.is_empty() {
+                next.remove("effort");
+            }
+        }
+        if let Some(effort) = effort.filter(|effort| efforts.iter().any(|known| known == effort)) {
+            next.insert("effort".to_owned(), json!(effort));
+        }
+    }
+
+    // Only the rows that close the screen; higher ones are conversation.
+    let closing = &lines[lines.len().saturating_sub(6)..];
+    let matches = |pattern: &Option<Regex>| {
+        pattern
+            .as_ref()
+            .is_some_and(|pattern| closing.iter().any(|line| pattern.is_match(line)))
+    };
+    if matches(&FOOTER) && matches(&PLAN) {
+        next.insert("mode".to_owned(), json!("plan"));
+    }
+
+    let next = Value::Object(next);
+    (next != *config).then_some(next)
+}
+
+/// The catalog model a row names, with its effort. A row the `/model` picker
+/// drew over names none.
+fn named_model(row: &str, capabilities: &Value) -> Option<(String, Option<String>)> {
+    let note = NOTE.as_ref()?;
+    let effort = note
+        .captures_iter(row)
+        .last()
+        .map(|found| found[1].to_ascii_lowercase())
+        .filter(|effort| ["low", "medium", "high", "xhigh"].contains(&effort.as_str()));
+    // Other notes, like a price multiplier, are not part of the name.
+    let name = note.replace_all(row, "");
+    let name = name.trim();
+    if !is_model_name(name) {
+        return None;
+    }
+    let model = capabilities["models"].as_array()?.iter().find(|model| {
+        [&model["id"], &model["label"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .any(|known| known.eq_ignore_ascii_case(name))
+    })?;
+    Some((model["id"].as_str()?.to_owned(), effort))
+}
+
 const STATUS: &[StatusRule] = &[
     approval(
         "copilot-needs-approval",
@@ -195,5 +286,58 @@ fn osc_status(event: &Value) -> Option<TerminalState> {
         Some("command-pre-exec") => Some(WORKING),
         Some("command-finished") => Some(IDLE),
         _ => iterm2_progress(event),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn capabilities() -> Value {
+        json!({
+            "models": [
+                {"id": "gpt-5.4", "label": "GPT-5.4"},
+                {"id": "claude-opus-4.6", "label": "Claude Opus 4.6"},
+            ],
+            "modelEfforts": {"gpt-5.4": ["medium", "xhigh"], "claude-opus-4.6": []},
+        })
+    }
+
+    fn synced(screen: &str, config: Value) -> Option<Value> {
+        screen_config(screen, &capabilities(), &config)
+    }
+
+    #[test]
+    fn a_switch_inside_the_cli_reaches_the_thread() {
+        let config = json!({"model": "claude-opus-4.6", "approvalPolicy": "default"});
+        assert_eq!(
+            synced(
+                "~/work/app [dev]          GPT-5.4 (3x) (xhigh)",
+                config.clone()
+            ),
+            Some(json!({"model": "gpt-5.4", "effort": "xhigh", "approvalPolicy": "default"}))
+        );
+        assert_eq!(
+            synced(
+                "● Model changed to: claude-opus-4.6 (medium)",
+                json!({"model": "gpt-5.4", "effort": "medium"})
+            ),
+            Some(json!({"model": "claude-opus-4.6"}))
+        );
+        assert_eq!(synced("C:\\app [main]    ❯ GPT-5.4", config.clone()), None);
+        assert_eq!(synced("~/app [main]    Unlisted 9", config), None);
+    }
+
+    #[test]
+    fn the_screen_enters_plan_mode_and_never_widens_access() {
+        let footer = "shift+tab switch mode";
+        assert_eq!(
+            synced(&format!("plan mode\n{footer}"), json!({})),
+            Some(json!({"mode": "plan"}))
+        );
+        // Words in the conversation, away from the footer.
+        assert_eq!(synced("try plan mode\nsure", json!({})), None);
+        let planning = json!({"mode": "plan", "approvalPolicy": "default"});
+        assert_eq!(synced(&format!("autopilot\n{footer}"), planning), None);
     }
 }

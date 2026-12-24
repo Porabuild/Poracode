@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::durable::thread_titles::UntitledThread;
+use crate::native_supervisor::providers::runtime_selection;
 use crate::thread_title;
 
 pub(super) fn handle_thread_start_existing(
@@ -18,7 +19,9 @@ pub(super) fn handle_thread_start_existing(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Err(resp) = super::super::require_runtime_route(Some(&body), versioned) {
+    if let Err(resp) = super::super::require_runtime_route(Some(&body), versioned)
+        .and_then(|()| super::super::require_config_model(&body, false))
+    {
         return resp;
     }
     if super::super::has_untrusted_launch_overrides("startThread", &body) {
@@ -84,15 +87,63 @@ pub(super) fn handle_thread_start_existing(
         };
         return switch_provider(ctx, &receipt, &body, Value::clone);
     }
-    run_receipted_supervisor_call(
-        db,
-        ctx,
-        cmd_id.as_deref(),
+    let selection = match resolve_runtime(db, thread_id, &body, false) {
+        Ok(selection) => selection,
+        Err(resp) => return resp,
+    };
+    // The receipt keeps the request as sent; the launch takes the saved session
+    // and runtime.
+    let mut launch = body.clone();
+    for key in ["agentKind", "config", "presentationMode", "sessionRef"] {
+        if !selection[key].is_null() {
+            launch[key] = selection[key].clone();
+        }
+    }
+    let receipt = match CommandReceipt::claim(
+        cmd_id.as_deref().map(|id| (db, id)),
         req.path,
         session,
-        "startThread",
-        body,
+        &body,
+    ) {
+        Ok(receipt) => receipt,
+        Err(resp) => return resp,
+    };
+    run_claimed_supervisor_call(ctx, &receipt, "startThread", launch)
+}
+
+fn selection_refused(refusal: &runtime_selection::Refusal) -> V3Response {
+    V3Response::error(
+        if refusal.owner_changed { 409 } else { 400 },
+        "unsupported_runtime_selection",
+        refusal.message,
     )
+}
+
+/// What the saved thread lets `draft` start with, or why it cannot.
+fn resolve_runtime(
+    db: &crate::db::EmbeddedDb,
+    thread_id: &str,
+    draft: &Value,
+    provider_switch: bool,
+) -> Result<Value, V3Response> {
+    let saved = db
+        .execute_op("read_thread", &json!({ "id": thread_id }))
+        .map_err(|e| V3Response::error(500, "database_error", &e.message))?;
+    runtime_selection::resolve_start(draft, &saved, provider_switch)
+        .map_err(|refusal| selection_refused(&refusal))
+}
+
+/// Refuses a `start` command before it records anything or prepares a checkout.
+pub(super) fn refuse_unsupported_start(
+    db: &crate::db::EmbeddedDb,
+    thread_id: &str,
+    body: &Value,
+) -> Result<(), V3Response> {
+    let mut draft = body.clone();
+    if let Some(draft) = draft.as_object_mut() {
+        draft.remove("sessionRef");
+    }
+    resolve_runtime(db, thread_id, &draft, false).map(drop)
 }
 
 /// Runs the `providerSwitch` form of a thread start for both start routes.
@@ -107,6 +158,12 @@ pub(crate) fn switch_provider(
         Ok(db) => db,
         Err(resp) => return resp,
     };
+    if let Some(thread_id) = payload["threadId"].as_str()
+        && let Err(resp) = resolve_runtime(db, thread_id, payload, true)
+    {
+        receipt.fail();
+        return resp;
+    }
     match with_thread_commands(ctx, db, |commands| commands.switch_provider(payload)) {
         Ok(started) => {
             let reply = reply(&started);
@@ -169,6 +226,9 @@ pub(crate) fn build_reopen_launch_payload(
                 "The selected runtime does not match the saved thread. Start a new thread to select a runtime.",
             ));
         }
+    }
+    if let Some(refusal) = runtime_selection::launch_refusal(&persisted) {
+        return Err(selection_refused(&refusal));
     }
     let Some(project_id) = persisted.get("projectId").and_then(Value::as_str) else {
         return Err(V3Response::error(
@@ -286,8 +346,26 @@ pub(super) fn persist_and_prepare_thread_start(
         value => value.clone(),
     };
     let or = |value: Value, default: Value| if value.is_null() { default } else { value };
-    let agent_kind = or(first("agentKind"), json!("claude"));
-    let mode = or(first("presentationMode"), json!("terminal"));
+    let chosen_kind = or(first("agentKind"), json!("claude"));
+    let mut chosen_config = or(first("config"), json!({}));
+    if saved["agentKind"] == chosen_kind {
+        // Older clients omit these choices. They belong to the thread.
+        for key in crate::thread_commands::RETAINED_CONFIG {
+            if chosen_config.get(key).is_none() && !saved["config"][key].is_null() {
+                chosen_config[key] = saved["config"][key].clone();
+            }
+        }
+    }
+    let mut draft = json!({ "agentKind": chosen_kind, "config": chosen_config });
+    let chosen_mode = first("presentationMode");
+    if !chosen_mode.is_null() {
+        draft["presentationMode"] = chosen_mode;
+    }
+    let selection = runtime_selection::resolve_start(&draft, &saved, false)
+        .map_err(|refusal| selection_refused(&refusal))?;
+    let agent_kind = selection["agentKind"].clone();
+    let config = selection["config"].clone();
+    let mode = or(selection["presentationMode"].clone(), json!("terminal"));
     // A caller that sends no title for a new thread expects the host to name it.
     let untitled = first("title").is_null();
     let title = if untitled {
@@ -295,15 +373,6 @@ pub(super) fn persist_and_prepare_thread_start(
     } else {
         first("title")
     };
-    let mut config = or(first("config"), json!({}));
-    if saved["agentKind"] == agent_kind {
-        // Older clients omit these choices. They belong to the thread.
-        for key in crate::thread_commands::RETAINED_CONFIG {
-            if config.get(key).is_none() && !saved["config"][key].is_null() {
-                config[key] = saved["config"][key].clone();
-            }
-        }
-    }
 
     let now = now_iso();
     let mut thread = json!({

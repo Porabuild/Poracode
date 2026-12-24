@@ -333,6 +333,9 @@ pub enum StartMode {
     #[default]
     Pty,
     Pipe,
+    /// `pipe` with stderr joined to stdout, for commands whose diagnostics
+    /// are part of their output. Advertised through `pipe-stderr-merge-v1`.
+    PipeMerged,
 }
 
 #[derive(Debug)]

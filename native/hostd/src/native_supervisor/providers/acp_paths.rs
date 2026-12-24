@@ -49,8 +49,9 @@ pub(super) struct AcpWorkspace<'a> {
     /// The folder the agent works in, as the agent names it.
     pub(super) root: &'a str,
     pub(super) wsl: Option<&'a WslTarget>,
-    /// Home-relative folders the provider keeps its own state in.
-    pub(super) agent_dirs: &'a [&'a str],
+    /// Folders the provider keeps its own state in: relative to a user's home,
+    /// or absolute for a profile's own.
+    pub(super) agent_dirs: &'a [String],
 }
 
 /// An absolute path split into its anchor and its folded segments.
@@ -291,7 +292,7 @@ impl AcpWorkspace<'_> {
                     AcpAccess::Read => SKILL_DIRS,
                     _ => &[],
                 };
-                for dir in skills.iter().chain(self.agent_dirs) {
+                for dir in skills {
                     let Some(length) = path.home_folder(dir) else {
                         continue;
                     };
@@ -299,8 +300,19 @@ impl AcpWorkspace<'_> {
                     roots.push(path.prefix(length));
                     // Skill imports link each entry to its source; links
                     // nested in an entry still have to stay inside it.
-                    if skills.contains(dir) {
-                        roots.push(path.prefix(length + 1));
+                    roots.push(path.prefix(length + 1));
+                }
+                for dir in self.agent_dirs {
+                    let length = if windows_absolute(dir) || dir.starts_with('/') {
+                        let folder = self.lexical(dir);
+                        (folder.contains(&path) && path.parts.len() > folder.parts.len())
+                            .then_some(folder.parts.len())
+                    } else {
+                        path.home_folder(dir)
+                    };
+                    if let Some(length) = length {
+                        excepted = true;
+                        roots.push(path.prefix(length));
                     }
                 }
             }

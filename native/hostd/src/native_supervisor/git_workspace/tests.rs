@@ -1271,7 +1271,7 @@ fn watcher_routes_nested_and_shared_paths_until_last_unwatch() {
     }
     let mut actor = WatcherActor::new(
         Arc::new(EventBus::new()),
-        notify::recommended_watcher(|_| {}).unwrap(),
+        TreeWatcher::start(|_| {}).unwrap(),
     );
     let parent = WatchTargetKey::Project("parent".into());
     let child = WatchTargetKey::Project("child".into());
@@ -1335,7 +1335,7 @@ fn watcher_rescan_refreshes_git_paths_without_losing_pending_changes() {
     fs::write(root.join(".git"), format!("gitdir: {}", old_git.display())).unwrap();
     let mut actor = WatcherActor::new(
         Arc::new(EventBus::new()),
-        notify::recommended_watcher(|_| {}).unwrap(),
+        TreeWatcher::start(|_| {}).unwrap(),
     );
     let key = WatchTargetKey::Project("project".into());
     actor.insert_target(key.clone(), "project".into(), None, &root);
@@ -1363,7 +1363,7 @@ fn watcher_repeated_project_watch_preserves_pending_changes() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("repo");
     fs::create_dir(&root).unwrap();
-    let watcher = notify::recommended_watcher(|_| {}).unwrap();
+    let watcher = TreeWatcher::start(|_| {}).unwrap();
     let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
     let key = WatchTargetKey::Project("project".into());
     actor.insert_target(key.clone(), "project".into(), None, &root);
@@ -1390,7 +1390,7 @@ fn git_index_event_refreshes_search_for_force_added_files() {
     fs::write(repo.join(".gitignore"), "hidden.txt\n").unwrap();
     fs::write(repo.join("hidden.txt"), "hidden").unwrap();
     let (svc, bus) = make_service(tmp.path());
-    let mut actor = WatcherActor::new(bus, notify::recommended_watcher(|_| {}).unwrap());
+    let mut actor = WatcherActor::new(bus, TreeWatcher::start(|_| {}).unwrap());
     let (ack, _armed) = mpsc::sync_channel(1);
     actor.handle_command(WatcherCommand::WatchProject {
         project_id: "project".into(),
@@ -1434,7 +1434,7 @@ fn git_index_event_refreshes_search_for_force_added_files() {
 #[test]
 fn watcher_flush_only_visits_pending_targets() {
     let tmp = TempDir::new().unwrap();
-    let watcher = notify::recommended_watcher(|_| {}).unwrap();
+    let watcher = TreeWatcher::start(|_| {}).unwrap();
     let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
     let mut changed = PathBuf::new();
     let mut changed_key = None;
@@ -1485,7 +1485,7 @@ fn watcher_flush_only_visits_pending_targets() {
 fn watcher_event_routing_microbenchmark() {
     let tmp = TempDir::new().unwrap();
     let base = strip_windows_verbatim(&fs::canonicalize(tmp.path()).unwrap());
-    let watcher = notify::recommended_watcher(|_| {}).unwrap();
+    let watcher = TreeWatcher::start(|_| {}).unwrap();
     let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
     let search = SearchCaches::new();
     let mut ignored = Vec::new();
@@ -1538,6 +1538,65 @@ fn watcher_event_routing_microbenchmark() {
 }
 
 #[test]
+fn watcher_reports_a_worktree_inside_a_folder_its_project_ignores() {
+    let tmp = TempDir::new().unwrap();
+    let base = strip_windows_verbatim(&fs::canonicalize(tmp.path()).unwrap());
+    let project = base.join("repo");
+    let worktree = project.join(".poracode/worktrees/topic");
+    fs::create_dir_all(&worktree).unwrap();
+    fs::create_dir_all(project.join("node_modules/pkg")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let watcher = TreeWatcher::start(move |event| {
+        let _ = tx.send(event);
+    })
+    .unwrap();
+    let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+    actor.insert_target(
+        WatchTargetKey::Project("project".into()),
+        "project".into(),
+        None,
+        &project,
+    );
+    actor.insert_target(
+        WatchTargetKey::Project("topic".into()),
+        "topic".into(),
+        None,
+        &worktree,
+    );
+    assert!(actor.sync_paths());
+
+    fs::write(project.join("node_modules/pkg/index.js"), "ignored").unwrap();
+    let deadline = Instant::now() + HANG_GUARD;
+    let mut handle_until = |path: &Path| {
+        loop {
+            let event: Event = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap()
+                .unwrap();
+            assert!(!event.paths.iter().any(|path| path.ends_with("index.js")));
+            let found = event.paths.iter().any(|seen| seen == path);
+            actor.handle_event(event);
+            if found {
+                break;
+            }
+        }
+    };
+    let folder = worktree.join("src");
+    fs::create_dir(&folder).unwrap();
+    handle_until(&folder);
+    let file = folder.join("main.rs");
+    fs::write(&file, "changed").unwrap();
+    handle_until(&file);
+
+    let pending = |name: &str| {
+        !actor.targets[&WatchTargetKey::Project(name.into())]
+            .pending
+            .is_empty()
+    };
+    assert!(pending("topic"));
+}
+
+#[test]
 fn watcher_batch_worktrees_promote_and_demote_roots() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("repo");
@@ -1545,7 +1604,7 @@ fn watcher_batch_worktrees_promote_and_demote_roots() {
     fs::create_dir_all(&child).unwrap();
     let root = strip_windows_verbatim(&fs::canonicalize(root).unwrap());
     let child = strip_windows_verbatim(&fs::canonicalize(child).unwrap());
-    let watcher = notify::recommended_watcher(|_| {}).unwrap();
+    let watcher = TreeWatcher::start(|_| {}).unwrap();
     let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
     let parent_key = WatchTargetKey::Project("parent".into());
     actor.insert_target(parent_key.clone(), "parent".into(), None, &root);
@@ -1802,7 +1861,7 @@ fn watcher_reattaches_recreated_root_and_releases_it() {
     fs::create_dir(&root).unwrap();
     let root = fs::canonicalize(root).unwrap();
     let (tx, rx) = mpsc::channel();
-    let watcher = notify::recommended_watcher(move |event| {
+    let watcher = TreeWatcher::start(move |event| {
         let _ = tx.send(event);
     })
     .unwrap();
@@ -1851,7 +1910,7 @@ fn watcher_reattaches_recreated_root_and_releases_it() {
 fn watcher_retries_failed_registration_only_while_referenced() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("missing");
-    let watcher = notify::recommended_watcher(|_| {}).unwrap();
+    let watcher = TreeWatcher::start(|_| {}).unwrap();
     let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
     let key = WatchTargetKey::Project("missing".into());
     actor.add_path(&root, &key);
@@ -1873,7 +1932,7 @@ fn a_watch_armed_after_its_caller_gave_up_reports_the_checkout() {
     let tmp = TempDir::new().unwrap();
     init_git_repo(tmp.path());
     for caller_waits in [true, false] {
-        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let watcher = TreeWatcher::start(|_| {}).unwrap();
         let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
         let (ack, armed) = mpsc::sync_channel(1);
         let armed = caller_waits.then_some(armed);
@@ -1895,7 +1954,7 @@ fn watcher_rescans_recovered_roots_even_while_another_root_is_missing() {
     fs::create_dir(&root).unwrap();
     let root = strip_windows_verbatim(&fs::canonicalize(root).unwrap());
     let missing = tmp.path().join("missing");
-    let watcher = notify::recommended_watcher(|_| {}).unwrap();
+    let watcher = TreeWatcher::start(|_| {}).unwrap();
     let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
     let key = WatchTargetKey::Project("project".into());
     actor.insert_target(key.clone(), "project".into(), None, &root);
@@ -2128,12 +2187,13 @@ fn watcher_ignores_noisy_paths_and_emits_nothing_when_idle() {
     #[cfg(target_os = "macos")]
     let sync_events = {
         let (tx, rx) = mpsc::channel();
+        use notify::Watcher as _;
         let mut fence = notify::recommended_watcher(move |event: notify::Result<Event>| {
             let _ = tx.send(event);
         })
         .unwrap();
         fence
-            .watch(tmp.path(), RecursiveMode::NonRecursive)
+            .watch(tmp.path(), notify::RecursiveMode::NonRecursive)
             .unwrap();
         let parent = tmp.path();
         move |marker: &str| {
@@ -3229,4 +3289,150 @@ fn a_project_snapshot_reports_pull_request_availability_from_the_remote() {
     assert!(added.success());
     // Needs no `gh`.
     assert_eq!(available(), json!(true));
+}
+
+#[test]
+fn a_background_fetch_failure_carries_no_credential_to_the_log_or_the_status() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let added = Command::new("git")
+        .args(["remote", "add", "origin", "./missing?token=SECRET123"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let (svc, _) = make_service(tmp.path());
+
+    let error = svc
+        .handle_git_fetch(&json!({
+            "projectLocation": posix_loc(&repo),
+            "remote": "origin",
+            "background": true,
+        }))
+        .unwrap_err();
+
+    assert!(error.contains("<redacted>"), "{error}");
+    assert!(!error.contains("SECRET123"), "{error}");
+    let problems = svc.fetch_problems.lock().unwrap();
+    let message = &problems.values().next().unwrap().message;
+    assert!(message.starts_with("fatal:"), "{message}");
+    assert!(!message.contains("SECRET123"), "{message}");
+}
+
+#[test]
+fn git_on_an_untrusted_repository_uses_no_user_configuration_hooks_or_local_transport() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let marker = tmp.path().join("hook-ran");
+    let hook = repo.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = format!(
+        "#!/bin/sh\ntouch '{}'\n",
+        marker.to_string_lossy().replace('\\', "/")
+    );
+    fs::write(&hook, script).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    super::exec_git_untrusted(&repo, &["checkout", "-q", "-b", "other"]).unwrap();
+    assert!(!marker.exists(), "a repository hook ran");
+
+    let settings = super::exec_git_untrusted(&repo, &["config", "--list", "--show-scope"]).unwrap();
+    assert!(
+        settings
+            .lines()
+            .all(|line| line.starts_with("local\t") || line.starts_with("command\t")),
+        "user or system configuration was read"
+    );
+
+    let source = url::Url::from_directory_path(&repo).unwrap().to_string();
+    let target = tmp.path().join("clone");
+    let refused = super::exec_git_untrusted(
+        tmp.path(),
+        &["clone", "-q", "--", &source, &target.to_string_lossy()],
+    )
+    .unwrap_err();
+    assert!(refused.contains("not allowed"), "{refused}");
+}
+
+/// Clients translate a host refusal only when it is exactly a catalog string.
+#[test]
+fn a_refused_pull_and_merge_speak_the_message_catalog() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    fs::write(repo.join("README.md"), "local edit\n").unwrap();
+    let (svc, _) = make_service(tmp.path());
+
+    let reply = svc
+        .dispatch(
+            "gitPullFromSource",
+            &json!({ "worktreeLocation": posix_loc(&repo), "sourceBranch": "main" }),
+        )
+        .unwrap();
+
+    assert_eq!(
+        reply["error"],
+        "Local changes need to be stashed before pulling from main"
+    );
+    let catalog = include_str!("../../../../../src/shared/messages.ts");
+    for message in [
+        "Local changes need to be stashed before pulling from {branch}",
+        "Pull did not complete. Your local changes remain in a Poracode stash.",
+        "Re-applying local changes has conflicts",
+        "Merge has conflicts",
+        "Experiment candidate no longer descends from its frozen base commit",
+        "Experiment judge returned an invalid response shape",
+        "This project has no supported source-host remote.",
+        "A review or comment body is required.",
+    ] {
+        assert!(catalog.contains(message), "{message}");
+    }
+}
+
+#[test]
+fn a_failed_fetch_warns_every_worktree_tracking_that_remote() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    let git = |args: &[&str]| {
+        let run = Command::new("git").args(args).current_dir(&repo).output();
+        assert!(run.expect("run git").status.success(), "git {args:?}");
+    };
+    let linked = tmp.path().join("linked");
+    git(&["worktree", "add", "-b", "topic", &linked.to_string_lossy()]);
+    let missing = tmp.path().join("missing").to_string_lossy().into_owned();
+    git(&["remote", "add", "origin", &missing]);
+    let (svc, _) = make_service(tmp.path());
+    let location = |path: &Path| ProjectLocation::deserialize(posix_loc(path)).unwrap();
+    let warned = |path: &Path, tracking: &str| {
+        let mut status = non_repo_status();
+        status.is_repo = true;
+        status.tracking = tracking.to_owned();
+        svc.attach_fetch_problem(&location(path), &mut status);
+        status.remote_fetch_problem.map(|problem| problem.remote)
+    };
+
+    svc.handle_git_fetch(&json!({ "projectLocation": posix_loc(&repo) }))
+        .expect_err("the remote does not exist");
+
+    assert_eq!(warned(&linked, "origin/main").as_deref(), Some("origin"));
+    assert_eq!(warned(&linked, "").as_deref(), Some("origin"));
+    // Another remote's failure says nothing about this branch.
+    assert_eq!(warned(&linked, "upstream/main"), None);
+    svc.record_fetch_problem(
+        &location(&repo),
+        "upstream",
+        "git_admission_wait_timeout: busy",
+    );
+    assert_eq!(warned(&repo, "upstream/main"), None);
+    svc.clear_fetch_problem(&location(&linked), "origin");
+    assert_eq!(warned(&repo, "origin/main"), None);
+    svc.clean_shutdown();
 }

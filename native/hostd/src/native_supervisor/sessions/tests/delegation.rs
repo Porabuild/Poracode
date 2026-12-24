@@ -143,6 +143,26 @@ fn a_saved_key_never_reaches_a_child_in_its_settings() {
 }
 
 #[test]
+fn a_child_reads_training_consent_from_the_current_settings() {
+    let h = Harness::new(Vec::new());
+    let consent = |allowed: bool| {
+        h.db.update_shared_settings(
+            &json!({"agentSettings":{"muse":{"allowModelTraining":allowed}}}),
+            None,
+            &h.events,
+        )
+        .expect("settings");
+    };
+    consent(true);
+    let location = json!({"kind":"posix","path":"/tmp"});
+    let launch = child(&h, &parent("codex", full_codex(), location), "muse").expect("child");
+    let live = launch.config.live_agent_settings.expect("live settings");
+    assert_eq!(live()["allowModelTraining"], true);
+    consent(false);
+    assert_eq!(live()["allowModelTraining"], false);
+}
+
+#[test]
 fn a_childs_request_waits_in_the_parent_and_never_reaches_the_parents_agent() {
     let h = Harness::new(Vec::new());
     h.service
@@ -307,4 +327,63 @@ fn a_child_gets_its_parents_servers_under_the_parents_switches() {
     .expect("settings");
     let launch = child(&h, &lead, "codex").expect("child");
     assert!(server_names(&launch).is_empty());
+}
+
+#[test]
+fn a_crew_set_on_a_running_lead_reaches_its_next_prompt_once() {
+    let h = Harness::new(Vec::new());
+    let native = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+        h._dir.path().to_path_buf(),
+        Arc::clone(&h.db),
+        Arc::clone(&h.events),
+        Arc::clone(&h.scrollback),
+        Arc::clone(&h.registry),
+    ));
+    let server = Arc::new(
+        AppControlsMcpServer::new(
+            "fixture".into(),
+            "test".into(),
+            Arc::clone(&h.db),
+            Arc::clone(&h.events),
+            Arc::new(crate::settings_authority::SettingsAuthority::open(h._dir.path()).unwrap()),
+            None,
+        )
+        .with_native_supervisor(Arc::clone(&native)),
+    );
+    h.service
+        .dispatch("startThread", &gui_start_payload("t", "codex", "hello"))
+        .expect("start");
+    lock_unpoisoned(&h.service.inner.state)
+        .sessions
+        .get_mut("t")
+        .expect("session")
+        .crossagent_access = Some(server.crossagent_session_access("t", &[]).expect("grant"));
+    let handle = h.backend.latest_handle();
+    let config = json!({"crossagentMcp":true, "crew":{"version":3, "policy":"crew-only",
+        "name":"Ship", "roles":[{"id":"build", "label":"Build",
+            "selection":{"agentKind":"codex", "model":"m1"}}]}});
+    let send = |prompt: &str| {
+        let turn_id = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+            .active_turn_id
+            .clone()
+            .expect("turn");
+        handle.sink.on_runtime_event(
+            json!({"type":"turn.completed", "turnId":turn_id, "state":"completed"}),
+        );
+        h.service
+            .dispatch(
+                "sendThreadInput",
+                &json!({"threadId":"t", "prompt":prompt, "config":config}),
+            )
+            .expect("send");
+        match handle.calls().pop() {
+            Some(RecordedCall::StartTurn { prompt, .. }) => prompt,
+            _ => panic!("no turn started"),
+        }
+    };
+    let told = send("Plan it");
+    assert!(told.starts_with("[crew] The user gave"), "{told}");
+    assert!(told.ends_with("\n\nPlan it"), "{told}");
+    assert_eq!(send("Go on"), "Go on");
+    server.stop();
 }

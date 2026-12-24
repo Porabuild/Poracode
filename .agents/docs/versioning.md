@@ -248,7 +248,7 @@ back to local probes or deterministic tinted monograms when absent.
 - **Plugin catalogs and service accounts**
   - Version constant: `native/hostd/src/native_supervisor/skills_plugins.rs` `PLUGIN_CATALOG_STORE_VERSION` (3); `skills_plugins/accounts.rs` `STORE_VERSION` (1, `plugin-accounts.json`); `src/shared/contracts/pluginCatalog.ts` receipt `formatVersion` (1)
   - Mirrored copies / consumers: Package swaps use a version-1 `plugin-install-transaction.json` journal
-  - Old artifacts: Artwork uses a separate read-only `pluginCatalog` action with inner version 1; older peers reject the unknown action and the UI retains its fallback. Artwork is a PNG of at most 24 KiB read on request, never persisted. Catalog store v3 adds the authored `category` to catalog entries; v1 and v2 are read in memory and the next mutation persists v3. Gap: v1 no longer registers missing default marketplaces. A v2 snapshot keeps entries readable without a re-fetch; they stay uncategorized until the source is refreshed. Future catalog versions are refused without overwrite. A damaged or future-version `plugin-accounts.json` fails reads and is not written over; swap recovery preserves the previous package; receipts retain source provenance.
+  - Old artifacts: Artwork uses a separate read-only `pluginCatalog` action with inner version 1; older peers reject the unknown action and the UI retains its fallback. Artwork is a PNG of at most 24 KiB read on request, never persisted. Catalog store v3 adds the authored `category` to catalog entries; v1 and v2 are read in memory and the next mutation persists v3. Gap: v1 no longer registers missing default marketplaces. A v2 snapshot keeps entries readable without a re-fetch; they stay uncategorized until the source is refreshed. Entries and receipts that kept a marketplace source exactly as authored (no `type`) are normalized in memory on read; `pluginRoot` and policy blocks apply after a refresh. Checkouts of entries from other repositories are a disposable cache under `plugin-catalogs/packages/`. Future catalog versions are refused without overwrite. A damaged or future-version `plugin-accounts.json` fails reads and is not written over; swap recovery preserves the previous package; receipts retain source provenance.
 - **MCP OAuth credentials**
   - Version constant: `native/hostd/src/native_supervisor/mcp/oauth_store.rs` `VERSION` (1)
   - Mirrored copies / consumers: Supervisor MCP and plugin-account authorization
@@ -302,9 +302,9 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: `packageInstallPinsPath` in `src/shared/poracodePaths.ts`; provider claims such as `cursor/sdkInstallPin.ts`
   - Old artifacts: Mismatch is discarded, never migrated; one discovery pass recovers it.
 - **OpenCode credential journal**
-  - Version constant: History: the TypeScript journal (`version`) was deleted with the Node supervisor
-  - Mirrored copies / consumers: None
-  - Old artifacts: Gap: the Rust host neither reads nor writes the journal, so pending imports, revokes and tombstones in old files are not honored.
+  - Version constant: `native/hostd/src/native_supervisor/detection/providers/opencode/legacy.rs` (`version` 1 in the journal file)
+  - Mirrored copies / consumers: `poracode-credential-compatibility-v1.json` in the OpenCode data directory, shared with the journal of earlier releases through the same `.lock` directory
+  - Old artifacts: Read and written as earlier releases wrote it: pending imports are retried, pending sign-outs are finished on both databases, and revoked ids are never imported again. A file of another version or shape is left as it is, and then nothing is imported or signed out.
 - **Devin profile config**
   - Version constant: `src/shared/agents/devin/profileConfig.ts` `DEVIN_PROFILE_CONFIG_FORMAT` (2), `DEVIN_ACCOUNT_ROOT_FORMAT` (1)
   - Mirrored copies / consumers: Renderer settings and the profile validator
@@ -437,8 +437,8 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Host-owned FTS; renderer, app controls and optional remote capability use `src/shared/conversationSearch.ts` `CONVERSATION_SEARCH_VERSION` (1)
   - Old artifacts: Policy4 rebuilds at owning startup; readonly/validate require readiness. Preflight future generations before writes; reject old cursors.
 - **Agent-status cache**
-  - Version constant: `src/shared/agentStatusCache.ts` `STATUS_CACHE_VERSION` (98); `native/hostd/src/native_supervisor/detection/status_cache.rs` (98, oldest compatible 67)
-  - Mirrored copies / consumers: Renderer persisted copy `src/renderer/state/agentStatusesStore.ts` (`version` 93); `native/hostd/src/host_admin/providers.rs` reads the same range
+  - Version constant: `src/shared/agentStatusCache.ts` `STATUS_CACHE_VERSION` (99); `native/hostd/src/native_supervisor/detection/status_cache.rs` (99, oldest compatible 67)
+  - Mirrored copies / consumers: Renderer persisted copy `src/renderer/state/agentStatusesStore.ts` (`version` 94); `native/hostd/src/host_admin/providers.rs` reads the same range
   - Old artifacts: Provider policies retain compatible rows; raise the minimum for shared changes. Bump both writers; test previous fixtures.
 - **Provider usage cache**
   - Version constant: `native/hostd/src/native_supervisor/usage/mod.rs` `USAGE_CACHE_VERSION` (21)
@@ -448,6 +448,10 @@ back to local probes or deterministic tinted monograms when absent.
   - Version constant: History: the TypeScript cache was deleted with the Node supervisor
   - Mirrored copies / consumers: None
   - Old artifacts: Nothing reads or writes it. Old files are inert.
+- **Shared native helper builds (development only)**
+  - Version constant: `scripts/lib/native-artifact-cache.mjs` `FORMAT_VERSION` (1), part of every key and of `entry.json`
+  - Mirrored copies / consumers: Prepare scripts of every worktree and smoke session, through `<git common dir>/poracode-native-artifacts`. CI and release builds never open it.
+  - Old artifacts: Another format, key or digest is a miss and the helper compiles. Development manifests for wslfs and forge HTTP without `sourceFingerprint` rebuild once.
 - **ACP registry icon index**
   - Version constant: `native/hostd/src/native_supervisor/acp_registry.rs` `ICON_INDEX_VERSION` (1)
   - Mirrored copies / consumers: —
@@ -917,7 +921,7 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
 - **Native executor (`execd`)**
   - Version constant: `native/execd/src/protocol.rs` `PROTOCOL_VERSION` (5), `INVENTORY_PROTOCOL_VERSION` (6); `store.rs` `SCHEMA_VERSION` (4), readoption (5), recovery (6); `native/hostd/src/native_supervisor/execd_client.rs` `EXECD_PROTOCOL_VERSION` (5); `src/shared/contracts/execdArtifact.ts` `EXECD_MANIFEST_VERSION` (1)
   - Mirrored copies / consumers: `scripts/prepare-execd.mjs`, staged `execd-v1.exe` + `manifest.json`, `native/hostd/src/native_supervisor/execd_client.rs`, `execd_recovery.rs`
-  - Old artifacts: Independently staged executor (Windows service plus POSIX PTY custody on macOS/Linux). Service protocol 5 requires a fresh authenticated service with stream write-back continuity; older protocol versions are refused, not migrated. Gap: the host does not verify `manifest.json` hashes before launch.
+  - Old artifacts: Independently staged executor (Windows service plus POSIX PTY custody on macOS/Linux). Service protocol 5 requires a fresh authenticated service with stream write-back continuity; older protocol versions are refused, not migrated. The additive `pipe-merged` start mode is sent only to an executor that advertises `pipe-stderr-merge-v1`; an older one receives `pipe` and keeps discarding a command's stderr. Gap: the host does not verify `manifest.json` hashes before launch.
 - **Native host DB writer (`poracode-hostdb-writer`)**
   - Version constant: `native/hostdb-writer` crate version/`--hello` `helperVersion` (`0.2.0`) & `PROTOCOL_VERSION` (1); `--hello` reports `latestSchemaVersion` (`85`) and `registryDigest` · narrow catalog edits use `catalog_intent_v2`, `catalog_thread_edit`, `catalog_thread_patch`, `catalog_archive_threads`, `register_project`, `patch_project`, `catalog_save_thread` (including atomic import staging with an incarnation receipt), `reconcile_worktree_links`, `session_import_pending`, `settle_session_import`, `cross_host_grants`, `experiment_snapshot`, `experiment_intent` and `profile_snapshot` (older helpers refuse before mutation, unchanged schema); `PROJECT_ICON_CACHE_KEY` (`project-icon-cache:v1`)
   - Mirrored copies / consumers: `native/hostdb-writer/src/main.rs` (`--hello`, `--migrate`, `--batch`, `--serve`, `--export-session`, `--import-transfer`, `--chromium-import-stdio`), `writer/`, `reader/` and `migrations/`; `scripts/prepare-hostdb-writer.mjs`, `src/shared/host/db/rustWriter.ts`, `src/main/browser/ChromiumImportService.ts`

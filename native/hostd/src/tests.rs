@@ -599,3 +599,22 @@ fn only_thread_removal_gets_the_long_relay_forward_timeout() {
         assert_eq!(relay_forward_timeout(&request(method, path, kind)), short);
     }
 }
+
+#[test]
+fn the_remembered_port_is_waited_for_only_while_it_stays_busy() {
+    let mut polls = 0;
+    assert!(wait_for_port(
+        || {
+            polls += 1;
+            polls == 3
+        },
+        std::time::Duration::from_secs(5),
+    ));
+    assert_eq!(polls, 3);
+    let started = std::time::Instant::now();
+    assert!(!wait_for_port(
+        || false,
+        std::time::Duration::from_millis(300)
+    ));
+    assert!(started.elapsed() >= std::time::Duration::from_millis(300));
+}

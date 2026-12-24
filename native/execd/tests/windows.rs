@@ -552,7 +552,8 @@ impl Service {
                 "lease-renewal-v1",
                 "execution-readoption-v1",
                 "stream-writeback-v1",
-                "pipe-custody-v1"
+                "pipe-custody-v1",
+                "pipe-stderr-merge-v1"
             ])
         );
         let (_, frames) = mpsc::channel();
@@ -4201,6 +4202,43 @@ fn wsl_pipe_forwards_stdin_and_retires_the_job() {
         ],
         environment(),
     );
+}
+
+/// A command an agent runs returns its errors with its output, in order.
+#[test]
+fn merged_pipe_start_returns_stderr_with_stdout() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    service.send(
+        "start",
+        merge(
+            merge(authority(1, AUTHORITY), execution(1)),
+            json!({
+                "scopeKey": "pipe-merged", "mode": "pipe-merged", "command": "cmd.exe",
+                "args": ["/d", "/c", "echo first& echo second>&2& echo third"],
+                "cwd": std::env::current_dir().unwrap(), "env": environment(),
+                "cols": 80, "rows": 24
+            }),
+        ),
+    );
+    let mut output = Vec::new();
+    let mut cursor = 0;
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        match frame["type"].as_str().unwrap() {
+            "output" => append_output(&frame, &mut cursor, &mut output),
+            "retired" => break,
+            _ => {}
+        }
+    }
+    let text = String::from_utf8(output).unwrap();
+    assert_eq!(
+        text.split_whitespace().collect::<Vec<_>>(),
+        ["first", "second", "third"]
+    );
+    service.shutdown();
 }
 
 fn assert_pipe_echo_retires(

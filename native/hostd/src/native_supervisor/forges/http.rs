@@ -64,6 +64,29 @@ impl ForgeService {
         Ok(rows)
     }
 
+    /// Up to `pages` pages of a list whose older rows nothing needs.
+    pub(in crate::native_supervisor) fn http_first_pages(
+        &self,
+        repo: &ResolvedRepo,
+        url: &str,
+        field: &str,
+        pages: usize,
+    ) -> Result<Vec<Value>, String> {
+        let mut rows = Vec::new();
+        let mut next = Some(url.to_owned());
+        for _ in 0..pages {
+            let Some(url) = next.take() else {
+                break;
+            };
+            let (headers, mut page) = self.json_reply(repo, "GET", &url, None)?;
+            next = self.next_page(repo, &url, Some(field), &headers, &page)?;
+            if let Value::Array(page) = page[field].take() {
+                rows.extend(page);
+            }
+        }
+        Ok(rows)
+    }
+
     /// Where the list goes on, in whichever way the host says so.
     fn next_page(
         &self,
@@ -196,7 +219,20 @@ impl ForgeService {
                 continue;
             }
             if !(200..300).contains(&reply.status) {
-                return Err(format!("Forge HTTP {}", reply.status));
+                let host = url::Url::parse(&request.url)
+                    .ok()
+                    .and_then(|url| {
+                        let name = url.host_str()?;
+                        Some(match url.port() {
+                            Some(port) => format!("{name}:{port}"),
+                            None => name.to_owned(),
+                        })
+                    })
+                    .unwrap_or_default();
+                return Err(format!(
+                    "Source host {host} returned HTTP {}.",
+                    reply.status
+                ));
             }
             return Ok(reply);
         }

@@ -40,6 +40,8 @@ const EFFORT_ORDER: &[&str] = &["Low", "Medium", "High", "XHigh", "Max"];
 const ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION: (u32, u32, u32) = (1, 5, 4);
 // Verified with 1.6.2. Older CLIs may treat an unknown command as a prompt.
 const LOGIN_STATUS_MIN_VERSION: (u32, u32, u32) = (1, 6, 2);
+const LOGIN_STATUS_TIMEOUT: Duration = Duration::from_secs(20);
+const CLI_PROFILE_DIR: &str = ".gemini/antigravity-cli";
 
 // Verified against the noninteractive `agy models` output of 1.5.32.
 // ACP has its own selection IDs and must retain its separate catalog.
@@ -746,6 +748,18 @@ pub fn probe_antigravity(
     )
 }
 
+/// `agy login --status` exits 0 when signed in and 1 when not. A slow answer is
+/// not a sign-out: the CLI reads the system keychain and may renew its token
+/// first, so an existing CLI profile then counts as signed in.
+fn login_state(status_code: Option<i32>, timed_out: bool, has_profile: bool) -> &'static str {
+    match status_code {
+        Some(0) => "authenticated",
+        Some(1) => "missing",
+        _ if timed_out && has_profile => "authenticated",
+        _ => "unknown",
+    }
+}
+
 fn probe_with_auth_context(
     bin: Option<&Path>,
     version: Option<&str>,
@@ -767,16 +781,10 @@ fn probe_with_auth_context(
             &["login", "--status"],
             &env,
             home,
-            Duration::from_secs(4),
+            LOGIN_STATUS_TIMEOUT,
         );
-        Some(
-            match result.status_code {
-                Some(0) => "authenticated",
-                Some(1) => "missing",
-                _ => "unknown",
-            }
-            .to_owned(),
-        )
+        let has_profile = home.is_some_and(|home| home.join(CLI_PROFILE_DIR).is_dir());
+        Some(login_state(result.status_code, result.timed_out, has_profile).to_owned())
     } else {
         home.map(|home| {
             if [".gemini/antigravity/auth.json", ".agy/auth.json"]
@@ -788,7 +796,7 @@ fn probe_with_auth_context(
                 })
             {
                 "authenticated".to_owned()
-            } else if home.join(".gemini/antigravity-cli").is_dir() {
+            } else if home.join(CLI_PROFILE_DIR).is_dir() {
                 "unknown".to_owned()
             } else {
                 "missing".to_owned()
@@ -1017,16 +1025,22 @@ fn probe_with_auth_context(
         .clone()
         .unwrap_or_else(|| "unknown".to_owned());
     let mut runtime_variants = Map::new();
+    let with_version = |mut variant: Value| {
+        if let Some(version) = version {
+            variant["version"] = json!(version);
+        }
+        variant
+    };
     runtime_variants.insert(
         "cli".into(),
-        json!({
+        with_version(json!({
             "presentationMode": "terminal",
             "installed": bin.is_some(),
             "authState": cli_auth,
             "authUsesProviderLogin": true,
             "loginCommand": login_command,
             "capabilities": cli_cap_obj,
-        }),
+        })),
     );
     if acp_installed {
         let acp_var = json!({
@@ -1037,7 +1051,7 @@ fn probe_with_auth_context(
             "loginCommand": login_command,
             "capabilities": gui_cap_obj,
         });
-        runtime_variants.insert("acp".into(), acp_var);
+        runtime_variants.insert("acp".into(), with_version(acp_var));
     }
 
     let mut pres_auth_states = Map::new();
@@ -1091,6 +1105,14 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_login_check_does_not_sign_an_existing_profile_out() {
+        assert_eq!(login_state(None, true, true), "authenticated");
+        assert_eq!(login_state(None, true, false), "unknown");
+        assert_eq!(login_state(None, false, true), "unknown");
+        assert_eq!(login_state(Some(1), false, true), "missing");
+    }
+
+    #[test]
     fn login_status_drives_both_presentations_and_uses_a_finite_login_command() {
         let dir = tempfile::tempdir().expect("tempdir");
         let binary = dir
@@ -1124,6 +1146,7 @@ mod tests {
             let presentations = status.presentation_auth_states.unwrap();
             for (id, mode) in [("cli", "terminal"), ("acp", "gui")] {
                 assert_eq!(variants[id]["authState"], expected);
+                assert_eq!(variants[id]["version"], "1.6.2");
                 assert_eq!(variants[id]["loginCommand"], "agy login");
                 assert_eq!(presentations[mode], expected);
             }

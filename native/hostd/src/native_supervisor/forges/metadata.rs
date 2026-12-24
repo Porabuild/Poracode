@@ -13,7 +13,7 @@ impl ForgeService {
             );
         }
         if repo.forge == ForgeKind::Bitbucket {
-            return Err("Labels are not supported for bitbucket".to_owned());
+            return Err(unsupported(&repo));
         }
         if repo.forge != ForgeKind::GitHub {
             return Err(unsupported(&repo));
@@ -76,7 +76,7 @@ impl ForgeService {
             );
         }
         if repo.forge == ForgeKind::Bitbucket {
-            return Err("Labels are not supported for bitbucket".to_owned());
+            return Err(unsupported(&repo));
         }
         if repo.forge != ForgeKind::GitHub {
             return Err(unsupported(&repo));
@@ -213,7 +213,7 @@ impl ForgeService {
                 .filter_map(|commit| commit["oid"].as_str())
                 .filter(|oid| oid.to_ascii_lowercase().starts_with(&wanted));
             let (Some(commit), None) = (matches.next(), matches.next()) else {
-                return Err("This commit is not part of the pull request.".to_owned());
+                return Err("That commit is not part of this pull request. Refresh and choose a commit from its history.".to_owned());
             };
             return Ok(json!({ "diff": adapter.commit_diff(number, commit)? }));
         }
@@ -239,7 +239,7 @@ impl ForgeService {
             .lines()
             .filter(|oid| oid.to_ascii_lowercase().starts_with(&wanted));
         let (Some(commit), None) = (matches.next(), matches.next()) else {
-            return Err("This commit is not part of the pull request.".to_owned());
+            return Err("That commit is not part of this pull request. Refresh and choose a commit from its history.".to_owned());
         };
         let diff = self.run_gh(
             &repo,
@@ -256,10 +256,7 @@ impl ForgeService {
     pub(super) fn set_pr_reaction(&self, params: &Value) -> Result<Value, String> {
         let repo = self.require_repo(params)?;
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
-            return Err(format!(
-                "Reactions are not supported for {}",
-                repo.forge.as_str()
-            ));
+            return Err(unsupported(&repo));
         }
         if repo.forge != ForgeKind::GitHub && self.review_adapter(&repo).is_none() {
             return Err(unsupported(&repo));
@@ -301,7 +298,7 @@ impl ForgeService {
             .as_str()
             .ok_or_else(|| "expectedHeadSha is required".to_owned())?;
         if decision == "request-changes" && body.trim().is_empty() {
-            return Err("Body is required for request-changes".to_owned());
+            return Err("A review or comment body is required.".to_owned());
         }
         if matches!(repo.forge, ForgeKind::Bitbucket | ForgeKind::AzureDevOps) {
             let comments = params["comments"]

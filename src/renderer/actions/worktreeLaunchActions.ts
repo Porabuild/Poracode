@@ -8,6 +8,7 @@ import { readBridge } from "@/renderer/bridge";
 import { i18n } from "@/renderer/i18n/i18n";
 import { removeTerminalTab } from "@/renderer/actions/terminalTabActions";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
+import { revealRightPanelTab } from "@/renderer/state/panelFocusScope";
 import { getProjectActiveWorktreePaths } from "@/renderer/state/gitRefresh";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -140,6 +141,7 @@ export async function showHostWorktreeSetupTerminal(
   const tab = store.ensureTrackedShellTab(shellId, project.id, setupTabTitle(), worktreePath);
   if (useSharedSettings.getState().autoShowTerminalPanel || store.isOpen) {
     store.openWorktreePanel(project.id, worktreePath);
+    revealRightPanelTab("terminal");
   }
   store.setActiveTab(tab.id);
 }
@@ -163,7 +165,10 @@ function startWorktreeSetupScript(
   const tab = store.addTab(project.id, setupTabTitle(), worktreePath);
   const openTerminalPanel = options.openTerminalPanel !== false;
   const autoShow = openTerminalPanel && useSharedSettings.getState().autoShowTerminalPanel;
-  if (autoShow) store.openWorktreePanel(project.id, worktreePath);
+  if (autoShow) {
+    store.openWorktreePanel(project.id, worktreePath);
+    revealRightPanelTab("terminal");
+  }
   if (openTerminalPanel) store.setActiveTab(tab.id);
 
   // Successful setup exits and removes its tab; failures stay open for inspection.

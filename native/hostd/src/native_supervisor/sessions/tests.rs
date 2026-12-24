@@ -252,6 +252,29 @@ fn chat_sessions_get_their_own_agent_settings_for_this_machine() {
 }
 
 #[test]
+fn a_running_session_reads_training_consent_from_the_current_settings() {
+    let h = Harness::new(vec![]);
+    let consent = |allowed: bool| {
+        h.db.update_shared_settings(
+            &json!({"agentSettings":{"muse":{"allowModelTraining":allowed}}}),
+            None,
+            &h.events,
+        )
+        .expect("settings");
+    };
+    consent(true);
+    h.service
+        .dispatch("startThread", &gui_start_payload("thread", "muse", "hello"))
+        .expect("start");
+    let config = h.backend.opened_configs().remove(0);
+    let live = config.live_agent_settings.expect("live settings");
+    assert_eq!(live()["allowModelTraining"], true);
+    consent(false);
+    assert_eq!(live()["allowModelTraining"], false);
+    assert_eq!(config.extra["agentSettings"]["allowModelTraining"], true);
+}
+
+#[test]
 fn a_sessions_slash_commands_reach_the_thread_state() {
     let h = Harness::new(vec![]);
     h.service
@@ -789,6 +812,7 @@ struct MockSessionState {
     steer_keeps_message: bool,
     needs_relaunch: bool,
     stop_retires_session: bool,
+    reports_settled_status: bool,
     revert_anchor: Option<Value>,
     actions: Vec<Value>,
     voice_answer_sdp: Option<String>,
@@ -807,6 +831,7 @@ impl Default for MockSessionState {
             steer_keeps_message: false,
             needs_relaunch: false,
             stop_retires_session: false,
+            reports_settled_status: false,
             revert_anchor: Some(json!({ "turn": 2 })),
             actions: vec![
                 json!({ "id": "summarize" }),
@@ -896,6 +921,10 @@ impl ProviderSessionHandle for MockProviderHandle {
 
     fn needs_relaunch(&self, _config: &Value) -> bool {
         lock_unpoisoned(&self.state).needs_relaunch
+    }
+
+    fn reports_settled_status(&self) -> bool {
+        lock_unpoisoned(&self.state).reports_settled_status
     }
 
     fn stop_retires_session(&self) -> bool {
@@ -1118,6 +1147,7 @@ impl ProviderBackend for MockBackend {
                 steer_keeps_message: st.steer_keeps_message,
                 needs_relaunch: st.needs_relaunch,
                 stop_retires_session: st.stop_retires_session,
+                reports_settled_status: st.reports_settled_status,
                 revert_anchor: st.revert_anchor.clone(),
                 actions: st.actions.clone(),
                 voice_answer_sdp: st.voice_answer_sdp.clone(),
@@ -2532,6 +2562,11 @@ fn a_session_publishes_its_controls_and_a_replacement_retires_them() {
     first.sink.on_session_config_options(inventory.clone());
     first.sink.on_session_config_options(inventory.clone());
     assert_eq!(states(&h), std::slice::from_ref(&inventory));
+    // Snapshot rows read from the database take the same pickers.
+    assert_eq!(
+        h.service.session_config_entries()["t-controls"],
+        json!({ "agentKind": "mock-acp", "options": inventory })
+    );
 
     h.service
         .dispatch("startThread", &start)
@@ -3073,6 +3108,36 @@ fn server_requests_app_thread_requests_and_controlled_execution() {
         .expect("reserve cancel");
     assert_eq!(r_cancel["state"], "cancelled");
     assert_eq!(r_cancel["confirmed"], true);
+}
+
+#[test]
+fn finished_runs_free_their_reservation() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    let reserve = |action: &str, operation: &str, thread: &str| {
+        h.service.dispatch(
+            "reserveThreadExecution",
+            &json!({"version": 1, "action": action, "operationId": operation, "threadId": thread}),
+        )
+    };
+    for run in 0..200 {
+        let (operation, thread) = (format!("op-{run}"), format!("t-{run}"));
+        reserve("prepare", &operation, &thread).expect("a finished run holds no slot");
+        reserve("cancel", &operation, &thread).expect("cancel");
+    }
+    // A finished operation still answers a repeated cancel and is never reused.
+    assert_eq!(
+        reserve("cancel", "op-0", "t-0").expect("repeated cancel")["confirmed"],
+        true
+    );
+    assert!(reserve("prepare", "op-0", "t-0").is_err());
+    for run in 0..128 {
+        reserve("prepare", &format!("live-{run}"), &format!("l-{run}")).expect("live run");
+    }
+    assert!(
+        reserve("prepare", "live-128", "l-128")
+            .expect_err("the limit on live runs stands")
+            .contains("Too many reserved")
+    );
 }
 
 #[test]
@@ -4311,4 +4376,107 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     let ping = json!({"jsonrpc":"2.0","id":3,"method":"ping"});
     assert_eq!(post(Some(&session), ping).0, 404);
     assert_eq!(mcp.active_app_session_count(), 0);
+}
+
+#[test]
+fn another_thread_answers_a_nested_form() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    h.service
+        .dispatch("startThread", &gui_start_payload("t-ask", "mock-acp", "hi"))
+        .expect("start thread");
+    let handle = h.backend.latest_handle();
+    handle.sink.on_runtime_event(json!({
+        "type": "request.opened",
+        "requestId": "ask-1",
+        "requestType": "tool_user_input",
+        "payload": {"summary": "Which?", "details": {"userInputForm": {"questions": [
+            {"id": "q1", "question": "Which?", "options": [{"label": "Red"}]}
+        ]}}},
+    }));
+    let request = |input: Value| {
+        h.service
+            .dispatch("appThreadRequests", &json!({"version": 1, "input": input}))
+    };
+    let listed = request(json!({"action": "list", "threadId": "t-ask"})).expect("list");
+    let token = listed["requests"][0]["requestToken"].clone();
+    let reply = |answer: &str| {
+        request(
+            json!({"action": "reply", "threadId": "t-ask", "requestId": "ask-1",
+            "requestToken": token,
+            "reply": {"kind": "questions", "answers": {"q1": answer}}}),
+        )
+    };
+    reply("Green").expect_err("an option that was not offered");
+    reply("Red").expect("reply");
+    assert!(handle.calls().iter().any(|call| matches!(call,
+        RecordedCall::RespondServerRequest { request_id, response }
+            if request_id == "ask-1" && *response == json!({"answers": {"q1": "Red"}}))));
+}
+
+#[test]
+fn saved_output_never_claims_an_unfinished_character() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    h.service
+        .dispatch(
+            "startThread",
+            &gui_start_payload("t-bytes", "mock-acp", "hello"),
+        )
+        .expect("start");
+    // A terminal with no process behind it, so only the test writes to it.
+    let generation = {
+        let mut state = lock_unpoisoned(&h.service.inner.state);
+        let session = state.sessions.get_mut("t-bytes").expect("session");
+        session.terminal = Some(TerminalRuntimeState {
+            initial_submission: None,
+            auto_answered: false,
+            clock: TerminalClock::new(false),
+            session_watch: None,
+            resume: None,
+            instance_id: "instance".to_owned(),
+            cols: 80,
+            rows: 24,
+            scrollback: LiveScrollbackRing::new(1000),
+            utf8: Utf8StreamBuffer::default(),
+            exited: false,
+            handle: None,
+            input_serial: Arc::new(Mutex::new(0)),
+            goal_pending: Arc::new(AtomicBool::new(false)),
+        });
+        session.generation
+    };
+    let callbacks = h.service.build_terminal_callbacks(
+        "t-bytes".to_owned(),
+        generation,
+        "instance".to_owned(),
+        Vec::new(),
+        None,
+    );
+    let output = |from_byte: u64, data: &[u8]| {
+        let to_byte = from_byte + data.len() as u64;
+        (callbacks.on_output)(ExecdOutputChunk {
+            from_byte,
+            to_byte,
+            data,
+            stream_commit: Some(crate::native_supervisor::execd_client::ExecdStreamCommit {
+                execution_generation_id: "execution",
+                stream_generation_id: "stream",
+                scope_key: "t-bytes",
+                root_id: "root",
+                high_water_byte: to_byte,
+            }),
+        });
+    };
+    let _ = h.drain_events();
+    output(0, &[b'a', 0xe2, 0x82]);
+    output(3, &[0xac, b'b']);
+    output(5, &[0xe2]);
+    // The process ends mid-character: the replacement covers the last byte.
+    (callbacks.on_exit)(Some(0));
+    let committed: Vec<u64> = h
+        .drain_events()
+        .iter()
+        .filter(|event| event["type"] == "thread-output")
+        .filter_map(|event| event["streamCommit"]["highWaterByte"].as_u64())
+        .collect();
+    assert_eq!(committed, [1, 5, 6]);
 }

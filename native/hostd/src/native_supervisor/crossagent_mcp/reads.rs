@@ -13,14 +13,16 @@ use crate::native_supervisor::subagent_runs::SubagentRuns;
 const ANSWER_BUDGET: usize = 65_536;
 const MAX_WAIT_SECONDS: f64 = 480.0;
 
-/// `timeout_s`, or the names callers guess for it.
-pub(super) fn wait_timeout(args: &Value) -> Duration {
+/// `timeout_s`, or the names callers guess for it. Never longer than the
+/// parent's `cap`, past which its agent no longer reads the answer.
+pub(super) fn wait_timeout(args: &Value, cap: Option<Duration>) -> Duration {
     let number = |key: &str| args[key].as_f64().filter(|n| n.is_finite());
     let seconds = number("timeout_s")
         .or_else(|| number("timeout_seconds"))
         .or_else(|| number("timeout_ms").map(|ms| ms / 1000.0))
         .unwrap_or(MAX_WAIT_SECONDS);
-    Duration::from_secs_f64(seconds.clamp(0.0, MAX_WAIT_SECONDS))
+    let wait = Duration::from_secs_f64(seconds.clamp(0.0, MAX_WAIT_SECONDS));
+    cap.map_or(wait, |cap| wait.min(cap))
 }
 
 fn read(
@@ -57,7 +59,8 @@ pub(super) fn joined(
         _ => return Err("wait_mode must be all or any".into()),
     };
     read_options(args, None)?;
-    runs.wait(parent, ids, wait_timeout(args), any)
+    let timeout = wait_timeout(args, runs.blocking_call_cap(parent));
+    runs.wait(parent, ids, timeout, any)
         .map_err(|_| "Unable to wait for the requested runs.")?;
     let budget = ANSWER_BUDGET / ids.len().max(1);
     ids.iter()
@@ -173,5 +176,24 @@ pub(super) fn cancel(args: &Value, parent: &str, context: &CrossagentContext<'_>
     match runs.cancel(parent, id) {
         Ok(()) => result(json!({"ok":true})),
         Err(_) => error("Unable to cancel the requested run."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_never_outlasts_the_parents_declared_limit() {
+        let cap = Some(Duration::from_secs(90));
+        for (args, capped, uncapped) in [
+            (json!({}), 90, 480),
+            (json!({"timeout_s": 300}), 90, 300),
+            (json!({"timeout_ms": 600_000}), 90, 480),
+            (json!({"timeout_seconds": 30}), 30, 30),
+        ] {
+            assert_eq!(wait_timeout(&args, cap).as_secs(), capped, "{args}");
+            assert_eq!(wait_timeout(&args, None).as_secs(), uncapped, "{args}");
+        }
     }
 }

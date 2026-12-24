@@ -54,10 +54,11 @@ impl Session {
                 None,
             ),
             auto_approve: false,
-            agent_dirs: &[],
+            agent_dirs: Vec::new(),
             call_args: Arc::clone(&mapper.acp_call_args),
             normalize_request: None,
             normalize_call: acp_profiles::tool_call_normalizer(provider),
+            elicitation: None,
             reply_watch: None,
             extension: None,
         };

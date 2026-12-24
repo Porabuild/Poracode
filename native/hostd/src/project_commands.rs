@@ -35,15 +35,21 @@ pub struct ProjectCommandResult {
 
 pub struct ProjectCommands<'a> {
     db: &'a EmbeddedDb,
+    events: &'a EventBus,
     supervisor: &'a SupervisorCall<'a>,
     windows: bool,
     effect_started: Cell<bool>,
 }
 
 impl<'a> ProjectCommands<'a> {
-    pub fn new(db: &'a EmbeddedDb, supervisor: &'a SupervisorCall<'a>) -> Self {
+    pub fn new(
+        db: &'a EmbeddedDb,
+        events: &'a EventBus,
+        supervisor: &'a SupervisorCall<'a>,
+    ) -> Self {
         Self {
             db,
+            events,
             supervisor,
             windows: cfg!(windows),
             effect_started: Cell::new(false),
@@ -349,18 +355,41 @@ impl<'a> ProjectCommands<'a> {
         // Fail before touching anything when experiment ownership is unknown.
         self.project_experiments(id)?;
         let threads = self.op("read_project_thread_ids", &json!({ "projectId": id }))?;
+        let threads: Vec<String> = threads
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|thread| thread.as_str().map(str::to_owned))
+            .collect();
         self.effect_started.set(true);
-        for thread in threads.as_array().into_iter().flatten() {
+        // Stopping agents and removing files can take minutes. Clients hide
+        // the threads now, and show them again if the removal fails.
+        let hidden = self.db.removals().hide_threads(&threads);
+        self.publish_threads(&threads, false);
+        let result = self.remove_contents(&project, &threads);
+        drop(hidden);
+        self.publish_threads(&threads, result.is_ok());
+        result.map(|()| ProjectCommandResult::default())
+    }
+
+    fn remove_contents(&self, project: &Value, threads: &[String]) -> Outcome<()> {
+        for thread in threads {
             self.close_thread(thread);
         }
-        self.remove_experiments(&project)?;
-        self.op("delete_project", &json!({ "projectId": id }))?;
-        Ok(ProjectCommandResult::default())
+        self.remove_experiments(project)?;
+        self.op("delete_project", &json!({ "projectId": project["id"] }))?;
+        Ok(())
+    }
+
+    fn publish_threads(&self, thread_ids: &[String], deleted: bool) {
+        if !thread_ids.is_empty() {
+            crate::thread_commands::publish_threads_changed(self.events, thread_ids, deleted);
+        }
     }
 
     /// One retry, then removal continues. A stuck agent must not make the
     /// project impossible to remove.
-    fn close_thread(&self, thread_id: &Value) {
+    fn close_thread(&self, thread_id: &str) {
         for _ in 0..2 {
             let request = json!({ "threadId": thread_id, "waitForStart": true });
             match (self.supervisor)("closeThreadConfirmed", request) {

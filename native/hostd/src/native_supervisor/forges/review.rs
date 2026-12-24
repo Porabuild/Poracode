@@ -124,7 +124,7 @@ impl Api<'_> {
 }
 
 pub(super) fn is_not_found(error: &str) -> bool {
-    error == "Forge HTTP 404"
+    error.starts_with("Source host ") && error.ends_with(" returned HTTP 404.")
 }
 
 /// The result of a read that ran on its own thread.
@@ -232,7 +232,7 @@ pub(super) fn checks_status(checks: &[Value]) -> Option<&'static str> {
 }
 
 /// Events from a review's timestamps, for hosts whose feed lacks them.
-pub(super) fn lifecycle_events(
+pub(in crate::native_supervisor) fn lifecycle_events(
     created_at: &str,
     author: Option<&Value>,
     merged_at: &str,

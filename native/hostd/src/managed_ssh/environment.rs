@@ -59,6 +59,27 @@ const SSH_INSTALL_TIMEOUT_MS: u64 = 600_000;
 const SSH_INSTALL_LOCK_WAIT_MS: u64 = 540_000;
 const SSH_BOOTSTRAP_LOCK_WAIT_MS: u64 = 120_000;
 const SSH_BOOTSTRAP_LAUNCH_TIMEOUT_MS: u64 = SSH_BOOTSTRAP_LOCK_WAIT_MS + SSH_COMMAND_TIMEOUT_MS;
+/// How long an upgrade waits for the replaced server to finish and release its port.
+const SSH_UPGRADE_DRAIN_WAIT_MS: u64 = 30_000;
+
+/// The launch script's arguments and time limit. `upgrade` stops the verified
+/// running owner before starting `runtime_hash`; `connect` never replaces one,
+/// so only an explicit upgrade may ask for it.
+fn launch_request(upgrade: bool, remote_id: &str, runtime_hash: &str) -> (Value, u64) {
+    let mode = if upgrade { "upgrade" } else { "connect" };
+    let mut args = vec![
+        mode.to_owned(),
+        remote_id.to_owned(),
+        runtime_hash.to_owned(),
+        SSH_BOOTSTRAP_LOCK_WAIT_MS.to_string(),
+    ];
+    let mut timeout = SSH_BOOTSTRAP_LAUNCH_TIMEOUT_MS;
+    if upgrade {
+        args.push(SSH_UPGRADE_DRAIN_WAIT_MS.to_string());
+        timeout += SSH_UPGRADE_DRAIN_WAIT_MS;
+    }
+    (json!(args), timeout)
+}
 const SSH_EXISTING_TUNNEL_READY_TIMEOUT: Duration = Duration::from_millis(2_000);
 const SSH_TUNNEL_READY_TIMEOUT: Duration = Duration::from_millis(20_000);
 const SSH_ENDPOINT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(1_000);
@@ -103,6 +124,8 @@ struct ConnectPayload {
     expected_runtime_hash: Option<String>,
     expected_app_version: Option<String>,
     remote_connection_id: Option<String>,
+    /// Replace a running remote server; never read from a client payload.
+    upgrade: bool,
 }
 
 #[derive(Clone)]
@@ -573,6 +596,7 @@ impl ManagedSshService {
         &self,
         record: &Value,
         issue_pairing: bool,
+        upgrade: bool,
         cancelled: &AtomicBool,
     ) -> Result<Value, EnvironmentConnectError> {
         let (payload, runtime_hash) = environment_connect_payload(record, issue_pairing)
@@ -603,6 +627,7 @@ impl ManagedSshService {
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 remote_id,
+                upgrade,
             }),
         )
         .map_err(Into::into)
@@ -1320,6 +1345,7 @@ struct PinnedRuntime {
     hash: String,
     app_version: Option<String>,
     remote_id: String,
+    upgrade: bool,
 }
 
 /// The release an environment was set up with. It stays published, so updating
@@ -2044,6 +2070,7 @@ fn parse_connect_payload(raw: &Value) -> Result<ConnectPayload, EnvError> {
         expected_runtime_hash: None,
         expected_app_version: None,
         remote_connection_id: None,
+        upgrade: false,
     })
 }
 
@@ -2274,6 +2301,7 @@ fn connect_operation(
 ) -> Result<Value, EnvError> {
     let mut payload = parse_connect_payload(&raw_payload)?;
     if let Some(pinned) = pinned_runtime {
+        payload.upgrade = pinned.upgrade;
         payload.expected_runtime_hash = Some(pinned.hash);
         payload.expected_app_version = pinned.app_version;
         payload.remote_connection_id = Some(pinned.remote_id);
@@ -2632,6 +2660,7 @@ fn execute_connect_pipeline(
     };
 
     if let Some((local_port, remote_port, endpoint, runtime_hash)) = reusable
+        && !payload.upgrade
         && probe_helper_is_compatible(local_port, SSH_EXISTING_TUNNEL_READY_TIMEOUT).is_ok()
     {
         check_cancelled()?;
@@ -2712,16 +2741,9 @@ fn execute_connect_pipeline(
     let mut launch_params = ssh_params_base(config, connection, known_hosts);
     if let Some(map) = launch_params.as_object_mut() {
         map.insert("script".into(), json!(scripts.launch_script));
-        map.insert(
-            "args".into(),
-            json!([
-                "connect",
-                remote_id,
-                runtime_hash,
-                SSH_BOOTSTRAP_LOCK_WAIT_MS.to_string(),
-            ]),
-        );
-        map.insert("timeoutMs".into(), json!(SSH_BOOTSTRAP_LAUNCH_TIMEOUT_MS));
+        let (args, timeout_ms) = launch_request(payload.upgrade, remote_id, &runtime_hash);
+        map.insert("args".into(), args);
+        map.insert("timeoutMs".into(), json!(timeout_ms));
     }
     let launch_result =
         run_ssh_op("host.ssh.execScript", &launch_params, &cancel).map_err(|err| {
@@ -3297,6 +3319,18 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn only_an_upgrade_asks_the_launch_script_to_replace_the_owner() {
+        let (args, connect_timeout) = launch_request(false, "remote", "hash");
+        assert_eq!(args, json!(["connect", "remote", "hash", "120000"]));
+        let (args, upgrade_timeout) = launch_request(true, "remote", "hash");
+        assert_eq!(
+            args,
+            json!(["upgrade", "remote", "hash", "120000", "30000"])
+        );
+        assert_eq!(upgrade_timeout, connect_timeout + SSH_UPGRADE_DRAIN_WAIT_MS);
     }
 
     #[test]

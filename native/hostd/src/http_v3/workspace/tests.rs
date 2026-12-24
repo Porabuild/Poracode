@@ -791,6 +791,47 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     .expect("streamed body");
     let streaming = streaming.guard.as_ref().expect("guarded stream");
     assert!(!streaming.lifetime.is_revoked());
+    // Removing the project ends its grants; the file itself is untouched.
+    let second_body = serde_json::to_vec(&json!({ "ticket": second["ticket"] })).expect("body");
+    let read = |method, path, query, headers, body| {
+        dispatch_v3_api(
+            &V3Request {
+                method,
+                path,
+                query,
+                headers,
+                body,
+            },
+            &ctx,
+        )
+        .expect("matched media")
+        .status
+    };
+    let get = || {
+        read(
+            "GET",
+            "/api/files/media",
+            &second_query[..],
+            &[][..],
+            &[][..],
+        )
+    };
+    let renew = || {
+        read(
+            "POST",
+            "/api/files/media-renew",
+            &[][..],
+            &auth_headers[..],
+            &second_body[..],
+        )
+    };
+    assert_eq!((get(), renew()), (200, 200));
+    assert!(
+        db.delete_project("p-media", &events)
+            .expect("remove project")
+    );
+    assert_eq!((get(), renew()), (403, 403));
+
     let session = auth.list_sessions(|_| false)[0].id.clone();
     assert!(auth.revoke_session(&session).expect("revoke"));
     assert!(streaming.lifetime.is_revoked());

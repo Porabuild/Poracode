@@ -182,8 +182,9 @@ impl AppControlsMcpServer {
                 .into_iter()
                 .flatten()
                 .find(|plugin| plugin["name"] == name.as_str());
-            let (Some(plugin), true) = (plugin, settings["installedPlugins"][name].is_object())
-            else {
+            let Some(plugin) = plugin.filter(|plugin| {
+                super::plugins::is_installed(plugin, &settings["installedPlugins"])
+            }) else {
                 return Err(format!("Plugin is not installed: {name}"));
             };
             if plugin["source"] == "bundled"

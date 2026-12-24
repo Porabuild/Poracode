@@ -208,7 +208,11 @@ fn a_redirected_write_is_an_error_and_is_not_repeated() {
 
     let posted = project.call("forgePostPrComment", json!({ "prNumber": 7, "body": "hi" }));
 
-    assert_eq!(posted, Err("Forge HTTP 302".to_owned()));
+    let host = project.host.base_url.trim_start_matches("http://");
+    assert_eq!(
+        posted,
+        Err(format!("Source host {host} returned HTTP 302."))
+    );
     assert_eq!(project.requests().len(), 1);
 }
 

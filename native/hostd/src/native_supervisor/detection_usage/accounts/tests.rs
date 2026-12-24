@@ -49,9 +49,27 @@ fn profiles_act_on_their_own_account_store() {
 }
 
 #[test]
+fn a_devin_profile_reaches_the_clis_own_sign_in_commands() {
+    // The host's own login, so resolving it creates no account folder.
+    let (_dir, service) = service(json!({
+        "work": { "id": "work", "driver": "devin",
+            "config": { "auth": { "kind": "native-default" } } },
+    }));
+    let cli = service
+        .agent_cli("devin:work", &AgentTarget::Native)
+        .unwrap();
+    assert!(matches!(cli.logout, Logout::Command(["auth", "logout"])));
+    assert!(
+        service
+            .agent_cli("devin:missing", &AgentTarget::Native)
+            .is_err()
+    );
+}
+
+#[test]
 fn sign_out_never_falls_back_to_the_base_account() {
     let (_dir, service) = service(json!({}));
-    for kind in ["grok:work", "devin:work", "kimi:work"] {
+    for kind in ["grok:work", "kimi:work"] {
         let error = service
             .logout_acp_agent(&json!({ "agentKind": kind }))
             .unwrap_err();

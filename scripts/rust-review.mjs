@@ -14,7 +14,22 @@ const checks = [
   [/\b(?:thread::sleep|tokio::time::sleep|sleep)\s*\(/u, "Check wakeup frequency and shutdown."],
   [/\bBox::leak\s*\(/u, "Check allocation lifetime."],
   [/\bArc\s*<\s*(?:std::sync::)?Mutex\s*</u, "Check lock scope and contention."],
+  [
+    /\bfrom_(?:str|slice)\s*::\s*<\s*(?:serde_json::)?Value\s*>\s*\(\s*&?\s*(?:\w+_)?line\b|:\s*(?:serde_json::)?Value\s*=\s*serde_json::from_(?:str|slice)\s*\(\s*&?\s*(?:\w+_)?line\b/u,
+    "For logs and other bulk input, skip lines that cannot match and read only the needed fields (poracode-json-fields).",
+  ],
 ];
+
+// These fail the review. See "Process bulk data cheaply" in the rust-development
+// skill for the measurements. A reasoned `// perf-ok: <why>` on the
+// line, or directly above it, records a deliberate exception.
+const blockingChecks = [
+  [
+    /\bBufReader::new\s*\(\s*(?:&(?:mut\s+)?)?(?:\w*file\b|(?:std::)?(?:fs::)?File::open\b)/u,
+    'Size file reads with BufReader::with_capacity. The 8 KiB default is slow for logs. See "Process bulk data cheaply" in the rust-development skill.',
+  ],
+];
+const exception = /\/\/\s*perf-ok:\s*\S/u;
 
 function productionFile(path) {
   return (
@@ -27,7 +42,11 @@ export function reviewAddedLines(diff) {
   const findings = [];
   let path;
   let line = 0;
+  let excepted = false;
   for (const entry of diff.split("\n")) {
+    if (entry.startsWith("-")) continue;
+    const exceptedAbove = excepted;
+    excepted = /^[+ ]/u.test(entry) && exception.test(entry);
     if (entry.startsWith("diff --git ")) {
       path = undefined;
     } else if (entry.startsWith("+++ ")) {
@@ -39,6 +58,11 @@ export function reviewAddedLines(diff) {
       if (path && productionFile(path) && !/^\+\s*\/\//u.test(entry)) {
         for (const [pattern, advice] of checks) {
           if (pattern.test(entry.slice(1))) findings.push({ path, line, advice });
+        }
+        if (!excepted && !exceptedAbove) {
+          for (const [pattern, advice] of blockingChecks) {
+            if (pattern.test(entry.slice(1))) findings.push({ path, line, advice, blocking: true });
+          }
         }
       }
       line++;
@@ -63,7 +87,8 @@ export function review(base, head) {
     "--no-textconv",
     "--no-color",
     "--no-renames",
-    "--unified=0",
+    // One line of context shows an unchanged `perf-ok` comment above a changed line.
+    "--unified=1",
     "--end-of-options",
     base,
     ...(head ? [head] : []),
@@ -98,6 +123,14 @@ export function review(base, head) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const findings = review(process.argv[2], process.argv[3]);
-  for (const { path, line, advice } of findings) console.log(`${path}:${line} ${advice}`);
+  for (const { path, line, advice, blocking } of findings) {
+    console.log(`${blocking ? "error: " : ""}${path}:${line} ${advice}`);
+  }
   if (!findings.length) console.log("No new Rust resource review signals.");
+  if (findings.some(({ blocking }) => blocking)) {
+    console.error(
+      "Fix the errors above, or add `// perf-ok: <why>` when the pattern is right here.",
+    );
+    process.exitCode = 1;
+  }
 }

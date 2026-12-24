@@ -29,6 +29,7 @@ void describe("wslexec staged capability freshness", () => {
     for (const dir of [
       "wslexec",
       "crates/poracode-paths",
+      "crates/poracode-watch",
       "crates/poracode-hook-contract",
       ".cargo",
     ]) {

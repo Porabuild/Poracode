@@ -814,7 +814,10 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
         .upsert_thread(&thread, 0, &EventBus::new())
         .expect("seed thread");
 
-    let mcp_headers = [("authorization".to_owned(), "Bearer mcp-tok".to_owned())];
+    let mcp_headers = [
+        ("authorization".to_owned(), "Bearer mcp-tok".to_owned()),
+        ("host".to_owned(), "127.0.0.1".to_owned()),
+    ];
     let init_body = json!({
         "jsonrpc": "2.0",
         "id": 1,

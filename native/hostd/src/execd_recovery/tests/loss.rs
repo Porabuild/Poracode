@@ -12,7 +12,7 @@ const WAIT: Duration = Duration::from_secs(60);
 
 /// `PORACODE_TEST_EXECD_V6`, or the executor cargo built for this test's
 /// profile. CI must have one; a local run without it says so and checks nothing.
-fn executor() -> Option<PathBuf> {
+pub(super) fn executor() -> Option<PathBuf> {
     let name = format!("poracode-execd{}", std::env::consts::EXE_SUFFIX);
     let binary = match std::env::var_os("PORACODE_TEST_EXECD_V6") {
         Some(path) => Some(PathBuf::from(path)),

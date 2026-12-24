@@ -165,3 +165,42 @@ fn removing_a_plugin_forgets_its_tokens() {
         "disconnected"
     );
 }
+
+#[test]
+fn controlled_authentication_signs_in_a_plugin_account() {
+    let fixture = fixture();
+    let mcp = fixture.plugins.mcp.clone().unwrap();
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = std::sync::Arc::clone(&requests);
+    mcp.set_plugin_sign_in(move |request| {
+        seen.lock().unwrap().push(request.clone());
+        Ok(match request["label"].as_str() {
+            Some("Work") => json!({ "accountId": "account-1",
+                "authorization": { "status": "authorized" } }),
+            _ => json!({ "authorization":
+                { "status": "error", "message": "token endpoint said secret-detail" } }),
+        })
+    });
+    let start = |operation: &str, label: &str| {
+        mcp.dispatch(
+            "controlMcpAuthentication",
+            &json!({ "version": 1, "operationId": operation, "action": "start",
+                "target": { "scope": "plugin-service", "pluginName": "demo",
+                    "serverName": "docs", "label": label } }),
+        )
+        .unwrap()
+    };
+
+    let signed_in = start("one", "Work");
+    assert_eq!(signed_in["authorization"]["status"], "authorized");
+    assert_eq!(signed_in["target"]["accountId"], "account-1");
+    assert_eq!(
+        requests.lock().unwrap()[0],
+        json!({ "action": "begin", "pluginName": "demo", "serverName": "docs",
+            "label": "Work" })
+    );
+
+    let failed = start("two", "Other");
+    assert_eq!(failed["authorization"]["status"], "error");
+    assert!(!failed.to_string().contains("secret-detail"), "{failed}");
+}

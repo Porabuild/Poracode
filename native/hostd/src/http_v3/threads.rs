@@ -158,10 +158,11 @@ fn handle_thread_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
             .query_param("cursor")
             .map(|s| json!(s))
             .unwrap_or(Value::Null);
+        let session_config = super::session::session_config_entries(ctx);
         return match db.catalog_thread_page_with_git(
             &json!({
                 "negotiation": negotiation,
-                "projection": {},
+                "projection": { "sessionConfigEntries": session_config },
                 "cursor": cursor,
             }),
             &|ids| ctx.supplemental_git_summaries(ids),
@@ -195,7 +196,12 @@ fn handle_thread_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
                 .unwrap_or_default();
             for thread in &mut threads {
                 strip_null_keys(thread);
+                db.removals().overlay(thread);
             }
+            super::session::apply_session_config(
+                &super::session::session_config_entries(ctx),
+                &mut threads,
+            );
             let summaries = val
                 .get("summaries")
                 .filter(|v| v.is_object())
@@ -523,6 +529,9 @@ fn handle_thread_send(
     if let Some(obj) = body.as_object_mut() {
         obj.insert("threadId".to_owned(), json!(thread_id));
     }
+    if let Err(resp) = super::require_config_model(&body, false) {
+        return resp;
+    }
     run_receipted_supervisor_call(
         db,
         ctx,
@@ -583,6 +592,15 @@ fn run_receipted_supervisor_call(
             Ok(receipt) => receipt,
             Err(resp) => return resp,
         };
+    run_claimed_supervisor_call(ctx, &receipt, method, payload)
+}
+
+fn run_claimed_supervisor_call(
+    ctx: &V3DispatchContext<'_>,
+    receipt: &CommandReceipt<'_>,
+    method: &str,
+    payload: Value,
+) -> V3Response {
     match ctx.call_supervisor(method, payload) {
         Ok(result) => {
             let result = if method == "sendThreadInput" {

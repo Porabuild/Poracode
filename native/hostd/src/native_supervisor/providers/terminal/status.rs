@@ -45,6 +45,9 @@ pub(crate) struct TerminalStatus {
     /// A `working` screen that then prints nothing for this long has ended its
     /// turn. `None` for CLIs that stay quiet while they work.
     pub(crate) working_silence: Option<Duration>,
+    /// The readings that still count once the CLI reports through hooks. Hooks
+    /// that tell the whole turn leave nothing to read, so most heed none.
+    pub(crate) heeded_when_hooked: fn(ThreadStatus) -> bool,
 }
 
 impl TerminalStatus {
@@ -56,6 +59,7 @@ impl TerminalStatus {
         screen_config: None,
         announce_iterm2: false,
         working_silence: Some(Duration::from_secs(2)),
+        heeded_when_hooked: |_| false,
     };
 
     pub(crate) fn rule_specs(&self) -> Option<Vec<Value>> {

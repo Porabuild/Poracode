@@ -95,6 +95,16 @@ impl SidecarSessionSink for SidecarBridgeSink {
         // A cancelled or broken turn ends without the provider completing it.
         if lock_unpoisoned(&self.completed_turn).as_deref() != Some(turn_id) {
             lock_unpoisoned(&self.mapper).emit_turn_result(self.sink.as_ref(), turn_id, state);
+            // The provider reports no status for a turn it never completed.
+            match state {
+                "completed" => self
+                    .sink
+                    .on_status_change(ThreadStatus::Idle, ThreadAttention::None),
+                "failed" => self
+                    .sink
+                    .on_status_change(ThreadStatus::Error, ThreadAttention::Error),
+                _ => {}
+            }
         }
         // Draining a queued prompt synchronously re-enters this mapper.
         self.sink.on_turn_completed(turn_id, Some(state));
@@ -123,7 +133,8 @@ impl SidecarSessionSink for SidecarBridgeSink {
         if fatal {
             lock_unpoisoned(&self.open_items).fail(&self.thread_id, self.sink.as_ref());
         }
-        let msg = if code.is_empty() {
+        // These carry the provider's own words, which clients can translate.
+        let msg = if matches!(code, "" | "turn_failed" | "session_start_failed") {
             message.to_owned()
         } else {
             format!("{code}: {message}")
@@ -224,6 +235,16 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
         RuntimeLane::NodeSidecar
     }
 
+    fn host_read_attachments(&self) -> Option<fn(&Value) -> bool> {
+        Some(
+            if super::sidecar_support(super::sidecar_provider_id(&self.provider_id)).documents {
+                is_image_or_pdf
+            } else {
+                is_image
+            },
+        )
+    }
+
     fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
         self.submit_prompt(turn_id, prompt, None, None, None)
     }
@@ -248,6 +269,10 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
     }
 
     fn supports_native_steer(&self) -> bool {
+        true
+    }
+
+    fn reports_settled_status(&self) -> bool {
         true
     }
 
@@ -539,9 +564,33 @@ pub(super) fn sidecar_mcp_servers(
     Ok(mcp_servers)
 }
 
+fn attachment(segment: &Value) -> Option<(&str, String)> {
+    (segment["kind"] == "attachment").then(|| {
+        (
+            segment["mimeType"].as_str().unwrap_or_default(),
+            segment["path"].as_str().unwrap_or_default().to_lowercase(),
+        )
+    })
+}
+
+fn is_image(segment: &Value) -> bool {
+    attachment(segment).is_some_and(|(mime, path)| {
+        mime.starts_with("image/")
+            || [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+                .iter()
+                .any(|extension| path.ends_with(extension))
+    })
+}
+
+fn is_image_or_pdf(segment: &Value) -> bool {
+    is_image(segment)
+        || attachment(segment)
+            .is_some_and(|(mime, path)| mime == "application/pdf" || path.ends_with(".pdf"))
+}
+
 /// Whether this provider's SDK can be given MCP servers inside a distribution.
 pub(crate) fn sidecar_reaches_wsl_mcp(provider_id: &str) -> bool {
-    provider_id == "claude"
+    super::sidecar_support(provider_id).wsl_mcp
 }
 
 pub(crate) fn sidecar_wsl_location(
@@ -670,4 +719,29 @@ pub(super) fn open_sidecar_session(
         closed: AtomicBool::new(false),
         exited_emitted: AtomicBool::new(false),
     }))
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn images_are_read_on_the_host_and_pdfs_only_by_the_sdk_that_sends_them() {
+        let attached = |path: &str| json!({"kind": "attachment", "path": path});
+        assert!(is_image(&attached("A.PNG")));
+        assert!(is_image_or_pdf(&attached("a.pdf")) && !is_image(&attached("a.pdf")));
+        assert!(!is_image_or_pdf(&attached("build.log")));
+        assert!(!is_image(&json!({"kind": "file", "path": "a.png"})));
+    }
+
+    #[test]
+    fn a_sidecar_gets_only_what_its_provider_declares() {
+        let claude = super::super::sidecar_support("claude");
+        assert!(claude.documents && claude.wsl_mcp);
+        for provider in ["cursor", "undeclared"] {
+            let support = super::super::sidecar_support(provider);
+            assert!(!support.documents && !support.wsl_mcp, "{provider}");
+        }
+        assert!(sidecar_reaches_wsl_mcp("claude") && !sidecar_reaches_wsl_mcp("cursor"));
+    }
 }

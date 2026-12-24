@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 const MAX_LINE: u64 = 4 * 1024 * 1024;
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 30_000;
+const READ_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
 enum Journal {
@@ -114,7 +115,7 @@ impl Journal {
         if !meta.is_file() || totals.bytes > MAX_BYTES {
             return None;
         }
-        let mut reader = BufReader::new(file.take(meta.len()));
+        let mut reader = BufReader::with_capacity(READ_BUFFER_BYTES, file.take(meta.len()));
         let mut line = String::new();
         let needle = match self {
             Self::Kimi => r#""usage.record""#,

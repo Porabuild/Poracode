@@ -255,7 +255,7 @@ jobs:
             resources/wsl-helpers/wslfs
             resources/wsl-helpers/wslexec
             tmp/wsl-services.sha256
-          key: wsl-services-v2-${{ runner.arch }}-${{ env.PORACODE_RELEASE_CHANNEL || 'stable' }}-${{ hashFiles('native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/.cargo/**', 'native/wslfs/**', 'native/wslexec/**', 'native/crates/poracode-paths/**', 'native/crates/poracode-hook-contract/**', 'scripts/prepare-wslfs.mjs', 'scripts/prepare-wslexec.mjs', 'scripts/lib/native-helper-prepare.mjs', 'scripts/lib/wslexec-prepare.mjs', 'scripts/ci-install-build-deps.sh') }}
+          key: wsl-services-v2-${{ runner.arch }}-${{ env.PORACODE_RELEASE_CHANNEL || 'stable' }}-${{ hashFiles('native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/.cargo/**', 'native/wslfs/**', 'native/wslexec/**', 'native/crates/poracode-paths/**', 'native/crates/poracode-watch/**', 'native/crates/poracode-hook-contract/**', 'scripts/prepare-wslfs.mjs', 'scripts/prepare-wslexec.mjs', 'scripts/lib/native-helper-prepare.mjs', 'scripts/lib/wslexec-prepare.mjs', 'scripts/ci-install-build-deps.sh') }}
 
       - name: Restore Windows WSL services
         id: wsl-restore

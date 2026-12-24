@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
@@ -36,6 +37,7 @@ import com.poracode.app.session.richchat.RichChatBackgroundTaskStopState
 import com.poracode.app.session.richchat.RichChatOperationFailure
 import com.poracode.app.session.richchat.RichChatThreadLease
 import com.poracode.app.session.richchat.richChatBackgroundTaskStopKey
+import com.poracode.app.ui.theme.GeistMono
 import com.poracode.app.ui.theme.PoracodeIcons
 import kotlinx.coroutines.delay
 
@@ -98,6 +100,8 @@ private fun RichBackgroundTaskRow(
     val label = presentation.label ?: stringResource(R.string.rich_chat_background_task)
     val typeLabel = taskCategoryLabel(presentation.category)
     val age = taskAgeLabel(task.startedAt)
+    val rowLabel = presentation.singleLineLabel ?: label
+    val title = if (presentation.commandIsLabel) typeLabel else rowLabel
     val metadata = listOfNotNull(typeLabel, age, presentation.progress).joinToString(" · ")
     val stopAction = task.stopAction
     val stopListed = stopAction?.let { it.id in (actionIds ?: emptyList()) } == true
@@ -126,12 +130,14 @@ private fun RichBackgroundTaskRow(
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    label,
+                    title,
                     style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (metadata.isNotEmpty()) {
+                if (presentation.commandIsLabel) {
+                    CommandMetadataLine(rowLabel, age, presentation.progress)
+                } else if (metadata.isNotEmpty()) {
                     Text(
                         metadata,
                         style = MaterialTheme.typography.labelSmall,
@@ -160,6 +166,34 @@ private fun RichBackgroundTaskRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(start = 28.dp, bottom = 6.dp),
+            )
+        }
+    }
+}
+
+/** The command takes the width left by the age and a capped progress report, so it truncates first. */
+@Composable
+private fun CommandMetadataLine(command: String, age: String?, progress: String?) {
+    val style = MaterialTheme.typography.labelSmall
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Row {
+        Text(
+            command,
+            style = style.copy(fontFamily = GeistMono),
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        age?.let { Text(" · $it", style = style, color = color, maxLines = 1) }
+        progress?.let {
+            Text(
+                " · $it",
+                style = style,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 120.dp),
             )
         }
     }

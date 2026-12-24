@@ -31,6 +31,7 @@ fn hello_is_the_versioned_native_helper_contract() {
         "execution-readoption-v1",
         "stream-writeback-v1",
         "pipe-custody-v1",
+        "pipe-stderr-merge-v1",
     ];
     #[cfg(unix)]
     let capabilities = [
@@ -44,6 +45,7 @@ fn hello_is_the_versioned_native_helper_contract() {
         "lease-renewal-v1",
         "execution-readoption-v1",
         "stream-writeback-v1",
+        "pipe-stderr-merge-v1",
     ];
     assert_eq!(
         actual,

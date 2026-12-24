@@ -1912,6 +1912,8 @@ final class NativeFamilyJourneyUITests: XCTestCase {
       XCTAssertTrue(create.waitForExistence(timeout: 10)); create.tap()
       try await poll { prompt.exists && self.app.keyboards.firstMatch.exists }
       try await poll { prompt.isHittable && close.isHittable }
+      // The keyboard can report its final frame before the composer has moved.
+      try await poll { prompt.frame.maxY <= self.app.keyboards.firstMatch.frame.minY + 4 }
       let keyboardTop = app.keyboards.firstMatch.frame.minY
       XCTAssertTrue(send.exists)
       XCTAssertGreaterThan(send.frame.height, 0)

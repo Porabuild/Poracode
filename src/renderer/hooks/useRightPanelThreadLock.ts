@@ -4,6 +4,7 @@ import { showFilesPanel, showGitReviewPanel } from "@/renderer/actions/panelActi
 import { useAppStore } from "@/renderer/state/appStore";
 import { isTerminalTabInScope, useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { hasDirtyEditorBuffers } from "@/renderer/state/fileEditorSelectors";
+import { useResetPanelRevealOnFocusChange } from "@/renderer/state/panelFocusScope";
 import { usePanelStore, type RightPanelTab } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { selectFocusedThreadId, useFocusedThreadId } from "./uiSelectors";
@@ -57,6 +58,7 @@ export function syncRightPanelTabToFocusedThread(tab: RightPanelTab): void {
  * next thread switch.
  */
 export function useRightPanelThreadLock(): void {
+  useResetPanelRevealOnFocusChange();
   const enabled = usePanelStore((s) => s.rightPanelFollowsThread);
   const threadId = useFocusedThreadId();
   const projectId = useAppStore((state) => selectFocusedThread(state)?.projectId ?? null);

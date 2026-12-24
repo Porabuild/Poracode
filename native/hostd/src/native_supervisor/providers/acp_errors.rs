@@ -27,6 +27,110 @@ pub(super) struct Failure {
 
 const MAX_DETAIL_CHARS: usize = 2048;
 
+static API_BODY: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)^Error:\s*(\d{3})\s*(\{[\s\S]*\})$").ok());
+static API_NO_BODY: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)^Error:\s*(\d{3})\s+status code\s*\(no body\)$").ok());
+static API_LINE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)^Error:\s*(\d{3})\s+(.+)$").ok());
+static FATAL_QUOTA: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)quota reached|rate limit exceeded \(http 429\)|http 429").ok()
+});
+
+fn status_message(code: &str) -> String {
+    match code {
+        "401" => "Authentication failed (HTTP 401). Sign in again or refresh your credentials."
+            .to_owned(),
+        "402" => "Payment or usage limit reached (HTTP 402). Check your account billing or usage."
+            .to_owned(),
+        "403" => "Access denied (HTTP 403). Your account may lack permission for this model or \
+                  workspace."
+            .to_owned(),
+        "429" => "Rate limit exceeded (HTTP 429). Wait and retry, or switch models.".to_owned(),
+        _ => format!("Request failed (HTTP {code})."),
+    }
+}
+
+/// Agent text is shown as an error, so it gets the same care as error details.
+pub(super) fn reply_detail(text: &str) -> String {
+    text.trim()
+        .lines()
+        .map(crate::host_admin::redact_diagnostic_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .take(MAX_DETAIL_CHARS)
+        .collect()
+}
+
+/// An API failure an agent writes into its reply as the whole of one chunk,
+/// instead of failing the request: `Error: 402 {..}`, `Error: 403 status code
+/// (no body)` or `Error: 500 <reason>`.
+pub(super) fn api_error_reply(text: &str) -> Option<String> {
+    let text = text.trim();
+    let captures = |pattern: &'static LazyLock<Option<Regex>>| pattern.as_ref()?.captures(text);
+    if let Some(found) = captures(&API_BODY) {
+        let body: Value = serde_json::from_str(&found[2]).ok()?;
+        let field = |key: &str| {
+            body[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        };
+        let shown = body["displayToUser"] == true;
+        return field("detail")
+            .or_else(|| field("title").filter(|_| shown))
+            .map(reply_detail)
+            .or_else(|| shown.then(|| status_message(&found[1])));
+    }
+    if let Some(found) = captures(&API_NO_BODY) {
+        return Some(status_message(&found[1]));
+    }
+    let found = captures(&API_LINE)?;
+    let detail = found[2].trim();
+    if detail.starts_with('{') {
+        return None;
+    }
+    Some(if detail.to_lowercase().starts_with("status code") {
+        status_message(&found[1])
+    } else {
+        reply_detail(detail)
+    })
+}
+
+/// A quota failure that waiting on the open prompt cannot recover from: such an
+/// agent may retry it forever.
+pub(super) fn is_fatal_quota(message: &str) -> bool {
+    FATAL_QUOTA.as_ref().is_some_and(|r| r.is_match(message))
+}
+
+/// Lets the host end a prompt the agent would go on retrying, over whatever
+/// watch the provider has for its replies.
+pub(super) struct GiveUp {
+    pub(super) watch: Option<Box<dyn acp_profiles::ReplyWatch>>,
+    pub(super) given_up: Arc<AtomicBool>,
+}
+
+impl acp_profiles::ReplyWatch for GiveUp {
+    fn start(&mut self) {
+        self.given_up.store(false, Ordering::Release);
+        if let Some(watch) = &mut self.watch {
+            watch.start();
+        }
+    }
+
+    fn observe(&mut self, update: &SessionUpdate) {
+        if let Some(watch) = &mut self.watch {
+            watch.observe(update);
+        }
+    }
+
+    fn ended(&mut self) -> bool {
+        self.given_up.load(Ordering::Acquire)
+            || self.watch.as_mut().is_some_and(|watch| watch.ended())
+    }
+}
+
 /// Agents put raw diagnostics here, which can quote a request's headers.
 fn detail(data: Option<&Value>) -> Option<String> {
     ["details", "detail"]

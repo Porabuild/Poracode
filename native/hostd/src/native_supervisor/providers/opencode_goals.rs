@@ -189,13 +189,23 @@ impl OpenCodeGoals {
             ("timeUsedSeconds", "timeUsedSeconds"),
             ("autoTurns", "iterations"),
             ("rounds", "iterations"),
-            ("stopReason", "lastReason"),
-            ("reason", "lastReason"),
         ] {
             if let Some(value) = goal.get(from) {
                 payload[to] = value.clone();
             }
         }
+        // Always sent: the pane merges updates, so an absent reason would leave
+        // the previous one shown.
+        let reason = match source {
+            OpenCodeGoalSource::Native => "reason",
+            OpenCodeGoalSource::Plugin => "stopReason",
+        };
+        payload["lastReason"] = json!(
+            [reason, "blocker"]
+                .into_iter()
+                .find_map(|key| goal[key].as_str().filter(|text| !text.is_empty()))
+                .unwrap_or_default()
+        );
         if self.item_id.as_ref() == Some(&id) && self.fingerprint.as_ref() == Some(&payload) {
             return;
         }
@@ -627,5 +637,56 @@ pub(super) struct OpenCodeGoalWorker(pub(super) Arc<AtomicUsize>);
 impl Drop for OpenCodeGoalWorker {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<Value>>);
+
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, event: Value) {
+            lock_unpoisoned(&self.0).push(event);
+        }
+    }
+
+    #[test]
+    fn a_goal_update_always_states_its_last_reason() {
+        let cases = [
+            (
+                OpenCodeGoalSource::Native,
+                json!({"reason":"limit","blocker":"net"}),
+                "limit",
+            ),
+            (
+                OpenCodeGoalSource::Native,
+                json!({"reason":"","blocker":"net"}),
+                "net",
+            ),
+            (OpenCodeGoalSource::Native, json!({"stopReason":"old"}), ""),
+            (
+                OpenCodeGoalSource::Plugin,
+                json!({"stopReason":"done","reason":"x"}),
+                "done",
+            ),
+            (OpenCodeGoalSource::Plugin, json!({"blocker":"net"}), "net"),
+            (OpenCodeGoalSource::Plugin, json!({}), ""),
+        ];
+        for (source, mut goal, reason) in cases {
+            goal["id"] = json!("g");
+            goal["sessionID"] = json!("s");
+            goal["objective"] = json!("Ship");
+            goal["status"] = json!("active");
+            let sink = Sink::default();
+            OpenCodeGoals::default().project(source, &goal, "s", "thread", &sink);
+            let events = lock_unpoisoned(&sink.0);
+            let payload = &events.last().expect("goal event")["payload"];
+            assert_eq!(payload["lastReason"], reason, "{goal}");
+        }
     }
 }

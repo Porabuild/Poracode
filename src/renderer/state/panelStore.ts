@@ -90,6 +90,9 @@ export type MobileUtilityPage =
 export type { ThreadDockKind } from "@/shared/settings";
 export type ThreadDockFocus = ThreadDockKind | "images";
 
+/** Tabs whose content is a project checkout rather than a thread or the whole app. */
+export type ScopedPanelTab = Extract<RightPanelTab, "files" | "git" | "terminal">;
+
 /** Tabs that can be dragged into a dock zone. Thread-transient tabs (docks, subagent) and ports stay fixed. */
 export const DOCKABLE_PANEL_TABS: ReadonlySet<RightPanelTab> = new Set([
   "git",
@@ -158,6 +161,8 @@ interface PanelState {
    * 1.8.x slices are flipped to locked once (`PANEL_PERSIST_VERSION` v1).
    */
   rightPanelFollowsThread: boolean;
+  /** Tabs opened explicitly from the focused view; see `panelFocusScope`. */
+  rightPanelRevealed: { focusKey: string; tabs: readonly ScopedPanelTab[] } | null;
   /** Vertical offset (px from the pane's top) of the per-thread tool rail. */
   threadToolRailOffset: number;
   browserPanelOpen: boolean;
@@ -228,6 +233,7 @@ interface PanelState {
   clearBottomPanelDockTab: (tab: RightPanelTab) => void;
   clearBottomPanelDocks: () => void;
   setRightPanelFollowsThread: (follows: boolean) => void;
+  setRightPanelRevealed: (revealed: PanelState["rightPanelRevealed"]) => void;
   setThreadToolRailOffset: (offset: number) => void;
   setBrowserPanelOpen: (v: boolean) => void;
   setUsagePanelOpen: (v: boolean) => void;
@@ -388,6 +394,7 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
   rightPanelSplit: null,
   bottomPanelDocks: EMPTY_BOTTOM_PANEL_DOCKS,
   rightPanelFollowsThread: initialFollowsThread,
+  rightPanelRevealed: null,
   threadToolRailOffset: sanitizeRailOffset(
     initialPersisted?.threadToolRailOffset ?? DEFAULT_THREAD_TOOL_RAIL_OFFSET,
   ),
@@ -613,6 +620,7 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
     set((state) =>
       state.rightPanelFollowsThread === follows ? state : { rightPanelFollowsThread: follows },
     ),
+  setRightPanelRevealed: (rightPanelRevealed) => set({ rightPanelRevealed }),
   setThreadToolRailOffset: (offset) =>
     set((state) => {
       const clamped = sanitizeRailOffset(offset);

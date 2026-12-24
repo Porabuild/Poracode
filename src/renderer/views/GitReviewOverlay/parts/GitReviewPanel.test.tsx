@@ -21,10 +21,15 @@ vi.mock("@/renderer/state/gitRefresh", () => ({
   refreshSinglePr: vi.fn<() => void>(),
 }));
 
-vi.mock("@/renderer/state/sharedSettingsStore", () => ({
-  useSharedSettings: (selector: (state: { threadRemoveAction: "archive" }) => unknown) =>
-    selector({ threadRemoveAction: "archive" }),
-}));
+vi.mock("@/renderer/state/sharedSettingsStore", () => {
+  const settings = { threadRemoveAction: "archive" } as const;
+  return {
+    useSharedSettings: Object.assign(
+      (selector: (state: typeof settings) => unknown) => selector(settings),
+      { getState: () => settings, subscribe: () => () => {} },
+    ),
+  };
+});
 
 vi.mock("@/renderer/components/common", () => ({ BranchSelector: () => null }));
 

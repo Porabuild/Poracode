@@ -24,7 +24,7 @@ pub(super) struct AgentInstanceLaunch {
 
 /// `agentSettings[kind]` with this machine's overrides on top, like
 /// `effectiveAgentSettings`. Model-training consent is one choice per host.
-pub(super) fn effective_agent_settings(
+pub(crate) fn effective_agent_settings(
     settings: &Value,
     kind: &str,
     distro: Option<&str>,
@@ -48,6 +48,34 @@ pub(super) fn effective_agent_settings(
         );
     }
     Value::Object(values)
+}
+
+impl ThreadSessionService {
+    /// Reads [`effective_agent_settings`] again each time it is asked, for a
+    /// running process that must keep honouring a choice. Settings that cannot
+    /// be read read as none, which opts out of everything.
+    pub(super) fn live_agent_settings(
+        &self,
+        kind: &str,
+        distro: Option<String>,
+    ) -> super::super::providers::LiveAgentSettings {
+        let inner = Arc::downgrade(&self.inner);
+        let kind = kind.to_owned();
+        Arc::new(move || {
+            inner
+                .upgrade()
+                .and_then(|inner| {
+                    crate::settings_authority::read_compat_shared_object(
+                        inner.settings.as_deref(),
+                        Some(&inner.db),
+                    )
+                    .ok()
+                })
+                .map_or(Value::Null, |(settings, _)| {
+                    effective_agent_settings(&settings, &kind, distro.as_deref())
+                })
+        })
+    }
 }
 
 /// Saved secrets reach a provider through its environment, never its settings.

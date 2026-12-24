@@ -23,6 +23,9 @@ use crate::native_supervisor::detection::capabilities::{
     make_model_option, sort_efforts_canonical,
 };
 use crate::native_supervisor::detection::providers::{InstalledExecutable, ManagedInstall};
+use crate::native_supervisor::providers::opencode_commands::slash_commands;
+
+pub(crate) mod legacy;
 
 const OPENCODE_PREFERRED_DEFAULT_EFFORT: &str = "max";
 const OPENCODE_MIN_VERSION: (u32, u32, u32) = (2, 4, 1);
@@ -358,21 +361,13 @@ pub fn available_opencode_catalog(
         None => (None, None),
     };
 
-    let mut connected = Vec::new();
-    for integ in integrations_raw {
-        let has_conn = integ["connections"]
+    // An environment key signs a provider in without being an account.
+    let signed_in = integrations_raw.iter().any(|integration| {
+        integration["connections"]
             .as_array()
-            .is_some_and(|c| !c.is_empty());
-        if has_conn && let Some(name) = integ["name"].as_str().or_else(|| integ["id"].as_str()) {
-            let mut item = Map::new();
-            item.insert("label".into(), Value::String(name.to_owned()));
-            if let Some(id) = integ["id"].as_str() {
-                item.insert("id".into(), Value::String(id.to_owned()));
-            }
-            connected.push(Value::Object(item));
-        }
-    }
-    let authenticated = !connected.is_empty() || (credential_free_ollama && has_ollama_model);
+            .is_some_and(|connections| !connections.is_empty())
+    });
+    let authenticated = signed_in || (credential_free_ollama && has_ollama_model);
     let auth_state = if !integrations_raw.is_empty() {
         Some(if authenticated {
             "authenticated".to_owned()
@@ -382,8 +377,7 @@ pub fn available_opencode_catalog(
     } else {
         None
     };
-    let provider_metadata =
-        (!connected.is_empty()).then(|| json!({ "connectedProviders": connected }));
+    let provider_metadata = accounts_metadata(integrations_raw, &[]);
 
     let caps = ProbedCapabilities {
         models: models_out,
@@ -404,6 +398,8 @@ pub(crate) struct OpenCodeApi {
     base: String,
     authorization: String,
     location: String,
+    /// The directory `location` names, as the server sees it.
+    directory: String,
     agent: ureq::Agent,
 }
 
@@ -431,6 +427,7 @@ impl OpenCodeApi {
             location: form_urlencoded::Serializer::new(String::new())
                 .append_pair("location[directory]", &home)
                 .finish(),
+            directory: home,
             agent: ureq::Agent::config_builder()
                 .proxy(None)
                 .http_status_as_error(false)
@@ -442,10 +439,56 @@ impl OpenCodeApi {
     }
 
     pub(crate) fn get(&self, path: &str) -> Result<Value, String> {
-        let url = format!("{}{path}?{}", self.base, self.location);
+        self.read(&format!("{}{path}?{}", self.base, self.location))
+    }
+
+    /// [`Self::get`] with parameters of the request's own.
+    pub(crate) fn get_query(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
+        self.read(&format!(
+            "{}{path}?{}&{}",
+            self.base,
+            self.location,
+            form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(query)
+                .finish()
+        ))
+    }
+
+    /// [`Self::get_query`] for another directory than the server's.
+    pub(crate) fn get_in(
+        &self,
+        directory: &str,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Value, String> {
+        self.read(&format!(
+            "{}{path}?{}",
+            self.base,
+            form_urlencoded::Serializer::new(String::new())
+                .append_pair("location[directory]", directory)
+                .extend_pairs(query)
+                .finish()
+        ))
+    }
+
+    /// A `POST` without a body.
+    pub(crate) fn post_empty(&self, path: &str) -> Result<(), String> {
         let response = self
             .agent
-            .get(&url)
+            .post(format!("{}{path}", self.base))
+            .header("Authorization", &self.authorization)
+            .send_empty()
+            .map_err(|_| "OpenCode did not answer.".to_owned())?;
+        match response.status().as_u16() {
+            200 | 204 => Ok(()),
+            status => Err(format!("OpenCode answered with status {status}.")),
+        }
+    }
+
+    fn read(&self, url: &str) -> Result<Value, String> {
+        let response = self
+            .agent
+            .get(url)
             .header("Authorization", &self.authorization)
             .header("Accept", "application/json")
             .call()
@@ -592,6 +635,8 @@ fn spawn_opencode_v2_probe(
 ) -> Option<(ProbedCapabilities, Option<String>, Option<Value>)> {
     let server = start_opencode_server(bin, env)?;
     server.api.await_activation();
+    // Before the integrations are read, so they count the earlier keys.
+    let earlier = legacy::sync(bin, env, &server.api);
     let get_json = |path: &str| server.api.get(path).ok();
 
     let models_val = get_json("/api/model");
@@ -599,6 +644,15 @@ fn spawn_opencode_v2_probe(
     let integrations_val = get_json("/api/integration");
     let default_model_val = get_json("/api/model/default");
     let agents_val = get_json("/api/agent");
+    let commands_val = get_json("/api/command");
+    let skills_val = get_json("/api/skill");
+    let commands_listed = commands_val.is_some() || skills_val.is_some() || agents_val.is_some();
+    let commands = slash_commands(
+        commands_val.as_ref(),
+        skills_val.as_ref(),
+        agents_val.as_ref(),
+        &server.api.directory,
+    );
 
     drop(server);
 
@@ -629,13 +683,72 @@ fn spawn_opencode_v2_probe(
         .as_ref()
         .and_then(|v| v.get("data").or(Some(v)));
 
-    Some(available_opencode_catalog(
+    let (mut capabilities, auth_state, _) = available_opencode_catalog(
         &models_raw,
         &providers_raw,
         &integrations_raw,
         default_model_unwrapped,
         &agents_raw,
-    ))
+    );
+    capabilities.slash_commands = commands_listed.then_some(commands);
+    let metadata = accounts_metadata(&integrations_raw, &earlier);
+    Some((capabilities, auth_state, metadata))
+}
+
+/// The accounts Settings can sign out: one row per stored credential, since a
+/// provider can hold several and each is removed by its own id, then the grants
+/// only an earlier database holds. Environment keys are not stored credentials.
+pub(crate) fn account_rows(
+    integrations: &[Value],
+    earlier: &[legacy::EarlierAccount],
+) -> Vec<Value> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
+    let mut rows = Vec::new();
+    for integration in integrations {
+        let name = text(&integration["name"]);
+        let label = if name.is_empty() {
+            text(&integration["id"])
+        } else {
+            name.clone()
+        };
+        for connection in integration["connections"].as_array().into_iter().flatten() {
+            let Some(id) = connection["id"].as_str() else {
+                continue;
+            };
+            if connection["type"] != "credential" {
+                continue;
+            }
+            let mut row = json!({"id": id, "label": label});
+            let detail = text(&connection["label"]);
+            if !detail.is_empty() && detail != name {
+                row["detail"] = Value::from(detail);
+            }
+            rows.push(row);
+        }
+    }
+    for account in earlier {
+        if rows.iter().any(|row| row["id"] == account.id.as_str()) {
+            continue;
+        }
+        let name = integrations
+            .iter()
+            .find(|integration| integration["id"] == account.integration.as_str())
+            .map(|integration| text(&integration["name"]))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| account.integration.clone());
+        let label = match account.label.trim() {
+            "" => name,
+            label => format!("{name} \u{b7} {label}"),
+        };
+        rows.push(json!({"id": account.id, "label": label,
+            "detail": "Previous sessions; sign in again for new threads."}));
+    }
+    rows
+}
+
+fn accounts_metadata(integrations: &[Value], earlier: &[legacy::EarlierAccount]) -> Option<Value> {
+    let rows = account_rows(integrations, earlier);
+    (!rows.is_empty()).then(|| json!({ "connectedProviders": rows }))
 }
 
 fn humanize_opencode_segment(s: &str) -> String {
@@ -769,6 +882,7 @@ pub fn probe_opencode(
             if v2_caps.modes.is_some() {
                 caps.modes = v2_caps.modes;
             }
+            caps.slash_commands = v2_caps.slash_commands;
             auth_state = v2_auth;
             provider_metadata = v2_meta;
         } else if let Some(cli_caps) = probe_opencode_models_cli_humanized(exe, &env) {
@@ -797,10 +911,103 @@ pub fn probe_opencode(
     }
 }
 
+/// The private provider a local profile registers, so upstream model ids that
+/// contain slashes reach the endpoint unchanged.
+pub(crate) const LOCAL_PROVIDER_ID: &str = "poracode-profile";
+
+/// A profile pointed at a local model offers that model alone and needs no
+/// account. Nothing of the base agent's catalog or identity belongs to it.
+pub(super) fn apply_local_profile(status: &mut Value, config: &Value, label: &str) {
+    let model = config["model"].as_str().map(str::trim);
+    let Some(model) = model.filter(|model| !model.is_empty() && config["connection"] == "local")
+    else {
+        return;
+    };
+    let Some(status) = status.as_object_mut() else {
+        return;
+    };
+    status.insert("authState".into(), json!("authenticated"));
+    for key in [
+        "providerMetadata",
+        "loginCommand",
+        "loginCommandDisplay",
+        "authMethods",
+        "authLogoutSupported",
+    ] {
+        status.remove(key);
+    }
+    let Some(capabilities) = status
+        .get_mut("capabilities")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    for key in [
+        "defaultEffort",
+        "defaultHiddenModels",
+        "modelDefaultEfforts",
+        "modelSubProvider",
+        "modelFamilies",
+        "contextSizes",
+        "modelContextSizes",
+        "defaultContextSize",
+        "fastModels",
+        "thinkingModels",
+        "slashCommands",
+    ] {
+        capabilities.remove(key);
+    }
+    let route = format!("{LOCAL_PROVIDER_ID}/{model}");
+    capabilities.insert("models".into(), json!([{"id": route, "label": model}]));
+    capabilities.insert("efforts".into(), json!([]));
+    capabilities.insert("modelEfforts".into(), json!({}));
+    capabilities.insert(
+        "subProviders".into(),
+        json!([{"id": LOCAL_PROVIDER_ID, "label": label}]),
+    );
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// The status of the profile `config` after a probe of the base account.
+    fn profile_status(config: Value) -> Value {
+        use super::super::{apply_profile_capabilities, parse_configured_agent_instances};
+        let settings = json!({"agentInstances":{"work":{
+            "driver":"opencode", "displayName":"Work", "config":config}}});
+        let instance = parse_configured_agent_instances(&settings).remove(0);
+        let mut status = json!({"authState":"unauthenticated", "loginCommand":"opencode auth login",
+            "capabilities":{"models":[{"id":"openai/gpt","label":"GPT"}], "defaultEffort":"high",
+                "efforts":["high"], "slashCommands":[{"name":"base"}]}});
+        apply_profile_capabilities(&mut status, &instance);
+        status
+    }
+
+    #[test]
+    fn a_local_profile_offers_only_its_model_and_needs_no_account() {
+        let status = profile_status(json!({"connection":"local",
+            "endpoint":"http://127.0.0.1:11434/v1", "model":"openai/gpt-oss:20b"}));
+        assert_eq!(status["authState"], "authenticated");
+        assert!(status.get("loginCommand").is_none());
+        let capabilities = &status["capabilities"];
+        assert_eq!(
+            capabilities["models"],
+            json!([{"id":"poracode-profile/openai/gpt-oss:20b", "label":"openai/gpt-oss:20b"}])
+        );
+        assert_eq!(capabilities["efforts"], json!([]));
+        assert!(capabilities.get("defaultEffort").is_none());
+        assert!(capabilities.get("slashCommands").is_none());
+        assert_eq!(capabilities["subProviders"][0]["id"], "poracode-profile");
+    }
+
+    #[test]
+    fn an_account_profile_keeps_the_base_catalog() {
+        let status = profile_status(json!({"connection":"agent"}));
+        assert_eq!(status["authState"], "unauthenticated");
+        assert_eq!(status["capabilities"]["models"][0]["id"], "openai/gpt");
+    }
 
     #[test]
     fn only_stable_supported_protocol_versions_are_preferred() {

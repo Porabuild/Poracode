@@ -431,7 +431,7 @@ fn is_attachment_path(path: &str) -> bool {
 }
 
 /// Whether the pane can put a file of a result into a video player.
-fn is_chat_video(uri: &str, mime: Option<&str>) -> bool {
+pub(super) fn is_chat_video(uri: &str, mime: Option<&str>) -> bool {
     if uri.chars().any(char::is_control) {
         return false;
     }

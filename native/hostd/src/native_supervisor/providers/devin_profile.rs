@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::super::binary_exec::user_home_dir;
+use super::account_support;
 use super::profile_launch::{ProfileContext, ProfileProvider, ProfileSettings};
 use super::skill_support::ProfileHome;
 
@@ -23,21 +24,26 @@ const ACCOUNT_ROOT_FORMAT: u64 = 1;
 const ACCOUNT_ROOT_KIND: &str = "devin-account-root";
 const MANIFEST: &str = "poracode-account.json";
 
-fn launch(context: &ProfileContext<'_>) -> Result<ProfileSettings, String> {
-    let config = context.config;
+fn check_format(config: &Value) -> Result<(), String> {
     if config
         .get("format")
         .is_some_and(|format| !matches!(format.as_u64(), Some(1..=CONFIG_FORMAT)))
     {
         return Err("This Devin profile was saved by a newer version of Poracode.".to_owned());
     }
+    Ok(())
+}
+
+fn launch(context: &ProfileContext<'_>) -> Result<ProfileSettings, String> {
+    let config = context.config;
+    check_format(config)?;
     if config["runtimeTarget"] == "cloud" {
         return Err("Cloud Devin profiles are not supported yet.".to_owned());
     }
     if config.get("orgId").is_some_and(|org| !org.is_null()) {
         return Err("Devin profiles that select an organization are not supported yet.".to_owned());
     }
-    let owner = account_owner(context)?;
+    let owner = account_owner(context.id, config, context.instances)?;
     check_environment(context.env, owner.is_some())?;
 
     let mut settings = ProfileSettings::default();
@@ -72,19 +78,57 @@ fn launch(context: &ProfileContext<'_>) -> Result<ProfileSettings, String> {
     Ok(settings)
 }
 
-/// The profile whose isolated account this launch signs in with.
-fn account_owner<'a>(context: &ProfileContext<'a>) -> Result<Option<&'a str>, String> {
-    let auth = &context.config["auth"];
+/// The environment `auth login` and `auth logout` act on a profile's account
+/// with: the isolated root it names, or else the host's own sign-in.
+pub(super) fn sign_in_env(
+    profile: &account_support::ProfileContext<'_>,
+    settings: &Value,
+) -> Result<BTreeMap<String, String>, String> {
+    sign_in_env_under(profile, settings, accounts_base)
+}
+
+fn sign_in_env_under(
+    profile: &account_support::ProfileContext<'_>,
+    settings: &Value,
+    base: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<BTreeMap<String, String>, String> {
+    let instances = &settings["agentInstances"];
+    let id = profile.instance.id.as_str();
+    // An unreadable profile must not sign the default account in or out.
+    let config = instances
+        .get(id)
+        .map(|instance| &instance["config"])
+        .ok_or("The selected devin profile is unavailable.")?;
+    check_format(config)?;
+    let owner = account_owner(id, config, instances)?;
+    check_environment(&profile.instance.env, owner.is_some())?;
+    let mut env = profile.instance.env.clone();
+    if let Some(owner) = owner {
+        if profile.wsl {
+            return Err("Isolated Devin accounts are not supported in WSL yet.".to_owned());
+        }
+        env.extend(account_env(&base()?, owner)?);
+    }
+    Ok(env)
+}
+
+/// The profile whose isolated account this profile signs in with.
+fn account_owner<'a>(
+    id: &'a str,
+    config: &'a Value,
+    instances: &Value,
+) -> Result<Option<&'a str>, String> {
+    let auth = &config["auth"];
     match auth["kind"].as_str() {
         None if auth.is_null() => Ok(None),
         Some("native-default") => Ok(None),
-        Some("isolated-owner") => Ok(Some(context.id)),
+        Some("isolated-owner") => Ok(Some(id)),
         Some("owner-reference") => {
             let owner = auth["ownerId"]
                 .as_str()
                 .filter(|owner| !owner.is_empty())
                 .ok_or("The Devin profile names no account owner.")?;
-            let instance = &context.instances[owner];
+            let instance = &instances[owner];
             if instance["driver"] != "devin"
                 || instance["enabled"] == false
                 || instance["config"]["auth"]["kind"] != "isolated-owner"
@@ -327,6 +371,60 @@ fn junction(source: &Path, target: &Path) -> Result<(), String> {
 #[allow(clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    fn signs_in(
+        settings: &Value,
+        id: &str,
+        wsl: bool,
+        base: &Path,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let instance =
+            crate::native_supervisor::detection::providers::parse_configured_agent_instances(
+                settings,
+            )
+            .into_iter()
+            .find(|instance| instance.id == id)
+            .expect("instance");
+        sign_in_env_under(
+            &account_support::ProfileContext {
+                data_root: base,
+                instance: &instance,
+                wsl,
+            },
+            settings,
+            || Ok(base.to_path_buf()),
+        )
+    }
+
+    #[test]
+    fn a_profile_signs_in_to_the_account_it_launches_with() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let settings = json!({"agentInstances": {
+            "own": {"id":"own", "driver":"devin", "config":{"auth":{"kind":"isolated-owner"}}},
+            "shares": {"id":"shares", "driver":"devin",
+                "config":{"auth":{"kind":"owner-reference", "ownerId":"own"}}},
+            "same": {"id":"same", "driver":"devin", "config":{"auth":{"kind":"native-default"}},
+                "environment":{"DEVIN_FIXTURE":{"value":"kept"}}},
+        }});
+        let own = signs_in(&settings, "own", false, fixture.path()).expect("isolated");
+        let variable = if cfg!(windows) {
+            "APPDATA"
+        } else {
+            "XDG_DATA_HOME"
+        };
+        assert!(Path::new(&own[variable]).starts_with(fixture.path()));
+        assert_eq!(own["WINDSURF_API_KEY"], "");
+        assert_eq!(
+            signs_in(&settings, "shares", false, fixture.path()).expect("reference"),
+            own
+        );
+        assert_eq!(
+            signs_in(&settings, "same", false, fixture.path()).expect("default"),
+            BTreeMap::from([("DEVIN_FIXTURE".to_owned(), "kept".to_owned())])
+        );
+        assert!(signs_in(&settings, "own", true, fixture.path()).is_err());
+        assert!(signs_in(&settings, "same", true, fixture.path()).is_ok());
+    }
 
     #[test]
     fn an_isolated_account_lives_in_a_root_only_its_owner_can_use() {

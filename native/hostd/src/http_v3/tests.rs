@@ -692,7 +692,14 @@ fn paired_thread_receipts_distinguish_refused_input_from_uncertain_delivery() {
     assert_eq!(replay["error"]["code"], "command_failed");
 
     let path = "/api/threads/unloaded/send";
-    let body = json!({"prompt":"hello","config":{}});
+    // Phone clients refuse a list holding a thread without a model.
+    let bare = json!({"prompt":"hello","config":{}});
+    assert_eq!(post(path, bare, "send-0", true).0, 400);
+    let start = json!({"kind":"start","projectId":"p","agentKind":"claude","config":{},
+        "prompt":"hello","presentationMode":"gui"});
+    let command = "/api/threads/no-model/command";
+    assert_eq!(post(command, start, "start-0", true).0, 400);
+    let body = json!({"prompt":"hello","config":{"model":"default"}});
     let (status, error) = post(path, body.clone(), "send-1", true);
     assert_eq!(status, 422);
     assert_eq!(error["error"]["code"], "unknown_thread_session");
@@ -703,7 +710,12 @@ fn paired_thread_receipts_distinguish_refused_input_from_uncertain_delivery() {
     let (status, replay) = post(path, body.clone(), "send-1", true);
     assert_eq!(status, 409);
     assert_eq!(replay["error"]["code"], "command_failed");
-    let (_, conflict) = post(path, json!({"prompt":"other","config":{}}), "send-1", true);
+    let (_, conflict) = post(
+        path,
+        json!({"prompt":"other","config":{"model":"default"}}),
+        "send-1",
+        true,
+    );
     assert_eq!(conflict["error"]["code"], "command_id_conflict");
 
     assert!(post(path, body.clone(), "send-2", false).0 >= 500);
@@ -1154,4 +1166,233 @@ fn remote_sends_wait_for_the_thread_that_is_being_reverted() {
             "reverting-thread"
         );
     });
+}
+
+#[test]
+fn internal_failures_reach_remote_clients_without_their_detail() {
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap());
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = Arc::new(EventBus::new());
+    let supervisor = crate::native_supervisor::NativeSupervisor::new_direct(
+        dir.path().join("home"),
+        db.clone(),
+        events.clone(),
+        Arc::new(crate::scrollback::TerminalScrollbackPersistence::with_defaults(db.clone())),
+        Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+    );
+    let token = mint_token(&auth, &OPERATOR_SCOPES);
+    let mut ctx = test_ctx(&db, &auth, &events);
+    ctx.native_supervisor = Some(&supervisor);
+    let location = json!({"kind":"posix","path":dir.path().join("private-checkout")});
+    // Registered but missing on disk, so the failure names the path.
+    db.upsert_project(
+        &json!({"id":"p","name":"Repo","location":location,
+            "createdAt":"2026-01-01T00:00:00.000Z"}),
+        0,
+        &events,
+    )
+    .unwrap();
+    let body = serde_json::to_vec(&json!({"procedure":"readProjectFile",
+        "payload":{"projectLocation":location,"path":"notes.md"}}))
+    .unwrap();
+    let response = dispatch_v3_api(
+        &V3Request {
+            method: "POST",
+            path: "/api/git/call",
+            query: &[],
+            headers: &[
+                ("authorization".to_owned(), format!("Bearer {token}")),
+                (
+                    REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                    crate::REMOTE_PROTOCOL_VERSION.to_string(),
+                ),
+            ],
+            body: &body,
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(response.status >= 500, "{}", response.status);
+    let text = String::from_utf8(response.body.clone()).unwrap();
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["error"]["code"], "supervisor_bridge_error", "{text}");
+    assert_eq!(body["error"]["message"], "The supervisor request failed.");
+    assert!(!text.contains("private-checkout"), "{text}");
+}
+
+#[test]
+fn worded_refusals_and_conflicts_keep_their_message() {
+    for (status, code, message) in [
+        (409, "file_save_conflict", FILE_SAVE_CONFLICT_MESSAGE),
+        (422, "thread_launch_failed", "sign in required"),
+        (422, "unknown_thread_session", "Unknown thread session: t1"),
+        (
+            500,
+            "worktree_remove_failed",
+            "Cannot remove the main worktree.",
+        ),
+        (
+            422,
+            "thread_transfer_failed",
+            "Thread has no settled history.",
+        ),
+        (
+            429,
+            "host_resource_busy",
+            "host_resource_busy: one agent is running",
+        ),
+    ] {
+        let response = public_errors::withhold_internal_detail(
+            "test",
+            V3Response::error(status, code, message),
+        );
+        assert_eq!(response.error_message().as_deref(), Some(message), "{code}");
+    }
+    for (status, code) in [
+        (500, "database_error"),
+        (502, "supervisor_bridge_error"),
+        (500, "thread_transfer_failed"),
+        (503, "git_admission_queue_full"),
+    ] {
+        let response = public_errors::withhold_internal_detail(
+            "test",
+            V3Response::error(status, code, "C:\\Users\\someone\\repo: locked"),
+        );
+        assert_eq!(response.status, status);
+        let message = response.error_message().unwrap();
+        assert!(!message.contains("someone"), "{code}: {message}");
+    }
+}
+
+#[test]
+fn database_text_is_withheld_and_tool_output_loses_its_credentials() {
+    let shown = |code: &str, message: &str| {
+        public_errors::withhold_internal_detail("test", V3Response::error(409, code, message))
+            .error_message()
+            .expect("message")
+    };
+    assert_eq!(
+        shown(
+            "SQLITE_CONSTRAINT_FOREIGNKEY",
+            "FOREIGN KEY constraint failed"
+        ),
+        "The host database operation failed."
+    );
+    let token = format!("ghp_{}", "a".repeat(36));
+    let message = shown(
+        "experiment_worktree_failed",
+        &format!("fatal: https://user:hunter2@example.test/r.git {token} is locked"),
+    );
+    assert_eq!(
+        message,
+        "fatal: https://[redacted]@example.test/r.git [redacted] is locked"
+    );
+}
+
+#[test]
+fn the_host_log_keeps_failure_text_only_without_its_secrets() {
+    assert_eq!(
+        public_errors::loggable("git push failed: connection refused"),
+        "git push failed: connection refused"
+    );
+    let token = format!("ghp_{}", "a".repeat(36));
+    let line = public_errors::loggable(&format!(
+        "fatal: https://user:hunter2@example.test/r.git password=hunter3 {token}"
+    ));
+    for secret in ["hunter2", "hunter3", token.as_str()] {
+        assert!(!line.contains(secret), "{line}");
+    }
+}
+
+#[test]
+fn served_images_are_sandboxed_and_host_paths_are_revalidated() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap();
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = EventBus::new();
+    let ctx = test_ctx(&db, &auth, &events);
+    let token = mint_token(&auth, &OPERATOR_SCOPES);
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let svg = root.join("chart.svg");
+    std::fs::write(&svg, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+    let get = |etag: Option<&str>| {
+        let mut headers = vec![
+            ("authorization".to_owned(), format!("Bearer {token}")),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+        if let Some(etag) = etag {
+            headers.push(("if-none-match".to_owned(), etag.to_owned()));
+        }
+        dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path: "/api/files/image",
+                query: &[("path".to_owned(), svg.to_string_lossy().into_owned())],
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .unwrap()
+    };
+    let header = |response: &V3Response, name: &str| {
+        response
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    };
+
+    let first = get(None);
+    assert_eq!(first.status, 200);
+    assert_eq!(first.cache_control.as_deref(), Some("private, max-age=300"));
+    assert_eq!(
+        header(&first, "content-security-policy").unwrap(),
+        "sandbox"
+    );
+    assert_eq!(header(&first, "x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(
+        header(&first, "content-disposition").unwrap(),
+        "attachment; filename=\"image.svg\""
+    );
+    assert_eq!(header(&first, "vary").unwrap(), "Authorization, Origin");
+
+    let etag = header(&first, "etag").unwrap();
+    let unchanged = get(Some(&etag));
+    assert_eq!((unchanged.status, unchanged.body.len()), (304, 0));
+
+    std::fs::write(
+        &svg,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\"/>",
+    )
+    .unwrap();
+    let rewritten = get(Some(&etag));
+    assert_eq!(rewritten.status, 200);
+    assert_ne!(header(&rewritten, "etag").unwrap(), etag);
+}
+
+#[test]
+fn live_option_pickers_overlay_only_their_own_providers_row() {
+    let entries = serde_json::json!({
+        "a": { "agentKind": "sample", "options": [{ "id": "web" }] },
+        "b": { "agentKind": "other", "options": [{ "id": "web" }] },
+    });
+    let mut rows = vec![
+        serde_json::json!({ "id": "a", "agentKind": "sample" }),
+        serde_json::json!({ "id": "b", "agentKind": "sample" }),
+        serde_json::json!({ "id": "c", "agentKind": "sample" }),
+    ];
+    session::apply_session_config(entries.as_object().expect("entries"), &mut rows);
+    assert_eq!(
+        rows[0]["sessionConfigOptions"],
+        serde_json::json!([{ "id": "web" }])
+    );
+    assert!(rows[1].get("sessionConfigOptions").is_none());
+    assert!(rows[2].get("sessionConfigOptions").is_none());
 }

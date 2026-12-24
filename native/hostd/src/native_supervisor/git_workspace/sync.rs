@@ -60,7 +60,7 @@ impl GitWorkspaceService {
             Err(err) => return Err(err.message),
         };
         if !remotes_out.lines().any(|l| l.trim() == remote) {
-            self.clear_fetch_problem(location);
+            self.clear_fetch_problem(location, remote);
             return Ok(());
         }
         let mut args = vec!["fetch", "--no-auto-gc", remote];
@@ -75,7 +75,7 @@ impl GitWorkspaceService {
             self.record_fetch_problem(location, remote, &err);
             return Err(err);
         }
-        self.clear_fetch_problem(location);
+        self.clear_fetch_problem(location, remote);
         Ok(())
     }
 
@@ -102,7 +102,15 @@ impl GitWorkspaceService {
             stop: background.then_some(&self.background_stopped),
             ..GitExecOptions::default()
         };
-        self.fetch_with(&location, remote, prune, &opts)?;
+        self.fetch_with(&location, remote, prune, &opts)
+            .map_err(|error| {
+                // Only the host's log reads a background fetch's error.
+                if background {
+                    redact_git_error(&error)
+                } else {
+                    error
+                }
+            })?;
         Ok(Value::Null)
     }
 
@@ -195,14 +203,16 @@ impl GitWorkspaceService {
         let stash_sha = self.push_transfer_stash(location, &msg)?;
         if let Err(err) = exec_git_opts(location, &["pull", mode_flag, remote], &opts) {
             if stash_sha.is_some() {
-                return Err(format!("{err}\nYour local changes remain safely stashed."));
+                return Err(format!(
+                    "{err}\nPull did not complete. Your local changes remain in a Poracode stash."
+                ));
             }
             return Err(err);
         }
         if let Some(sha) = stash_sha {
             if !self.apply_stash_into(location, &sha) {
                 return Err(
-                    "Re-applying local changes produced conflicts. Your local changes remain safely stashed."
+                    "Re-applying local changes has conflicts\nPull did not complete. Your local changes remain in a Poracode stash."
                         .to_owned(),
                 );
             }
@@ -470,7 +480,7 @@ impl GitWorkspaceService {
                         "merged": false,
                         "fastForward": false,
                         "newSourceCommit": "",
-                        "error": "Merge conflicts occurred.",
+                        "error": "Merge has conflicts",
                         "conflictFiles": extract_conflict_files(&detail),
                     });
                 }
@@ -505,7 +515,7 @@ impl GitWorkspaceService {
         let current = self.get_current_branch(location).unwrap_or_default();
         if current != source_branch {
             return Err(format!(
-                "Expected source branch '{source_branch}', found '{}'.",
+                "Expected source worktree branch {source_branch}, but found {}",
                 if current.is_empty() {
                     "detached HEAD"
                 } else {
@@ -515,7 +525,7 @@ impl GitWorkspaceService {
         }
         if self.has_local_changes(location)? {
             return Err(format!(
-                "Source branch '{source_branch}' at {} has uncommitted changes.",
+                "Branch '{source_branch}' has uncommitted changes in '{}' — commit or stash them before merging",
                 location.fs_path()
             ));
         }
@@ -530,7 +540,7 @@ impl GitWorkspaceService {
     ) -> Result<(), String> {
         if self.has_local_changes(worktree_location)? {
             return Err(format!(
-                "Worktree at {} has uncommitted changes.",
+                "Worktree {} has uncommitted changes",
                 worktree_location.fs_path()
             ));
         }
@@ -539,7 +549,7 @@ impl GitWorkspaceService {
             .unwrap_or_default();
         if current != worktree_branch {
             return Err(format!(
-                "Expected worktree branch '{worktree_branch}', found '{}'.",
+                "Expected worktree branch {worktree_branch}, but found {}",
                 if current.is_empty() {
                     "detached HEAD"
                 } else {
@@ -556,7 +566,7 @@ impl GitWorkspaceService {
         .to_lowercase();
         if head_commit != expected {
             return Err(format!(
-                "Expected worktree HEAD {expected}, found {head_commit}."
+                "Expected worktree HEAD {expected}, but found {head_commit}"
             ));
         }
         let branch_ref = format!("refs/heads/{worktree_branch}^{{commit}}");
@@ -565,7 +575,7 @@ impl GitWorkspaceService {
             .to_lowercase();
         if branch_commit != expected {
             return Err(format!(
-                "Expected branch {worktree_branch} at {expected}, found {branch_commit}."
+                "Expected branch {worktree_branch} at {expected}, but found {branch_commit}"
             ));
         }
         Ok(())
@@ -585,7 +595,7 @@ impl GitWorkspaceService {
                     "merged": false,
                     "fastForward": false,
                     "needsStash": true,
-                    "error": format!("Local changes would be overwritten by pulling from {source_branch}."),
+                    "error": format!("Local changes need to be stashed before pulling from {source_branch}"),
                 }));
             }
             if let Some(failure) = self.fetch_pull_source(&worktree_location, source_branch) {
@@ -606,7 +616,7 @@ impl GitWorkspaceService {
                     if !map.contains_key("error") {
                         map.insert(
                             "error".to_owned(),
-                            json!("Your local changes remain safely stashed."),
+                            json!("Pull did not complete. Your local changes remain in a Poracode stash."),
                         );
                     }
                 }
@@ -625,7 +635,7 @@ impl GitWorkspaceService {
                     "reapplyConflicting": true,
                     "stashPreserved": true,
                     "stashCommit": stash_commit,
-                    "error": "Re-applying local changes produced conflicts.",
+                    "error": "Re-applying local changes has conflicts",
                     "conflictFiles": extract_conflict_files(&detail),
                 }));
             }
@@ -682,7 +692,7 @@ impl GitWorkspaceService {
                         "merged": false,
                         "fastForward": false,
                         "conflicting": true,
-                        "error": "Merge conflicts occurred.",
+                        "error": "Merge has conflicts",
                         "conflictFiles": extract_conflict_files(&detail),
                     })
                 } else {

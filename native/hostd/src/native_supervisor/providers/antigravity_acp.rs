@@ -36,6 +36,15 @@ pub(super) const STEERING: SteeringProfile = SteeringProfile {
 /// and still applies the user's denylist and administrator review.
 pub(super) const BYPASS_ARGS: &[&str] = &["--dangerously-skip-permissions"];
 
+/// Every full-bypass policy launches without confirmations.
+pub(super) fn launch_flags(policy: Option<&str>) -> &'static [&'static str] {
+    if super::acp_modes::is_full_bypass_policy(policy) {
+        BYPASS_ARGS
+    } else {
+        &[]
+    }
+}
+
 /// Antigravity connects HTTP MCP servers without advertising it.
 pub(super) const MCP: McpAssumption = McpAssumption {
     http: true,

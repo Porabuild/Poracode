@@ -247,11 +247,12 @@ export function ThreadAgentUpdateDock(props: {
         });
         binaryOutput = result.output;
         if (!result.ok) {
-          const detail = localizeCatalogMessage(result.output?.trim() ?? "");
+          const agentLabel = agentStatus.label;
+          const detailText = localizeCatalogMessage(result.output?.trim() ?? "");
           toast.danger(
-            detail
-              ? t`Unable to update ${agentStatus.label}: ${detail.slice(0, 240)}`
-              : t`Unable to update ${agentStatus.label}.`,
+            detailText
+              ? t`Unable to update ${agentLabel}: ${detailText}`
+              : t`Unable to update ${agentLabel}.`,
           );
           return;
         }
@@ -291,11 +292,12 @@ export function ThreadAgentUpdateDock(props: {
           (!refreshed.installed ||
             (refreshed.version !== undefined && isNewerVersion(resolvedLatest, refreshed.version)))
         ) {
-          const detail = localizeCatalogMessage(binaryOutput?.trim() ?? "");
+          const agentLabel = agentStatus.label;
+          const detailText = localizeCatalogMessage(binaryOutput?.trim() ?? "");
           toast.danger(
-            detail
-              ? t`Unable to update ${agentStatus.label}: ${detail.slice(0, 240)}`
-              : t`Unable to update ${agentStatus.label}.`,
+            detailText
+              ? t`Unable to update ${agentLabel}: ${detailText}`
+              : t`Unable to update ${agentLabel}.`,
           );
           return;
         }

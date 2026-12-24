@@ -85,8 +85,23 @@ pub(super) struct Launch {
     payload: Option<Value>,
     /// The row is held open by this state and settled from here.
     open: bool,
+    /// Restored from a resumed transcript, so the stored row may carry the
+    /// bare item id that the Node host gave it.
+    restored: bool,
     published: Option<(ChildStatus, Option<String>, bool)>,
     pub(super) view: ChildView,
+}
+
+impl Launch {
+    fn emit(&self, sink: &dyn ProviderEventSink, mut event: Value) {
+        if self.restored {
+            let mut former = event.clone();
+            former["itemId"] = json!(self.item_id);
+            sink.on_runtime_event(former);
+        }
+        event["itemId"] = json!(self.row);
+        sink.on_runtime_event(event);
+    }
 }
 
 #[derive(Default)]
@@ -205,16 +220,16 @@ impl Child {
                 payload["subAgentBackground"] = json!(true);
                 launch.open = true;
             }
-            sink.on_runtime_event(json!({
-                "type":"item.updated", "threadId":thread_id, "itemId":launch.row,
-                "payload":payload,
-            }));
+            launch.emit(
+                sink,
+                json!({"type":"item.updated", "threadId":thread_id, "payload":payload}),
+            );
             if complete && launch.open {
                 launch.open = false;
-                sink.on_runtime_event(json!({
-                    "type":"item.completed", "threadId":thread_id, "itemId":launch.row,
-                    "payload":payload,
-                }));
+                launch.emit(
+                    sink,
+                    json!({"type":"item.completed", "threadId":thread_id, "payload":payload}),
+                );
             }
         }
     }
@@ -390,11 +405,22 @@ impl MuseSubagents {
                     row: format!("tool-{item_id}"),
                     payload: Some(payload),
                     open,
+                    restored: false,
                     // A row that already says running needs no second event.
                     published: open.then_some((ChildStatus::InProgress, result, false)),
                     view: ChildView::new(&shared.thread_id),
                 }),
                 None => {}
+            }
+        });
+    }
+
+    /// Marks the launch rows of `item_id` as rows of a resumed transcript.
+    pub(super) fn restored(&self, item_id: &str) {
+        self.change(|state, _| {
+            let launches = state.children.values_mut().flat_map(|c| &mut c.launches);
+            for launch in launches.filter(|launch| launch.item_id == item_id) {
+                launch.restored = true;
             }
         });
     }
@@ -476,6 +502,7 @@ impl MuseSubagents {
                         row: format!("tool-{item_id}"),
                         payload: None,
                         open: false,
+                        restored: false,
                         published: None,
                         view: ChildView::new(&shared.thread_id),
                     });
@@ -530,10 +557,11 @@ impl MuseSubagents {
                     payload["subAgentStatus"] = json!("failed");
                     payload["result"] = json!(INTERRUPTED);
                     launch.open = false;
-                    sink.on_runtime_event(json!({
-                        "type":"item.completed", "threadId":self.shared.thread_id,
-                        "itemId":launch.row, "payload":payload,
-                    }));
+                    launch.emit(
+                        sink,
+                        json!({"type":"item.completed", "threadId":self.shared.thread_id,
+                            "payload":payload}),
+                    );
                 }
             }
         }

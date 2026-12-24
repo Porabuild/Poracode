@@ -102,6 +102,7 @@ impl ProviderEventSink for SessionProviderSink {
         let mut thread_state_event: Option<Value> = None;
         let mut queue_event = None;
         let mut confirmed_stop = false;
+        let delivered;
         let decision = {
             let mut guard = lock_unpoisoned(&inner.state);
             let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
@@ -111,6 +112,7 @@ impl ProviderEventSink for SessionProviderSink {
                 return;
             }
 
+            delivered = session.instructions_delivered_by(&event);
             let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
             let mut failed = event_type == "error";
             match event_type {
@@ -169,8 +171,11 @@ impl ProviderEventSink for SessionProviderSink {
                     if !stopped
                         && turn_id.is_some_and(|id| session.active_turn_id.as_deref() != Some(id))
                     {
+                        drop(guard);
+                        if let Some(owed) = delivered {
+                            inner.acknowledge_launch_instructions(&self.thread_id, &owed);
+                        }
                         if confirmed_stop {
-                            drop(guard);
                             drop(routing);
                             inner.maybe_drain_pending_steer(&self.thread_id);
                         }
@@ -193,12 +198,19 @@ impl ProviderEventSink for SessionProviderSink {
                         session.stopped_turn_id = None;
                         thread_state_event = Some(session.thread_state_event(false));
                     }
-                    if matches!(
-                        session.status,
-                        ThreadStatus::Working
-                            | ThreadStatus::NeedsApproval
-                            | ThreadStatus::NeedsReply
-                    ) {
+                    let settles_later = event["state"] == "completed"
+                        && session
+                            .structured_handle
+                            .as_ref()
+                            .is_some_and(|handle| handle.reports_settled_status());
+                    if !settles_later
+                        && matches!(
+                            session.status,
+                            ThreadStatus::Working
+                                | ThreadStatus::NeedsApproval
+                                | ThreadStatus::NeedsReply
+                        )
+                    {
                         session.status = ThreadStatus::Idle;
                         session.attention = ThreadAttention::None;
                         let _ = inner.sessions_registry.update_state(
@@ -234,6 +246,9 @@ impl ProviderEventSink for SessionProviderSink {
                         session.open_items.remove(id);
                     }
                 }
+                "error" => {
+                    session.error_message = event["message"].as_str().map(str::to_owned);
+                }
                 "background_tasks.changed" => {
                     if let Some(tasks) = event.get("tasks").and_then(Value::as_array) {
                         session.background_tasks = tasks.clone();
@@ -250,6 +265,9 @@ impl ProviderEventSink for SessionProviderSink {
                 .route_event(&self.thread_id, &mut event, now_ms())
         };
 
+        if let Some(owed) = delivered {
+            inner.acknowledge_launch_instructions(&self.thread_id, &owed);
+        }
         match decision {
             SubagentRouteDecision::PublishBatches(batches) => {
                 for (thread_id, events) in batches {
@@ -405,6 +423,7 @@ impl ProviderEventSink for SessionProviderSink {
         let Some(inner) = self.inner.upgrade() else {
             return;
         };
+        let delivered;
         let state_event = {
             let mut guard = lock_unpoisoned(&inner.state);
             let Some(session) = guard.sessions.get_mut(&self.thread_id) else {
@@ -413,14 +432,18 @@ impl ProviderEventSink for SessionProviderSink {
             if session.generation != self.generation || session.persistence_failed {
                 return;
             }
+            delivered = session.instructions_delivered_by_end(turn_id, stop_reason);
             let confirmed_stop = session.interrupting.take().is_some();
             if session.last_completed_event_turn_id.as_deref() == Some(turn_id) {
                 session.last_completed_event_turn_id = None;
                 None
             } else {
                 if session.active_turn_id.as_deref() != Some(turn_id) {
+                    drop(guard);
+                    if let Some(owed) = delivered {
+                        inner.acknowledge_launch_instructions(&self.thread_id, &owed);
+                    }
                     if confirmed_stop {
-                        drop(guard);
                         inner.maybe_drain_pending_steer(&self.thread_id);
                     }
                     return;
@@ -448,7 +471,9 @@ impl ProviderEventSink for SessionProviderSink {
                 }
             }
         };
-        let _ = stop_reason;
+        if let Some(owed) = delivered {
+            inner.acknowledge_launch_instructions(&self.thread_id, &owed);
+        }
         if let Some(ev) = state_event {
             inner.publish_thread_state(&ev);
         }

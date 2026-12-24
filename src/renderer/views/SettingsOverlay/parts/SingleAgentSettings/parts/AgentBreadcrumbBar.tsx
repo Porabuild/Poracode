@@ -112,6 +112,8 @@ function AgentBreadcrumbBarContent(props: {
   const baseKind = baseAgentKind(props.agentKind);
   const baseAgent = isProfile ? byKind.get(baseKind) : undefined;
   const currentAgent = byKind.get(props.agentKind);
+  // The provider crumb carries the icon; the profile after it is only a name.
+  const showBaseCrumb = baseAgent !== undefined && props.onSelectAgent !== undefined;
   const currentSwitchLabel = baseAgent
     ? providerProfileDisplayName(props.agentLabel, props.agentKind)
     : props.agentLabel;
@@ -161,14 +163,20 @@ function AgentBreadcrumbBarContent(props: {
         </>
       ) : null}
 
-      {baseAgent && props.onSelectAgent ? (
+      {baseAgent && showBaseCrumb ? (
         <>
           <Button
             size="sm"
             variant="ghost"
-            className="h-7 min-h-7 shrink-0 px-1.5 text-xs text-muted hover:text-foreground [html[data-compact-layout]_&]:min-h-9"
+            className="h-7 min-h-7 shrink-0 gap-1.5 px-1.5 text-xs text-muted hover:text-foreground [html[data-compact-layout]_&]:min-h-9"
             onPress={() => props.onSelectAgent?.(baseKind)}
           >
+            <ProviderIcon
+              kind={baseKind}
+              {...(baseAgent.icon ? { icon: baseAgent.icon } : {})}
+              fallbackLabel={baseAgent.label}
+              className="size-3.5 shrink-0"
+            />
             <span className="truncate">{baseAgent.label}</span>
           </Button>
           <span className="shrink-0 text-muted/45" aria-hidden="true">
@@ -193,12 +201,14 @@ function AgentBreadcrumbBarContent(props: {
               aria-label={t`Switch agent`}
               className="h-7 min-h-7 min-w-0 max-w-full gap-1.5 px-2 text-xs font-medium text-foreground [html[data-compact-layout]_&]:min-h-9"
             >
-              <ProviderIcon
-                kind={props.agentKind}
-                {...(currentAgent?.icon ? { icon: currentAgent.icon } : {})}
-                fallbackLabel={props.agentLabel}
-                className="size-3.5 shrink-0"
-              />
+              {showBaseCrumb ? null : (
+                <ProviderIcon
+                  kind={props.agentKind}
+                  {...(currentAgent?.icon ? { icon: currentAgent.icon } : {})}
+                  fallbackLabel={props.agentLabel}
+                  className="size-3.5 shrink-0"
+                />
+              )}
               <span className="truncate">{currentSwitchLabel}</span>
               <ChevronDown className="size-3 shrink-0 text-muted" aria-hidden="true" />
             </Button>

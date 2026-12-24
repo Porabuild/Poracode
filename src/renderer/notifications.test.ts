@@ -156,11 +156,7 @@ describe("showUserNotification", () => {
     showUserNotification(notification());
 
     expect(toastMock.success).toHaveBeenCalledWith("Thread", {
-      actionProps: {
-        children: "Open",
-        onPress: expect.any(Function),
-        variant: "secondary",
-      },
+      actionProps: {},
       description: "Finished · Repo",
       timeout: 6000,
     });
@@ -184,11 +180,7 @@ describe("showUserNotification", () => {
     );
 
     expect(toastMock.warning).toHaveBeenCalledWith("Repo", {
-      actionProps: {
-        children: "Open",
-        onPress: expect.any(Function),
-        variant: "secondary",
-      },
+      actionProps: {},
       description: "Needs approval",
       timeout: 6000,
     });
@@ -207,11 +199,7 @@ describe("showUserNotification", () => {
     );
 
     expect(toastMock.success).toHaveBeenCalledWith("Finished", {
-      actionProps: {
-        children: "Open",
-        onPress: expect.any(Function),
-        variant: "secondary",
-      },
+      actionProps: {},
       description: undefined,
       timeout: 6000,
     });
@@ -241,14 +229,10 @@ describe("showUserNotification", () => {
     threadsInOtherWindows.add("thread-1");
     showUserNotification(notification());
 
-    const [, options] = toastMock.success.mock.calls[0]! as [
-      string,
-      { actionProps: { onPress(): void } },
-    ];
-    options.actionProps.onPress();
+    const [, options] = toastMock.success.mock.calls[0]! as [string, { actionProps: object }];
     getToastBodyPress(options.actionProps)?.();
 
-    expect(openThreadWindowMock).toHaveBeenCalledTimes(2);
+    expect(openThreadWindowMock).toHaveBeenCalledTimes(1);
     expect(openThreadWindowMock).toHaveBeenCalledWith(thread);
     expect(openThreadMock).not.toHaveBeenCalled();
   });

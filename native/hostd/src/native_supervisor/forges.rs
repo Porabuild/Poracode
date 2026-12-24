@@ -31,6 +31,7 @@ mod candidates;
 mod capabilities;
 mod credentials;
 mod gh;
+mod gh_repository;
 mod gitcafe;
 mod gitea;
 mod github;
@@ -63,12 +64,13 @@ use gh::*;
 use logins::HostLogin;
 use mappers::*;
 pub use remote::*;
+pub(super) use review::lifecycle_events;
 pub(in crate::native_supervisor) use review_guide::ReviewGuideWriter;
 use review_guide::ReviewGuides;
 pub(in crate::native_supervisor) use runtime::*;
 pub use util::resolve_binary;
-pub(super) use util::url_encode;
 use util::*;
+pub(super) use util::{unsupported, url_encode};
 
 const MAX_DIFF_BYTES: usize = 50 * 1024 * 1024;
 /// A larger response is an error, never a shorter one. The WSL helper holds
@@ -381,12 +383,31 @@ impl ForgeService {
         }
     }
 
+    /// The repository requests act on, and the account they act as.
     fn resolve_repo(&self, params: &Value) -> Result<Option<ResolvedRepo>, String> {
         let Some(mut repo) = self.locate_repo(params)? else {
             return Ok(None);
         };
-        self.bind_account(&mut repo)?;
+        if repo.forge != ForgeKind::GitHub {
+            self.bind_account(&mut repo)?;
+        } else if repo.account.is_some() {
+            self.bind_account(&mut repo)?;
+            self.pin_gh_repository(&mut repo)?;
+        } else {
+            // The host of an SSH alias is only known once `gh` has named it.
+            self.pin_gh_repository(&mut repo)?;
+            self.bind_account(&mut repo)?;
+        }
+        check_expected_repository(params, &repo)?;
         Ok(Some(repo))
+    }
+
+    /// [`Self::resolve_repo`] for reads that show nothing when `gh` finds no repository.
+    fn resolve_repo_to_read(&self, params: &Value) -> Result<Option<ResolvedRepo>, String> {
+        match self.resolve_repo(params) {
+            Err(error) if is_no_repo_error(&error) => Ok(None),
+            other => other,
+        }
     }
 
     /// The repository the project's remote names, without asking its host.
@@ -445,7 +466,10 @@ impl ForgeService {
                     None
                 }
             })
-            .ok_or_else(|| "Multiple git remotes found and no upstream/origin selected".to_owned())?
+            .ok_or_else(|| {
+                "Multiple source remotes are configured. Set the branch upstream before reviewing."
+                    .to_owned()
+            })?
             .clone();
 
         let requested = requested_account(params)?;
@@ -508,12 +532,6 @@ impl ForgeService {
         } else {
             selected.path.clone()
         };
-
-        if let Some(expected_repo) = params["forgeRepository"].as_str()
-            && repository != expected_repo
-        {
-            return Err("Repository remote changed since review was opened".to_owned());
-        }
 
         let auto_fix = if selected.remote == "origin" {
             Some(self.git(&place, &["remote", "get-url", "--push", "--all", "origin"])?)
@@ -610,7 +628,7 @@ impl ForgeService {
 
     fn require_repo(&self, params: &Value) -> Result<ResolvedRepo, String> {
         self.resolve_repo(params)?
-            .ok_or_else(|| "No forge repository remote found for project".to_owned())
+            .ok_or_else(|| "This project has no supported source-host remote.".to_owned())
     }
 
     fn get_repository(&self, params: &Value) -> Result<Value, String> {
@@ -618,6 +636,16 @@ impl ForgeService {
         Ok(json!({
             "repository": repo.map(|r| r.to_repository_json())
         }))
+    }
+}
+
+/// Refuse to act when the repository is no longer the one the review was opened for.
+fn check_expected_repository(params: &Value, repo: &ResolvedRepo) -> Result<(), String> {
+    match params["forgeRepository"].as_str() {
+        Some(expected) if expected != repo.repository => {
+            Err("The selected repository no longer matches this project's source remote. Refresh before continuing.".to_owned())
+        }
+        _ => Ok(()),
     }
 }
 

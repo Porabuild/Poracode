@@ -106,7 +106,7 @@ import { writeClaudeMcpConfigFile, type ClaudeMcpConfigFile } from "./sdkMcpConf
 import { claudeSdkNativeChromeArgs } from "./nativeChrome";
 import { mapClaudeElicitationRequest, normalizeClaudeElicitationResponse } from "./sdkElicitation";
 import { claudeSdkCliParityDefaults } from "./sdkCliParity";
-import { claudeSdkSettingsEnv } from "./sdkSettings";
+import { claudeSdkSettingsEnv, enableBashEditDiff } from "./sdkSettings";
 import { buildSdkUserMessage } from "./sdkPrompt";
 import { CLAUDE_GUI_SYSTEM_PROMPT } from "./sdkSystemPrompt";
 import {
@@ -1796,6 +1796,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       this.appliedEffort = launchEffort;
       void this.syncEffortFlags(this.queryRuntime);
       void this.syncFastMode(this.queryRuntime);
+      void enableBashEditDiff(this.queryRuntime);
       return this.queryRuntime;
     })();
 

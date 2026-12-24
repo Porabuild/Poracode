@@ -5,6 +5,14 @@ import { migrateAgentStatusCache } from "./agentStatusCacheMigration";
 import { makeStatus } from "./agentStatusesStore.testFixtures";
 
 describe("migrateAgentStatusCache", () => {
+  it("re-probes Antigravity rows saved without their runtime versions", () => {
+    const stale = makeStatus({ kind: "antigravity", version: "1.6.3" });
+    const other = makeStatus({ kind: "codex" });
+    const state = { agentStatuses: [stale, other] };
+    expect(migrateAgentStatusCache(state, 93).agentStatuses).toEqual([other]);
+    expect(migrateAgentStatusCache(state, 94).agentStatuses).toEqual([stale, other]);
+  });
+
   it("refreshes stale login commands and CLI versions without resetting other agents", () => {
     const login = makeStatus({ kind: "antigravity", loginCommand: "agy", authState: "unknown" });
     const version = makeStatus({ kind: "copilot", version: "1.0.129." });
@@ -39,18 +47,18 @@ describe("migrateAgentStatusCache", () => {
     const devin = makeStatus({ kind: "devin", label: "Devin" });
     const devinProfile = makeStatus({ kind: "devin:work", label: "Devin Work" });
     const codex = makeStatus({ kind: "codex", label: "Codex" });
-    const antigravity = makeStatus({ kind: "antigravity", label: "Antigravity" });
+    const copilot = makeStatus({ kind: "copilot", label: "GitHub Copilot" });
     const state = {
-      agentStatuses: [devin, devinProfile, codex, antigravity],
+      agentStatuses: [devin, devinProfile, codex, copilot],
       wslAgentStatuses: [{ ...devin, envKind: "wsl" as const, envDistro: "Ubuntu" }],
     };
     expect(migrateAgentStatusCache(state, 90)).toMatchObject({
-      agentStatuses: [codex, antigravity],
+      agentStatuses: [codex, copilot],
       wslAgentStatuses: [],
       hasCompletedDiscovery: true,
     });
     expect(migrateAgentStatusCache(state, 91)).toMatchObject({
-      agentStatuses: [devin, devinProfile, codex, antigravity],
+      agentStatuses: [devin, devinProfile, codex, copilot],
       wslAgentStatuses: [{ ...devin, envKind: "wsl", envDistro: "Ubuntu" }],
     });
   });

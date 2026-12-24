@@ -1,6 +1,9 @@
+use std::fs;
+
 use super::*;
 use crate::socket::PrivateClone as _;
 
+mod native_setup;
 mod oauth;
 
 fn test_service() -> (tempfile::TempDir, McpService) {
@@ -487,4 +490,48 @@ fn probe_http_server_fetches_tools_list_count() {
     assert_eq!(res["status"], json!("available"));
     assert_eq!(res["toolCount"], json!(1));
     assert_eq!(res["tools"][0]["name"], json!("smoke_read"));
+}
+
+#[test]
+fn a_wsl_projects_server_is_not_tested_on_windows_itself() {
+    let (_dir, service) = test_service();
+    // A Windows program: the chat could not start it either, so nothing runs.
+    let reply = service
+        .dispatch(
+            "probeMcpServer",
+            &json!({
+                "server": { "transport": { "type": "stdio",
+                    "command": r"C:\tools\server.exe", "args": [] } },
+                "projectLocation": { "kind": "wsl", "distro": "Ubuntu", "linuxPath": "/work" },
+            }),
+        )
+        .expect("probe");
+    assert!(
+        reply
+            .to_string()
+            .contains("Linux command and working directory"),
+        "{reply}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_wsl_projects_server_is_started_inside_the_distribution() {
+    let project = json!({ "kind": "wsl", "distro": "Ubuntu", "linuxPath": "/work" });
+    let server = json!({ "transport": { "type": "stdio", "command": "node",
+        "args": ["server.js"], "env": { "KEY": "value" } } });
+
+    let transport = stdio_probed_in_distro(&project, &server).expect("transport");
+
+    assert!(
+        transport["command"]
+            .as_str()
+            .is_some_and(|command| command.to_ascii_lowercase().ends_with("wsl.exe"))
+    );
+    assert_eq!(transport["args"][1], "Ubuntu");
+    assert!(!transport["args"].to_string().contains("value"));
+
+    // A project on a Windows drive starts there too, as its chats do.
+    let mounted = json!({ "kind": "wsl", "distro": "Ubuntu", "linuxPath": "/mnt/c/work" });
+    assert!(stdio_probed_in_distro(&mounted, &server).is_some());
 }

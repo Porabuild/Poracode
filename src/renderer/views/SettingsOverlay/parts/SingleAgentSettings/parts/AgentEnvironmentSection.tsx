@@ -27,6 +27,7 @@ import {
 } from "./AgentEnvironmentRow";
 import {
   authRowKey,
+  hasSignedInIndependentRuntime,
   resolveLivePlanLabel,
   statusEnvKey,
   statusForRuntimeVariant,
@@ -275,6 +276,7 @@ export function AgentEnvironmentRows(props: {
         authPending={auth.authPendingEnvKey === rowKey}
         binaryUpdatePending={actions.binaryUpdatePendingEnvKeys.has(envKey)}
         canLogout={statusHasAuthenticatedLogout(rowStatus, acpInstanceId)}
+        loginOptional={hasSignedInIndependentRuntime(status)}
         isDisabled={!isMachineOnline}
         includeAuthFallback={auth.includeAuthFallbackMetadata}
         isRedetecting={actions.redetectingEnvKeys.has(envKey)}

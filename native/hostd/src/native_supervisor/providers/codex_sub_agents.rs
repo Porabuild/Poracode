@@ -98,6 +98,17 @@ impl CodexSubAgents {
         }
     }
 
+    /// Closes what the sub-agents left open, their background commands included.
+    pub(super) fn end_session(&mut self, sink: &dyn ProviderEventSink) {
+        for child in &mut self.children {
+            let captured = Captured::default();
+            child.mapper.end_codex_session(&captured);
+            for event in captured.take() {
+                sink.on_runtime_event(event);
+            }
+        }
+    }
+
     fn child(&self, thread: &str) -> Option<usize> {
         self.children.iter().position(|c| c.thread == thread)
     }

@@ -24,13 +24,21 @@ pub(super) fn trust_for_session(config: &ProviderSessionConfig) {
             .or_else(|| std::env::var(name).ok())
             .filter(|value| !value.trim().is_empty())
     };
-    let user_home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    let home = variable("KIMI_CODE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| variable(user_home).map(|home| PathBuf::from(home).join(".kimi-code")));
-    if let Some(home) = home {
+    if let Some(home) = kimi_home(&variable, cfg!(windows)) {
         trust_folder(&home, &config.cwd);
     }
+}
+
+/// `KIMI_CODE_HOME`, else `.kimi-code` under the user's home.
+pub(super) fn kimi_home(
+    variable: &dyn Fn(&str) -> Option<String>,
+    windows: bool,
+) -> Option<PathBuf> {
+    let set = |name: &str| variable(name).filter(|value| !value.trim().is_empty());
+    let user_home = if windows { "USERPROFILE" } else { "HOME" };
+    set("KIMI_CODE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| set(user_home).map(|home| PathBuf::from(home).join(".kimi-code")))
 }
 
 /// Mirrors Kimi's own key for a working directory. A drift only costs the

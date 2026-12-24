@@ -15,6 +15,8 @@ name = "poracode-usage-scanner"
 path = "src/main.rs"
 
 [dependencies]
+memchr = "2"
+poracode-json-fields = { path = "../crates/poracode-json-fields" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

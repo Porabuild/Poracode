@@ -1316,7 +1316,11 @@ fn dispatch_sidecar_event(inner: &SidecarInner, generation: u64, event: SidecarE
                 };
                 let waiter = state.pending_starts.remove(sid);
                 if let Some(tx) = waiter {
-                    let _ = tx.send(Err(format!("{code}: {message}")));
+                    let _ = tx.send(Err(if code == "session_start_failed" {
+                        message.clone()
+                    } else {
+                        format!("{code}: {message}")
+                    }));
                 }
             }
             broadcast_error(

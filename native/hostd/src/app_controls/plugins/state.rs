@@ -26,6 +26,15 @@ pub(in crate::app_controls) fn merged_overrides(
     overrides
 }
 
+/// Whether a listed package counts as installed. Bundled tool and always-on
+/// packages do before the user changes anything.
+pub(in crate::app_controls) fn is_installed(plugin: &Value, installed: &Value) -> bool {
+    let none = Map::new();
+    Plugin(plugin)
+        .resolve(installed.as_object().unwrap_or(&none), &none)
+        .is_some()
+}
+
 /// One package as `listPlugins` returns it.
 pub(super) struct Plugin<'a>(pub(super) &'a Value);
 

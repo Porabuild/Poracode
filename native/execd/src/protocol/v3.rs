@@ -9,7 +9,7 @@ use base64::Engine as _;
 pub const VERSION: u64 = super::PROTOCOL_VERSION;
 pub const INVENTORY_CAPABILITY: &str = "executor-inventory-pages-v1";
 #[cfg(windows)]
-pub const CAPABILITIES: [&str; 10] = [
+pub const CAPABILITIES: [&str; 11] = [
     "windows-conpty-v2",
     "executor-inventory-v2",
     "epoch-barrier-v1",
@@ -20,9 +20,10 @@ pub const CAPABILITIES: [&str; 10] = [
     "execution-readoption-v1",
     "stream-writeback-v1",
     "pipe-custody-v1",
+    "pipe-stderr-merge-v1",
 ];
 #[cfg(unix)]
-pub const CAPABILITIES: [&str; 10] = [
+pub const CAPABILITIES: [&str; 11] = [
     "posix-pty-v1",
     "executor-inventory-v2",
     "epoch-barrier-v1",
@@ -33,6 +34,7 @@ pub const CAPABILITIES: [&str; 10] = [
     "lease-renewal-v1",
     "execution-readoption-v1",
     "stream-writeback-v1",
+    "pipe-stderr-merge-v1",
 ];
 #[cfg(not(any(windows, unix)))]
 pub const CAPABILITIES: [&str; 9] = [
@@ -252,6 +254,7 @@ fn start_mode(fields: &mut Map<String, Value>) -> Result<StartMode, ()> {
         Some(Value::String(mode)) => match mode.as_str() {
             "pty" => Ok(StartMode::Pty),
             "pipe" => Ok(StartMode::Pipe),
+            "pipe-merged" => Ok(StartMode::PipeMerged),
             _ => Err(()),
         },
         Some(_) => Err(()),
@@ -638,6 +641,10 @@ mod tests {
         assert_eq!(
             parsed_mode(start_frame(Some(json!("pipe")))),
             Ok(StartMode::Pipe)
+        );
+        assert_eq!(
+            parsed_mode(start_frame(Some(json!("pipe-merged")))),
+            Ok(StartMode::PipeMerged)
         );
         assert_eq!(parsed_mode(start_frame(Some(json!("screen")))), Err(()));
         assert_eq!(parsed_mode(start_frame(Some(json!(1)))), Err(()));

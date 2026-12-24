@@ -3328,12 +3328,23 @@ pub(crate) fn wait_for_retirement(pid: u32, timeout: Duration) -> Result<(), Str
                 events: libc::POLLIN,
                 revents: 0,
             };
-            // SAFETY: poll references one live descriptor and one writable entry.
-            let count = unsafe { libc::poll(&mut poll, 1, timeout.as_millis() as i32) };
-            if count > 0 && poll.revents & libc::POLLIN != 0 {
-                return Ok(());
+            let deadline = Instant::now() + timeout;
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                // SAFETY: poll references one live descriptor and one writable entry.
+                let count = unsafe { libc::poll(&mut poll, 1, remaining.as_millis() as i32) };
+                if count > 0 && poll.revents & libc::POLLIN != 0 {
+                    return Ok(());
+                }
+                // A signal for something else, such as another child that ended.
+                if count < 0
+                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+                    && Instant::now() < deadline
+                {
+                    continue;
+                }
+                return Err("Host exit was not confirmed.".into());
             }
-            return Err("Host exit was not confirmed.".into());
         }
         if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
             return Ok(());
@@ -3747,6 +3758,40 @@ mod tests {
         }
         // SAFETY: GetConsoleWindow takes no arguments and returns a window handle.
         assert!(unsafe { GetConsoleWindow() }.is_null());
+    }
+
+    /// Any handled signal ends `poll` early, such as the one for an unrelated
+    /// child that ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retirement_wait_survives_an_unrelated_signal() {
+        use std::os::unix::thread::JoinHandleExt;
+        use std::time::Duration;
+
+        extern "C" fn ignore(_: libc::c_int) {}
+        // SAFETY: the handler does nothing, and no other code uses SIGUSR2.
+        let previous = unsafe {
+            libc::signal(
+                libc::SIGUSR2,
+                ignore as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            )
+        };
+        assert_ne!(previous, libc::SIG_ERR);
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("0.4")
+            .spawn()
+            .expect("child");
+        let pid = child.id();
+        let waiter =
+            std::thread::spawn(move || super::wait_for_retirement(pid, Duration::from_secs(10)));
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(40));
+            // SAFETY: the thread is not joined yet, so its handle is valid.
+            unsafe { libc::pthread_kill(waiter.as_pthread_t() as libc::pthread_t, libc::SIGUSR2) };
+        }
+        let result = waiter.join().expect("waiter");
+        child.wait().expect("child status");
+        assert_eq!(result, Ok(()));
     }
 
     #[cfg(any(windows, target_os = "linux"))]

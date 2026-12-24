@@ -10,6 +10,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::crossagent_spawn::Target;
+use super::detection_usage::find_detection_spec;
 use super::providers::child_access::Access;
 use super::providers::{ProviderEventSink, ProviderExecutor, ProviderSessionHandle};
 use super::sessions::child_launch::ChildLaunch;
@@ -235,6 +236,8 @@ impl ProviderEventSink for RunSink {
 pub struct SubagentRuns {
     shared: Arc<Shared>,
     executor: Arc<ProviderExecutor>,
+    /// Parents whose agent stops waiting for a tool call before the host does.
+    blocking_call_caps: Mutex<HashMap<String, Duration>>,
 }
 
 impl SubagentRuns {
@@ -249,7 +252,24 @@ impl SubagentRuns {
                 stopping: AtomicBool::new(false),
             }),
             executor,
+            blocking_call_caps: Mutex::default(),
         }
+    }
+
+    /// Note the agent behind `parent`, for what it declares about tool calls.
+    pub(crate) fn declare_parent(&self, parent: &str, provider_id: &str) {
+        let kind = provider_id.split(':').next().unwrap_or(provider_id);
+        let cap = find_detection_spec(kind).and_then(|spec| spec.mcp_max_blocking_call_ms);
+        let mut caps = lock(&self.blocking_call_caps);
+        match cap {
+            Some(cap) => caps.insert(parent.to_owned(), Duration::from_millis(cap)),
+            None => caps.remove(parent),
+        };
+    }
+
+    /// The longest a tool call of `parent` may block, when its agent has a limit.
+    pub(crate) fn blocking_call_cap(&self, parent: &str) -> Option<Duration> {
+        lock(&self.blocking_call_caps).get(parent).copied()
     }
 
     /// The caller builds each attempt's launch from the parent's settings and
@@ -731,9 +751,18 @@ impl Worker<'_> {
     }
 }
 
+/// When a run must be looked at again without being woken. Only a follow-up
+/// waiting for the interrupted turn to end is timed; a working run has no
+/// lifetime limit.
+fn wake_deadline(run: &RunState) -> Option<Instant> {
+    run.follow_up
+        .as_ref()
+        .filter(|follow_up| !follow_up.drained)
+        .map(|follow_up| follow_up.deadline)
+}
+
 /// Show the child's events in the parent until the attempt has an outcome.
 fn follow_run(shared: &Shared, id: &str, tile: &mut RunTile, emit: &dyn Fn(Value)) {
-    let deadline = Instant::now() + Duration::from_secs(30 * 60);
     loop {
         let (events, done, follow_up) = {
             let mut live = lock(&shared.live);
@@ -741,14 +770,8 @@ fn follow_run(shared: &Shared, id: &str, tile: &mut RunTile, emit: &dyn Fn(Value
                 let Some(run) = live.get_mut(id) else {
                     return;
                 };
-                let draining = run
-                    .follow_up
-                    .as_ref()
-                    .filter(|f| !f.drained)
-                    .map(|f| f.deadline);
-                let until = draining.map_or(deadline, |drain| drain.min(deadline));
-                let remaining = until.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
+                let until = wake_deadline(run);
+                if until.is_some_and(|until| until <= Instant::now()) {
                     run.outcome.get_or_insert(SubagentRunStatus::Failed);
                 }
                 let drained = run.follow_up.as_ref().is_some_and(|f| f.drained);
@@ -761,10 +784,17 @@ fn follow_run(shared: &Shared, id: &str, tile: &mut RunTile, emit: &dyn Fn(Value
                         });
                     break (std::mem::take(&mut run.outbox), run.outcome.is_some(), next);
                 }
-                (live, _) = shared
-                    .changed
-                    .wait_timeout(live, remaining)
-                    .unwrap_or_else(|e| e.into_inner());
+                live = match until {
+                    Some(until) => {
+                        let remaining = until.saturating_duration_since(Instant::now());
+                        shared
+                            .changed
+                            .wait_timeout(live, remaining)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0
+                    }
+                    None => shared.changed.wait(live).unwrap_or_else(|e| e.into_inner()),
+                };
             }
         };
         // Delivered unlocked: the parent's session takes its own locks.
@@ -1016,6 +1046,21 @@ mod tests {
         assert_eq!(live["full"].outcome, Some(SubagentRunStatus::Cancelled));
         assert_eq!(live["reader"].outcome, None);
         assert_eq!(live["other"].outcome, None);
+    }
+
+    #[test]
+    fn only_a_draining_follow_up_puts_a_deadline_on_a_run() {
+        let mut run = RunState::new("parent", Access::Ask, Arc::new(AtomicBool::new(false)));
+        assert_eq!(wake_deadline(&run), None);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        run.follow_up = Some(FollowUp {
+            prompt: "try again".into(),
+            deadline,
+            drained: false,
+        });
+        assert_eq!(wake_deadline(&run), Some(deadline));
+        run.follow_up.iter_mut().for_each(|f| f.drained = true);
+        assert_eq!(wake_deadline(&run), None);
     }
 
     #[test]

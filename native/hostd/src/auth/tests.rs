@@ -596,7 +596,7 @@ fn revoke_session_persists_and_rejects_bearer_refresh_and_ws_ticket() {
 }
 
 #[test]
-fn failed_persist_rolls_back_session_revocation() {
+fn failed_persist_denies_the_session_and_keeps_it_for_a_retry() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("remote-access-auth.json");
     let auth = AuthStore::open(&path);
@@ -610,9 +610,13 @@ fn failed_persist_rolls_back_session_revocation() {
         .expect_err("persistence failure surfaces as an error");
     assert_eq!(error.status, 500);
     assert_eq!(error.code, "internal_error");
-    // The live session (and its persisted row) must still stand.
-    auth.authenticate(&access, &["session:read"])
-        .expect("rolled-back bearer");
+    // The device is cut off; its row stays so the revocation can be retried.
+    assert_eq!(
+        auth.authenticate(&access, &["session:read"])
+            .expect_err("denied bearer")
+            .status,
+        401
+    );
     assert!(
         auth.list_sessions(|_| false)
             .iter()

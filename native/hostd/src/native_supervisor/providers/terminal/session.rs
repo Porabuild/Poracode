@@ -108,6 +108,14 @@ impl SessionScope {
             .or_else(|| self.home().map(|home| home.join(fallback)))
     }
 
+    /// The working directory as a path the host can open.
+    pub(crate) fn host_cwd(&self) -> PathBuf {
+        match &self.distro {
+            Some(distro) => distro.path(&self.cwd),
+            None => PathBuf::from(&self.cwd),
+        }
+    }
+
     pub(crate) fn is_cwd(&self, path: &str) -> bool {
         comparable(path) == comparable(&self.cwd)
     }

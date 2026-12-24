@@ -547,6 +547,14 @@ fn record_form_answers(broker: &PendingRequestBroker, properties: &Value, conten
     record_answers(broker, &asked, &Value::Object(answers));
 }
 
+/// An agent's own form conventions: how a request is shown, and how the reply
+/// to what was shown goes back to the request.
+#[derive(Clone, Copy)]
+pub(super) struct ElicitationShape {
+    pub(super) present: fn(&Value) -> Value,
+    pub(super) answer: fn(&Value, Value) -> Value,
+}
+
 /// Answer an `elicitation/create` with what the user submits.
 pub(super) fn ask_elicitation(broker: &PendingRequestBroker, params: Value) -> Value {
     let payload = json!({

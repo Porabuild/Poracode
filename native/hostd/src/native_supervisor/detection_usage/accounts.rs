@@ -232,18 +232,28 @@ impl DetectionUsageService {
             .map(|&(key, value)| (key.to_owned(), value.to_owned()))
             .collect();
         if profile.is_some() {
-            let profile_env = support.profile_env.ok_or_else(|| {
-                format!(
+            if support.profile_env.is_none() && support.settings_env.is_none() {
+                return Err(format!(
                     "{} profiles sign in with the key saved in their settings.",
                     spec.label
-                )
-            })?;
+                ));
+            }
             let instance = self.configured_instance(agent_kind)?;
-            env.extend(profile_env(&ProfileContext {
+            let context = ProfileContext {
                 data_root: &self.base_dir,
                 instance: &instance,
                 wsl: matches!(target, AgentTarget::Wsl(_)),
-            })?);
+            };
+            if let Some(profile_env) = support.profile_env {
+                env.extend(profile_env(&context)?);
+            }
+            if let Some(settings_env) = support.settings_env {
+                let (settings, _) = crate::settings_authority::read_compat_shared_object(
+                    self.settings.as_deref(),
+                    Some(&self.db),
+                )?;
+                env.extend(settings_env(&context, &settings)?);
+            }
         }
         Ok(AgentCli {
             label: spec.label.to_owned(),

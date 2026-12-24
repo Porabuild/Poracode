@@ -64,7 +64,8 @@ import {
 // v97 refreshes native launches, Qwen Preview models and Grok SDK runtime detection.
 // v98 re-probes Claude so it offers the read-only one-shot workspace again, which
 // review guide writers need.
-export const STATUS_CACHE_VERSION = 98;
+// v99 re-probes Antigravity for its runtime versions and a slow sign-in check.
+export const STATUS_CACHE_VERSION = 99;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {

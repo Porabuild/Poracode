@@ -211,3 +211,20 @@ fn stopping_the_parent_leaves_no_child_running() {
     );
     assert!(fixture.runs.shutdown());
 }
+
+#[test]
+fn an_agents_declared_tool_call_limit_binds_its_threads() {
+    let fixture = Fixture::new();
+    let runs = &fixture.runs;
+    for kind in ["devin", "devin:work"] {
+        runs.declare_parent("lead", kind);
+        assert_eq!(
+            runs.blocking_call_cap("lead"),
+            Some(Duration::from_secs(90))
+        );
+    }
+    assert_eq!(runs.blocking_call_cap("other"), None);
+    // A thread switched to an agent without a limit loses it.
+    runs.declare_parent("lead", "codex");
+    assert_eq!(runs.blocking_call_cap("lead"), None);
+}

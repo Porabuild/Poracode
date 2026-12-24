@@ -13,6 +13,8 @@ struct FakeRuntime {
     reply: Box<Reply>,
     env: BTreeMap<String, String>,
     files: BTreeMap<String, String>,
+    /// Whether the test answers which repository `gh` acts on itself.
+    names_repository: bool,
 }
 
 impl ForgeRuntime for FakeRuntime {
@@ -21,6 +23,22 @@ impl ForgeRuntime for FakeRuntime {
             .lock()
             .unwrap()
             .push((place.clone(), invocation.clone()));
+        // Unless a test says otherwise, `gh` names `github.com/acme/app`, or what
+        // the machine's `GH_REPOSITORY` entry holds.
+        let asks_repository = invocation.program == "gh"
+            && invocation.args.iter().map(String::as_str).eq([
+                "repo",
+                "view",
+                "--json",
+                "nameWithOwner,url",
+            ]);
+        if asks_repository && !self.names_repository {
+            let default = r#"{"nameWithOwner":"acme/app","url":"https://github.com/acme/app"}"#;
+            return ok(self
+                .files
+                .get(GH_REPOSITORY)
+                .map_or(default, String::as_str));
+        }
         (self.reply)(place, invocation)
     }
 
@@ -55,6 +73,24 @@ fn fake(
     fake_machine(&[], &[], reply)
 }
 
+const GH_REPOSITORY: &str = "gh repo view";
+
+/// A fake whose reply also names the repository `gh` acts on.
+fn fake_gh(
+    reply: impl Fn(&Place, &Invocation) -> Result<ToolOutput, RunError> + Send + Sync + 'static,
+) -> (ForgeService, Arc<FakeRuntime>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(FakeRuntime {
+        calls: Mutex::new(Vec::new()),
+        reply: Box::new(reply),
+        env: BTreeMap::new(),
+        files: BTreeMap::new(),
+        names_repository: true,
+    });
+    let service = ForgeService::with_runtime(dir.path().to_path_buf(), runtime.clone());
+    (service, runtime, dir)
+}
+
 /// A machine with these environment variables and files.
 fn fake_machine(
     env: &[(&str, &str)],
@@ -72,6 +108,7 @@ fn fake_machine(
         reply: Box::new(reply),
         env: pairs(env),
         files: pairs(files),
+        names_repository: false,
     });
     let service = ForgeService::with_runtime(dir.path().to_path_buf(), runtime.clone());
     (service, runtime, dir)
@@ -1371,6 +1408,8 @@ mod actions;
 mod azure_readiness;
 /// GitHub's label and reviewer lists through `gh`.
 mod candidates;
+/// Which repository `gh` acts on.
+mod gh_repository;
 /// The GitCafe adapter against a local server.
 mod gitcafe_api;
 /// The Forgejo and Gitea adapter against a local server.

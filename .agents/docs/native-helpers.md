@@ -111,9 +111,26 @@ sources with old file times. Dev builds carry line tables only; set
 
 Run a helper's Cargo commands from its crate directory, or pass its
 `.cargo/config.toml` to Cargo explicitly, to retain the MSVC static-CRT flags.
-The shared preparation driver fingerprints the native workspace, prepare
-scripts, and staged binary under the Cargo target directory; a missing or changed
-fingerprint rebuilds the helper. Local `--host-only` helper builds serialize
+The shared preparation driver fingerprints the helper's crate, the local crates
+it links, the workspace settings and its prepare scripts, and records the staged
+binary under the Cargo target directory; a missing or changed fingerprint
+rebuilds the helper. A crate that compiles in a file from outside `native/` must
+list it in the driver (see `hostdScriptInputs`).
+
+Local builds are shared. A helper that another worktree or smoke session already
+built from the same fingerprint, toolchain, profile and compiler settings is
+copied from `<git common dir>/poracode-native-artifacts` instead of compiled
+(`scripts/lib/native-artifact-cache.mjs`). The driver compares Cargo's dependency
+file with the fingerprint and does not share a build that read an unlisted file.
+Builds from a target directory that several source trees write to, such as a
+shared `CARGO_TARGET_DIR` or a smoke session's, are never shared either.
+The cache keeps at most 2 GB, drops entries unused for 14 days, and is never used
+by CI, the `release` profile or `--force`. Set `PORACODE_NATIVE_ARTIFACT_CACHE=0`
+to turn it off, or to an absolute path to move it.
+
+`bun run dev` prepares the helpers in one process (`scripts/prepare-dev-helpers.mjs`)
+while the runtime bundles build, and starts Electron when both are done. Add a
+helper that the app needs at startup to its `DEV_HELPERS` list. Local `--host-only` helper builds serialize
 through `scripts/heavy-run-gate.mjs` with capped `CARGO_BUILD_JOBS` and default
 to `[profile.ci-release]` (`lto = false`) for fast turnaround; CI, desktop/server
 packaging (`bun run dist`), and explicit `PORACODE_NATIVE_CARGO_PROFILE=release`

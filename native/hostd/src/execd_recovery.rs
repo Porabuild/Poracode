@@ -375,6 +375,7 @@ fn configure(
 mod tests {
     mod legacy;
     mod loss;
+    mod survivors;
     use super::*;
     use poracode_hostd::ownership::OwnerLease;
 

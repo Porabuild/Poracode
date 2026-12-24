@@ -195,6 +195,17 @@ CLI persists it to `disabledMcpServers` in the user's `~/.claude.json` project
 entry, which switches the server off for every Claude session in that directory
 and outlives the session.
 
+Claude often edits files through Bash instead of Edit/Write, notably in auto mode.
+The CLI reports those edits in the Bash result's `bashEditDiff` (untyped in the
+SDK), which `bashEditDiff.ts` maps to `file_change` rows after the command. By
+default the CLI sends it at most in auto and bypassPermissions modes, so
+`enableBashEditDiff` turns on `bashEditDiffEnabled` for each GUI query unless a
+settings layer already sets it. Backgrounded commands carry none. The CLI sends
+hunks for the first 5 files only, and the mapper adds at most 50 rows per command.
+Changed lines may be shown only when `screened` is false and `tool_result_meta`
+has neither `screened_by_plugin` nor `rewritten_by_plugin`; otherwise rows carry
+file names only. `shared` means another process may have made some of the changes.
+
 Claude background tasks (backgrounded Bash, monitors, sub-agent workflows) are
 owned by the CLI process. Poracode deliberately keeps no warm Claude CLI after
 an explicit user Stop: `requiresSessionCloseForInterrupt("user-stop")` retires
@@ -424,6 +435,9 @@ host with `gemini` installed).
   to `"auth_required"`. Non-WSL Crossagents launches also prime the project's
   POSIX shell environment (`primeProjectShellEnv`) so login-shell API keys reach
   delegated child processes.
+- **Files (`acp_profiles.rs` `client_services`):** Gemini reads and writes files
+  itself. Its ACP mode turns a missing-file answer from the client into
+  `[object Object]`, so creating a file would fail.
 - **Usage metrics & model catalog (`detection.ts`, `index.ts`):** ACP prompt
   responses carry per-call token counters rather than cumulative totals or
   context occupancy (`promptUsageCounterKind: "per-call"`,
@@ -585,40 +599,40 @@ distribution's home wins over `PATH`.
   SQLite alongside sessions, so forcing a separate database hides native
   accounts and splits the login command and runtime across stores. Poracode
   never copies, renames, or migrates OpenCode databases; OpenCode owns its
-  schema migrations. Older Poracode sessions in `opencode-v2.db` stay
-  resumable: only a matching native `SessionNotFoundError` selects that legacy
-  sidecar, and terminal attachment uses the same selected database. Key/external
-  credentials from older sessions migrate through the credential API with a
-  versioned, atomic compatibility journal; sign-out records revocation before
-  deleting the credential ID from both stores. OAuth grants stay in their
-  original database so independently running sidecars cannot duplicate a
-  rotating refresh token. Settings keeps legacy OAuth accounts visible and
-  removable, explains that new native threads need a fresh sign-in, and does
-  not let them satisfy the native status probe. Key sync preserves each
-  integration's selected legacy OAuth account.
-- **Server:** the pooled runtime starts
+  schema migrations. Threads of older Poracode releases saved in
+  `opencode-v2.db` stay resumable: only a `SessionNotFoundError` for the saved
+  id selects that database, in chat and in the terminal, and it is never
+  written to by looking there (`detection/providers/opencode/legacy.rs`).
+  API keys saved there are copied to the CLI's database through the credential
+  API, tracked in the versioned journal. Sign-out records the revocation before
+  removing that one credential from both databases; a removal that fails is
+  reported, retried later and never undone, and a thread does not open on the
+  earlier database while one is pending there. OAuth grants are not copied, so
+  independently running servers cannot spend the same rotating refresh token.
+  Settings lists them so they can be removed, says they need a new sign-in for
+  new threads, and they do not count as signed in. None of this reaches a
+  WSL distribution's files, and keys added now are not copied back into the
+  earlier database.
+- **Server:** each chat or terminal thread runs its own
   `serve --hostname=127.0.0.1 --port=0 --print-logs`, reads its URL and
   generated Basic-auth password, and redacts readiness credentials from
   diagnostics. Catalog reads wait for the first published plugin inventory:
   since 2.4.0 the server no longer holds model and provider reads for plugin
   activation, so that poll is what makes them complete. Dynamic MCP servers
-  are registered through `client.experimental.mcp.add` and `.remove`; the
-  un-prefixed aliases are deprecated for removal in the next client minor.
-  Client types live behind `clientTypes.ts`; the ESM-only client is dynamically
-  imported by the supervisor.
-- **Events:** `event.subscribe` is live-tail only. Admission waits for the first
-  connection. Reconnection reconciles message snapshots, outstanding forms and
-  permissions, and active-session state before admitting another prompt.
-  Completed provider message IDs prevent duplicate rows, and authoritative final
-  text replaces divergent partial text. Child sessions attach through native
-  subagent tool metadata and do not change the parent turn's lifecycle. The
-  stream reports token counts but never the window they fill, so the session
-  resolves `limit.context` from the V2 catalog (falling back to the thread's
-  configured context size when the catalog is unavailable or omits the model)
-  and stamps it on every `context.updated`, plus one window-only update when it
-  opens or switches model; otherwise the dock inherits whatever window a
-  previous provider reported on a handed-off thread. The read is display-only
-  and never holds a prompt.
+  are registered through `/api/experimental/mcp`. The client is
+  `native/crates/poracode-supervisor/src/opencode_client.rs`.
+- **Events:** `/api/event` is live-tail only. A stream that ends or goes silent
+  past its keepalives is opened again while the server runs, and message
+  snapshots, outstanding forms and permissions, and active-session state are
+  read back (`providers/opencode_stream.rs`). Text already delivered is not
+  repeated. Child sessions attach through native subagent tool metadata and do
+  not change the parent turn's lifecycle. The stream reports token counts but
+  never the window they fill, so the session resolves `limit.context` from the
+  V2 catalog (falling back to the thread's configured context size when the
+  catalog is unavailable or omits the model) and stamps it on every
+  `context.updated`; otherwise the dock inherits whatever window a previous
+  provider reported on a handed-off thread. The read is display-only and never
+  holds a prompt.
 - **Background subagents:** the native `subagent` call returns as soon as the
   child session is started (`session.tool.success` carries `metadata: {
   sessionID, status: "running" }`); only the child's own
@@ -643,22 +657,17 @@ distribution's home wins over `PATH`.
   per-subagent interrupt), while a failed parent leaves them running and
   tracked. Reverting turns closes the rows those turns still hold as
   cancelled and stops tracking their agents; it does not interrupt them.
-- **Background tasks:** `OpenCodeBackgroundTasks` (`backgroundTasks.ts`) maps
-  non-subagent OpenCode V2 jobs (`experimental.job.updated` live stream plus
-  `experimental.job.list({ sessionID, descendants: true, status: "running" })`
-  on resume, reconnect, and server reacquire) onto Poracode's shared
-  `background_tasks.changed` contract, preserving action tokens for unchanged
-  live jobs and overlaying in-flight SSE updates so stale snapshots cannot
-  resurrect finished work. `kind: "subagent"` jobs stay excluded (owned by
-  `OpenCodeSubagents` and the Subagents dock); `shell` maps to `command`, and
-  `codemode`, `image`, and `video` map to `tool`, with generic Code Mode
-  script titles enriched from `execute` tool `input.code`. Per-task Stop runs
-  through `experimental.job.cancel` (`background-task.stop.v1`) with SSE or
-  authoritative `job.list` confirmation, while `shell` jobs expose bounded live
-  output tailing through `client.shell.output` (`background-task.output.v1`)
-  using `cursor: Number.MAX_SAFE_INTEGER` size probing and UTF-16 tail caps.
-  Thread `interruptTurn` leaves independent background jobs running because
-  users can stop each job individually in the dock.
+- **Background tasks:** `providers/opencode_jobs.rs` maps OpenCode jobs
+  (`experimental.job.updated` live, and `/api/experimental/job` for the
+  session's running descendants on open and reconnect) onto Poracode's shared
+  `background_tasks.changed` contract, keeping action tokens for jobs that are
+  still live. `kind: "subagent"` jobs stay excluded (they have subagent rows);
+  `shell` maps to `command`, and `codemode`, `image`, and `video` map to
+  `tool`, with a Code Mode job titled from the `execute` call's `input.code`.
+  Per-task Stop runs through `/api/experimental/job/{id}/cancel`
+  (`background-task.stop.v1`), and `shell` jobs expose a bounded tail of their
+  live output (`background-task.output.v1`). Interrupting a turn leaves
+  background jobs running because each is stopped on its own.
 - **Tool rows:** a wire name that is an identifier gets a readable title at
   the provider boundary. A Code Mode `execute` call is titled `Execute`, and
   once it finishes the title adds the tool paths its script invoked, read from
@@ -680,16 +689,15 @@ distribution's home wins over `PATH`.
   structured forms and permissions, Stop and native steering, compaction,
   rollback, and resume all use the V2 API. Permission policy is applied per
   session before a turn, without separate server processes per policy.
-- **Terminal:** model, variant, agent, and permissions are persisted through the
-  API before attaching the real PTY with `--session` and `--server`. The PTY
-  retains a lease on the configured supervisor server and receives its password
-  through `OPENCODE_PASSWORD`, so the native background service cannot replace
-  its MCP set. Terminal pools are isolated by directory and resolved MCP config
-  because their credentials can identify one thread. Existing native and legacy
-  databases remain valid; only in-memory process ownership changes. Resume waits
-  for the preceding terminal's interruption and disposal, keeping late cleanup
-  from interrupting its successor. The default TUI command has no model/agent
-  flags. Status uses terminal heuristics (no V2 hook plugin).
+- **Terminal:** model, variant, agent, permissions and MCP servers are set
+  through the API before attaching the real PTY with `--session` and
+  `--server`. The thread's server lives as long as its terminal and the TUI
+  receives its password through `OPENCODE_PASSWORD`, so the native background
+  service cannot replace its MCP set. The default TUI command has no
+  model/agent flags. Status follows the server's events for the session
+  (execution, permission and form events), which are believed over the screen
+  once the first arrives; screen heuristics cover the rest, and alone when the
+  developer switch `disableCliHookPlugin` is on (no V2 hook plugin).
   GUI cross-agent MCP calls use trusted provider-session routing.
 - **MCP and generation:** provider settings manage the directory-scoped MCP set.
   Utility generation uses `session.generate` without a tool loop, then removes

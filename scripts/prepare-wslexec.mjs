@@ -14,14 +14,20 @@
  * Fallback honesty: when cargo is unavailable or a target cannot build,
  * the script warns and exits 0 — controlled WSL terminal execution then
  * keeps its honest refusal, exactly as before the native service existed.
- * Pass `--require` (packaging) to turn any failure into a nonzero exit.
+ * Pass `--require` (packaging) to turn any failure into a nonzero exit, and
+ * `--dev` to reuse a build of the same sources from another worktree.
  */
 
 import { existsSync, mkdirSync, copyFileSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { nativeCargoEnv, withNativeBuildGateSync } from "./lib/native-helper-prepare.mjs";
+import {
+  launcherBuilds,
+  nativeCargoEnv,
+  ownsCargoTarget,
+  withNativeBuildGateSync,
+} from "./lib/native-helper-prepare.mjs";
 import {
   invalidateStaleWslexecStage,
   validateWslexecHello,
@@ -128,6 +134,22 @@ if (!cargoVersion()) {
   failOrWarn("cargo is unavailable", hadCurrentStage);
 }
 
+const builds = launcherBuilds({
+  repoRoot,
+  name: "prepare-wslexec",
+  sourceSha256: fingerprint,
+  enabled: process.argv.includes("--dev") && !forceBuild,
+});
+if (
+  builds.restoreAll(
+    TARGETS.map((target) => [target.id, join(resourcesRoot, target.id, "poracode-wslexec")]),
+  )
+) {
+  writeWslexecManifest(resourcesRoot, protocolVersion, fingerprint);
+  console.log("[prepare-wslexec] reused a build shared by another checkout");
+  process.exit(0);
+}
+
 for (const target of TARGETS) {
   const add = spawnSync("rustup", ["target", "add", target.triple], {
     cwd: crateRoot,
@@ -166,6 +188,7 @@ withNativeBuildGateSync(
         failOrWarn(`built binary missing at ${targetDir}`, hadCurrentStage);
       }
       builtBinaries.push({ target, source: targetDir, destination });
+      if (ownsCargoTarget(repoRoot, targetDir)) builds.compiled(target.id, targetDir);
     }
   },
   { command: "prepare-wslexec", cwd: repoRoot },
@@ -183,6 +206,7 @@ if (sourceFingerprint() !== fingerprint) {
   failOrWarn("native workspace inputs changed during the helper build; rerun preparation");
 }
 
+builds.share(TARGETS.map((target) => target.id));
 for (const { target, source, destination } of builtBinaries) {
   mkdirSync(dirname(destination), { recursive: true });
   copyFileSync(source, destination);

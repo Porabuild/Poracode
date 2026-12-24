@@ -7,6 +7,7 @@ use poracode_supervisor::acp_client::McpServer;
 use serde_json::Value;
 
 use super::super::ExecdPipeWriter;
+use super::TerminalState;
 use crate::native_supervisor::execd_client::ExecdClient;
 use crate::native_supervisor::user_mcp::UserMcpServer;
 use crate::native_supervisor::wsl_launch::WslTarget;
@@ -61,7 +62,15 @@ pub(crate) struct PreparedTerminal {
     pub(crate) args: Vec<String>,
     pub(crate) env: BTreeMap<String, String>,
     pub(crate) companion: TerminalCompanion,
+    /// Set when the service announces what the CLI is doing.
+    pub(crate) watch: Option<TerminalWatchFn>,
 }
+
+/// Receives each state the service announces.
+pub(crate) type TerminalReport = Box<dyn Fn(TerminalState) + Send>;
+
+/// Follows the service, from a thread of its own, until the service stops.
+pub(crate) type TerminalWatchFn = Box<dyn FnOnce(TerminalReport)>;
 
 /// A failure fails the launch: the CLI never opens without the saved choices.
 pub(crate) type TerminalPrepareFn = fn(TerminalPreparation<'_>) -> Result<PreparedTerminal, String>;

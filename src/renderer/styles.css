@@ -846,6 +846,70 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   animation: poracode-bot-working-antenna 1.6s ease-in-out infinite;
 }
 
+/* Sidebar background-task pulse line: a bright copy of the icon is revealed by
+   a window moving left to right. The window and its content translate in
+   opposite directions, so the copy stays aligned with the dim base icon and
+   only compositor transforms animate. Half-pixel steps look continuous at this
+   size and skip redundant frames on high-refresh displays. */
+@keyframes poracode-background-task-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  70%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes poracode-background-task-sweep-content {
+  0% {
+    transform: translateX(100%);
+  }
+  70%,
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+.poracode-background-task-icon {
+  position: relative;
+  display: inline-flex;
+}
+
+.poracode-background-task-icon > svg {
+  opacity: 0.7;
+}
+
+.poracode-background-task-icon__sweep {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  animation: poracode-background-task-sweep 2s steps(48) infinite;
+}
+
+.poracode-background-task-icon__sweep > svg {
+  animation: poracode-background-task-sweep-content 2s steps(48) infinite;
+}
+
+/* Both layers pause together, so the bright copy stays aligned. */
+html[data-app-hidden] .poracode-background-task-icon__sweep,
+html[data-app-unfocused] .poracode-background-task-icon__sweep,
+html[data-app-hidden] .poracode-background-task-icon__sweep > svg,
+html[data-app-unfocused] .poracode-background-task-icon__sweep > svg {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .poracode-background-task-icon > svg {
+    opacity: 1;
+  }
+
+  .poracode-background-task-icon__sweep {
+    display: none;
+  }
+}
+
 /* Shiki output (tool-call / file_change accordion bodies). The wrapper
    provides the scroll/font sizing; the inner <pre class="shiki"> needs to
    inherit those and shed Shiki's default block styling so it lines up with
@@ -1005,7 +1069,7 @@ html[data-compact-layout] .lc-toast-region.toast-region--bottom-end {
   padding: 0;
   background: transparent;
   border-radius: inherit;
-  cursor: pointer;
+  cursor: var(--interactive-cursor);
 }
 
 .lc-toast__hit:focus-visible {
@@ -7655,7 +7719,7 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
 }
 
 /* Hover-reveal actions on narrow top-right split panes: keep the full thread
-   title readable at rest and reveal [handoff / tools / close] smoothly over a
+   title readable at rest and reveal [done / handoff / tools / close] smoothly over a
    soft content-background fade on hover, focus, or open action menu. */
 @media (hover: hover) {
   @container (max-width: 280px) {

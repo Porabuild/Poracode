@@ -136,6 +136,10 @@ pub(super) struct FencedInventory {
     binding: Value,
     receipt: Value,
     pub(super) orphans: std::collections::HashMap<String, Value>,
+    /// Ended executions whose last output the executor still holds.
+    pub(super) finals: std::collections::HashMap<String, Value>,
+    /// The newest launch sequence the executor knows for each scope.
+    pub(super) latest: std::collections::HashMap<String, u64>,
     pub(super) on_release: Option<ReleaseCallback>,
     active: bool,
 }
@@ -148,6 +152,8 @@ pub(super) struct Transfer {
     count: u64,
     receipt: Option<Value>,
     orphans: std::collections::HashMap<String, Value>,
+    finals: std::collections::HashMap<String, Value>,
+    latest: std::collections::HashMap<String, u64>,
 }
 
 impl Transfer {
@@ -160,6 +166,8 @@ impl Transfer {
             count: 0,
             receipt: None,
             orphans: Default::default(),
+            finals: Default::default(),
+            latest: Default::default(),
         }
     }
     pub(super) fn receive(
@@ -285,6 +293,16 @@ impl Transfer {
                     let generation = uuid(item, "executionGenerationId")?;
                     self.orphans.insert(generation, item.clone());
                 }
+                for item in items {
+                    if let Some(scope) = item["scopeKey"].as_str() {
+                        let latest = self.latest.entry(scope.to_owned()).or_default();
+                        *latest = (*latest).max(number(item, "operationSeq")?);
+                    }
+                    if item["outputDisposition"] == "pending" {
+                        let generation = uuid(item, "executionGenerationId")?;
+                        self.finals.insert(generation, item.clone());
+                    }
+                }
                 self.ordinal += 1;
                 self.last_seq = last;
                 if number(&reply, "nextOrdinal")? != self.ordinal
@@ -359,6 +377,8 @@ impl Transfer {
                     binding: b.clone(),
                     receipt: receipt.clone(),
                     orphans: std::mem::take(&mut self.orphans),
+                    finals: std::mem::take(&mut self.finals),
+                    latest: std::mem::take(&mut self.latest),
                     on_release: None,
                     active: false,
                 });
