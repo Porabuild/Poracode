@@ -1,14 +1,10 @@
 import { extractMarkdownGalleryImages } from "./threadGalleryMarkdownImages";
 export { extractMarkdownGalleryImages } from "./threadGalleryMarkdownImages";
 import { GalleryImageReadiness, galleryImageResource } from "./threadGalleryImageReadiness";
+import { localImageCoordinate } from "@/shared/localImageRevision";
 import { assistantDisplayText } from "@/shared/assistantMessageText";
 import type { MessageItemPayload, ToolCallPayload } from "@/shared/contracts";
-import {
-  fileNameFromPath,
-  isImagePath,
-  mimeForPath,
-  resolveLocalFileUrlPath,
-} from "@/shared/promptContent";
+import { fileNameFromPath, isImagePath, mimeForPath } from "@/shared/promptContent";
 import { getProjectFsPath } from "@/shared/wsl";
 import { resolveProjectLocation } from "@/shared/worktree";
 import type { RemoteImageRefValue } from "@/shared/remote";
@@ -145,8 +141,11 @@ export function collectThreadGallery(
       // advances and the parsed destination is no longer a streaming tail.
       if (item.state === "completed") {
         const text = assistantDisplayText(item);
-        const markdown = extractMarkdownGalleryImages(text, resolvers, (url, src) =>
-          readiness.recordLocalUrl(url, src, resolvers.localImagePathForUrl),
+        const markdown = extractMarkdownGalleryImages(
+          text,
+          resolvers,
+          (url, src) => readiness.recordLocalUrl(url, src, resolvers.localImagePathForUrl),
+          item.id,
         );
         for (let j = markdown.length - 1; j >= 0; j--) push(markdown[j]);
       }
@@ -297,16 +296,10 @@ export function buildGalleryResolversFromState(
     const projectLocation = resolveProjectLocation(project.location, thread.worktreePath);
     resolvers.projectRoot = getProjectFsPath(projectLocation);
     if (remoteServerId !== undefined) {
-      resolvers.localImagePathForUrl = (url) =>
-        resolveLocalFileUrlPath(url, projectLocation.kind === "windows" ? "win32" : "linux");
-      resolvers.remoteLocalImageUrl = (url: string) => {
-        const platform =
-          projectLocation.kind === "windows"
-            ? ("win32" as NodeJS.Platform)
-            : ("linux" as NodeJS.Platform);
-        const imagePath = resolveLocalFileUrlPath(url, platform);
-        return authority.localImageUrl(imagePath);
-      };
+      const pathForUrl = (url: string) =>
+        localImageCoordinate(url, projectLocation.kind === "windows" ? "win32" : "linux");
+      resolvers.localImagePathForUrl = pathForUrl;
+      resolvers.remoteLocalImageUrl = (url) => authority.localImageUrl(pathForUrl(url));
     }
     const homeDir = threadHostHomeDir(thread);
     const extraRoots = resolveThreadMarkdownImageRoots({
@@ -331,7 +324,7 @@ export function buildGalleryResolversFromState(
         resolvers.localImagePathForUrl ??
         (authority.kind === "bridge"
           ? resolveRemoteBridgeLocalImagePath
-          : (url: string) => resolveLocalFileUrlPath(url, readBridge().platform));
+          : (url: string) => localImageCoordinate(url, readBridge().platform));
       resolvers.imageUrlForPath = readiness.resolvePath;
       resolvers.localImagePathForUrl = pathForUrl;
       resolvers.remoteLocalImageUrl = (url) => readiness.resolvePath(pathForUrl(url));

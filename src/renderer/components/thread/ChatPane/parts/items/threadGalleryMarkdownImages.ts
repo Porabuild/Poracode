@@ -2,12 +2,13 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import { isChatVideoSource } from "@/shared/chatVideo";
 import { resolveLocalImageDisplayUrl } from "@/shared/localImageDisplay";
+import { localImageCoordinate, withLocalImageRevision } from "@/shared/localImageRevision";
 import {
   resolveMarkdownImageUrl,
   rewriteMarkdownLocalImageUrls,
   type MarkdownLocalImageOptions,
 } from "@/shared/markdownLocalImages";
-import { fileNameFromPath, resolveLocalFileUrlPath } from "@/shared/promptContent";
+import { fileNameFromPath } from "@/shared/promptContent";
 import { imageUrlMetadata } from "@/renderer/utils/imageUrlMetadata";
 import type { ThreadGalleryImage, ThreadGalleryResolvers } from "./threadGalleryImages";
 import { galleryImageResource } from "./threadGalleryImageReadiness";
@@ -37,11 +38,14 @@ const markdownParser = unified().use(remarkParse).freeze();
  * fallback, which has no roots). Anything the transcript sanitizer strips —
  * `data:`/`blob:`/`lightcode-local:` markdown targets, unresolvable relative
  * paths — is skipped so the gallery never shows what the transcript hides.
+ * `revision` is the id of the message showing the images; it must match the
+ * transcript's `LocalImageRevisionContext` so both resolve to the same URL.
  */
 export function extractMarkdownGalleryImages(
   text: string,
   resolvers: ThreadGalleryResolvers = {},
   recordLocalUrl?: (url: string, src: string) => void,
+  revision?: string,
 ): ThreadGalleryImage[] {
   if (
     !text ||
@@ -76,7 +80,7 @@ export function extractMarkdownGalleryImages(
             if (resolvers.lightboxReadiness && (!src || src.startsWith("blob:"))) {
               const path = resolvers.localImagePathForUrl
                 ? resolvers.localImagePathForUrl(url)
-                : resolveLocalFileUrlPath(url);
+                : localImageCoordinate(url);
               resource = galleryImageResource(resolvers.lightboxReadiness, path);
             }
             return src;
@@ -90,6 +94,7 @@ export function extractMarkdownGalleryImages(
       candidate.rawUrl,
       displayResolvers,
       candidate.fromHtml ? undefined : rewriteOptions,
+      revision,
     );
     if (resolved || resource) {
       const alt = candidate.alt || fileNameFromPath(candidate.rawUrl);
@@ -199,13 +204,16 @@ function resolveGalleryImageTarget(
   rawUrl: string,
   resolvers: ThreadGalleryResolvers,
   rootOptions?: MarkdownLocalImageOptions,
+  revision?: string,
 ): string | null {
   const trimmed = rawUrl.trim();
   if (!trimmed || isStrippedScheme(trimmed) || isChatVideoSource(trimmed)) return null;
   const rewritten = resolveMarkdownImageUrl(trimmed, rootOptions);
-  if (rewritten) return mapLocalUrlToDisplay(rewritten, resolvers);
+  if (rewritten)
+    return mapLocalUrlToDisplay(withLocalImageRevision(rewritten, revision), resolvers);
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith("poracode-local://")) return mapLocalUrlToDisplay(trimmed, resolvers);
+  if (trimmed.startsWith("poracode-local://"))
+    return mapLocalUrlToDisplay(withLocalImageRevision(trimmed, revision), resolvers);
   return null;
 }
 
