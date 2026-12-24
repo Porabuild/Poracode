@@ -86,6 +86,7 @@ export function ThreadBackgroundTaskRow({
   const { t } = useLingui();
   const detailsId = useId();
   const metadataId = useId();
+  const titleId = useId();
   const [expanded, setExpanded] = useState(false);
   const stopActionKey = task.stopAction ? backgroundTaskActionKey(task.stopAction) : "";
   const stopIdentity = JSON.stringify([threadId, task.taskId, stopActionKey]);
@@ -106,14 +107,16 @@ export function ThreadBackgroundTaskRow({
   const coarse = useMediaQuery("(hover: none), (pointer: coarse)");
   const noHover = compact || coarse;
   const commandIsLabel = command !== undefined && (description === "" || description === command);
-  const showDetailsCommand = command !== undefined && (!commandIsLabel || noHover);
+  const inPanel = placement === "right";
+  // The panel titles an unnamed command by its category and moves the command to the muted line.
+  const commandInMetadata = inPanel && commandIsLabel;
+  const showDetailsCommand = command !== undefined && (!commandIsLabel || noHover || inPanel);
   const showDetailsDescription = noHover && !commandIsLabel && description.length > 0;
   const progress = task.progress?.trim();
   const genuineProgress =
     progress && progress !== label && progress !== command ? progress : undefined;
-  const inPanel = placement === "right";
-  const clampTwoLines = inPanel || expanded;
-  const disclosureHeight = clampTwoLines ? "h-auto" : "h-5";
+  const clampTwoLines = !inPanel && expanded;
+  const disclosureHeight = inPanel || expanded ? "h-auto" : "h-5";
   const showSummaryProgress = inPanel && genuineProgress !== undefined;
   const showDetailsProgress = !inPanel && genuineProgress !== undefined;
   const labelRef = useRef<HTMLSpanElement>(null);
@@ -216,7 +219,13 @@ export function ThreadBackgroundTaskRow({
         inPanel ? "min-w-0 items-baseline gap-1 leading-tight" : "shrink-0 items-center gap-1"
       }`}
     >
-      <span {...(inPanel ? { className: "shrink-0" } : {})}>{categoryLabel}</span>
+      {commandInMetadata ? (
+        <span ref={labelRef} aria-hidden className="min-w-0 truncate font-mono text-[0.95em]">
+          {label}
+        </span>
+      ) : (
+        <span {...(inPanel ? { className: "shrink-0" } : {})}>{categoryLabel}</span>
+      )}
       {task.startedAt !== undefined ? (
         <>
           <span aria-hidden>·</span>
@@ -242,7 +251,10 @@ export function ThreadBackgroundTaskRow({
       {showSummaryProgress ? (
         <>
           <span aria-hidden>·</span>
-          <span className="truncate">{genuineProgress}</span>
+          {/* Reserve room for progress so a long command truncates first. */}
+          <span className={commandInMetadata ? "max-w-[45%] shrink-0 truncate" : "truncate"}>
+            {genuineProgress}
+          </span>
         </>
       ) : null}
     </span>
@@ -263,23 +275,24 @@ export function ThreadBackgroundTaskRow({
             size="sm"
             className={`${disclosureHeight} min-w-0 flex-1 justify-start gap-1 rounded-sm p-0 text-xs text-foreground hover:bg-transparent`}
             aria-label={label}
-            aria-describedby={metadataId}
+            aria-describedby={commandInMetadata ? `${titleId} ${metadataId}` : metadataId}
             aria-expanded={expanded}
             aria-controls={detailsId}
             onPress={() => setExpanded(!expanded)}
           >
             <span className="flex min-w-0 flex-1 flex-col justify-center text-left">
               <span
-                ref={labelRef}
+                id={titleId}
+                ref={commandInMetadata ? null : labelRef}
                 className={`w-full ${
                   clampTwoLines
                     ? "line-clamp-2 whitespace-pre-wrap break-words leading-tight"
-                    : "truncate leading-5"
-                } ${commandIsLabel ? "font-mono text-[0.95em]" : ""} ${
+                    : `truncate ${inPanel ? "leading-tight" : "leading-5"}`
+                } ${commandIsLabel && !inPanel ? "font-mono text-[0.95em]" : ""} ${
                   finished ? "text-[color:var(--dock-settled-title)]" : ""
                 }`}
               >
-                {label}
+                {commandInMetadata ? categoryLabel : label}
               </span>
               {inPanel ? metadata : null}
             </span>

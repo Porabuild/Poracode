@@ -25,7 +25,12 @@ internal data class RichChatBackgroundTaskPresentation(
     val command: String?,
     val category: RichChatBackgroundTaskCategory,
     val progress: String?,
-)
+    /** The provider gave no purpose beyond the command, so [label] is the command itself. */
+    val commandIsLabel: Boolean = false,
+) {
+    /** [label] with line breaks collapsed, for one-line rows. */
+    val singleLineLabel: String? get() = label?.replace(Regex("\\s+"), " ")
+}
 
 internal object RichChatBackgroundTaskLogic {
     fun category(task: BackgroundTask): RichChatBackgroundTaskCategory =
@@ -54,6 +59,7 @@ internal object RichChatBackgroundTaskLogic {
             command = detailsCommand,
             category = category(task),
             progress = progress,
+            commandIsLabel = command != null && command == label,
         )
     }
 
