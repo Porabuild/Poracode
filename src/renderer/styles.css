@@ -8123,6 +8123,32 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* Box-drawing diagrams: tight rows let vertical borders meet, and glyphs drawn
+   by fallback fonts occupy whole character cells so borders stay aligned. */
+.lc-chat-markdown .lc-chat-code-fence[data-diagram="true"] pre {
+  line-height: 1.2;
+}
+.lc-diagram-cell {
+  --lc-cell-scale: 1;
+  display: inline-block;
+  /* `ch` follows this element's own font size, so undo the icon scale. */
+  width: calc(1ch / var(--lc-cell-scale));
+  font-size: calc(1em * var(--lc-cell-scale));
+  line-height: 1;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.lc-diagram-cell-wide {
+  width: calc(2ch / var(--lc-cell-scale));
+}
+/* Emoji fonts draw past the text's cap height; bring icons down to it. */
+.lc-diagram-cell-icon {
+  --lc-cell-scale: 0.8;
+  text-align: center;
+}
+.lc-diagram-cell-icon:not(.lc-diagram-cell-wide) {
+  font-variant-emoji: text;
+}
 /* Only the fence body scrolls when wrapping is off; the toolbar pinned over
    its top-right corner and the page stay fixed. The card reserves no header
    row; the toolbar's footprint (two icon buttons plus its padding) is
