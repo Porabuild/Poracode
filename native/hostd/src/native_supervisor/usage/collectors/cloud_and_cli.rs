@@ -159,12 +159,9 @@ pub fn parse_grok_usage(billing: &Value, settings: Option<&Value>, now_ms: u64) 
     let used = json_f64(&cfg["used"]["val"]);
     let used_pct = json_f64(&cfg["creditUsagePercent"])
         .filter(|p| (0.0..=100.0).contains(p))
-        .or_else(|| {
-            if let (Some(l), Some(u)) = (limit, used) {
-                Some((u / l) * 100.0)
-            } else {
-                None
-            }
+        .or(match (limit, used) {
+            (Some(l), Some(u)) => Some((u / l) * 100.0),
+            _ => None,
         })
         .unwrap_or(0.0);
     let period_start = to_epoch_ms(&cfg["currentPeriod"]["start"])
@@ -1110,14 +1107,9 @@ pub fn parse_qoder_usage(payload: &Value, now_ms: u64) -> Value {
 
     let pct_direct = json_f64(&data["totalUsagePercentage"])
         .or_else(|| json_f64(&data["total_usage_percentage"]));
-    let used_pct = pct_direct.or_else(|| {
-        if let (Some(u), Some(l)) = (used, limit)
-            && l > 0.0
-        {
-            Some((u / l) * 100.0)
-        } else {
-            None
-        }
+    let used_pct = pct_direct.or(match (used, limit) {
+        (Some(u), Some(l)) if l > 0.0 => Some((u / l) * 100.0),
+        _ => None,
     });
     let Some(pct) = used_pct else {
         return simple_snapshot("qoder", "error", now_ms, Some("missing usage data"), None);

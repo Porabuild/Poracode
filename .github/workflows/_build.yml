@@ -72,7 +72,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           targets: aarch64-pc-windows-msvc
 
       - name: Cache prebuilt Windows arm64 helpers
@@ -81,7 +81,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tmp/win32-arm64-helpers
-          key: prebuilt-win32-arm64-helpers-v2-${{ inputs.channel }}-1.100.1-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+          key: prebuilt-win32-arm64-helpers-v2-${{ inputs.channel }}-1.101.0-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
 
       - name: Restore prebuilt Windows arm64 helpers cache
         id: prebuilt-win-arm64-restore
@@ -89,7 +89,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tmp/win32-arm64-helpers
-          key: prebuilt-win32-arm64-helpers-v2-${{ inputs.channel }}-1.100.1-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+          key: prebuilt-win32-arm64-helpers-v2-${{ inputs.channel }}-1.101.0-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -125,7 +125,7 @@ jobs:
           - os: windows-latest
             artifact: dist-windows
             platform: win
-            rust-version: 1.100.1
+            rust-version: 1.101.0
             helper-targets: win32-dual
             rust-targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
             electron-cache: "~/AppData/Local/electron/Cache"
@@ -133,7 +133,7 @@ jobs:
             artifact: dist-linux
             platform: linux
             arch: x64
-            rust-version: 1.100.1
+            rust-version: 1.101.0
             helper-targets: linux-x64
             rust-targets: x86_64-unknown-linux-musl
             electron-cache: "~/.cache/electron"
@@ -141,7 +141,7 @@ jobs:
             artifact: dist-linux-arm64
             platform: linux
             arch: arm64
-            rust-version: 1.100.1
+            rust-version: 1.101.0
             helper-targets: linux-arm64
             rust-targets: aarch64-unknown-linux-musl
             electron-cache: "~/.cache/electron"
@@ -610,7 +610,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           components: rustfmt, clippy
           targets: x86_64-apple-darwin,aarch64-apple-darwin
 
@@ -637,7 +637,7 @@ jobs:
             resources/wsl-helpers/mcp-relay
             resources/wsl-helpers/git-helper
             native/target/.poracode-helper-freshness
-          key: prebuilt-desktop-helpers-v2-${{ inputs.channel }}-${{ runner.os }}-${{ runner.arch }}-mac-1.100.1-darwin-universal-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+          key: prebuilt-desktop-helpers-v2-${{ inputs.channel }}-${{ runner.os }}-${{ runner.arch }}-mac-1.101.0-darwin-universal-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
       - name: Restore prebuilt native helpers cache
         id: prebuilt-native-helpers-restore
@@ -655,7 +655,7 @@ jobs:
             resources/wsl-helpers/mcp-relay
             resources/wsl-helpers/git-helper
             native/target/.poracode-helper-freshness
-          key: prebuilt-desktop-helpers-v2-${{ inputs.channel }}-${{ runner.os }}-${{ runner.arch }}-mac-1.100.1-darwin-universal-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+          key: prebuilt-desktop-helpers-v2-${{ inputs.channel }}-${{ runner.os }}-${{ runner.arch }}-mac-1.101.0-darwin-universal-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -720,7 +720,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: resources/computer-use-helper
-          key: computer-use-helper-v2-${{ runner.os }}-mac-1.100.1-darwin-universal-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-computer-use-helper.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts') }}
+          key: computer-use-helper-v2-${{ runner.os }}-mac-1.101.0-darwin-universal-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-computer-use-helper.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts') }}
 
       - name: Prepare computer-use helper
         run: node scripts/prepare-computer-use-helper.mjs --platform mac --require
@@ -731,7 +731,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: resources/wsl-helpers/mcp-relay
-          key: mcp-relay-v2-${{ runner.os }}-mac-1.100.1-darwin-universal-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-mcp-relay.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+          key: mcp-relay-v2-${{ runner.os }}-mac-1.101.0-darwin-universal-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-mcp-relay.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
       - name: Prepare MCP relay
         run: node scripts/prepare-mcp-relay.mjs --platform mac --require
@@ -742,7 +742,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: resources/wsl-helpers/git-helper
-          key: git-helper-v2-${{ runner.os }}-mac-1.100.1-darwin-universal-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
+          key: git-helper-v2-${{ runner.os }}-mac-1.101.0-darwin-universal-${{ hashFiles('native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-git-helper.mjs', 'scripts/lib/native-helper-prepare.mjs') }}
 
       - name: Prepare Git helper
         run: node scripts/prepare-git-helper.mjs --platform mac --require
