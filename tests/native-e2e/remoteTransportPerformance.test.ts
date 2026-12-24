@@ -205,12 +205,17 @@ describe.each(["desktop", "helper"])("HTTP and socket budgets against %s hostd",
       lastSeenSeq: base.page.snapshotSeq,
     });
     try {
-      expect(await socket.next()).toMatchObject({ type: "ready", seq: base.page.snapshotSeq + 3 });
-      for (let i = 1; i <= 3; i++)
-        expect(await socket.next()).toMatchObject({
-          type: "event",
-          seq: base.page.snapshotSeq + i,
-        });
+      const ready = (await socket.next()) as { type: string; seq: number };
+      expect(ready.type).toBe("ready");
+      // The host may publish its own Git state between the commands.
+      const missed: string[] = [];
+      for (let seq = base.page.snapshotSeq + 1; seq <= ready.seq; seq++) {
+        const message = await socket.next();
+        expect(message).toMatchObject({ type: "event", seq });
+        missed.push(JSON.stringify(message));
+      }
+      const renamed = missed.flatMap((event) => /"name":"(updated\d)"/.exec(event)?.[1] ?? []);
+      expect(renamed).toEqual(["updated0", "updated1", "updated2"]);
       expect(traffic.map((r) => r.url.pathname).sort()).toEqual([
         "/.well-known/poracode/environment",
         "/api/auth/websocket-ticket",
