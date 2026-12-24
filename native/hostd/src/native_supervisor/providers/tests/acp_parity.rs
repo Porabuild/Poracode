@@ -245,9 +245,12 @@ fn stopping_work_factory_started_itself_ends_its_process() {
         .expect("stop");
     let ended = agent.sink.wait("turn end", "turn.completed", 2);
     assert_eq!(ended["state"], "cancelled");
-    // The next turn resumes the conversation in a new process.
+    // The next turn resumes the conversation in a new process. The old one is
+    // ended at once, so it may never get to read the cancel sent before that.
     assert_eq!(agent.turn(3, "go", None), "completed");
-    assert_eq!(agent.requests()[1..], ["cancel", "load", "prompt"]);
+    let requests = agent.requests();
+    let kept: Vec<_> = requests.iter().filter(|line| *line != "cancel").collect();
+    assert_eq!(kept, ["prompt", "load", "prompt"]);
     assert_eq!(agent.sink.count("session.exited"), 0);
 }
 

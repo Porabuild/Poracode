@@ -933,6 +933,7 @@ fn concurrent_starts_are_sent_in_operation_sequence_order() {
         next_op_seq: AtomicU64::new(1),
         admission_order: Mutex::new(()),
         pipe_custody: AtomicBool::new(false),
+        merges_stderr: AtomicBool::new(false),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(None),
@@ -1054,6 +1055,7 @@ pub(super) fn managed_test_connection()
         next_op_seq: AtomicU64::new(1),
         admission_order: Mutex::new(()),
         pipe_custody: AtomicBool::new(false),
+        merges_stderr: AtomicBool::new(false),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(None),
@@ -1659,6 +1661,7 @@ fn clean_shutdown_unblocks_promptly_when_io_loop_exits_while_stopping() {
         next_op_seq: AtomicU64::new(1),
         admission_order: Mutex::new(()),
         pipe_custody: AtomicBool::new(false),
+        merges_stderr: AtomicBool::new(false),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(None),
@@ -1729,6 +1732,7 @@ fn execd_retirement_error_unblocks_close_immediately_as_unconfirmed() {
         next_op_seq: AtomicU64::new(1),
         admission_order: Mutex::new(()),
         pipe_custody: AtomicBool::new(false),
+        merges_stderr: AtomicBool::new(false),
         retired_acks: Mutex::new(HashMap::new()),
         failed_launches: Mutex::new(HashMap::new()),
         lost: Mutex::new(Vec::new()),
@@ -1810,4 +1814,18 @@ fn execd_retirement_error_unblocks_close_immediately_as_unconfirmed() {
         .unwrap();
     assert!(exec.close().expect("late retirement"));
     assert!(lock_unpoisoned(&conn.executions).is_empty());
+}
+
+/// An executor from an older app refuses a mode it does not know, so it must
+/// keep receiving the mode it understands.
+#[test]
+fn only_an_executor_that_merges_stderr_is_asked_to() {
+    let mut params = ExecdStartParams::new("scope", "test", ".");
+    params.mode = StartMode::Pipe;
+    assert_eq!(start_mode_name(&params, true), "pipe");
+    params.merge_stderr = true;
+    assert_eq!(start_mode_name(&params, false), "pipe");
+    assert_eq!(start_mode_name(&params, true), "pipe-merged");
+    params.mode = StartMode::Pty;
+    assert_eq!(start_mode_name(&params, true), "pty");
 }

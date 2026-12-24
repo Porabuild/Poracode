@@ -278,6 +278,7 @@ impl AcpTerminalRegistry {
         let mut start_params =
             ExecdStartParams::new(format!("acp:{terminal_id}"), resolved_cmd, cwd);
         start_params.mode = StartMode::Pipe;
+        start_params.merge_stderr = true;
         start_params.args = resolved_args;
         start_params.env = env;
 
@@ -538,6 +539,28 @@ mod shell_env_tests {
         let output = terminals.output(&created).expect("output");
         let text = output["output"].as_str().expect("text");
         assert!(text.contains("[from-the-shell]"), "{text}");
+        terminals.close_all();
+    }
+
+    #[test]
+    fn a_command_an_agent_runs_returns_its_error_output() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("direct execd");
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let terminals = AcpTerminalRegistry::new(Arc::new(execd), cwd, None);
+        let command = if cfg!(windows) {
+            "[Console]::Out.WriteLine('built'); [Console]::Error.WriteLine('broken')"
+        } else {
+            "echo built; echo broken >&2"
+        };
+        let created = terminals
+            .create(&json!({"command": command}))
+            .expect("terminal");
+        terminals.wait_for_exit(&created).expect("exit");
+        let output = terminals.output(&created).expect("output");
+        let text = output["output"].as_str().expect("text");
+        assert!(text.contains("built") && text.contains("broken"), "{text}");
         terminals.close_all();
     }
 }

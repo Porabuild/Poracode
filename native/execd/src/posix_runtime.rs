@@ -271,7 +271,9 @@ fn spawn_held(start: &Start) -> Result<(SpawnedStdio, UnixStream), ()> {
     let gate = Some((reader.as_raw_fd(), writer.as_raw_fd()));
     let spawned = match start.mode {
         StartMode::Pty => SpawnedStdio::Pty(spawn_pty(start, gate)?),
-        StartMode::Pipe => SpawnedStdio::Pipe(spawn_posix_pipe(start, gate)?),
+        StartMode::Pipe | StartMode::PipeMerged => {
+            SpawnedStdio::Pipe(spawn_posix_pipe(start, gate)?)
+        }
     };
     Ok((spawned, writer))
 }
@@ -679,7 +681,8 @@ fn spawn_pty(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<SpawnedPty, 
 }
 
 /// Spawn in a separate session. Match Windows pipe mode by keeping diagnostics
-/// out of the protocol stream, even when a diagnostic is itself valid JSON.
+/// out of the protocol stream, even when a diagnostic is itself valid JSON,
+/// unless the caller asked for a command's output and errors together.
 fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<SpawnedPipe, ()> {
     let child = ChildCommand::new(start)?;
     let stderr = File::options()
@@ -697,6 +700,11 @@ fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<Spawn
             return Err(());
         }
     };
+    let stderr_fd = if start.mode == StartMode::PipeMerged {
+        stdout_write
+    } else {
+        stderr.as_raw_fd()
+    };
     let pid = fork_child(gate);
     if pid < 0 {
         unsafe {
@@ -713,7 +721,7 @@ fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<Spawn
             }
             if libc::dup2(stdin_read, 0) < 0
                 || libc::dup2(stdout_write, 1) < 0
-                || libc::dup2(stderr.as_raw_fd(), 2) < 0
+                || libc::dup2(stderr_fd, 2) < 0
             {
                 libc::_exit(127);
             }
@@ -4120,6 +4128,32 @@ mod tests {
             exited && empty && child_exited,
             "close must retire the owned session"
         );
+    }
+
+    #[test]
+    fn merged_pipe_mode_returns_stderr_with_stdout_in_order() {
+        let read = |mode| {
+            let start = Start {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "echo one; echo two >&2; echo three".into()],
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                env: std::collections::BTreeMap::new(),
+                cols: 80,
+                rows: 24,
+                mode,
+            };
+            let mut spawned = spawn_posix_pipe(&start, None).unwrap();
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut spawned.reader, &mut text).unwrap();
+            let mut status = 0;
+            assert_eq!(
+                unsafe { libc::waitpid(spawned.pid as i32, &mut status, 0) },
+                spawned.pid as i32
+            );
+            text
+        };
+        assert_eq!(read(StartMode::PipeMerged), "one\ntwo\nthree\n");
+        assert_eq!(read(StartMode::Pipe), "one\nthree\n");
     }
 
     #[test]

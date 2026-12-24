@@ -127,6 +127,9 @@ impl Attributes {
                 .map_err(|_| ())?;
             } else {
                 let handles = attributes.stdio.as_ref().ok_or(())?;
+                // CreateProcess refuses a list that names a handle twice, and
+                // merged stderr is the stdout handle.
+                let distinct = if handles[1] == handles[2] { 2 } else { 3 };
                 for handle in handles.iter() {
                     SetHandleInformation(*handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
                         .map_err(|_| ())?;
@@ -136,7 +139,7 @@ impl Attributes {
                     0,
                     PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
                     Some(handles.as_ptr().cast()),
-                    size_of::<[HANDLE; 3]>(),
+                    size_of::<HANDLE>() * distinct,
                     None,
                     None,
                 )
@@ -447,16 +450,21 @@ pub(crate) fn launch(start: Start, job: Job, gate: &LaunchGate) -> Result<Runnin
                     drop(pty_output);
                     None
                 }
-                StartMode::Pipe => {
+                StartMode::Pipe | StartMode::PipeMerged => {
                     // Structured protocols require raw bytes. Do not mix provider
-                    // diagnostics into stdout or inherit the executor control pipe.
+                    // diagnostics into stdout unless the caller asked for both, or inherit the executor control pipe.
                     // Native agents and shims alike need a hidden console for
                     // descendants to inherit. Detaching also breaks WSL stdin.
                     flags |= CREATE_NO_WINDOW;
                     startup.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
                     startup.StartupInfo.wShowWindow = 0; // SW_HIDE
                     stderr = File::create("NUL").map_err(|_| ())?;
-                    let error = HANDLE(stderr.as_raw_handle());
+                    let merged = start.mode == StartMode::PipeMerged;
+                    let error = if merged {
+                        pty_output.0
+                    } else {
+                        HANDLE(stderr.as_raw_handle())
+                    };
                     startup.StartupInfo.hStdInput = pty_input.0;
                     startup.StartupInfo.hStdOutput = pty_output.0;
                     startup.StartupInfo.hStdError = error;
