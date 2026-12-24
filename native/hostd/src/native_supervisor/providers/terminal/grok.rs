@@ -55,10 +55,11 @@ pub(super) const USER_HOOKS: UserHooks = UserHooks {
     },
 };
 
+/// The product name is no sign of a composer: the folder trust dialog shows it
+/// too, and there a typed `y` grants trust.
 fn ready(output: &str) -> bool {
-    static READY: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(r"(?i)grok build|type @|mention files|/ commands|shift\+tab").ok()
-    });
+    static READY: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"(?i)type @|mention files|/ commands|shift\+tab").ok());
     READY.as_ref().is_some_and(|re| re.is_match(output))
 }
 

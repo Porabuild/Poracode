@@ -1057,7 +1057,8 @@ fn typed_prompts_keep_their_lines_and_wait_for_the_composer() {
         ("fx", "full access \u{b7} model"),
         ("grok", "Shift+Tab:mode"),
         ("kimi", "? for shortcuts"),
-        ("muse", "Muse Code"),
+        ("muse", "Voice input (\u{2325} + v to start)"),
+        ("muse", "Type @ to search and insert workspace file paths"),
         ("opencode", "ctrl+p commands"),
     ] {
         assert!(ready(provider, screen), "{provider}");
