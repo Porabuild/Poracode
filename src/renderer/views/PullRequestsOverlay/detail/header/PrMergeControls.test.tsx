@@ -145,9 +145,10 @@ describe("PrMergeControls", () => {
     const enqueueTrigger = screen
       .getAllByRole("button", { name: "Add to merge queue" })
       .find((element) => element.tagName === "BUTTON")!;
+    // Nothing to choose from, so the confirmation opens without a menu in between.
     fireEvent.click(enqueueTrigger);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Squash and merge" }));
-    expect(screen.getByRole("heading", { name: "Add to merge queue" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Add to merge queue" })).toBeInTheDocument();
+    expect(screen.queryByRole("menu")).toBeNull();
 
     const confirmButtons = screen.getAllByRole("button", { name: "Add to merge queue" });
     fireEvent.click(confirmButtons[confirmButtons.length - 1]!);
@@ -155,7 +156,7 @@ describe("PrMergeControls", () => {
     expect(scope.actions.handleMergePr).not.toHaveBeenCalled();
   });
 
-  it("enqueues directly via the method menu item or falls back to admin merge bypass", async () => {
+  it("asks before enqueueing from the method menu, and names a method only to bypass the queue", async () => {
     const source = makeTestScopedSource({ mergeQueue: true });
     const { scope, unmount } = renderInPrDetail(
       <PrMergeControls />,
@@ -168,6 +169,8 @@ describe("PrMergeControls", () => {
 
     fireEvent.click(mergeButton());
     fireEvent.click(await screen.findByRole("menuitem", { name: "Add to merge queue" }));
+    expect(scope.actions.handleEnqueuePr).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Add to merge queue" }));
     expect(scope.actions.handleEnqueuePr).toHaveBeenCalledTimes(1);
     unmount();
 
@@ -189,7 +192,7 @@ describe("PrMergeControls", () => {
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Squash and merge" }));
     expect(bypassed.scope.actions.handleEnqueuePr).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("switch"));
+    expect(screen.getByRole("switch")).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Confirm merge" }));
     expect(bypassed.scope.actions.handleMergePr).toHaveBeenCalledWith("squash", true);
   });
@@ -272,7 +275,7 @@ describe("PrMergeControls", () => {
       "true",
     );
     fireEvent.click(screen.getByRole("menuitem", { name: "Squash and merge" }));
-    fireEvent.click(screen.getByRole("switch"));
+    expect(screen.getByRole("switch")).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Confirm merge" }));
     expect(scope.actions.handleEnqueuePr).not.toHaveBeenCalled();
     expect(scope.actions.handleMergePr).toHaveBeenCalledWith("squash", true);
@@ -299,6 +302,8 @@ describe("PrMergeControls", () => {
       .find((element) => element.tagName === "BUTTON")!;
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Squash and merge" }));
+    // Turning the bypass off falls back to the queue, which the review blocks.
+    fireEvent.click(screen.getByRole("switch"));
 
     expect(screen.getByRole("button", { name: "Add to merge queue" })).toBeDisabled();
   });

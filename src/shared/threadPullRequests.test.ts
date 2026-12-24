@@ -44,6 +44,14 @@ describe("threadPullRequests", () => {
     expect(result[0]?.title).toBe("new");
   });
 
+  it("marks requested changes as needing attention even when checks pass", () => {
+    const badge = resolveThreadPullRequestBadge([
+      link({ number: 1, checksStatus: "SUCCESS", reviewDecision: "CHANGES_REQUESTED" }),
+    ]);
+
+    expect(badge?.tone).toBe("danger");
+  });
+
   it("prioritizes queued over open, draft, merged, and closed for the badge", () => {
     const badge = resolveThreadPullRequestBadge([
       link({ number: 1, state: "merged" }),

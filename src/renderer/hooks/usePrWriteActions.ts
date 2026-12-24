@@ -1,10 +1,11 @@
 import { useRef, useState } from "react";
 import { toast } from "@heroui/react";
 import { msg } from "@lingui/core/macro";
-import type { PrData, PrMergeMethod, ProjectLocation } from "@/shared/contracts";
+import type { PrData, PrMergeMethod, PrStackHeadPin, ProjectLocation } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
 import { i18n } from "@/renderer/i18n/i18n";
+import { runGitSyncCommand, showGitActionError } from "@/renderer/actions/gitCommandRunner";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { refreshSinglePr } from "@/renderer/state/gitRefresh";
@@ -54,12 +55,9 @@ export interface UsePrWriteActionsResult {
   handleEnqueuePr: () => Promise<void>;
   handleDequeuePr: () => Promise<void>;
   handleLinkPrStack: () => Promise<void>;
-  handleRestackPr: (
-    expectedLayers: { number: number; headBranch: string; headSha: string }[],
-    targetBaseBranch?: string,
-  ) => Promise<void>;
+  handleRestackPr: (expectedLayers: PrStackHeadPin[], targetBaseBranch?: string) => Promise<void>;
   handleMergePrStack: (
-    expectedLayers: { number: number; headBranch: string; headSha: string }[],
+    expectedLayers: PrStackHeadPin[],
     method: PrMergeMethod,
     stackNumber?: number,
   ) => Promise<void>;
@@ -508,12 +506,45 @@ export function usePrWriteActions(args: UsePrWriteActionsArgs): UsePrWriteAction
     }
   }
 
+  /**
+   * Moves the checkout onto its branch after the host rewrote it; a later sync
+   * would otherwise merge the old commits back. Leaves other branches alone.
+   */
+  async function followRestackedBranch(layers: readonly PrStackHeadPin[]): Promise<void> {
+    if (skipLocalSync) return;
+    const checkout = { projectLocation: localSyncLocation ?? projectLocation, remote: "origin" };
+    try {
+      await readBridge().gitFetch({ ...checkout, prune: false });
+      const status = await readBridge().getGitStatus({
+        projectLocation: checkout.projectLocation,
+        detail: "summary",
+      });
+      const isLayer = layers.some((layer) => status.tracking === `origin/${layer.headBranch}`);
+      if (!isLayer || status.behind === 0) return;
+      await runGitSyncCommand({ command: "pullRebase", ...checkout });
+    } catch (error) {
+      showGitActionError(error, {
+        logPrefix: "[git] pull after restack failed",
+        onStashAndPull: async () => {
+          await runGitSyncCommand({
+            command: "pullRebase",
+            ...checkout,
+            preserveLocalChanges: true,
+          });
+          onRefresh();
+        },
+      });
+    }
+  }
+
   async function handleRestackPr(
-    expectedLayers: { number: number; headBranch: string; headSha: string }[],
+    expectedLayers: PrStackHeadPin[],
     targetBaseBranch?: string,
   ): Promise<void> {
     const prData = getCurrentPrData();
     if (!prData) return;
+    // Pushing the new heads makes polls replace the row while this is running.
+    const isSameReview = () => getCurrentPrData()?.number === prData.number;
     const generation = beginAction("restack");
     try {
       const result = await reviewClient(prData.source).restack({
@@ -522,26 +553,30 @@ export function usePrWriteActions(args: UsePrWriteActionsArgs): UsePrWriteAction
         expectedLayers,
         ...(targetBaseBranch ? { targetBaseBranch } : {}),
       });
-      if (getCurrentPrData() !== prData) return;
-      if (projectId) {
-        useGitStore.getState().setPrStack(`${projectId}#${prData.number}`, result.stack);
+      if (isSameReview()) {
+        if (projectId) {
+          useGitStore.getState().setPrStack(`${projectId}#${prData.number}`, result.stack);
+        }
+        toast.success(
+          result.updatedCount > 0
+            ? i18n._(msg`Restacked ${result.updatedCount} layer(s).`)
+            : i18n._(msg`Stack is already up to date.`),
+        );
       }
-      toast.success(
-        result.updatedCount > 0
-          ? i18n._(msg`Restacked ${result.updatedCount} layer(s).`)
-          : i18n._(msg`Stack is already up to date.`),
-      );
-      onRefresh();
     } catch (err) {
-      if (getCurrentPrData() !== prData) return;
-      toast.danger(friendlyError(err));
+      if (isSameReview()) toast.danger(friendlyError(err));
+    }
+    try {
+      // A restack that stops part-way has already rewritten the lower layers.
+      await followRestackedBranch(expectedLayers);
+      onRefresh();
     } finally {
       finishAction(generation);
     }
   }
 
   async function handleMergePrStack(
-    expectedLayers: { number: number; headBranch: string; headSha: string }[],
+    expectedLayers: PrStackHeadPin[],
     method: PrMergeMethod,
     stackNumber?: number,
   ): Promise<void> {

@@ -1,13 +1,15 @@
-import { Button } from "@heroui/react";
+import { Button, toast } from "@heroui/react";
 import { ChevronDown, ChevronRight, FileEdit, Plus } from "lucide-react";
 import { highlighter } from "@git-diff-view/react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import type { GitFileChange, Project } from "@/shared/contracts";
+import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { FileIcon, FileStatusBadge, PathDisplay, PixelLoader } from "@/renderer/components/common";
 import { openFileInEditor } from "@/renderer/utils/gitHelpers";
 import { handleKeyActivate } from "@/renderer/utils/a11y";
+import { useLongPress } from "@/renderer/hooks/useLongPress";
 import {
   buildInWorker,
   diffFileFromBundle,
@@ -51,6 +53,18 @@ export function ConflictFileCard(props: {
   } = props;
   const { t } = useLingui();
   const touch = useGitTouch();
+  const longPressHandlers = useLongPress(
+    touch
+      ? () =>
+          touch.openFileMenu({
+            path: file.path,
+            staged: file.staged,
+            status: file.status,
+            insertions: file.insertions,
+            deletions: file.deletions,
+          })
+      : null,
+  );
   const rowPadX = useGitReviewRowPadX();
   const exceedsAutoThreshold = file.insertions + file.deletions > LARGE_DIFF_THRESHOLD;
   const fetchKey = `${file.path}|${file.insertions}|${file.deletions}`;
@@ -104,7 +118,10 @@ export function ConflictFileCard(props: {
       .gitStage({ projectLocation: project.location, filePath: file.path })
       .then(
         () => reconcileStagingStatus({ projectLocation: project.location, storeKey, isWorktree }),
-        () => onRefresh(),
+        (error: unknown) => {
+          toast.danger(friendlyError(error));
+          onRefresh();
+        },
       );
   }
 
@@ -113,9 +130,14 @@ export function ConflictFileCard(props: {
       <div
         role="button"
         tabIndex={0}
-        draggable
-        className={`${isExpanded ? "sticky top-0 z-10" : ""} group flex cursor-pointer select-none items-center gap-1.5 bg-[var(--content-background)] py-1 text-xs transition-colors hover:bg-[linear-gradient(var(--row-hover),var(--row-hover))] ${rowPadX}`}
+        draggable={!touch}
+        className={`${isExpanded ? "sticky top-0 z-10" : ""} group flex cursor-pointer select-none items-center gap-1.5 bg-[var(--content-background)] transition-colors ${
+          touch
+            ? "min-h-[2.75rem] py-2 text-sm active:bg-[linear-gradient(var(--row-hover),var(--row-hover))]"
+            : "py-1 text-xs hover:bg-[linear-gradient(var(--row-hover),var(--row-hover))]"
+        } ${rowPadX}`}
         onClick={() => onExpandedChange(!isExpanded)}
+        {...longPressHandlers}
         onDragStart={(event) => {
           event.dataTransfer.setData(
             COMPOSER_FILE_DRAG_TYPE,
@@ -141,36 +163,44 @@ export function ConflictFileCard(props: {
           trailing={<FileStatusBadge status={file.status} />}
         />
         <span className="relative w-14 shrink-0">
-          <span className="flex items-center justify-end text-[10px] leading-4 font-medium transition-opacity group-hover:opacity-0">
+          <span
+            className={`flex items-center justify-end leading-4 font-medium tabular-nums transition-opacity ${
+              touch
+                ? "text-[11px]"
+                : "text-[10px] group-hover:opacity-0 group-focus-within:opacity-0"
+            }`}
+          >
             {file.insertions > 0 && <span className="text-success">+{file.insertions}</span>}
             {file.deletions > 0 && <span className="ml-0.5 text-danger">-{file.deletions}</span>}
           </span>
-          <span className="absolute inset-0 flex items-center justify-end gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-            <div
-              role="button"
-              tabIndex={0}
-              className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
-              title={t`Stage`}
-              onClick={(event) => void handleStageConflict(event)}
-              onKeyDown={(e) =>
-                handleKeyActivate(e, () => void handleStageConflict(e), { stopPropagation: true })
-              }
-            >
-              <Plus className="size-3" />
-            </div>
-            <div
-              role="button"
-              tabIndex={0}
-              className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
-              title={t`Open in editor`}
-              onClick={handleOpenInEditor}
-              onKeyDown={(e) =>
-                handleKeyActivate(e, () => handleOpenInEditor(e), { stopPropagation: true })
-              }
-            >
-              <FileEdit className="size-3" />
-            </div>
-          </span>
+          {touch ? null : (
+            <span className="absolute inset-0 flex items-center justify-end gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+              <div
+                role="button"
+                tabIndex={0}
+                className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+                title={t`Stage`}
+                onClick={(event) => void handleStageConflict(event)}
+                onKeyDown={(e) =>
+                  handleKeyActivate(e, () => void handleStageConflict(e), { stopPropagation: true })
+                }
+              >
+                <Plus className="size-3" />
+              </div>
+              <div
+                role="button"
+                tabIndex={0}
+                className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+                title={t`Open in editor`}
+                onClick={handleOpenInEditor}
+                onKeyDown={(e) =>
+                  handleKeyActivate(e, () => handleOpenInEditor(e), { stopPropagation: true })
+                }
+              >
+                <FileEdit className="size-3" />
+              </div>
+            </span>
+          )}
         </span>
       </div>
 

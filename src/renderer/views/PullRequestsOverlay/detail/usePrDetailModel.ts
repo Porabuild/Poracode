@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent } from "react";
 import { useLingui } from "@lingui/react/macro";
 import type { PrFile, Project, ProjectLocation } from "@/shared/contracts";
 import { splitUnifiedDiff, viewedFingerprint } from "@/shared/reviewDiff";
+import { buildWorktreeLocation } from "@/shared/worktree";
 import { usePrWriteActions } from "@/renderer/hooks/usePrWriteActions";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
@@ -99,6 +100,7 @@ export function usePrDetailModel(
     projectId,
     prKey: selection ? prKey : undefined,
     ...(selection?.skipLocalSync ? { skipLocalSync: true } : {}),
+    ...(worktreePath ? { localSyncLocation: buildWorktreeLocation(location, worktreePath) } : {}),
     onRefresh: reloadWithViewed,
   });
 

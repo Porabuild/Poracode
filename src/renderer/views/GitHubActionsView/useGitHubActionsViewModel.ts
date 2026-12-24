@@ -195,6 +195,7 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
   const [selectedRunDetails, setSelectedRunDetails] = useState<GitHubActionsRun | null>(null);
   const [definition, setDefinition] = useState<GitHubActionsWorkflowDefinition | null>(null);
   const [definitionRef, setDefinitionRef] = useState<string | undefined>();
+  const [definitionError, setDefinitionError] = useState<string | null>(null);
   const [loadingWorkflows, setLoadingWorkflows] = useState(false);
   const [loadingRuns, setLoadingRuns] = useState(false);
   const [loadingRun, setLoadingRun] = useState(false);
@@ -431,6 +432,7 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
   const [prevDefinitionKey, setPrevDefinitionKey] = useState<string | null>(null);
   if (prevDefinitionKey !== definitionRequestKey) {
     setPrevDefinitionKey(definitionRequestKey);
+    setDefinitionError(null);
     if (!selectedProject || !selectedWorkflowId) {
       setDefinition(null);
       setLoadingDefinition(false);
@@ -478,7 +480,10 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
         },
         (error: unknown) => {
           if (cancelled || activeDefinitionKeyRef.current !== capturedKey) return;
-          if (!cachedDefinition) setDefinition(null);
+          if (!cachedDefinition) {
+            setDefinition(null);
+            setDefinitionError(friendlyError(error));
+          }
           setLoadError(friendlyError(error));
           setLoadingDefinition(false);
         },
@@ -592,6 +597,15 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
     setLoadingDefinition(true);
   }
 
+  /** Back to the default branch after another one turned out not to run the workflow. */
+  function resetDefinitionRef() {
+    if (!selectedProjectId || !selectedWorkflowId || definitionRef === undefined) return;
+    setDefinitionRef(undefined);
+    setDefinition(cachedDefinitionFor(selectedProjectId, selectedWorkflowId, ghAccount) ?? null);
+    setLoadingDefinition(true);
+    setLoadError(null);
+  }
+
   function refresh() {
     setWorkflowRefreshVersion((current) => current + 1);
     setRunsRefreshVersion((current) => current + 1);
@@ -700,6 +714,7 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
     accounts,
     activeProjects,
     definition,
+    definitionError,
     deleteRun,
     dispatching,
     loadError,
@@ -726,6 +741,7 @@ export function useGitHubActionsViewModel(props: { projectId?: string; runId?: n
     refreshRuns: () => setRunsRefreshVersion((current) => current + 1),
     rerunWorkflow,
     selectDefinitionRef,
+    resetDefinitionRef,
     selectRun: setSelectedRunId,
     selectWorkflow,
     setDeleteRun,

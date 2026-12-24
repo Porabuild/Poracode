@@ -119,7 +119,11 @@ export function FileGroup(props: {
           <span>{title}</span>
           <span className="font-normal tabular-nums text-muted/60">{count}</span>
         </button>
-        <span className="ml-auto flex items-center gap-0.5">
+        <span
+          className={`ml-auto items-center justify-items-end gap-0.5 ${
+            touch ? "flex" : "grid *:[grid-area:1/1] [@media(hover:none)]:flex"
+          }`}
+        >
           {touch ? (
             <DiffStat
               animated
@@ -131,11 +135,11 @@ export function FileGroup(props: {
             <>
               <DiffStat
                 animated
-                className="mr-1 flex items-center gap-0.5 text-[10px] leading-4 font-medium tabular-nums group-hover/header:hidden"
+                className="mr-1 flex items-center gap-0.5 text-[10px] leading-4 font-medium tabular-nums group-hover/header:opacity-0 group-focus-within/header:opacity-0 [@media(hover:none)]:opacity-100!"
                 insertions={totalInsertions}
                 deletions={totalDeletions}
               />
-              <span className="hidden items-center gap-0.5 group-hover/header:flex">
+              <span className="flex items-center gap-0.5 opacity-0 group-hover/header:opacity-100 group-focus-within/header:opacity-100 [@media(hover:none)]:opacity-100">
                 {staged ? (
                   <button
                     type="button"

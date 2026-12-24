@@ -1,4 +1,4 @@
-import { ButtonGroup, Dropdown, Label } from "@heroui/react";
+import { ButtonGroup, Dropdown, Label, Tooltip } from "@heroui/react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { ChevronDown, Crown, GitMerge, GitPullRequest, Loader2 } from "lucide-react";
 import type { ExperimentCandidate } from "@/shared/contracts";
@@ -9,13 +9,9 @@ import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useThreadHasLiveWorkflow } from "@/renderer/state/threadLiveWorkflowStore";
 import { useThread } from "@/renderer/state/useThread";
-import {
-  describePrStatus,
-  getPrStatusTone,
-  PR_STATUS_LABEL,
-  PR_TONE_TEXT_CLASS,
-} from "@/renderer/utils/prStatus";
+import { describePrStatus, getPrStatusTone, PR_STATUS_LABEL } from "@/renderer/utils/prStatus";
 import { useExperimentCandidateStats } from "./useExperimentCandidateStats";
+import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 
 export function ExperimentCandidateCard(props: {
   candidate: ExperimentCandidate;
@@ -54,11 +50,13 @@ export function ExperimentCandidateCard(props: {
   );
   const prNumber = pullRequest?.number ?? thread?.prNumber;
   const hasPullRequest = prNumber !== undefined && pullRequest?.state !== "closed";
-  const prStatusLabel = t(
-    PR_STATUS_LABEL[describePrStatus(pullRequest?.state, pullRequest?.checksStatus, pullRequest)],
-  );
-  const prIconClass =
-    PR_TONE_TEXT_CLASS[getPrStatusTone(pullRequest?.state, pullRequest?.checksStatus, pullRequest)];
+  const prStatusArgs = [
+    pullRequest?.state,
+    pullRequest?.checksStatus,
+    pullRequest,
+    pullRequest?.isInMergeQueue,
+  ] as const;
+  const prStatusLabel = t(PR_STATUS_LABEL[describePrStatus(...prStatusArgs)]);
   const { stats, isRefreshing: statsRefreshing } = useExperimentCandidateStats({
     projectLocation,
     worktreePath,
@@ -168,19 +166,30 @@ export function ExperimentCandidateCard(props: {
                 <Trans>Merge winner</Trans>
               </Button>
             ) : hasPullRequest ? (
-              <Button
-                isIconOnly
-                size="sm"
-                variant="primary"
-                className="h-7"
-                aria-label={t`Open PR #${prNumber}: ${prStatusLabel}`}
-                isDisabled={props.operationLocked || !projectId || !worktreePath}
-                onPress={() => {
-                  if (projectId && worktreePath) showGitReviewPanel(projectId, worktreePath);
-                }}
-              >
-                <GitPullRequest className={`size-3.5 ${prIconClass}`} />
-              </Button>
+              <Tooltip delay={300}>
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="primary"
+                  className="h-7"
+                  aria-label={t`Open PR #${prNumber}: ${prStatusLabel}`}
+                  isDisabled={props.operationLocked || !projectId || !worktreePath}
+                  onPress={() => {
+                    if (projectId && worktreePath) showGitReviewPanel(projectId, worktreePath);
+                  }}
+                >
+                  <PrStateIcon
+                    state={pullRequest?.state}
+                    isDraft={pullRequest?.isDraft}
+                    isInMergeQueue={pullRequest?.isInMergeQueue}
+                    tone={getPrStatusTone(...prStatusArgs)}
+                    size={14}
+                  />
+                </Button>
+                <Tooltip.Content>
+                  #{prNumber} · {prStatusLabel}
+                </Tooltip.Content>
+              </Tooltip>
             ) : (
               <Button
                 size="sm"

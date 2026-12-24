@@ -1,11 +1,14 @@
 import { useState } from "react";
-import { Button, Modal } from "@heroui/react";
+import { Button } from "@heroui/react";
 import { GitMerge, Layers, Link2, RefreshCw } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { PrMergeMethod, PrStackInfo, PrStackLayer } from "@/shared/contracts";
+import type { PrMergeMethod, PrStackHeadPin, PrStackInfo } from "@/shared/contracts";
 import { PixelLoader } from "@/renderer/components/common";
 import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
-import { computeStackMergeScope } from "@/shared/prStacks";
+import { computeStackMergeScope, stackRestackPins } from "@/shared/prStacks";
+import { STACK_MERGE_BLOCKER_MESSAGES } from "./prStackMessages";
+import { MergeStackConfirmDialog } from "./MergeStackConfirmDialog";
+import { RestackConfirmModal } from "./RestackConfirmModal";
 
 export interface PrStackSectionProps {
   currentPrNumber: number;
@@ -15,25 +18,13 @@ export interface PrStackSectionProps {
   supportsStackActions?: boolean | undefined;
   pendingAction?: string | null | undefined;
   onSelectPr: (prNumber: number) => void;
-  onRestack?: (
-    expectedLayers: { number: number; headBranch: string; headSha: string }[],
-  ) => Promise<void>;
+  onRestack?: (expectedLayers: PrStackHeadPin[]) => Promise<void>;
   onMergeStack?: (
-    expectedLayers: { number: number; headBranch: string; headSha: string }[],
+    expectedLayers: PrStackHeadPin[],
     method: PrMergeMethod,
     stackNumber?: number,
   ) => Promise<void>;
   onLinkStack?: () => Promise<void>;
-}
-
-function toPins(layers: readonly PrStackLayer[]) {
-  return layers
-    .filter((layer) => Boolean(layer.headSha))
-    .map((layer) => ({
-      number: layer.number,
-      headBranch: layer.headBranch,
-      headSha: layer.headSha!,
-    }));
 }
 
 export function PrStackSection({
@@ -50,31 +41,22 @@ export function PrStackSection({
 }: PrStackSectionProps) {
   const { t } = useLingui();
   const [confirmRestackOpen, setConfirmRestackOpen] = useState(false);
+  const [confirmMergeOpen, setConfirmMergeOpen] = useState(false);
 
   if (stack.layers.length < 2) return null;
 
-  const openLayers = stack.layers.filter(
-    (layer) => layer.state === "open" || layer.state === "draft",
-  );
-  const restackPins = toPins(openLayers);
-  const canRestack =
-    Boolean(supportsStackActions && onRestack) &&
-    restackPins.length > 0 &&
-    restackPins.length === openLayers.length;
+  const restackPins = stackRestackPins(stack);
+  const canRestack = Boolean(supportsStackActions && onRestack) && restackPins.length > 0;
 
   const mergeScope = computeStackMergeScope(stack, currentPrNumber);
   const canMergeStack =
     Boolean(supportsStackActions && onMergeStack) &&
     mergeScope.blocker === null &&
     mergeScope.expectedLayers.length > 0;
-  const mergeBlockerText =
-    mergeScope.blocker === "draft-layers"
-      ? t`Lower layers include a draft PR.`
-      : mergeScope.blocker === "closed-layers"
-        ? t`Lower layers include a closed PR.`
-        : mergeScope.blocker === "missing-revisions"
-          ? t`Refresh to load head commits before merging the stack.`
-          : undefined;
+  const mergeBlocker = mergeScope.blocker
+    ? STACK_MERGE_BLOCKER_MESSAGES[mergeScope.blocker]
+    : undefined;
+  const mergeBlockerText = mergeBlocker ? t(mergeBlocker) : undefined;
 
   const isBusy = Boolean(pendingAction);
 
@@ -139,9 +121,7 @@ export function PrStackSection({
               className="h-6 min-h-0 gap-1 px-2 text-[11px] font-medium"
               isDisabled={isBusy || !canMergeStack}
               isPending={pendingAction === "merge-stack"}
-              onPress={() =>
-                void onMergeStack(mergeScope.expectedLayers, preferredMethod, stack.number)
-              }
+              onPress={() => setConfirmMergeOpen(true)}
             >
               {({ isPending }) => (
                 <>
@@ -201,40 +181,21 @@ export function PrStackSection({
         ) : null}
       </div>
 
-      <Modal.Backdrop isOpen={confirmRestackOpen} onOpenChange={setConfirmRestackOpen}>
-        <Modal.Container>
-          <Modal.Dialog className="sm:max-w-[420px]">
-            <Modal.CloseTrigger />
-            <Modal.Header>
-              <Modal.Heading>
-                <Trans>Restack {restackPins.length} pull requests?</Trans>
-              </Modal.Heading>
-            </Modal.Header>
-            <Modal.Body>
-              <p className="text-xs text-muted">
-                <Trans>
-                  This rebases each open layer onto its updated parent in an isolated workspace and
-                  pushes with lease.
-                </Trans>
-              </p>
-            </Modal.Body>
-            <Modal.Footer>
-              <Button slot="close" variant="ghost" className="text-muted">
-                <Trans>Cancel</Trans>
-              </Button>
-              <Button
-                variant="tertiary"
-                onPress={() => {
-                  setConfirmRestackOpen(false);
-                  void onRestack?.(restackPins);
-                }}
-              >
-                <Trans>Restack</Trans>
-              </Button>
-            </Modal.Footer>
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
+      <RestackConfirmModal
+        isOpen={confirmRestackOpen}
+        onOpenChange={setConfirmRestackOpen}
+        layerCount={restackPins.length}
+        onConfirm={() => void onRestack?.(restackPins)}
+      />
+      <MergeStackConfirmDialog
+        isOpen={confirmMergeOpen && canMergeStack}
+        onClose={() => setConfirmMergeOpen(false)}
+        layerCount={mergeScope.expectedLayers.length}
+        method={preferredMethod}
+        onConfirm={() =>
+          void onMergeStack?.(mergeScope.expectedLayers, preferredMethod, stack.number)
+        }
+      />
     </section>
   );
 }

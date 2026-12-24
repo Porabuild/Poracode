@@ -6,13 +6,13 @@ import { PopoverSurface } from "@/renderer/components/common/PopoverSurface";
 import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
-import { usePanelStore } from "@/renderer/state/panelStore";
 import {
   describePrStatus,
   getPrStatusTone,
   PR_STATUS_LABEL,
   PR_TONE_TEXT_CLASS,
 } from "@/renderer/utils/prStatus";
+import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 
 export interface ThreadPrListPopoverProps {
   projectId: string;
@@ -36,11 +36,7 @@ export function ThreadPrListPopover({
   function openPullRequest(link: ThreadPullRequestLink) {
     onClose?.();
     if (link.projectId === projectId && link.number > 0) {
-      usePanelStore.getState().setPrReviewContext({
-        projectId,
-        ...(worktreePath ? { worktreePath } : {}),
-        prNumber: link.number,
-      });
+      openPullRequestReview({ projectId, worktreePath, prNumber: link.number });
       return;
     }
     if (link.url) {
@@ -106,6 +102,7 @@ export function ThreadPrListPopover({
                     state={state}
                     isDraft={link.isDraft}
                     isInMergeQueue={isQueued}
+                    tone={tone}
                     size={12}
                   />
                   {isQueued ? (

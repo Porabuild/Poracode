@@ -4,11 +4,8 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import { Folder, Globe, Pin } from "lucide-react";
 import { Button, Select, ToggleSwitch, type SelectOption } from "@/renderer/components/common";
 import { TextArea } from "@/renderer/components/common/TextArea";
+import { isAppleClient } from "@/renderer/utils/appleClient";
 import type { MemoryEntry, MemoryScope } from "@/shared/memory";
-
-function isAppleClient(): boolean {
-  return typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform);
-}
 
 export const GLOBAL_MEMORY_SCOPE = "__global__";
 export const UNRESOLVED_PROJECT_SCOPE = "__unresolved_project__";

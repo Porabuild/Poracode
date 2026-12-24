@@ -70,6 +70,8 @@ export interface GitReviewActionState {
   prGen: GeneratedDraftMeta | null;
   /** Draft PR target branch (null = use the resolved source branch). */
   prTargetBranch: string | null;
+  /** Branch the pull request draft above belongs to. */
+  prDraftBranch: string | null;
   /** Automation record returned while creating the newest PR in this panel. */
   createdPrWatch: { prNumber: number; watch: PrWatch | null } | null;
   /** A commit-message generation is in flight (supervisor one-shot LLM call). */
@@ -105,6 +107,7 @@ const EMPTY_STATE: GitReviewActionState = Object.freeze({
   prBody: "",
   prGen: null,
   prTargetBranch: null,
+  prDraftBranch: null,
   createdPrWatch: null,
   isGenerating: false,
   isGeneratingPr: false,

@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { GitActionPhase } from "@/renderer/state/gitReviewActionStore";
 import type { CommitDefaultAction } from "@/shared/contracts";
-import { CommitSyncPanel } from "./CommitSyncPanel";
+import { CommitPanel } from "./CommitPanel";
 
 vi.mock("@heroui/react", () => {
   function Button(props: {
@@ -40,16 +40,11 @@ vi.mock("@/renderer/components/common", () => ({
   PixelLoader: () => <span data-testid="pixel-loader" />,
 }));
 
-function renderPanel(overrides?: Partial<Parameters<typeof CommitSyncPanel>[0]>): void {
-  const props: Parameters<typeof CommitSyncPanel>[0] = {
-    hasAnyChanges: false,
+function renderPanel(overrides?: Partial<Parameters<typeof CommitPanel>[0]>): void {
+  const props: Parameters<typeof CommitPanel>[0] = {
     hasPendingPullStash: false,
     hasStagedChanges: false,
     hasRemote: false,
-    hasTracking: false,
-    needsPush: false,
-    ahead: 0,
-    behind: 0,
     commitMessage: "",
     setCommitMessage: vi.fn<(value: string) => void>(),
     canCommitStaged: false,
@@ -59,22 +54,15 @@ function renderPanel(overrides?: Partial<Parameters<typeof CommitSyncPanel>[0]>)
     setCommitDefaultAction: vi.fn<(action: CommitDefaultAction) => void>(),
     isCommitting: false,
     isGenerating: false,
-    isSyncing: false,
     prLoading: false,
     actionPhase: null,
-    isPullingFromSource: false,
-    showPullFromSource: false,
-    sourceBranch: null,
-    sourceAhead: 0,
+    isBusy: false,
+    otherSteps: [],
     handleCommit: vi.fn<() => Promise<boolean>>(),
     handleCommitAndCreatePr: vi.fn<() => Promise<void>>(),
     handleGenerateMessage: vi.fn<() => Promise<void>>(),
-    handleSyncOrPush: vi.fn<() => Promise<void>>(),
-    handleSyncAction: vi.fn<() => Promise<void>>(),
-    handlePushAndCreatePr: vi.fn<() => Promise<void>>(),
-    handlePullFromSource: vi.fn<() => Promise<void>>(),
   };
-  renderWithI18n(<CommitSyncPanel {...props} {...overrides} />);
+  renderWithI18n(<CommitPanel {...props} {...overrides} />);
 }
 
 // English catalog is active under renderWithI18n, so each phase resolves to
@@ -89,9 +77,9 @@ const PHASE_TEXT: Record<GitActionPhase, string> = {
   "creating-pr": "Creating PR…",
 };
 
-describe("CommitSyncPanel in-button step status", () => {
+describe("CommitPanel in-button step status", () => {
   it("keeps the idle caption when no tracked step is running", () => {
-    renderPanel({ hasAnyChanges: true, canCommitStaged: true });
+    renderPanel({ canCommitStaged: true });
     expect(screen.getByRole("button", { name: "Commit" })).toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
@@ -103,7 +91,6 @@ describe("CommitSyncPanel in-button step status", () => {
     "labels the commit button with the %s step",
     (phase) => {
       renderPanel({
-        hasAnyChanges: true,
         canCommitStaged: true,
         isCommitting: true,
         actionPhase: phase,
@@ -113,35 +100,10 @@ describe("CommitSyncPanel in-button step status", () => {
     },
   );
 
-  it("labels the sync button with its own step", () => {
-    renderPanel({
-      hasRemote: true,
-      hasTracking: true,
-      behind: 1,
-      isSyncing: true,
-      actionPhase: "pulling",
-    });
-    expect(screen.getByRole("status")).toHaveTextContent(PHASE_TEXT.pulling);
-  });
-
-  it("labels the sync button while pulling from the source branch", () => {
-    renderPanel({
-      hasRemote: true,
-      hasTracking: true,
-      showPullFromSource: true,
-      sourceBranch: "main",
-      sourceAhead: 2,
-      isPullingFromSource: true,
-      actionPhase: "pulling",
-    });
-    expect(screen.getByRole("status")).toHaveTextContent(PHASE_TEXT.pulling);
-  });
-
   // The AI generate button owns the phase slot on its own; the commit button
   // must not claim a step it did not start.
   it("leaves the commit button captioned while only the generate button runs", () => {
     renderPanel({
-      hasAnyChanges: true,
       canCommitStaged: true,
       canGenerateMessage: true,
       isGenerating: true,
@@ -153,34 +115,11 @@ describe("CommitSyncPanel in-button step status", () => {
 
   it("disables conflicting commit controls while another phase is active", () => {
     renderPanel({
-      hasAnyChanges: true,
       canCommitStaged: true,
       actionPhase: "creating-pr",
+      isBusy: true,
     });
 
     expect(screen.getByRole("button", { name: "Commit" })).toBeDisabled();
-  });
-});
-
-// Committed-but-not-pushed is the gap between the commit split-button (which
-// offers "Commit & Create PR") and the PR section (which offers "Create PR"
-// once pushed): the push row has to carry the chained action there.
-describe("CommitSyncPanel push options", () => {
-  const pushedAhead = {
-    hasRemote: true,
-    hasTracking: true,
-    needsPush: true,
-    ahead: 2,
-  } as const;
-
-  it("offers Push & Create PR while a pushable branch can still open a PR", () => {
-    renderPanel({ ...pushedAhead, canCreatePr: true });
-    expect(screen.getByText("Push & Create PR")).toBeInTheDocument();
-  });
-
-  it("omits Push & Create PR when no PR can be opened", () => {
-    renderPanel({ ...pushedAhead, canCreatePr: false });
-    expect(screen.queryByText("Push & Create PR")).not.toBeInTheDocument();
-    expect(screen.getAllByText("Push (2)").length).toBeGreaterThan(0);
   });
 });

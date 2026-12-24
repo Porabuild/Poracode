@@ -1521,7 +1521,7 @@
   "src/renderer/views/GitReviewOverlay/parts/GitDiffContent/GitDiffContent.test.tsx": 1000,
   "src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.test.tsx": 300,
   "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.test.tsx": 700,
-  "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.test.tsx": 100,
+  "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.test.tsx": 100,
   "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.test.tsx": 150,
   "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrChecksIndicator.test.tsx": 100,
   "src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.test.tsx": 200,

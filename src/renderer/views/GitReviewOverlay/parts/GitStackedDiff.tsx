@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { highlighter, setEnableFastDiffTemplate } from "@git-diff-view/react";
 import "@git-diff-view/react/styles/diff-view.css";
-import { Button } from "@heroui/react";
+import { Button, toast } from "@heroui/react";
 
 setEnableFastDiffTemplate(true);
 
@@ -42,6 +42,7 @@ import { reconcileStagingStatus } from "./GitReviewSidebar/parts/reconcileStagin
 import { revertChanges } from "./GitReviewSidebar/parts/revertChanges";
 import { DiffAnnotationView } from "./DiffAnnotationView";
 import { VirtualizedUnifiedDiff } from "./VirtualizedUnifiedDiff";
+import { friendlyError } from "@/shared/messages";
 
 // ── Helpers ──────────────────────────────────────────────────
 
@@ -292,7 +293,10 @@ export function StackedFileCard(props: {
                   isWorktree: isWorktree ?? false,
                 })
               : undefined,
-          () => onRefresh(),
+          (error: unknown) => {
+            toast.danger(friendlyError(error));
+            onRefresh();
+          },
         );
     } else {
       await readBridge()
@@ -306,7 +310,10 @@ export function StackedFileCard(props: {
                   isWorktree: isWorktree ?? false,
                 })
               : undefined,
-          () => onRefresh(),
+          (error: unknown) => {
+            toast.danger(friendlyError(error));
+            onRefresh();
+          },
         );
     }
   }

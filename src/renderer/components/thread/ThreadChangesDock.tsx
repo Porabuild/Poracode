@@ -1,22 +1,21 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Button, ButtonGroup, Dropdown, Label } from "@heroui/react";
 import { ChevronDown, ChevronRight, FileDiff, Link2 } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { PullRequestSummary, ThreadPullRequestLink } from "@/shared/contracts";
-import { readBridge } from "@/renderer/bridge";
+import type { ThreadPullRequestLink } from "@/shared/contracts";
 import { showGitReviewPanel } from "@/renderer/actions/panelActions";
 import { linkThreadPullRequest, unlinkThreadPullRequest } from "@/renderer/actions/threadPrActions";
 import { DiffStat } from "@/renderer/components/common";
 import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
+import { useLinkablePullRequests } from "@/renderer/hooks/useLinkablePullRequests";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { refreshPrAfterForgeActivity } from "@/renderer/state/gitRefresh";
-import { usePanelStore } from "@/renderer/state/panelStore";
 import { useProject, useThread } from "@/renderer/state/useThread";
 import { reviewClient } from "@/renderer/utils/forgeReviews";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
-import { isPrActive, isPrVisible } from "@/renderer/utils/prStatus";
+import { isPrVisible, getPrStatusTone } from "@/renderer/utils/prStatus";
 import { LinkPrModal } from "@/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal";
 import { useThreadPullRequests, type ThreadWorkspacePullRequestItem } from "./ThreadDetailsDocks";
 import { ThreadPrRow } from "./ThreadPrRow";
@@ -26,9 +25,9 @@ import {
   ThreadDockHeader,
   ThreadDockSection,
 } from "./ThreadDockUI";
+import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 
 const COLLAPSED_PR_LIMIT = 4;
-const EMPTY_PULL_REQUESTS: readonly PullRequestSummary[] = [];
 
 function useThreadChangesTotals(
   projectId: string | undefined,
@@ -64,7 +63,7 @@ export function useHasThreadChangesDock(threadId: string): boolean {
 
 /**
  * Standalone right-panel `Changes` dock block: shows workspace diff totals with
- * a quick `Create PR` / `Open Git` split action, followed by linked and branch
+ * an `Open Git` split action, followed by linked and branch
  * pull requests with queue position, stack chip, check ratio, ejection alerts,
  * and whole-row right-click actions.
  */
@@ -73,8 +72,6 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
   const [collapsed, setCollapsed] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [linkPrModalOpen, setLinkPrModalOpen] = useState(false);
-  const [availablePullRequests, setAvailablePullRequests] =
-    useState<readonly PullRequestSummary[]>(EMPTY_PULL_REQUESTS);
   const { setScrollContainer, scrollFadeStyle } = useScrollFade({ maxFadePx: 18 });
 
   const { thread, project, projectId, worktreePath, livePr, pullRequests } =
@@ -99,27 +96,15 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
     activePrSource?.capabilities.mergeQueue ??
     pullRequests.some((item) => item.isInMergeQueue || item.mergeQueue !== undefined);
 
-  useEffect(() => {
-    if (!linkPrModalOpen || !project || !supportsReviews || !ghAvailable) return;
-    let cancelled = false;
-    void readBridge()
-      .forgeListPullRequestsInState({ projectLocation: project.location, state: "all" })
-      .then((res) => {
-        if (!cancelled) setAvailablePullRequests(res.pullRequests);
-      })
-      .catch(() => {
-        if (!cancelled) setAvailablePullRequests(EMPTY_PULL_REQUESTS);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [ghAvailable, linkPrModalOpen, project, supportsReviews]);
+  const linkable = useLinkablePullRequests(
+    project,
+    linkPrModalOpen && supportsReviews && ghAvailable,
+  );
 
   if (!project || !projectId) return null;
   const hasChanges = insertions > 0 || deletions > 0;
   if (!hasChanges && pullRequests.length === 0) return null;
 
-  const hasActiveBranchPr = Boolean(livePr && isPrActive(livePr.state));
   const hasPrOverflow = pullRequests.length > COLLAPSED_PR_LIMIT;
   const visiblePrs =
     showMore || !hasPrOverflow ? pullRequests : pullRequests.slice(0, COLLAPSED_PR_LIMIT);
@@ -135,11 +120,7 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
 
   function openPullRequest(item: ThreadWorkspacePullRequestItem) {
     if (item.projectId === projectId && item.number > 0) {
-      usePanelStore.getState().setPrReviewContext({
-        projectId: item.projectId,
-        ...(worktreePath ? { worktreePath } : {}),
-        prNumber: item.number,
-      });
+      openPullRequestReview({ projectId: item.projectId, worktreePath, prNumber: item.number });
       return;
     }
     if (item.url) openExternalWithFeedback(item.url);
@@ -175,6 +156,12 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
                   state={primaryPr.state}
                   isDraft={primaryPr.isDraft}
                   isInMergeQueue={primaryPr.isInMergeQueue && primaryPr.state === "open"}
+                  tone={getPrStatusTone(
+                    primaryPr.state,
+                    primaryPr.checksStatus,
+                    primaryPr,
+                    primaryPr.isInMergeQueue && primaryPr.state === "open",
+                  )}
                   size={12}
                 />
                 {pullRequests.length > 1 ? <span>{pullRequests.length}</span> : null}
@@ -217,7 +204,7 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
                   className="h-6 min-w-0 px-2 text-[11px] font-medium"
                   onPress={openGitPanel}
                 >
-                  {hasActiveBranchPr ? <Trans>Open Git</Trans> : <Trans>Create PR</Trans>}
+                  <Trans>Open Git</Trans>
                 </Button>
                 <Dropdown>
                   <Button
@@ -234,18 +221,9 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
                     <Dropdown.Menu
                       aria-label={t`Pull request options`}
                       onAction={(key) => {
-                        if (key === "open-git") openGitPanel();
-                        else if (key === "link-pr") setLinkPrModalOpen(true);
+                        if (key === "link-pr") setLinkPrModalOpen(true);
                       }}
                     >
-                      {!hasActiveBranchPr ? (
-                        <Dropdown.Item id="open-git" textValue={t`Open Git`}>
-                          <FileDiff className="size-3.5" />
-                          <Label>
-                            <Trans>Open Git</Trans>
-                          </Label>
-                        </Dropdown.Item>
-                      ) : null}
                       <Dropdown.Item id="link-pr" textValue={t`Link PR…`}>
                         <Link2 className="size-3.5" />
                         <Label>
@@ -352,7 +330,7 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
           onOpenChange={setLinkPrModalOpen}
           project={project}
           repository={defaultRepo}
-          availablePullRequests={availablePullRequests}
+          linkable={linkable}
           linkedNumbers={linkedNumbers}
           onLink={async (link: ThreadPullRequestLink) => {
             await linkThreadPullRequest(thread.id, link);

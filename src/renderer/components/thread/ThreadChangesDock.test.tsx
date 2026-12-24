@@ -164,7 +164,7 @@ describe("ThreadChangesDock", () => {
     expect(dock.getByText("Poracode")).toBeInTheDocument();
     expect(dock.getByText("+17")).toBeInTheDocument();
     expect(dock.getByText("-10")).toBeInTheDocument();
-    expect(dock.getByRole("button", { name: "Create PR" })).toBeInTheDocument();
+    expect(dock.getByRole("button", { name: "Open Git" })).toBeInTheDocument();
     expect(dock.getByText("Queued #1")).toBeInTheDocument();
     expect(dock.getByText("2/3")).toBeInTheDocument();
     expect(dock.getByText("+120")).toBeInTheDocument();
@@ -181,8 +181,9 @@ describe("ThreadChangesDock", () => {
     fireEvent.click(pr6Row);
     expect(usePanelStore.getState().prReviewContext).toEqual({
       projectId: "p1",
-      worktreePath: "/repo/wt-1",
       prNumber: 6,
+      prKey: "__review:p1#6",
+      skipLocalSync: true,
     });
 
     fireEvent.contextMenu(pr6Row, { clientX: 120, clientY: 160 });

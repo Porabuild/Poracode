@@ -17,11 +17,14 @@ import { useGitReviewActions } from "./useGitReviewActions";
 const bridgeMock = vi.hoisted(() => ({
   generateCommitMessage: vi.fn<(input: unknown) => Promise<{ message: string }>>(),
   generatePrSummary: vi.fn<(input: unknown) => Promise<{ title: string; description: string }>>(),
-  gitCommit: vi.fn<() => Promise<Record<string, never>>>(),
+  gitCommit: vi.fn<(input: unknown) => Promise<{ stashReapplied?: boolean }>>(),
   gitFetch: vi.fn<() => Promise<void>>(),
   ghCreatePr: vi.fn<() => Promise<PrData>>(),
 }));
-const runGitSyncCommandMock = vi.hoisted(() => vi.fn<() => Promise<void>>());
+const runGitSyncCommandMock = vi.hoisted(() => vi.fn<(input: unknown) => Promise<void>>());
+const showGitActionErrorMock = vi.hoisted(() =>
+  vi.fn<(error: unknown, options?: { onStashAndPull?: () => Promise<void> }) => void>(),
+);
 
 vi.mock("@heroui/react", () => ({
   toast: {
@@ -36,7 +39,7 @@ vi.mock("@/renderer/actions/gitCommandRunner", () => ({
   runGitMergeToSource: vi.fn<() => Promise<void>>(),
   runGitPullFromSource: vi.fn<() => Promise<void>>(),
   refreshGitStatusForWorktree: vi.fn<() => Promise<void>>(),
-  showGitActionError: vi.fn<() => void>(),
+  showGitActionError: showGitActionErrorMock,
   showGitOperationFailure: vi.fn<() => void>(),
 }));
 const utilityState = vi.hoisted(() => ({
@@ -124,7 +127,10 @@ const gitStatus: GitStatusResult = {
 
 type Actions = ReturnType<typeof useGitReviewActions>;
 
-function renderActions(location = project.location): { current: Actions } {
+function renderActions(
+  location = project.location,
+  effectiveBranch = "feature/pipeline",
+): { current: Actions } {
   const ref = { current: null as unknown as Actions };
   function Harness() {
     const actions = useGitReviewActions({
@@ -136,7 +142,7 @@ function renderActions(location = project.location): { current: Actions } {
       isWorktreeStatus: false,
       onRefresh: () => undefined,
       onMergeAndRemove: undefined,
-      effectiveBranch: "feature/pipeline",
+      effectiveBranch,
       effectivePrKey: "project-1:feature/pipeline",
       sourceBranch: "master",
       defaultPrTargetBranch: "master",
@@ -267,6 +273,59 @@ describe("useGitReviewActions action phase", () => {
     expect(seen).toEqual([expected, null]);
   });
 
+  it.each([
+    ["sync", "pull"],
+    ["pullRebase", "pullRebase"],
+  ] as const)("offers to stash and pull when %s hits local changes", async (command, retry) => {
+    const actions = renderActions();
+    runGitSyncCommandMock.mockRejectedValueOnce(new Error("local changes would be overwritten"));
+    await act(async () => {
+      await actions.current.handleSyncAction(command);
+    });
+    const onStashAndPull = showGitActionErrorMock.mock.calls[0]?.[1]?.onStashAndPull;
+    expect(onStashAndPull).toBeDefined();
+    await act(async () => onStashAndPull!());
+    expect(runGitSyncCommandMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ command: retry, preserveLocalChanges: true }),
+    );
+  });
+
+  // Staging the last conflicted file already clears `mergeInProgress`, so the status
+  // no longer says that this commit concludes a pull.
+  it("reapplies the stashed changes with the commit that concludes a conflicted pull", async () => {
+    bridgeMock.gitCommit.mockResolvedValue({ stashReapplied: true });
+    const actions = renderActions();
+    act(() => {
+      useGitReviewActionStore
+        .getState()
+        .patch(STORE_KEY, { commitMessage: "Merge main", pullStashCommit: "stash-sha" });
+    });
+
+    await act(async () => {
+      await actions.current.handleCommit(false, false);
+    });
+
+    expect(bridgeMock.gitCommit).toHaveBeenCalledWith(
+      expect.objectContaining({ reapplyStashCommit: "stash-sha" }),
+    );
+    expect(useGitReviewActionStore.getState().panels[STORE_KEY]?.pullStashCommit).toBeNull();
+  });
+
+  it("drops the pull request draft when the checkout moves to another branch", () => {
+    const draft = { prTitle: "Title", prBody: "Body", prTargetBranch: "release" };
+    renderActions(project.location, "feature/one");
+    act(() => useGitReviewActionStore.getState().patch(STORE_KEY, draft));
+    renderActions(project.location, "feature/one");
+    expect(useGitReviewActionStore.getState().panels[STORE_KEY]).toMatchObject(draft);
+
+    renderActions(project.location, "feature/two");
+    expect(useGitReviewActionStore.getState().panels[STORE_KEY]).toMatchObject({
+      prTitle: "",
+      prBody: "",
+      prTargetBranch: null,
+    });
+  });
+
   it("refuses a second action while one already owns the phase slot", async () => {
     const actions = renderActions();
     let releasePush!: () => void;
@@ -277,7 +336,7 @@ describe("useGitReviewActions action phase", () => {
         }),
     );
 
-    let pushDone!: Promise<void>;
+    let pushDone!: Promise<boolean>;
     act(() => {
       pushDone = actions.current.handleSyncAction("push");
     });

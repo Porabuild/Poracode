@@ -28,6 +28,8 @@ import { usePrDetailNav } from "../detail/prDetailNav";
 import { usePrDetailScope } from "../detail/prDetailScope";
 import { currentDrafts, useReviewDraftStore, useReviewDrafts } from "../changes/prReviewDraftStore";
 import { ReviewDraftSummary } from "../changes/ReviewDraftSummary";
+import { isPrActive } from "@/renderer/utils/prStatus";
+import { usePrTextDraft } from "./prTextDraftStore";
 
 /** The host accepts at most this many line comments in one review. */
 const MAX_DRAFT_COMMENTS = 100;
@@ -79,7 +81,8 @@ export function SubmitReviewPopover(props: {
   const { mobile } = useResponsiveMenu();
   const [open, setOpen] = useState(false);
   const [decision, setDecision] = useState<PrReviewDecision>("comment");
-  const [body, setBody] = useState("");
+  const [bodyDraft, setBody] = usePrTextDraft(scope.draftKey, "review");
+  const body = bodyDraft ?? "";
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -100,7 +103,7 @@ export function SubmitReviewPopover(props: {
     !tooMany &&
     !(sendsDrafts && (!scoped || !headSha));
 
-  if (hidden || (prState != null && prState !== "open")) return null;
+  if (hidden || (prState != null && !isPrActive(prState))) return null;
 
   async function handleSubmit() {
     if (!canSubmit) return;
@@ -137,6 +140,7 @@ export function SubmitReviewPopover(props: {
       } else {
         await reviewClient(source).review({ projectLocation, prNumber, decision, body });
       }
+      setBody(undefined);
       if (!isCurrent()) return;
       toast.success(
         decision === "approve"
@@ -148,7 +152,6 @@ export function SubmitReviewPopover(props: {
               : t`Comment posted`,
       );
       setOpen(false);
-      setBody("");
       setDecision("comment");
       onSubmitted();
     } catch (err) {

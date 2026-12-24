@@ -294,4 +294,29 @@ describe("PrListPanel", () => {
       projectLocation: remoteProject.location,
     });
   });
+
+  it("does not call pull requests a stack because they target the same shared branch", async () => {
+    useAppStore.setState({ projects: [windowsProject] });
+    const layer = (number: number, headBranch: string, baseBranch: string): PullRequestSummary => ({
+      ...summary,
+      headBranch,
+      pr: { ...summary.pr, number, title: `Layer ${number}`, baseBranch },
+    });
+    bridge.ghListPullRequests.mockResolvedValue({
+      pullRequests: [layer(1, "develop", "main"), layer(2, "a", "develop"), layer(3, "b", "a")],
+      viewerLogin: "reviewer",
+    });
+    renderPanel();
+
+    expect(await screen.findByRole("button", { name: /Layer 1/ })).not.toHaveTextContent("Stack");
+    expect(screen.getByRole("button", { name: /Layer 2/ })).toHaveTextContent("1/2");
+    expect(screen.getByRole("button", { name: /Layer 3/ })).toHaveTextContent("2/2");
+  });
+
+  it("says that loading failed instead of blaming the filters", async () => {
+    useAppStore.setState({ projects: [wslProject] });
+    renderPanel();
+
+    expect(await screen.findByText("Could not load pull requests.")).toBeInTheDocument();
+  });
 });

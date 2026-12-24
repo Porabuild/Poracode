@@ -3246,7 +3246,6 @@ html[data-compact-layout]
     .m-project-actions__scroll,
     .m-pr-scroll,
     .poracode-subagent-list-content,
-    .m-mobile-workspace .m-git-review-scroll,
     .m-mobile-workspace
       .m-project-tree--touch:not([data-has-toolbar])
       .poracode-project-tree-scroll,
@@ -3255,6 +3254,29 @@ html[data-compact-layout]
   ) {
   padding-top: calc(var(--m-page-header-safe-zone) + 0.5rem);
   scroll-padding-top: var(--m-page-header-safe-zone);
+}
+
+/* Branch and pull request status sit above the file list, so the column (not
+   the list) clears the floating page header. */
+html[data-compact-layout] .m-git-review-column {
+  padding-top: calc(var(--m-page-header-safe-zone) + 0.25rem);
+}
+
+/* The open stack would push the commit box under the phone keyboard. */
+html[data-visual-keyboard-open] .m-git-stack-layers {
+  display: none;
+}
+
+/* Keep the inline stack toggle small while giving touch a full-size target. */
+html[data-coarse-input] .m-git-stack-toggle {
+  position: relative;
+  z-index: 1;
+}
+
+html[data-coarse-input] .m-git-stack-toggle::after {
+  position: absolute;
+  inset: -0.625rem -0.5rem;
+  content: "";
 }
 
 html[data-compact-layout] .poracode-chat-find-bar {
@@ -3372,9 +3394,10 @@ html[data-compact-layout] .m-mobile-workspace__tabs {
   pointer-events: auto;
 }
 
-html[data-compact-layout] .m-mobile-workspace .m-git-review-scroll {
+/* The column's last row is the next-step button, so the whole column stays
+   above the floating Files/Git switcher. */
+html[data-compact-layout] .m-mobile-workspace .m-git-review-column {
   padding-bottom: var(--m-floating-dock-clearance);
-  scroll-padding-bottom: var(--m-floating-dock-clearance);
 }
 
 /* Pull-request detail: the whole review is one scroll, and the bottom row (Ask,
