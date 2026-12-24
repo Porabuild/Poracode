@@ -150,6 +150,15 @@ impl ThreadSessionService {
         }
     }
 
+    /// The developer switch that turns off what a CLI's own tools report.
+    fn tool_reports_disabled(&self) -> bool {
+        crate::settings_authority::read_compat_shared_object(
+            self.inner.settings.as_deref(),
+            Some(&self.inner.db),
+        )
+        .is_ok_and(|(document, _)| document["disableCliHookPlugin"] == true)
+    }
+
     pub(super) fn admit_agent_start(
         &self,
         thread_id: &str,
@@ -795,6 +804,7 @@ impl ThreadSessionService {
             handoff_note: None,
             mcp_title,
             launch_instructions,
+            launch_instructions_turn: None,
             computer_use_access,
             app_controls_access,
             crossagent_access,
@@ -1155,6 +1165,7 @@ impl ThreadSessionService {
             BTreeMap::new()
         } else {
             let mut env = super::super::binary_exec::collect_sanitized_env_with_merged_path();
+            super::super::detection::binary::project_env::apply(&mut env, &cwd);
             // The launch's own variables may still choose otherwise.
             super::super::binary_exec::set_terminal_type(&mut env);
             env.insert("TERM".to_owned(), term.to_owned());
@@ -1435,6 +1446,7 @@ impl ThreadSessionService {
             handoff_note: None,
             mcp_title: first_line_trimmed(&prompt),
             launch_instructions: None,
+            launch_instructions_turn: None,
             computer_use_access,
             app_controls_access,
             crossagent_access,
@@ -1473,6 +1485,10 @@ impl ThreadSessionService {
         };
         record.thread_mention_tools_available = record.cross_host_thread_reads_available();
 
+        let watch = prepared
+            .as_mut()
+            .and_then(|prepared| prepared.watch.take())
+            .filter(|_| !self.tool_reports_disabled());
         {
             let mut guard = lock_unpoisoned(&self.inner.state);
             // Setting a session up takes seconds. Dropping it stops its service.
@@ -1492,6 +1508,17 @@ impl ThreadSessionService {
             if let Some(sid) = provider_sid.as_deref() {
                 guard.index_session_ref(&thread_id, None, Some(sid));
             }
+        }
+
+        // Followed before the CLI opens, so no state it announces is missed.
+        if let Some(watch) = watch {
+            let inner = Arc::downgrade(&self.inner);
+            let thread_id = thread_id.clone();
+            watch(Box::new(move |state| {
+                if let Some(inner) = inner.upgrade() {
+                    apply_reported_state(&inner, &thread_id, generation, state);
+                }
+            }));
         }
 
         let mut params = ExecdStartParams::new(thread_id.clone(), resolved_cmd, launch_cwd);

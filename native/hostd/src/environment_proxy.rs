@@ -5,6 +5,7 @@
 mod controller;
 mod http;
 mod identity;
+mod observed;
 mod records;
 mod store;
 mod trust;
@@ -34,7 +35,10 @@ use crate::ws::WsReservation;
 
 const ENVIRONMENTS_FILE_NAME: &str = "remote-environments.json";
 const ENVIRONMENTS_FORMAT_VERSION: u64 = 1;
-const MAX_PROXY_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// Matches what a client accepts (`DEFAULT_REMOTE_RESPONSE_MAX_BYTES`).
+const MAX_PROXY_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+/// Above this, only a couple of responses are buffered at once.
+const ORDINARY_PROXY_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_WS_HANDSHAKE_BYTES: usize = 32 * 1024;
 const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROXY_IO_TIMEOUT: Duration = Duration::from_secs(15);

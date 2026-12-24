@@ -55,6 +55,7 @@ pub(super) fn call(
         return error("Unknown workflow action");
     }
     let workflows = host.workflows;
+    let cap = context.runs.and_then(|runs| runs.blocking_call_cap(parent));
     if action != "start" {
         if args.get("tasks").is_some() {
             return error("tasks are only accepted for workflow start");
@@ -68,7 +69,7 @@ pub(super) fn call(
         let snapshot = match action {
             "cancel" => workflows.cancel(parent, id).map(result),
             "wait" => workflows
-                .wait(parent, id, wait_timeout(args))
+                .wait(parent, id, wait_timeout(args, cap))
                 .map(snapshot_result),
             _ => workflows.status(parent, id).map(result),
         };
@@ -93,7 +94,7 @@ pub(super) fn call(
         if args["background"] == true {
             workflows.status(parent, &id)
         } else {
-            workflows.wait(parent, &id, wait_timeout(args))
+            workflows.wait(parent, &id, wait_timeout(args, cap))
         }
     })();
     match started {

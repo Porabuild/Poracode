@@ -362,6 +362,7 @@ impl<R: Read, W: Write> DevinClient<R, W> {
         let mut capabilities = json!({
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
+            "elicitation": { "form": {}, "url": {} },
             "_meta": {
                 "cognition.ai/subagentSupport": true,
                 "cognition.ai/partialContent": true,
@@ -1241,6 +1242,10 @@ mod tests {
         assert_eq!(
             messages[0]["params"]["clientCapabilities"]["terminal"],
             json!(false)
+        );
+        assert_eq!(
+            messages[0]["params"]["clientCapabilities"]["elicitation"],
+            json!({ "form": {}, "url": {} })
         );
         for flag in ["subagentSupport", "partialContent", "messageGrouping"] {
             assert_eq!(

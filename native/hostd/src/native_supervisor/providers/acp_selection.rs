@@ -1,5 +1,6 @@
 //! Apply the model first: switching models can replace the effort ladder and default.
 use super::ProviderSessionConfig;
+use super::acp_config_options::FastBinding;
 use serde_json::Value;
 
 /// Some agents expose several selects in a category. Bind those by exact id.
@@ -44,6 +45,118 @@ impl Selection {
             fast: config["fast"].as_bool(),
         }
     }
+}
+
+/// The composer's picks beside model and effort.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Toggles {
+    thinking: Option<bool>,
+    fast: Option<bool>,
+    context: Option<String>,
+}
+
+impl Toggles {
+    pub(super) fn of(config: &Value) -> Self {
+        Self {
+            thinking: config["thinking"].as_bool(),
+            fast: config["fast"].as_bool(),
+            context: config["contextSize"]
+                .as_str()
+                .filter(|size| !size.is_empty() && *size != "default")
+                .map(str::to_owned),
+        }
+    }
+
+    /// A turn's picks over those the session was launched with.
+    pub(super) fn over(mut self, launch: &Self) -> Self {
+        self.thinking = self.thinking.or(launch.thinking);
+        self.fast = self.fast.or(launch.fast);
+        self.context = self.context.or_else(|| launch.context.clone());
+        self
+    }
+}
+
+/// The value of `option` that stands for the pick, if it offers one.
+fn toggle_value(
+    role: &str,
+    option: &Value,
+    binding: Option<FastBinding>,
+    toggles: &Toggles,
+) -> Option<String> {
+    let listed = |wanted: &str| super::acp::acp_select_value(option.get("options"), wanted);
+    match role {
+        "thinking" => {
+            let (off, on) = super::acp_config_options::toggle_values(option)?;
+            let value = if toggles.thinking? { on } else { off };
+            value.as_str().map(str::to_owned)
+        }
+        "fast" => {
+            let fast = toggles.fast?;
+            match binding {
+                Some(binding) => Some(
+                    if fast {
+                        binding.enabled
+                    } else {
+                        binding.disabled
+                    }
+                    .to_owned(),
+                ),
+                None => listed(if fast { "true" } else { "false" }),
+            }
+        }
+        _ => listed(toggles.context.as_deref()?),
+    }
+}
+
+/// Write the thinking, fast and context picks to the selects the agent offers
+/// for them. A pick it offers nothing for is left alone. A refused one fails
+/// only where `strict`; the turn otherwise runs with what the agent has.
+pub(super) fn apply_toggles(
+    options: &mut Option<Value>,
+    binding: Option<FastBinding>,
+    toggles: &Toggles,
+    strict: bool,
+    mut update: impl FnMut(&str, &str) -> Result<Value, String>,
+) -> Result<(), String> {
+    for role in ["thinking", "fast", "context"] {
+        // Read again each time: a setter can replace the inventory.
+        let Some(option) = super::acp_config_options::role_option(options.as_ref(), binding, role)
+        else {
+            continue;
+        };
+        let (Some(id), Some(value)) = (
+            option["id"].as_str().map(str::to_owned),
+            toggle_value(role, option, binding, toggles),
+        ) else {
+            continue;
+        };
+        if option["currentValue"] == value.as_str() {
+            continue;
+        }
+        let refused = match update(&id, &value) {
+            Ok(mut reply) if reply["configOptions"].is_array() => {
+                *options = Some(reply["configOptions"].take());
+                let kept = options
+                    .as_ref()
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|option| {
+                        option["id"] == id.as_str() && option["currentValue"] != value.as_str()
+                    });
+                kept.then(|| format!("The agent did not confirm the requested {role} selection"))
+            }
+            Ok(_) => None,
+            Err(error) => Some(error),
+        };
+        if let Some(error) = refused {
+            if strict {
+                return Err(error);
+            }
+            eprintln!("[acp] {role} selection not applied: {error}");
+        }
+    }
+    Ok(())
 }
 
 /// The model to request once the fast toggle is applied. A sibling the agent

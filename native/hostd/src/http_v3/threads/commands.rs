@@ -432,6 +432,9 @@ pub(super) fn handle_thread_command(
                     "Provider switches must use the existing-thread start endpoint.",
                 );
             }
+            if let Err(resp) = refuse_unsupported_start(db, thread_id, &body) {
+                return resp;
+            }
             let receipt = match CommandReceipt::claim(
                 cmd_id.as_deref().map(|id| (db, id)),
                 req.path,

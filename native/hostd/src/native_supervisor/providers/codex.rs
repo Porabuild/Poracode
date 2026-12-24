@@ -113,22 +113,7 @@ pub(super) fn codex_goal_request(
 }
 
 pub(super) fn codex_context_tokens(raw: &str) -> Option<u32> {
-    let input = raw.trim().replace(',', "");
-    let (number, scale) = match input.as_bytes().last() {
-        Some(b'k' | b'K') => (input[..input.len() - 1].trim_end(), 1_000.0),
-        Some(b'm' | b'M') => (input[..input.len() - 1].trim_end(), 1_000_000.0),
-        _ => (input.as_str(), 1.0),
-    };
-    if number.starts_with('.')
-        || number.ends_with('.')
-        || !number.bytes().all(|c| c.is_ascii_digit() || c == b'.')
-    {
-        return None;
-    }
-    let tokens = (number.parse::<f64>().ok()? * scale).round();
-    (1_000.0..=10_000_000.0)
-        .contains(&tokens)
-        .then_some(tokens as u32)
+    super::super::context_windows::parse_tokens(raw)
 }
 
 pub(super) struct CodexPromptSettings {
@@ -733,10 +718,10 @@ pub(super) fn map_codex_notification(
             }
             // Input steered into the running turn answers what was asked.
             if item.raw["type"] == "userMessage" {
-                mapper.codex_items.reply_pending = false;
+                answer_reply_form(mapper, sink);
             }
             if codex_reply_form(&item.raw).is_some() {
-                mapper.codex_items.reply_pending = true;
+                note_reply_form(mapper, sink);
             }
             if let Some(kind) = codex_item_kind(&item.raw) {
                 let already_started = mapper.codex_typed_items.contains_key(&item.id);
@@ -787,7 +772,7 @@ pub(super) fn map_codex_notification(
             if codex_reply_form(&item.raw).is_some()
                 && mapper.codex_typed_items.contains_key(&item.id)
             {
-                mapper.codex_items.reply_pending = true;
+                note_reply_form(mapper, sink);
             }
             if let Some(kind) = codex_item_kind(&item.raw) {
                 codex_typed_complete(mapper, sink, &item.id, kind, &item.raw);
@@ -1048,7 +1033,7 @@ pub(super) fn map_codex_notification(
 
 /// Why a turn failed, shown before the turn ends.
 pub(super) fn emit_codex_turn_error(
-    mapper: &CanonicalTurnMapper,
+    mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
     turn: &poracode_supervisor::codex_client::CodexTurn,
 ) {
@@ -1060,11 +1045,14 @@ pub(super) fn emit_codex_turn_error(
 }
 
 fn emit_codex_error(
-    mapper: &CanonicalTurnMapper,
+    mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
     message: &str,
     error: &Value,
 ) {
+    if !mapper.codex_items.errors_shown.insert(message.to_owned()) {
+        return;
+    }
     if is_codex_auth_error(&error["codexErrorInfo"]) {
         mapper.emit_auth_error(sink, message);
     } else {
@@ -1574,7 +1562,11 @@ pub(super) fn open_codex_session(
                         match outcome {
                             Ok(outcome) => {
                                 *lock_unpoisoned(&worker_turn_slot) = None;
-                                emit_codex_turn_error(&mapper, worker_sink.as_ref(), &outcome.turn);
+                                emit_codex_turn_error(
+                                    &mut mapper,
+                                    worker_sink.as_ref(),
+                                    &outcome.turn,
+                                );
                                 let state = match outcome.turn.status.as_str() {
                                     "interrupted" => "interrupted",
                                     "cancelled" => "cancelled",
@@ -1687,7 +1679,7 @@ pub(super) fn open_codex_session(
                                 {
                                     *lock_unpoisoned(&worker_turn_slot) = None;
                                     autonomous_turn = None;
-                                    emit_codex_turn_error(&mapper, worker_sink.as_ref(), turn);
+                                    emit_codex_turn_error(&mut mapper, worker_sink.as_ref(), turn);
                                     let state = match turn.status.as_str() {
                                         "interrupted" => "interrupted",
                                         "cancelled" => "cancelled",

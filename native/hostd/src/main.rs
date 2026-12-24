@@ -2119,7 +2119,26 @@ fn resolve_serve_tls_config(
 }
 
 fn port_available(host: &str, port: u16) -> bool {
-    std::net::TcpListener::bind((host, port)).is_ok()
+    !poracode_hostd::remote_profile::port_held_elsewhere(host, port)
+        && std::net::TcpListener::bind((host, port)).is_ok()
+}
+
+/// Paired clients know the preferred port, and a restarting host's previous
+/// process may still be letting go of it (`resolveRemoteAccessPort`).
+const PREFERRED_PORT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const PREFERRED_PORT_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
+fn wait_for_port(mut available: impl FnMut() -> bool, wait: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if available() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(PREFERRED_PORT_POLL.min(wait));
+    }
 }
 
 fn bind_serve_listener(
@@ -2131,7 +2150,7 @@ fn bind_serve_listener(
     let target_port = if options.port != 0 || options.port_explicit || !options.server_banner {
         options.port
     } else if let Some(pref) = poracode_hostd::remote_profile::preferred_port(root, &options.host)
-        .filter(|&p| port_available(&options.host, p))
+        .filter(|&p| wait_for_port(|| port_available(&options.host, p), PREFERRED_PORT_WAIT))
     {
         pref
     } else {

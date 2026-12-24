@@ -69,6 +69,8 @@ struct Call<'a> {
     /// Set by a provider hook; see [`acp_meta_tools::TOOL_NAME_META`].
     tool_name: Option<&'a str>,
     exit_code: Option<i64>,
+    /// Filled by [`images`] once the call's tracked kind and places are known.
+    images: Vec<String>,
 }
 
 impl<'a> Call<'a> {
@@ -94,6 +96,7 @@ impl<'a> Call<'a> {
             locations,
             tool_name: trimmed(&update["_meta"][acp_meta_tools::TOOL_NAME_META]),
             exit_code: update["_meta"][acp_meta_tools::EXIT_CODE_META].as_i64(),
+            images: Vec::new(),
         }
     }
 
@@ -210,13 +213,54 @@ fn search_hits(call: &Call) -> Option<String> {
     (!targets.is_empty()).then(|| targets.join("\n"))
 }
 
-fn images(call: &Call) -> Vec<String> {
+/// The images of one notification: those sent inline, those named by `uri`, and
+/// for a finished read without either, the image files it read. `known` is the
+/// row so far, since an update often repeats neither `kind` nor `locations`.
+fn images(
+    call: &Call,
+    status: &str,
+    known: Option<&Map<String, Value>>,
+    local: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
     let mut images: Vec<String> = Vec::new();
+    let mut push = |url: Option<String>| {
+        if let Some(url) = url
+            && !images.contains(&url)
+        {
+            images.push(url);
+        }
+    };
     for block in call.blocks().filter(|block| block["type"] == "image") {
         if let Some(data) = block["data"].as_str().filter(|data| !data.is_empty()) {
             let mime = block["mimeType"].as_str().unwrap_or("image/png");
-            let url = format!("data:{mime};base64,{data}");
-            if !images.contains(&url) {
+            push(Some(format!("data:{mime};base64,{data}")));
+        } else if let Some(uri) = trimmed(&block["uri"]) {
+            push(local(uri));
+        }
+    }
+    let kind = call
+        .kind
+        .or_else(|| known.and_then(|known| known.get("kind")?.as_str()));
+    if images.is_empty()
+        && status == "success"
+        && kind.is_some_and(|kind| kind.eq_ignore_ascii_case("read"))
+    {
+        let places = if call.locations.is_empty() {
+            known
+                .and_then(|known| known.get("locations")?.as_array())
+                .map_or(&[][..], Vec::as_slice)
+        } else {
+            &call.locations
+        };
+        // The user's own attachment is already in the transcript.
+        for path in places
+            .iter()
+            .filter_map(|place| place["path"].as_str())
+            .filter(|path| !codex_items::is_attachment_path(path))
+        {
+            if let Some(url) = local(path)
+                && !images.contains(&url)
+            {
                 images.push(url);
             }
         }
@@ -644,7 +688,7 @@ fn fits_snapshot(old: &str, new: &str) -> bool {
 }
 
 /// Whether a call's arguments are those of launching a sub-agent.
-fn is_sub_agent(input: &Value) -> bool {
+pub(super) fn is_sub_agent(input: &Value) -> bool {
     let named = |key: &str| trimmed(&input[key]).is_some();
     input["_toolName"] == "task"
         || named("agent_type")
@@ -662,9 +706,8 @@ fn common(call: &Call, status: &str) -> Map<String, Value> {
     if is_sub_agent(call.raw_input) {
         put("isSubAgent", json!(true));
     }
-    let images = images(call);
-    if !images.is_empty() {
-        put("images", json!(images));
+    if !call.images.is_empty() {
+        put("images", json!(call.images));
     }
     if let Some(title) = call.title {
         put("title", json!(title));
@@ -873,12 +916,23 @@ pub(super) fn map_tool_call(
     sink: &dyn ProviderEventSink,
     terminals: &AcpTerminalRegistry,
 ) {
-    let call = Call::read(update);
+    let mut call = Call::read(update);
     let status = match update["status"].as_str() {
         Some("completed" | "success") => "success",
         Some("failed" | "error" | "cancelled") => "error",
         _ => "running",
     };
+    let workspace = acp_paths::AcpWorkspace {
+        root: &terminals.default_cwd,
+        wsl: terminals.wsl.as_ref(),
+        agent_dirs: mapper.acp_agent_dirs,
+    };
+    call.images = images(
+        &call,
+        status,
+        mapper.acp_tools.get(tool_call_id).map(|(_, item)| item),
+        |source| acp_local_images::data_url(&workspace, source),
+    );
     let terminal = call
         .content
         .as_array()
@@ -910,7 +964,6 @@ pub(super) fn map_tool_call(
     if !aside {
         mapper.close_assistant(sink);
         mapper.close_reasoning(sink);
-        mapper.close_plan(sink);
     }
     let done = status != "running";
     if done {

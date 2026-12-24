@@ -86,7 +86,10 @@ fn a_review_opened_for_another_repository_is_refused() {
         )
     };
     assert!(get("team/app").is_ok());
-    assert!(get("fork/app").unwrap_err().contains("remote changed"));
+    assert_eq!(
+        get("fork/app").unwrap_err(),
+        "The selected repository no longer matches this project's source remote. Refresh before continuing."
+    );
 }
 
 #[test]

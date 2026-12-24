@@ -20,6 +20,27 @@ const COMPLETED: &str = "cognition.ai/subagent_completed";
 const DISPLAY: &str = "cognition.ai/displayMessage";
 const NO_GOAL: [&str; 3] = ["No goal set.", "No goal to resume.", "No goal to clear."];
 const MAX_URLS: usize = 20;
+/// Marks a question whose choices also accept the user's own answer.
+const ALLOW_OTHER: &str = "cognition.ai/allowOther";
+
+/// Offers the custom answer on the one form Devin marks for it: a single
+/// string field that lists choices. Every other form is left as sent.
+pub(super) fn allow_other_answer(mut params: Value) -> Value {
+    if params["mode"] != "form" || params["_meta"][ALLOW_OTHER] != true {
+        return params;
+    }
+    if let Some(properties) = params["requestedSchema"]["properties"].as_object_mut()
+        && properties.len() == 1
+        && let Some(field) = properties.values_mut().next()
+        && field["type"] == "string"
+        && ["oneOf", "enum"]
+            .iter()
+            .any(|key| field[key].as_array().is_some_and(|list| !list.is_empty()))
+    {
+        field["allowCustom"] = json!(true);
+    }
+    params
+}
 
 /// The goal as last reported. Devin keeps it for the life of the process.
 #[derive(Default)]

@@ -289,12 +289,12 @@ pub(super) fn map_acp_session_update(
     match &update.kind {
         SessionUpdateKind::AgentMessageChunk(block) => {
             if let ContentBlock::Text { text } = block {
-                mapper.emit_text_delta(sink, text);
+                keeping_plan(mapper, |mapper| mapper.emit_text_delta(sink, text));
             }
         }
         SessionUpdateKind::AgentThoughtChunk(block) => {
             if let ContentBlock::Text { text } = block {
-                mapper.emit_reasoning_delta(sink, text);
+                keeping_plan(mapper, |mapper| mapper.emit_reasoning_delta(sink, text));
             }
         }
         SessionUpdateKind::ToolCall { tool_call_id }
@@ -343,6 +343,19 @@ pub(super) fn map_acp_session_update(
     }
 }
 
+/// A plan stays one card until its steps are all done or the turn ends: the
+/// text and calls between its updates do not close it.
+pub(super) fn keeping_plan(
+    mapper: &mut CanonicalTurnMapper,
+    work: impl FnOnce(&mut CanonicalTurnMapper),
+) {
+    let plan = mapper.open_plan_item_id.take();
+    work(mapper);
+    if mapper.open_plan_item_id.is_none() {
+        mapper.open_plan_item_id = plan;
+    }
+}
+
 /// Runs `work` on what the sub-agent of `owner` has open, under its row.
 fn in_sub_agent(
     mapper: &mut CanonicalTurnMapper,
@@ -358,6 +371,7 @@ fn in_sub_agent(
         .acp_children
         .remove(owner)
         .unwrap_or_else(|| CanonicalTurnMapper::new(mapper.thread_id.clone()));
+    child.acp_agent_dirs = mapper.acp_agent_dirs;
     let nested = acp_meta_tools::NestedSink {
         sink,
         parent: &parent,
@@ -504,6 +518,36 @@ pub(super) fn antigravity_variant(
     None
 }
 
+fn model_option(options: Option<&Value>) -> Option<&Value> {
+    options?.as_array()?.iter().find(|item| {
+        item["type"] == "select"
+            && item["category"] == "model"
+            && item["id"] != "reasoning_effort"
+            && item["id"] != "thought_level"
+    })
+}
+
+/// Which requested selection the agent's current values do not show.
+fn kept_selection(
+    options: Option<&Value>,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Option<&'static str> {
+    let kept = |option: Option<&Value>, desired: Option<&str>| {
+        let (Some(option), Some(desired)) = (option, desired) else {
+            return false;
+        };
+        acp_select_value(option.get("options"), desired)
+            .is_some_and(|value| option["currentValue"] != value.as_str())
+    };
+    if kept(model_option(options), model) {
+        return Some("model");
+    }
+    let effort = effort.filter(|effort| *effort != "default");
+    let ladder = acp_config_options::role_option(options, None, "effort");
+    kept(ladder, effort).then_some("effort")
+}
+
 pub(super) fn acp_select_value(options: Option<&Value>, desired: &str) -> Option<String> {
     for option in options?.as_array()? {
         if let Some(value) = option.get("value").and_then(Value::as_str) {
@@ -625,6 +669,37 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
             .map_err(|e| acp_errors::failure(&e, check).message)
     }
 
+    pub(super) fn client_mut(&mut self) -> &mut AcpClient<R, W> {
+        match self {
+            Self::Generic(c) => c,
+            Self::Antigravity(c) => c.acp_mut(),
+            Self::Grok(c) => c.acp_mut(),
+        }
+    }
+
+    /// [`Self::sync_selection`] for agents that may keep the previous model: the
+    /// reply is read back and the selection sent once more, since setting the
+    /// effort can put the model back.
+    pub(super) fn sync_confirmed(
+        &mut self,
+        session_id: &str,
+        options: &mut Option<Value>,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), String> {
+        let mut unconfirmed = "model";
+        for _ in 0..2 {
+            self.sync_selection(session_id, options, model, effort, true)?;
+            match kept_selection(options.as_ref(), model, effort) {
+                Some(kept) => unconfirmed = kept,
+                None => return Ok(()),
+            }
+        }
+        Err(format!(
+            "The agent did not confirm the requested {unconfirmed} selection"
+        ))
+    }
+
     /// `trust_model` skips a model the agent already reports as current.
     pub(super) fn sync_selection(
         &mut self,
@@ -635,35 +710,19 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         trust_model: bool,
     ) -> Result<(), String> {
         let antigravity = matches!(self, Self::Antigravity(_));
-        let client = match self {
-            Self::Generic(c) => c,
-            Self::Antigravity(c) => c.acp_mut(),
-            Self::Grok(c) => c.acp_mut(),
-        };
+        let client = self.client_mut();
         for (is_model, desired) in [(true, model), (false, effort)] {
             let Some(desired) =
                 desired.filter(|value| !value.is_empty() && (is_model || *value != "default"))
             else {
                 continue;
             };
-            let option = options
-                .as_ref()
-                .and_then(Value::as_array)
-                .and_then(|items| {
-                    items.iter().find(|item| {
-                        let category = item.get("category").and_then(Value::as_str);
-                        let id = item.get("id").and_then(Value::as_str);
-                        item.get("type").and_then(Value::as_str) == Some("select")
-                            && if is_model {
-                                category == Some("model")
-                                    && id != Some("reasoning_effort")
-                                    && id != Some("thought_level")
-                            } else {
-                                category == Some("thought_level")
-                                    || matches!(id, Some("thought_level" | "reasoning_effort"))
-                            }
-                    })
-                });
+            let option = if is_model {
+                model_option(options.as_ref())
+            } else {
+                // The graded ladder, never an on/off toggle filed beside it.
+                acp_config_options::role_option(options.as_ref(), None, "effort")
+            };
             let Some(option) = option else {
                 if is_model {
                     match client.session_set_model(session_id, desired) {
@@ -1144,9 +1203,12 @@ fn open_acp_process(
     })?;
 
     let acp_session_id = opened.session_id;
-    let reply_watch = acp_profiles::reply_watch(provider, config, &acp_session_id)
-        .map(|watch| Arc::new(Mutex::new(watch)));
-    handler.reply_watch.clone_from(&reply_watch);
+    let given_up = Arc::new(AtomicBool::new(false));
+    let reply_watch: SharedReplyWatch = Arc::new(Mutex::new(Box::new(acp_errors::GiveUp {
+        watch: acp_profiles::reply_watch(provider, config, &acp_session_id),
+        given_up: Arc::clone(&given_up),
+    })));
+    handler.reply_watch = Some(Arc::clone(&reply_watch));
     if let Some(dir) = &deepseek_patch
         && let Err(error) = write_deepseek_policy(
             dir.path(),
@@ -1179,6 +1241,8 @@ fn open_acp_process(
         acp_profiles::tool_call_normalizer(provider),
     );
     activity.reader = followed.or_else(|| acp_profiles::update_reader(provider));
+    activity.reply_error = acp_profiles::reply_error(provider);
+    activity.sub_agents = (!acp_profiles::reports_sub_agent_work(provider)).then(Default::default);
     if let Some(reader) = &mut activity.reader {
         reader.attach(acp_profiles::ReaderSession {
             config,
@@ -1209,6 +1273,10 @@ fn open_acp_process(
     } else {
         None
     };
+    let strict_selection = acp_profiles::confirms_selection(provider);
+    let initial_toggles = acp_selection::Toggles::of(&config.extra["config"]);
+    let toggle_binding = acp_profiles::fast_binding(provider);
+    let mut selected_toggles = None;
 
     let prompt_capabilities = init.agent_capabilities.prompt_capabilities.clone();
     let prompt_cwd = config.cwd.clone();
@@ -1223,6 +1291,7 @@ fn open_acp_process(
     let steering = acp_profiles::steering(provider).filter(|profile| (profile.offered)(&init));
     let oob_waiters = backend.oob_waiters();
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
+    mapper.acp_agent_dirs = handler.agent_dirs;
     handler.call_args = Arc::clone(&mapper.acp_call_args);
     mapper.emit_session_started(sink.as_ref());
     mcp_delivery::warn_undelivered(
@@ -1334,6 +1403,7 @@ fn open_acp_process(
                             acp_options = opened.config_options;
                             selected_model = None;
                             selected_effort = None;
+                            selected_toggles = None;
                         }
                         // A prompt sent again keeps the turn it opened.
                         let retry = recovery.is_retry(&turn_id);
@@ -1483,9 +1553,15 @@ fn open_acp_process(
                             }
                             continue;
                         }
-                        if controls.is_some()
-                            || selected_model.as_deref() != model
-                            || selected_effort.as_deref() != effort
+                        let toggles = turn_config
+                            .as_deref()
+                            .map(acp_selection::Toggles::of)
+                            .unwrap_or_default()
+                            .over(&initial_toggles);
+                        // A new model can bring its own thinking, fast and context.
+                        let toggles_due = selected_model.as_deref() != model
+                            || selected_toggles.as_ref() != Some(&toggles);
+                        if controls.is_some() || toggles_due || selected_effort.as_deref() != effort
                         {
                             if !lock_unpoisoned(&worker_gate).queued.contains(&turn_id) {
                                 mapper.emit_turn_completed(
@@ -1522,6 +1598,13 @@ fn open_acp_process(
                                             Ok(result["configOptions"].take())
                                         },
                                     )
+                                } else if strict_selection {
+                                    backend.sync_confirmed(
+                                        &worker_sid,
+                                        &mut acp_options,
+                                        model,
+                                        effort,
+                                    )
                                 } else {
                                     backend.sync_selection(
                                         &worker_sid,
@@ -1537,11 +1620,34 @@ fn open_acp_process(
                                         selected_model.is_some() || !misreports_model,
                                     )
                                 };
+                            let selection_result = selection_result.and_then(|()| {
+                                if !toggles_due {
+                                    return Ok(());
+                                }
+                                acp_selection::apply_toggles(
+                                    &mut acp_options,
+                                    toggle_binding,
+                                    &toggles,
+                                    strict_selection,
+                                    |id, value| {
+                                        backend
+                                            .client_mut()
+                                            .session_set_config_option_with_handler(
+                                                &worker_sid,
+                                                id,
+                                                value,
+                                                &mut handler,
+                                            )
+                                            .map_err(|e| e.to_string())
+                                    },
+                                )
+                            });
                             activity.publish_controls(worker_sink.as_ref(), acp_options.as_ref());
                             if let Err(error) = selection_result {
                                 // The model may already have changed before the effort failed.
                                 selected_model = None;
                                 selected_effort = None;
+                                selected_toggles = None;
                                 if !lock_unpoisoned(&worker_gate).queued.contains(&turn_id) {
                                     mapper.emit_turn_completed(
                                         worker_sink.as_ref(),
@@ -1580,6 +1686,7 @@ fn open_acp_process(
                             }
                             selected_model = model.map(str::to_owned);
                             selected_effort = effort.map(str::to_owned);
+                            selected_toggles = Some(toggles);
                         }
                         let mut gate = lock_unpoisoned(&worker_gate);
                         if !gate.begin(&turn_id, &worker_cancelled) {
@@ -1598,9 +1705,7 @@ fn open_acp_process(
                         let mut on_sent = || drop(dispatch.take());
                         let mut had_activity = false;
                         let mut on_update = |update: &SessionUpdate| {
-                            if let Some(watch) = &reply_watch {
-                                lock_unpoisoned(watch).observe(update);
-                            }
+                            lock_unpoisoned(&reply_watch).observe(update);
                             if !activity.accepts(update)
                                 || hide_update(
                                     &update.kind,
@@ -1623,6 +1728,9 @@ fn open_acp_process(
                                     terminals: &worker_terminals,
                                 },
                             );
+                            if activity.fatal() {
+                                given_up.store(true, Ordering::Release);
+                            }
                         };
                         let content = acp_content::prompt_blocks(
                             &prompt,
@@ -1681,7 +1789,12 @@ fn open_acp_process(
                             },
                         );
                         activity.turn_ended(&mut mapper, worker_sink.as_ref());
-                        if handler.reply_ended_out_of_band() {
+                        if given_up.load(Ordering::Acquire) {
+                            // The prompt is still open and would be retried.
+                            if let Err(error) = backend.client_mut().session_cancel(&worker_sid) {
+                                eprintln!("[acp] cancel after a quota error failed: {error}");
+                            }
+                        } else if handler.reply_ended_out_of_band() {
                             mapper.detach_commands();
                         }
                         match result {
@@ -1696,6 +1809,7 @@ fn open_acp_process(
                                     mapper.emit_error(worker_sink.as_ref(), message);
                                     "failed"
                                 });
+                                let state = if activity.failed() { "failed" } else { state };
                                 if state == "completed" {
                                     activity.prompt_completed(
                                         &prompt,
@@ -1744,9 +1858,11 @@ fn open_acp_process(
                                 }
                                 let failure = acp_errors::failure(&err, sign_in_check);
                                 let message = failure.message;
+                                // A failure already in the reply says more than
+                                // the bare "Internal error" that follows it.
                                 if failure.auth_required {
                                     mapper.emit_auth_error(worker_sink.as_ref(), &message);
-                                } else {
+                                } else if !activity.failed() {
                                     mapper.emit_error(worker_sink.as_ref(), &message);
                                 }
                                 activity.complete_turn(

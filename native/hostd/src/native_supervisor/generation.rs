@@ -34,6 +34,8 @@ use super::providers::one_shot::{
 use crate::db::EmbeddedDb;
 use crate::scrollback::TerminalScrollbackPersistence;
 
+mod judge_workspace;
+
 /// All supervisor IPC procedure names handled by [`GenerationService`].
 pub const GENERATION_METHODS: [&str; 10] = [
     "extractContext",
@@ -459,6 +461,8 @@ struct ExperimentResponseCandidateInput {
 #[serde(rename_all = "camelCase")]
 struct JudgeExperimentSnapshotPayload {
     experiment_id: String,
+    #[serde(default)]
+    project_location: Value,
     base_commit: String,
     candidates: Vec<ExperimentSnapshotCandidateInput>,
     agent_kind: String,
@@ -1275,15 +1279,15 @@ impl GenerationService {
         let parsed: JudgeExperimentSnapshotPayload =
             serde_json::from_value(payload.clone()).map_err(|e| format!("Invalid payload: {e}"))?;
         if parsed.prompt.trim().is_empty() {
-            return Err("Experiment judge prompt must not be empty.".to_owned());
+            return Err("Experiment prompt must not be blank".to_owned());
         }
         if parsed.candidates.len() < 2 {
-            return Err("At least two candidates are required for experiment judging.".to_owned());
+            return Err("Experiment judge requires at least two candidates".to_owned());
         }
         let mut seen_threads = HashSet::with_capacity(parsed.candidates.len());
         for cand in &parsed.candidates {
             if !seen_threads.insert(cand.thread_id.as_str()) {
-                return Err("Experiment candidate threadIds must be unique.".to_owned());
+                return Err("Experiment candidate thread ids must be unique".to_owned());
             }
         }
 
@@ -1320,8 +1324,10 @@ impl GenerationService {
         };
         self.publish_judge_progress(&parsed.experiment_id, json!({ "kind": "judging" }));
 
-        let workspace_dir =
-            tempfile::tempdir().map_err(|e| format!("Failed to create judge workspace: {e}"))?;
+        let workspace_dir = judge_workspace::JudgeWorkspace::create(
+            &parsed.project_location,
+            &judge_workspace::make_in_distro,
+        )?;
         write_judge_workspace(
             workspace_dir.path(),
             &parsed.prompt,
@@ -1937,82 +1943,76 @@ struct ParsedJudgement {
 
 fn parse_judge_response(raw: &str, candidate_count: usize) -> Result<ParsedJudgement, String> {
     if candidate_count < 2 {
-        return Err("At least two candidates are required for experiment judging.".to_owned());
+        return Err("Experiment judge requires at least two candidates".to_owned());
     }
     let cleaned = unwrap_fenced_block(&strip_thinking_blocks(raw));
     let value: Value = serde_json::from_str(&cleaned)
-        .map_err(|e| format!("Experiment judge returned invalid JSON: {e}"))?;
-    let obj = value
-        .as_object()
-        .ok_or_else(|| "Experiment judge response must be a JSON object".to_owned())?;
+        .map_err(|_| "Experiment judge returned invalid JSON".to_owned())?;
+    let invalid_shape = || "Experiment judge returned an invalid response shape".to_owned();
+    let empty_rationale = || "Experiment judge returned an empty rationale".to_owned();
+    let obj = value.as_object().ok_or_else(invalid_shape)?;
 
     for key in obj.keys() {
         if !matches!(key.as_str(), "winner" | "winnerRationale" | "assessments") {
-            return Err(format!("Experiment judge returned unexpected field: {key}"));
+            return Err(invalid_shape());
         }
     }
 
     let winner_num = obj
         .get("winner")
         .and_then(Value::as_i64)
-        .ok_or_else(|| "Experiment judge winner must be an integer".to_owned())?;
+        .ok_or_else(invalid_shape)?;
     if winner_num < 1 || winner_num > candidate_count as i64 {
         return Err(format!(
-            "Experiment judge winner {winner_num} out of range 1..={candidate_count}"
+            "Experiment judge winner must be between 1 and {candidate_count}"
         ));
     }
 
     let raw_rationale = obj
         .get("winnerRationale")
         .and_then(Value::as_str)
-        .ok_or_else(|| "Experiment judge winnerRationale must be a string".to_owned())?;
+        .ok_or_else(invalid_shape)?;
     let rationale = normalize_whitespace(raw_rationale);
     if rationale.is_empty() {
-        return Err("Experiment judge winnerRationale must not be empty".to_owned());
+        return Err(empty_rationale());
     }
 
     let raw_assessments = obj
         .get("assessments")
         .and_then(Value::as_array)
-        .ok_or_else(|| "Experiment judge assessments must be an array".to_owned())?;
+        .ok_or_else(invalid_shape)?;
     if raw_assessments.len() != candidate_count {
-        return Err("Experiment judge assessments count does not match candidates".to_owned());
+        return Err(invalid_shape());
     }
 
     let mut parsed_assessments = Vec::with_capacity(candidate_count);
     for item in raw_assessments {
-        let item_obj = item
-            .as_object()
-            .ok_or_else(|| "Experiment judge assessment must be an object".to_owned())?;
+        let item_obj = item.as_object().ok_or_else(invalid_shape)?;
         for key in item_obj.keys() {
             if !matches!(key.as_str(), "solution" | "rationale") {
-                return Err(format!(
-                    "Experiment judge assessment returned unexpected field: {key}"
-                ));
+                return Err(invalid_shape());
             }
         }
         let solution_num = item_obj
             .get("solution")
             .and_then(Value::as_i64)
-            .ok_or_else(|| "Experiment judge assessment solution must be an integer".to_owned())?;
+            .ok_or_else(invalid_shape)?;
         if solution_num < 1 || solution_num > candidate_count as i64 {
-            return Err("Experiment judge assessment solution out of range".to_owned());
+            return Err(invalid_shape());
         }
         let text = item_obj
             .get("rationale")
             .and_then(Value::as_str)
             .map(normalize_whitespace)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Experiment judge assessment rationale must not be empty".to_owned())?;
+            .ok_or_else(empty_rationale)?;
         parsed_assessments.push(((solution_num - 1) as usize, text));
     }
 
     parsed_assessments.sort_by_key(|(idx, _)| *idx);
     for (expected, (actual, _)) in parsed_assessments.iter().enumerate() {
         if *actual != expected {
-            return Err(
-                "Experiment judge assessments must cover every solution 1..=N once".to_owned(),
-            );
+            return Err(invalid_shape());
         }
     }
 
@@ -2900,6 +2900,24 @@ mod tests {
                 2
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_rejected_verdict_is_reported_with_a_catalog_message() {
+        let reason = |raw: &str| parse_judge_response(raw, 2).err().unwrap_or_default();
+        assert_eq!(reason("nope"), "Experiment judge returned invalid JSON");
+        assert_eq!(
+            reason(r#"{"winner":1}"#),
+            "Experiment judge returned an invalid response shape"
+        );
+        assert_eq!(
+            reason(r#"{"winner":3,"winnerRationale":"x","assessments":[]}"#),
+            "Experiment judge winner must be between 1 and 2"
+        );
+        assert_eq!(
+            reason(r#"{"winner":1,"winnerRationale":" ","assessments":[]}"#),
+            "Experiment judge returned an empty rationale"
         );
     }
 

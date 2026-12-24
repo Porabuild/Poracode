@@ -32,6 +32,15 @@ impl Drop for HangUp {
 impl Api {
     /// Serve on a loopback port; `refused` answers 500.
     fn serve(refused: Option<&'static str>) -> (Self, u16) {
+        Self::serve_with(move |_, path| {
+            (refused == Some(path)).then(|| ("500 Error", String::new()))
+        })
+    }
+
+    /// [`Self::serve`] with replies of the test's own.
+    fn serve_with(
+        own: impl Fn(&str, &str) -> Option<(&'static str, String)> + Send + 'static,
+    ) -> (Self, u16) {
         let api = Self::default();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("address").port();
@@ -73,7 +82,7 @@ impl Api {
                     continue;
                 }
                 let (status, reply) = match (method.as_str(), path.as_str()) {
-                    _ if refused == Some(path.as_str()) => ("500 Error", String::new()),
+                    _ if own(&method, &path).is_some() => own(&method, &path).unwrap_or_default(),
                     ("GET", "/api/plugin") => ("200 OK", json!({"data":[{"id":"p"}]}).to_string()),
                     ("POST", "/api/session") => {
                         ("200 OK", json!({"data":{"id":"ses_new"}}).to_string())
@@ -466,4 +475,283 @@ fn a_chat_s_tool_events_reach_the_pane_as_titled_rows() {
     );
     drop(hang_up);
     let _ = handle.close();
+}
+
+/// A CLI whose server is on `earlier` when it is told to open the database of
+/// earlier releases, and on `port` otherwise.
+fn fake_opencode_with_earlier_database(port: u16, earlier: u16, data: &str) -> FakeCli {
+    FakeCli::new(
+        &format!(
+            "if \"%1\"==\"debug\" (echo {data}& exit /b 0)\r\nif \"%1\"==\"serve\" goto serve\r\necho %OPENCODE_DB% > \"%~f0.env\"\r\nexit /b 0\r\n:serve\r\nset PORT={port}\r\nif \"%OPENCODE_DB%\"==\"opencode-v2.db\" set PORT={earlier}\r\necho server listening http://127.0.0.1:%PORT%\r\necho server password secret-pw\r\nset /p WAIT="
+        ),
+        &format!(
+            "if [ \"$1\" = debug ]; then echo '{data}'; exit 0; fi\nif [ \"$1\" = serve ]; then\n  PORT={port}\n  [ \"$OPENCODE_DB\" = opencode-v2.db ] && PORT={earlier}\n  echo \"server listening http://127.0.0.1:$PORT\"\n  echo server password secret-pw\n  read WAIT\n  exit 0\nfi\necho \"$OPENCODE_DB\" > \"$0.env\""
+        ),
+    )
+}
+
+fn not_found(session: &'static str) -> impl Fn(&str, &str) -> Option<(&'static str, String)> {
+    move |method, path| {
+        (method == "GET" && path == format!("/api/session/{session}")).then(|| {
+            let body = json!({"_tag":"SessionNotFoundError","sessionID":session,"message":"gone"});
+            ("404 Not Found", body.to_string())
+        })
+    }
+}
+
+/// A thread saved by a release that kept OpenCode in `opencode-v2.db`.
+#[test]
+fn a_session_of_an_earlier_release_resumes_in_its_database() {
+    let (current, port) = Api::serve_with(not_found("ses_old"));
+    let (earlier, earlier_port) = Api::serve(None);
+    let cli = fake_opencode_with_earlier_database(port, earlier_port, "");
+    let h = Harness::new(Vec::new());
+    launch(&h, &cli, "prior", json!({}), Some("ses_old")).expect("launch");
+    wait_for_exit(&h, "prior");
+
+    assert!(current.asked("GET", "/api/session/ses_old"));
+    assert!(!current.asked("POST", "/api/session"));
+    assert!(earlier.asked("POST", "/api/session/ses_old/agent"));
+    // The TUI is told the same database.
+    assert!(password(&cli).contains("opencode-v2.db"));
+}
+
+#[test]
+fn a_session_in_neither_database_is_not_replaced() {
+    let (current, port) = Api::serve_with(not_found("ses_old"));
+    let (earlier, earlier_port) = Api::serve_with(not_found("ses_old"));
+    let cli = fake_opencode_with_earlier_database(port, earlier_port, "");
+    let h = Harness::new(Vec::new());
+    let error = launch(&h, &cli, "lost", json!({}), Some("ses_old")).expect_err("lost");
+    assert!(error.contains("ses_old"), "{error}");
+    assert!(!current.asked("POST", "/api/session"));
+    assert!(!earlier.asked("POST", "/api/session"));
+}
+
+/// A key the user signed out must be gone before its thread runs again.
+#[test]
+fn an_earlier_session_does_not_open_while_a_signed_out_key_is_left() {
+    let data = tempfile::tempdir().expect("data");
+    std::fs::write(
+        data.path()
+            .join("poracode-credential-compatibility-v1.json"),
+        r#"{"version":1,"credentials":{"cred_1":"pending-revoke"}}"#,
+    )
+    .expect("journal");
+    let (_current, port) = Api::serve_with(not_found("ses_old"));
+    // Removal is accepted, but the key stays listed.
+    let (earlier, earlier_port) = Api::serve_with(|method, path| {
+        (method == "GET" && path == "/api/credential").then(|| {
+            let body = json!({"data":[{"id":"cred_1"}, {"id":"cred_2"}]});
+            ("200 OK", body.to_string())
+        })
+    });
+    let cli =
+        fake_opencode_with_earlier_database(port, earlier_port, &data.path().to_string_lossy());
+    let h = Harness::new(Vec::new());
+    let error = launch(&h, &cli, "signed-out", json!({}), Some("ses_old")).expect_err("kept");
+    assert!(error.contains("signed-out"), "{error}");
+    assert!(earlier.asked("DELETE", "/api/credential/cred_1"));
+    assert!(!earlier.asked("DELETE", "/api/credential/cred_2"));
+    assert!(!earlier.asked("POST", "/api/session/ses_old/agent"));
+}
+
+#[derive(Default)]
+struct Events(Mutex<Vec<Value>>);
+impl super::super::super::providers::ProviderEventSink for Events {
+    fn on_runtime_event(&self, event: Value) {
+        lock_unpoisoned(&self.0).push(event);
+    }
+}
+
+impl Events {
+    fn wait(&self, wanted: impl Fn(&Value) -> bool) -> Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let found = lock_unpoisoned(&self.0).iter().find(|e| wanted(e)).cloned();
+            if let Some(found) = found {
+                return found;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{:?}",
+                lock_unpoisoned(&self.0)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Api {
+    fn emit(&self, event: &Value) {
+        for stream in lock_unpoisoned(&self.events).iter_mut() {
+            let _ = write!(stream, "data: {event}\n\n");
+        }
+    }
+}
+
+/// A chat on a fake server, resuming `ses_old`. Dropping the executor closes it.
+fn chat(
+    h: &Harness,
+    cli: &FakeCli,
+) -> (
+    super::super::super::providers::ProviderExecutor,
+    Arc<dyn super::super::super::providers::ProviderSessionHandle>,
+    Arc<Events>,
+) {
+    use super::super::super::providers::ProviderExecutor;
+    use super::super::super::sidecar_host::{SidecarHostConfig, SidecarManager};
+    let executor = ProviderExecutor::new(
+        Arc::clone(h.backend.execd()),
+        Arc::new(SidecarManager::new(SidecarHostConfig::new())),
+        Arc::new(ProviderRuntimeDispatcher::from_manifests(Vec::new()).expect("dispatcher")),
+    );
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let mut config = ProviderSessionConfig::new("opencode", "chat", &cwd);
+    config.command_override = Some(cli.path.to_string_lossy().into_owned());
+    config.resume_session_id = Some("ses_old".to_owned());
+    let events = Arc::new(Events::default());
+    let handle = executor.open_session(config, events.clone()).expect("open");
+    (executor, handle, events)
+}
+
+/// Closing waits for the event stream to end, which the exiting server does.
+fn close_chat(api: &Api, handle: &dyn super::super::super::providers::ProviderSessionHandle) {
+    let api = api.clone();
+    let server = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(HangUp(api));
+    });
+    handle.close().expect("close");
+    server.join().expect("hang up");
+}
+
+#[test]
+fn a_chat_reconnects_and_reads_back_what_the_gap_lost() {
+    let (api, port) = Api::serve_with(|method, path| {
+        let data = match (method, path) {
+            ("GET", "/api/session/ses_old/message") => json!([
+                {"id":"msg","type":"assistant","time":{"created":1,"completed":2},
+                 "content":[{"type":"text","text":"Hello complete world"}]},
+                {"id":"prompt","type":"user","time":{"created":1}},
+            ]),
+            ("GET", "/api/session/ses_old/permission") => {
+                json!([{"id":"per_1","sessionID":"ses_old","action":"bash","resources":["ls"]}])
+            }
+            ("GET", "/api/session/ses_old/form") => json!([]),
+            ("GET", "/api/session/active") => json!({}),
+            ("GET", "/api/experimental/job") => json!([]),
+            _ => return None,
+        };
+        Some(("200 OK", json!({"data": data}).to_string()))
+    });
+    let cli = fake_opencode(port);
+    let h = Harness::new(Vec::new());
+    let (_executor, handle, events) = chat(&h, &cli);
+    handle.start_turn("turn", "go", None).expect("turn");
+    api.emit(&json!({"type":"session.execution.started","data":{"sessionID":"ses_old"}}));
+    api.emit(&json!({"type":"session.text.delta","data":{
+        "sessionID":"ses_old","assistantMessageID":"msg","ordinal":0,"delta":"Hello "}}));
+    events.wait(|e| e["type"] == "content.delta");
+
+    // The stream drops while the server keeps running.
+    drop(HangUp(api.clone()));
+
+    events.wait(|e| e["type"] == "content.delta" && e["delta"] == "complete world");
+    events.wait(|e| e["type"] == "request.opened" && e["requestId"] == "opencode-perm:per_1");
+    let done = events.wait(|e| e["type"] == "turn.completed");
+    assert_eq!(done["turnId"], "turn");
+    assert!(
+        !lock_unpoisoned(&events.0)
+            .iter()
+            .any(|e| e["type"] == "session.exited")
+    );
+    close_chat(&api, handle.as_ref());
+}
+
+#[test]
+fn a_chat_shows_background_jobs_and_acts_on_them() {
+    let jobs = Arc::new(Mutex::new(true));
+    let running = Arc::clone(&jobs);
+    let (api, port) = Api::serve_with(move |method, path| {
+        let body = match (method, path) {
+            ("POST", "/api/experimental/job/job_1/cancel") => {
+                *lock_unpoisoned(&running) = false;
+                return Some(("204 No Content", String::new()));
+            }
+            ("GET", "/api/experimental/job") if !*lock_unpoisoned(&running) => json!({"data":[]}),
+            ("GET", "/api/shell/sh_1/output") => {
+                json!({"data":{"output":"ready\n","cursor":6,"size":6,"truncated":false}})
+            }
+            _ => return None,
+        };
+        Some(("200 OK", body.to_string()))
+    });
+    let cli = fake_opencode(port);
+    let h = Harness::new(Vec::new());
+    let (_executor, handle, events) = chat(&h, &cli);
+    api.emit(&json!({"type":"experimental.job.updated","data":{"info":{
+        "kind":"shell","id":"job_1","sessionID":"ses_old","status":"running",
+        "time":{"started":1000},"shellID":"sh_1","command":"bun run dev"}}}));
+    let task = events.wait(|e| e["type"] == "background_tasks.changed")["tasks"][0].clone();
+    assert_eq!(task["description"], "bun run dev");
+    let actions: Vec<_> = handle
+        .session_actions()
+        .iter()
+        .map(|a| a["id"].clone())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            json!("background-task.stop.v1"),
+            json!("background-task.output.v1")
+        ]
+    );
+
+    let invoke = |action: &Value| {
+        handle.invoke_session_action(action["id"].as_str().expect("id"), &action["payload"])
+    };
+    assert_eq!(
+        invoke(&task["outputAction"]).expect("output"),
+        json!({"output":"ready\n","totalBytes":6,"truncated":false})
+    );
+    assert_eq!(invoke(&task["stopAction"]).expect("stop"), json!({}));
+    assert!(api.asked("POST", "/api/experimental/job/job_1/cancel"));
+    events.wait(|e| {
+        e["type"] == "background_tasks.changed" && e["tasks"].as_array().is_some_and(Vec::is_empty)
+    });
+    assert!(invoke(&task["stopAction"]).is_err(), "the run is over");
+    close_chat(&api, handle.as_ref());
+}
+
+#[test]
+fn a_terminal_thread_takes_its_state_from_the_server_s_events() {
+    let (api, port) = Api::serve(None);
+    // A TUI that stays open.
+    let cli = FakeCli::new(
+        &format!(
+            "if \"%1\"==\"serve\" goto serve\r\necho open\r\nset /p WAIT=\r\nexit /b 0\r\n:serve\r\necho server listening http://127.0.0.1:{port}\r\necho server password secret-pw\r\nset /p WAIT="
+        ),
+        &format!(
+            "if [ \"$1\" = serve ]; then\n  echo server listening http://127.0.0.1:{port}\n  echo server password secret-pw\n  read WAIT\n  exit 0\nfi\necho open\nread WAIT"
+        ),
+    );
+    let h = Harness::new(Vec::new());
+    launch(&h, &cli, "watched", json!({}), Some("ses_old")).expect("launch");
+    let state = |status: &str| {
+        h.wait_for_event(Duration::from_secs(20), |event| {
+            event["type"] == "thread-state"
+                && event["threadId"] == "watched"
+                && event["status"] == status
+                && event["threadStatusSource"] == "cli_hook"
+        })
+        .unwrap_or_else(|| panic!("no {status}"))
+    };
+    api.emit(&json!({"type":"form.created","data":{"form":{"id":"frm","sessionID":"ses_old"}}}));
+    state("needs_reply");
+    api.emit(&json!({"type":"permission.asked","data":{"id":"per","sessionID":"ses_old"}}));
+    state("needs_approval");
+    api.emit(&json!({"type":"session.execution.failed","data":{"sessionID":"ses_old"}}));
+    state("idle");
+    drop(HangUp(api));
 }

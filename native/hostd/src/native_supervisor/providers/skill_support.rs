@@ -66,6 +66,9 @@ pub(crate) struct SkillSupport {
     pub(crate) invocation: Invocation,
     /// Frontmatter key that, set to `false`, makes a skill a plain request.
     pub(crate) plain_request_key: Option<&'static str>,
+    /// The provider runs an invocation only at the very start of a prompt and
+    /// only for a skill it loads itself; anywhere else it has to be asked for.
+    pub(crate) command_only_leads: bool,
     /// The provider prefers a user's skill to a project's of the same name.
     pub(crate) user_skills_first: bool,
     /// Folders the provider reads itself, in precedence order.
@@ -168,6 +171,7 @@ const fn support(
         kind,
         invocation,
         plain_request_key: None,
+        command_only_leads: false,
         user_skills_first: false,
         roots,
         projection_roots: &[],
@@ -253,6 +257,7 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
     },
     SkillSupport {
         plain_request_key: Some("user-invocable"),
+        command_only_leads: true,
         user_skills_first: true,
         projection_roots: &[CLAUDE],
         profile_home: Some(claude_account::skill_home),

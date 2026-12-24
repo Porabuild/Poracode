@@ -4,9 +4,11 @@
 pub mod acp_providers;
 pub mod antigravity;
 pub mod claude;
+mod claude_context_windows;
 mod claude_profile_capabilities;
 pub mod cli_providers;
 pub mod codex;
+mod codex_commands;
 mod commandcode_update;
 pub(super) mod devin_models;
 pub mod opencode;
@@ -20,6 +22,7 @@ use serde_json::{Map, Value};
 use crate::native_supervisor::detection::binary::resolve_binary_with_search;
 use crate::native_supervisor::detection::capabilities::ProviderStatusOverlay;
 use crate::native_supervisor::detection_usage::{AgentDetectionSpec, find_detection_spec};
+use crate::native_supervisor::sessions::effective_agent_settings;
 use crate::native_supervisor::wsl_launch::WslTarget;
 
 /// A CLI that is not simply the first matching command on `PATH`.
@@ -141,8 +144,29 @@ pub(crate) fn native_release_urls(
     }
 }
 
+/// Applies what the user's settings for this agent change about a probed
+/// status. `base_kind` is the provider a profile runs on; the settings are the
+/// status's own kind, on the machine it was probed on.
+pub(crate) fn apply_agent_settings(base_kind: &str, status: &mut Value, shared_settings: &Value) {
+    let apply: fn(&mut Value, &Value) = match base_kind {
+        "claude" => claude_context_windows::apply,
+        "codex" => codex::apply_context_windows,
+        _ => return,
+    };
+    let Some(kind) = status["kind"].as_str() else {
+        return;
+    };
+    let settings = effective_agent_settings(shared_settings, kind, status["envDistro"].as_str());
+    if let Some(capabilities) = status.get_mut("capabilities") {
+        apply(capabilities, &settings);
+    }
+}
+
 /// Adds what a profile's own settings declare to a probed status.
 pub(crate) fn apply_profile_capabilities(status: &mut Value, instance: &ConfiguredAgentInstance) {
+    if instance.driver == "opencode" {
+        opencode::apply_local_profile(status, &instance.claude_profile_config, &instance.label);
+    }
     if instance.driver == "claude" {
         claude_profile_capabilities::apply(
             &mut status["capabilities"],
@@ -196,6 +220,7 @@ pub struct ConfiguredAgentInstance {
     pub codex_home: Option<String>,
     pub codex_local_model: Option<String>,
     pub codex_local: bool,
+    /// The settings of a Claude or OpenCode profile that shape its catalog.
     pub claude_profile_config: Value,
     pub fallback_models: Vec<String>,
     pub fallback_modes: Vec<String>,
@@ -523,6 +548,11 @@ fn parse_single_agent_instance(
                 "defaultEffort": cfg.and_then(|c| c.get("defaultEffort")),
                 "modelEfforts": cfg.and_then(|c| c.get("modelEfforts"))
             })
+        } else if driver == "opencode" {
+            serde_json::json!({
+                "connection": cfg.and_then(|c| c.get("connection")),
+                "model": cfg.and_then(|c| c.get("model"))
+            })
         } else {
             Value::Null
         },
@@ -706,5 +736,52 @@ mod tests {
             .find(|i| i.kind == "acp-generic:wsl-only")
             .expect("wsl-only");
         assert_eq!(wsl_only.binary, None);
+    }
+
+    #[test]
+    fn saved_context_windows_apply_per_kind_and_machine() {
+        let settings = json!({
+            "agentSettings": {
+                "codex": {"contextWindows": r#"["300k","500k"]"#},
+                "claude:work": {"contextWindows": r#"["600k","1m"]"#},
+            },
+            "machineSettings": {"local/wsl:fixture": {"agentSettings": {
+                "codex": {"contextWindows": r#"["128k"]"#},
+            }}},
+        });
+        let codex = || {
+            json!({"kind": "codex", "capabilities": {
+                "contextSizes": [{"id": "400k", "label": "400k"}],
+                "modelContextSizes": {"gpt-5.5": ["400k"]},
+                "defaultContextSize": "400k",
+            }})
+        };
+
+        let mut native = codex();
+        apply_agent_settings("codex", &mut native, &settings);
+        assert_eq!(native["capabilities"]["defaultContextSize"], "300k");
+        assert_eq!(
+            native["capabilities"]["modelContextSizes"],
+            json!({"gpt-5.5": ["300k", "500k"]})
+        );
+
+        let mut distro = codex();
+        distro["envDistro"] = json!("fixture");
+        apply_agent_settings("codex", &mut distro, &settings);
+        assert_eq!(distro["capabilities"]["defaultContextSize"], "128k");
+
+        // A profile reads its own list and runs on its provider's rules.
+        let mut profile = json!({"kind": "claude:work", "capabilities": {
+            "modelContextSizes": {"claude-opus-5": ["400k", "1m"]},
+        }});
+        apply_agent_settings("claude", &mut profile, &settings);
+        assert_eq!(
+            profile["capabilities"]["modelContextSizes"]["claude-opus-5"],
+            json!(["600k", "1m"])
+        );
+
+        let mut other = codex();
+        apply_agent_settings("gemini", &mut other, &settings);
+        assert_eq!(other, codex());
     }
 }

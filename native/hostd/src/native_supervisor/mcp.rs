@@ -10,7 +10,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -201,6 +201,22 @@ impl CredentialFile {
     }
 }
 
+/// Runs a `pluginAccounts` request: plugin accounts are recorded by the plugin
+/// service, which knows which servers each package declares.
+type PluginSignIn = Box<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
+
+/// What a controlled sign-in may say about why it failed. A token endpoint's
+/// own text is not repeated to an administration client.
+fn authentication_failure(authorization: Value) -> Value {
+    if authorization["status"] != "error" {
+        return authorization;
+    }
+    json!({
+        "status": "error",
+        "message": "Integration sign-in did not complete. Check the configured service, network access and browser approval, then retry."
+    })
+}
+
 #[derive(Clone, Debug)]
 struct AuthOpReceipt {
     target: Value,
@@ -228,6 +244,7 @@ pub struct McpService {
     oauth_refresh: Mutex<HashMap<String, Weak<Mutex<Option<bool>>>>>,
     auth_active: Mutex<HashMap<String, ActiveAuthOp>>,
     auth_completed: Mutex<HashMap<String, AuthOpReceipt>>,
+    plugin_sign_in: OnceLock<PluginSignIn>,
     app_sessions: Arc<Mutex<McpAppSessionStore>>,
     app_routes: Arc<apps::McpAppRoutes>,
     shutdown: Arc<AtomicBool>,
@@ -267,6 +284,7 @@ impl McpService {
             oauth_refresh: Mutex::new(HashMap::new()),
             auth_active: Mutex::new(HashMap::new()),
             auth_completed: Mutex::new(HashMap::new()),
+            plugin_sign_in: OnceLock::new(),
             app_sessions,
             shutdown: Arc::new(AtomicBool::new(false)),
             native_setup_lock: Mutex::default(),
@@ -334,20 +352,16 @@ impl McpService {
 
         let mut server_val = server.clone();
         self.open_transport_secrets(&mut server_val["transport"])?;
+        // A WSL project's directory is passed when the server is placed in the
+        // distribution, which also takes one the Windows drives are mounted on.
         if let Some(loc_val) = loc
+            && !is_wsl
             && server_val["transport"]["type"].as_str() == Some("stdio")
             && server_val["transport"]["cwd"].as_str().is_none()
+            && let Some(c) = loc_val["path"].as_str()
+            && let Some(t) = server_val["transport"].as_object_mut()
         {
-            let cwd = if is_wsl {
-                loc_val["linuxPath"].as_str()
-            } else {
-                loc_val["path"].as_str()
-            };
-            if let Some(c) = cwd
-                && let Some(t) = server_val["transport"].as_object_mut()
-            {
-                t.insert("cwd".into(), json!(c));
-            }
+            t.insert("cwd".into(), json!(c));
         }
 
         // Attach stored OAuth bearer token if HTTP/SSE without explicit Authorization header
@@ -369,6 +383,21 @@ impl McpService {
                     h.insert("Authorization".into(), json!(format!("Bearer {token}")));
                 }
             }
+        }
+
+        // Chats start a WSL project's stdio servers inside the distribution, so
+        // that is where the test starts them.
+        if is_wsl && server_val["transport"]["type"] == "stdio" {
+            let Some(inside) = loc.and_then(|loc| stdio_probed_in_distro(loc, &server_val)) else {
+                return Ok(unavailable_probe(
+                    "invalid-config",
+                    "A WSL project needs a Linux command and working directory.",
+                    None,
+                    0,
+                    &environment,
+                ));
+            };
+            server_val["transport"] = inside;
         }
 
         // Prefer staged `poracode-mcp-relay --probe` binary when available
@@ -905,6 +934,73 @@ impl McpService {
         Ok(json!({ "authenticatedUrls": urls }))
     }
 
+    /// Lets plugin accounts be signed in through controlled authentication.
+    pub(super) fn set_plugin_sign_in(
+        &self,
+        sign_in: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static,
+    ) {
+        let _ = self.plugin_sign_in.set(Box::new(sign_in));
+    }
+
+    /// The authorization a plugin account's sign-in started with, and the
+    /// account it is for.
+    fn begin_plugin_sign_in(&self, target: &Value) -> Result<(Value, Option<Value>), String> {
+        let sign_in = self
+            .plugin_sign_in
+            .get()
+            .ok_or_else(|| "Plugin accounts are not available.".to_owned())?;
+        let mut request = json!({ "action": "begin" });
+        for key in ["pluginName", "serverName", "label", "accountId"] {
+            if !target[key].is_null() {
+                request[key] = target[key].clone();
+            }
+        }
+        let mut reply = sign_in(&request)?;
+        let authorization = reply["authorization"].take();
+        let account = Some(reply["accountId"].take()).filter(Value::is_string);
+        let requested = &target["accountId"];
+        if account.is_some() && !requested.is_null() && account.as_ref() != Some(requested) {
+            return Err("The plugin returned a different account.".to_owned());
+        }
+        if authorization["status"] != "error" && account.is_none() {
+            return Err("The plugin did not confirm the authentication account.".to_owned());
+        }
+        Ok((authorization, account))
+    }
+
+    /// Keeps a started sign-in to be waited for, or its outcome if it has one.
+    fn remember_sign_in(
+        &self,
+        operation_id: &str,
+        target: &Value,
+        authorization: &Value,
+    ) -> Result<(), String> {
+        if authorization["status"] == "redirect" {
+            let mut active = self.auth_active.lock().unwrap_or_else(|p| p.into_inner());
+            if active.len() >= MAX_ACTIVE_AUTH_OPS {
+                return Err("Too many active integration logins.".to_owned());
+            }
+            active.insert(
+                operation_id.to_owned(),
+                ActiveAuthOp {
+                    target: target.clone(),
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    flow_id: authorization["flowId"].as_str().map(str::to_owned),
+                },
+            );
+        } else if let Ok(mut done) = self.auth_completed.lock() {
+            done.insert(
+                operation_id.to_owned(),
+                AuthOpReceipt {
+                    target: target.clone(),
+                    authorization: authorization.clone(),
+                    cancelled: false,
+                },
+            );
+        }
+        Ok(())
+    }
+
     fn control_mcp_authentication(&self, params: &Value) -> Result<Value, String> {
         let version = params["version"].as_u64().unwrap_or(0);
         if version != 1 {
@@ -972,31 +1068,9 @@ impl McpService {
                         .as_str()
                         .ok_or_else(|| "server.id is required".to_owned())?;
                     let target_id = json!({ "scope": "saved-user", "serverId": server_id });
-                    let auth = self.begin_oauth_for_credential(server, None);
-                    let flow_id = auth["flowId"].as_str().map(str::to_owned);
-                    if auth["status"].as_str() == Some("redirect") {
-                        let mut active = self.auth_active.lock().unwrap_or_else(|p| p.into_inner());
-                        if active.len() >= MAX_ACTIVE_AUTH_OPS {
-                            return Err("Too many active integration logins.".to_owned());
-                        }
-                        active.insert(
-                            operation_id.to_owned(),
-                            ActiveAuthOp {
-                                target: target_id.clone(),
-                                cancelled: Arc::new(AtomicBool::new(false)),
-                                flow_id,
-                            },
-                        );
-                    } else if let Ok(mut done) = self.auth_completed.lock() {
-                        done.insert(
-                            operation_id.to_owned(),
-                            AuthOpReceipt {
-                                target: target_id.clone(),
-                                authorization: auth.clone(),
-                                cancelled: false,
-                            },
-                        );
-                    }
+                    let auth =
+                        authentication_failure(self.begin_oauth_for_credential(server, None));
+                    self.remember_sign_in(operation_id, &target_id, &auth)?;
                     Ok(json!({
                         "version": 1,
                         "operationId": operation_id,
@@ -1017,20 +1091,19 @@ impl McpService {
                     {
                         obj.insert("accountId".into(), json!(acc));
                     }
-                    let auth = json!({
-                        "status": "error",
-                        "message": "Plugin OAuth requires plugin registry authorization."
-                    });
-                    if let Ok(mut done) = self.auth_completed.lock() {
-                        done.insert(
-                            operation_id.to_owned(),
-                            AuthOpReceipt {
-                                target: target_id.clone(),
-                                authorization: auth.clone(),
-                                cancelled: false,
-                            },
-                        );
-                    }
+                    let auth = match self.begin_plugin_sign_in(target_in) {
+                        Ok((auth, account)) => {
+                            if let Some(account) = account {
+                                target_id["accountId"] = account;
+                            }
+                            authentication_failure(auth)
+                        }
+                        Err(_) => json!({
+                            "status": "error",
+                            "message": "Could not authenticate this integration. Check mcp inspect or plugins accounts list and retry."
+                        }),
+                    };
+                    self.remember_sign_in(operation_id, &target_id, &auth)?;
                     Ok(json!({
                         "version": 1,
                         "operationId": operation_id,
@@ -1068,6 +1141,8 @@ impl McpService {
                             "status": "error",
                             "message": "Sign-in was canceled."
                         });
+                    } else {
+                        completion = authentication_failure(completion);
                     }
                     if let Ok(mut active) = self.auth_active.lock() {
                         active.remove(operation_id);
@@ -1689,6 +1764,33 @@ fn build_http_mcp_request(
 }
 
 // ── Probe Helpers ──────────────────────────────────────────────────────────
+
+/// A stdio server's transport as this machine starts it inside the project's
+/// distribution. `None` for one the distribution cannot run.
+fn stdio_probed_in_distro(project: &Value, server: &Value) -> Option<Value> {
+    let declared = &server["transport"];
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    let transport = super::user_mcp::UserMcpTransport::Stdio {
+        command: text(&declared["command"])?,
+        args: declared["args"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(text)
+            .collect(),
+        env: declared["env"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| Some((key.clone(), text(value)?)))
+            .collect(),
+        cwd: text(&declared["cwd"]),
+    };
+    let distro = project["distro"].as_str()?;
+    let started =
+        super::wsl_mcp::stdio_in_distro(distro, &transport, &text(&project["linuxPath"])?)?;
+    serde_json::to_value(started).ok()
+}
 
 fn run_relay_probe(
     relay_bin: &Path,

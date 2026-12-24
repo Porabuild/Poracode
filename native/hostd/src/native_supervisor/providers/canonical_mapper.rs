@@ -78,6 +78,8 @@ pub(super) struct CanonicalTurnMapper {
     pub(super) acp_detached: HashMap<String, DetachedCall>,
     /// Open items of each running sub-agent, by the call that runs it.
     pub(super) acp_children: HashMap<String, CanonicalTurnMapper>,
+    /// The provider's home folders, readable for images named by path.
+    pub(super) acp_agent_dirs: &'static [&'static str],
     pub(super) codex_typed_items: HashMap<String, (String, &'static str, bool)>,
     pub(super) codex_items: CodexItemState,
 }
@@ -103,6 +105,7 @@ impl CanonicalTurnMapper {
             acp_background: HashSet::new(),
             acp_detached: HashMap::new(),
             acp_children: HashMap::new(),
+            acp_agent_dirs: &[],
             codex_typed_items: HashMap::new(),
             codex_items: CodexItemState::default(),
         }

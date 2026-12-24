@@ -107,7 +107,9 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
     let fallback_cwd = if in_distro {
         Path::new(super::probe_scope::PROBE_CWD).to_path_buf()
     } else {
-        super::binary::user_home_dir().unwrap_or_else(|| Path::new(".").to_path_buf())
+        super::binary::empty_probe_dir()
+            .or_else(super::binary::user_home_dir)
+            .unwrap_or_else(|| Path::new(".").to_path_buf())
     };
     let effective_cwd = opts
         .cwd

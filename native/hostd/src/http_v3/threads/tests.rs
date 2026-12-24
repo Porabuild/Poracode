@@ -1567,3 +1567,47 @@ fn a_title_drops_the_command_its_agent_declares_wherever_the_agent_runs() {
     assert_eq!(title(wsl.clone(), "/plan ship it"), "ship it");
     assert_eq!(title(wsl, "/goal ship it"), "/goal ship it");
 }
+
+#[test]
+fn a_retired_runtime_is_refused_and_a_saved_session_stays_pinned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).unwrap();
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let ctx = context(&db, &auth, &events);
+    let project = json!({
+        "id": "p", "name": "P", "createdAt": "2026-01-01T00:00:00.000Z",
+        "location": { "kind": "posix", "path": "/repo" },
+    });
+    db.upsert_project(&project, 0, &events).unwrap();
+    for (id, variant) in [("old", "retired"), ("kept", "sdk")] {
+        let thread = json!({
+            "id": id, "projectId": "p", "title": "T", "agentKind": "grok",
+            "config": { "model": "m", "runtimeVariant": variant },
+            "sessionRef": { "providerSessionId": format!("sdk:{id}"), "discoveredAt": "2026-01-01T00:00:00.000Z" },
+            "status": "idle", "attention": "none", "presentationMode": "gui",
+            "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+        });
+        db.upsert_thread(&thread, 0, &events).unwrap();
+    }
+    let body = json!({ "projectId": "p", "agentKind": "grok", "config": { "model": "m" } });
+
+    let refused = build_reopen_launch_payload(&db, "old", &json!({})).unwrap_err();
+    assert_eq!(refused.status, 400);
+    assert!(String::from_utf8_lossy(&refused.body).contains("unsupported_runtime_selection"));
+    assert!(persist_and_prepare_thread_start(&ctx, &db, "old", &body).is_err());
+    assert!(start::refuse_unsupported_start(&db, "old", &body).is_err());
+    // Nothing was written for the refused thread.
+    let saved = db
+        .execute_op("read_thread", &json!({ "id": "old" }))
+        .unwrap();
+    assert_eq!(saved["status"], "idle");
+
+    let launch = persist_and_prepare_thread_start(&ctx, &db, "kept", &body).unwrap();
+    assert_eq!(launch["config"]["runtimeVariant"], "sdk");
+    assert_eq!(launch["sessionRef"]["providerSessionId"], "sdk:kept");
+    let mut other = body.clone();
+    other["agentKind"] = json!("claude");
+    let refused = persist_and_prepare_thread_start(&ctx, &db, "kept", &other).unwrap_err();
+    assert_eq!(refused.status, 409);
+}

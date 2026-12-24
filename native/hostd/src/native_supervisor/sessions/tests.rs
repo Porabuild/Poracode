@@ -2555,6 +2555,11 @@ fn a_session_publishes_its_controls_and_a_replacement_retires_them() {
     first.sink.on_session_config_options(inventory.clone());
     first.sink.on_session_config_options(inventory.clone());
     assert_eq!(states(&h), std::slice::from_ref(&inventory));
+    // Snapshot rows read from the database take the same pickers.
+    assert_eq!(
+        h.service.session_config_entries()["t-controls"],
+        json!({ "agentKind": "mock-acp", "options": inventory })
+    );
 
     h.service
         .dispatch("startThread", &start)

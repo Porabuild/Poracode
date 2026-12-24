@@ -38,7 +38,8 @@ mod status;
 
 pub(crate) use attach::{HookCommand, TerminalAttach, TerminalAttachFn};
 pub(crate) use companion::{
-    PreparedTerminal, TerminalCompanion, TerminalPreparation, TerminalPrepareFn,
+    PreparedTerminal, TerminalCompanion, TerminalPreparation, TerminalPrepareFn, TerminalReport,
+    TerminalWatchFn,
 };
 pub(crate) use composer::{Composer, LaunchPrompt, Paste};
 pub(crate) use session::{

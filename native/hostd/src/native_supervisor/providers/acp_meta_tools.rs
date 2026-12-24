@@ -276,7 +276,6 @@ pub(super) fn tool_call(
     mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
 ) -> bool {
-    let done = matches!(update["status"].as_str(), Some("completed" | "failed"));
     if mapper.acp_todo_calls.contains_key(id)
         || named(
             update,
@@ -290,10 +289,10 @@ pub(super) fn tool_call(
         if changed {
             mapper.emit_plan_steps(sink, steps.clone());
         }
-        if !done {
-            let kept = if changed { steps } else { previous };
-            mapper.acp_todo_calls.insert(id.to_owned(), kept);
-        }
+        // Kept for the turn: some agents send a finished call's frame again,
+        // which would open a second card for a plan already closed.
+        let kept = if changed { steps } else { previous };
+        mapper.acp_todo_calls.insert(id.to_owned(), kept);
         return true;
     }
     if is_topic_change(update) {
@@ -305,7 +304,7 @@ pub(super) fn tool_call(
         if let Some(note) = completion_note(&update["rawInput"]) {
             mapper.close_assistant(sink);
             mapper.close_reasoning(sink);
-            mapper.emit_text_delta(sink, note);
+            super::acp::keeping_plan(mapper, |mapper| mapper.emit_text_delta(sink, note));
             mapper.close_assistant(sink);
         }
         return true;

@@ -835,3 +835,51 @@ fn a_mock_session_starts_no_agent_process() {
         "the fake CLI records its launches: {asked:?}"
     );
 }
+
+#[test]
+fn a_utility_prompt_gets_the_project_shell_environment() {
+    use crate::native_supervisor::detection::binary::project_env::with_test_shell_env;
+    use crate::native_supervisor::providers::ProviderExecutor;
+    use crate::native_supervisor::providers::one_shot::{
+        OneShotLane, OneShotRequest, OneShotSelection, ProviderProfile,
+    };
+    use crate::native_supervisor::sidecar_host::{SidecarHostConfig, SidecarManager};
+
+    let cli = FakeCli::new(
+        "echo [%SHELL_MARKER%]>\"%~f0.env\"",
+        "echo \"[$SHELL_MARKER]\" > \"$0.env\"",
+    );
+    let dir = TempDir::new().expect("host dir");
+    let execd = Arc::new(
+        ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("direct execd"),
+    );
+    let dispatcher = Arc::new(
+        ProviderRuntimeDispatcher::from_manifests(vec![AcpProviderManifest {
+            binary: cli.path.to_string_lossy().into_owned(),
+            ..fake_manifest("fx")
+        }])
+        .expect("dispatcher"),
+    );
+    let executor = ProviderExecutor::new(
+        execd,
+        Arc::new(SidecarManager::new(SidecarHostConfig::new())),
+        dispatcher,
+    );
+    let request = OneShotRequest {
+        kind: "fx".to_owned(),
+        cwd: dir.path().to_string_lossy().into_owned(),
+        selection: OneShotSelection::default(),
+        resume: None,
+        prompt: "Name this thread".to_owned(),
+        lane: OneShotLane::Detached,
+        profile: ProviderProfile::default(),
+    };
+    let asked = with_test_shell_env(&[("SHELL_MARKER", "from-the-shell")], || {
+        executor.run_one_shot(&request, Arc::default(), Duration::from_secs(20))
+    });
+    let mut file = cli.path.clone().into_os_string();
+    file.push(".env");
+    let seen = std::fs::read_to_string(file).unwrap_or_else(|_| panic!("no launch: {asked:?}"));
+    assert!(seen.contains("[from-the-shell]"), "{seen}");
+}

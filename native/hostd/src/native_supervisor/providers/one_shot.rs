@@ -347,6 +347,10 @@ pub(crate) fn run(
         Some(_) => BTreeMap::new(),
         None => binary_exec::collect_sanitized_env_with_merged_path(),
     };
+    if wsl.is_none() {
+        // The project's shell, also when the command runs in a scratch folder.
+        super::super::detection::binary::project_env::apply(&mut env, &request.cwd);
+    }
     override_env(&mut env, &request.profile.env);
     super::super::detection_usage::apply_base_spawn_env(kind, &mut env);
     let command_name = launch_command(

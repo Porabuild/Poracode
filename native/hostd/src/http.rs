@@ -53,6 +53,7 @@
 #[path = "environment_media_grants.rs"]
 pub(crate) mod environment_media_grants;
 mod forward;
+mod principal;
 mod transport;
 pub(crate) use transport::{Connection, wait_socket};
 
@@ -160,6 +161,7 @@ pub struct ServerState {
     ws_active: Arc<AtomicU64>,
     ws_revocations: crate::ws::WsRevocationRegistry,
     ws_wakers: crate::ws::WsShutdownWakers,
+    principal_work: Arc<principal::PrincipalWork>,
     events: Arc<EventBus>,
     listen: Option<SocketAddr>,
     base_dir: Option<PathBuf>,
@@ -214,6 +216,7 @@ impl ServerState {
             ws_active: Arc::new(AtomicU64::new(0)),
             ws_revocations: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             ws_wakers: Arc::new(std::sync::Mutex::new(Vec::new())),
+            principal_work: Arc::default(),
             events: Arc::new(EventBus::new()),
             listen: None,
             base_dir: None,
@@ -1463,7 +1466,7 @@ fn normalize_etag_token(raw: &str) -> &str {
     without_weak.trim().trim_matches('"')
 }
 
-fn if_none_match_matches(header: Option<&str>, etag: &str) -> bool {
+pub(crate) fn if_none_match_matches(header: Option<&str>, etag: &str) -> bool {
     let Some(header) = header else {
         return false;
     };
@@ -1474,7 +1477,7 @@ fn if_none_match_matches(header: Option<&str>, etag: &str) -> bool {
     })
 }
 
-fn sha256_hex_digest(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex_digest(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
@@ -1811,7 +1814,16 @@ fn large_body_limit(head: &[u8]) -> Option<usize> {
     if method != "POST" {
         return None;
     }
-    let path = normalized_path(target.split_once('?').map_or(target, |(path, _)| path));
+    // A write forwarded to a child environment gets the cap the child applies.
+    let proxied = match crate::environment_proxy::parse_proxy_target(target) {
+        Ok(Some(proxy)) => Some(proxy.raw_child_path),
+        _ => None,
+    };
+    let path = normalized_path(
+        proxied
+            .as_deref()
+            .unwrap_or_else(|| target.split_once('?').map_or(target, |(path, _)| path)),
+    );
     if path == "/api/settings" {
         return Some(crate::settings_authority::MAX_SETTINGS_TRANSACTION_BYTES);
     }
@@ -1825,11 +1837,15 @@ fn large_body_limit(head: &[u8]) -> Option<usize> {
 /// Every route that may take a large body writes, so it needs what its handler
 /// will ask of the same bearer.
 fn admit_large_body(head: &[u8], state: &ServerState) -> Result<(), Response> {
-    require_api_scopes(
-        &parse_request(head, Vec::new()),
-        state,
-        &["session:operate"],
-    )
+    let request = parse_request(head, Vec::new());
+    // A proxied request names this host's bearer in its own header; the other
+    // one belongs to the child.
+    if let Ok(Some(_)) = crate::environment_proxy::parse_proxy_target(&request.raw_target) {
+        return require_environment_parent(&request, state)
+            .map(drop)
+            .map_err(environment_parent_error);
+    }
+    require_api_scopes(&request, state, &["session:operate"])
 }
 
 fn http_token(byte: u8) -> bool {
@@ -1989,7 +2005,7 @@ fn parse_request(head: &[u8], body: Vec<u8>) -> Request {
 /// Percent-decode one path/query component (`%XX` bytes; `+` is a space
 /// only in query components). Returns `None` on malformed escapes or
 /// non-UTF-8 output.
-fn percent_decode(input: &str, plus_as_space: bool) -> Option<String> {
+pub(crate) fn percent_decode(input: &str, plus_as_space: bool) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -2191,6 +2207,14 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
             request.to_mut().headers[index].1 = format!("Bearer {raw}");
         }
     }
+    // Held while the host works on the request.
+    let _lease = match principal::admit(&request, state) {
+        Ok(lease) => lease,
+        Err(mut response) => {
+            apply_cors_headers(&mut response, cors_origin.as_deref(), false);
+            return Dispatch::Respond(response);
+        }
+    };
     match dispatch_inner(&request, peer, state) {
         Dispatch::Respond(mut response) => {
             apply_cors_headers(&mut response, cors_origin.as_deref(), false);
@@ -2365,8 +2389,20 @@ fn parse_thread_item_interests_param(raw: &str) -> Option<Vec<String>> {
     )
 }
 
+/// Whether `peer` is this computer as the relay adapter reaches it: over
+/// loopback, or from the listener's own address when it is bound to one. Another
+/// machine cannot connect from that address. This only limits who may present
+/// the per-listener marker; it is not authentication.
+fn is_local_dispatch_peer(peer: SocketAddr, state: &ServerState) -> bool {
+    let ip = peer.ip().to_canonical();
+    ip.is_loopback()
+        || state
+            .listen
+            .is_some_and(|listen| listen.ip().to_canonical() == ip)
+}
+
 fn is_relay_hop(request: &Request, peer: SocketAddr, state: &ServerState) -> bool {
-    peer.ip().is_loopback()
+    is_local_dispatch_peer(peer, state)
         && request
             .header("x-poracode-relay-request")
             .is_some_and(|marker| secret_matches(marker, &state.relay_hop))
@@ -2395,7 +2431,11 @@ fn register_proxy(
 ) -> Option<(crate::ws::WsRevocation, crate::ws::WsShutdownGuard)> {
     let wake =
         crate::ws::WsWakeSender::Disconnect(Arc::new(stream.socket().try_clone_private().ok()?));
-    let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, principal.to_owned());
+    let revocation = crate::ws::WsRevocation::try_register(
+        &state.ws_revocations,
+        principal.to_owned(),
+        principal::MAX_SOCKETS_PER_PRINCIPAL,
+    )?;
     revocation.set_wake(wake.clone());
     let guard = crate::ws::WsShutdownGuard::register(Some(&state.ws_wakers), wake);
     // Close the race between ticket consumption and installing the wake handles.
@@ -2637,7 +2677,13 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
         .map(str::to_owned)
         .filter(|epoch| !epoch.is_empty());
     let strict_epoch = request.query_param("eventEpoch") == Some("v1");
-    let revocation = crate::ws::WsRevocation::register(&state.ws_revocations, session_id.clone());
+    let Some(revocation) = crate::ws::WsRevocation::try_register(
+        &state.ws_revocations,
+        session_id.clone(),
+        principal::MAX_SOCKETS_PER_PRINCIPAL,
+    ) else {
+        return Dispatch::Respond(principal::busy());
+    };
     // A revocation racing the handshake may have flipped latches before this
     // one existed; re-checking the store after registration closes that window.
     if !auth.session_exists(&session_id) {
@@ -3879,11 +3925,14 @@ fn supervisor_rpc(request: &Request, state: &ServerState) -> Response {
         {
             Response::error(503, "supervisor_bridge_not_configured")
         }
-        Err(error) => Response::error_with_message(
-            502,
-            "supervisor_bridge_error",
-            &format!("Supervisor request failed: {error}"),
-        ),
+        Err(error) => {
+            // The detail can name host paths or tool output: keep it here.
+            eprintln!(
+                "[poracode-hostd] supervisor request {method} failed: {}",
+                crate::http_v3::public_errors::loggable(&error.to_string())
+            );
+            Response::error(502, "supervisor_bridge_error")
+        }
     }
 }
 

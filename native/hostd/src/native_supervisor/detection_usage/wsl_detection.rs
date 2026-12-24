@@ -40,7 +40,7 @@ pub(in crate::native_supervisor) fn run_wsl_script(distro: &str, script: &str) -
 
 /// One agent to look for in a distribution.
 pub(super) struct WslAgent {
-    spec: Option<&'static AgentDetectionSpec>,
+    pub(super) spec: Option<&'static AgentDetectionSpec>,
     /// A profile or custom agent, configured as this distribution runs it.
     instance: Option<ConfiguredAgentInstance>,
 }

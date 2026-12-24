@@ -1487,6 +1487,13 @@ pub fn probe_grok(
     }
     let mut term_cat = base_cap_json(&caps);
     term_cat["runtimeLabel"] = json!("CLI");
+    // The browser sign-in returns to a port on the machine that opened it,
+    // which a distribution does not receive, so it signs in with a device code.
+    let login_command = if probe_scope::current().is_some() {
+        "grok login --device-auth"
+    } else {
+        "grok login"
+    };
     let mut gui_cat = base_cap_json(&caps);
     gui_cat["runtimeLabel"] = json!("ACP");
     gui_cat["presentationMode"] = json!("gui");
@@ -1500,7 +1507,7 @@ pub fn probe_grok(
         "presentationMode": "gui",
         "capabilities": gui_cat,
         "preferTerminalLogin": true,
-        "loginCommand": "grok login",
+        "loginCommand": login_command,
         "authLogoutSupported": true,
     });
     if let Some(v) = version {
@@ -1520,7 +1527,7 @@ pub fn probe_grok(
         presentation_auth_states: Some(json!({"terminal":auth_state, "gui":auth_state})),
         presentation_auth_uses_provider_login: Some(json!({"gui":true})),
         auth_state: Some(auth_state),
-        login_command: Some("grok login".to_owned()),
+        login_command: Some(login_command.to_owned()),
         prefer_terminal_login: Some(true),
         auth_methods: Some(vec![json!({
             "id": "grok-terminal-login",
@@ -2676,6 +2683,30 @@ mod tests {
             assert_eq!(presentations[surface]["models"], json!(caps.models));
             assert_eq!(presentations[surface]["modelEfforts"]["grok-4.7"][0], "low");
         }
+    }
+
+    #[test]
+    fn grok_signs_in_with_a_device_code_inside_a_distribution() {
+        let dir = tempfile::tempdir().expect("temporary home");
+        let env = BTreeMap::from([(
+            "GROK_HOME".to_owned(),
+            dir.path().to_string_lossy().into_owned(),
+        )]);
+        let distro = std::sync::Arc::new(probe_scope::ProbeDistro {
+            name: "fixture".to_owned(),
+            env: BTreeMap::new(),
+            home: dir.path().to_path_buf(),
+        });
+        let status =
+            probe_scope::run_in(Some(distro), || probe_grok(None, false, None, Some(&env)));
+        assert_eq!(
+            status.login_command.as_deref(),
+            Some("grok login --device-auth")
+        );
+        assert_eq!(
+            status.runtime_variants.expect("runtimes")["acp"]["loginCommand"],
+            "grok login --device-auth"
+        );
     }
 
     #[test]

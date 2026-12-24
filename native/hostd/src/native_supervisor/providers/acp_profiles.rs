@@ -202,6 +202,22 @@ pub(super) fn misreports_first_model(provider_id: &str) -> bool {
     provider_id == "copilot"
 }
 
+/// Agents that can keep the previous model or effort while accepting a new one:
+/// a turn runs only once the reply shows the selection, and a refused thinking,
+/// fast or context pick fails it too.
+pub(super) fn confirms_selection(provider_id: &str) -> bool {
+    provider_id == "commandcode"
+}
+
+/// Failures in a wording of the agent's own, beside the HTTP forms every agent
+/// is read for.
+pub(super) fn reply_error(provider_id: &str) -> Option<fn(&str) -> Option<String>> {
+    match provider_id {
+        "antigravity" => Some(super::antigravity_reply_errors::parse),
+        _ => None,
+    }
+}
+
 /// Reads an agent's messages outside the protocol.
 pub(super) trait ExtensionReader: Send {
     fn notification(&mut self, method: &str, params: &Value) -> Extension;
@@ -281,6 +297,17 @@ pub(super) fn update_shape(
 /// Updates of any other session are ignored for the rest.
 pub(super) fn reads_child_sessions(provider_id: &str) -> bool {
     provider_id == "grok"
+}
+
+/// Agents whose adapter shows their sub-agents' work itself: it names the call
+/// each update belongs under, or the launch row and its result are all there
+/// is. For the rest, what arrives while a launch call runs is taken to be its
+/// sub-agent's.
+pub(super) fn reports_sub_agent_work(provider_id: &str) -> bool {
+    matches!(
+        provider_id,
+        "antigravity" | "commandcode" | "factory" | "fx" | "grok" | "kimi" | "qwen"
+    )
 }
 
 /// Readies the project folder before the agent starts in it.

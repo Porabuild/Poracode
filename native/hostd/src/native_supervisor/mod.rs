@@ -22,6 +22,7 @@ pub mod binary_exec;
 mod browser_mcp;
 mod claude_mcp;
 mod claude_profile;
+mod context_windows;
 pub(crate) mod crossagent_compact;
 pub(crate) mod crossagent_continue;
 pub(crate) mod crossagent_crew;
@@ -341,6 +342,13 @@ impl NativeSupervisor {
                 .with_installed_plugins(shared_setting(&settings, &db, "installedPlugins"))
                 .with_agent_instances(shared_setting(&settings, &db, "agentInstances")),
         );
+        let plugins = Arc::downgrade(&skills_plugins);
+        mcp.set_plugin_sign_in(move |request| {
+            plugins
+                .upgrade()
+                .ok_or_else(|| "Supervisor is shutting down.".to_owned())?
+                .dispatch("pluginAccounts", request)
+        });
         let terminal = Arc::new(terminal.with_routing_statuses(detection_usage.routing_statuses()));
 
         let claude_spike = matches!(
@@ -702,7 +710,12 @@ impl NativeSupervisor {
         thread_id: &str,
         grant_id: &str,
     ) -> Option<sessions::child_launch::ParentThread> {
-        self.sessions_service.crossagent_parent(thread_id, grant_id)
+        let parent = self
+            .sessions_service
+            .crossagent_parent(thread_id, grant_id)?;
+        self.subagent_runs
+            .declare_parent(thread_id, &parent.provider_id);
+        Some(parent)
     }
 
     /// The `initialize` instructions for a delegation grant.

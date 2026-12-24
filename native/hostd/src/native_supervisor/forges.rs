@@ -64,12 +64,13 @@ use gh::*;
 use logins::HostLogin;
 use mappers::*;
 pub use remote::*;
+pub(super) use review::lifecycle_events;
 pub(in crate::native_supervisor) use review_guide::ReviewGuideWriter;
 use review_guide::ReviewGuides;
 pub(in crate::native_supervisor) use runtime::*;
 pub use util::resolve_binary;
-pub(super) use util::url_encode;
 use util::*;
+pub(super) use util::{unsupported, url_encode};
 
 const MAX_DIFF_BYTES: usize = 50 * 1024 * 1024;
 /// A larger response is an error, never a shorter one. The WSL helper holds
@@ -465,7 +466,10 @@ impl ForgeService {
                     None
                 }
             })
-            .ok_or_else(|| "Multiple git remotes found and no upstream/origin selected".to_owned())?
+            .ok_or_else(|| {
+                "Multiple source remotes are configured. Set the branch upstream before reviewing."
+                    .to_owned()
+            })?
             .clone();
 
         let requested = requested_account(params)?;
@@ -624,7 +628,7 @@ impl ForgeService {
 
     fn require_repo(&self, params: &Value) -> Result<ResolvedRepo, String> {
         self.resolve_repo(params)?
-            .ok_or_else(|| "No forge repository remote found for project".to_owned())
+            .ok_or_else(|| "This project has no supported source-host remote.".to_owned())
     }
 
     fn get_repository(&self, params: &Value) -> Result<Value, String> {
@@ -639,7 +643,7 @@ impl ForgeService {
 fn check_expected_repository(params: &Value, repo: &ResolvedRepo) -> Result<(), String> {
     match params["forgeRepository"].as_str() {
         Some(expected) if expected != repo.repository => {
-            Err("Repository remote changed since review was opened".to_owned())
+            Err("The selected repository no longer matches this project's source remote. Refresh before continuing.".to_owned())
         }
         _ => Ok(()),
     }

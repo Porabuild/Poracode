@@ -1,7 +1,7 @@
 use crate::socket::PrivateClone as _;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Full};
@@ -13,10 +13,91 @@ use hyper_util::rt::TokioIo;
 
 use crate::http_v3::V3Response;
 
-use super::{MAX_PROXY_RESPONSE_BYTES, PROXY_IO_TIMEOUT, is_hop_by_hop, upstream_host_header};
+use super::{
+    MAX_PROXY_RESPONSE_BYTES, ORDINARY_PROXY_RESPONSE_BYTES, PROXY_IO_TIMEOUT, is_hop_by_hop,
+    upstream_host_header,
+};
 
 static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, ()>> = OnceLock::new();
-static ACTIVE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+static ACTIVE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_EXCHANGES);
+/// Responses past [`ORDINARY_PROXY_RESPONSE_BYTES`] buffered at once.
+static LARGE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static PER_CHILD: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+const MAX_EXCHANGES: usize = 16;
+/// One stalled child leaves the rest of the slots to its siblings.
+const MAX_EXCHANGES_PER_CHILD: usize = 12;
+
+/// How long one proxied exchange may take. A slow link is bounded by progress,
+/// not by the size of what it carries; every wait still has a fixed end.
+#[derive(Clone, Copy)]
+struct Deadlines {
+    /// Sending the request and waiting for the child's response head.
+    head: Duration,
+    /// Longest silence between two parts of the response body.
+    idle: Duration,
+    /// The whole response body.
+    body: Duration,
+}
+
+impl Deadlines {
+    /// The head wait outlasts the longest wait a client asks for: a long read
+    /// (`LONG_REMOTE_REQUEST_TIMEOUT_MS`, 5 min) or a long command such as a
+    /// provider update (`AGENT_UPDATE_REQUEST_TIMEOUT_MS`, 40 min).
+    fn for_method(method: &Method) -> Self {
+        let head = if matches!(*method, Method::GET | Method::HEAD) {
+            Duration::from_secs(6 * 60)
+        } else {
+            Duration::from_secs(41 * 60)
+        };
+        Self {
+            head,
+            idle: Duration::from_secs(60),
+            body: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
+struct ChildSlot(String);
+
+impl ChildSlot {
+    fn acquire(child: &str) -> Option<Self> {
+        let mut held = PER_CHILD
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = held.entry(child.to_owned()).or_insert(0);
+        if *count >= MAX_EXCHANGES_PER_CHILD {
+            return None;
+        }
+        *count += 1;
+        Some(Self(child.to_owned()))
+    }
+}
+
+impl Drop for ChildSlot {
+    fn drop(&mut self) {
+        let mut held = PER_CHILD
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = held.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.0);
+            }
+        }
+    }
+}
+
+fn busy() -> V3Response {
+    let mut response = V3Response::error(
+        503,
+        "environment_proxy_busy",
+        "Too many environment requests.",
+    );
+    response.headers.push(("retry-after".into(), "1".into()));
+    response
+}
 
 /// Poracode's own request headers a child may see. The others carry this host's
 /// credentials and relay routing.
@@ -95,6 +176,7 @@ async fn perform(
     headers: HeaderMap,
     body: Bytes,
     response_limit: usize,
+    deadlines: Deadlines,
 ) -> V3Response {
     let deadline = tokio::time::Instant::now() + PROXY_IO_TIMEOUT;
     let Ok(socket) = tokio::net::TcpStream::from_std(socket) else {
@@ -116,7 +198,7 @@ async fn perform(
         return unreachable();
     };
     *request.headers_mut() = headers;
-    let Ok(Ok(response)) = tokio::time::timeout_at(deadline, sender.send_request(request)).await
+    let Ok(Ok(response)) = tokio::time::timeout(deadlines.head, sender.send_request(request)).await
     else {
         return unreachable();
     };
@@ -157,8 +239,11 @@ async fn perform(
     }
     let mut incoming = response.into_body();
     let mut bytes = Vec::new();
+    let body_end = tokio::time::Instant::now() + deadlines.body;
+    let mut large = None;
     loop {
-        match tokio::time::timeout_at(deadline, incoming.frame()).await {
+        let next = body_end.min(tokio::time::Instant::now() + deadlines.idle);
+        match tokio::time::timeout_at(next, incoming.frame()).await {
             Ok(Some(Ok(frame))) => {
                 if let Ok(data) = frame.into_data() {
                     if data.len() > response_limit.saturating_sub(bytes.len()) {
@@ -167,6 +252,12 @@ async fn perform(
                             "environment_proxy_too_large",
                             "Child environment response exceeded size limit.",
                         );
+                    }
+                    if large.is_none() && bytes.len() + data.len() > ORDINARY_PROXY_RESPONSE_BYTES {
+                        let Ok(permit) = LARGE.try_acquire() else {
+                            return busy();
+                        };
+                        large = Some(permit);
                     }
                     bytes.extend_from_slice(&data);
                 }
@@ -241,8 +332,13 @@ pub(super) fn exchange(
         .map_or("/", |path| path.as_str())
         .to_owned();
     let Ok(_permit) = ACTIVE.try_acquire() else {
-        return unreachable();
+        return busy();
     };
+    // Each child is reached through its own loopback tunnel port.
+    let Some(_slot) = ChildSlot::acquire(&host) else {
+        return busy();
+    };
+    let deadlines = Deadlines::for_method(&method);
     let Some(runtime) = RUNTIME
         .get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
@@ -263,9 +359,22 @@ pub(super) fn exchange(
 
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let task = runtime.spawn(async move {
-        let _ = tx.send(perform(socket, method, target, headers, body, response_limit).await);
+        let _ = tx.send(
+            perform(
+                socket,
+                method,
+                target,
+                headers,
+                body,
+                response_limit,
+                deadlines,
+            )
+            .await,
+        );
     });
-    match rx.recv_timeout(PROXY_IO_TIMEOUT + Duration::from_secs(1)) {
+    match rx
+        .recv_timeout(PROXY_IO_TIMEOUT + deadlines.head + deadlines.body + Duration::from_secs(1))
+    {
         Ok(response) => response,
         Err(_) => {
             task.abort();
@@ -882,6 +991,149 @@ mod tests {
             .expect("producer finished");
         upstream.join().expect("upstream");
         assert!(worker.join().expect("stream worker"));
+    }
+
+    /// A child that answers in `parts`, pausing before each one.
+    fn slow_child(parts: Vec<(u64, Vec<u8>)>) -> (String, TcpStream, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let socket = TcpStream::connect(address).expect("connect");
+        let worker = thread::spawn(move || {
+            let (mut peer, _) = listener.accept().expect("accept");
+            peer.set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("timeout");
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                peer.read_exact(&mut byte).expect("request head");
+                request.push(byte[0]);
+            }
+            for (pause, part) in parts {
+                thread::sleep(Duration::from_millis(pause));
+                if peer.write_all(&part).is_err() {
+                    break;
+                }
+            }
+        });
+        (format!("http://{address}"), socket, worker)
+    }
+
+    #[test]
+    fn a_slow_body_is_bounded_by_progress_not_by_its_total_time() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let deadlines = Deadlines {
+            head: Duration::from_secs(5),
+            idle: Duration::from_secs(2),
+            body: Duration::from_secs(20),
+        };
+        let run = |parts: Vec<(u64, Vec<u8>)>, deadlines: Deadlines| {
+            let (base, socket, worker) = slow_child(parts);
+            socket.set_nonblocking(true).expect("nonblocking");
+            let response = runtime.block_on(perform(
+                socket,
+                Method::GET,
+                format!("{base}/api/test"),
+                HeaderMap::new(),
+                Bytes::new(),
+                MAX_PROXY_RESPONSE_BYTES,
+                deadlines,
+            ));
+            worker.join().expect("child");
+            response
+        };
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n".to_vec();
+        // Four pauses add up to more than one idle window.
+        let parts = vec![
+            (0, head.clone()),
+            (600, b"a".to_vec()),
+            (600, b"b".to_vec()),
+            (600, b"c".to_vec()),
+            (600, b"d".to_vec()),
+        ];
+        let response = run(parts, deadlines);
+        assert_eq!(
+            (response.status, response.body.as_slice()),
+            (200, &b"abcd"[..])
+        );
+
+        // A child that goes silent is still refused.
+        let stalled = run(
+            vec![
+                (0, head.clone()),
+                (0, b"a".to_vec()),
+                (700, b"bcd".to_vec()),
+            ],
+            Deadlines {
+                idle: Duration::from_millis(100),
+                ..deadlines
+            },
+        );
+        assert_eq!(stalled.status, 502);
+        // And a body that keeps trickling still ends.
+        let endless = run(
+            vec![
+                (0, head),
+                (150, b"a".to_vec()),
+                (150, b"b".to_vec()),
+                (150, b"c".to_vec()),
+                (150, b"d".to_vec()),
+            ],
+            Deadlines {
+                body: Duration::from_millis(300),
+                ..deadlines
+            },
+        );
+        assert_eq!(endless.status, 502);
+    }
+
+    #[test]
+    fn deadlines_cover_client_waits_and_stay_finite() {
+        let read = Deadlines::for_method(&Method::GET);
+        let write = Deadlines::for_method(&Method::POST);
+        assert!(read.head > Duration::from_secs(5 * 60));
+        assert!(write.head > Duration::from_secs(40 * 60));
+        assert!(write.head < Duration::from_secs(60 * 60));
+        assert!(read.body < Duration::from_secs(60 * 60));
+    }
+
+    #[test]
+    fn a_response_larger_than_the_ordinary_size_passes_up_to_the_cap() {
+        for (size, status) in [
+            (ORDINARY_PROXY_RESPONSE_BYTES + 1024, 200),
+            (MAX_PROXY_RESPONSE_BYTES + 1, 502),
+        ] {
+            let head =
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n");
+            let (base, socket, worker) =
+                slow_child(vec![(0, head.into_bytes()), (0, vec![b'x'; size])]);
+            let response = exchange(
+                socket,
+                "GET",
+                &format!("{base}/api/test"),
+                &[],
+                Bytes::new(),
+                None,
+            );
+            worker.join().expect("child");
+            assert_eq!(response.status, status);
+            if status == 200 {
+                assert_eq!(response.body.len(), size);
+            }
+        }
+    }
+
+    #[test]
+    fn one_child_cannot_take_every_slot() {
+        let held: Vec<_> = (0..MAX_EXCHANGES_PER_CHILD)
+            .map(|_| ChildSlot::acquire("slot-test:1").expect("slot"))
+            .collect();
+        assert!(ChildSlot::acquire("slot-test:1").is_none());
+        assert!(ChildSlot::acquire("slot-test:2").is_some());
+        drop(held);
+        assert!(ChildSlot::acquire("slot-test:1").is_some());
     }
 
     fn fixture(response: &'static [u8]) -> (String, TcpStream, thread::JoinHandle<String>) {

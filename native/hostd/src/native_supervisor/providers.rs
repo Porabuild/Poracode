@@ -71,6 +71,7 @@ use super::execd_client::{
 use super::sidecar_host::{SidecarManager, SidecarSessionSink};
 use super::user_mcp::{UserMcpServer, UserMcpTransport};
 
+mod acp_local_images;
 mod acp_modes;
 mod acp_profiles;
 mod acp_selection;
@@ -81,6 +82,7 @@ mod antigravity_child_rows;
 mod antigravity_dock;
 mod antigravity_native_mcp;
 mod antigravity_reader;
+mod antigravity_reply_errors;
 mod antigravity_subagents;
 mod antigravity_task_reports;
 mod antigravity_transcript;
@@ -118,6 +120,7 @@ mod acp_permissions;
 mod acp_questions;
 mod acp_recovery;
 mod acp_steering;
+mod acp_sub_agents;
 mod acp_terminals;
 mod acp_tool_calls;
 mod acp_usage;
@@ -125,6 +128,7 @@ mod canonical_mapper;
 pub(crate) mod child_access;
 mod claude_account;
 mod claude_import;
+mod claude_sidecar;
 mod claude_stream;
 mod codex;
 mod codex_account;
@@ -155,6 +159,7 @@ mod grok_acp;
 mod grok_acp_shape;
 mod grok_native_mcp;
 pub(crate) mod grok_profile;
+mod grok_selection;
 mod kimi_account;
 mod kimi_native_mcp;
 mod kimi_trust;
@@ -177,10 +182,12 @@ mod opencode_account;
 mod opencode_children;
 mod opencode_context;
 mod opencode_goals;
+mod opencode_jobs;
 mod opencode_native_plugins;
 mod opencode_packages;
 mod opencode_profile;
 mod opencode_rows;
+mod opencode_stream;
 mod opencode_subagents;
 mod opencode_tools;
 mod opencode_usage;
@@ -193,6 +200,7 @@ mod qwen_acp_shape;
 mod qwen_acp_tasks;
 mod relaunch;
 mod request_broker;
+pub(crate) mod runtime_selection;
 mod sdk_runtime;
 mod session_follow;
 pub(crate) mod session_import;
@@ -212,8 +220,9 @@ use canonical_mapper::*;
 use claude_stream::*;
 pub(crate) use codex::*;
 use codex_items::{
-    CodexItemState, codex_advisory, codex_command_output, codex_compaction, codex_diff_summary,
-    codex_image_preview, codex_reply_form, complete_codex_turn, finish_stopped_command,
+    CodexItemState, answer_reply_form, codex_advisory, codex_command_output, codex_compaction,
+    codex_diff_summary, codex_image_preview, codex_reply_form, complete_codex_turn,
+    finish_stopped_command, note_reply_form,
 };
 pub(crate) use codex_launch::*;
 use codex_requests::CodexRequests;
@@ -266,6 +275,26 @@ impl SidecarAccount {
     }
 }
 
+/// What a provider's SDK sidecar can do beyond the shared lane. Each provider
+/// declares its own, and one that declares nothing gets none of it.
+pub(super) struct SidecarSupport {
+    /// The SDK sends a PDF's content to the model as it does an image's, so the
+    /// host reads one that the agent cannot open by its path.
+    pub(super) documents: bool,
+    /// The SDK can be given MCP servers when it runs inside a distribution.
+    pub(super) wsl_mcp: bool,
+}
+
+pub(super) fn sidecar_support(provider: &str) -> &'static SidecarSupport {
+    match provider {
+        "claude" => &claude_sidecar::SUPPORT,
+        _ => &SidecarSupport {
+            documents: false,
+            wsl_mcp: false,
+        },
+    }
+}
+
 /// The environment that detection reads a profile's own account with, for
 /// agents that keep one per profile.
 pub(super) type ProfileProbeEnv =
@@ -306,6 +335,10 @@ pub(super) fn sidecar_account(provider: &str) -> Option<&'static SidecarAccount>
         _ => return None,
     })
 }
+/// Lines an edit tool's input adds and removes, for a transcript's tool row.
+pub(super) fn edit_line_counts(input: &serde_json::Value) -> Option<(u64, u64)> {
+    acp_tool_calls::diff_counts(input)
+}
 /// Every hooks file in the user's home that this app has written into, by
 /// provider.
 pub(super) fn hook_files() -> impl Iterator<Item = (&'static str, &'static HookFile)> {
@@ -323,7 +356,8 @@ use worker::*;
 const DEFAULT_PIPE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const PIPE_BACKPRESSURE_WAIT: Duration = Duration::from_millis(250);
 const OPENCODE_READY_TIMEOUT: Duration = Duration::from_secs(15);
-const OPENCODE_SSE_TIMEOUT: Duration = Duration::from_secs(86_400);
+// The server sends a keepalive every 15 s; two missed ones mean a dead stream.
+const OPENCODE_SSE_TIMEOUT: Duration = Duration::from_secs(45);
 const DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT: usize = 512 * 1024;
 const MAX_ACP_TERMINALS_PER_SESSION: usize = 32;
 
@@ -676,6 +710,13 @@ pub trait ProviderSessionHandle: Send + Sync {
     /// Runtime lane serving this session.
     fn lane(&self) -> RuntimeLane;
 
+    /// Set when the host reads some of a turn's attachments itself and sends
+    /// their content, even to an agent in a distribution: whether it reads this
+    /// one. `None` when the agent opens every file.
+    fn host_read_attachments(&self) -> Option<fn(&Value) -> bool> {
+        None
+    }
+
     /// Finishes the rows that would otherwise stay open after the session is
     /// gone. Called while the host still accepts its events, before `close`.
     fn settle_open_rows(&self) {}
@@ -922,6 +963,10 @@ impl ProviderExecutor {
                 &mut config,
                 plan.manifest.as_ref().map(|m| m.binary.as_str()),
             )?;
+            // A distribution has its own login shell.
+            if config.wsl.is_none() {
+                super::detection::binary::project_env::apply_under(&mut config.env, &config.cwd);
+            }
         }
 
         let handle: Arc<dyn ProviderSessionHandle> = match plan.lane {

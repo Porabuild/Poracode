@@ -17,6 +17,9 @@ pub(super) struct CodexItemState {
     advisories: HashSet<String>,
     /// A message asked questions the user has not replied to.
     pub(super) reply_pending: bool,
+    /// Failures of the running turn already shown: Codex reports one both as an
+    /// `error` notification and on the failed turn.
+    pub(super) errors_shown: HashSet<String>,
     /// The latest turn and the commands it ran.
     commands: (String, HashSet<String>),
     /// Commands whose rows outlived a turn.
@@ -164,6 +167,21 @@ pub(super) fn codex_reply_form(item: &Value) -> Option<(Value, String)> {
     (!questions.is_empty()).then(|| (json!({"questions":questions}), lines.join("\n\n")))
 }
 
+/// A question waits for the user from the moment it is asked, while the turn
+/// carries on.
+pub(super) fn note_reply_form(mapper: &mut CanonicalTurnMapper, sink: &dyn ProviderEventSink) {
+    if !std::mem::replace(&mut mapper.codex_items.reply_pending, true) {
+        sink.on_status_change(ThreadStatus::Working, ThreadAttention::NeedsReply);
+    }
+}
+
+/// A message sent into the running turn answers what was asked.
+pub(super) fn answer_reply_form(mapper: &mut CanonicalTurnMapper, sink: &dyn ProviderEventSink) {
+    if std::mem::take(&mut mapper.codex_items.reply_pending) {
+        sink.on_status_change(ThreadStatus::Working, ThreadAttention::None);
+    }
+}
+
 /// Ends a turn. Questions it asked still need a reply once it is over; the chat
 /// itself is idle, as nothing runs until the user answers.
 pub(super) fn complete_codex_turn(
@@ -173,6 +191,7 @@ pub(super) fn complete_codex_turn(
     state: &str,
 ) {
     mapper.emit_turn_result(sink, turn_id, state);
+    mapper.codex_items.errors_shown.clear();
     if mapper.codex_items.reply_pending && state != "failed" {
         sink.on_status_change(ThreadStatus::Idle, ThreadAttention::NeedsReply);
     }
@@ -304,7 +323,7 @@ pub(super) fn codex_image_preview(item: &Value, wsl_distro: Option<&str>) -> Opt
         .then(|| format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
-fn is_attachment_path(path: &str) -> bool {
+pub(super) fn is_attachment_path(path: &str) -> bool {
     let path = path.replace('\\', "/").to_ascii_lowercase();
     let segments: Vec<&str> = path.split('/').collect();
     segments.windows(3).any(|window| {

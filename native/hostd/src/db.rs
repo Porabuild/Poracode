@@ -153,6 +153,25 @@ struct RuntimeEvidence {
 
 const DB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Pauses before repeating a runtime write that SQLite refused for a passing
+/// reason. With the writer's 250 ms lock wait this rides out about two seconds;
+/// events that still cannot be saved are recorded as a history gap.
+const RUNTIME_WRITE_RETRY_DELAYS_MS: [u64; 4] = [50, 100, 200, 400];
+
+/// SQLite result codes that another attempt can clear.
+fn passing_write_failure(code: &str) -> bool {
+    [
+        "SQLITE_BUSY",
+        "SQLITE_LOCKED",
+        "SQLITE_FULL",
+        "SQLITE_IOERR",
+        "SQLITE_CANTOPEN",
+        "SQLITE_READONLY",
+    ]
+    .iter()
+    .any(|passing| code.starts_with(passing))
+}
+
 impl RuntimeEvidence {
     fn record_refusal(
         &mut self,
@@ -584,6 +603,20 @@ impl EmbeddedDb {
 
     /// Touch each durable thread before admitting its first event in this boot.
     pub(crate) fn touch_runtime_thread(&self, thread_id: &str) -> Result<(), String> {
+        let mut delays = RUNTIME_WRITE_RETRY_DELAYS_MS.iter();
+        loop {
+            match self.try_touch_runtime_thread(thread_id) {
+                Err(error) if passing_write_failure(&error.code) => match delays.next() {
+                    Some(delay) => std::thread::sleep(std::time::Duration::from_millis(*delay)),
+                    None => return Err(error.message),
+                },
+                result => return result.map_err(|error| error.message),
+            }
+        }
+    }
+
+    fn try_touch_runtime_thread(&self, thread_id: &str) -> Result<(), OpError> {
+        let failed = |error: rusqlite::Error| OpError::err(error.to_string());
         let conn = self.lock();
         let runtime = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         let RuntimeEpoch::Armed(epoch) = runtime.owner else {
@@ -591,25 +624,25 @@ impl EmbeddedDb {
         };
         let mut query = conn.prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM thread_runtime_epoch_touches WHERE thread_id=? AND epoch=?)"
-        ).map_err(|e| e.to_string())?;
+        ).map_err(failed)?;
         let touched = query
             .query_row(rusqlite::params![thread_id, epoch], |row| {
                 row.get::<_, bool>(0)
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(failed)?;
         if !touched {
             let previous_busy: i64 = conn
                 .pragma_query_value(None, "busy_timeout", |row| row.get(0))
-                .map_err(|e| e.to_string())?;
+                .map_err(failed)?;
             conn.busy_timeout(std::time::Duration::from_millis(250))
-                .map_err(|e| e.to_string())?;
+                .map_err(failed)?;
             let result = runtime.owner.touch(
                 &conn,
                 &json!({"currentEpoch":epoch, "threadIds":[thread_id]}),
             );
             conn.busy_timeout(std::time::Duration::from_millis(previous_busy.max(0) as u64))
-                .map_err(|e| e.to_string())?;
-            result.map_err(|e| e.message)?;
+                .map_err(failed)?;
+            result?;
         }
         Ok(())
     }
@@ -2314,49 +2347,75 @@ impl EmbeddedDb {
         if thread_id.trim().is_empty() {
             return Err("thread id must be a non-empty string".to_owned());
         }
-        let conn = self.lock();
-        let applied = (|| {
-            let (exists, gap) = conn
+        let usage_times = runtime_usage::usage_times(events, crate::auth::now_ms());
+        let mut delays = RUNTIME_WRITE_RETRY_DELAYS_MS.iter();
+        let mut conn = self.lock();
+        let applied = loop {
+            let mut passing = false;
+            let applied = (|| {
+                let (exists, gap) = conn
                 .prepare_cached("SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1), EXISTS(SELECT 1 FROM thread_runtime_gaps WHERE thread_id=?1)")
                 .and_then(|mut q| q.query_row([thread_id], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?))))
                 .map_err(|e| e.to_string())?;
-            if !exists {
-                return Ok(false);
-            }
-            // A pending gap already fences this batch. Persist both counts
-            // together below instead of taking two write transactions.
-            if gap
-                || self
-                    .runtime
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pending
-                    .contains_key(thread_id)
+                if !exists {
+                    return Ok(false);
+                }
+                // A pending gap already fences this batch. Persist both counts
+                // together below instead of taking two write transactions.
+                if gap
+                    || self
+                        .runtime
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pending
+                        .contains_key(thread_id)
+                {
+                    return Err("unacknowledged runtime history gap".to_owned());
+                }
+                let result = execute_op(
+                    &conn,
+                    "apply_thread_runtime_events",
+                    &json!({
+                        "threadId": thread_id,
+                        "events": events,
+                        "usageTimes": &usage_times,
+                    }),
+                )
+                .map_err(|error| {
+                    passing = passing_write_failure(&error.code);
+                    error.message
+                })?;
+                if result["outcome"] != "committed" {
+                    passing = result
+                        .pointer("/error/code")
+                        .and_then(Value::as_str)
+                        .is_some_and(passing_write_failure);
+                    return Err(result
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("runtime event batch failed")
+                        .to_owned());
+                }
+                if result["usageFailed"] == true {
+                    eprintln!("poracode-hostd: usage statistics were not recorded for one batch");
+                }
+                Ok(true)
+            })();
+            // Nothing was saved only if no transaction is left open.
+            if applied.is_err()
+                && passing
+                && conn.is_autocommit()
+                && let Some(delay) = delays.next()
             {
-                return Err("unacknowledged runtime history gap".to_owned());
+                // Release readers while waiting. The publisher still holds its
+                // admission lock, so later events cannot overtake this batch.
+                drop(conn);
+                std::thread::sleep(std::time::Duration::from_millis(*delay));
+                conn = self.lock();
+                continue;
             }
-            let result = execute_op(
-                &conn,
-                "apply_thread_runtime_events",
-                &json!({
-                    "threadId": thread_id,
-                    "events": events,
-                    "usageTimes": runtime_usage::usage_times(events, crate::auth::now_ms()),
-                }),
-            )
-            .map_err(|error| error.message)?;
-            if result["outcome"] != "committed" {
-                return Err(result
-                    .pointer("/error/message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("runtime event batch failed")
-                    .to_owned());
-            }
-            if result["usageFailed"] == true {
-                eprintln!("poracode-hostd: usage statistics were not recorded for one batch");
-            }
-            Ok(true)
-        })();
+            break applied;
+        };
         match applied {
             Ok(false) => return Ok(None),
             Ok(true) => {}

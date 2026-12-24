@@ -60,7 +60,7 @@ fn redact_value(found: &Captures<'_>) -> String {
 
 /// One line that is safe to show or log: secrets and URLs removed, whitespace
 /// collapsed, and the length capped.
-pub(super) fn redact_git_error(raw: &str) -> String {
+pub(crate) fn redact_git_error(raw: &str) -> String {
     // Without its rules nothing can be vouched for.
     let Some(rules) = RULES.as_ref() else {
         return "<redacted>".to_owned();

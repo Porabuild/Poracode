@@ -53,7 +53,7 @@ pub(super) fn gh_host(host: &str) -> Result<String, String> {
     Url::parse(&normalized)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
-        .ok_or_else(|| "Invalid forge host URL".to_owned())
+        .ok_or_else(|| "Source host must be an HTTPS URL without credentials.".to_owned())
 }
 
 /// The variables that make `gh` use `token` on `host`.

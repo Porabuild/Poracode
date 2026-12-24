@@ -90,6 +90,8 @@ impl Project<'_> {
     pub(super) fn refresh_pulls(&self, work: &Work) {
         let log = |result: Result<(), String>| {
             if let Err(error) = result {
+                // A forge command's text can name the remote it was asked about.
+                let error = redact_git_error(&error);
                 eprintln!("poracode-hostd: pull request read failed: {error}");
             }
         };

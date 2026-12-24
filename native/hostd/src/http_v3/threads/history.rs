@@ -743,7 +743,12 @@ pub(super) fn history_thread_fields(
         && runtime["agentKind"] == thread["agentKind"]
         && let Some(row) = thread.as_object_mut()
     {
-        for key in ["status", "attention", "errorMessage"] {
+        for key in [
+            "status",
+            "attention",
+            "errorMessage",
+            "sessionConfigOptions",
+        ] {
             if let Some(value) = runtime.get(key) {
                 row.insert(key.to_owned(), value.clone());
             } else {

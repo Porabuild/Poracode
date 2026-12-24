@@ -16,8 +16,8 @@ use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::detection::acp_probe::{AcpProbeOptions, probe_acp_capabilities};
 use crate::native_supervisor::detection::binary::{
-    any_env_nonempty, build_probe_command, parse_semver_triplet, run_command_with_timeout,
-    spawn_interactive_probe, user_home_dir,
+    any_env_nonempty, build_probe_command, empty_probe_dir, parse_semver_triplet,
+    run_command_with_timeout, spawn_interactive_probe, user_home_dir,
 };
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, base_cap_json, build_context_size_capabilities,
@@ -368,7 +368,7 @@ fn probe_muse_msp(bin: &Path, env: &BTreeMap<String, String>) -> Option<MuseMspP
         bin,
         &["serve", "--no-session-log", "--trust-workspace"],
         env,
-        None,
+        empty_probe_dir().as_deref(),
     );
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())

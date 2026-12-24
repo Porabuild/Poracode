@@ -8,8 +8,8 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::{
-    claude_account, codex_account, deepseek_model_providers, fx_account, gemini_account,
-    kimi_account, opencode_account, opencode_packages,
+    claude_account, codex_account, deepseek_model_providers, devin_profile, fx_account,
+    gemini_account, kimi_account, opencode_account, opencode_packages,
 };
 use crate::native_supervisor::agent_cli::AgentTarget;
 use crate::native_supervisor::detection::providers::ConfiguredAgentInstance;
@@ -51,6 +51,9 @@ pub(crate) struct SignInSupport {
     /// without one are refused: running against the base account would change
     /// the wrong sign-in.
     pub(crate) profile_env: Option<ProfileEnv>,
+    /// As `profile_env`, for a provider whose profile account depends on the
+    /// saved settings.
+    pub(crate) settings_env: Option<SettingsEnv>,
 }
 
 #[derive(Clone, Copy)]
@@ -72,6 +75,9 @@ pub(crate) struct ProfileContext<'a> {
 pub(crate) type ProfileEnv =
     fn(profile: &ProfileContext<'_>) -> Result<BTreeMap<String, String>, String>;
 
+pub(crate) type SettingsEnv =
+    fn(profile: &ProfileContext<'_>, settings: &Value) -> Result<BTreeMap<String, String>, String>;
+
 const fn sign_in(
     kind: &'static str,
     acp: Option<&'static [&'static str]>,
@@ -82,6 +88,7 @@ const fn sign_in(
         acp,
         logout,
         profile_env: None,
+        settings_env: None,
     }
 }
 
@@ -95,11 +102,14 @@ const SIGN_IN: &[SignInSupport] = &[
         ..sign_in("codex", None, Logout::Command(&["logout"]))
     },
     sign_in("copilot", Some(&["--acp", "--stdio"]), Logout::Acp),
-    sign_in(
-        "devin",
-        Some(&["acp"]),
-        Logout::Command(&["auth", "logout"]),
-    ),
+    SignInSupport {
+        settings_env: Some(devin_profile::sign_in_env),
+        ..sign_in(
+            "devin",
+            Some(&["acp"]),
+            Logout::Command(&["auth", "logout"]),
+        )
+    },
     sign_in(
         "factory",
         Some(&["exec", "--output-format", "acp"]),

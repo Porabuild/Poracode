@@ -278,3 +278,35 @@ fn a_cli_that_draws_progress_only_for_known_terminals_is_told_it_runs_in_one() {
     let recorded = cli.args();
     assert!(recorded.contains("term=iTerm.app"), "{recorded}");
 }
+
+impl Terminal {
+    /// The CLI's first hook event, saying a turn is running.
+    fn hooked(&self) {
+        let body = json!({"protocolVersion": 1, "agentKind": "copilot", "pluginVersion": "1.0.3",
+            "threadId": "t", "ts": 1_700_000_000_123u64, "intent": "session.turn_started"});
+        self.h
+            .service
+            .accept_hook_event(body.to_string().as_bytes())
+            .expect("accept hook");
+    }
+}
+
+#[test]
+fn a_cli_whose_hooks_never_end_a_turn_still_ends_it_on_screen() {
+    let terminal = Terminal::start("copilot");
+    terminal.hooked();
+    assert_eq!(terminal.status(), ThreadStatus::Working);
+    terminal.matched("idle", "? for shortcuts");
+    assert!(terminal.wait_for(ThreadStatus::Idle, Duration::from_secs(5)));
+    terminal.matched("needs_approval", "Permission request (shell)");
+    assert!(terminal.wait_for(ThreadStatus::NeedsApproval, Duration::from_secs(5)));
+}
+
+#[test]
+fn hooks_that_tell_the_whole_turn_are_believed_over_the_screen() {
+    let terminal = Terminal::start("qwen");
+    terminal.hooked();
+    terminal.matched("idle", "? for shortcuts");
+    let silence = silence_of("qwen").expect("fallback");
+    assert!(!terminal.wait_for(ThreadStatus::Idle, silence + Duration::from_secs(1)));
+}

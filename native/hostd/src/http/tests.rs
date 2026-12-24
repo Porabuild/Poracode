@@ -1578,6 +1578,61 @@ fn only_a_settings_write_may_carry_a_large_settings_body() {
 }
 
 #[test]
+fn a_proxied_upload_gets_the_childs_cap_after_the_parent_is_authenticated() {
+    let limit = |path: &str| large_body_limit(format!("POST {path} HTTP/1.1\r\n\r\n").as_bytes());
+    let proxy = "/api/environments/env-1/proxy";
+    for path in [
+        "/api/files/attachment?threadId=t",
+        "/api/files/attachment-uploads/u1/chunk",
+        "/api/thread-transfers/x1/package",
+    ] {
+        assert_eq!(
+            limit(&format!("{proxy}{path}")),
+            Some(crate::attachments::MAX_UPLOAD_BODY_BYTES),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        limit(&format!("{proxy}/api/settings")),
+        Some(crate::settings_authority::MAX_SETTINGS_TRANSACTION_BYTES)
+    );
+    assert_eq!(limit(&format!("{proxy}/api/git/call")), None);
+    assert_eq!(limit(&format!("{proxy}/../api/files/attachment")), None);
+
+    let (state, auth, access) = state_with_auth();
+    let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+    let reader = auth
+        .exchange_pairing(&pairing, Some(&["session:read".to_owned()]), None)
+        .expect("exchange");
+    let reader = reader["accessToken"].as_str().expect("access");
+    let answer = |headers: &str| {
+        let head = format!(
+            "POST {proxy}/api/files/attachment HTTP/1.1\r\nHost: localhost\r\n{headers}Content-Length: {}\r\n\r\n",
+            2 * MAX_BODY_BYTES
+        );
+        admit_large_body(head.as_bytes(), &state).map_err(|response| response.status)
+    };
+    assert_eq!(answer(""), Err(401));
+    // The child's bearer does not admit a body on the parent.
+    assert_eq!(
+        answer(&format!("Authorization: Bearer {access}\r\n")),
+        Err(401)
+    );
+    assert_eq!(
+        answer(&format!(
+            "X-Poracode-Environment-Authorization: Bearer {reader}\r\n"
+        )),
+        Err(403)
+    );
+    assert_eq!(
+        answer(&format!(
+            "X-Poracode-Environment-Authorization: Bearer {access}\r\nAuthorization: Bearer child\r\n"
+        )),
+        Ok(())
+    );
+}
+
+#[test]
 fn a_large_body_is_not_read_before_its_sender_is_authenticated() {
     let (state, auth, access) = state_with_auth();
     let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
@@ -3125,4 +3180,43 @@ fn a_media_stream_ends_with_its_grant() {
     assert_eq!(guarded_download(u64::MAX, |_| {}), 8 * 1024 * 1024);
     assert!(guarded_download(u64::MAX, |lifetime| lifetime.revoke()) < 8 * 1024 * 1024);
     assert_eq!(guarded_download(0, |_| {}), 0);
+}
+
+#[test]
+fn one_client_cannot_hold_every_socket_or_request_slot() {
+    let (state, auth, access) = state_with_auth();
+    let upgrade = || {
+        let (ticket, _) = auth.issue_ws_ticket(&access).expect("ticket");
+        dispatch_ws(&state, &ws_request(&ticket, &[]))
+    };
+    let mut held: Vec<_> = (0..principal::MAX_SOCKETS_PER_PRINCIPAL)
+        .map(|_| upgrade())
+        .collect();
+    assert!(
+        held.iter()
+            .all(|upgrade| matches!(upgrade, Dispatch::Upgrade { .. }))
+    );
+    assert!(matches!(upgrade(), Dispatch::Respond(response) if response.status == 429));
+    held.pop();
+    assert!(matches!(upgrade(), Dispatch::Upgrade { .. }));
+
+    // Requests still running for this client fill its share.
+    let mut running = Vec::new();
+    while let Ok(Some(lease)) =
+        principal::admit(&v1_request("GET", "/api/projects", &access), &state)
+    {
+        running.push(lease);
+        assert!(running.len() < 200);
+    }
+    let status = |request: &Request| match dispatch(request, loopback_peer(), &state) {
+        Dispatch::Respond(response) => response.status,
+        _ => 0,
+    };
+    assert_eq!(status(&v1_request("GET", "/api/projects", &access)), 429);
+    assert_ne!(
+        status(&v1_request("POST", "/api/threads/t1/interrupt", &access)),
+        429
+    );
+    drop(running);
+    assert_ne!(status(&v1_request("GET", "/api/projects", &access)), 429);
 }

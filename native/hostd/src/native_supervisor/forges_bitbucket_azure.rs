@@ -18,8 +18,10 @@ use super::binary_exec;
 use super::forges::merge_readiness;
 use super::forges::{
     ForgeKind, ForgeService, Invocation, Place, ResolvedRepo, RunError, map_pr_state,
-    resolve_binary, url_encode,
+    resolve_binary, unsupported, url_encode,
 };
+
+mod timeline;
 
 const AZURE_RESOURCE_ID: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 const AZURE_API_VERSION: &str = "7.1";
@@ -131,6 +133,49 @@ fn bitbucket_author(raw: &Value) -> Value {
         obj.insert("avatarUrl".into(), json!(avatar));
     }
     Value::Object(obj)
+}
+
+/// The threads a client shows, without system notices or deleted comments.
+fn azure_threads(rows: &[Value]) -> Vec<Value> {
+    rows.iter()
+        .filter(|t| t["isDeleted"].as_bool() != Some(true))
+        .map(|t| {
+            let tid = t["id"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .or_else(|| t["id"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let status = t["status"].as_str().unwrap_or("");
+            let resolved = matches!(status, "fixed" | "wontFix" | "closed" | "byDesign");
+            let ctx = &t["threadContext"];
+            let comments: Vec<Value> = t["comments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| {
+                    c["isDeleted"].as_bool() != Some(true)
+                        && c["commentType"].as_str() != Some("system")
+                })
+                .map(|c| azure_comment_json(c, &tid))
+                .collect();
+            let mut obj = Map::new();
+            obj.insert("id".into(), json!(tid));
+            obj.insert("isResolved".into(), json!(resolved));
+            obj.insert("isOutdated".into(), json!(false));
+            if let Some(p) = ctx["filePath"].as_str().filter(|s| !s.is_empty()) {
+                obj.insert("path".into(), json!(p.trim_start_matches('/')));
+            }
+            if let Some(line) = ctx["rightFileStart"]["line"].as_u64().filter(|n| *n > 0) {
+                obj.insert("line".into(), json!(line));
+                obj.insert("side".into(), json!("RIGHT"));
+            } else if let Some(line) = ctx["leftFileStart"]["line"].as_u64().filter(|n| *n > 0) {
+                obj.insert("line".into(), json!(line));
+                obj.insert("side".into(), json!("LEFT"));
+            }
+            obj.insert("comments".into(), Value::Array(comments));
+            Value::Object(obj)
+        })
+        .collect()
 }
 
 fn bitbucket_is_user(raw: &Value, login: Option<&str>) -> bool {
@@ -1263,49 +1308,7 @@ pub(super) fn get_pr_review_threads(
                 &format!("{repo_prefix}/pullRequests/{pr_number}/threads"),
                 &[],
             );
-            let threads: Vec<Value> = svc
-                .http_list(repo, &url, Some("value"))?
-                .iter()
-                .filter(|t| t["isDeleted"].as_bool() != Some(true))
-                .map(|t| {
-                    let tid = t["id"]
-                        .as_u64()
-                        .map(|n| n.to_string())
-                        .or_else(|| t["id"].as_str().map(str::to_owned))
-                        .unwrap_or_default();
-                    let status = t["status"].as_str().unwrap_or("");
-                    let resolved = matches!(status, "fixed" | "wontFix" | "closed" | "byDesign");
-                    let ctx = &t["threadContext"];
-                    let comments: Vec<Value> = t["comments"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|c| {
-                            c["isDeleted"].as_bool() != Some(true)
-                                && c["commentType"].as_str() != Some("system")
-                        })
-                        .map(|c| azure_comment_json(c, &tid))
-                        .collect();
-                    let mut obj = Map::new();
-                    obj.insert("id".into(), json!(tid));
-                    obj.insert("isResolved".into(), json!(resolved));
-                    obj.insert("isOutdated".into(), json!(false));
-                    if let Some(p) = ctx["filePath"].as_str().filter(|s| !s.is_empty()) {
-                        obj.insert("path".into(), json!(p.trim_start_matches('/')));
-                    }
-                    if let Some(line) = ctx["rightFileStart"]["line"].as_u64().filter(|n| *n > 0) {
-                        obj.insert("line".into(), json!(line));
-                        obj.insert("side".into(), json!("RIGHT"));
-                    } else if let Some(line) =
-                        ctx["leftFileStart"]["line"].as_u64().filter(|n| *n > 0)
-                    {
-                        obj.insert("line".into(), json!(line));
-                        obj.insert("side".into(), json!("LEFT"));
-                    }
-                    obj.insert("comments".into(), Value::Array(comments));
-                    Value::Object(obj)
-                })
-                .collect();
+            let threads = azure_threads(&svc.http_list(repo, &url, Some("value"))?);
             let comments: Vec<Value> = threads
                 .iter()
                 .filter_map(|t| t["comments"].as_array())
@@ -1344,6 +1347,10 @@ pub(super) fn get_pr_details(
                 .and_then(|v| v["files"].as_array().cloned())
                 .unwrap_or_default();
             let checks = get_pr_checks_for_pr(svc, repo, pr_number).unwrap_or_default();
+            // Optional and bounded: the newest entries hold the latest changes.
+            let activity = svc
+                .http_first_pages(repo, &format!("{base}/activity?pagelen=50"), "values", 3)
+                .ok();
             let commits: Vec<Value> = commit_rows
                 .iter()
                 .map(|c| {
@@ -1451,7 +1458,7 @@ pub(super) fn get_pr_details(
                 pr_obj.insert("checksStatus".into(), json!(cs));
             }
 
-            Ok(json!({
+            let mut reply = json!({
                 "pr": pr,
                 "details": {
                     "source": pr["source"],
@@ -1471,7 +1478,11 @@ pub(super) fn get_pr_details(
                     "checks": checks,
                     "requestedReviewers": requested_reviewers,
                 }
-            }))
+            });
+            if let Some(activity) = activity {
+                reply["details"]["timeline"] = json!(timeline::bitbucket(&r, &activity));
+            }
+            Ok(reply)
         }
         ForgeKind::AzureDevOps => {
             let (_, _, _, repo_prefix) = azure_project_and_repo(repo)?;
@@ -1512,12 +1523,19 @@ pub(super) fn get_pr_details(
                     })
                 })
                 .collect();
-            let threads_val = get_pr_review_threads(svc, repo, pr_number)
-                .unwrap_or_else(|_| json!({ "threads": [] }));
-            let top_comments: Vec<Value> = threads_val["threads"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let thread_rows = svc
+                .http_list(
+                    repo,
+                    &azure_url(
+                        &root,
+                        &format!("{repo_prefix}/pullRequests/{pr_number}/threads"),
+                        &[],
+                    ),
+                    Some("value"),
+                )
+                .unwrap_or_default();
+            let top_comments: Vec<Value> = azure_threads(&thread_rows)
+                .iter()
                 .filter(|t| t["path"].is_null())
                 .filter_map(|t| t["comments"].as_array())
                 .flatten()
@@ -1597,6 +1615,7 @@ pub(super) fn get_pr_details(
             details.insert("comments".into(), Value::Array(top_comments));
             details.insert("reviews".into(), Value::Array(reviews));
             details.insert("checks".into(), Value::Array(checks));
+            details.insert("timeline".into(), json!(timeline::azure(&r, &thread_rows)));
             if let Some(l) = labels {
                 details.insert("labels".into(), Value::Array(l));
             }
@@ -1761,10 +1780,7 @@ pub(super) fn edit_pr_comment(
     expected_body: Option<&str>,
 ) -> Result<Value, String> {
     if repo.forge != ForgeKind::Bitbucket {
-        return Err(format!(
-            "Comment editing is not supported for {}",
-            repo.forge.as_str()
-        ));
+        return Err(unsupported(repo));
     }
     let root = svc.api_root(repo);
     let url = format!(
@@ -1919,7 +1935,7 @@ pub(super) fn submit_pr_review_draft(
             })();
             inline_res.map_err(|err| {
                 if wrote {
-                    format!("Draft review partially submitted before failure: {err}")
+                    "Some line comments were posted, but the review did not finish. Refresh before submitting again.".to_owned()
                 } else {
                     err
                 }
@@ -1967,7 +1983,7 @@ pub(super) fn submit_pr_review_draft(
             })();
             draft_res.map_err(|err| {
                 if wrote {
-                    format!("Draft review partially submitted before failure: {err}")
+                    "Some line comments were posted, but the review did not finish. Refresh before submitting again.".to_owned()
                 } else {
                     err
                 }
@@ -1987,16 +2003,13 @@ pub(super) fn merge_pr(
     admin: bool,
 ) -> Result<Value, String> {
     if admin {
-        return Err(format!(
-            "Admin merge is not supported for {}",
-            repo.forge.as_str()
-        ));
+        return Err(unsupported(repo));
     }
     let root = svc.api_root(repo);
     match repo.forge {
         ForgeKind::Bitbucket => {
             if expected_head.is_some() {
-                return Err("Expected head SHA check is not supported for bitbucket".to_owned());
+                return Err(unsupported(repo));
             }
             let strategy = match method {
                 "merge" => "merge_commit",
@@ -2066,7 +2079,7 @@ pub(super) fn set_pr_state(
     let root = svc.api_root(repo);
     match repo.forge {
         ForgeKind::Bitbucket => match target_state {
-            "open" => Err("Reopening pull requests is not supported for bitbucket".to_owned()),
+            "open" => Err(unsupported(repo)),
             "closed" => {
                 let url = format!(
                     "{}/decline",
@@ -2113,10 +2126,7 @@ pub(super) fn list_pr_label_candidates(
     repo: &ResolvedRepo,
 ) -> Result<Value, String> {
     if repo.forge != ForgeKind::AzureDevOps {
-        return Err(format!(
-            "Labels are not supported for {}",
-            repo.forge.as_str()
-        ));
+        return Err(unsupported(repo));
     }
     let root = svc.api_root(repo);
     let (enc_project, _, _, _) = azure_project_and_repo(repo)?;
@@ -2146,10 +2156,7 @@ pub(super) fn set_pr_labels(
     net_remove: &[String],
 ) -> Result<Value, String> {
     if repo.forge != ForgeKind::AzureDevOps {
-        return Err(format!(
-            "Labels are not supported for {}",
-            repo.forge.as_str()
-        ));
+        return Err(unsupported(repo));
     }
     let root = svc.api_root(repo);
     let (_, _, _, repo_prefix) = azure_project_and_repo(repo)?;
@@ -2344,7 +2351,7 @@ pub(super) fn request_pr_reviewers(
     match repo.forge {
         ForgeKind::Bitbucket => {
             if net_add.iter().any(|(_, t)| *t) || net_remove.iter().any(|(_, t)| *t) {
-                return Err("Team reviewer requests are not supported for bitbucket".to_owned());
+                return Err(unsupported(repo));
             }
             let pr_url = bitbucket_pr_base(&root, repo, Some(pr_number));
             let pr = svc.http_json(repo, "GET", &pr_url, None)?;
@@ -2425,7 +2432,7 @@ pub(super) fn get_pr_commit_diff(
                 .collect();
             if matches.len() != 1 {
                 return Err(
-                    "Commit does not uniquely match a commit in this pull request".to_owned(),
+                    "That commit is not part of this pull request. Refresh and choose a commit from its history.".to_owned(),
                 );
             }
             let diff_url = format!(

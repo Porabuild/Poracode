@@ -26,6 +26,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         rules: STATUS,
         osc: Some(osc_status),
         announce_iterm2: true,
+        // No Copilot hook ends a turn, so the terminal has to.
+        heeded_when_hooked: |_| true,
         ..TerminalStatus::NONE
     },
     takes_hooks: false,

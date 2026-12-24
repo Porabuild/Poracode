@@ -69,6 +69,7 @@ mod launch;
 mod launch_instructions;
 mod launch_mcp;
 mod launch_profile;
+pub(crate) use launch_profile::effective_agent_settings;
 pub(crate) use launch_profile::managed_profile_home;
 mod profile_resolve;
 mod provider_sink;
@@ -305,6 +306,8 @@ struct LiveThreadSession {
     handoff_note: Option<String>,
     mcp_title: Option<String>,
     launch_instructions: Option<launch_instructions::LaunchInstructions>,
+    /// The latest turn that carried `launch_instructions`.
+    launch_instructions_turn: Option<String>,
     computer_use_access: Option<ComputerUseSessionAccess>,
     app_controls_access: Option<AppControlsSessionAccess>,
     crossagent_access: Option<CrossagentSessionAccess>,
@@ -631,6 +634,8 @@ struct ThreadSessionInner {
     runtime_routing: Mutex<()>,
     /// Threads already counted as new in this process.
     started_threads: Mutex<HashSet<String>>,
+    /// The crew each thread's lead was last told of.
+    crew_briefs: super::crossagent_crew::brief::CrewBriefs,
     runtime: Arc<runtime_events::RuntimePublisher>,
     backend: Arc<dyn ProviderBackend>,
     mcp: Mutex<Option<Arc<super::mcp::McpService>>>,
@@ -781,6 +786,7 @@ impl ThreadSessionService {
         backend: Arc<dyn ProviderBackend>,
     ) -> Self {
         let inner = Arc::new(ThreadSessionInner {
+            crew_briefs: Default::default(),
             runtime_routing: Mutex::new(()),
             started_threads: Mutex::new(HashSet::new()),
             runtime: runtime_events::RuntimePublisher::new(db.clone(), events.clone()),
@@ -1218,6 +1224,22 @@ impl ThreadSessionService {
             .sessions
             .get(thread_id)
             .map(LiveThreadSession::snapshot_json)
+    }
+
+    /// The option pickers each live session offers. The database does not
+    /// store them, so snapshot rows take them from here.
+    pub(crate) fn session_config_entries(&self) -> Map<String, Value> {
+        lock_unpoisoned(&self.inner.state)
+            .sessions
+            .values()
+            .filter_map(|session| {
+                let options = session.session_config_options.as_ref()?;
+                Some((
+                    session.thread_id.clone(),
+                    json!({ "agentKind": session.agent_kind, "options": options }),
+                ))
+            })
+            .collect()
     }
 
     fn get_thread_snapshots(&self) -> Value {

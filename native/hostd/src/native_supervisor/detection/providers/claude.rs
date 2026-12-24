@@ -9,7 +9,8 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::detection::binary::{
-    build_probe_command, parse_semver_triplet, run_command_with_timeout, spawn_interactive_probe,
+    build_probe_command, empty_probe_dir, parse_semver_triplet, run_command_with_timeout,
+    spawn_interactive_probe,
 };
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, capitalize_word, make_model_option,
@@ -414,6 +415,9 @@ pub fn claude_base_capabilities(version: Option<&str>) -> ProbedCapabilities {
         auto_approval: Some(json!({ "approvalPolicy": "auto" })),
         mcp_scope: Some(json!({ "terminal": "launch", "gui": "always" })),
         utility_rank: Some(20),
+        // `claude -p` answers a prompt with no tools, which is what a judge of
+        // an AI stop condition needs.
+        supports_text_only_one_shot: Some(true),
         setting_defs: Some(claude_setting_defs()),
         ..ProbedCapabilities::default()
     }
@@ -705,7 +709,7 @@ fn probe_claude_stream_init(bin: &Path, env: &BTreeMap<String, String>) -> Optio
         "--verbose",
         "--no-session-persistence",
     ];
-    let mut cmd = build_probe_command(bin, &args, env, None);
+    let mut cmd = build_probe_command(bin, &args, env, empty_probe_dir().as_deref());
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -804,6 +808,12 @@ pub fn probe_claude(
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_can_judge_with_a_text_only_run() {
+        let caps = claude_base_capabilities(None);
+        assert_eq!(caps.supports_text_only_one_shot, Some(true));
+    }
 
     #[test]
     fn formats_and_sorts_dynamic_claude_sdk_models() {

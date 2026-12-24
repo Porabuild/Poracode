@@ -430,9 +430,11 @@ fn workflow_get_run_and_agent_chat_parse_manifest_and_jsonl() {
         )
         .expect("workflowAgentChat");
     let events = chat_res["events"].as_array().unwrap();
-    assert_eq!(events.len(), 4);
+    assert_eq!(events.len(), 5);
     assert_eq!(events[0]["itemType"], "user_message");
     assert_eq!(events[2]["itemType"], "assistant_message");
+    assert_eq!(events[3]["stream"], "assistant_text");
+    assert_eq!(events[3]["delta"], "Looks good.");
 }
 
 #[test]

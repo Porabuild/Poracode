@@ -1,9 +1,12 @@
 //! OpenCode server sessions.
 
 use super::one_shot::ServerRun;
+use super::opencode_jobs::{self, OpenCodeJobControl, OpenCodeJobs};
+use super::opencode_stream::{self, Delivered, OpenCodeEventFeed, Repair};
 use super::*;
 use crate::host_admin::redact_diagnostic_line;
 use crate::native_supervisor::detection::capabilities::strip_ansi;
+use crate::native_supervisor::detection::providers::opencode::{OpenCodeApi, legacy};
 
 use super::acp_content::{file_uri, is_windows_absolute, mime_for};
 
@@ -251,6 +254,8 @@ pub(super) struct OpenCodeSessionHandle {
     pub(super) context: Arc<OpenCodeContext>,
     pub(super) transcript: Arc<Mutex<OpenCodeTranscript>>,
     pub(super) pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
+    /// Absent when the server's address cannot take the password.
+    pub(super) jobs: Option<Arc<OpenCodeJobControl>>,
     pub(super) sse_thread: Mutex<Option<JoinHandle<()>>>,
     pub(super) stdout_thread: Mutex<Option<JoinHandle<()>>>,
     pub(super) closed: AtomicBool,
@@ -419,6 +424,23 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             return Err(err.to_string());
         }
         Ok(())
+    }
+
+    fn session_actions(&self) -> Vec<Value> {
+        if self.jobs.is_none() || self.closed.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        vec![
+            json!({ "id": opencode_jobs::STOP_ACTION }),
+            json!({ "id": opencode_jobs::OUTPUT_ACTION }),
+        ]
+    }
+
+    fn invoke_session_action(&self, action_id: &str, payload: &Value) -> Result<Value, String> {
+        match &self.jobs {
+            Some(jobs) if !self.closed.load(Ordering::Acquire) => jobs.invoke(action_id, payload),
+            _ => Err(format!("Unknown session action: {action_id}")),
+        }
     }
 
     fn control_goal(&self, action: &str, objective: Option<&str>) -> Option<Result<(), String>> {
@@ -753,6 +775,8 @@ pub(super) struct OpenCodeServerProcess {
     pub(super) url: String,
     pub(super) address: SocketAddr,
     pub(super) password: Option<String>,
+    /// Set once the process's output ends.
+    pub(super) exited: Arc<AtomicBool>,
 }
 
 /// Start `command args` in the thread's OpenCode scope and wait until it reports
@@ -767,6 +791,8 @@ pub(super) fn spawn_opencode_server(
     let (reader, writer) = pipe.split();
 
     let (ready_tx, ready_rx) = mpsc::channel::<OpenCodeReadyLine>();
+    let exited = Arc::new(AtomicBool::new(false));
+    let output_ended = Arc::clone(&exited);
     let stdout_thread = thread::Builder::new()
         .name(format!("provider-opencode-stdout-{}", config.thread_id))
         .spawn(move || {
@@ -817,6 +843,7 @@ pub(super) fn spawn_opencode_server(
                     }
                 }
             }
+            output_ended.store(true, Ordering::Release);
         })
         .map_err(|err| {
             let _ = writer.close();
@@ -866,6 +893,7 @@ pub(super) fn spawn_opencode_server(
         url,
         address,
         password: ready_password,
+        exited,
     })
 }
 
@@ -991,31 +1019,53 @@ pub(super) fn open_opencode_session(
         .clone()
         .unwrap_or_else(opencode_serve_args);
 
+    let (server, client, sse_client, sse_stream, session) =
+        legacy::attach_where_saved(&config.env, |env| {
+            let mut launch = config.clone();
+            launch.env.clone_from(env);
+            let server = spawn_opencode_server(execd, &launch, command, args.clone())?;
+            let client = opencode_client(server.address, server.password.as_deref());
+            let sse_client = opencode_client(server.address, server.password.as_deref())
+                .with_timeout(OPENCODE_SSE_TIMEOUT);
+            let opened = (|| -> Result<_, legacy::AttachError> {
+                // The thread is in the earlier database: no sign-out may be
+                // pending there when it is used.
+                if *env != config.env && config.wsl.is_none() {
+                    let password = server.password.as_deref().unwrap_or_default();
+                    let api = OpenCodeApi::new(&server.url, password)
+                        .ok_or_else(|| "The OpenCode server is not on this machine.".to_owned())?;
+                    legacy::finish_sign_outs(Path::new(command), env, &api)?;
+                }
+                let stream = sse_client
+                    .subscribe_events()
+                    .map_err(|err| format!("failed to subscribe to OpenCode SSE stream: {err}"))?;
+                let session = match config.resume_session_id.as_deref() {
+                    Some(sid) => client.get_session(sid).map_err(|err| legacy::AttachError {
+                        missing_session: legacy::is_missing_session(&err, sid),
+                        message: err.to_string(),
+                    })?,
+                    None => client
+                        .create_session(&OpenCodeCreateSession::new().with_directory(&config.cwd))
+                        .map_err(|err| err.to_string())?,
+                };
+                Ok((stream, session))
+            })();
+            match opened {
+                Ok((stream, session)) => Ok((server, client, sse_client, stream, session)),
+                Err(error) => {
+                    let _ = server.writer.close();
+                    Err(error)
+                }
+            }
+        })?;
     let OpenCodeServerProcess {
         writer,
         stdout_thread,
+        url,
         address: addr,
         password: ready_password,
-        ..
-    } = spawn_opencode_server(execd, config, command, args)?;
-
-    let client = opencode_client(addr, ready_password.as_deref());
-    let sse_client =
-        opencode_client(addr, ready_password.as_deref()).with_timeout(OPENCODE_SSE_TIMEOUT);
-
-    let mut sse_stream = sse_client.subscribe_events().map_err(|err| {
-        let _ = writer.close();
-        format!("failed to subscribe to OpenCode SSE stream: {err}")
-    })?;
-
-    let session = match config.resume_session_id.as_deref() {
-        Some(sid) => client.get_session(sid),
-        None => client.create_session(&OpenCodeCreateSession::new().with_directory(&config.cwd)),
-    }
-    .map_err(|err| {
-        let _ = writer.close();
-        err.to_string()
-    })?;
+        exited: server_exited,
+    } = server;
 
     let session_agent = session.raw["agent"].as_str().map(str::to_owned);
     let opencode_session_id = session.id;
@@ -1084,6 +1134,35 @@ pub(super) fn open_opencode_session(
     )));
     let sse_transcript = Arc::clone(&transcript);
     let sse_exited = Arc::clone(&exited_emitted);
+    let jobs = Arc::new(Mutex::new(OpenCodeJobs::new(&config.thread_id)));
+    let sse_jobs = Arc::clone(&jobs);
+    let job_control =
+        OpenCodeApi::new(&url, ready_password.as_deref().unwrap_or_default()).map(|api| {
+            Arc::new(OpenCodeJobControl {
+                api: Arc::new(api),
+                session_id: opencode_session_id.clone(),
+                cwd: config.cwd.clone(),
+                jobs,
+                sink: Arc::clone(&sink),
+            })
+        });
+    let mut feed = OpenCodeEventFeed {
+        client: sse_client,
+        stream: sse_stream,
+        session: opencode_session_id.clone(),
+        delivered: Delivered::default(),
+        queued: VecDeque::new(),
+        repair: opencode_repair(OpenCodeRepair {
+            control: job_control.clone(),
+            thread_id: config.thread_id.clone(),
+            turn: Arc::clone(&active_turn_id),
+            requests: Arc::clone(&pending_requests),
+            children: Arc::clone(&children),
+            sink: Arc::clone(&sink),
+        }),
+        stopped: Arc::clone(&goal_stopped),
+        server_exited,
+    };
 
     let sse_thread = thread::Builder::new()
         .name(format!("provider-opencode-sse-{}", config.thread_id))
@@ -1111,12 +1190,11 @@ pub(super) fn open_opencode_session(
                 });
             let mut active_turn: Option<String> = None;
             let mut goal_tools: BTreeSet<String> = BTreeSet::new();
-            while let Ok(Some(sse)) = sse_stream.next_event() {
-                let envelope: Value = serde_json::from_str(&sse.data).unwrap_or_else(|_| json!({}));
+            while let Some((name, envelope)) = feed.next() {
                 let event_type = envelope
                     .get("type")
                     .and_then(Value::as_str)
-                    .or(sse.event.as_deref())
+                    .or(name.as_deref())
                     .unwrap_or("");
                 let data = envelope.get("data").unwrap_or(&envelope);
                 let event = OpenCodeEvent {
@@ -1125,6 +1203,31 @@ pub(super) fn open_opencode_session(
                     data,
                 };
                 lock_unpoisoned(&sse_children).observe(&sse_sid, event_type, data);
+                let of_thread = |session: &str| {
+                    session == sse_sid || lock_unpoisoned(&sse_children).contains(session)
+                };
+                if event_type == "experimental.job.updated" {
+                    let info = &data["info"];
+                    let changed = {
+                        let mut jobs = lock_unpoisoned(&sse_jobs);
+                        (info["sessionID"].as_str().is_some_and(of_thread)
+                            || info["id"].as_str().is_some_and(|id| jobs.tracks(id)))
+                        .then(|| jobs.observe(info, envelope["location"]["directory"].as_str()))
+                        .flatten()
+                    };
+                    if let Some(changed) = changed {
+                        sse_sink.on_runtime_event(changed);
+                    }
+                    continue;
+                }
+                if event_type.starts_with("session.tool.")
+                    && data["sessionID"].as_str().is_some_and(of_thread)
+                {
+                    let changed = lock_unpoisoned(&sse_jobs).observe_tool(event_type, data);
+                    if let Some(changed) = changed {
+                        sse_sink.on_runtime_event(changed);
+                    }
+                }
                 let mut transcript = lock_unpoisoned(&sse_transcript);
                 if transcript.settled {
                     continue;
@@ -1406,6 +1509,10 @@ pub(super) fn open_opencode_session(
                 }
             }
             lock_unpoisoned(&sse_transcript).close(&mapper, sse_sink.as_ref());
+            let cleared = lock_unpoisoned(&sse_jobs).reset();
+            if let Some(cleared) = cleared {
+                sse_sink.on_runtime_event(cleared);
+            }
             {
                 let _goals = lock_unpoisoned(&sse_goals);
                 goal_stopped.store(true, Ordering::Release);
@@ -1448,12 +1555,85 @@ pub(super) fn open_opencode_session(
         context,
         transcript,
         pending_requests,
+        jobs: job_control,
         sse_thread: Mutex::new(Some(sse_thread)),
         stdout_thread: Mutex::new(Some(stdout_thread)),
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
     }))
+}
+
+/// What reading a thread back after a reconnect needs.
+struct OpenCodeRepair {
+    control: Option<Arc<OpenCodeJobControl>>,
+    thread_id: String,
+    turn: Arc<Mutex<Option<String>>>,
+    requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
+    children: Arc<Mutex<OpenCodeChildren>>,
+    sink: Arc<dyn ProviderEventSink>,
+}
+
+/// Reconcile the thread with its server: its jobs, its open requests and what
+/// its turn did meanwhile.
+fn opencode_repair(context: OpenCodeRepair) -> Repair {
+    Box::new(move |delivered| {
+        let Some(control) = &context.control else {
+            return Default::default();
+        };
+        if let Err(error) = control.resync() {
+            eprintln!("[opencode] background jobs were not reconciled: {error}");
+        }
+        let running = lock_unpoisoned(&context.children).running();
+        let session = &control.session_id;
+        let mut snapshot = match opencode_stream::read_snapshot(&control.api, session, &running) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                eprintln!("[opencode] the thread was not reconciled: {error}");
+                return Default::default();
+            }
+        };
+        let request_id = |kind: &str, request: &Value| {
+            format!(
+                "opencode-{kind}:{}",
+                request["id"].as_str().unwrap_or_default()
+            )
+        };
+        let listed: HashSet<String> = snapshot
+            .permissions
+            .iter()
+            .map(|permission| request_id("perm", permission))
+            .chain(snapshot.forms.iter().map(|form| request_id("form", form)))
+            .collect();
+        // What the server no longer holds was settled during the gap, and what
+        // the pane already shows is not opened again.
+        let (stale, shown): (Vec<String>, HashSet<String>) = {
+            let requests = lock_unpoisoned(&context.requests);
+            let stale = requests
+                .iter()
+                .filter(|(id, request)| {
+                    (request.session_id == *session || running.contains(&request.session_id))
+                        && !listed.contains(*id)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            (stale, requests.keys().cloned().collect())
+        };
+        cancel_opencode_pending_requests(
+            &context.requests,
+            context.sink.as_ref(),
+            &context.thread_id,
+            stale,
+        );
+        snapshot
+            .permissions
+            .retain(|permission| !shown.contains(&request_id("perm", permission)));
+        snapshot
+            .forms
+            .retain(|form| !shown.contains(&request_id("form", form)));
+        let waiting = lock_unpoisoned(&context.turn).is_some();
+        opencode_stream::recovery_events(session, &snapshot, delivered, waiting)
+    })
 }
 
 #[cfg(test)]

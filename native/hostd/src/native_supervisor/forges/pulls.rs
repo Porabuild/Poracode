@@ -592,7 +592,7 @@ impl ForgeService {
         let body = params["body"]
             .as_str()
             .filter(|b| !b.trim().is_empty())
-            .ok_or_else(|| "Comment body is required".to_owned())?;
+            .ok_or_else(|| "A review or comment body is required.".to_owned())?;
         if repo.forge != ForgeKind::GitHub {
             return self.api_post_pr_comment(&repo, pr_number, body);
         }
@@ -638,7 +638,7 @@ impl ForgeService {
             .ok_or_else(|| "decision is required".to_owned())?;
         let body = params["body"].as_str().unwrap_or("");
         if decision != "approve" && body.trim().is_empty() {
-            return Err("Review body is required for comment or request-changes".to_owned());
+            return Err("A review or comment body is required.".to_owned());
         }
         if repo.forge != ForgeKind::GitHub {
             capability_lists(&repo, "reviewDecisions", decision)?;
@@ -728,7 +728,7 @@ impl ForgeService {
         let body = params["body"]
             .as_str()
             .filter(|b| !b.trim().is_empty())
-            .ok_or_else(|| "body is required".to_owned())?;
+            .ok_or_else(|| "A review or comment body is required.".to_owned())?;
         if repo.forge == ForgeKind::Bitbucket {
             let pr_number = params["prNumber"]
                 .as_u64()

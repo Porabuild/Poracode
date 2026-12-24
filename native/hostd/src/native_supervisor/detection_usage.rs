@@ -28,8 +28,8 @@ use super::detection::binary::{
 };
 use super::detection::capabilities::{ProviderStatusOverlay, apply_status_overlay};
 use super::detection::providers::{
-    ConfiguredAgentInstance, config_defaults, configured_agent_instances, detected_executable,
-    probe_acp_generic, probe_provider_runtime, reuses_startup_inventory,
+    ConfiguredAgentInstance, apply_agent_settings, config_defaults, configured_agent_instances,
+    detected_executable, probe_acp_generic, probe_provider_runtime, reuses_startup_inventory,
 };
 #[cfg(any(windows, test))]
 use super::detection::providers::{configured_agent_instances_in, managed_install};
@@ -136,6 +136,9 @@ pub struct AgentDetectionSpec {
     /// this agent is ready.
     pub delegates_one_shot: bool,
     pub supports_resume: bool,
+    /// Longest a blocking host MCP tool call may stay open before this
+    /// agent's client stops waiting for it; unset keeps the host's limit.
+    pub mcp_max_blocking_call_ms: Option<u64>,
     pub presentation_mode: &'static str,
     pub presentation_modes: &'static [&'static str],
     pub wsl_presentation_modes: Option<&'static [&'static str]>,
@@ -178,6 +181,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -237,6 +241,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -293,6 +298,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -337,6 +343,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -401,6 +408,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -441,6 +449,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -484,6 +493,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -542,6 +552,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -598,6 +609,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -644,6 +656,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: true,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -684,6 +697,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -737,6 +751,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "gui",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -793,6 +808,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: Some(&["terminal"]),
@@ -833,6 +849,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "gui",
         presentation_modes: &["gui"],
         wsl_presentation_modes: None,
@@ -885,6 +902,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: Some(90_000),
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -930,6 +948,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "gui",
         presentation_modes: &["gui"],
         wsl_presentation_modes: None,
@@ -973,6 +992,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         supports_one_shot: true,
         delegates_one_shot: false,
         supports_resume: true,
+        mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
         wsl_presentation_modes: None,
@@ -1304,6 +1324,7 @@ impl DetectionUsageService {
                 .build()
                 .into(),
         };
+        super::detection::binary::set_probe_root(&base_dir);
         let usage = UsageService::new(base_dir.clone(), Arc::clone(&db), None, Arc::clone(&events));
         let hex_voice = super::hex_voice::HexVoiceRuntime::new(&base_dir);
         let mut svc = Self {
@@ -1649,15 +1670,18 @@ impl DetectionUsageService {
         &self,
         spec: &AgentDetectionSpec,
         instance: Option<&ConfiguredAgentInstance>,
+        shared_settings: &Value,
     ) -> Value {
-        probe_spec_instance_mode(
+        let mut status = probe_spec_instance_mode(
             spec,
             instance,
             self.search_path_override.as_deref(),
             Some(&self.base_dir),
             false,
             Some(&StartupVersions::remembered(&self.base_dir)),
-        )
+        );
+        apply_agent_settings(spec.kind, &mut status, shared_settings);
+        status
     }
 
     fn probe_selected_agent(&self, params: &Value) -> Result<Value, String> {
@@ -1709,10 +1733,10 @@ impl DetectionUsageService {
                     Some(probe_acp_generic(instance))
                 }
             } else {
-                spec.map(|spec| self.probe_remembering(spec, Some(instance)))
+                spec.map(|spec| self.probe_remembering(spec, Some(instance), &shared_settings))
             }
         } else {
-            spec.map(|spec| self.probe_remembering(spec, None))
+            spec.map(|spec| self.probe_remembering(spec, None, &shared_settings))
         };
 
         Ok(json!({
@@ -2207,7 +2231,7 @@ impl DetectionUsageService {
                         || base_detection_spec(kind),
                         |instance| find_detection_spec(&instance.driver),
                     )?;
-                    Some(self.probe_remembering(spec, instance))
+                    Some(self.probe_remembering(spec, instance, &shared_settings))
                 })
                 .collect()
         };
@@ -2265,7 +2289,13 @@ impl DetectionUsageService {
         let instances =
             configured_agent_instances_in(&self.base_dir, shared_settings, Some(distro));
         let agents = wsl_detection::wsl_agents(&specs, instances, Some(kinds));
-        wsl_detection::reprobe(distro, &agents, &self.base_dir)
+        let mut rows = wsl_detection::reprobe(distro, &agents, &self.base_dir);
+        for (agent, row) in agents.iter().zip(&mut rows) {
+            if let Some(spec) = agent.spec {
+                apply_agent_settings(spec.kind, row, shared_settings);
+            }
+        }
+        rows
     }
 
     #[cfg(not(windows))]
@@ -3425,6 +3455,9 @@ fn run_native_discovery_sweep(
                                 break;
                             }
                             let mut status = status;
+                            if let Some(spec) = target.spec() {
+                                apply_agent_settings(spec.kind, &mut status, &shared_settings);
+                            }
                             if passive_startup && let Some(spec) = target.spec() {
                                 super::providers::restore_sdk_variant(
                                     spec.kind,
@@ -3511,6 +3544,9 @@ fn run_native_discovery_sweep(
                         base_dir,
                         passive_startup,
                     );
+                }
+                if let Some(spec) = agent.spec {
+                    apply_agent_settings(spec.kind, &mut row, &shared_settings);
                 }
                 let publication_guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
                 if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {

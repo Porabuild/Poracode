@@ -100,6 +100,13 @@ pub(super) struct SessionActivity {
     pub(super) only_session: Option<String>,
     /// When the self-started turn counts as finished.
     pub(super) quiet_at: Option<Instant>,
+    /// The provider's own wording of a failure it writes into its reply.
+    pub(super) reply_error: Option<fn(&str) -> Option<String>>,
+    /// A failure the open turn reported that way, and whether it is one that
+    /// waiting cannot recover from. The turn then fails.
+    surfaced: Option<bool>,
+    /// Inferred nesting, for agents that do not report their sub-agents' work.
+    pub(super) sub_agents: Option<acp_sub_agents::SubAgents>,
 }
 
 impl SessionActivity {
@@ -118,7 +125,34 @@ impl SessionActivity {
             shape: None,
             only_session: None,
             quiet_at: None,
+            reply_error: None,
+            surfaced: None,
+            sub_agents: None,
         }
+    }
+
+    /// Whether the open turn has reported a failure in its reply.
+    pub(super) fn failed(&self) -> bool {
+        self.surfaced.is_some()
+    }
+
+    /// Whether it is a failure the agent will not get past.
+    pub(super) fn fatal(&self) -> bool {
+        self.surfaced == Some(true)
+    }
+
+    fn surface_error(&mut self, text: &str, view: &mut SessionView<'_>) -> bool {
+        let Some(message) = acp_errors::api_error_reply(text)
+            .or_else(|| self.reply_error.and_then(|parse| parse(text)))
+        else {
+            return false;
+        };
+        let fatal = acp_errors::is_fatal_quota(&message);
+        self.surfaced = Some(fatal || self.fatal());
+        view.mapper.close_assistant(view.sink);
+        view.mapper.close_reasoning(view.sink);
+        view.mapper.emit_error(view.sink, &message);
+        true
     }
 
     pub(super) fn publish_controls(&self, sink: &dyn ProviderEventSink, options: Option<&Value>) {
@@ -184,6 +218,7 @@ impl SessionActivity {
     }
 
     pub(super) fn turn_started(&mut self) {
+        self.surfaced = None;
         if let Some(reader) = &mut self.reader {
             reader.turn_started();
         }
@@ -197,7 +232,15 @@ impl SessionActivity {
         turn_id: &str,
         state: &str,
     ) {
+        let state = if self.surfaced.take().is_some() {
+            "failed"
+        } else {
+            state
+        };
         mapper.emit_turn_completed(sink, turn_id, state);
+        if let Some(sub_agents) = &mut self.sub_agents {
+            sub_agents.turn_ended();
+        }
         if let Some(reader) = &mut self.reader {
             reader.turn_finished(state, mapper, sink);
         }
@@ -225,7 +268,7 @@ impl SessionActivity {
         self.quiet_at = Some(Instant::now() + SELF_STARTED_QUIET);
     }
 
-    pub(super) fn apply(&mut self, update: &SessionUpdate, view: SessionView<'_>) {
+    pub(super) fn apply(&mut self, update: &SessionUpdate, mut view: SessionView<'_>) {
         if !self.accepts(update) {
             return;
         }
@@ -271,6 +314,11 @@ impl SessionActivity {
             return;
         }
         match &update.kind {
+            SessionUpdateKind::AgentMessageChunk(ContentBlock::Text { text })
+                if !self.muted && self.surface_error(text, &mut view) =>
+            {
+                return;
+            }
             SessionUpdateKind::Other(kind) if kind == "current_mode_update" => {
                 if let Some(mode) = update.payload["currentModeId"].as_str()
                     && !view.modes.is_current(mode)
@@ -369,16 +417,54 @@ impl SessionActivity {
                 .then_some(tool_call_id),
             _ => None,
         };
-        map_acp_session_update(
-            normalized.as_ref().unwrap_or(update),
-            view.mapper,
-            view.sink,
-            view.terminals,
-        );
+        let shown = normalized.as_ref().unwrap_or(update);
+        match &mut self.sub_agents {
+            Some(sub_agents) => {
+                let mut shown = shown.clone();
+                let placement = sub_agents.place(&mut shown, view.mapper);
+                if !placement.drop {
+                    sub_agents.before(&shown, view.mapper, view.sink);
+                    let counted =
+                        acp_sub_agents::SubAgents::steps(&placement, view.mapper, view.sink);
+                    map_acp_session_update(&shown, view.mapper, &counted, view.terminals);
+                    let opened = counted.opened();
+                    sub_agents.after(&shown, &placement, opened, view.mapper, view.sink);
+                }
+            }
+            None => map_acp_session_update(shown, view.mapper, view.sink, view.terminals),
+        }
         if let Some(id) = detached {
             view.mapper.detach_call(id);
         }
+        // Some agents put the provider's failure in a failed call's result.
+        if update.payload["status"] == "failed"
+            && let Some(text) = failed_call_text(&update.payload)
+        {
+            self.surface_error(&text, &mut view);
+        }
     }
+}
+
+fn failed_call_text(update: &Value) -> Option<String> {
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_owned)
+    };
+    let output = &update["rawOutput"];
+    text(output)
+        .or_else(|| {
+            ["message", "error", "text", "content"]
+                .iter()
+                .find_map(|key| text(&output[*key]))
+        })
+        .or_else(|| {
+            update["content"]
+                .as_array()?
+                .iter()
+                .find_map(|entry| text(&entry["content"]["text"]))
+        })
 }
 
 #[cfg(test)]

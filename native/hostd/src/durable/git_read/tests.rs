@@ -604,3 +604,39 @@ fn a_stopping_host_does_not_wait_for_a_slow_remote() {
     let calls: Vec<_> = host.calls().into_iter().map(|(name, _)| name).collect();
     assert_eq!(calls, ["gitFetch"]);
 }
+
+#[test]
+fn a_failed_git_call_is_remembered_and_reported_without_credentials() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (svc, _lease, _requests) = launching(dir.path(), |_| {
+        Err("fatal: unable to access 'https://me:hunter2@forge.test/o/r.git?token=abc'")
+    });
+    svc.db
+        .upsert_project(
+            &json!({"id": "p", "name": "P",
+                "location": {"kind": "posix", "path": "/repo"}, "createdAt": AT}),
+            0,
+            &svc.events,
+        )
+        .expect("project");
+
+    for method in ["gitFetch", "gitListWorktrees", "getGitStatus", "gitPull"] {
+        assert_eq!(
+            svc.source_call(method, json!({})).expect_err(method),
+            "fatal: unable to access '<url>"
+        );
+    }
+    svc.events.record_git_interests("c", vec![interest(None)]);
+    svc.observe_git_interests(&[interest(None)]);
+    svc.advance_git_read(0);
+    while svc.run_git_work(0) {}
+
+    let remembered = lock_unpoisoned(&svc.git_read.state)
+        .fetch_errors
+        .get("p")
+        .cloned();
+    assert_eq!(
+        remembered.as_deref(),
+        Some("fatal: unable to access '<url>")
+    );
+}

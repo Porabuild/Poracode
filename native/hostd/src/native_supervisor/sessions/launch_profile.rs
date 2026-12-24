@@ -24,7 +24,7 @@ pub(super) struct AgentInstanceLaunch {
 
 /// `agentSettings[kind]` with this machine's overrides on top, like
 /// `effectiveAgentSettings`. Model-training consent is one choice per host.
-pub(super) fn effective_agent_settings(
+pub(crate) fn effective_agent_settings(
     settings: &Value,
     kind: &str,
     distro: Option<&str>,

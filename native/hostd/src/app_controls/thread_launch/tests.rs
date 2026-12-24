@@ -21,6 +21,12 @@ fn server(fail: &'static str) -> (tempfile::TempDir, AppControlsMcpServer, Calls
             { "path": "/trees/a", "branch": "a", "isMain": false },
         ]})),
         "gitAddWorktree" => Ok(json!({ "path": "/trees/new", "changesTransferred": false })),
+        "listPlugins" => Ok(json!({ "plugins": [
+            { "name": "tool", "source": "bundled", "mcpServers": [],
+              "poracode": { "builtInMcpServerIds": ["browser"], "defaultEnabled": true } },
+            { "name": "extra", "source": "bundled", "mcpServers": [{ "name": "x" }],
+              "poracode": { "builtInMcpServerIds": [] } },
+        ]})),
         _ => Ok(Value::Null),
     });
     seed_thread(&mcp, "me", json!({}));
@@ -159,4 +165,22 @@ fn only_a_thread_created_without_a_title_gets_one_generated() {
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
     assert_eq!(method, "getAgentStatuses");
+}
+
+#[test]
+fn a_bundled_tool_plugin_never_toggled_counts_as_installed() {
+    let (_dir, mcp, calls) = server("");
+    create(
+        &mcp,
+        json!({"config": {"model": "m", "pluginOverrides": {"tool": true}}}),
+    )
+    .unwrap();
+    assert!(methods(&calls).iter().any(|method| method == "startThread"));
+    // A package with its own server process still has to be installed.
+    let refused = create(
+        &mcp,
+        json!({"config": {"model": "m", "pluginOverrides": {"extra": true}}}),
+    )
+    .unwrap_err();
+    assert_eq!(refused, "Plugin is not installed: extra");
 }

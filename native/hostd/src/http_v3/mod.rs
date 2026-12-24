@@ -12,6 +12,7 @@
 mod agent_profiles;
 pub mod devices_env;
 mod presentation;
+pub(crate) mod public_errors;
 pub mod session;
 pub mod threads;
 pub mod workspace;
@@ -2100,7 +2101,7 @@ pub fn dispatch_v3_api(request: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
             devices_env::handle(route.id, request, ctx, &params, session.as_ref())
         }
     };
-    Some(response)
+    Some(public_errors::withhold_internal_detail(route.id, response))
 }
 
 #[cfg(test)]

@@ -29,6 +29,9 @@ impl ForgeService {
             ForgeKind::Gitea | ForgeKind::Forgejo => Ok(self
                 .tea_token(&repo.place, &env, &repo.host, login)?
                 .map(|token| format!("token {token}"))),
+            ForgeKind::GitCafe => Ok(self
+                .cafe_token(&repo.place, &env, &repo.host)?
+                .map(|token| format!("Bearer {token}"))),
             ForgeKind::AzureDevOps if known_forge(&repo.host) == Some(ForgeKind::AzureDevOps) => {
                 crate::native_supervisor::forges_bitbucket_azure::azure_cli_access_token(
                     self,
@@ -71,6 +74,126 @@ impl ForgeService {
         }
         self.accounts.put(key, token.to_owned());
         Some(token.to_owned())
+    }
+
+    /// The token `cafe auth login` stored for this host. The CLI's public
+    /// login file must name this exact deployment before it is asked for one,
+    /// because its keyring is indexed by host name alone.
+    fn cafe_token(
+        &self,
+        place: &Place,
+        env: &BTreeMap<String, String>,
+        host: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(url) = Url::parse(host).ok() else {
+            return Ok(None);
+        };
+        let Some(name) = url.host_str() else {
+            return Ok(None);
+        };
+        let name = url
+            .port()
+            .map_or_else(|| name.to_owned(), |port| format!("{name}:{port}"));
+        let key = format!("cafe\0{place:?}\0{host}");
+        if let Some(token) = self.accounts.get(&key) {
+            return Ok(Some(token));
+        }
+        let Some(path) = env
+            .get("CAFE_AUTH_FILE")
+            .filter(|path| !path.is_empty())
+            .cloned()
+            .or_else(|| self.cafe_auth_file(place, env))
+        else {
+            return Ok(None);
+        };
+        let Some(text) = self.runtime.read_file(place, &path)? else {
+            return Ok(None);
+        };
+        let Ok(stored) = serde_json::from_str::<Value>(&text) else {
+            return Err(TEA_UNAVAILABLE.to_owned());
+        };
+        let login = &stored["hosts"][&name];
+        let Some(api_url) = login["apiUrl"].as_str().filter(|_| stored["version"] == 1) else {
+            return Ok(None);
+        };
+        let origin = api_url.trim_end_matches('/');
+        let origin = origin.strip_suffix("/api").unwrap_or(origin);
+        if normalize_forge_host(origin).ok().as_deref() != Some(host) {
+            return Ok(None);
+        }
+        // Only what names the login: a token kept in the file is not handed on.
+        let mut public = json!({ "apiUrl": api_url });
+        if let Some(user) = login["username"].as_str().filter(|user| !user.is_empty()) {
+            public["username"] = json!(user);
+        }
+        if let Some(expires) = login.get("expiresAt") {
+            public["expiresAt"] = expires.clone();
+        }
+        let document = json!({ "version": 1, "hosts": { &name: public } }).to_string();
+        let ask = |auth_file: String| {
+            let mut invocation = Invocation::new(
+                "cafe",
+                &[
+                    "auth",
+                    "http",
+                    "credential",
+                    "get",
+                    "--host",
+                    &format!("{host}/api"),
+                    "--no-input",
+                    "--no-update-check",
+                ],
+            );
+            invocation.env = vec![
+                ("CAFE_AUTH_FILE".to_owned(), auth_file),
+                ("CAFE_TOKEN".to_owned(), String::new()),
+                ("CAFE_GIT_HOST".to_owned(), name.clone()),
+            ];
+            invocation.input = format!("protocol=https\nhost={name}\n\n").into_bytes();
+            self.runtime.run(&place.home_of(), &invocation).ok()
+        };
+        let output = match place {
+            Place::Host(_) => {
+                let failed = |_| TEA_UNAVAILABLE.to_owned();
+                let directory = tempfile::tempdir().map_err(failed)?;
+                let file = directory.path().join("cafe.json");
+                std::fs::write(&file, &document).map_err(failed)?;
+                ask(file.to_string_lossy().into_owned())
+            }
+            Place::Wsl { .. } => {
+                let script =
+                    r#"umask 077; d=$(mktemp -d) && cat > "$d/cafe.json" && printf %s "$d""#;
+                let mut write = Invocation::new("/bin/sh", &["-c", script]);
+                write.input = document.into_bytes();
+                let directory = self
+                    .runtime
+                    .run(&place.home_of(), &write)
+                    .ok()
+                    .filter(|output| output.success() && output.stdout.starts_with('/'))
+                    .map(|output| output.stdout.trim_end().to_owned())
+                    .ok_or_else(|| TEA_UNAVAILABLE.to_owned())?;
+                let output = ask(format!("{directory}/cafe.json"));
+                let remove =
+                    Invocation::new("/bin/sh", &["-c", r#"rm -rf -- "$1""#, "sh", &directory]);
+                if self.runtime.run(&place.home_of(), &remove).is_err() {
+                    eprintln!("poracode-hostd: could not remove a temporary GitCafe login copy");
+                }
+                output
+            }
+        };
+        let token = output.filter(ToolOutput::success).and_then(|output| {
+            output
+                .stdout
+                .lines()
+                .find_map(|line| line.strip_prefix("password="))
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .map(str::to_owned)
+        });
+        if let Some(token) = &token {
+            self.accounts.put(key, token.clone());
+        }
+        Ok(token)
     }
 
     /// The token `tea` stored for this host and login.
@@ -258,5 +381,113 @@ mod tests {
             environment_credential(ForgeKind::GitLab, "https://gitlab.com", &vars),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod cafe_tests {
+    #![allow(clippy::unwrap_used)]
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    /// A machine with one GitCafe CLI login file.
+    struct Machine {
+        login_file: String,
+        calls: Mutex<Vec<Invocation>>,
+    }
+
+    impl ForgeRuntime for Machine {
+        fn run(&self, _: &Place, invocation: &Invocation) -> Result<ToolOutput, RunError> {
+            self.calls.lock().unwrap().push(invocation.clone());
+            let stdout = match invocation.program.as_str() {
+                "cafe" => {
+                    let copy = invocation
+                        .env
+                        .iter()
+                        .find(|(key, _)| key == "CAFE_AUTH_FILE")
+                        .unwrap();
+                    // On this machine the sanitized copy is a real file.
+                    if let Ok(text) = std::fs::read_to_string(&copy.1) {
+                        assert!(!text.contains("on-disk-token"), "{text}");
+                    }
+                    "username=me\npassword=from-keyring\n"
+                }
+                _ if invocation.input.is_empty() => "",
+                _ => "/tmp/scratch",
+            };
+            Ok(ToolOutput {
+                code: Some(0),
+                stdout: stdout.to_owned(),
+                stderr: String::new(),
+            })
+        }
+
+        fn environment(&self, _: &Place) -> BTreeMap<String, String> {
+            BTreeMap::from([("HOME".to_owned(), "/home/me".to_owned())])
+        }
+
+        fn read_file(&self, _: &Place, path: &str) -> Result<Option<String>, String> {
+            Ok((path == "/home/me/.config/gitcafe/cafe.json").then(|| self.login_file.clone()))
+        }
+    }
+
+    fn machine(api_url: &str) -> (ForgeService, Arc<Machine>) {
+        let login_file = json!({ "version": 1, "hosts": { "git.cafe": {
+            "apiUrl": api_url, "username": "me", "token": "on-disk-token" } } })
+        .to_string();
+        let runtime = Arc::new(Machine {
+            login_file,
+            calls: Mutex::default(),
+        });
+        let mut service = ForgeService::new(std::env::temp_dir());
+        service.runtime = runtime.clone();
+        (service, runtime)
+    }
+
+    #[test]
+    fn a_gitcafe_cli_login_is_used_for_its_own_deployment() {
+        for place in [
+            Place::Host("/repo".into()),
+            Place::Wsl {
+                distro: "Ubuntu".into(),
+                cwd: "/repo".into(),
+            },
+        ] {
+            let (service, runtime) = machine("https://git.cafe/api");
+            let env = service.runtime.environment(&place);
+
+            let token = service
+                .cafe_token(&place, &env, "https://git.cafe")
+                .unwrap();
+
+            assert_eq!(token.as_deref(), Some("from-keyring"));
+            let calls = runtime.calls.lock().unwrap();
+            let cafe = calls.iter().find(|call| call.program == "cafe").unwrap();
+            assert_eq!(cafe.args[5], "https://git.cafe/api");
+            assert!(cafe.env.contains(&("CAFE_TOKEN".into(), String::new())));
+            assert_eq!(cafe.input, b"protocol=https\nhost=git.cafe\n\n");
+            for call in calls.iter() {
+                let visible = format!("{:?}{}", call.args, String::from_utf8_lossy(&call.input));
+                assert!(!visible.contains("on-disk-token"), "{visible}");
+            }
+            if let Place::Wsl { .. } = place {
+                assert_eq!(calls.last().unwrap().args[3], "/tmp/scratch");
+            }
+        }
+    }
+
+    #[test]
+    fn a_login_for_another_deployment_is_not_asked_for() {
+        let (service, runtime) = machine("https://elsewhere.test/api");
+        let place = Place::Host("/repo".into());
+        let env = service.runtime.environment(&place);
+
+        let token = service
+            .cafe_token(&place, &env, "https://git.cafe")
+            .unwrap();
+
+        assert_eq!(token, None);
+        assert!(runtime.calls.lock().unwrap().is_empty());
     }
 }

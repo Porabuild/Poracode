@@ -64,7 +64,7 @@ impl GitWorkspaceService {
                             Ok(()) => err,
                             Err(rb_err) => {
                                 format!(
-                                    "{err}; rollback of branch '{}' failed: {rb_err}",
+                                    "Failed to create owned worktree: {err}. Rollback left branch {}: {rb_err}",
                                     cand.branch
                                 )
                             }
@@ -113,7 +113,7 @@ impl GitWorkspaceService {
                         && wt.branch != cand.branch
                     {
                         return Err(format!(
-                            "Expected worktree branch '{}', found '{}'.",
+                            "Expected worktree branch {}, but found {}",
                             cand.branch, wt.branch
                         ));
                     }
@@ -201,7 +201,7 @@ impl GitWorkspaceService {
         let commit = exec_git(location, &["rev-parse", "--verify", "HEAD^{commit}"])?;
         let trimmed = commit.trim().to_lowercase();
         if !is_full_commit_oid(&trimmed) {
-            return Err("Failed to resolve HEAD commit OID.".to_owned());
+            return Err("Unable to resolve the experiment candidate commit".to_owned());
         }
         Ok(trimmed)
     }
@@ -218,7 +218,9 @@ impl GitWorkspaceService {
         )
         .is_err()
         {
-            return Err("Candidate HEAD does not descend from experiment base commit.".to_owned());
+            return Err(
+                "Experiment candidate no longer descends from its frozen base commit".to_owned(),
+            );
         }
         let tracked_diff = exec_git_opts(
             location,
@@ -291,7 +293,10 @@ impl GitWorkspaceService {
                 }
             };
             if diff.trim().is_empty() {
-                return Err(format!("Failed to read untracked file diff: {}", file.path));
+                return Err(format!(
+                    "Unable to read untracked candidate file: {}",
+                    file.path
+                ));
             }
             let trimmed = diff.trim_end();
             let sep = usize::from(!parts.is_empty());
@@ -323,7 +328,9 @@ impl GitWorkspaceService {
 
         let final_head = self.get_head_commit_oid(location)?;
         if final_head != head_commit {
-            return Err("Candidate repository changed during snapshot capture.".to_owned());
+            return Err(
+                "Experiment candidate changed while its diff was being captured".to_owned(),
+            );
         }
         let omitted = (!omission_reasons.is_empty()).then_some(omission_reasons.len());
         Ok((final_diff, head_commit, omitted))
@@ -364,21 +371,21 @@ impl GitWorkspaceService {
                 && wt.branch != cand.branch
             {
                 return Err(format!(
-                    "Expected worktree branch '{}', found '{}'.",
+                    "Expected worktree branch {}, but found {}",
                     cand.branch, wt.branch
                 ));
             }
             let wt = at_recorded
                 .or_else(|| worktrees.iter().find(|w| w.branch == cand.branch))
                 .filter(|w| !w.is_main)
-                .ok_or_else(|| "Experiment worktree is unavailable.".to_owned())?;
+                .ok_or_else(|| "The experiment candidate worktree is unavailable.".to_owned())?;
             self.assert_worktree_owner(&parsed.project_location, &cand.branch, &cand.owner_token)?;
 
             let wt_loc = parsed.project_location.with_worktree_path(&wt.path);
             let status = self.get_status_internal(&wt_loc, "summary")?;
             if status.branch != cand.branch {
                 return Err(format!(
-                    "Expected worktree branch '{}', found '{}'.",
+                    "Expected worktree branch {}, but found {}",
                     cand.branch, status.branch
                 ));
             }
@@ -386,7 +393,9 @@ impl GitWorkspaceService {
             let first = self.capture_candidate_diff_once(&wt_loc, &parsed.base_commit)?;
             let second = self.capture_candidate_diff_once(&wt_loc, &parsed.base_commit)?;
             if first != second {
-                return Err("Candidate changed while capturing experiment diff.".to_owned());
+                return Err(
+                    "Experiment candidate changed while its diff was being captured".to_owned(),
+                );
             }
             let (diff, head_commit, omitted_files) = second;
             let (files, insertions, deletions) = count_unified_diff_stats(&diff);
@@ -426,7 +435,7 @@ impl GitWorkspaceService {
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let base_ref = required_str(payload, "baseRef")?;
         if !is_full_commit_oid(base_ref) {
-            return Err("baseRef must be a full commit OID.".to_owned());
+            return Err("Experiment diff base must be a full commit hash".to_owned());
         }
         let head_commit = self.get_head_commit_oid(&location)?;
         if exec_git(
@@ -435,7 +444,9 @@ impl GitWorkspaceService {
         )
         .is_err()
         {
-            return Err("Candidate HEAD does not descend from experiment base commit.".to_owned());
+            return Err(
+                "Experiment candidate no longer descends from its frozen base commit".to_owned(),
+            );
         }
         let tracked_numstat = exec_git_opts(
             &location,
@@ -476,7 +487,9 @@ impl GitWorkspaceService {
         }
         let final_head = self.get_head_commit_oid(&location)?;
         if final_head != head_commit {
-            return Err("Candidate repository changed during stats capture.".to_owned());
+            return Err(
+                "Experiment candidate changed while its stats were being captured".to_owned(),
+            );
         }
         let insertions: usize = entries.iter().map(|e| e.insertions).sum();
         let deletions: usize = entries.iter().map(|e| e.deletions).sum();

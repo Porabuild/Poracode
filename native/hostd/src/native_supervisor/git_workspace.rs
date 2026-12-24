@@ -82,6 +82,8 @@ const HELPER_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_UNTRACKED_LINE_COUNT_BYTES: usize = 2 * 1024 * 1024;
 const LOCK_MAP_PRUNE_THRESHOLD: usize = 64;
 const MAX_FETCH_PROBLEMS: usize = 128;
+/// A path's worktree can be replaced by another repository's.
+const COMMON_DIR_CACHE_TTL: Duration = Duration::from_secs(60);
 const FILE_SAVE_CONFLICT_MESSAGE: &str = "The file changed on disk. Reload it before saving.";
 const UTF8_BOM: &[u8; 3] = &[0xEF, 0xBB, 0xBF];
 const BINARY_SCAN_BYTES: usize = 8000;
@@ -335,22 +337,79 @@ impl GitWorkspaceService {
         Ok(())
     }
 
+    /// The repository a location belongs to, shared by its linked worktrees.
+    fn repository_key(&self, location: &ProjectLocation) -> String {
+        let identity = location.identity();
+        let cached = {
+            let cache = self.common_dirs.lock().unwrap_or_else(|p| p.into_inner());
+            cache
+                .get(&identity)
+                .filter(|(_, at)| at.elapsed() < COMMON_DIR_CACHE_TTL)
+                .map(|(key, _)| key.clone())
+        };
+        if let Some(key) = cached {
+            return key;
+        }
+        let Ok(common) = exec_git(
+            location,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ) else {
+            // Not cached: the failure may pass.
+            return identity;
+        };
+        let key = location.with_worktree_path(common.trim_end()).identity();
+        let mut cache = self.common_dirs.lock().unwrap_or_else(|p| p.into_inner());
+        if cache.len() >= MAX_FETCH_PROBLEMS {
+            cache.clear();
+        }
+        cache.insert(identity, (key.clone(), Instant::now()));
+        key
+    }
+
+    /// Attaches the failed fetch of the remote this status compares against.
     fn attach_fetch_problem(&self, location: &ProjectLocation, status: &mut GitStatusResult) {
+        let none = self
+            .fetch_problems
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if none || !status.is_repo {
+            return;
+        }
+        let repository = self.repository_key(location);
+        // A remote name may hold `/`, so every prefix of the tracking ref may be it.
+        let tracking = status.tracking.as_str();
+        let mut remotes: Vec<&str> = tracking
+            .rmatch_indices('/')
+            .map(|(end, _)| &tracking[..end])
+            .filter(|remote| !remote.is_empty())
+            .collect();
+        if remotes.is_empty() {
+            remotes.push(if tracking.is_empty() {
+                "origin"
+            } else {
+                tracking
+            });
+        }
         let map = self
             .fetch_problems
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if let Some(problem) = map.get(&location.identity()) {
-            status.remote_fetch_problem = Some(problem.clone());
-        }
+        status.remote_fetch_problem = remotes
+            .into_iter()
+            .find_map(|remote| map.get(&(repository.clone(), remote.to_owned())).cloned());
     }
 
     fn record_fetch_problem(&self, location: &ProjectLocation, remote: &str, err: &str) {
+        // A refused admission means git never ran.
+        if is_git_admission_error(err) {
+            return;
+        }
+        let key = (self.repository_key(location), remote.to_owned());
         let mut map = self
             .fetch_problems
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let key = location.identity();
         if !map.contains_key(&key) {
             while map.len() >= MAX_FETCH_PROBLEMS {
                 let Some(oldest_key) = map
@@ -373,12 +432,21 @@ impl GitWorkspaceService {
         );
     }
 
-    fn clear_fetch_problem(&self, location: &ProjectLocation) {
+    fn clear_fetch_problem(&self, location: &ProjectLocation, remote: &str) {
+        let none = self
+            .fetch_problems
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if none {
+            return;
+        }
+        let key = (self.repository_key(location), remote.to_owned());
         let mut map = self
             .fetch_problems
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        map.remove(&location.identity());
+        map.remove(&key);
     }
 }
 
@@ -421,7 +489,8 @@ use exec::*;
 pub(crate) use files::*;
 use location::*;
 use parse::*;
-use redaction::{redact_fetch_problem_message, redact_git_error};
+use redaction::redact_fetch_problem_message;
+pub(crate) use redaction::redact_git_error;
 use remote_identity::RemoteIdentity;
 use search::*;
 use status::*;
@@ -455,7 +524,9 @@ pub struct GitWorkspaceService {
     helper: Arc<HelperManager>,
     config_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     repo_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    fetch_problems: Mutex<HashMap<String, GitRemoteFetchProblem>>,
+    /// Failed background fetches, by repository and remote.
+    fetch_problems: Mutex<HashMap<(String, String), GitRemoteFetchProblem>>,
+    common_dirs: Mutex<HashMap<String, (String, Instant)>>,
     untracked_stats_cache: Mutex<HashMap<String, (String, usize)>>,
     remote_identity: RemoteIdentity,
     watcher: Arc<WatcherCoordinator>,
@@ -481,6 +552,7 @@ impl GitWorkspaceService {
             config_locks: Mutex::new(HashMap::new()),
             repo_locks: Mutex::new(HashMap::new()),
             fetch_problems: Mutex::new(HashMap::new()),
+            common_dirs: Mutex::new(HashMap::new()),
             untracked_stats_cache: Mutex::new(HashMap::new()),
             remote_identity: RemoteIdentity::default(),
             watcher: WatcherCoordinator::new(events),
@@ -544,6 +616,10 @@ impl GitWorkspaceService {
             .unwrap_or_else(|p| p.into_inner())
             .clear();
         self.fetch_problems
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.common_dirs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
@@ -812,7 +888,7 @@ impl GitWorkspaceService {
         let actual = self.read_worktree_owner(location, branch)?;
         if actual.as_deref() != Some(expected_owner_token) {
             return Err(format!(
-                "Worktree owner mismatch for branch '{branch}': expected '{expected_owner_token}', found '{}'.",
+                "Expected worktree owner {expected_owner_token}, but found {}",
                 actual.as_deref().unwrap_or("none")
             ));
         }
