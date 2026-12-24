@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 const DOCUMENTATION_PATH = /^(?:docs\/|[^/]+\.md$|\.github\/.+\.md$|\.agents\/.+\.md$)/u;
+const CLASSIFIER_PATH = /^scripts\/ci-(?:change-scope|pr-evidence)\.mjs$/u;
 const ANDROID_PATH = /^android\//u;
 const IOS_PATH = /^ios\//u;
 const KNOWN_PATH =
@@ -116,17 +117,12 @@ function classifyKnownChanges(changed) {
   };
 }
 
-function changedPaths(paths) {
+function changedPaths(paths, preflight = false) {
   const changed = [...new Set(paths.map((path) => path.trim()).filter(Boolean))];
-  if (
-    !changed.length ||
-    changed.some(
-      (path) =>
-        /^scripts\/ci-(?:change-scope|pr-evidence)\.mjs$/u.test(path) || !KNOWN_PATH.test(path),
-    )
-  ) {
-    return null;
-  }
+  if (!changed.length || changed.some((path) => !KNOWN_PATH.test(path))) return null;
+  // A classifier edit could hide a lane, so the master run covers everything.
+  // The PR keeps the fast tier, which runs the classifier's own tests.
+  if (!preflight && changed.some((path) => CLASSIFIER_PATH.test(path))) return null;
   return changed;
 }
 
@@ -221,7 +217,7 @@ function draftScope() {
   };
 }
 
-function readEventPaths(base) {
+function readEventPaths(base, preflight) {
   const head = process.env.CI_HEAD_SHA;
   if (![base, head].every((sha) => /^[0-9a-f]{40}$/u.test(sha ?? "") && sha !== "0".repeat(40))) {
     console.warn("::warning::Using the full change scope because the commit range is unavailable.");
@@ -246,7 +242,7 @@ function readEventPaths(base) {
     return null;
   }
 
-  return changedPaths(diff.stdout.split("\0"));
+  return changedPaths(diff.stdout.split("\0"), preflight);
 }
 
 function helperRunners(changed, crateDirectories, preflight = false) {
@@ -320,7 +316,8 @@ function nativeJobs(
       qualification !== "ios" &&
       scope.nativeAndroid &&
       (!deferToMaster || changed.some((path) => NATIVE_ANDROID_PREFLIGHT_PATH.test(path))),
-    nativeIos: scope.nativeIos && qualification !== "android",
+    // macOS runners are scarce, so PRs leave every iOS check to the master run.
+    nativeIos: scope.nativeIos && qualification !== "android" && !deferToMaster,
     nativeServerInstall:
       full &&
       (!qualification || qualification === "full") &&
@@ -391,7 +388,7 @@ function checkScope(changed, preflight) {
 }
 
 export function pullRequestScope(paths, preflight = false) {
-  const changed = changedPaths(paths);
+  const changed = changedPaths(paths, preflight);
   const scope = checkScope(changed, preflight);
   return {
     ...scope,
@@ -448,11 +445,11 @@ async function main() {
   }
   const changed =
     !explicitQualification && (branchPush || event === "pull_request" || mergeGroup)
-      ? readEventPaths(base)
+      ? readEventPaths(base, event === "pull_request")
       : null;
   // PRs always get the fast tier so merges stay quick. The master push then runs
   // the full matrix on the combined tree, and breakage there is fixed forward.
-  // An unknown diff (or a change to this classifier) still runs everything.
+  // An unknown diff still runs everything.
   const preflight = event === "pull_request" && Boolean(changed);
   const scope = checkScope(changed, preflight);
   const nativeFull =

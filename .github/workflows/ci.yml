@@ -189,7 +189,7 @@ jobs:
 
       - name: Native resource checks
         run: |
-          node --test scripts/ci-change-scope.test.mjs scripts/rust-review.test.mjs scripts/rust-idle-qualify.test.mjs scripts/v2-perf-qualify.test.mjs
+          node --test scripts/ci-change-scope.test.mjs scripts/ci-change-events.test.mjs scripts/ci-change-evidence.test.mjs scripts/rust-review.test.mjs scripts/rust-idle-qualify.test.mjs scripts/v2-perf-qualify.test.mjs
           bun run vitest run --config tests/native-e2e/vitest.config.ts helpers/resourceBudgets.test.ts helpers/qualificationCell.test.ts helpers/processMemorySampler.test.ts helpers/processCpuSampler.test.ts helpers/windowsProcessSampler.test.ts
 
       - name: Execd preparation regression tests
