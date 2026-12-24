@@ -510,7 +510,7 @@ async function main() {
           for (const key of Object.keys(native)) native[key] = false;
           if (keepPostMergeServerInstall) native.nativeServerInstall = true;
         } else {
-          // The nightly PWA still requires a fresh Linux proof on the pushed SHA.
+          // The hosted PWA release still requires a fresh Linux proof on the pushed SHA.
           for (const key of Object.keys(runners)) runners[key] = ["ubuntu-latest"];
         }
       }
