@@ -644,7 +644,14 @@ await test("packages real Sentry-injected bytes from the existing runtime manife
     execFileSync(
       process.execPath,
       [join(repoRoot, "node_modules/@sentry/cli/dist/bin.cjs"), "sourcemap", "inject", input.main],
-      { stdio: "pipe", env: { ...process.env, SENTRY_CLI_NO_TELEMETRY: "1" } },
+      {
+        stdio: "pipe",
+        env: {
+          ...process.env,
+          SENTRY_CLI_NO_TELEMETRY: "1",
+          SENTRY_CONFIG_DIR: join(input.root, "sentry-config"),
+        },
+      },
     );
   transformRuntimeClosure(input.main, () => {
     inject();

@@ -14,12 +14,17 @@ it("generates the direction-aware spacing utilities Streamdown's markup relies o
     .map((file) => readFileSync(join(dist, file), "utf8"))
     .join("\n");
   const used = new Set(
-    [...markup.matchAll(/(?<=["' ])(?:ps|pe|ms|me|start|end)-\d+(?=["' ])/g)].map(([name]) => name),
+    [
+      ...markup.matchAll(
+        /(?<=["'` ])(?:[^\s"'`]+:)?-?(?:ps|pe|ms|me|start|end|border-s|border-e|rounded-s|rounded-e)-[\w.]+(?=["'` ])/g,
+      ),
+    ].map(([name]) => name),
   );
   const inline = /@source inline\("([^"]+)"\)/.exec(
     readFileSync(join(renderer, "tailwind.css"), "utf8"),
   );
 
-  // `ms-1` comes from scanning our own source; `start-2` has never been styled here.
-  expect([...used].sort()).toEqual([...inline![1]!.split(" "), "ms-1", "start-2"].sort());
+  // Streamdown also uses these, but the app has never styled them.
+  const unstyled = ["start-2", "border-s-4", "[li_&]:ps-6"];
+  expect([...used].sort()).toEqual([...inline![1]!.split(" "), ...unstyled].sort());
 });
