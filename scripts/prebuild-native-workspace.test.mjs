@@ -3,7 +3,7 @@ import childProcess from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
   hostdScriptInputs,
@@ -104,7 +104,10 @@ void test("stagePrebuiltBinaries copies binaries, records valid freshness, and r
     join(root, "scripts", "lib", "native-helper-prepare.mjs"),
   );
   await writeFile(join(root, "scripts", "prepare-hostd.mjs"), "// spec\n");
-  for (const path of hostdScriptInputs(root)) await writeFile(path, "fixture\n");
+  for (const path of hostdScriptInputs(root)) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "fixture\n");
+  }
   await writeFile(join(root, "prebuilt", "poracode-hostd.exe"), "hostd-bytes");
   await writeFile(join(root, "prebuilt", "poracode-profile-owner.exe"), "profile");
   await writeFile(join(root, "prebuilt", "poracode-shell-listener.exe"), "listeners");
@@ -171,7 +174,10 @@ void test("fast server builds stage the batch for prepare without marking releas
   await mkdir(join(root, "src", "shared", "remote", "protocol"), { recursive: true });
   await mkdir(join(root, "protocol", "remote", "v3", "fixtures"), { recursive: true });
   await writeFile(driver, "driver");
-  for (const path of hostdScriptInputs(root)) await writeFile(path, "fixture");
+  for (const path of hostdScriptInputs(root)) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "fixture");
+  }
   const specs = resolvePackageSet("server-host");
   for (const spec of specs)
     await writeFile(join(root, "scripts", spec.scriptName + ".mjs"), "spec");

@@ -12,7 +12,7 @@ const MANIFEST = createRequire(import.meta.url).resolve(
 function load(plugin: Plugin, id: string): unknown {
   const hook = plugin.load;
   const handler = typeof hook === "function" ? hook : hook?.handler;
-  return handler?.call({} as never, id);
+  return handler?.call({} as never, id, {} as never);
 }
 
 describe("slim material icon manifest", () => {

@@ -24,6 +24,7 @@ import {
 import { readBoundedRuntimeFileSync } from "../src/shared/readBoundedRuntimeFile.ts";
 import { isWindowsGuiExecutable } from "../src/shared/windowsGuiExecutable.ts";
 import {
+  launcherBuilds,
   nativeCargoEnv,
   withNativeBuildGateSync,
   withTemporaryCargoTarget,
@@ -36,6 +37,7 @@ export function prepareServiceLauncher({
   outDir = join(repoRoot, "resources", "service-launcher"),
   run = execFileSync,
   publish = renameSync,
+  shared = false,
 } = {}) {
   const architecture = process.arch;
   if (process.platform !== "win32" || !["x64", "arm64"].includes(architecture))
@@ -62,6 +64,12 @@ export function prepareServiceLauncher({
   if (existsSync(pendingManifest))
     throw new Error("A partial launcher manifest exists; preserve and inspect it.");
   const triple = architecture === "x64" ? "x86_64-pc-windows-msvc" : "aarch64-pc-windows-msvc";
+  const builds = launcherBuilds({
+    repoRoot,
+    name: "prepare-service-launcher",
+    sourceSha256,
+    enabled: shared && run === execFileSync,
+  });
   const runBuild = (gateEnv = {}) =>
     withTemporaryCargoTarget(repoRoot, "service-launcher-build-", (buildDirectory) => {
       const cargoEnv = {
@@ -69,29 +77,32 @@ export function prepareServiceLauncher({
         CARGO_BUILD_BUILD_DIR: buildDirectory,
       };
       const compiled = join(buildDirectory, triple, "launcher", "poracode-service-launcher.exe");
-      run(
-        "cargo",
-        [
-          "rustc",
-          "--manifest-path",
-          join(workspace, "Cargo.toml"),
-          "--locked",
-          "--package",
-          "poracode-service-launcher",
-          "--bin",
-          "poracode-service-launcher",
-          "--target",
-          triple,
-          "--target-dir",
-          buildDirectory,
-          "--profile",
-          "launcher",
-          "--",
-          "-D",
-          "warnings",
-        ],
-        { cwd: workspace, env: cargoEnv, windowsHide: true, stdio: "pipe" },
-      );
+      if (!builds.restore(target, compiled)) {
+        run(
+          "cargo",
+          [
+            "rustc",
+            "--manifest-path",
+            join(workspace, "Cargo.toml"),
+            "--locked",
+            "--package",
+            "poracode-service-launcher",
+            "--bin",
+            "poracode-service-launcher",
+            "--target",
+            triple,
+            "--target-dir",
+            buildDirectory,
+            "--profile",
+            "launcher",
+            "--",
+            "-D",
+            "warnings",
+          ],
+          { cwd: workspace, env: cargoEnv, windowsHide: true, stdio: "pipe" },
+        );
+        builds.compiled(target, compiled);
+      }
       copyFileSync(compiled, pending, constants.COPYFILE_EXCL);
       const bytes = readBoundedRuntimeFileSync(pending, SERVICE_LAUNCHER_MAX_BYTES);
       if (!isWindowsGuiExecutable(bytes, target, SERVICE_LAUNCHER_MAX_BYTES))
@@ -103,6 +114,7 @@ export function prepareServiceLauncher({
         throw new Error("The compiled helper version differs from the declared contract.");
       if (nativeLauncherSourceFingerprint(repoRoot, "server-service-launcher") !== sourceSha256)
         throw new Error("Service launcher inputs changed during the build; rerun preparation.");
+      builds.share([target]);
       const manifest = serviceLauncherManifestSchema.parse({
         formatVersion: SERVICE_LAUNCHER_MANIFEST_VERSION,
         protocolVersion: SERVICE_LAUNCHER_PROTOCOL_VERSION,
@@ -121,7 +133,8 @@ export function prepareServiceLauncher({
       publish(pendingManifest, manifestPath);
       return manifest;
     });
-  return run === execFileSync
+  // Restoring a shared build needs no compiler, so it takes no build slot.
+  return run === execFileSync && !builds.has(target, "poracode-service-launcher.exe")
     ? withNativeBuildGateSync(runBuild, { command: "prepare-service-launcher", cwd: repoRoot })
     : runBuild();
 }
@@ -131,9 +144,11 @@ if (
   realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url))
 ) {
   const args = process.argv.slice(2);
+  const shared = args[0] === "--shared";
+  if (shared) args.shift();
   if (args.length !== 0 && (args.length !== 2 || args[0] !== "--out-dir" || !args[1]))
-    throw new Error("Usage: prepare-service-launcher.mjs [--out-dir PATH]");
+    throw new Error("Usage: prepare-service-launcher.mjs [--shared] [--out-dir PATH]");
   process.stdout.write(
-    `${JSON.stringify(prepareServiceLauncher(args.length ? { outDir: resolve(args[1]) } : {}))}\n`,
+    `${JSON.stringify(prepareServiceLauncher({ shared, ...(args.length ? { outDir: resolve(args[1]) } : {}) }))}\n`,
   );
 }

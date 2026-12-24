@@ -30,6 +30,7 @@ import { isWindowsGuiExecutable } from "../src/shared/windowsGuiExecutable.ts";
 import { hasExecdFileCustody, readExecdArtifact } from "../src/shared/execdArtifact.ts";
 import { execdResource, runtimeDirectoryFiles } from "../src/shared/runtimeResourceInventory.ts";
 import {
+  launcherBuilds,
   nativeCargoEnv,
   withNativeBuildGateSync,
   withTemporaryCargoTarget,
@@ -312,6 +313,14 @@ export function prepareExecd({
       throw new Error("Execd inputs changed during preparation; rerun.");
     return previous;
   }
+  const builds = launcherBuilds({
+    repoRoot: sourceRoot,
+    name: "prepare-execd",
+    sourceSha256,
+    enabled: hostOnly && run === execFileSync,
+  });
+  const compiledName = (target) =>
+    target.startsWith("win32-") ? "poracode-execd.exe" : "poracode-execd";
   const runBuild = (gateEnv = {}) =>
     withTemporaryCargoTarget(sourceRoot, "execd-build-", (temporaryDirectory) => {
       // Resolve Windows short names before comparing compiler output custody.
@@ -323,48 +332,46 @@ export function prepareExecd({
       const built = {};
       for (const { target, triple } of rebuild) {
         try {
-          const compiled = join(
-            buildDirectory,
-            triple,
-            "launcher",
-            target.startsWith("win32-") ? "poracode-execd.exe" : "poracode-execd",
-          );
-          run(
-            "cargo",
-            [
-              "rustc",
-              "--manifest-path",
-              join(workspace, "Cargo.toml"),
-              "--locked",
-              "--package",
-              "poracode-execd",
-              "--bin",
-              "poracode-execd",
-              "--target",
-              triple,
-              "--target-dir",
-              buildDirectory,
-              "--profile",
-              "launcher",
-              "--",
-              // Keep the Linux ELF executable inside the artifact budget without
-              // changing the profile shared by other launchers.
-              ...(target.startsWith("linux-") ? ["-C", "strip=symbols"] : []),
-              "-D",
-              "warnings",
-            ],
-            {
-              cwd: workspace,
-              windowsHide: true,
-              stdio: "pipe",
-              // Cargo gives encoded flags precedence over inherited RUSTFLAGS and
-              // target config, including for dependencies. The workspace cwd does
-              // not discover the crate-local .cargo/config.toml.
-              env: target.startsWith("win32-")
-                ? { ...cargoEnvBase, CARGO_ENCODED_RUSTFLAGS: "-C\x1ftarget-feature=+crt-static" }
-                : cargoEnvBase,
-            },
-          );
+          const compiled = join(buildDirectory, triple, "launcher", compiledName(target));
+          if (!builds.restore(target, compiled)) {
+            run(
+              "cargo",
+              [
+                "rustc",
+                "--manifest-path",
+                join(workspace, "Cargo.toml"),
+                "--locked",
+                "--package",
+                "poracode-execd",
+                "--bin",
+                "poracode-execd",
+                "--target",
+                triple,
+                "--target-dir",
+                buildDirectory,
+                "--profile",
+                "launcher",
+                "--",
+                // Keep the Linux ELF executable inside the artifact budget without
+                // changing the profile shared by other launchers.
+                ...(target.startsWith("linux-") ? ["-C", "strip=symbols"] : []),
+                "-D",
+                "warnings",
+              ],
+              {
+                cwd: workspace,
+                windowsHide: true,
+                stdio: "pipe",
+                // Cargo gives encoded flags precedence over inherited RUSTFLAGS and
+                // target config, including for dependencies. The workspace cwd does
+                // not discover the crate-local .cargo/config.toml.
+                env: target.startsWith("win32-")
+                  ? { ...cargoEnvBase, CARGO_ENCODED_RUSTFLAGS: "-C\x1ftarget-feature=+crt-static" }
+                  : cargoEnvBase,
+              },
+            );
+            builds.compiled(target, compiled);
+          }
           if (!hasExecdFileCustody(compiled)) throw new Error("Invalid compiler output custody.");
           const bytes = readBoundedRuntimeFileSync(compiled, EXECD_MAX_BYTES);
           if (
@@ -384,6 +391,7 @@ export function prepareExecd({
       }
       if (nativeLauncherSourceFingerprint(sourceRoot, "execd") !== sourceSha256)
         throw new Error("Execd inputs changed during the build; rerun preparation.");
+      builds.share(Object.keys(built));
       const manifest = execdManifestSchema.parse({
         formatVersion: EXECD_MANIFEST_VERSION,
         protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
@@ -432,7 +440,9 @@ export function prepareExecd({
       rename(pendingManifest, manifestPath);
       return manifest;
     });
-  return run === execFileSync
+  // Restoring a shared build needs no compiler, so it takes no build slot.
+  const restorable = rebuild.every(({ target }) => builds.has(target, compiledName(target)));
+  return run === execFileSync && !restorable
     ? withNativeBuildGateSync(runBuild, { command: "prepare-execd", cwd: sourceRoot })
     : runBuild();
 }

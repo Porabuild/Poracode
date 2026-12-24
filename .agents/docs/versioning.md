@@ -448,6 +448,10 @@ back to local probes or deterministic tinted monograms when absent.
   - Version constant: History: the TypeScript cache was deleted with the Node supervisor
   - Mirrored copies / consumers: None
   - Old artifacts: Nothing reads or writes it. Old files are inert.
+- **Shared native helper builds (development only)**
+  - Version constant: `scripts/lib/native-artifact-cache.mjs` `FORMAT_VERSION` (1), part of every key and of `entry.json`
+  - Mirrored copies / consumers: Prepare scripts of every worktree and smoke session, through `<git common dir>/poracode-native-artifacts`. CI and release builds never open it.
+  - Old artifacts: Another format, key or digest is a miss and the helper compiles. Development manifests for wslfs and forge HTTP without `sourceFingerprint` rebuild once.
 - **ACP registry icon index**
   - Version constant: `native/hostd/src/native_supervisor/acp_registry.rs` `ICON_INDEX_VERSION` (1)
   - Mirrored copies / consumers: —

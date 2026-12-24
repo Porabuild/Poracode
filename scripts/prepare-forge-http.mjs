@@ -16,6 +16,7 @@ import {
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cargoWorkspace, helperFingerprint } from "./lib/native-helper-prepare.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const nativeRoot = join(repoRoot, "native");
@@ -101,7 +102,36 @@ function binaryPath(arch) {
   return join(resourcesRoot, `linux-${arch}`, binaryName);
 }
 
-export function writeManifest(arches) {
+function readManifest() {
+  try {
+    return JSON.parse(readFileSync(join(resourcesRoot, "manifest.json"), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function sourceFingerprint() {
+  return helperFingerprint({
+    repoRoot,
+    scriptName: "prepare-forge-http",
+    binaryName,
+    ...cargoWorkspace(nativeRoot),
+  });
+}
+
+/** A WSL2 guest has the host's architecture, so development needs only that one. */
+export function developmentHelperIsCurrent(manifest, fingerprint, arch, validate) {
+  if (!manifest || manifest.sourceFingerprint !== fingerprint) return false;
+  if (!manifest.targets?.includes(`linux-${arch}`)) return false;
+  try {
+    validate(arch);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function writeManifest(arches, fingerprint) {
   const selected = [...new Set(arches)].sort();
   for (const arch of selected) validateElf(binaryPath(arch), arch);
   mkdirSync(resourcesRoot, { recursive: true });
@@ -109,6 +139,7 @@ export function writeManifest(arches) {
     helper: binaryName,
     helperVersion: version(),
     targets: selected.map((arch) => `linux-${arch}`),
+    ...(fingerprint ? { sourceFingerprint: fingerprint } : {}),
   };
   writeFileSync(join(resourcesRoot, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   return manifest;
@@ -133,6 +164,7 @@ function wslOutput(spawn, args, timeout = 15_000) {
 }
 
 export function buildInWsl({
+  fingerprint,
   required = false,
   spawn = spawnSync,
   platform = process.platform,
@@ -176,7 +208,7 @@ export function buildInWsl({
         return false;
       }
     });
-    writeManifest([...staged, guestArch]);
+    writeManifest([...staged, guestArch], fingerprint);
     console.log(`[prepare-forge-http] built and staged ${guestArch} from the default WSL distro`);
     return true;
   } catch (error) {
@@ -285,7 +317,14 @@ export function runPrepare(options, env = process) {
         }
       });
     if ((!complete || !valid) && options.buildInWsl) {
-      const built = buildInWsl({ required: options.require, platform: env.platform });
+      const fingerprint = sourceFingerprint();
+      const target = `linux-${env.arch}`;
+      const validate = (arch) => validateElf(binaryPath(arch), arch);
+      if (developmentHelperIsCurrent(readManifest(), fingerprint, env.arch, validate)) {
+        console.log(`[prepare-forge-http] ${target} is current, skipping`);
+        return;
+      }
+      const built = buildInWsl({ fingerprint, required: options.require, platform: env.platform });
       if (built || !options.require) return;
     }
     if (!complete) {
