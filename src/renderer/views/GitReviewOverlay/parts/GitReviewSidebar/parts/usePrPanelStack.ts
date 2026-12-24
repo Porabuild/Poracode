@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useEffectEvent } from "react";
 import type { ForgeRepository, ProjectLocation } from "@/shared/contracts";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { reviewClient } from "@/renderer/utils/forgeReviews";
@@ -17,6 +17,7 @@ export function usePrPanelStack(input: {
 }): void {
   const { enabled, cacheKey, prNumber, source, projectLocation } = input;
   const active = enabled && source?.capabilities.stacks === true;
+  // Folds in every input by value; object identities change on each poll.
   const requestKey = JSON.stringify([
     active,
     cacheKey,
@@ -27,7 +28,7 @@ export function usePrPanelStack(input: {
     projectLocation,
     input.refreshKey,
   ]);
-  useEffect(() => {
+  const loadStack = useEffectEvent((_requestKey: string) => {
     if (!active || !cacheKey || prNumber === undefined) return;
     let cancelled = false;
     void reviewClient(source)
@@ -39,7 +40,6 @@ export function usePrPanelStack(input: {
     return () => {
       cancelled = true;
     };
-    // `requestKey` folds in every input by value; object identities change on each poll.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestKey]);
+  });
+  useEffect(() => loadStack(requestKey), [requestKey]);
 }
