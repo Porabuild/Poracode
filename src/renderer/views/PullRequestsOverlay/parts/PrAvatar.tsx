@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { PrAuthor } from "@/shared/contracts";
 
 const SIZE_CLASS = {
@@ -6,13 +7,17 @@ const SIZE_CLASS = {
   md: "size-6 text-[11px]",
 } as const;
 
-/** Host avatar when the host supplied one, otherwise the login's initial. */
+/** Host avatar when the host supplied one that loads, otherwise the login's initial. */
 export function PrAvatar(props: { author: PrAuthor; size?: keyof typeof SIZE_CLASS }) {
   const sizeClass = SIZE_CLASS[props.size ?? "sm"];
-  return props.author.avatarUrl ? (
+  const { avatarUrl } = props.author;
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  return avatarUrl && avatarUrl !== failedUrl ? (
     <img
-      src={props.author.avatarUrl}
+      src={avatarUrl}
       alt=""
+      referrerPolicy="no-referrer"
+      onError={() => setFailedUrl(avatarUrl)}
       className={`${sizeClass} shrink-0 rounded-full bg-default-100 object-cover`}
     />
   ) : (

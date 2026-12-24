@@ -1,11 +1,11 @@
-import { Link, Tooltip } from "@heroui/react";
 import { Globe } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { GitHubMark } from "@/renderer/components/common/BrandIcons";
-import { shouldOpenChatPullRequests } from "@/renderer/state/chatPullRequestPreference";
-import { openChatPullRequest } from "@/renderer/utils/chatPullRequest";
+import { parsePullRequestUrl } from "@/renderer/utils/chatPullRequest";
 import { useChatPaneActions } from "../../chatPaneActionsContext";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
+import { ChatLinkBadge } from "./ChatLinkBadge";
+import { ChatPullRequestLink } from "./ChatPullRequestLink";
 import { resolvedChatLinkLabel } from "./chatLinkLabel";
 import { useChatLinkMetadata } from "./useChatLinkMetadata";
 
@@ -18,6 +18,38 @@ interface ChatExternalLinkProps {
 export function ChatExternalLink({ href, children, resolveTitle = false }: ChatExternalLinkProps) {
   const threadId = useChatPaneActions()?.threadId;
   const destination = webDestination(href);
+  const pullRequest = destination ? parsePullRequestUrl(destination) : null;
+  // Only pull request links follow project and git state; other links subscribe to nothing.
+  return destination && pullRequest ? (
+    <ChatPullRequestLink
+      href={href}
+      destination={destination}
+      target={pullRequest}
+      threadId={threadId}
+      resolveTitle={resolveTitle}
+    >
+      {children}
+    </ChatPullRequestLink>
+  ) : (
+    <ChatWebLink
+      href={href}
+      destination={destination}
+      threadId={threadId}
+      resolveTitle={resolveTitle}
+    >
+      {children}
+    </ChatWebLink>
+  );
+}
+
+function ChatWebLink(props: {
+  href: string;
+  destination: URL | null;
+  threadId: string | undefined;
+  resolveTitle: boolean;
+  children: ReactNode;
+}) {
+  const { href, destination, resolveTitle } = props;
   const [previewRequested, setPreviewRequested] = useState(false);
   const metadata = useChatLinkMetadata(
     href,
@@ -39,59 +71,33 @@ export function ChatExternalLink({ href, children, resolveTitle = false }: ChatE
   const previewTitle = resolvedChatLinkLabel(metadata?.title ?? null, href);
 
   return (
-    <Tooltip delay={500} closeDelay={100}>
-      <Tooltip.Trigger
-        render={(props) => <span {...props} />}
-        className="max-w-full align-baseline"
-        tabIndex={-1}
-        role="none"
-      >
-        <Link
-          href={href}
-          data-chat-link={threadId ?? ""}
-          rel="noreferrer noopener"
-          className="poracode-inline-path-chip no-underline"
-          onMouseEnter={() => setPreviewRequested(true)}
-          onFocus={() => setPreviewRequested(true)}
-          onClick={(event) => {
-            event.preventDefault();
-            if (
-              isGitHub &&
-              shouldOpenChatPullRequests() &&
-              openChatPullRequest(destination, threadId)
-            )
-              return;
-            openExternalWithFeedback(href);
-          }}
-        >
-          <span className="poracode-inline-path-chip__icon inline-flex items-center justify-center">
-            {isGitHub ? (
-              <GitHubMark className="size-full text-foreground" />
-            ) : faviconUrl ? (
-              <img
-                src={faviconUrl}
-                alt=""
-                className="size-full rounded-[2px] bg-transparent object-contain"
-                style={{
-                  filter:
-                    "drop-shadow(0 0 1px color-mix(in oklab, var(--foreground) 35%, transparent))",
-                }}
-                loading="lazy"
-                draggable={false}
-                referrerPolicy="no-referrer"
-                onError={() => setFaviconAttempt({ href, index: faviconIndex + 1 })}
-              />
-            ) : (
-              <Globe className="size-full text-accent/70" aria-hidden />
-            )}
-          </span>
-          <span className="poracode-inline-path-chip__name">
-            {resolveTitle ? previewTitle : children}
-          </span>
-        </Link>
-      </Tooltip.Trigger>
-      <Tooltip.Content showArrow placement="top" className="pointer-events-none max-w-xs p-3">
-        <Tooltip.Arrow />
+    <ChatLinkBadge
+      href={href}
+      threadId={props.threadId}
+      onPreview={() => setPreviewRequested(true)}
+      onOpen={() => openExternalWithFeedback(href)}
+      icon={
+        isGitHub ? (
+          <GitHubMark className="size-full text-foreground" />
+        ) : faviconUrl ? (
+          <img
+            src={faviconUrl}
+            alt=""
+            className="size-full rounded-[2px] bg-transparent object-contain"
+            style={{
+              filter:
+                "drop-shadow(0 0 1px color-mix(in oklab, var(--foreground) 35%, transparent))",
+            }}
+            loading="lazy"
+            draggable={false}
+            referrerPolicy="no-referrer"
+            onError={() => setFaviconAttempt({ href, index: faviconIndex + 1 })}
+          />
+        ) : (
+          <Globe className="size-full text-accent/70" aria-hidden />
+        )
+      }
+      card={
         <div className="flex flex-col gap-1.5">
           <div className="text-sm font-medium text-foreground">{previewTitle}</div>
           {metadata?.description ? (
@@ -103,8 +109,10 @@ export function ChatExternalLink({ href, children, resolveTitle = false }: ChatE
             {href}
           </div>
         </div>
-      </Tooltip.Content>
-    </Tooltip>
+      }
+    >
+      {resolveTitle ? previewTitle : props.children}
+    </ChatLinkBadge>
   );
 }
 

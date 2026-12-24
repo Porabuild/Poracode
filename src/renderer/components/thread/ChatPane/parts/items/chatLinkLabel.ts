@@ -63,6 +63,20 @@ export function shouldResolveChatLinkTitle(label: string, href: string): boolean
   );
 }
 
+/**
+ * Title and author from a GitHub pull request page title ("Fix it by dev · Pull Request #1 · o/r").
+ * Other metadata sources return the plain title; GitHub's own other pages (sign-in) say nothing.
+ */
+export function gitHubPullRequestPage(title: string | null): { title?: string; author?: string } {
+  const cleaned = title?.replace(/\s+/gu, " ").trim();
+  if (!cleaned) return {};
+  if (!/ · Pull Request #\d+ · /u.test(cleaned)) {
+    return / · GitHub$/u.test(cleaned) ? {} : { title: cleaned };
+  }
+  const author = / by (\S+) · Pull Request #\d+ · /u.exec(cleaned)?.[1];
+  return { title: gitHubTitleRoot(cleaned), ...(author ? { author } : {}) };
+}
+
 function gitHubTitleRoot(title: string): string {
   const suffix = / · (Pull Request|Issue) #\d+ · [^\s·]+\/[^\s·]+(?: · GitHub)?$/u.exec(title);
   if (!suffix) return title;
