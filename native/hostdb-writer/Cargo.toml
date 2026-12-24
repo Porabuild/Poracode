@@ -17,7 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64.workspace = true
-flate2 = "1"
+flate2.workspace = true
 regex = "1"
 rusqlite = { workspace = true, features = ["blob"] }
 # ECMAScript Number-to-String, so persisted JSON matches JSON.stringify bytes.

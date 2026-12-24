@@ -343,7 +343,7 @@ jobs:
         run: >-
           cargo test --locked -p poracode-framing -p poracode-hello
           -p poracode-custody -p poracode-paths -p poracode-terminal
-          -p poracode-winres -p poracode-json-fields
+          -p poracode-winres -p poracode-json-fields -p poracode-watch
 
       - name: Test WSL native helpers
         if: runner.os == 'Linux'
@@ -354,7 +354,8 @@ jobs:
           cargo clippy --locked --all-targets --all-features
           -p poracode-framing -p poracode-hello -p poracode-custody
           -p poracode-paths -p poracode-terminal -p poracode-winres
-          -p poracode-service-launcher -p poracode-json-fields -- -D warnings
+          -p poracode-service-launcher -p poracode-json-fields
+          -p poracode-watch -- -D warnings
 
       - name: Test execd
         run: cargo --config execd/.cargo/config.toml test -p poracode-execd --locked

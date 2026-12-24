@@ -1,5 +1,6 @@
 //! Raw recursive WSL filesystem watch subscriptions over the private NDJSON pipe.
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventKind};
+use poracode_watch::TreeWatcher;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -76,7 +77,7 @@ struct Subscription {
 }
 
 struct WatchService {
-    watcher: RecommendedWatcher,
+    watcher: TreeWatcher,
     subscriptions: HashMap<String, Subscription>,
     path_refs: HashMap<PathBuf, usize>,
     pending: HashMap<(String, String), PendingPaths>,
@@ -111,11 +112,9 @@ pub fn run() -> ExitCode {
     let overflow = Arc::new(AtomicBool::new(false));
     let event_sender = sender.clone();
     let event_overflow = Arc::clone(&overflow);
-    // Child symlinks must not widen the canonical project roots or bypass ignores.
-    let watcher = match RecommendedWatcher::new(
-        move |event| publish_event(&event_sender, &event_overflow, event),
-        notify::Config::default().with_follow_symlinks(false),
-    ) {
+    let watcher = match TreeWatcher::start(move |event| {
+        publish_event(&event_sender, &event_overflow, event);
+    }) {
         Ok(watcher) => watcher,
         Err(error) => {
             let _ = writeln!(
@@ -466,8 +465,31 @@ impl WatchService {
             *count += 1;
             return Ok(());
         }
-        self.watcher.watch(path, RecursiveMode::Recursive)?;
         self.path_refs.insert(path.to_path_buf(), 1);
+        let result = self
+            .set_watch_roots()
+            .and_then(|()| self.watcher.watch(path));
+        if result.is_err() {
+            self.remove_path(path);
+        }
+        result
+    }
+
+    fn set_watch_roots(&mut self) -> notify::Result<()> {
+        self.watcher
+            .set_roots(self.path_refs.keys().map(PathBuf::as_path))
+    }
+
+    /// A lost event can hide a new folder, so register every root again.
+    fn rewatch(&mut self) -> io::Result<()> {
+        for path in self.path_refs.keys() {
+            let _ = self.watcher.unwatch(path);
+        }
+        for path in self.path_refs.keys() {
+            self.watcher
+                .watch(path)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+        }
         Ok(())
     }
 
@@ -478,6 +500,7 @@ impl WatchService {
         *count -= 1;
         if *count == 0 {
             self.path_refs.remove(path);
+            let _ = self.set_watch_roots();
             let _ = self.watcher.unwatch(path);
         }
     }
@@ -493,6 +516,12 @@ impl WatchService {
         {
             return Err(io::Error::other("watched root removed or renamed"));
         }
+        if event.need_rescan() {
+            self.rewatch()?;
+        }
+        self.watcher
+            .follow(&event)
+            .map_err(|error| io::Error::other(format!("notify backend failed: {error}")))?;
         let mut outputs = Vec::new();
         let mut refresh_subscriptions = Vec::new();
         for (subscription_id, subscription) in &self.subscriptions {
@@ -640,6 +669,7 @@ impl WatchService {
     }
 
     fn emit_overflow_refreshes(&mut self) -> io::Result<()> {
+        self.rewatch()?;
         let ids = self.subscriptions.keys().cloned().collect::<Vec<_>>();
         for id in ids {
             self.refresh_discovered_git_paths(&id)?;
@@ -882,11 +912,8 @@ mod tests {
     }
 
     fn test_service() -> io::Result<WatchService> {
-        let watcher = RecommendedWatcher::new(
-            |_: notify::Result<Event>| {},
-            notify::Config::default().with_follow_symlinks(false),
-        )
-        .map_err(|error| io::Error::other(error.to_string()))?;
+        let watcher =
+            TreeWatcher::start(|_| {}).map_err(|error| io::Error::other(error.to_string()))?;
         Ok(WatchService {
             watcher,
             subscriptions: HashMap::new(),

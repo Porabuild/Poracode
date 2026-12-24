@@ -101,6 +101,9 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Total wall-clock budget for reading one request head plus body. Per-read
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
+/// For output that a client is waiting on. Level 1 of the zlib-rs backend is
+/// faster still, but its output is up to 30% larger.
+pub(crate) const LIVE_COMPRESSION: flate2::Compression = flate2::Compression::new(2);
 
 /// Standalone control servers may run without writable profile storage.
 fn read_or_create_identity(base_dir: &Path, default_label: &str) -> (String, String) {
@@ -1424,7 +1427,7 @@ fn finalize_http_response(request: &Request, response: &mut Response) {
         && !has_content_encoding
         && accepts_gzip(request.header("accept-encoding"))
     {
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), LIVE_COMPRESSION);
         if encoder.write_all(&response.body).is_ok()
             && let Ok(compressed) = encoder.finish()
         {

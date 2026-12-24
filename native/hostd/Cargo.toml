@@ -32,7 +32,7 @@ base64.workspace = true
 aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 fast_image_resize = "6"
-flate2 = "1"
+flate2.workspace = true
 brotli = "9"
 tar = "0.4"
 hyper = { version = "1", features = ["http1", "server", "client"] }
@@ -64,6 +64,7 @@ poracode-json-fields = { path = "../crates/poracode-json-fields" }
 poracode-hostdb-writer = { path = "../hostdb-writer" }
 poracode-paths = { path = "../crates/poracode-paths" }
 poracode-supervisor = { path = "../crates/poracode-supervisor" }
+poracode-watch = { path = "../crates/poracode-watch" }
 notify = "=9.0.0"
 regex = "1"
 rusqlite = { workspace = true, features = ["backup", "functions"] }

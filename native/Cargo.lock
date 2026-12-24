@@ -2569,6 +2569,7 @@ dependencies = [
  "poracode-paths",
  "poracode-supervisor",
  "poracode-terminal",
+ "poracode-watch",
  "poracode-winres",
  "regex",
  "rusqlite",
@@ -2709,6 +2710,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "poracode-watch"
+version = "0.1.0"
+dependencies = [
+ "notify",
+ "poracode-paths",
+ "tempfile",
+]
+
+[[package]]
 name = "poracode-winres"
 version = "0.1.0"
 dependencies = [
@@ -2727,6 +2737,7 @@ dependencies = [
  "notify",
  "poracode-hook-contract",
  "poracode-paths",
+ "poracode-watch",
  "serde",
  "serde_json",
  "tokio",

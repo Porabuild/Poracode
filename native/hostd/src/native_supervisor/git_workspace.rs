@@ -14,10 +14,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use notify::{
-    Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
-};
+use notify::{Event, EventKind};
 use poracode_paths::watch::{git_noise, ignored_tree};
+use poracode_watch::TreeWatcher;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -7885,7 +7884,7 @@ fn watch_route(path: &Path) -> PathBuf {
 
 struct WatcherActor {
     events: Arc<EventBus>,
-    watcher: RecommendedWatcher,
+    watcher: TreeWatcher,
     targets: HashMap<WatchTargetKey, WatchedTarget>,
     path_refs: HashMap<PathBuf, usize>,
     routes: HashMap<PathBuf, Vec<WatchTargetKey>>,
@@ -7899,7 +7898,7 @@ struct WatcherActor {
 }
 
 impl WatcherActor {
-    fn new(events: Arc<EventBus>, watcher: RecommendedWatcher) -> Self {
+    fn new(events: Arc<EventBus>, watcher: TreeWatcher) -> Self {
         Self {
             events,
             watcher,
@@ -7980,6 +7979,12 @@ impl WatcherActor {
 
     fn sync_paths(&mut self) -> bool {
         self.paths_dirty = false;
+        // A worktree can sit in a folder its project ignores, so the watcher
+        // needs every root, including the ones a registered parent covers.
+        let roots = self.path_refs.keys().map(PathBuf::as_path);
+        if self.watcher.set_roots(roots).is_err() {
+            self.rebuild = true;
+        }
         // Roots are canonical and stripped of Windows verbatim prefixes at insertion.
         #[cfg(windows)]
         let folded: HashSet<PathBuf> = self
@@ -8021,7 +8026,7 @@ impl WatcherActor {
         let added: Vec<PathBuf> = desired.difference(&self.registered).cloned().collect();
         let mut registered_any = false;
         for path in added {
-            if path.is_dir() && self.watcher.watch(&path, RecursiveMode::Recursive).is_ok() {
+            if path.is_dir() && self.watcher.watch(&path).is_ok() {
                 self.registered.insert(path);
                 registered_any = true;
             } else {
@@ -8266,7 +8271,7 @@ impl WatcherActor {
         if matches!(event.kind, EventKind::Access(_)) && !event.need_rescan() {
             return;
         }
-        if event.need_rescan() {
+        if event.need_rescan() || self.watcher.follow(&event).is_err() {
             self.mark_all_rescan();
             return;
         }
@@ -8705,10 +8710,9 @@ impl WatcherCoordinator {
         let event_tx = tx.clone();
         let overflow = Arc::new(AtomicU8::new(0));
         let event_overflow = Arc::clone(&overflow);
-        let Ok(watcher) = RecommendedWatcher::new(
-            move |event| publish_notify_event(&event_tx, &event_overflow, event),
-            NotifyConfig::default().with_follow_symlinks(false),
-        ) else {
+        let Ok(watcher) = TreeWatcher::start(move |event| {
+            publish_notify_event(&event_tx, &event_overflow, event);
+        }) else {
             return None;
         };
 
@@ -8890,7 +8894,7 @@ impl WatcherCoordinator {
 
     fn run_loop(
         self: Arc<Self>,
-        watcher: RecommendedWatcher,
+        watcher: TreeWatcher,
         rx: Receiver<WatcherInput>,
         overflow: Arc<AtomicU8>,
     ) {
@@ -11757,7 +11761,7 @@ mod tests {
         }
         let mut actor = WatcherActor::new(
             Arc::new(EventBus::new()),
-            notify::recommended_watcher(|_| {}).unwrap(),
+            TreeWatcher::start(|_| {}).unwrap(),
         );
         let parent = WatchTargetKey::Project("parent".into());
         let child = WatchTargetKey::Project("child".into());
@@ -11821,7 +11825,7 @@ mod tests {
         fs::write(root.join(".git"), format!("gitdir: {}", old_git.display())).unwrap();
         let mut actor = WatcherActor::new(
             Arc::new(EventBus::new()),
-            notify::recommended_watcher(|_| {}).unwrap(),
+            TreeWatcher::start(|_| {}).unwrap(),
         );
         let key = WatchTargetKey::Project("project".into());
         actor.insert_target(key.clone(), "project".into(), None, &root);
@@ -11849,7 +11853,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("repo");
         fs::create_dir(&root).unwrap();
-        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let watcher = TreeWatcher::start(|_| {}).unwrap();
         let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
         let key = WatchTargetKey::Project("project".into());
         actor.insert_target(key.clone(), "project".into(), None, &root);
@@ -11877,7 +11881,7 @@ mod tests {
         fs::write(repo.join(".gitignore"), "hidden.txt\n").unwrap();
         fs::write(repo.join("hidden.txt"), "hidden").unwrap();
         let (svc, bus) = make_service(tmp.path());
-        let mut actor = WatcherActor::new(bus, notify::recommended_watcher(|_| {}).unwrap());
+        let mut actor = WatcherActor::new(bus, TreeWatcher::start(|_| {}).unwrap());
         actor.handle_command(WatcherCommand::WatchProject {
             project_id: "project".into(),
             location: serde_json::from_value(posix_loc(&repo)).unwrap(),
@@ -11920,7 +11924,7 @@ mod tests {
     #[test]
     fn watcher_flush_only_visits_pending_targets() {
         let tmp = TempDir::new().unwrap();
-        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let watcher = TreeWatcher::start(|_| {}).unwrap();
         let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
         let mut changed = PathBuf::new();
         let mut changed_key = None;
@@ -11971,7 +11975,7 @@ mod tests {
     fn watcher_event_routing_microbenchmark() {
         let tmp = TempDir::new().unwrap();
         let base = strip_windows_verbatim(&fs::canonicalize(tmp.path()).unwrap());
-        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let watcher = TreeWatcher::start(|_| {}).unwrap();
         let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
         let search = SearchCaches::new();
         let mut ignored = Vec::new();
@@ -12032,7 +12036,7 @@ mod tests {
         fs::create_dir_all(&child).unwrap();
         let root = strip_windows_verbatim(&fs::canonicalize(root).unwrap());
         let child = strip_windows_verbatim(&fs::canonicalize(child).unwrap());
-        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let watcher = TreeWatcher::start(|_| {}).unwrap();
         let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
         let parent_key = WatchTargetKey::Project("parent".into());
         actor.insert_target(parent_key.clone(), "parent".into(), None, &root);
@@ -12288,7 +12292,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let root = fs::canonicalize(root).unwrap();
         let (tx, rx) = mpsc::channel();
-        let watcher = notify::recommended_watcher(move |event| {
+        let watcher = TreeWatcher::start(move |event| {
             let _ = tx.send(event);
         })
         .unwrap();
@@ -12337,7 +12341,7 @@ mod tests {
     fn watcher_retries_failed_registration_only_while_referenced() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("missing");
-        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let watcher = TreeWatcher::start(|_| {}).unwrap();
         let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
         let key = WatchTargetKey::Project("missing".into());
         actor.add_path(&root, &key);
@@ -12361,7 +12365,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let root = strip_windows_verbatim(&fs::canonicalize(root).unwrap());
         let missing = tmp.path().join("missing");
-        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let watcher = TreeWatcher::start(|_| {}).unwrap();
         let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
         let key = WatchTargetKey::Project("project".into());
         actor.insert_target(key.clone(), "project".into(), None, &root);
@@ -12594,12 +12598,13 @@ mod tests {
         #[cfg(target_os = "macos")]
         let sync_events = {
             let (tx, rx) = mpsc::channel();
+            use notify::Watcher as _;
             let mut fence = notify::recommended_watcher(move |event: notify::Result<Event>| {
                 let _ = tx.send(event);
             })
             .unwrap();
             fence
-                .watch(tmp.path(), RecursiveMode::NonRecursive)
+                .watch(tmp.path(), notify::RecursiveMode::NonRecursive)
                 .unwrap();
             let parent = tmp.path();
             move |marker: &str| {

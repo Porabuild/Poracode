@@ -23,7 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
+use flate2::{read::DeflateDecoder, write::DeflateEncoder};
 use serde_json::{Map, Value, json};
 
 use crate::events::{BusMessage, EventBus, ReplayPlan, V3LiveSink};
@@ -2401,7 +2401,7 @@ fn deflate_with_encoder(
         }
         None => slot.insert(DeflateEncoder::new(
             Vec::with_capacity(payload.len().min(64 * 1024)),
-            Compression::fast(),
+            crate::http::LIVE_COMPRESSION,
         )),
     };
     encoder.write_all(payload)?;
@@ -2419,7 +2419,7 @@ fn deflate_with_encoder(
 
 #[cfg_attr(not(test), allow(dead_code))]
 fn deflate_message(payload: &[u8]) -> std::io::Result<Vec<u8>> {
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+    let mut encoder = DeflateEncoder::new(Vec::new(), crate::http::LIVE_COMPRESSION);
     encoder.write_all(payload)?;
     encoder.flush()?;
     let output = encoder.get_mut();
