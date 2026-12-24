@@ -164,6 +164,9 @@ pub struct CollectorSpec {
     pub default_interval_minutes: u64,
     pub backoff_ms: &'static [u64],
     pub home_env_key: Option<&'static str>,
+    /// Names the default account without its secrets. A cached reading is
+    /// reused only while the answer stays the same.
+    pub account: Option<fn() -> Option<String>>,
     pub collect: CollectorFn,
 }
 
@@ -175,6 +178,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: Some("CLAUDE_CONFIG_DIR"),
+        account: Some(claude_account),
         collect: oauth_providers::collect_claude,
     },
     CollectorSpec {
@@ -182,6 +186,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: Some("CODEX_HOME"),
+        account: None,
         collect: oauth_providers::collect_codex,
     },
     CollectorSpec {
@@ -189,6 +194,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: oauth_providers::collect_copilot,
     },
     CollectorSpec {
@@ -196,6 +202,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: Some("GROK_HOME"),
+        account: None,
         collect: cloud_and_cli::collect_grok,
     },
     CollectorSpec {
@@ -203,6 +210,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 30,
         backoff_ms: &[],
         home_env_key: Some("GEMINI_CLI_HOME"),
+        account: Some(gemini_account),
         collect: oauth_providers::collect_gemini,
     },
     CollectorSpec {
@@ -210,6 +218,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: oauth_providers::collect_commandcode,
     },
     CollectorSpec {
@@ -217,6 +226,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 15,
         backoff_ms: SLOW_BACKOFF_MS,
         home_env_key: None,
+        account: Some(default_muse_account),
         collect: cloud_and_cli::collect_muse,
     },
     CollectorSpec {
@@ -224,6 +234,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_factory,
     },
     CollectorSpec {
@@ -231,6 +242,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_zai,
     },
     CollectorSpec {
@@ -238,6 +250,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: Some("DEVIN_CONFIG_DIR"),
+        account: None,
         collect: oauth_providers::collect_devin,
     },
     CollectorSpec {
@@ -245,6 +258,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_kimi,
     },
     CollectorSpec {
@@ -252,6 +266,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_qwen,
     },
     CollectorSpec {
@@ -259,6 +274,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_qoder,
     },
     CollectorSpec {
@@ -266,6 +282,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 15,
         backoff_ms: SLOW_BACKOFF_MS,
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_antigravity,
     },
     CollectorSpec {
@@ -273,6 +290,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_opencode,
     },
     CollectorSpec {
@@ -280,6 +298,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: None,
+        account: None,
         collect: cloud_and_cli::collect_fx,
     },
 ];
@@ -344,7 +363,7 @@ pub(super) fn gemini_credential_generation(home: &Path) -> String {
     format!("billing-v1:{path:?}:{}", credential_file_generation(&path))
 }
 
-pub(super) fn default_gemini_credential_generation() -> Option<String> {
+fn default_gemini_credential_generation() -> Option<String> {
     let home = ["GEMINI_CLI_HOME", "GEMINI_HOME"]
         .iter()
         .find_map(|key| {
@@ -356,6 +375,43 @@ pub(super) fn default_gemini_credential_generation() -> Option<String> {
         .map(PathBuf::from)
         .or_else(|| real_home().map(|home| home.join(".gemini")))?;
     Some(gemini_credential_generation(&home))
+}
+
+fn gemini_account() -> Option<String> {
+    default_gemini_credential_generation().or_else(|| Some("unavailable".into()))
+}
+
+fn claude_account() -> Option<String> {
+    env::var("CLAUDE_CONFIG_DIR")
+        .ok()
+        .map(|dir| dir.trim().to_owned())
+        .filter(|dir| !dir.is_empty())
+}
+
+/// Who the Muse CLI is signed in as, from the parts of its sign-in file that
+/// are not secrets. A cached quota belongs to that account.
+fn default_muse_account() -> Option<String> {
+    let set = |key| {
+        real_env(key)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let path = set("MUSE_AUTH_PATH").or_else(|| {
+        set("XDG_CONFIG_HOME")
+            .or_else(|| real_home().map(|home| home.join(".config")))
+            .map(|config| config.join("muse/auth.json"))
+    })?;
+    Some(muse_account(
+        &std::fs::read_to_string(path).unwrap_or_default(),
+    ))
+}
+
+fn muse_account(sign_in: &str) -> String {
+    let parsed: Value = serde_json::from_str(sign_in).unwrap_or_default();
+    let meta = &parsed["providers"]["meta"];
+    ["user_email", "mechanism", "storage", "obtained_via"]
+        .map(|key| meta[key].as_str().unwrap_or_default().trim().to_lowercase())
+        .join("\n")
 }
 
 fn credential_file_generation(path: &Path) -> String {
@@ -489,6 +545,8 @@ pub(super) fn profile_identity(
         .or_else(|| instance.get("kind"))?
         .as_str()?
         .trim();
+    // A profile saved under a former name is still its provider's.
+    let driver = crate::agent_profiles::profile_driver(driver).map_or(driver, |known| known.driver);
     let spec = find_collector_spec(driver)?;
     let home_field = match spec.id {
         "claude" => Some("/config/configDir"),
@@ -532,6 +590,7 @@ pub(super) fn profile_identity(
 pub fn extract_profile_targets(
     settings_doc: &Value,
     secrets: &UsageSecretStore,
+    data_root: &Path,
 ) -> Vec<ProfileUsageTarget> {
     let Some(instances) = settings_doc
         .get("agentInstances")
@@ -600,6 +659,16 @@ pub fn extract_profile_targets(
             );
             env_overrides.insert("WINDSURF_API_KEY".into(), String::new());
             env_overrides.insert("DEVIN_API_KEY".into(), String::new());
+            isolated_home = true;
+        }
+        // An agent that keeps each profile's account in a folder of its own
+        // launches there, whatever the saved environment says.
+        if let Some(account) = crate::native_supervisor::providers::profile_probe_env(spec.id) {
+            let id = provider_id.split_once(':').map_or("", |(_, id)| id);
+            let Ok(env) = account(data_root, id) else {
+                continue;
+            };
+            env_overrides.extend(env);
             isolated_home = true;
         }
         targets.push(ProfileUsageTarget {
@@ -959,5 +1028,29 @@ mod sealed_context_tests {
             None,
             "tests have no real home to fall back to"
         );
+    }
+}
+
+#[cfg(test)]
+mod muse_account_tests {
+    use super::*;
+
+    #[test]
+    fn the_account_changes_with_the_signed_in_user_and_holds_no_secret() {
+        let sign_in = |email: &str, secret: &str| {
+            json!({"providers":{"meta":{"user_email":email, "mechanism":"oauth",
+                "access_token":secret}}})
+            .to_string()
+        };
+        let first = muse_account(&sign_in("One@example.invalid", "secret-a"));
+        assert_eq!(
+            first,
+            muse_account(&sign_in("one@example.invalid", "secret-b"))
+        );
+        assert_ne!(
+            first,
+            muse_account(&sign_in("two@example.invalid", "secret-a"))
+        );
+        assert!(!first.contains("secret"), "{first}");
     }
 }

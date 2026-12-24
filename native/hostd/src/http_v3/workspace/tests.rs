@@ -1529,3 +1529,327 @@ fn image_routes_serve_a_card_variant_only_when_asked() {
     assert_eq!(card.content_length, Some(card.body.len()));
     assert!(card.body.len() < original.len());
 }
+
+#[test]
+fn wsl_project_reads_need_the_distribution_to_confirm_containment() {
+    use std::sync::atomic::AtomicBool;
+
+    let project = tempfile::tempdir().expect("project");
+    std::fs::write(project.path().join("shot.png"), b"png").expect("png");
+    std::fs::write(project.path().join("note.txt"), b"text").expect("text");
+    let host_path = project.path().to_string_lossy().into_owned();
+    // A Windows host reads the share path, and a Linux host the Linux path.
+    let location = json!({
+        "kind": "wsl", "distro": "Ubuntu",
+        "linuxPath": if cfg!(windows) { "/home/me/repo" } else { host_path.as_str() },
+        "uncPath": host_path,
+    });
+
+    let inside = Arc::new(AtomicBool::new(true));
+    let answer = Arc::clone(&inside);
+    let (bridge, requests) =
+        crate::supervisor_bridge::fake::supervisor(move |method, params| match method {
+            "containDistroProjectFiles" => Ok(params["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|path| answer.load(Ordering::SeqCst) && path != "link.txt")
+                .collect()),
+            _ => Ok(json!({ "content": "text" })),
+        });
+    // The stored location spells the fields it does not use as null.
+    let asked = || {
+        requests
+            .try_iter()
+            .map(|(method, mut params)| {
+                if let Some(fields) = params["projectLocation"].as_object_mut() {
+                    fields.retain(|_, value| !value.is_null());
+                }
+                (method, params)
+            })
+            .collect::<Vec<_>>()
+    };
+    let contains = |path: &str| {
+        (
+            "containDistroProjectFiles".to_owned(),
+            json!({ "projectLocation": location, "paths": [path] }),
+        )
+    };
+
+    let state = tempfile::tempdir().expect("state");
+    let db = EmbeddedDb::open(&state.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&state.path().join("auth.json"));
+    let events = EventBus::new();
+    let (pairing, _, _) = auth
+        .mint_pairing_with_options(
+            crate::auth::PairingOptions {
+                scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                label: None,
+                ttl_ms: crate::auth::PAIRING_TTL_MS,
+                ephemeral: false,
+                session_ttl_ms: None,
+            },
+            false,
+        )
+        .expect("mint");
+    let token = auth
+        .exchange_pairing(&pairing, None, None)
+        .expect("exchange")["accessToken"]
+        .as_str()
+        .expect("token")
+        .to_owned();
+    db.upsert_project(
+        &json!({ "id": "p-wsl", "name": "Wsl", "location": location,
+            "createdAt": "2026-01-01T00:00:00.000Z" }),
+        0,
+        &events,
+    )
+    .expect("register project");
+    let ctx = V3DispatchContext {
+        owner_generation: "gen-1",
+        desktop_id: "desk-1",
+        host_label: "Host",
+        host_mode: "desktop",
+        app_version: "1.0.0",
+        http_base_url: "http://127.0.0.1:8080",
+        ws_base_url: "ws://127.0.0.1:8080/ws",
+        direct_loopback_peer: true,
+        forwards: None,
+        environments: None,
+        db: Some(&db),
+        auth: Some(&auth),
+        events: &events,
+        native_supervisor: None,
+        supervisor_bridge: Some(&bridge),
+        supervisor_sessions: None,
+        provider_dispatcher: None,
+        settings: None,
+        base_dir: None,
+        durable: None,
+        uploads: None,
+        local_images: None,
+        image_store: None,
+        uptime_ms: 0,
+        requests_total: 0,
+        ws_active: 0,
+        helpers: None,
+        service_support: None,
+        native_requests: None,
+        host_capabilities: None,
+        computer_use: None,
+    };
+    let headers = [
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    let send = |method: &str, path: &str, query: &[(String, String)], body: Value| {
+        let body = serde_json::to_vec(&body).expect("body");
+        dispatch_v3_api(
+            &V3Request {
+                method,
+                path,
+                query,
+                headers: &headers,
+                body: &body,
+            },
+            &ctx,
+        )
+        .expect("matched route")
+    };
+    let mint = || {
+        send(
+            "POST",
+            "/api/files/media-ticket",
+            &[],
+            json!({ "access": "project", "projectLocation": location, "path": "shot.png" }),
+        )
+    };
+    let read_text = |extra: Value| {
+        let mut body = json!({ "procedure": "readProjectFile",
+            "payload": { "projectLocation": location, "path": "note.txt" } });
+        if !extra.is_null() {
+            body["fileRevisions"] = extra;
+        }
+        send("POST", "/api/git/call", &[], body)
+    };
+
+    let minted = mint();
+    assert_eq!(minted.status, 200);
+    assert_eq!(asked(), [contains("shot.png")]);
+    let ticket = serde_json::from_slice::<Value>(&minted.body).expect("json")["ticket"]
+        .as_str()
+        .expect("ticket")
+        .to_owned();
+    let query = [("ticket".to_owned(), ticket.clone())];
+    let fetch = || send("GET", "/api/files/media", &query, Value::Null);
+    let renew = || {
+        send(
+            "POST",
+            "/api/files/media-renew",
+            &[],
+            json!({ "ticket": ticket }),
+        )
+    };
+    assert_eq!((fetch().status, renew().status), (200, 200));
+    assert_eq!(asked(), [contains("shot.png"), contains("shot.png")]);
+    assert_eq!(read_text(Value::Null).status, 200);
+    let calls = asked();
+    assert_eq!(calls[0], contains("note.txt"));
+    assert_eq!(calls[1].0, "readProjectFile");
+
+    // One question covers a whole batch, and only what is outside is withheld.
+    let revisions = read_text(json!({ "version": 1, "paths": ["note.txt", "link.txt"] }));
+    let revisions =
+        &serde_json::from_slice::<Value>(&revisions.body).expect("json")["result"]["revisions"];
+    assert_eq!(revisions[0]["path"], "note.txt");
+    assert!(revisions[1].is_null());
+    let questions = asked()
+        .into_iter()
+        .filter(|(method, _)| method == "containDistroProjectFiles");
+    assert_eq!(questions.count(), 1);
+
+    inside.store(false, Ordering::SeqCst);
+    for refused in [mint(), fetch(), renew(), read_text(Value::Null)] {
+        assert_eq!(refused.status, 403);
+        assert!(refused.file.is_none());
+    }
+    let revisions = read_text(json!({ "version": 1, "paths": ["note.txt"] }));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&revisions.body).expect("json")["result"]["revisions"],
+        json!([null])
+    );
+    assert!(
+        asked()
+            .iter()
+            .all(|(method, _)| method == "containDistroProjectFiles")
+    );
+}
+
+#[test]
+fn an_older_worktree_listing_cannot_overwrite_newer_thread_links() {
+    let repo = tempfile::tempdir().expect("repo");
+    let location = json!({"kind": "posix", "path": repo.path().to_string_lossy()});
+    let state = tempfile::tempdir().expect("state");
+    let db = Arc::new(EmbeddedDb::open(&state.path().join("state.sqlite")).expect("db"));
+    let auth = AuthStore::open(&state.path().join("auth.json"));
+    let events = EventBus::new();
+    let (pairing, _, _) = auth
+        .mint_pairing_with_options(
+            crate::auth::PairingOptions {
+                scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                label: None,
+                ttl_ms: crate::auth::PAIRING_TTL_MS,
+                ephemeral: false,
+                session_ttl_ms: None,
+            },
+            false,
+        )
+        .expect("mint");
+    let token = auth
+        .exchange_pairing(&pairing, None, None)
+        .expect("exchange")["accessToken"]
+        .as_str()
+        .expect("token")
+        .to_owned();
+    db.upsert_project(
+        &json!({ "id": "p1", "name": "A", "location": location,
+            "createdAt": "2026-01-01T00:00:00.000Z" }),
+        0,
+        &events,
+    )
+    .expect("project");
+    db.upsert_thread(
+        &json!({ "id": "t1", "projectId": "p1", "title": "T", "agentKind": "claude",
+            "worktreePath": "/trees/topic", "worktreeBranch": "topic",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z" }),
+        0,
+        &events,
+    )
+    .expect("thread");
+
+    let listing = |path: &str| json!([{ "path": path, "branch": "topic", "isMain": false }]);
+    let newer_runs_first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let overlap = Arc::clone(&newer_runs_first);
+    let (during_db, during_location) = (Arc::clone(&db), location.clone());
+    let (bridge, _requests) = crate::supervisor_bridge::fake::supervisor(move |_, _| {
+        // A second listing begins and finishes while the first one is running.
+        if overlap.swap(false, Ordering::SeqCst) {
+            let newer = during_db.begin_worktree_observation("p1");
+            during_db
+                .reconcile_worktree_links(&newer, &during_location, &listing("/trees/moved"))
+                .expect("newer listing");
+        }
+        Ok(json!({ "worktrees": listing("/trees/stale") }))
+    });
+    let ctx = V3DispatchContext {
+        owner_generation: "gen-1",
+        desktop_id: "desk-1",
+        host_label: "Host",
+        host_mode: "desktop",
+        app_version: "1.0.0",
+        http_base_url: "http://127.0.0.1:8080",
+        ws_base_url: "ws://127.0.0.1:8080/ws",
+        direct_loopback_peer: true,
+        forwards: None,
+        environments: None,
+        db: Some(&db),
+        auth: Some(&auth),
+        events: &events,
+        native_supervisor: None,
+        supervisor_bridge: Some(&bridge),
+        supervisor_sessions: None,
+        provider_dispatcher: None,
+        settings: None,
+        base_dir: None,
+        durable: None,
+        uploads: None,
+        local_images: None,
+        image_store: None,
+        uptime_ms: 0,
+        requests_total: 0,
+        ws_active: 0,
+        helpers: None,
+        service_support: None,
+        native_requests: None,
+        host_capabilities: None,
+        computer_use: None,
+    };
+    let list = || {
+        let body = serde_json::to_vec(&json!({ "procedure": "gitListWorktrees",
+            "payload": { "projectLocation": location } }))
+        .expect("body");
+        let response = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/git/call",
+                query: &[],
+                headers: &[
+                    ("authorization".to_owned(), format!("Bearer {token}")),
+                    (
+                        REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                        crate::REMOTE_PROTOCOL_VERSION.to_string(),
+                    ),
+                ],
+                body: &body,
+            },
+            &ctx,
+        )
+        .expect("matched route");
+        assert_eq!(response.status, 200);
+    };
+    let linked = || {
+        db.execute_op("read_thread", &json!({ "id": "t1" }))
+            .expect("read thread")["worktreePath"]
+            .clone()
+    };
+
+    list();
+    assert_eq!(linked(), "/trees/moved");
+    // With nothing overlapping, the listing is applied.
+    list();
+    assert_eq!(linked(), "/trees/stale");
+}

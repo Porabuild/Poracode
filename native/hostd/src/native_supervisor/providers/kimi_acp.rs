@@ -33,6 +33,47 @@ pub(super) fn rejected_sign_in(message: &str, _: Option<&Value>) -> Option<bool>
     message.contains("subscription does not").then_some(false)
 }
 
+/// Kimi ends the turn with no reply when another process holds its credential
+/// file while it renews the sign-in. Only its stderr says so.
+pub(super) fn empty_response_error(stderr: &str) -> &'static str {
+    let stderr = stderr.to_lowercase();
+    let says = |word: &str| stderr.contains(word);
+    let locked = says("kimi-code.json")
+        && says("rename")
+        && [
+            "eperm",
+            "ebusy",
+            "operation not permitted",
+            "access is denied",
+        ]
+        .into_iter()
+        .any(says);
+    if locked {
+        "Kimi Code could not update its credentials because another process is using the credential file. Close other Poracode or Kimi Code processes, then retry."
+    } else {
+        "Kimi Code ended the turn without returning a response. Restart the thread and try again."
+    }
+}
+
+#[test]
+fn only_a_blocked_credential_rename_changes_the_empty_reply_message() {
+    let general =
+        "Kimi Code ended the turn without returning a response. Restart the thread and try again.";
+    assert!(
+        empty_response_error(
+            r"EPERM: operation not permitted, rename 'C:\Users\demo\.kimi-code\credentials\kimi-code.json.tmp' -> 'C:\Users\demo\.kimi-code\credentials\kimi-code.json'"
+        )
+        .contains("another process is using the credential file")
+    );
+    for stderr in [
+        "",
+        "EPERM: operation not permitted, rename 'notes.txt'",
+        "rename kimi-code.json: no space left on device",
+    ] {
+        assert_eq!(empty_response_error(stderr), general, "{stderr}");
+    }
+}
+
 /// Full access is Kimi's auto mode, and Kimi's own requests always reach the
 /// user.
 pub(super) const MODES: ModeProfile = ModeProfile {

@@ -2359,6 +2359,7 @@ mod acp_bypass_launch;
 mod acp_config_options;
 mod acp_config_sync;
 mod acp_dropped_session;
+mod acp_empty_reply;
 mod acp_errors;
 mod acp_files;
 mod acp_followed_sessions;

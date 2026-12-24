@@ -1594,6 +1594,34 @@ fn has_kimi_oauth_token(kimi_home: &Path) -> bool {
         })
 }
 
+/// Whether `config.toml` holds a credential of its own. A managed sign-in
+/// leaves an `api_key` placeholder and a storage reference behind after
+/// sign-out; its token is checked in its own file.
+fn has_kimi_credential(config: &str) -> bool {
+    let Ok(config) = config.parse::<toml_edit::DocumentMut>() else {
+        return false;
+    };
+    let Some(providers) = config
+        .get("providers")
+        .and_then(toml_edit::Item::as_table_like)
+    else {
+        return false;
+    };
+    providers.iter().any(|(_, provider)| {
+        let set = |item: Option<&toml_edit::Item>| {
+            item.and_then(toml_edit::Item::as_str)
+                .is_some_and(|value| !value.is_empty())
+        };
+        let oauth = provider.get("oauth");
+        let field = |name: &str| oauth.and_then(|oauth| oauth.get(name));
+        let stored_elsewhere = field("storage").is_some() && field("key").is_some();
+        ["access_token", "refresh_token", "id_token"]
+            .iter()
+            .any(|name| set(field(name)))
+            || (!stored_elsewhere && set(provider.get("api_key")))
+    })
+}
+
 pub fn probe_kimi(
     bin: Option<&Path>,
     _version: Option<&str>,
@@ -1605,10 +1633,9 @@ pub fn probe_kimi(
         .map(|s| probe_scope::host_path(s))
         .or_else(|| user_home_dir().map(|h| h.join(".kimi-code")));
 
-    let file_authed = kimi_home.as_ref().is_some_and(|h| {
-        fs::metadata(h.join("credentials/kimi-code.json")).is_ok_and(|m| m.len() > 2)
-            || fs::read_to_string(h.join("config.toml"))
-                .is_ok_and(|t| t.contains("access_token") || t.contains("api_key"))
+    let file_authed = kimi_home.as_deref().is_some_and(|h| {
+        has_kimi_oauth_token(h)
+            || fs::read_to_string(h.join("config.toml")).is_ok_and(|t| has_kimi_credential(&t))
     });
     let mut auth_state =
         if any_env_nonempty(&["KIMI_API_KEY", "MOONSHOT_API_KEY"], &env) || file_authed {
@@ -3019,5 +3046,25 @@ mod tests {
 
         let overlay = probe_gemini(Some(&script), None, Some(&env));
         assert_eq!(overlay.auth_logout_supported, Some(true));
+    }
+
+    #[test]
+    fn a_signed_out_kimi_config_is_not_a_credential() {
+        let managed = "[providers.kimi]\napi_key = \"placeholder\"\noauth = { storage = \"file\", key = \"oauth/kimi-code\" }\n";
+        for signed_out in [
+            "",
+            "api_key = \"top-level\"",
+            "[providers.own]\napi_key = \"\"",
+            "not toml = [",
+            managed,
+        ] {
+            assert!(!has_kimi_credential(signed_out), "{signed_out}");
+        }
+        for signed_in in [
+            "[providers.own]\napi_key = \"sk\"",
+            "[providers.own.oauth]\nrefresh_token = \"token\"",
+        ] {
+            assert!(has_kimi_credential(signed_in), "{signed_in}");
+        }
     }
 }

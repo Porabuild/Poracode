@@ -849,6 +849,31 @@ describe("createProductionSidecarDriver", () => {
     await harness.loop;
   });
 
+  it("drops an SDK key that arrived in the agent settings", async () => {
+    const startTurn = vi
+      .fn<NonNullable<StructuredSessionHandle["startTurn"]>>()
+      .mockRejectedValue(new Error("Rejected key fixture-saved-key"));
+    cursorCreateGrokSdkSession.mockResolvedValueOnce(makeFakeHandle({ startTurn }).handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "cursor",
+      cwd: "/work",
+      agentSettings: { sdkApiKey: "fixture-saved-key" },
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    harness.send({ type: "send_prompt", sessionId: "s", turnId: "one", prompt: "hello" });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      message: "Rejected key <redacted>",
+    });
+    harness.close();
+    await harness.loop;
+  });
+
   it("reads the project's shell environment before starting the provider", async () => {
     const order: string[] = [];
     primeProjectShellEnv.mockImplementationOnce(async (cwd) => {

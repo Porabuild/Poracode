@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::binary_exec::{command_for_binary, run_command_with_timeout};
+use crate::native_supervisor::detection::binary::{extract_semver_like, parse_semver_triplet};
 
 use super::super::ring_layouts::rings_from_candidate_lists;
 use super::grok_token;
@@ -18,50 +19,8 @@ use super::opencode_web;
 use super::token_file;
 use super::{
     CollectorContext, HttpReply, clamp_percent, http_request, json_f64, parse_retry_after,
-    simple_snapshot, to_epoch_ms,
+    simple_snapshot, to_epoch_ms, wsl_signins::WslSignIns,
 };
-
-fn classify_cli_exit_failure(provider_id: &str, out: &std::process::Output, now_ms: u64) -> Value {
-    let raw = {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        if stderr.trim().is_empty() {
-            String::from_utf8_lossy(&out.stdout).into_owned()
-        } else {
-            stderr.into_owned()
-        }
-    };
-    let snippet: String = raw
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("")
-        .chars()
-        .take(240)
-        .collect();
-    let lower = raw.to_ascii_lowercase();
-    let is_auth = snippet.is_empty()
-        || [
-            "not signed in",
-            "not logged in",
-            "sign in",
-            "login",
-            "unauthorized",
-            "unauthenticated",
-            "auth",
-            "credential",
-            "token",
-        ]
-        .iter()
-        .any(|needle| lower.contains(needle));
-    let status = if is_auth { "auth-missing" } else { "error" };
-    simple_snapshot(
-        provider_id,
-        status,
-        now_ms,
-        (!snippet.is_empty()).then_some(snippet.as_str()),
-        None,
-    )
-}
 
 // ── Grok Build ─────────────────────────────────────────────────────────────
 
@@ -110,11 +69,26 @@ fn resolve_grok_bearer(
     if let Some(token) = grok_token::current(&ctx.http, token_endpoint, &path, ctx.now_ms, None) {
         return Some((token, Some(path)));
     }
-    let token = ctx
-        .wsl()?
-        .outputs(r#"cat "$HOME/.grok/auth.json" 2>/dev/null"#)
+    let (wsl, script) = grok_distro_login(ctx)?;
+    let token = wsl
+        .outputs(&script)
         .find_map(|auth| grok_token::access_token(&auth))?;
     Some((token, None))
+}
+
+/// How to read the same account's login where a distribution keeps it.
+fn grok_distro_login(ctx: &CollectorContext) -> Option<(&WslSignIns, String)> {
+    let read = |folder: &str| format!(r#"cat "$HOME/{folder}/auth.json" 2>/dev/null"#);
+    if !ctx.isolated_home {
+        return Some((ctx.wsl()?, read(".grok")));
+    }
+    // A profile keeps the same folder under the distribution's home.
+    let home = ctx.env_var("GROK_HOME")?.replace('\\', "/");
+    let (_, kept) = home.rsplit_once("/.poracode/grok-profiles/")?;
+    Some((
+        ctx.wsl.as_deref()?,
+        read(&format!(".poracode/grok-profiles/{kept}")),
+    ))
 }
 
 fn grok_billing_has_data(billing: &Value, now_ms: u64) -> bool {
@@ -1860,6 +1834,9 @@ pub fn parse_antigravity_usage(body: &Value, now_ms: u64) -> Option<Value> {
             let Some(rem) = rem_opt else {
                 continue;
             };
+            if bucket["disabled"] == true {
+                continue;
+            }
             let raw_win = bucket["window"].as_str().unwrap_or("").trim();
             let (cad_key, cad_label) = match raw_win.to_ascii_lowercase().as_str() {
                 "5h" => ("session-5h".to_owned(), "5h".to_owned()),
@@ -1886,8 +1863,10 @@ pub fn parse_antigravity_usage(body: &Value, now_ms: u64) -> Option<Value> {
                 "usedPercent".into(),
                 json!(clamp_percent((1.0 - rem.clamp(0.0, 1.0)) * 100.0)),
             );
-            if let Some(reset) =
-                to_epoch_ms(&bucket["resetTime"]).or_else(|| to_epoch_ms(&bucket["reset_time"]))
+            // Epoch zero stands for an untouched bucket.
+            if let Some(reset) = to_epoch_ms(&bucket["resetTime"])
+                .or_else(|| to_epoch_ms(&bucket["reset_time"]))
+                .filter(|reset| *reset > 0)
             {
                 w.insert("resetsAt".into(), json!(reset));
             }
@@ -2090,7 +2069,6 @@ pub fn collect_antigravity(ctx: &CollectorContext) -> Value {
 pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
     if ctx.isolated_home
         || ctx.provider_id != "antigravity"
-        || !cfg!(target_os = "macos")
         || !ctx
             .home_dir()
             .is_some_and(|home| home.join(".gemini/antigravity-cli").is_dir())
@@ -2109,6 +2087,9 @@ pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
     let Some(bin) = ctx.resolve_cli("agy") else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
+    if !cfg!(target_os = "macos") {
+        return antigravity_print_report(&bin, ctx.now_ms).unwrap_or_else(unavailable);
+    }
     // Old versions may interpret unknown subcommands as user prompts.
     let help = command_for_binary(&bin, &["--help".to_owned()]);
     let Ok(help) = run_command_with_timeout(help, Duration::from_secs(4)) else {
@@ -2123,34 +2104,11 @@ pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
     }
     let args = vec!["usage".to_owned(), "--json".to_owned()];
     let mut cmd = command_for_binary(&bin, &args);
-    // The quota subcommand is noninteractive. Suppress browser launch and
-    // updates, and avoid inheriting the workspace's project configuration.
-    cmd.env("BROWSER", "/usr/bin/false");
-    cmd.env("AGY_DISABLE_AUTO_UPDATE", "1");
     let Ok(dir) = tempfile::tempdir() else {
         return unavailable();
     };
-    cmd.current_dir(dir.path());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // Some CLI versions invoke the platform browser helper directly.
-        for name in ["open", "xdg-open"] {
-            let stub = dir.path().join(name);
-            if fs::write(&stub, "#!/bin/sh\nexit 1\n").is_err()
-                || fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).is_err()
-            {
-                return unavailable();
-            }
-        }
-        let mut paths = vec![dir.path().to_path_buf()];
-        paths.extend(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        ));
-        let Ok(path) = std::env::join_paths(paths) else {
-            return unavailable();
-        };
-        cmd.env("PATH", path);
+    if quiet_antigravity_probe(&mut cmd, dir.path()).is_none() {
+        return unavailable();
     }
     let Ok(out) = run_command_with_timeout(cmd, Duration::from_secs(30)) else {
         return unavailable();
@@ -2162,6 +2120,58 @@ pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
         .ok()
         .and_then(|body| parse_antigravity_usage_report(&body, ctx.now_ms))
         .unwrap_or_else(unavailable)
+}
+
+/// Keeps a quota read from opening a browser, updating the CLI or picking up a
+/// project's configuration.
+fn quiet_antigravity_probe(cmd: &mut std::process::Command, dir: &std::path::Path) -> Option<()> {
+    cmd.env("BROWSER", "/usr/bin/false");
+    // The CLI checks for the literal "true".
+    cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    cmd.current_dir(dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Some CLI versions invoke the platform browser helper directly.
+        for name in ["open", "xdg-open"] {
+            let stub = dir.join(name);
+            fs::write(&stub, "#!/bin/sh\nexit 1\n").ok()?;
+            fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).ok()?;
+        }
+        let mut paths = vec![dir.to_path_buf()];
+        paths.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        cmd.env("PATH", std::env::join_paths(paths).ok()?);
+    }
+    Some(())
+}
+
+/// `agy -p /usage`, the report Windows and Linux have. An older CLI sends the
+/// words to the model, so its version is checked first.
+fn antigravity_print_report(bin: &std::path::Path, now_ms: u64) -> Option<Value> {
+    let dir = tempfile::tempdir().ok()?;
+    let read = |args: &[&str], seconds: u64| {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let mut cmd = command_for_binary(bin, &args);
+        quiet_antigravity_probe(&mut cmd, dir.path())?;
+        let out = run_command_with_timeout(cmd, Duration::from_secs(seconds)).ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let version = extract_semver_like(&read(&["--version"], 5)?)?;
+    if parse_semver_triplet(&version)? < (1, 1, 11) {
+        return None;
+    }
+    let body: Value =
+        serde_json::from_str(&read(&["-p", "/usage", "--output-format", "json"], 30)?).ok()?;
+    let answered = body["status"] == "SUCCESS"
+        && body["command"]["name"] == "usage"
+        && body["error"].as_str().is_none_or(str::is_empty);
+    answered
+        .then(|| parse_antigravity_usage(&body["command"]["data"], now_ms))
+        .flatten()
 }
 
 // ── Muse (`muse usage --json`) ─────────────────────────────────────────────
@@ -2181,7 +2191,7 @@ fn collect_muse_from(ctx: &CollectorContext, dashboard: &str) -> Value {
 
 fn muse_quota(ctx: &CollectorContext) -> Value {
     let native = collect_native_muse(ctx);
-    if native["status"] != "auth-missing" {
+    if native["status"] != "auth-missing" && native["status"] != "unsupported" {
         return native;
     }
     // Signed in only inside a distribution: its own CLI reports the quota.
@@ -2197,35 +2207,57 @@ fn muse_quota(ctx: &CollectorContext) -> Value {
 }
 
 fn collect_native_muse(ctx: &CollectorContext) -> Value {
-    let Some(bin) = ctx.resolve_cli("muse") else {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-    };
-    let args = vec!["usage".to_owned(), "--json".to_owned()];
-    let mut cmd = command_for_binary(&bin, &args);
-    cmd.env("MUSE_NO_AUTO_UPDATE", "1");
-    let out = match run_command_with_timeout(cmd, Duration::from_secs(15)) {
-        Ok(out) => out,
-        Err(err) => {
-            return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
-        }
-    };
-    if !out.status.success() {
-        return classify_cli_exit_failure(&ctx.provider_id, &out, ctx.now_ms);
+    match ctx.resolve_cli("muse") {
+        Some(bin) => read_muse_cli(&bin, &ctx.provider_id, ctx.now_ms),
+        None => simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None),
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let parsed = match serde_json::from_str::<Value>(stdout.trim()) {
-        Ok(parsed) => parsed,
-        Err(err) => {
-            return simple_snapshot(
-                &ctx.provider_id,
-                "error",
-                ctx.now_ms,
-                Some(&format!("invalid JSON output: {err}")),
-                None,
-            );
-        }
+}
+
+/// What the CLI prints may name the account, so none of it reaches the
+/// snapshot.
+fn read_muse_cli(bin: &std::path::Path, provider_id: &str, now_ms: u64) -> Value {
+    let plain = |status| simple_snapshot(provider_id, status, now_ms, None, None);
+    let run = |args: &[&str], seconds| {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let mut cmd = command_for_binary(bin, &args);
+        cmd.env("MUSE_NO_AUTO_UPDATE", "1");
+        run_command_with_timeout(cmd, Duration::from_secs(seconds))
+            .ok()
+            .map(|out| {
+                let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                (out.status.success(), stdout, stderr)
+            })
     };
-    parse_muse_usage(&parsed, &ctx.provider_id, ctx.now_ms)
+    let Some((true, stdout, stderr)) = run(&["--version"], 8) else {
+        return plain("error");
+    };
+    // `usage --json` first shipped in 1.4.13.
+    let version = extract_semver_like(&format!("{stdout}\n{stderr}"))
+        .and_then(|version| parse_semver_triplet(&version));
+    if version.is_none_or(|version| version < (1, 4, 13)) {
+        return plain("unsupported");
+    }
+    let Some((succeeded, stdout, stderr)) = run(&["usage", "--json"], 15) else {
+        return plain("error");
+    };
+    if succeeded && let Ok(report) = serde_json::from_str::<Value>(stdout.trim()) {
+        return parse_muse_usage(&report, provider_id, now_ms);
+    }
+    let said = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    let says = |words: &[&str]| words.iter().any(|word| said.contains(word));
+    if says(&[
+        "not logged in",
+        "login required",
+        "log in required",
+        "no account",
+    ]) {
+        plain("auth-missing")
+    } else if !succeeded && says(&["unknown", "unrecognized", "unexpected"]) {
+        plain("unsupported")
+    } else {
+        plain("error")
+    }
 }
 
 fn parse_muse_usage(parsed: &Value, provider_id: &str, now_ms: u64) -> Value {
@@ -3092,5 +3124,117 @@ mod muse_spend_tests {
         assert!(seen[0].starts_with(
             "GET /portal/teams/42/usage?metric=USAGE_BILLABLE_COST&start_date=1969-12-03&end_date=1970-01-01"
         ));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod antigravity_cli_tests {
+    use super::*;
+
+    /// A CLI of `version` that answers any other call with `report.json`, and
+    /// keeps what it was asked.
+    fn cli(dir: &std::path::Path, version: &str) -> PathBuf {
+        #[cfg(windows)]
+        let (name, body) = (
+            "agy.cmd",
+            format!(
+                "@echo off\r\necho %*>>\"%~dp0asked\"\r\nif \"%~1\"==\"--version\" (echo {version}) else (type \"%~dp0report.json\")\r\n"
+            ),
+        );
+        #[cfg(not(windows))]
+        let (name, body) = (
+            "agy",
+            format!(
+                "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$*\" >> \"$here/asked\"\nif [ \"$1\" = --version ]; then echo {version}; else cat \"$here/report.json\"; fi\n"
+            ),
+        );
+        let path = dir.join(name);
+        fs::write(&path, body).expect("cli");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("mode");
+        }
+        path
+    }
+
+    #[test]
+    fn print_mode_reports_quota_only_from_a_cli_that_has_the_command() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let buckets = json!([
+            {"window":"5h", "remainingFraction":0.25, "resetTime":"1970-01-01T00:00:00Z"},
+            {"window":"weekly", "remainingFraction":1, "disabled":true},
+        ]);
+        let report = json!({"status":"SUCCESS", "command":{"name":"usage",
+            "data":{"groups":[{"displayName":"Gemini Models", "buckets":buckets}]}}});
+        fs::write(dir.path().join("report.json"), report.to_string()).expect("report");
+        let asked = || fs::read_to_string(dir.path().join("asked")).expect("calls");
+
+        let old = cli(dir.path(), "1.1.10");
+        assert_eq!(antigravity_print_report(&old, 7), None);
+        assert!(!asked().contains("/usage"), "{}", asked());
+
+        let new = cli(dir.path(), "1.5.32");
+        let snapshot = antigravity_print_report(&new, 7).expect("quota");
+        assert_eq!(snapshot["status"], "ok");
+        assert_eq!(
+            snapshot["windows"],
+            json!([{"id":"antigravity:gemini:session-5h", "label":"Gemini · 5h", "usedPercent":75.0}])
+        );
+        assert!(
+            asked().contains("-p /usage --output-format json"),
+            "{}",
+            asked()
+        );
+
+        let answer = json!({"status":"SUCCESS", "response":"I can help with usage."});
+        fs::write(dir.path().join("report.json"), answer.to_string()).expect("report");
+        assert_eq!(antigravity_print_report(&new, 7), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod muse_cli_tests {
+    use super::*;
+
+    /// A CLI of `version` whose `usage` fails, saying `complaint`.
+    fn cli(dir: &std::path::Path, version: &str, complaint: &str) -> PathBuf {
+        #[cfg(windows)]
+        let (name, body) = (
+            "muse.cmd",
+            format!(
+                "@echo off\r\nif \"%~1\"==\"--version\" (echo muse {version}& exit /b 0)\r\necho {complaint} 1>&2\r\nexit /b 1\r\n"
+            ),
+        );
+        #[cfg(not(windows))]
+        let (name, body) = (
+            "muse",
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo muse {version}; exit 0; fi\necho '{complaint}' >&2\nexit 1\n"
+            ),
+        );
+        let path = dir.join(name);
+        fs::write(&path, body).expect("cli");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("mode");
+        }
+        path
+    }
+
+    #[test]
+    fn an_old_cli_is_unsupported_and_no_cli_text_is_kept() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let read =
+            |version, complaint| read_muse_cli(&cli(dir.path(), version, complaint), "muse", 7);
+        let private = "quota service failed for someone@example.invalid";
+        assert_eq!(read("1.4.12", private)["status"], "unsupported");
+        let failed = read("1.4.13", private);
+        assert_eq!(failed["status"], "error");
+        assert!(!failed.to_string().contains("someone"), "{failed}");
+        assert_eq!(read("1.5.0", "not logged in")["status"], "auth-missing");
     }
 }

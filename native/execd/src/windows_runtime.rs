@@ -13,6 +13,7 @@ use crate::protocol::{
     framing, v3,
 };
 use crate::recovery::{RecoverySnapshot, SnapshotBinding};
+use crate::stderr_tail::reply_fields;
 use crate::store::{FinalDisposition, Readoption, Store, StoreOpenError};
 use crate::terminal_events::{TerminalOsc, TerminalRules, live_frames};
 use execution::{Controller, Event, EventKind};
@@ -978,6 +979,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                 && matches!(&event, Control::Request(request) if matches!(request.as_ref(),
                     Request::Start { .. } | Request::Readopt { .. } | Request::Renew(_)
                     | Request::OutputAck { .. } | Request::CollectFinal { .. } | Request::Action { .. }
+                    | Request::StderrTake { .. }
                 ))
             {
                 recovery = None;
@@ -989,6 +991,7 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                 ) || active.is_none() && matches!(request.as_ref(),
                     Request::Start { .. } | Request::Readopt { .. } | Request::Renew(_)
                     | Request::OutputAck { .. } | Request::CollectFinal { .. } | Request::Action { .. }
+                    | Request::StderrTake { .. }
                 ));
             if forbidden {
                 recovery_failed = true;
@@ -1519,6 +1522,39 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
                                 } else {
                                     invalid = reject_control(&mut pending, &identity, &execution)
                                         .is_err();
+                                }
+                            }
+                            Request::StderrTake { execution, take_id } => {
+                                let _gate =
+                                    authorization_gate.lock().unwrap_or_else(|e| e.into_inner());
+                                if current_connection.is_none_or(|id| {
+                                    active_connection.load(Ordering::Acquire) != id
+                                }) {
+                                    continue;
+                                }
+                                // Like an acknowledgement, a stale request is
+                                // never an error: only the live owner gets the
+                                // text, anyone else an empty tail.
+                                let bytes = controllers
+                                    .get(&execution.generation_id.to_ascii_lowercase())
+                                    .filter(|controller| {
+                                        same_live(&controller.execution, &execution)
+                                            && active.is_some()
+                                            && !controller.orphaned
+                                            && controller.owner_connection.load(Ordering::Acquire)
+                                                == current_connection.unwrap_or(0)
+                                            && Instant::now() < controller.lease_deadline
+                                    })
+                                    .map(|controller| controller.stderr_tail.take())
+                                    .unwrap_or_default();
+                                if pending.len() < 16 {
+                                    invalid = queue(
+                                        &mut pending,
+                                        &identity,
+                                        "stderr",
+                                        merge(execution.fields(), reply_fields(take_id, &bytes)),
+                                    )
+                                    .is_err();
                                 }
                             }
                             Request::OutputAck {

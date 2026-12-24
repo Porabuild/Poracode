@@ -292,6 +292,7 @@ fn a_cli_that_draws_progress_only_for_known_terminals_is_told_it_runs_in_one() {
             0,
             &payload,
             Default::default(),
+            false,
             Default::default(),
             &Value::Null,
         )
@@ -334,4 +335,26 @@ fn hooks_that_tell_the_whole_turn_are_believed_over_the_screen() {
     terminal.matched("idle", "? for shortcuts");
     let silence = silence_of("qwen").expect("fallback");
     assert!(!terminal.wait_for(ThreadStatus::Idle, silence + Duration::from_secs(1)));
+}
+
+#[test]
+fn a_gemini_approval_is_flagged_while_its_hooks_are_active() {
+    let terminal = Terminal::start("gemini");
+    let body = json!({"protocolVersion": 1, "agentKind": "gemini", "pluginVersion": "1.0.0",
+        "threadId": "t", "ts": 1_700_000_000_123u64, "intent": "session.turn_started"});
+    terminal
+        .h
+        .service
+        .accept_hook_event(body.to_string().as_bytes())
+        .expect("accept hook");
+    let title = |text: &str| {
+        let frame = json!({"events":[{"kind":"title", "text":text}]});
+        (terminal.callbacks.on_osc.as_ref().expect("osc"))(&frame);
+    };
+    assert_eq!(terminal.status(), ThreadStatus::Working);
+    // The hooks tell when the turn ends.
+    title("\u{25c7}  Ready");
+    assert_eq!(terminal.status(), ThreadStatus::Working);
+    title("\u{270b}  Action Required");
+    assert!(terminal.wait_for(ThreadStatus::NeedsReply, Duration::from_secs(5)));
 }

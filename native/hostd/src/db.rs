@@ -27,10 +27,12 @@ mod attachments;
 mod fork;
 mod pr_watches;
 mod runtime_usage;
+mod worktree_links;
 pub(crate) use pr_watches::{
     PR_WATCH_SCOPE_MISSING, PR_WATCH_SCOPE_UNSUPPORTED, normalize_pr_watch, same_review_scope,
     upserted as pr_watch_upserted,
 };
+pub(crate) use worktree_links::WorktreeObservation;
 
 /// Estimated read payload threshold (256 KiB) above which SQLite page cache
 /// and OS heap pages are trimmed after a read completes.
@@ -405,6 +407,8 @@ pub struct EmbeddedDb {
     profile: Mutex<poracode_hostdb_writer::reader::profile::Rollups>,
     unsaved_settlements: crate::command_receipts::UnsavedSettlements,
     removals: crate::removals::Removals,
+    // Always acquired before conn.
+    worktree_observations: worktree_links::Observations,
     // Attached once the settings file is open; until then the database copy is read.
     settings: std::sync::OnceLock<Arc<SettingsAuthority>>,
     // Set once the host owns its attachment folders.
@@ -429,6 +433,7 @@ impl EmbeddedDb {
             profile: Mutex::default(),
             unsaved_settlements: Default::default(),
             removals: Default::default(),
+            worktree_observations: Default::default(),
             attachments: std::sync::OnceLock::new(),
             settings: Default::default(),
         })

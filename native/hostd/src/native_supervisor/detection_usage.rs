@@ -49,6 +49,8 @@ mod update_run;
 #[cfg(any(windows, test))]
 mod wsl_detection;
 use update_run::UpdateTarget;
+#[cfg(any(windows, test))]
+pub(super) use wsl_detection::quote_posix_sh;
 #[cfg(windows)]
 pub(super) use wsl_detection::{login_path_prefix, run_wsl_script};
 

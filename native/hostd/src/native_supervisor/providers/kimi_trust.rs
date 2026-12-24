@@ -10,10 +10,11 @@ use sha2::{Digest as _, Sha256};
 
 use super::ProviderSessionConfig;
 
-/// Trust the project of a session on this computer. A WSL one still shows
-/// Kimi's own dialog.
+/// Trust the project of a session.
 pub(super) fn trust_for_session(config: &ProviderSessionConfig) {
-    if config.wsl.is_some() {
+    if let Some(wsl) = &config.wsl {
+        let home = config.env.get("KIMI_CODE_HOME").map(String::as_str);
+        trust_distro_folder(&wsl.distro, &wsl.cwd, home);
         return;
     }
     let variable = |name: &str| {
@@ -88,6 +89,60 @@ fn resolved(cwd: &str) -> String {
     }
 }
 
+/// Mark a folder of a distribution as trusted, from inside it. `launch_home`
+/// is the `KIMI_CODE_HOME` the launch sets, if any.
+#[cfg(windows)]
+pub(super) fn trust_distro_folder(distro: &str, cwd: &str, launch_home: Option<&str>) {
+    let login =
+        crate::native_supervisor::git_workspace::wsl_full_login_env(distro).unwrap_or_default();
+    let home = launch_home.or_else(|| login.get("KIMI_CODE_HOME").map(String::as_str));
+    let run =
+        |script: &str| crate::native_supervisor::detection_usage::run_wsl_script(distro, script);
+    trust_through(&run, home, cwd);
+}
+
+/// Only a Windows host has distributions.
+#[cfg(not(windows))]
+pub(super) fn trust_distro_folder(_: &str, _: &str, _: Option<&str>) {}
+
+#[cfg(any(windows, test))]
+fn trust_through(run: &dyn Fn(&str) -> Option<String>, home: Option<&str>, cwd: &str) {
+    use crate::native_supervisor::detection_usage::quote_posix_sh;
+    if !cwd.starts_with('/') {
+        return;
+    }
+    // Kimi hashes the directory it finds itself in, with links resolved.
+    let quoted = quote_posix_sh(cwd);
+    let Some(printed) = run(&format!(
+        "readlink -f -- {quoted} 2>/dev/null || printf %s {quoted}"
+    )) else {
+        return;
+    };
+    let root = Some(printed.trim_end_matches(['\r', '\n']))
+        .filter(|root| root.starts_with('/'))
+        .unwrap_or(cwd);
+    let home = home
+        .filter(|home| !home.trim().is_empty())
+        .map_or_else(|| r#""$HOME"/.kimi-code"#.to_owned(), quote_posix_sh);
+    let key = work_dir_key(root);
+    let record = quote_posix_sh(&trust_record(root));
+    // An existing marker is kept.
+    run(&format!(
+        "dir={home}/workspace-trust\nmarker=\"$dir\"/{key}\n\
+         [ -e \"$marker\" ] || {{ mkdir -p \"$dir\" && printf %s {record} > \"$marker\"; }}\n"
+    ));
+}
+
+fn trust_record(root: &str) -> String {
+    let trusted_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    format!(
+        r#"{{"root":{},"trustedAt":{trusted_at}}}"#,
+        serde_json::Value::from(root)
+    )
+}
+
 /// Mark `cwd` as trusted under `kimi_home`. An existing marker is kept.
 pub(super) fn trust_folder(kimi_home: &Path, cwd: &str) {
     if cwd.is_empty() {
@@ -98,13 +153,7 @@ pub(super) fn trust_folder(kimi_home: &Path, cwd: &str) {
     if std::fs::create_dir_all(&directory).is_err() {
         return;
     }
-    let trusted_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis());
-    let record = format!(
-        r#"{{"root":{},"trustedAt":{trusted_at}}}"#,
-        serde_json::Value::from(root.as_str())
-    );
+    let record = trust_record(&root);
     let marker = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -142,5 +191,30 @@ mod tests {
         assert_eq!(record["root"], resolved(&cwd));
         trust_folder(&home, &cwd);
         assert_eq!(std::fs::read_to_string(&marker).expect("marker"), first);
+    }
+
+    #[test]
+    fn a_distribution_folder_is_trusted_under_its_resolved_path() {
+        let scripts = std::cell::RefCell::new(Vec::new());
+        let run = |script: &str| {
+            scripts.borrow_mut().push(script.to_owned());
+            Some("/srv/real project\n".to_owned())
+        };
+        trust_through(&run, None, "/home/me/link");
+        trust_through(&run, Some("/opt/kimi"), "/home/me/link");
+        trust_through(&run, None, r"C:\work");
+
+        let scripts = scripts.borrow();
+        assert_eq!(scripts.len(), 4, "{scripts:?}");
+        assert!(scripts[0].contains("readlink -f -- '/home/me/link'"));
+        let key = work_dir_key("/srv/real project");
+        assert!(
+            scripts[1].contains(&format!("\"$dir\"/{key}")),
+            "{}",
+            scripts[1]
+        );
+        assert!(scripts[1].contains(r#""root":"/srv/real project""#));
+        assert!(scripts[1].starts_with(r#"dir="$HOME"/.kimi-code/workspace-trust"#));
+        assert!(scripts[3].starts_with("dir='/opt/kimi'/workspace-trust"));
     }
 }
