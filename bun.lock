@@ -21,7 +21,7 @@
         "@huggingface/transformers": "^4.3.2",
         "@internationalized/date": "3.12.4",
         "@kitlangton/hex": "0.3.1",
-        "@legendapp/list": "3.3.3",
+        "@legendapp/list": "3.9.4",
         "@lingui/core": "6.13.0",
         "@lingui/react": "6.13.0",
         "@modelcontextprotocol/client": "2.5.0",
@@ -193,9 +193,9 @@
   ],
   "patchedDependencies": {
     "@expo/hub-client@1.12.2": "patches/@expo%2Fhub-client@1.12.2.patch",
-    "@legendapp/list@3.3.3": "patches/@legendapp__list@3.3.3.patch",
     "monaco-editor@0.58.0": "patches/monaco-editor@0.58.0.patch",
     "micromark-extension-math-extended@3.2.2": "patches/micromark-extension-math-extended@3.2.2.patch",
+    "@legendapp/list@3.9.4": "patches/@legendapp%2Flist@3.9.4.patch",
     "bun@1.5.0": "patches/bun@1.5.0.patch",
   },
   "overrides": {
@@ -597,7 +597,7 @@
 
     "@kitlangton/hex": ["@kitlangton/hex@0.3.1", "", { "peerDependencies": { "effect": ">=4.0.0-rc.112 <5.0.0" }, "optionalPeers": ["effect"] }, "sha512-jsj72A9Ipefn3MZZK1TuYpzUNB1kd7W9jBDKpk3qrTKmY1mR8kRvFfCll7MXFuExrLJ9rkNXzlrkrK4D+qAMxw=="],
 
-    "@legendapp/list": ["@legendapp/list@3.3.3", "", { "dependencies": { "use-sync-external-store": "1.6.0" }, "peerDependencies": { "react": "*", "react-dom": "*", "react-native": "*" }, "optionalPeers": ["react-dom", "react-native"] }, "sha512-p3g4xG6f//s4XQKhuus2189GCQgOHEIbJXHePqeDxj+6UQQQyij4YBjyArNSCgqoP0c03sxDPSOuCFB128Ql6g=="],
+    "@legendapp/list": ["@legendapp/list@3.9.4", "", { "dependencies": { "use-sync-external-store": "^1.5.0" }, "peerDependencies": { "react": "*", "react-dom": "*", "react-native": "*" }, "optionalPeers": ["react-dom", "react-native"] }, "sha512-nwRfv+LhwKolfmNsFsslNQAjm0/8u36Qoz0uCBGY2vl9JP32RV800A/XtABXIXWo8m7Ff+ppyuGYc9+l4VL3hw=="],
 
     "@lingui/babel-plugin-extract-messages": ["@lingui/babel-plugin-extract-messages@6.13.0", "", { "dependencies": { "@lingui/conf": "6.13.0" } }, "sha512-0sy8z6wZc3PK3Hf2UXqANPp7PDh6mUieS7ppSSKaajntgP8r0VDBUQs514eUPDNvpUL3wvksZ3TKvB+VvW0jXQ=="],
 
@@ -2690,8 +2690,6 @@
     "@jest/types/chalk": ["chalk@4.1.2", "", { "dependencies": { "ansi-styles": "4.3.0", "supports-color": "7.2.0" } }, "sha512-oKnbhFyRIXpUuez8iBMmyEa4nbj4IOQyuhc/wy9kY7/WVPcwIO9VA668Pu8RkO7+0G76SLROeyw9CpQ061i4mA=="],
 
     "@jridgewell/remapping/@jridgewell/gen-mapping": ["@jridgewell/gen-mapping@0.3.13", "", { "dependencies": { "@jridgewell/sourcemap-codec": "1.6.0", "@jridgewell/trace-mapping": "0.3.31" } }, "sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA=="],
-
-    "@legendapp/list/use-sync-external-store": ["use-sync-external-store@1.6.0", "", { "peerDependencies": { "react": "^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0" } }, "sha512-Pp6GSwGP/NrPIrxVFAIkOQeyw8lFenOHijQWkUTrDvrF4ALqylP2C/KCkeS9dpUM3KvYRQhna5vt7IL95+ZQ9w=="],
 
     "@lingui/cli/@babel/core": ["@babel/core@7.29.13", "", { "dependencies": { "@babel/code-frame": "^7.29.7", "@babel/generator": "^7.29.13", "@babel/helper-compilation-targets": "^7.29.13", "@babel/helper-module-transforms": "^7.29.13", "@babel/helpers": "^7.29.13", "@babel/parser": "^7.29.13", "@babel/template": "^7.29.7", "@babel/traverse": "^7.29.13", "@babel/types": "^7.29.11", "@jridgewell/remapping": "^2.3.5", "convert-source-map": "^2.0.0", "debug": "^4.1.0", "gensync": "^1.0.0-beta.2", "json5": "^2.2.3", "semver": "^6.3.1" } }, "sha512-j1nvOQCZYSgp7HLmisnCXFTpVvFODiijQ9QHkORfGKWH6YDtskTEeCJS7eV545GZ9UBzrq0e2xsOd5QQ5PjIqw=="],
 

@@ -1,153 +1,27 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { LegendListProps } from "@legendapp/list/react";
 import {
-  LegendList,
-  type AnchoredEndSpaceConfig,
-  type LegendListProps,
-} from "@legendapp/list/react";
+  VIEWPORT,
+  Transcript,
+  anchoredEndSpaceFixture,
+  distanceFromBottom,
+  driftOf,
+  firstVisibleRow,
+  frames,
+  grownTail,
+  makeOlderRows,
+  makeRows,
+  pinnedScroller,
+  rowById,
+  rowOffset,
+  scrollReader,
+  scroller,
+  type Row,
+} from "./legendListChromiumFixtures";
 
 // Real-layout regression tests for the transcript's scroll contract, run in
-// Chromium (vitest.browser.config.ts) because jsdom has no layout engine. The
-// props mirror MessageList's LegendList configuration.
-
-type Row = { id: string; height: number };
-
-const VIEWPORT = 400;
-
-function makeRows(count: number, start = 0): Row[] {
-  return Array.from({ length: count }, (_, offset) => {
-    const index = start + offset;
-    return { id: `row-${index}`, height: 40 + ((index * 37) % 120) };
-  });
-}
-
-function makeOlderRows(count: number): Row[] {
-  return Array.from({ length: count }, (_, index) => ({
-    id: `older-${index}`,
-    height: 40 + ((index * 53) % 120),
-  }));
-}
-
-function anchoredEndSpaceFixture() {
-  const onReady = vi.fn<NonNullable<AnchoredEndSpaceConfig["onReady"]>>();
-  const onSizeChanged = vi.fn<NonNullable<AnchoredEndSpaceConfig["onSizeChanged"]>>();
-  const anchoredEndSpace: AnchoredEndSpaceConfig = {
-    anchorIndex: 198,
-    anchorOffset: 0,
-    onReady,
-    onSizeChanged,
-  };
-  const currentSize = (): number | undefined =>
-    onSizeChanged.mock.lastCall?.[0] ?? onReady.mock.lastCall?.[0]?.size;
-  return { onReady, onSizeChanged, anchoredEndSpace, currentSize };
-}
-
-function Transcript({
-  rows,
-  onStartReached,
-  anchoredEndSpace,
-  footerHeight,
-  hidden,
-  estimatedItemSize = 59,
-}: {
-  rows: readonly Row[];
-  onStartReached?: NonNullable<LegendListProps<Row>["onStartReached"]>;
-  anchoredEndSpace?: AnchoredEndSpaceConfig;
-  footerHeight?: number;
-  hidden?: boolean;
-  estimatedItemSize?: number;
-}) {
-  return (
-    <div style={{ display: hidden ? "none" : "block" }}>
-      <LegendList
-        data={rows}
-        estimatedItemSize={estimatedItemSize}
-        initialScrollAtEnd
-        keyExtractor={(row) => row.id}
-        {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
-        maintainScrollAtEnd={
-          anchoredEndSpace
-            ? false
-            : {
-                animated: false,
-                on: { dataChange: true, footerLayout: true, itemLayout: true, layout: true },
-              }
-        }
-        maintainScrollAtEndThreshold={0}
-        maintainVisibleContentPosition={{ data: true, size: true }}
-        {...(onStartReached ? { onStartReached, onStartReachedThreshold: 0.75 } : {})}
-        recycleItems={false}
-        renderItem={({ item }) => (
-          <div data-row={item.id} style={{ height: item.height, boxSizing: "border-box" }}>
-            {item.id}
-          </div>
-        )}
-        {...(footerHeight !== undefined
-          ? { ListFooterComponent: <div data-footer style={{ height: footerHeight }} /> }
-          : {})}
-        style={{ height: VIEWPORT, width: 600 }}
-      />
-    </div>
-  );
-}
-
-function scroller(container: HTMLElement): HTMLElement {
-  const candidates = [container, ...container.querySelectorAll<HTMLElement>("*")];
-  const element = candidates.find((node) => {
-    const overflow = getComputedStyle(node).overflowY;
-    return (overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight;
-  });
-  if (!element) throw new Error("no scrollable transcript element");
-  return element;
-}
-
-function grownTail(rows: readonly Row[], growth: number): Row[] {
-  return rows.map((row, index) =>
-    index === rows.length - 1 ? { ...row, height: row.height + growth } : row,
-  );
-}
-
-function distanceFromBottom(element: HTMLElement): number {
-  return element.scrollHeight - element.clientHeight - element.scrollTop;
-}
-
-function firstVisibleRow(container: HTMLElement, element: HTMLElement): HTMLElement {
-  const top = element.getBoundingClientRect().top;
-  let best: HTMLElement | undefined;
-  let bestOffset = Number.POSITIVE_INFINITY;
-  for (const node of container.querySelectorAll<HTMLElement>("[data-row]")) {
-    const offset = node.getBoundingClientRect().top - top;
-    if (offset >= 0 && offset < bestOffset) {
-      best = node;
-      bestOffset = offset;
-    }
-  }
-  if (!best) throw new Error("no visible row");
-  return best;
-}
-
-function rowById(container: HTMLElement, id: string): HTMLElement {
-  const row = container.querySelector<HTMLElement>(`[data-row="${id}"]`);
-  if (!row) throw new Error(`row ${id} is not rendered`);
-  return row;
-}
-
-function rowOffset(row: HTMLElement, element: HTMLElement): number {
-  return row.getBoundingClientRect().top - element.getBoundingClientRect().top;
-}
-
-async function scrollReader(element: HTMLElement, top: number) {
-  await act(async () => {
-    element.scrollTop = top;
-    element.dispatchEvent(new Event("scroll"));
-  });
-}
-
-async function frames(count = 6) {
-  for (let index = 0; index < count; index += 1) {
-    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-  }
-}
+// Chromium (vitest.browser.config.ts) because jsdom has no layout engine.
 
 afterEach(() => {
   cleanup();
@@ -179,13 +53,9 @@ describe("transcript scroll contract (real layout)", () => {
     await vi.waitFor(() => expect(distanceFromBottom(scroller(container))).toBeLessThanOrEqual(1));
   });
 
-  // Characterization of the patched library, not a product contract: after an
-  // append, a tail that then grows through a data change keeps its top
-  // anchored, so bare LegendList ends `growth` px above the bottom. MessageList
-  // must re-pin in this case (the "long replies detach from the bottom" class,
-  // #1089). If this flips after a library update or patch edit, revisit that
-  // compensation instead of deleting the test.
-  it("detaches by the growth when the tail grows right after an append", async () => {
+  // LegendList 3.3 kept the tail's top anchored here and ended `growth` px above
+  // the bottom (the "long replies detach from the bottom" class, #1089).
+  it("stays pinned when the tail grows right after an append", async () => {
     const rows = makeRows(200);
     const { container, rerender } = render(<Transcript rows={rows} estimatedItemSize={72} />);
     await vi.waitFor(() => expect(distanceFromBottom(scroller(container))).toBeLessThanOrEqual(1));
@@ -198,36 +68,51 @@ describe("transcript scroll contract (real layout)", () => {
     const growth = 600;
     rerender(<Transcript rows={grownTail(appended, growth)} estimatedItemSize={72} />);
     await frames(10);
-    await vi.waitFor(() =>
-      expect(Math.abs(distanceFromBottom(scroller(container)) - growth)).toBeLessThanOrEqual(1),
-    );
+    expect(distanceFromBottom(scroller(container))).toBeLessThanOrEqual(1);
   });
 
-  it("does not move a reader who scrolled up when new rows arrive", async () => {
-    const rows = makeRows(200);
-    const { container, rerender } = render(<Transcript rows={rows} />);
-    const element = await vi.waitFor(() => {
-      const found = scroller(container);
-      expect(distanceFromBottom(found)).toBeLessThanOrEqual(1);
-      return found;
-    });
+  // LegendList keeps measuring rows above the reader for a while after a jump
+  // and moves scrollTop to match, so what must hold still is the reader's row.
+  it.each([1, 3, 6, 20])(
+    "does not move a reader who scrolled up when new rows arrive %i frames later",
+    async (wait) => {
+      const rows = makeRows(200);
+      const { container, rerender } = render(<Transcript rows={rows} />);
+      const element = await pinnedScroller(container);
+      await scrollReader(element, Math.floor(element.scrollHeight / 3));
+      await frames(wait);
+      const anchor = firstVisibleRow(container, element);
+      const reader = { id: anchor.dataset.row!, offset: rowOffset(anchor, element) };
 
-    await scrollReader(element, Math.floor(element.scrollHeight / 3));
-    await frames();
-    const readerTop = element.scrollTop;
-    const anchor = firstVisibleRow(container, element);
-    const anchorId = anchor.dataset.row!;
-    const anchorOffset = rowOffset(anchor, element);
+      rerender(<Transcript rows={[...rows, ...makeRows(10, 200)]} />);
+      for (let frame = 0; frame < 20; frame += 1) {
+        await frames(1);
+        expect(driftOf(container, element, reader)).toBeLessThanOrEqual(1);
+      }
+      expect(distanceFromBottom(element)).toBeGreaterThan(VIEWPORT);
+    },
+  );
 
-    rerender(<Transcript rows={[...rows, ...makeRows(10, 200)]} />);
-    await frames(10);
+  // The browser has moved the content, but its scroll event is still queued.
+  it.each(["new rows arrive", "the last row grows"])(
+    "lets a reader leave the bottom in the same frame that %s",
+    async (change) => {
+      const rows = makeRows(200);
+      const { container, rerender } = render(<Transcript rows={rows} />);
+      const element = await pinnedScroller(container);
+      await frames(20);
+      element.scrollTop -= 60;
+      const anchor = firstVisibleRow(container, element);
+      const reader = { id: anchor.dataset.row!, offset: rowOffset(anchor, element) };
 
-    expect(distanceFromBottom(element)).toBeGreaterThan(VIEWPORT);
-    expect(Math.abs(element.scrollTop - readerTop)).toBeLessThanOrEqual(1);
-    expect(
-      Math.abs(rowOffset(rowById(container, anchorId), element) - anchorOffset),
-    ).toBeLessThanOrEqual(1);
-  });
+      const next =
+        change === "new rows arrive" ? [...rows, ...makeRows(10, 200)] : grownTail(rows, 300);
+      rerender(<Transcript rows={next} />);
+      await frames(20);
+      expect(driftOf(container, element, reader)).toBeLessThanOrEqual(1);
+      expect(distanceFromBottom(element)).toBeGreaterThan(300);
+    },
+  );
 });
 
 describe("transcript history paging, reply space and hidden panes", () => {
@@ -311,7 +196,6 @@ describe("transcript history paging, reply space and hidden panes", () => {
     const readerId = reader.dataset.row!;
     expect(readerId).toBe("row-0");
     const readerOffset = rowOffset(reader, element);
-    const scrollTo = vi.spyOn(element, "scrollTo");
 
     rerender(<Transcript rows={[...makeOlderRows(50), ...rows]} onStartReached={onStartReached} />);
     await frames(10);
@@ -320,7 +204,6 @@ describe("transcript history paging, reply space and hidden panes", () => {
       Math.abs(rowOffset(rowById(container, readerId), element) - readerOffset),
     ).toBeLessThanOrEqual(1);
     expect(element.scrollTop).toBeGreaterThan(0);
-    expect(scrollTo).toHaveBeenCalledWith({ behavior: "auto", top: expect.any(Number) });
   });
 
   it("parks the anchored prompt at the top when scrolled to the end", async () => {

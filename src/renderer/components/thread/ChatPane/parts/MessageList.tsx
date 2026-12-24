@@ -61,6 +61,8 @@ import {
   type ImageViewSource,
 } from "./items/imageViewSource";
 import { isToolLikeItem } from "./items/toolCallCategorization";
+import { makeScrollByAbsolute } from "./absoluteScrollBy";
+import { ContentSizeCommitSignal } from "./ContentSizeCommitSignal";
 import { useTimelineMeasurements } from "./useTimelineMeasurements";
 import { useIosChatScroll } from "./useIosChatScroll";
 import { HistoryPagingFeedback } from "./HistoryPagingFeedback";
@@ -253,6 +255,7 @@ export function MessageList({
   });
   const virtualSizeBoxRef = useRef<HTMLDivElement | null>(null);
   usePromptReserveFloor({ anchorKey, listRef, contentElementRef: virtualSizeBoxRef });
+  const [keyExtractor] = useState(createEntryKeyExtractor);
   const [pendingRevert, setPendingRevert] = useState<{
     itemId: string;
     userItemId: string;
@@ -292,6 +295,7 @@ export function MessageList({
         ".legend-list-content-container",
       );
       scrollElementRef.current = scrollElement ?? null;
+      if (scrollElement) makeScrollByAbsolute(scrollElement);
       if (iosTouchScroll) setScrollNodeForIos(scrollElement ?? null);
       virtualSizeBoxRef.current = contentElement ?? null;
       if (contentElement) {
@@ -376,6 +380,9 @@ export function MessageList({
     ) => {
       const instance = listRef.current;
       if (!element || !instance) return null;
+      // A removed row's observer can still report. Nothing is left to resize, and
+      // LegendList itself drops that height only while `getFixedItemSize` is set.
+      if (instance.getState().indexByKey(itemKey) === undefined) return null;
       const height = observedSize?.height ?? element.offsetHeight;
       // A streamed store delta and the live-row ResizeObserver can report the
       // same painted size in either order. Let the first path update LegendList
@@ -576,7 +583,7 @@ export function MessageList({
           )
         }
         initialScrollAtEnd
-        keyExtractor={(entry) => entry.id}
+        keyExtractor={keyExtractor}
         {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
         {...(bottomInset ? { contentInsetEndAdjustment: bottomInset } : {})}
         maintainScrollAtEnd={
@@ -592,9 +599,6 @@ export function MessageList({
           data: true,
           size: !(iosTouchScroll && iosTouchScrolling),
         }}
-        {...(onContentHeightNotification || onStartReached
-          ? { onContentSizeCommit: notifyContentHeight }
-          : {})}
         {...(drawDistance !== undefined
           ? { drawDistance }
           : iosTouchScroll
@@ -674,6 +678,9 @@ export function MessageList({
           : {})}
         style={{ width: "100%", ...scrollStyle }}
       />
+      {onContentHeightNotification || onStartReached ? (
+        <ContentSizeCommitSignal listRef={listRef} onCommit={notifyContentHeight} />
+      ) : null}
       {historyPhase && iosScrollElement ? (
         <HistoryPagingFeedback
           scrollElement={iosScrollElement}
@@ -810,6 +817,12 @@ const VirtualChatListRow = memo(function VirtualChatListRow({
     </div>
   );
 });
+
+/** LegendList's size cache keeps a closed list's rows, and what their renderer
+ * captured, for as long as its `keyExtractor` lives. Create one per mount. */
+function createEntryKeyExtractor() {
+  return (entry: ChatTimelineEntry) => entry.id;
+}
 
 function CompletedTurnIndicator({
   threadId,
