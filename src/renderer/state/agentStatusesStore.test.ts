@@ -162,7 +162,7 @@ describe("persisted agent status cache", () => {
     localStorage.setItem(
       "poracode-agent-statuses-v1",
       JSON.stringify({
-        version: 92,
+        version: 93,
         state: {
           agentStatuses: [status],
           wslAgentStatuses: [],
@@ -543,7 +543,7 @@ describe("persisted agent status cache", () => {
     const stored = localStorage.getItem("poracode-agent-statuses-v1")!;
     expect(stored.length).toBeLessThan(legacySnapshot.length);
     expect(stored).not.toContain("slashCommands");
-    expect(JSON.parse(stored).version).toBe(92);
+    expect(JSON.parse(stored).version).toBe(93);
     expect(JSON.parse(stored).state.agentStatuses[0].label).toBe("Unaffected");
     await useAgentStatusesStore.persist.rehydrate();
     expect(persistedCacheFields()).toStrictEqual({
@@ -621,7 +621,7 @@ describe("persisted agent status cache", () => {
     await useAgentStatusesStore.persist.rehydrate();
 
     const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(92);
+    expect(options.version).toBe(93);
     expect(options.migrate).toBeTypeOf("function");
     expect(useAgentStatusesStore.getState()).toMatchObject({
       agentStatuses: [],
@@ -657,7 +657,7 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.persist.getOptions().version).toBe(92);
+    expect(useAgentStatusesStore.persist.getOptions().version).toBe(93);
     expect(useAgentStatusesStore.getState().agentStatuses.map((status) => status.kind)).toEqual([
       "unaffected",
     ]);
@@ -712,7 +712,7 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.persist.getOptions().version).toBe(92);
+    expect(useAgentStatusesStore.persist.getOptions().version).toBe(93);
     expect(persistedCacheFields()).toEqual({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -1506,7 +1506,7 @@ it("refreshes v80 antigravity statuses in native and WSL caches while keeping ot
     windowsLoaded: true,
     wslLoaded: true,
   };
-  expect(options.version).toBe(92);
+  expect(options.version).toBe(93);
   expect(await options.migrate!(previous, 80)).toMatchObject({
     hasCompletedDiscovery: true,
     agentStatuses: [unaffected],
@@ -1541,7 +1541,7 @@ it("refreshes v81 antigravity statuses and drops retired acp-generic:antigravity
     windowsLoaded: true,
     wslLoaded: true,
   };
-  expect(options.version).toBe(92);
+  expect(options.version).toBe(93);
   expect(await options.migrate!(previous, 81)).toMatchObject({
     hasCompletedDiscovery: true,
     agentStatuses: [unaffected],
@@ -1576,7 +1576,7 @@ it("refreshes v82 antigravity statuses on v83 migration while keeping other prov
     windowsLoaded: true,
     wslLoaded: true,
   };
-  expect(options.version).toBe(92);
+  expect(options.version).toBe(93);
   expect(await options.migrate!(previous, 82)).toMatchObject({
     hasCompletedDiscovery: true,
     agentStatuses: [unaffected],
@@ -1618,7 +1618,7 @@ it("re-probes v87 rows invalidated by v92 capability restoration on migration", 
     "acp-generic:example",
   ].map((kind) => makeStatus({ kind, label: kind }));
   const kept = ["unchanged"].map((kind) => makeStatus({ kind, label: kind }));
-  expect(options.version).toBe(92);
+  expect(options.version).toBe(93);
   expect(
     await options.migrate!(
       {
@@ -1742,13 +1742,13 @@ it("cancels deferred first-launch bulk timers on reset and preserves fresher per
 
 it("invalidates cached devin rows when rehydrating a persisted v90 snapshot", async () => {
   const devin = makeStatus({ kind: "devin", label: "Devin", installed: true });
-  const claude = makeStatus({ kind: "claude", label: "Claude Code", installed: true });
+  const codex = makeStatus({ kind: "codex", label: "Codex", installed: true });
   localStorage.setItem(
     "poracode-agent-statuses-v1",
     JSON.stringify({
       version: 90,
       state: {
-        agentStatuses: [devin, claude],
+        agentStatuses: [devin, codex],
         wslAgentStatuses: [{ ...devin, envKind: "wsl", envDistro: "Ubuntu" }],
         hasCompletedDiscovery: true,
         windowsLoaded: true,
@@ -1759,9 +1759,9 @@ it("invalidates cached devin rows when rehydrating a persisted v90 snapshot", as
 
   await useAgentStatusesStore.persist.rehydrate();
 
-  expect(useAgentStatusesStore.persist.getOptions().version).toBe(92);
+  expect(useAgentStatusesStore.persist.getOptions().version).toBe(93);
   expect(useAgentStatusesStore.getState().agentStatuses.map((status) => status.kind)).toEqual([
-    "claude",
+    "codex",
   ]);
   expect(useAgentStatusesStore.getState().wslAgentStatuses).toEqual([]);
 });

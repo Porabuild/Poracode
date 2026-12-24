@@ -1665,8 +1665,10 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       }
       // A restart spawns with the set the last turn resolved, so its first turn
       // does not hold the prompt to re-send servers added since launch.
+      // The host hands over the managed set at launch and again before each
+      // turn, so a restart never revives servers it has since withdrawn.
       const mcpServers = this.deferMcpServersToTurn
-        ? {}
+        ? buildClaudeMcpServers([...this.managedMcpServers])
         : this.mcpServers.spawnSet(buildClaudeMcpServers(this.input.mcpServers ?? []));
       const hasMcp = Object.keys(mcpServers).length > 0;
       const backgroundMcp =

@@ -108,8 +108,9 @@ fn builtin_configs(servers: &[McpServer]) -> Result<BTreeMap<String, Value>, Str
             return Err("Invalid built-in MCP configuration.".to_owned());
         }
         let headers = json!({"Authorization": format!("Bearer {token}")});
+        let timeout = super::builtin_mcp_timeout_ms(name);
         builtins.insert(name.to_owned(), json!({
-            "config":{"type":"remote","url":url,"headers":headers,"timeout":{"execution":30000}},
+            "config":{"type":"remote","url":url,"headers":headers,"timeout":{"execution":timeout}},
             "disabledTools":[]
         }));
     }
@@ -557,6 +558,23 @@ mod tests {
         assert!(
             mcp.sync(&[], &[builtins[0].clone(), builtins[0].clone()], None)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn opencode_waits_for_slow_app_controls_calls() {
+        let server = McpServer::Http {
+            name: "poracode".to_owned(),
+            url: "http://127.0.0.1:1234/mcp".to_owned(),
+            headers: vec![super::super::HttpHeader {
+                name: "Authorization".to_owned(),
+                value: "Bearer fixture".to_owned(),
+            }],
+        };
+        let configs = builtin_configs(&[server]).expect("configs");
+        assert_eq!(
+            configs["poracode"]["config"]["timeout"]["execution"],
+            1_860_000
         );
     }
 

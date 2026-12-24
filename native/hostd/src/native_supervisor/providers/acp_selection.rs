@@ -46,6 +46,29 @@ impl Selection {
     }
 }
 
+/// The model to request once the fast toggle is applied. A sibling the agent
+/// does not list is not requested.
+pub(super) fn fast_variant(
+    variant: Option<fn(&str, Option<bool>) -> String>,
+    model: &str,
+    fast: Option<bool>,
+    options: Option<&Value>,
+) -> String {
+    let Some(variant) = variant else {
+        return model.to_owned();
+    };
+    let wire = variant(model, fast);
+    let listed = options
+        .and_then(Value::as_array)
+        .and_then(|items| items.iter().find(|o| o["category"] == "model"))
+        .and_then(|option| option["options"].as_array())
+        .filter(|values| !values.is_empty());
+    match listed {
+        Some(values) if !values.iter().any(|v| v["value"] == wire.as_str()) => model.to_owned(),
+        _ => wire,
+    }
+}
+
 fn control<'a>(
     options: &'a Option<Value>,
     category: &str,

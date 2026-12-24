@@ -1,18 +1,22 @@
 //! Letting a launched CLI report its state: the packaged forwarder runs on the
 //! CLI's hook events and posts them to this host's loopback ingress.
 
+use super::super::hook_plugins::HookPlugins;
 use super::super::providers::HookCommand;
 use super::*;
 
-pub(super) fn installed_helpers_dir() -> Option<PathBuf> {
-    let configured = std::env::var_os("PORACODE_WSL_HELPERS_DIR").map(PathBuf::from);
-    crate::packaged_assets::helpers_dir(
-        std::env::current_exe().ok().as_deref(),
-        configured.as_deref(),
-    )
-}
-
 impl ThreadSessionInner {
+    pub(super) fn hook_plugins(&self) -> HookPlugins {
+        let helpers = lock_unpoisoned(&self.helpers_dir).clone();
+        let plugins = HookPlugins::new(self.base_dir.clone(), helpers);
+        #[cfg(test)]
+        let plugins = match lock_unpoisoned(&self.hook_home).clone() {
+            Some(home) => plugins.with_home(home),
+            None => plugins,
+        };
+        plugins
+    }
+
     /// The forwarder command and environment for a launch, when this install
     /// ships the forwarder and the provider's event mapping.
     pub(super) fn hook_launch(
@@ -21,25 +25,10 @@ impl ThreadSessionInner {
         thread_id: &str,
     ) -> Option<(HookCommand, BTreeMap<String, String>)> {
         let server = lock_unpoisoned(&self.app_controls).clone()?;
-        let helpers = lock_unpoisoned(&self.helpers_dir).clone()?;
-        let name = if cfg!(windows) {
-            "poracode-hook.exe"
-        } else {
-            "poracode-hook"
-        };
-        let binary = helpers
-            .join("hook")
-            .join(super::super::mcp::mcp_relay_target_triple())
-            .join(name);
-        let spec = helpers
-            .parent()?
-            .join("agent-plugins")
-            .join(provider)
-            .join("hook-spec.json");
-        if !binary.is_file() || !spec.is_file() {
+        let Some(packaged) = self.hook_plugins().packaged(provider) else {
             eprintln!("[hostd] status hooks for {provider} are not installed.");
             return None;
-        }
+        };
         let (url, secret) = server
             .hook_ingress()
             .inspect_err(|error| eprintln!("[hostd] status hooks are unavailable: {error}"))
@@ -56,7 +45,8 @@ impl ThreadSessionInner {
         ]
         .map(|(key, value)| (key.to_owned(), value))
         .into();
-        Some((HookCommand::new(binary.to_str()?, spec.to_str()?), env))
+        let command = HookCommand::new(packaged.binary.to_str()?, packaged.spec.to_str()?);
+        Some((command, env))
     }
 }
 

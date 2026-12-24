@@ -112,7 +112,7 @@ impl AppControlsMcpServer {
             .transpose()?;
         let wsl_distros = match &project {
             Some(project) => wsl_distro(project).into_iter().collect(),
-            None => self.enabled_wsl_distros()?,
+            None => self.db.enabled_wsl_distros()?,
         };
         let method = if refresh {
             "refreshAgentStatuses"
@@ -121,23 +121,6 @@ impl AppControlsMcpServer {
         };
         let statuses = self.call_supervisor(method, json!({ "wslDistros": wsl_distros }))?;
         Ok(reply(&statuses, project.as_ref(), &query))
-    }
-
-    fn enabled_wsl_distros(&self) -> Result<Vec<String>, String> {
-        let projects = self
-            .db
-            .execute_op("read_projects", &json!({}))
-            .map_err(|error| error.message)?;
-        let mut distros: Vec<String> = projects
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|project| project["disabled"] != true)
-            .filter_map(wsl_distro)
-            .collect();
-        distros.sort();
-        distros.dedup();
-        Ok(distros)
     }
 }
 

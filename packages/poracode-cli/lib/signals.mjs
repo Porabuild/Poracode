@@ -67,7 +67,8 @@ export function windowsHardKillDeadlineMs(env = process.env) {
 }
 
 /**
- * Ask the running server to drain: `node <server entry> stop`. Resolves with
+ * Ask the running server to drain: `node <server entry> stop`, or `<executable>
+ * stop` for a native runtime, which has no entry. Resolves with
  * the stop command's exit code (null when it could not be run). Never rejects:
  * a failed stop simply leaves the hard-kill deadline to do its job.
  */
@@ -78,7 +79,7 @@ export function runServerStop({ entry, env, timeoutMs, expectedPid, spawnImpl = 
     try {
       child = spawnImpl(
         execPath ?? process.execPath,
-        [entry, "stop", "--if-pid", String(expectedPid)],
+        [...(entry === null ? [] : [entry]), "stop", "--if-pid", String(expectedPid)],
         {
           stdio: "ignore",
           env,

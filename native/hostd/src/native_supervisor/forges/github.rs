@@ -141,7 +141,7 @@ const REACTIONS: [(&str, &str); 8] = [
     ("eyes", "EYES"),
 ];
 
-const RESPONSE_INVALID: &str = "The source host returned an unreadable response.";
+pub(super) const RESPONSE_INVALID: &str = "The source host returned an unreadable response.";
 
 pub(super) fn normalize_merge_queue_state(raw: &str) -> String {
     match raw.trim().to_ascii_uppercase().as_str() {

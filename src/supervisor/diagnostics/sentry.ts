@@ -1,9 +1,8 @@
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { createPersistentSentryEventLimiter } from "@/shared/host/diagnostics/sentryEventLedger";
 import { createCrashReportConsentGate } from "@/shared/host/diagnostics/crashReportConsent";
 import { isCrashReportsDisabledByEnv } from "@/shared/telemetryConsent";
-import { poracodeBaseDirFromEnv, resolvePoracodePaths } from "@/shared/poracodePaths";
+import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import {
   prepareSentryEvent,
   sentryDataCollection,
@@ -210,6 +209,8 @@ const SUPERVISOR_IPC_FAILURE_RULES: readonly SupervisorIpcFailureRule[] = [
 ];
 
 export type SupervisorSentryOptions = {
+  /** Data root whose settings hold the user's consent. */
+  baseDir: string;
   appVersion: string;
   isDev: boolean;
 };
@@ -270,7 +271,7 @@ export function initializeSupervisorSentry(options: SupervisorSentryOptions): bo
     return false;
   }
 
-  const paths = resolvePoracodePaths(poracodeBaseDirFromEnv() ?? join(homedir(), ".poracode"));
+  const paths = resolvePoracodePaths(options.baseDir);
   const crashReportsConsented = createCrashReportConsentGate(paths.settingsPath);
   const shouldSendSupervisorSentryEvent = createPersistentSentryEventLimiter(
     join(paths.cacheDir, "sentry", "event-budget.json"),

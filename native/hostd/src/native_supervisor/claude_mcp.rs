@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 use super::private_mcp::PrivateMcpFile;
+use super::providers::builtin_mcp_timeout_ms;
 use super::user_mcp::{UserMcpServer, UserMcpTransport};
 
 pub(crate) struct ClaudeMcpConfig;
@@ -14,7 +15,7 @@ impl ClaudeMcpConfig {
     ) -> Result<Value, String> {
         let mut servers = BTreeMap::<String, Value>::new();
         for server in builtins {
-            let (name, value) = match server {
+            let (name, mut value) = match server {
                 McpServer::Stdio {
                     name,
                     command,
@@ -41,6 +42,8 @@ impl ClaudeMcpConfig {
                     )
                 }
             };
+            // Without it Claude gives up on a call while the host is still at work.
+            value["timeout"] = builtin_mcp_timeout_ms(name).into();
             if servers.insert(name.clone(), value).is_some() {
                 return Err("Duplicate Claude MCP server name.".to_owned());
             }
@@ -111,8 +114,23 @@ mod tests {
         let servers = ClaudeMcpConfig::servers(&[server], &[]).expect("servers");
         assert_eq!(
             servers,
-            json!({"fixture": {"type": "http", "url": "http://127.0.0.1/mcp", "headers": {}}})
+            json!({"fixture": {"type": "http", "url": "http://127.0.0.1/mcp", "headers": {},
+                "timeout": 30_000}})
         );
+    }
+
+    #[test]
+    fn built_in_servers_wait_as_long_as_their_slowest_tool() {
+        let server = |name: &str| McpServer::Http {
+            name: name.to_owned(),
+            url: "http://127.0.0.1/mcp".to_owned(),
+            headers: Vec::new(),
+        };
+        let names = ["poracode", "crossagents", "browser"];
+        let servers = ClaudeMcpConfig::servers(&names.map(server), &[]).expect("servers");
+        assert_eq!(servers["poracode"]["timeout"], 1_860_000);
+        assert_eq!(servers["crossagents"]["timeout"], 600_000);
+        assert_eq!(servers["browser"]["timeout"], 30_000);
     }
 
     #[test]

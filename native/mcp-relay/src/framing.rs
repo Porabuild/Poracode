@@ -388,6 +388,17 @@ impl ManagedChild {
         cwd: Option<&str>,
         env: &[(OsString, OsString)],
     ) -> io::Result<(Arc<Self>, ChildStdout)> {
+        Self::spawn_with_stderr(command, args, cwd, env, Stdio::inherit())
+    }
+
+    /// For an owner whose own stderr is a log the server must not write into.
+    pub fn spawn_with_stderr(
+        command: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        env: &[(OsString, OsString)],
+        stderr: Stdio,
+    ) -> io::Result<(Arc<Self>, ChildStdout)> {
         #[cfg(windows)]
         let mut cmd = crate::win_spawn::build_windows_command(command, args, cwd, env);
 
@@ -407,7 +418,7 @@ impl ManagedChild {
 
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(stderr);
 
         #[cfg(unix)]
         {

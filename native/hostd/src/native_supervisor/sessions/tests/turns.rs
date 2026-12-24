@@ -97,6 +97,53 @@ fn native_steer_paints_the_message_once_and_above_the_reply() {
 }
 
 #[test]
+fn a_steer_leaves_the_message_being_written_whole_when_the_provider_can() {
+    let h = harness();
+    {
+        let mut next = lock_unpoisoned(&h.backend.next_state);
+        next.supports_native_steer = true;
+        next.steer_keeps_message = true;
+    }
+    let handle = chat(&h, "t");
+    send(&h, "sendThreadInput", "t", "steer");
+    assert_eq!(user_rows(&h, "t"), ["first", "steer"]);
+    assert!(!handle.sink.take_message_boundary());
+}
+
+#[test]
+fn a_steer_that_needs_a_new_process_stops_the_turn_and_starts_the_next() {
+    let h = harness();
+    {
+        let mut next = lock_unpoisoned(&h.backend.next_state);
+        next.supports_native_steer = true;
+        next.needs_relaunch = true;
+    }
+    let handle = chat(&h, "t");
+    send(&h, "sendThreadInput", "t", "steer");
+    let turn = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+        .active_turn_id
+        .clone()
+        .expect("turn");
+    let calls = handle.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SteerTurn { .. }))
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, RecordedCall::Interrupt { .. }))
+    );
+    handle.sink.on_turn_completed(&turn, Some("cancelled"));
+    assert!(
+        handle.calls().iter().any(
+            |call| matches!(call, RecordedCall::StartTurn { prompt, .. } if prompt == "steer")
+        )
+    );
+}
+
+#[test]
 fn acting_on_a_working_thread_moves_it_up_the_list() {
     for method in ["sendThreadInput", "setPendingSteer", "queueThreadFollowUp"] {
         let h = harness();
@@ -562,9 +609,26 @@ fn prompts(handle: &MockProviderHandle) -> Vec<String> {
         .collect()
 }
 
+/// Gives sessions started afterwards the `read_thread` tool.
+pub(super) fn offer_read_thread(h: &Harness) -> Arc<AppControlsMcpServer> {
+    let server = Arc::new(AppControlsMcpServer::new(
+        "fixture".into(),
+        "test".into(),
+        Arc::clone(&h.db),
+        Arc::clone(&h.events),
+        Arc::new(
+            crate::settings_authority::SettingsAuthority::open(h._dir.path()).expect("settings"),
+        ),
+        None,
+    ));
+    h.service.set_app_controls(Arc::clone(&server));
+    server
+}
+
 #[test]
 fn a_thread_mention_tells_the_agent_how_to_read_it() {
     let h = harness();
+    let server = offer_read_thread(&h);
     let handle = chat(&h, "t");
     handle
         .sink
@@ -583,6 +647,7 @@ fn a_thread_mention_tells_the_agent_how_to_read_it() {
     assert!(sent.contains("read_thread using this thread_id"), "{sent}");
     assert!(sent.contains("\"other\""), "{sent}");
     assert!(!sent.contains("@thread:"), "{sent}");
+    server.stop();
 }
 
 fn switch_payload(id: &str) -> Value {
@@ -725,4 +790,215 @@ fn text_after_an_attachment_is_not_part_of_its_path() {
         super::super::input::format_prompt_from_segments(Some(&segments), "compare these"),
         "@/tmp/a.png @/tmp/b.png compare these"
     );
+}
+
+#[test]
+fn ending_a_session_finishes_the_rows_it_left_open() {
+    type End = fn(&Harness);
+    let ends: [(&str, End); 2] = [
+        ("stop", |h| interrupt(h, "t")),
+        ("close", |h| {
+            h.service
+                .dispatch("closeThread", &json!({"threadId":"t"}))
+                .expect("close");
+        }),
+    ];
+    for (name, end) in ends {
+        let h = harness();
+        lock_unpoisoned(&h.backend.next_state).stop_retires_session = true;
+        let handle = chat(&h, "t");
+        for (id, kind) in [("reply", "assistant_message"), ("tool", "tool_call")] {
+            handle.sink.on_runtime_event(
+                json!({"type":"item.started", "itemId":id, "itemType":kind, "payload":{}}),
+            );
+        }
+        end(&h);
+        assert!(!live(&h, "t"), "{name}");
+        h.service.flush_runtime_events("t");
+        let history = h.db.thread_history("t").expect("history").expect("thread");
+        for (id, status) in [("reply", Value::Null), ("tool", json!("error"))] {
+            let item = history["items"]
+                .as_array()
+                .expect("items")
+                .iter()
+                .find(|item| item["item_id"] == id)
+                .unwrap_or_else(|| panic!("{name} {id}"));
+            assert_eq!(item["state"], "completed", "{name} {id}");
+            let payload: Value =
+                serde_json::from_str(item["payload"].as_str().unwrap_or("null")).expect("payload");
+            assert_eq!(payload["status"], status, "{name} {id}");
+        }
+    }
+}
+
+#[test]
+fn a_turn_cut_off_by_the_provider_is_marked_interrupted() {
+    type End = fn(&MockProviderHandle, &str);
+    let ends: [(&str, End); 3] = [
+        ("failed turn", |handle, turn| {
+            handle.sink.on_runtime_event(
+                json!({"type":"turn.completed", "turnId":turn, "state":"failed"}),
+            );
+        }),
+        ("error status", |handle, _| {
+            handle
+                .sink
+                .on_status_change(ThreadStatus::Error, ThreadAttention::Error);
+        }),
+        ("lost transport", |handle, _| {
+            handle.sink.on_exit(None, None)
+        }),
+    ];
+    for (name, end) in ends {
+        let h = harness();
+        let handle = chat(&h, "t");
+        let turn = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+            .active_turn_id
+            .clone()
+            .expect("running turn");
+        end(&handle, &turn);
+        let thread =
+            h.db.execute_op("read_thread", &json!({"id":"t"}))
+                .expect("thread row");
+        assert_eq!(thread["interruptedTurn"], "error", "{name}");
+    }
+}
+
+#[test]
+fn the_next_turn_retires_the_interrupted_marker() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    let turn = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+        .active_turn_id
+        .clone()
+        .expect("running turn");
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.completed", "turnId":turn, "state":"failed"}));
+    send(&h, "sendThreadInput", "t", "again");
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.started", "turnId":"second"}));
+    let thread =
+        h.db.execute_op("read_thread", &json!({"id":"t"}))
+            .expect("thread row");
+    assert_eq!(thread["interruptedTurn"], Value::Null);
+}
+
+#[test]
+fn a_turn_the_user_stopped_is_not_marked_interrupted() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    let turn = lock_unpoisoned(&h.service.inner.state).sessions["t"]
+        .active_turn_id
+        .clone()
+        .expect("running turn");
+    interrupt(&h, "t");
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.completed", "turnId":turn, "state":"failed"}));
+    handle.sink.on_exit(Some(1), None);
+    let thread =
+        h.db.execute_op("read_thread", &json!({"id":"t"}))
+            .expect("thread row");
+    assert_ne!(thread["interruptedTurn"], "error");
+}
+
+#[test]
+fn a_mention_the_agent_cannot_read_is_refused_before_the_turn() {
+    let h = harness();
+    let handle = chat(&h, "t");
+    let sent = prompts(&handle);
+    let segments = json!([{"kind":"thread", "threadId":"other"}]);
+    for method in ["sendThreadInput", "queueThreadFollowUp", "setPendingSteer"] {
+        let error = h
+            .service
+            .dispatch(
+                method,
+                &json!({"threadId":"t", "prompt":"see", "segments":segments, "config":{}}),
+            )
+            .expect_err(method);
+        assert!(error.contains("read_thread"), "{method}: {error}");
+    }
+    assert_eq!(prompts(&handle), sent);
+}
+
+#[test]
+fn a_launch_mentioning_an_unreadable_thread_is_refused_before_it_runs() {
+    let h = harness();
+    stored_thread(&h, "t");
+    let mut payload = gui_start_payload("t", "mock-acp", "see");
+    payload["segments"] = json!([{"kind":"thread", "threadId":"other"}]);
+    let refused = h
+        .service
+        .dispatch_thread_command("startThread", &payload)
+        .expect_err("refused");
+    assert!(matches!(refused, ThreadCommandError::ReadUnavailable));
+    assert!(h.backend.opened_configs().is_empty());
+}
+
+#[test]
+fn a_mention_queued_or_steered_during_a_turn_grants_the_cross_host_read() {
+    for method in ["queueThreadFollowUp", "setPendingSteer"] {
+        let h = harness();
+        let server = offer_read_thread(&h);
+        chat(&h, "t");
+        let nonce = Uuid::new_v4().to_string();
+        assert!(
+            h.events
+                .relay
+                .connect("socket", "paired", &nonce, Arc::new(|_| true))
+        );
+        let reference = h
+            .events
+            .relay
+            .register(
+                "paired",
+                json!({"targetThreadId":"t", "sourceHostId":"elsewhere", "sourceThreadId":"s",
+                    "grantId":Uuid::new_v4().to_string(), "socketNonce":nonce,
+                    "responder":"relay", "ttlMs":10000}),
+            )
+            .expect("registered reference");
+        h.service
+            .dispatch(
+                method,
+                &json!({"threadId":"t", "prompt":"see", "config":{},
+                    "segments":[{"kind":"thread", "threadId":reference}]}),
+            )
+            .expect(method);
+        let grant =
+            h.db.execute_op(
+                "cross_host_grants",
+                &json!({"action":"read", "receivingThreadId":"t", "reference":reference}),
+            )
+            .expect("grant");
+        assert_eq!(grant, "active", "{method}");
+        server.stop();
+    }
+}
+
+#[test]
+fn an_answer_to_a_question_form_names_the_form() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    h.service
+        .dispatch("startThread", &gui_start_payload("t", "mock-acp", ""))
+        .expect("start");
+    h.drain_events();
+    let answer = json!({"sourceItemId":"form-2", "questions":[
+        {"question":"Which colour?", "selected":[{"label":"Blue"}]}]});
+    h.service
+        .dispatch(
+            "sendThreadInput",
+            &json!({"threadId":"t", "prompt":"Which colour?\nBlue",
+                "config":{"model":"test-model"}, "questionAnswer":answer}),
+        )
+        .expect("send");
+    let events = h.drain_events();
+    let message = events
+        .iter()
+        .filter_map(|event| event["events"].as_array())
+        .flatten()
+        .find(|event| event["itemType"] == "user_message")
+        .expect("user message");
+    assert_eq!(message["payload"]["questionAnswer"], answer);
 }

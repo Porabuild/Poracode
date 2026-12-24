@@ -1,10 +1,10 @@
 use serde_json::{Value, json};
 
 use super::{
-    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
-    TerminalProvider, TerminalState, TerminalStatus, attach::TerminalAttachment,
-    attach::gemini_servers, status::IDLE, status::NEEDS_REPLY, status::WORKING,
-    status::iterm2_progress,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, TerminalArgv, TerminalAttach,
+    TerminalLaunchRequest, TerminalProvider, TerminalState, TerminalStatus, WslMcp,
+    attach::TerminalAttachment, attach::gemini_servers, status::IDLE, status::NEEDS_REPLY,
+    status::WORKING, status::iterm2_progress,
 };
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -15,12 +15,15 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         osc: Some(osc_status),
         announce_iterm2: true,
         ..TerminalStatus::NONE
     },
     takes_hooks: true,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),
     composer: Composer::DEFAULT,
 };

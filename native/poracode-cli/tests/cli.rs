@@ -245,6 +245,29 @@ fn logs_rejects_invalid_line_counts() {
 }
 
 #[test]
+fn stop_if_pid_leaves_an_owner_it_did_not_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let record = format!(
+        r#"{{"formatVersion":1,"pid":{},"ownerGeneration":"generation"}}"#,
+        std::process::id()
+    );
+    std::fs::write(dir.path().join("owner.json"), record).expect("owner record");
+    let output = run(&[
+        "stop",
+        "--root",
+        &dir.path().to_string_lossy(),
+        "--if-pid",
+        "4294967294",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("not the expected child process"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn unknown_and_empty_commands_exit_two() {
     for args in [Vec::<&str>::new(), vec!["--bogus"]] {
         let output = run(&args);
@@ -1165,7 +1188,8 @@ fn symlinked_release_supports_version_up_update_and_uninstall_preserving_profile
             .expect("parse settings");
     assert_eq!(settings["remoteAccess"]["bindMode"], "loopback");
 
-    // 3. update <v> --json reports current; mismatched version exits non-zero.
+    // 3. update <v> --json reports current; another channel is refused before
+    // anything is downloaded.
     let update_ok = run_installed(&["update", version, "--json"]);
     assert!(update_ok.status.success(), "{}", stderr(&update_ok));
     let update_json = json(&update_ok);
@@ -1174,6 +1198,14 @@ fn symlinked_release_supports_version_up_update_and_uninstall_preserving_profile
 
     let update_diff = run_installed(&["update", "9.9.9", "--json"]);
     assert!(!update_diff.status.success());
+    let update_diff = json(&update_diff);
+    assert_eq!(update_diff["outcome"], "failed");
+    assert!(
+        update_diff["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("separate profiles")),
+        "{update_diff}"
+    );
 
     // 4. uninstall --yes --json --bin-dir removes command + prefix, keeps profile data.
     let uninstall_out = run_installed(&[

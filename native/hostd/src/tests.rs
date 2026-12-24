@@ -13,76 +13,6 @@ fn upgrade_lock_reads_stable_windows_creation_ticks() -> Result<(), String> {
 
 #[test]
 #[allow(clippy::expect_used)]
-fn host_log_appends_and_rotates_regular_files() {
-    let root = tempfile::tempdir().expect("root");
-    let path = root.path().join(HOST_LOG_RELATIVE_PATH);
-    HostLog::open_file(&path)
-        .expect("open")
-        .write_all(b"first")
-        .expect("write");
-    HostLog::open_file(&path)
-        .expect("reopen")
-        .write_all(b" second")
-        .expect("append");
-    assert_eq!(std::fs::read(&path).expect("read"), b"first second");
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .expect("open")
-        .set_len(HOST_LOG_MAX_BYTES + 1)
-        .expect("grow");
-    HostLog::open_file(&path)
-        .expect("rotate")
-        .write_all(b"new")
-        .expect("write");
-    assert_eq!(std::fs::read(&path).expect("read"), b"new");
-}
-
-#[test]
-#[allow(clippy::expect_used)]
-fn host_log_refuses_hard_links_without_truncating_target() {
-    let root = tempfile::tempdir().expect("root");
-    let target = root.path().join("target");
-    let file = std::fs::File::create(&target).expect("target");
-    file.set_len(HOST_LOG_MAX_BYTES + 1).expect("grow");
-    let path = root.path().join(HOST_LOG_RELATIVE_PATH);
-    std::fs::create_dir(path.parent().expect("parent")).expect("logs");
-    std::fs::hard_link(&target, &path).expect("link");
-    assert!(HostLog::open_file(&path).is_err());
-    assert_eq!(
-        file.metadata().expect("metadata").len(),
-        HOST_LOG_MAX_BYTES + 1
-    );
-}
-
-#[cfg(unix)]
-#[test]
-#[allow(clippy::expect_used)]
-fn host_log_refuses_symlinked_directory_and_file() {
-    use std::os::unix::fs::symlink;
-
-    let root = tempfile::tempdir().expect("root");
-    let outside = root.path().join("outside");
-    std::fs::create_dir(&outside).expect("outside");
-    let target = outside.join("target");
-    let file = std::fs::File::create(&target).expect("target");
-    file.set_len(HOST_LOG_MAX_BYTES + 1).expect("grow");
-    let logs = root.path().join("logs");
-    symlink(&outside, &logs).expect("directory link");
-    assert!(HostLog::open_file(&logs.join("target")).is_err());
-    std::fs::remove_file(&logs).expect("remove directory link");
-    std::fs::create_dir(&logs).expect("logs");
-    let path = logs.join("host.log");
-    symlink(&target, &path).expect("file link");
-    assert!(HostLog::open_file(&path).is_err());
-    assert_eq!(
-        file.metadata().expect("metadata").len(),
-        HOST_LOG_MAX_BYTES + 1
-    );
-}
-
-#[test]
-#[allow(clippy::expect_used)]
 fn relay_stream_heartbeats_extend_idle_deadline_and_stalls_fail() {
     use poracode_hostd::relay_client::RelayStream;
     use std::net::TcpListener;
@@ -632,4 +562,40 @@ fn acp_manifests_flag_loads_class1_manifests_and_refuses_invalid_documents() {
     };
     assert!(error.contains("exceeds the"), "{error}");
     assert!(error.contains("byte limit"), "{error}");
+}
+
+#[test]
+fn only_thread_removal_gets_the_long_relay_forward_timeout() {
+    let request = |method: &str, path: &str, kind: &str| RelayRequest {
+        id: "1".to_owned(),
+        method: method.to_owned(),
+        path: path.to_owned(),
+        headers: BTreeMap::new(),
+        client_id: None,
+        forward: None,
+        body: json!({ "kind": kind }).to_string().into_bytes(),
+    };
+    let long = Duration::from_secs(300);
+    let short = Duration::from_secs(60);
+    for kind in [
+        "archive",
+        "delete",
+        "delete-worktree-group",
+        "remove-threads",
+    ] {
+        for path in [
+            "/api/threads/t1/command",
+            "/api/environments/e1/proxy/api/threads/t1/command?x=1",
+        ] {
+            assert_eq!(relay_forward_timeout(&request("POST", path, kind)), long);
+        }
+    }
+    for (method, path, kind) in [
+        ("POST", "/api/threads/t1/command", "rename"),
+        ("GET", "/api/threads/t1/command", "delete"),
+        ("POST", "/api/projects/command", "delete"),
+        ("POST", "/api/threads/t1/command/extra", "delete"),
+    ] {
+        assert_eq!(relay_forward_timeout(&request(method, path, kind)), short);
+    }
 }

@@ -17,6 +17,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -250,10 +251,60 @@ impl From<io::Error> for PiClientError {
 
 type ExtensionHandler = Box<dyn Fn(&Value) -> Option<Value> + Send>;
 
+/// How far one prompted run has got.
+#[derive(Default)]
+struct PiRun {
+    accepted: bool,
+    /// Pi said a run follows, which it then always settles.
+    announced: bool,
+    started: bool,
+    end: Option<PiAgentEnd>,
+    /// Since when the prompt looks finished without having been settled.
+    quiet_since: Option<Instant>,
+}
+
+impl PiRun {
+    fn accept(&mut self, disposition: Option<&str>) {
+        self.accepted = true;
+        self.announced = matches!(disposition, Some("started" | "queued"));
+        if !self.started || self.quiet_since.is_some() {
+            self.quiet_since = Some(Instant::now());
+        }
+    }
+
+    fn settles(&mut self, event: &PiEvent) -> bool {
+        match event {
+            PiEvent::AgentEnd(end) => {
+                self.started = true;
+                self.quiet_since = (!end.will_retry).then(Instant::now);
+                self.end = Some(end.clone());
+                return false;
+            }
+            PiEvent::Other { event_type, .. } if event_type == "agent_start" => self.started = true,
+            // One left over from an earlier run precedes the acknowledgement.
+            PiEvent::Other { event_type, .. } if event_type == "agent_settled" => {
+                return self.accepted;
+            }
+            _ => {}
+        }
+        if self.started {
+            self.quiet_since = None;
+        }
+        false
+    }
+
+    /// Set while nothing says whether more follows: a command can start no run,
+    /// and older versions end one without settling it.
+    fn unsettled_since(&self) -> Option<Instant> {
+        self.quiet_since
+            .filter(|_| self.accepted && !self.announced)
+    }
+}
+
 /// A blocking Pi RPC client over a [`Read`]/[`Write`] pair.
 ///
 /// Reads are line-framed. [`Self::prompt`] correlates Pi's command response
-/// and streams events through settlement. [`Self::next_event`]
+/// and streams events to its callback until `agent_settled`; [`Self::next_event`]
 /// reads a single event for callers that want to own the settle loop.
 pub struct PiClient<R, W> {
     reader: BufReader<R>,
@@ -287,7 +338,9 @@ impl<R: Read, W: Write> PiClient<R, W> {
         &self.writer
     }
 
-    /// Extensions may ask a question before Pi acknowledges a command.
+    /// Extensions may ask a question before Pi acknowledges a command. The
+    /// handler returns the response, or `None` when it answers by itself or the
+    /// request needs none. Status updates reach the event callback instead.
     pub fn set_extension_handler(
         &mut self,
         handler: impl Fn(&Value) -> Option<Value> + Send + 'static,
@@ -295,59 +348,86 @@ impl<R: Read, W: Write> PiClient<R, W> {
         self.extension_handler = Some(Box::new(handler));
     }
 
-    /// Submit a text prompt and stream events through settlement.
+    /// Send one prompt and stream its events to `on_event` until Pi reports
+    /// `agent_settled`. Retries, queued work and compaction keep a run going
+    /// past `agent_end`; the last one is returned.
+    ///
+    /// Pi acknowledges the prompt with a correlated `response`; a rejected
+    /// prompt returns [`PiClientError::Rejected`] without settling a run.
     pub fn prompt(
         &mut self,
         message: &str,
         on_event: &mut dyn FnMut(&PiEvent),
-    ) -> Result<PiAgentEnd, PiClientError> {
-        self.prompt_with_images(message, Vec::new(), on_event)
+    ) -> Result<Option<PiAgentEnd>, PiClientError> {
+        self.prompt_until(message, Vec::new(), on_event, &mut |_| false)
     }
 
-    /// Pi versions reporting a prompt disposition also report agent_settled
-    /// after all automatic retries and queued work. Older versions stop at agent_end.
-    pub fn prompt_with_images(
+    /// [`Self::prompt`] with images, for a caller that can watch the stream. A
+    /// command can be accepted and start no agent run, and older versions never
+    /// settle one. Unless Pi announced a run it will settle, `no_more` is asked
+    /// before each read, with the time since when nothing was going on, and may
+    /// wait for data. Returning true ends the prompt.
+    pub fn prompt_until(
         &mut self,
         message: &str,
         images: Vec<Value>,
         on_event: &mut dyn FnMut(&PiEvent),
-    ) -> Result<PiAgentEnd, PiClientError> {
+        no_more: &mut dyn FnMut(Instant) -> bool,
+    ) -> Result<Option<PiAgentEnd>, PiClientError> {
         if message.trim().is_empty() && images.is_empty() {
             return Err(invalid("prompt message must not be empty"));
         }
-        let mut params = json!({"message":message, "source":"rpc"});
+        let request_id = self.reserve_id()?.to_string();
+        let mut request = json!({
+            "id": &request_id,
+            "type": "prompt",
+            "message": message,
+            "source": "rpc"
+        });
         if !images.is_empty() {
-            params["images"] = Value::Array(images);
+            request["images"] = Value::Array(images);
         }
-        let response = self.request("prompt", params)?.unwrap_or(Value::Null);
-        let disposition = response["disposition"].as_str();
-        let mut last = PiAgentEnd {
-            messages: None,
-            will_retry: false,
-            raw: response.clone(),
-        };
-        if disposition == Some("handled") {
-            for event in self.pending_events.drain(..) {
-                on_event(&event);
+        self.send_message(&request)?;
+
+        let mut run = PiRun::default();
+        loop {
+            while let Some(queued) = self.pending_events.pop_front() {
+                on_event(&queued);
+                if run.settles(&queued) {
+                    return Ok(run.end);
+                }
             }
-            return Ok(last);
-        }
-        while let Some(event) = self.next_event()? {
+            if let Some(since) = run.unsettled_since()
+                && !self.reader.buffer().contains(&b'\n')
+                && no_more(since)
+            {
+                return Ok(run.end);
+            }
+            let raw = self.read_message()?;
+            if raw["type"] == "response" && raw["id"] == request_id.as_str() {
+                if raw["success"] != true {
+                    return Err(PiClientError::Rejected {
+                        message: raw
+                            .get("error")
+                            .map(value_to_string)
+                            .filter(|message| !message.is_empty())
+                            .unwrap_or_else(|| "unknown Pi error".to_owned()),
+                        data: raw.get("data").cloned(),
+                    });
+                }
+                let disposition = raw["data"]["disposition"].as_str();
+                if disposition == Some("handled") {
+                    return Ok(None);
+                }
+                run.accept(disposition);
+                continue;
+            }
+            let event = parse_event(&raw)?;
             on_event(&event);
-            match event {
-                PiEvent::AgentEnd(end) => {
-                    if !matches!(disposition, Some("started" | "queued")) {
-                        return Ok(end);
-                    }
-                    last = end;
-                }
-                PiEvent::Other { event_type, .. } if event_type == "agent_settled" => {
-                    return Ok(last);
-                }
-                _ => {}
+            if run.settles(&event) {
+                return Ok(run.end);
             }
         }
-        Err(PiClientError::Closed)
     }
 
     /// Send a correlated command (`get_session_stats`, `switch_session`, `abort`, ...),
@@ -795,16 +875,18 @@ mod tests {
                 "agent_end",
                 json!({ "messages": [{ "role": "assistant" }], "willRetry": false }),
             ),
+            event("agent_settled", json!({})),
         ]);
         let mut seen = Vec::new();
 
         let outcome = client
             .prompt("List the files", &mut |event| seen.push(event.clone()))
-            .expect("prompt");
+            .expect("prompt")
+            .expect("agent_end");
 
         assert_eq!(outcome.messages, Some(json!([{ "role": "assistant" }])));
         assert!(!outcome.will_retry);
-        assert_eq!(seen.len(), 6);
+        assert_eq!(seen.len(), 7);
         assert_eq!(
             seen[0],
             PiEvent::MessageUpdate(PiMessageUpdate {
@@ -885,10 +967,35 @@ mod tests {
             json!({"type":"response","id":"2","success":true,"data":{"sessionId":"saved"}}),
         ]);
         let mut count = 0;
-        let end = client.prompt("ping", &mut |_| count += 1).expect("prompt");
+        let end = client
+            .prompt("ping", &mut |_| count += 1)
+            .expect("prompt")
+            .expect("agent_end");
         assert_eq!(count, 6);
         assert_eq!(end.raw["messages"][0]["text"], "last");
         assert_eq!(client.get_session_id().expect("stats"), "saved");
+    }
+
+    #[test]
+    fn an_unannounced_run_may_end_once_nothing_follows_its_last_end() {
+        let mut client = scripted(&[
+            prompt_response(1, true, None),
+            event("agent_start", json!({})),
+            event("agent_end", json!({"willRetry":true})),
+            event("agent_start", json!({})),
+            event("agent_end", json!({"messages":[{"text":"last"}]})),
+        ]);
+        let mut seen = 0;
+        let mut asked = 0;
+        let end = client
+            .prompt_until("ping", Vec::new(), &mut |_| seen += 1, &mut |_| {
+                asked += 1;
+                true
+            })
+            .expect("prompt")
+            .expect("agent_end");
+        assert_eq!((seen, asked), (4, 1));
+        assert_eq!(end.raw["messages"][0]["text"], "last");
     }
 
     #[test]
@@ -913,9 +1020,12 @@ mod tests {
         assert!(seen.is_empty());
         let image = json!({"type":"image","data":"AA==","mimeType":"image/png"});
         client
-            .prompt_with_images("look", vec![image.clone()], &mut |event| {
-                seen.push(event.clone())
-            })
+            .prompt_until(
+                "look",
+                vec![image.clone()],
+                &mut |event| seen.push(event.clone()),
+                &mut |_| false,
+            )
             .expect("queued");
         let frames = written_messages(client.writer());
         assert_eq!(
@@ -968,12 +1078,14 @@ mod tests {
                 }),
             ),
             event("agent_end", json!({ "willRetry": true })),
+            event("agent_settled", json!({})),
         ]);
         let mut seen = Vec::new();
 
         let outcome = client
             .prompt("Ping", &mut |event| seen.push(event.clone()))
-            .expect("prompt");
+            .expect("prompt")
+            .expect("agent_end");
 
         assert!(outcome.will_retry);
         assert!(matches!(
@@ -995,6 +1107,7 @@ mod tests {
                 json!({ "assistantMessageEvent": { "type": "tool_call_delta", "delta": "x" } }),
             ),
             event("agent_end", json!({})),
+            event("agent_settled", json!({})),
         ]);
         let mut seen = Vec::new();
 

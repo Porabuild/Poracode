@@ -42,7 +42,8 @@ fn server_payload(servers: &[McpServer], users: &[UserMcpServer]) -> Vec<Value> 
                     "url":url, "headers":headers.iter().map(|entry| (entry.name.clone(), entry.value.clone())).collect::<BTreeMap<_, _>>() }),
             ),
         };
-        payload.push(json!({"id":name, "name":name, "timeoutMs":30000, "transport":transport}));
+        payload.push(json!({"id":name, "name":name,
+            "timeoutMs":super::providers::builtin_mcp_timeout_ms(name), "transport":transport}));
     }
     for server in users {
         let transport = match &server.transport {
@@ -126,6 +127,16 @@ mod tests {
         let oversized = json!("x".repeat(4 * 1024 * 1024));
         assert!(stage_payload(&oversized, &mut files).is_err());
         assert!(files.is_empty());
+    }
+
+    #[test]
+    fn pi_waits_for_slow_app_controls_calls() {
+        let servers = [McpServer::Http {
+            name: "poracode".into(),
+            url: "http://127.0.0.1:1234/mcp".into(),
+            headers: Vec::new(),
+        }];
+        assert_eq!(server_payload(&servers, &[])[0]["timeoutMs"], 1_860_000);
     }
 
     #[test]

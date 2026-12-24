@@ -23,7 +23,10 @@ use crate::events::EventBus;
 use crate::host_memory::MemorySettings;
 use crate::settings_authority::{SettingsAuthority, read_compat_shared_object};
 
+mod attachments;
+mod fork;
 mod pr_watches;
+mod runtime_usage;
 pub(crate) use pr_watches::{
     PR_WATCH_SCOPE_MISSING, PR_WATCH_SCOPE_UNSUPPORTED, normalize_pr_watch, same_review_scope,
     upserted as pr_watch_upserted,
@@ -338,11 +341,15 @@ impl PendingStates {
 /// The embedded host database: one migrated SQLite connection behind a mutex.
 pub struct EmbeddedDb {
     conn: Mutex<Connection>,
+    /// The folder the database was opened in, spelled as the host spells it.
+    /// SQLite reports its own path with symlinks resolved.
+    data_dir: Option<std::path::PathBuf>,
     // Always acquired after conn, so accepted states cannot overtake each other.
     pending_states: Mutex<PendingStates>,
     schedule_revision: Mutex<u64>,
     schedule_wakeup: std::sync::Condvar,
     pr_watch_wakeup: (Mutex<bool>, std::sync::Condvar),
+    project_wakeup: (Mutex<u64>, std::sync::Condvar),
     notice_generation: std::sync::atomic::AtomicU64,
     // Always acquired after the connection lock.
     runtime: Mutex<RuntimeEvidence>,
@@ -351,6 +358,8 @@ pub struct EmbeddedDb {
     removals: crate::removals::Removals,
     // Attached once the settings file is open; until then the database copy is read.
     settings: std::sync::OnceLock<Arc<SettingsAuthority>>,
+    // Set once the host owns its attachment folders.
+    attachments: std::sync::OnceLock<std::path::PathBuf>,
 }
 
 impl EmbeddedDb {
@@ -360,17 +369,35 @@ impl EmbeddedDb {
         let _ = conn.busy_timeout(DB_BUSY_TIMEOUT);
         Ok(EmbeddedDb {
             conn: Mutex::new(conn),
+            data_dir: path.parent().map(Path::to_path_buf),
             pending_states: Mutex::default(),
             schedule_revision: Mutex::default(),
             schedule_wakeup: std::sync::Condvar::new(),
             pr_watch_wakeup: Default::default(),
+            project_wakeup: Default::default(),
             notice_generation: std::sync::atomic::AtomicU64::new(0),
             runtime: Mutex::default(),
             profile: Mutex::default(),
             unsaved_settlements: Default::default(),
             removals: Default::default(),
+            attachments: std::sync::OnceLock::new(),
             settings: Default::default(),
         })
+    }
+
+    /// The WSL distributions the enabled projects live in, sorted.
+    pub(crate) fn enabled_wsl_distros(&self) -> Result<Vec<String>, String> {
+        let projects = self
+            .execute_op("read_projects", &json!({}))
+            .map_err(|error| error.message)?;
+        let distros: std::collections::BTreeSet<&str> = projects
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|project| project["disabled"] != true && project["location"]["kind"] == "wsl")
+            .filter_map(|project| project["location"]["distro"].as_str())
+            .collect();
+        Ok(distros.into_iter().map(str::to_owned).collect())
     }
 
     pub(crate) fn removals(&self) -> &crate::removals::Removals {
@@ -421,6 +448,38 @@ impl EmbeddedDb {
             .unwrap_or_else(|e| e.into_inner());
         *revision = revision.wrapping_add(1);
         self.schedule_wakeup.notify_all();
+    }
+
+    /// The project catalog, or a project's icon choice, may have changed.
+    pub(crate) fn wake_projects(&self) {
+        let mut revision = self
+            .project_wakeup
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *revision = revision.wrapping_add(1);
+        self.project_wakeup.1.notify_all();
+    }
+
+    pub(crate) fn project_revision(&self) -> u64 {
+        *self
+            .project_wakeup
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn wait_for_projects(&self, seen: u64, stopping: &dyn Fn() -> bool) {
+        let revision = self
+            .project_wakeup
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _unused = self
+            .project_wakeup
+            .1
+            .wait_while(revision, |revision| *revision == seen && !stopping())
+            .unwrap_or_else(|e| e.into_inner());
     }
 
     pub(crate) fn wait_for_schedules(
@@ -680,6 +739,12 @@ impl EmbeddedDb {
         {
             self.wake_schedules();
         }
+        if result.is_ok()
+            && (matches!(op, "sync_all" | "sync_changes")
+                || (op.contains("project") && !op.starts_with("read_")))
+        {
+            self.wake_projects();
+        }
         let deleted = result.as_ref().is_ok_and(|receipt| {
             matches!(op, "delete_project" | "delete_thread")
                 || matches!(
@@ -694,6 +759,9 @@ impl EmbeddedDb {
         });
         if deleted {
             self.forget_deleted_runtime_evidence(&conn);
+        }
+        if op == "experiment_intent" && result.is_ok() {
+            self.reclaim_deleted_attachments(&conn);
         }
         if deleted || (op == "acknowledge_runtime_gap" && result.is_ok()) {
             self.notice_generation
@@ -748,6 +816,7 @@ impl EmbeddedDb {
     }
 
     fn forget_deleted_runtime_evidence(&self, conn: &Connection) {
+        self.reclaim_deleted_attachments(conn);
         let mut pending = self
             .pending_states
             .lock()
@@ -1376,34 +1445,44 @@ impl EmbeddedDb {
         events: &[Value],
         wait: bool,
     ) -> Result<Option<bool>, String> {
-        let result = (|| -> rusqlite::Result<bool> {
+        // SQLITE_FULL rolls back the transaction. Preserve the batch for the
+        // bounded retry queue until capacity returns, like a busy database.
+        let deferrable = |code: &str| {
+            ["SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_FULL"]
+                .iter()
+                .any(|prefix| code.starts_with(prefix))
+        };
+        let sqlite = |e: rusqlite::Error| match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DiskFull) => OpError::new("SQLITE_FULL", e.to_string()),
+            _ if crate::ownership::is_busy_or_locked(&e) => {
+                OpError::new("SQLITE_BUSY", e.to_string())
+            }
+            _ => OpError::err(e.to_string()),
+        };
+        let result = (|| -> Result<bool, OpError> {
             if !wait {
-                conn.busy_timeout(std::time::Duration::ZERO)?;
+                conn.busy_timeout(std::time::Duration::ZERO)
+                    .map_err(sqlite)?;
             }
             let transaction = rusqlite::Transaction::new_unchecked(
                 conn,
                 rusqlite::TransactionBehavior::Immediate,
             );
             if !wait {
-                conn.busy_timeout(DB_BUSY_TIMEOUT)?;
+                conn.busy_timeout(DB_BUSY_TIMEOUT).map_err(sqlite)?;
             }
-            let tx = transaction?;
+            let tx = transaction.map_err(sqlite)?;
             let mut applied = false;
             for event in events {
-                applied |= Self::apply_thread_state(&tx, event)?;
+                applied |= execute_op(&tx, "persist_thread_state", event)? == true;
             }
-            tx.commit()?;
+            tx.commit().map_err(sqlite)?;
             Ok(applied)
         })();
         let applied = match result {
             Ok(applied) => applied,
-            Err(e) if crate::ownership::is_busy_or_locked(&e) => return Ok(None),
-            // SQLITE_FULL rolls back the transaction. Preserve the batch for
-            // the bounded retry queue until capacity returns.
-            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) => {
-                return Ok(None);
-            }
-            Err(e) => return Err(e.to_string()),
+            Err(e) if deferrable(&e.code) => return Ok(None),
+            Err(e) => return Err(e.message),
         };
         for event in events {
             if event["status"] == "error"
@@ -1533,7 +1612,7 @@ impl EmbeddedDb {
                 }
             }
         }
-        let event = Value::Object(
+        let mut event = Value::Object(
             [
                 "threadId",
                 "status",
@@ -1545,11 +1624,15 @@ impl EmbeddedDb {
                 "sessionRef",
                 "threadStatusSource",
                 "errorMessage",
+                "interruptedTurn",
+                "turnStopRequested",
             ]
             .into_iter()
             .filter_map(|key| event.get(key).map(|v| (key.to_owned(), v.clone())))
             .collect(),
         );
+        // A deferred write still times the turn from when it was accepted.
+        event["now"] = json!(poracode_hostdb_writer::writer::now_iso());
         let size = crate::events::serialized_json_len(&event);
 
         if size > STATE_BATCH_BYTES {
@@ -1569,8 +1652,10 @@ impl EmbeddedDb {
                         let previous = &mut pending.events[index];
                         if let (Some(a), Some(b)) = (previous.as_object(), current.as_object())
                             && a.iter()
-                                .filter(|(k, _)| k.as_str() != "updatedAt")
-                                .eq(b.iter().filter(|(k, _)| k.as_str() != "updatedAt"))
+                                .filter(|(k, _)| !matches!(k.as_str(), "updatedAt" | "now"))
+                                .eq(b
+                                    .iter()
+                                    .filter(|(k, _)| !matches!(k.as_str(), "updatedAt" | "now")))
                         {
                             if current["updatedAt"].as_str() > previous["updatedAt"].as_str() {
                                 previous["updatedAt"] = current["updatedAt"].clone();
@@ -1633,151 +1718,6 @@ impl EmbeddedDb {
         }
         pending.events.push(event);
         pending.bytes += size;
-        Ok(true)
-    }
-
-    fn apply_thread_state(conn: &Connection, event: &Value) -> rusqlite::Result<bool> {
-        let Some(thread_id) = event.get("threadId").and_then(Value::as_str) else {
-            return Ok(false);
-        };
-        let Some(status) = event.get("status").and_then(Value::as_str) else {
-            return Ok(false);
-        };
-        let Some(attention) = event.get("attention").and_then(Value::as_str) else {
-            return Ok(false);
-        };
-        struct ExistingThreadStateRow {
-            agent_kind: String,
-            status: String,
-            updated_at: String,
-            can_resume: i64,
-            config: String,
-            session_ref: Option<String>,
-            status_source: Option<String>,
-            error_message: Option<String>,
-            active_turn_started_at: Option<String>,
-            last_turn_started_at: Option<String>,
-            last_turn_ended_at: Option<String>,
-        }
-        let existing = conn
-            .query_row(
-                "SELECT agent_kind, status, updated_at, can_resume_with_config, config, session_ref, \
-                 thread_status_source, error_message, active_turn_started_at, last_turn_started_at, last_turn_ended_at \
-                 FROM threads WHERE id = ?",
-                [thread_id],
-                |row| {
-                    Ok(ExistingThreadStateRow {
-                        agent_kind: row.get(0)?,
-                        status: row.get(1)?,
-                        updated_at: row.get(2)?,
-                        can_resume: row.get(3)?,
-                        config: row.get(4)?,
-                        session_ref: row.get(5)?,
-                        status_source: row.get(6)?,
-                        error_message: row.get(7)?,
-                        active_turn_started_at: row.get(8)?,
-                        last_turn_started_at: row.get(9)?,
-                        last_turn_ended_at: row.get(10)?,
-                    })
-                },
-            )
-            .optional()?;
-        let Some(ExistingThreadStateRow {
-            agent_kind: existing_agent,
-            status: existing_status,
-            updated_at: existing_updated_at,
-            can_resume: existing_resume,
-            config: existing_config,
-            session_ref: existing_session_ref,
-            status_source: existing_source,
-            error_message: existing_error,
-            active_turn_started_at: existing_active_start,
-            last_turn_started_at: existing_last_start,
-            last_turn_ended_at: existing_last_end,
-        }) = existing
-        else {
-            return Ok(false);
-        };
-        if let Some(event_agent) = event.get("agentKind").and_then(Value::as_str)
-            && event_agent != existing_agent
-        {
-            return Ok(false);
-        }
-        let now = poracode_hostdb_writer::writer::now_iso();
-        let next_updated_at = match event.get("updatedAt").and_then(Value::as_str) {
-            Some(ts) if ts > existing_updated_at.as_str() => ts.to_owned(),
-            _ if status == "working"
-                && existing_status != "working"
-                && now.as_str() > existing_updated_at.as_str() =>
-            {
-                now.clone()
-            }
-            _ => existing_updated_at,
-        };
-        let next_resume = match event.get("canResumeWithConfig").and_then(Value::as_bool) {
-            Some(true) => 1i64,
-            Some(false) => 0i64,
-            None => existing_resume,
-        };
-        let next_config = match event.get("config").filter(|v| v.is_object()) {
-            Some(cfg) => serde_json::to_string(cfg).unwrap_or(existing_config),
-            None => existing_config,
-        };
-        let next_session_ref = match event.get("sessionRef").filter(|v| v.is_object()) {
-            Some(sr) => Some(serde_json::to_string(sr).unwrap_or_default()),
-            None => existing_session_ref,
-        };
-        let next_source = match event.get("threadStatusSource") {
-            Some(Value::String(s)) => Some(s.clone()),
-            Some(Value::Null) => None,
-            _ => existing_source,
-        };
-        let next_error = match event.get("errorMessage") {
-            Some(Value::String(s)) => Some(s.clone()),
-            Some(Value::Null) => None,
-            _ if status != "error" => None,
-            _ => existing_error,
-        };
-        let is_active = matches!(status, "launching" | "working");
-        let (next_active_start, next_last_start, next_last_end) = if is_active {
-            if existing_active_start.is_none() {
-                (Some(now.clone()), Some(now.clone()), existing_last_end)
-            } else {
-                (
-                    existing_active_start,
-                    existing_last_start,
-                    existing_last_end,
-                )
-            }
-        } else if existing_active_start.is_some() {
-            (None, existing_last_start, Some(now.clone()))
-        } else {
-            (
-                existing_active_start,
-                existing_last_start,
-                existing_last_end,
-            )
-        };
-        conn.execute(
-            "UPDATE threads SET status = ?, attention = ?, can_resume_with_config = ?, updated_at = ?, \
-             config = ?, session_ref = ?, thread_status_source = ?, error_message = ?, \
-             active_turn_started_at = ?, last_turn_started_at = ?, last_turn_ended_at = ? \
-             WHERE id = ?",
-            rusqlite::params![
-                status,
-                attention,
-                next_resume,
-                next_updated_at,
-                next_config,
-                next_session_ref,
-                next_source,
-                next_error,
-                next_active_start,
-                next_last_start,
-                next_last_end,
-                thread_id,
-            ],
-        )?;
         Ok(true)
     }
 
@@ -2162,6 +2102,7 @@ impl EmbeddedDb {
         )
         .map_err(|error| error.message)?;
         let stored = project_row_locked(&conn, project_id);
+        self.wake_projects();
         events.publish(json!({
             "type": "project-upserted",
             "kind": "project-upserted",
@@ -2210,6 +2151,7 @@ impl EmbeddedDb {
         let conn = self.lock();
         let existed = project_row_exists_locked(&conn, project_id)?;
         execute_op(&conn, "delete_project", &params).map_err(|error| error.message)?;
+        self.wake_projects();
         self.forget_deleted_runtime_evidence(&conn);
         if existed {
             self.notice_generation
@@ -2298,213 +2240,6 @@ impl EmbeddedDb {
         }
         settle("complete")?;
         Ok(())
-    }
-
-    /// Fork an existing thread's metadata, runtime items (optionally truncated
-    /// inclusively at `through_item_id`), completed turns, and fork context into
-    /// a new inactive thread row, returning the stored `read_thread` record.
-    pub fn fork_thread(
-        &self,
-        thread_id: &str,
-        source_thread_id: &str,
-        title: &str,
-        through_item_id: Option<&str>,
-        sort_order: i64,
-        events: &EventBus,
-    ) -> Result<Value, ForkThreadError> {
-        if thread_id.trim().is_empty()
-            || source_thread_id.trim().is_empty()
-            || title.trim().is_empty()
-        {
-            return Err(ForkThreadError::Invalid(
-                "threadId, sourceThreadId, and title must be non-empty strings".to_owned(),
-            ));
-        }
-        let conn = self.lock();
-        self.drain_states(&conn, true)
-            .map_err(ForkThreadError::Db)?;
-        if thread_row_locked(&conn, thread_id)
-            .map_err(ForkThreadError::Db)?
-            .is_some()
-        {
-            return Err(ForkThreadError::AlreadyExists);
-        }
-        let source = execute_op(&conn, "read_thread", &json!({ "id": source_thread_id }))
-            .map_err(|e| ForkThreadError::Db(e.message))?;
-        if source.is_null() {
-            return Err(ForkThreadError::SourceNotFound);
-        }
-        let source_items_val = execute_op(
-            &conn,
-            "read_thread_runtime_items",
-            &json!({ "threadId": source_thread_id }),
-        )
-        .map_err(|e| ForkThreadError::Db(e.message))?;
-        let mut kept_items = match source_items_val {
-            Value::Array(items) => items,
-            _ => Vec::new(),
-        };
-        if let Some(target_id) = through_item_id {
-            let Some(pos) = kept_items
-                .iter()
-                .position(|item| item.get("id").and_then(Value::as_str) == Some(target_id))
-            else {
-                return Err(ForkThreadError::ItemNotFound);
-            };
-            kept_items.truncate(pos + 1);
-        }
-        for item in &mut kept_items {
-            if let Some(obj) = item.as_object_mut() {
-                obj.insert("state".to_owned(), json!("completed"));
-            }
-        }
-        let kept_ids: HashSet<String> = kept_items
-            .iter()
-            .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
-            .collect();
-
-        let source_turns_val = execute_op(
-            &conn,
-            "read_completed_turns",
-            &json!({ "threadId": source_thread_id }),
-        )
-        .map_err(|e| ForkThreadError::Db(e.message))?;
-        let mut kept_turns = match source_turns_val {
-            Value::Array(turns) => turns,
-            _ => Vec::new(),
-        };
-        if through_item_id.is_some() {
-            kept_turns.retain(|turn| {
-                turn.get("anchorItemId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|anchor| kept_ids.contains(anchor))
-            });
-        }
-
-        let now = poracode_hostdb_writer::writer::now_iso();
-        let source_title = source
-            .get("title")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Untitled");
-        let resolved_through_item_id = through_item_id
-            .map(str::to_owned)
-            .or_else(|| {
-                kept_items
-                    .last()
-                    .and_then(|item| item.get("id").and_then(Value::as_str))
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| source_thread_id.to_owned());
-        let inherited_turn_count = i64::try_from(kept_turns.len()).unwrap_or(1).max(1);
-        let forked_from = json!({
-            "version": 1,
-            "threadId": source_thread_id,
-            "title": source_title,
-            "throughItemId": resolved_through_item_id,
-            "inheritedTurnCount": inherited_turn_count,
-            "contextStrategy": "transcript",
-            "forkedAt": now,
-        });
-
-        let presentation_mode = source
-            .get("presentationMode")
-            .and_then(Value::as_str)
-            .unwrap_or("gui");
-        let mut thread_obj = Map::new();
-        thread_obj.insert("id".to_owned(), json!(thread_id));
-        thread_obj.insert(
-            "projectId".to_owned(),
-            source.get("projectId").cloned().unwrap_or(Value::Null),
-        );
-        thread_obj.insert("title".to_owned(), json!(title));
-        thread_obj.insert(
-            "agentKind".to_owned(),
-            source
-                .get("agentKind")
-                .cloned()
-                .unwrap_or_else(|| json!("claude")),
-        );
-        thread_obj.insert(
-            "config".to_owned(),
-            source.get("config").cloned().unwrap_or_else(|| json!({})),
-        );
-        thread_obj.insert("status".to_owned(), json!("inactive"));
-        thread_obj.insert("attention".to_owned(), json!("none"));
-        thread_obj.insert("canResumeWithConfig".to_owned(), json!(true));
-        thread_obj.insert("archived".to_owned(), json!(false));
-        thread_obj.insert("done".to_owned(), json!(false));
-        thread_obj.insert("starred".to_owned(), json!(false));
-        thread_obj.insert("presentationMode".to_owned(), json!(presentation_mode));
-        if presentation_mode != "terminal" {
-            thread_obj.insert("threadStatusSource".to_owned(), json!("server"));
-        }
-        for key in [
-            "agentInstanceId",
-            "workspaceId",
-            "worktreePath",
-            "worktreeBranch",
-        ] {
-            if let Some(val) = source.get(key).filter(|v| !v.is_null()) {
-                thread_obj.insert(key.to_owned(), val.clone());
-            }
-        }
-        thread_obj.insert("createdAt".to_owned(), json!(now));
-        thread_obj.insert("updatedAt".to_owned(), json!(now));
-        thread_obj.insert("forkedFrom".to_owned(), forked_from);
-
-        execute_op(
-            &conn,
-            "upsert_thread",
-            &json!({ "thread": Value::Object(thread_obj), "sortOrder": sort_order }),
-        )
-        .map_err(|e| ForkThreadError::Invalid(e.message))?;
-
-        let persist_children = || -> Result<(), ForkThreadError> {
-            execute_op(
-                &conn,
-                "replace_thread_runtime_items",
-                &json!({ "threadId": thread_id, "items": kept_items }),
-            )
-            .map_err(|e| ForkThreadError::Db(e.message))?;
-            execute_op(
-                &conn,
-                "replace_thread_completed_turns",
-                &json!({ "threadId": thread_id, "turns": kept_turns }),
-            )
-            .map_err(|e| ForkThreadError::Db(e.message))?;
-            execute_op(
-                &conn,
-                "create_thread_fork_context",
-                &json!({ "threadId": thread_id, "version": 1, "content": kept_items }),
-            )
-            .map_err(|e| ForkThreadError::Db(e.message))?;
-            Ok(())
-        };
-        if let Err(err) = persist_children() {
-            if let Err(error) =
-                execute_op(&conn, "delete_thread", &json!({ "threadId": thread_id }))
-            {
-                eprintln!(
-                    "poracode-hostd: could not remove incomplete fork {thread_id}: {}",
-                    error.message
-                );
-            }
-            return Err(err);
-        }
-
-        let stored = execute_op(&conn, "read_thread", &json!({ "id": thread_id }))
-            .map_err(|e| ForkThreadError::Db(e.message))?;
-        let row_for_event = thread_row_locked(&conn, thread_id)
-            .map_err(ForkThreadError::Db)?
-            .unwrap_or_else(|| stored.clone());
-        events.publish(json!({
-            "type": "thread-upserted",
-            "kind": "thread-upserted",
-            "thread": row_for_event,
-        }));
-        Ok(stored)
     }
 
     /// Update one thread's metadata through the writer's
@@ -2603,7 +2338,11 @@ impl EmbeddedDb {
             let result = execute_op(
                 &conn,
                 "apply_thread_runtime_events",
-                &json!({ "threadId": thread_id, "events": events }),
+                &json!({
+                    "threadId": thread_id,
+                    "events": events,
+                    "usageTimes": runtime_usage::usage_times(events, crate::auth::now_ms()),
+                }),
             )
             .map_err(|error| error.message)?;
             if result["outcome"] != "committed" {
@@ -2612,6 +2351,9 @@ impl EmbeddedDb {
                     .and_then(Value::as_str)
                     .unwrap_or("runtime event batch failed")
                     .to_owned());
+            }
+            if result["usageFailed"] == true {
+                eprintln!("poracode-hostd: usage statistics were not recorded for one batch");
             }
             Ok(true)
         })();

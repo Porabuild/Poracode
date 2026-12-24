@@ -193,6 +193,8 @@ impl ExecdPipeIo {
         drop(guard);
         ExecdPipeReader {
             deadline: None,
+            wake: None,
+            mid_line: false,
             core: Arc::clone(&self.core),
             handle: Arc::clone(&self.handle),
         }
@@ -247,6 +249,11 @@ impl ExecdPipeIo {
 /// Synchronized `std::io::Read` half of an [`ExecdPipeIo`].
 pub struct ExecdPipeReader {
     pub(super) deadline: Option<Instant>,
+    /// Report `WouldBlock` after this long without output, between lines only,
+    /// so a waiting reader can look elsewhere without losing input.
+    pub(super) wake: Option<Duration>,
+    /// The last byte handed out did not end a line.
+    pub(super) mid_line: bool,
     pub(super) core: Arc<PipeStreamCore>,
     pub(super) handle: Arc<ExecdExecutionHandle>,
 }
@@ -273,6 +280,17 @@ impl Read for ExecdPipeReader {
                     .wait_timeout(guard, remaining)
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .0
+            } else if let Some(wake) = self.wake.filter(|_| !self.mid_line) {
+                let (guard, waited) = self
+                    .core
+                    .data_cv
+                    .wait_timeout(guard, wake)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if waited.timed_out() && guard.buf.is_empty() && !guard.eof && guard.error.is_none()
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                guard
             } else {
                 self.core
                     .data_cv
@@ -288,6 +306,7 @@ impl Read for ExecdPipeReader {
                 newlines += usize::from(src == b'\n');
             }
             guard.newlines -= newlines;
+            self.mid_line = out[count - 1] != b'\n';
             if guard.buf.is_empty() && guard.buf.capacity() > 1024 * 1024 {
                 guard.buf.shrink_to(PIPE_ACK_BATCH_BYTES as usize);
             }

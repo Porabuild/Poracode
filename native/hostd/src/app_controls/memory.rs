@@ -1,6 +1,8 @@
 //! Memory tools. Every call is scoped to the calling thread: an agent reads
 //! global notes and those of its own project, and incognito threads see none.
 
+use std::sync::Weak;
+
 use serde_json::{Map, Value, json};
 
 use super::arg_values::page;
@@ -114,10 +116,23 @@ impl AppControlsMcpServer {
                 if !settings.enabled {
                     return Err("Poracode memory is disabled.".to_owned());
                 }
-                host_memory::dream(&self.db, &settings)?
+                match self.durable.as_ref().and_then(Weak::upgrade) {
+                    Some(durable) => durable.run_memory_dream(true)?,
+                    None => host_memory::dream(&self.db, &settings)?,
+                }
             }
             "undo" => {
                 let run = req_str(args, "runId")?;
+                if self
+                    .durable
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .is_some_and(|durable| durable.memory_dream_running())
+                {
+                    return Err(
+                        "Wait for the current Dream run to finish before undoing.".to_owned()
+                    );
+                }
                 if self.memory_op("read_memory_status", &json!({}))?["lastDreamRunId"] != run {
                     return Err(
                         "Pass the latest Dream run ID from manage_memory status.".to_owned()
@@ -128,11 +143,34 @@ impl AppControlsMcpServer {
                     &json!({ "id": run, "now": super::now_iso_utc() }),
                 )?
             }
-            "sync" => return Err("Memory sync requires the owning desktop client.".to_owned()),
+            "sync" => self.sync_memory()?,
             "suggestions" => return self.list_suggestions(args, &caller),
             _ => self.decide_memory_suggestion(args, &caller)?,
         };
         Ok(json!({ "action": action, "result": result }))
+    }
+
+    /// The desktop client syncs, as only it holds the pairing grants.
+    fn sync_memory(&self) -> Result<Value, String> {
+        let desktop = self
+            .desktop
+            .as_ref()
+            .ok_or("Memory sync requires the owning desktop client.")?;
+        let settings = self.memory_settings()?;
+        if !settings.enabled || !settings.sync_enabled {
+            return Err("Cross-host memory sync is disabled.".to_owned());
+        }
+        let result = desktop.send("memory-sync", json!({ "version": 1 }))?;
+        if result["type"] == "not-started" {
+            return Err(result["message"]
+                .as_str()
+                .unwrap_or("The desktop did not start the sync.")
+                .to_owned());
+        }
+        if !result["syncedHosts"].is_u64() || !result["changed"].is_boolean() {
+            return Err("The desktop did not confirm the sync.".to_owned());
+        }
+        Ok(result)
     }
 
     fn memory_caller(&self, identity: &McpThreadIdentity) -> Result<Caller, String> {
@@ -184,20 +222,15 @@ impl AppControlsMcpServer {
     }
 
     fn memory_status(&self, caller: &Caller) -> Result<Value, String> {
-        let settings = self.memory_settings()?;
-        let mut status = self.memory_op(
-            "read_memory_status",
+        host_memory::status(
+            &self.db,
+            &self.memory_settings()?,
             &json!({
                 "threadId": caller.thread_id,
                 "projectId": caller.project_id,
                 "repoKey": host_memory::repo_key(&self.db, &caller.project_id)?,
             }),
-        )?;
-        status["enabled"] = json!(settings.enabled);
-        status["learning"] = json!(settings.learning);
-        status["syncEnabled"] = json!(settings.sync_enabled);
-        status["captureTiming"] = json!(settings.capture_timing);
-        Ok(status)
+        )
     }
 
     fn list_memory(&self, args: &Value, caller: &Caller) -> Result<Value, String> {

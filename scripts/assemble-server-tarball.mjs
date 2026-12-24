@@ -124,6 +124,24 @@ export function assertTargetCoverage(overlayRoot, targets) {
   return { targets: coveredTargets };
 }
 
+/**
+ * Packages the sidecar loads at run time instead of bundling, with the files it
+ * needs from each. The package ships no other `node_modules`, so without these
+ * the chats that depend on them cannot start.
+ */
+export const SIDECAR_RUNTIME_PACKAGES = {
+  "@anthropic-ai/claude-agent-sdk": ["package.json", "sdk.mjs", "LICENSE.md"],
+};
+
+function stageSidecarPackages(stageLib, nodeModulesDir, dependencies) {
+  for (const [name, files] of Object.entries(SIDECAR_RUNTIME_PACKAGES)) {
+    if (!dependencies.includes(name)) continue;
+    const destination = join(stageLib, "node_modules", name);
+    mkdirSync(destination, { recursive: true });
+    for (const file of files) cpSync(join(nodeModulesDir, name, file), join(destination, file));
+  }
+}
+
 function copyResourceDir(resourceRoot, stageResources, name, required) {
   const source = join(resourceRoot, name);
   if (!existsSync(source)) {
@@ -369,6 +387,7 @@ export function assembleServerTarball(options = {}) {
   for (const name of closure.manifestFiles) {
     cpSync(join(mainBundleDir, name), join(stage, "lib", name));
   }
+  stageSidecarPackages(join(stage, "lib"), join(repoRoot, "node_modules"), closure.dependencies);
 
   copyResourceDir(resourceRoot, join(stage, "resources"), "wsl-helpers", true);
   copyResourceDir(resourceRoot, join(stage, "resources"), "skills", false);

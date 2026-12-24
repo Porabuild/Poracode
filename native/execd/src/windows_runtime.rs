@@ -2275,13 +2275,23 @@ pub fn serve(provisioning: v3::Provisioning, path: PathBuf) -> bool {
     }
 }
 
+/// The unit tests link as a windowed program, like the executor, and so own no
+/// console. A console child would open one, which Windows hands to the user's
+/// default terminal: a window that takes the focus on every test run.
+#[cfg(test)]
+fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new(program);
+    command.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
+    command
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::protocol::{Execution, Start};
     use std::os::windows::io::AsRawHandle;
-    use std::process::Command;
     use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -2542,7 +2552,7 @@ mod tests {
             let dir = CrashDir(
                 std::env::temp_dir().join(format!("execd-crash-window-{}", Uuid::new_v4())),
             );
-            let output = Command::new(std::env::current_exe().unwrap())
+            let output = hidden_command(std::env::current_exe().unwrap())
                 .args(["--exact", "windows_runtime::tests::abrupt_crash_without_started_identity_remains_unresolved", "--nocapture"])
                 .env("PORACODE_EXECD_CRASH_WINDOW", phase).env("PORACODE_EXECD_CRASH_DIR", &dir.0).output().unwrap();
             assert_eq!(
@@ -2629,7 +2639,7 @@ mod tests {
         store
             .admit(&authority, &execution, "scope", &job, 80, 24)
             .unwrap();
-        let mut process = Command::new("cmd.exe")
+        let mut process = hidden_command("cmd.exe")
             .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
             .spawn()
             .unwrap();

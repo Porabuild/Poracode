@@ -37,16 +37,32 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
         tool(
             "poracode_discover",
             "gateway",
-            "Discover extended Poracode app-control operations and input schemas.",
+            "Discover extended Poracode app-control operations and input schemas. Call without arguments for operation names, pass domain or query for summaries, or operations:[...] for full schemas before calling poracode_read/poracode_run.",
             true,
             true,
             json!({
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "domain": { "type": "string" },
-                    "query": { "type": "string" },
-                    "operations": { "type": "array", "items": { "type": "string" } }
-                }
+                    "domain": {
+                        "type": "string",
+                        "enum": dispatch::DISCOVERY_DOMAINS,
+                        "description": "Filter operations by domain.",
+                    },
+                    "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120,
+                        "description": "Keyword filter across operation names, domains, and descriptions.",
+                    },
+                    "operations": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 10,
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Fetch full parameter schemas for specific operation names.",
+                    },
+                },
             }),
         ),
         tool(
@@ -127,32 +143,24 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
         tool(
             "get_usage",
             "settings",
-            "Read token and usage summary.",
+            "Get provider usage/quota snapshots (plan limits, remaining, reset windows). Optionally restrict to one providerId, and set refresh=true to force a live refresh instead of serving the cached snapshot.",
             true,
             false,
-            json!({"type":"object"}),
-        ),
-        tool(
-            "get_project_notes",
-            "projects",
-            "Read project notes and todos.",
-            true,
-            false,
-            json!({"type":"object","required":["projectId"],"properties":{"projectId":{"type":"string"}}}),
-        ),
-        tool(
-            "update_project_notes",
-            "projects",
-            "Update project notes and todos.",
-            false,
-            false,
-            json!({"type":"object","required":["projectId"],"properties":{"projectId":{"type":"string"}}}),
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "providerId": { "type": "string", "minLength": 1 },
+                    "refresh": { "type": "boolean" },
+                },
+            }),
         ),
     ];
     tools.extend(threads::specs());
     tools.extend(thread_runtime::specs());
     tools.extend(thread_launch::specs());
     tools.extend(thread_lifecycle::specs());
+    tools.extend(handoff::specs());
     tools.extend(catalog_order::specs());
     tools.extend(git::specs());
     tools.extend(git_remote::specs());
@@ -160,18 +168,23 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(git_text::specs());
     tools.extend(files::specs());
     tools.extend(terminals::specs());
+    tools.extend(project_actions::specs());
     tools.extend(workspaces::specs());
     tools.extend(experiments::specs());
     tools.extend(projects::specs());
+    tools.extend(notes::specs());
     tools.extend(mcp_servers::specs());
     tools.extend(plugins::specs());
     tools.extend(skills::specs());
     tools.extend(agents::specs());
     tools.extend(provider_installation::specs());
+    tools.extend(provider_hooks::specs());
     tools.extend(provider_profiles::specs());
     tools.extend(provider_auth::specs());
     tools.extend(provider_settings::specs());
     tools.extend(desktop::specs());
+    tools.extend(devices::specs());
+    tools.extend(transfer::specs());
     tools.extend(schedules::specs());
     tools.extend(memory::specs());
     tools.extend(reviews::specs());

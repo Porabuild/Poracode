@@ -60,7 +60,12 @@ void test("tarball verification follows host and cross-target overlay manifest p
       mkdir(join(stage, "resources", "relay", "darwin-universal"), { recursive: true }),
       mkdir(overlay, { recursive: true }),
     ]);
+    const sdk = "lib/node_modules/@anthropic-ai/claude-agent-sdk";
+    await mkdir(join(stage, sdk), { recursive: true });
     await Promise.all([
+      ...["package.json", "sdk.mjs", "LICENSE.md"].map((file) =>
+        writeFile(join(stage, sdk, file), "sdk"),
+      ),
       writeFile(join(stage, "npm-shrinkwrap.json"), "{}"),
       writeFile(join(stage, "lib", "sidecarEntry.cjs"), "module.exports = {};"),
       writeFile(join(stage, "renderer", "index.html"), "ok"),
@@ -112,6 +117,7 @@ void test("tarball verification follows host and cross-target overlay manifest p
 
     for (const [member, pattern] of [
       ["lib/sidecarEntry.cjs", /lib\/sidecarEntry\.cjs/u],
+      [`${sdk}/sdk.mjs`, /claude-agent-sdk\/sdk\.mjs/u],
       [
         "resources/wsl-helpers/pi-mcp-extension.mjs",
         /resources\/wsl-helpers\/pi-mcp-extension\.mjs/u,

@@ -1,6 +1,7 @@
 //! Logins for hosts other than GitHub. A token from the environment is sent only
 //! to the host it was configured for.
 
+use super::logins::tea_logins;
 use super::*;
 
 const TEA_UNAVAILABLE: &str =
@@ -80,51 +81,30 @@ impl ForgeService {
         host: &str,
         login: Option<&str>,
     ) -> Result<Option<String>, String> {
-        let set = |key: &str| env.get(key).filter(|value| !value.is_empty()).cloned();
-        let path = set("TEA_CONFIG").or_else(|| {
-            let config = set("XDG_CONFIG_HOME")
-                .or_else(|| set("APPDATA"))
-                .or_else(|| set("HOME").map(|home| format!("{home}/.config")))
-                .or_else(|| match place {
-                    Place::Host(_) => Some(format!(
-                        "{}/.config",
-                        crate::native_supervisor::binary_exec::user_home_dir()?.display()
-                    )),
-                    Place::Wsl { .. } => None,
-                })?;
-            Some(format!("{config}/tea/config.yml"))
-        });
-        let Some(path) = path else {
+        let Some(path) = self.tea_config_path(place, env) else {
             return Ok(None);
         };
         let Some(text) = self.runtime.read_file(place, &path)? else {
             return Ok(None);
         };
-        let mut matching: Vec<_> = tea_logins(&text)
+        let mut matching: Vec<_> = tea_logins(&text)?
             .into_iter()
             .filter(|entry| {
-                entry
-                    .get("url")
-                    .and_then(|url| normalize_forge_host(url).ok())
-                    .as_deref()
-                    == Some(host)
-                    && entry.get("token").is_some_and(|token| !token.is_empty())
-                    && login
-                        .is_none_or(|login| entry.get("user").map(String::as_str) == Some(login))
+                entry.host == host
+                    && entry.token.is_some()
+                    && login.is_none_or(|login| entry.user.as_deref() == Some(login))
             })
             .collect();
         if matching.is_empty() {
             return Ok(None);
         }
-        let default = matching
-            .iter()
-            .position(|entry| entry.get("default").map(String::as_str) == Some("true"));
+        let default = matching.iter().position(|entry| entry.default);
         let chosen = match default {
             Some(index) => matching.swap_remove(index),
             None if matching.len() == 1 => matching.swap_remove(0),
             None => return Err(TEA_UNAVAILABLE.to_owned()),
         };
-        Ok(chosen.get("token").cloned())
+        Ok(chosen.token)
     }
 
     /// Who the host says the credential belongs to.
@@ -239,46 +219,6 @@ fn basic(credentials: &str) -> String {
     )
 }
 
-/// The entries of the `logins` list in `tea`'s YAML, which holds flat values.
-fn tea_logins(text: &str) -> Vec<BTreeMap<String, String>> {
-    let mut logins: Vec<BTreeMap<String, String>> = Vec::new();
-    let mut in_logins = false;
-    let mut item_indent = None;
-    for line in text.lines() {
-        let content = line.trim_start();
-        if content.is_empty() || content.starts_with('#') {
-            continue;
-        }
-        let indent = line.len() - content.len();
-        if indent == 0 && !content.starts_with('-') {
-            in_logins = content.trim_end() == "logins:";
-            continue;
-        }
-        if !in_logins {
-            continue;
-        }
-        let (field, indent) = match content.strip_prefix("- ") {
-            Some(rest) if item_indent.is_none_or(|item| item == indent) => {
-                item_indent = Some(indent);
-                logins.push(BTreeMap::new());
-                (rest, indent + 2)
-            }
-            _ => (content, indent),
-        };
-        // Deeper values belong to nested maps.
-        if item_indent.is_some_and(|item| indent != item + 2) {
-            continue;
-        }
-        if let Some((key, value)) = field.split_once(':')
-            && let Some(login) = logins.last_mut()
-        {
-            let value = value.trim().trim_matches(['"', '\'']);
-            login.insert(key.trim().to_owned(), value.to_owned());
-        }
-    }
-    logins
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -318,26 +258,5 @@ mod tests {
             environment_credential(ForgeKind::GitLab, "https://gitlab.com", &vars),
             None
         );
-    }
-
-    #[test]
-    fn reads_the_logins_tea_wrote() {
-        let logins = tea_logins(
-            "logins:\n\
-             - name: work\n\
-             \x20 url: https://gitea.corp.test\n\
-             \x20 token: \"abc\"\n\
-             \x20 default: true\n\
-             \x20 user: me\n\
-             - name: other\n\
-             \x20 url: https://gitea.com\n\
-             preferences:\n\
-             \x20 editor: false\n",
-        );
-        assert_eq!(logins.len(), 2);
-        assert_eq!(logins[0]["token"], "abc");
-        assert_eq!(logins[0]["default"], "true");
-        assert_eq!(logins[1]["url"], "https://gitea.com");
-        assert!(!logins[1].contains_key("editor"));
     }
 }

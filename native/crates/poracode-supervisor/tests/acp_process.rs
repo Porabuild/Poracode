@@ -203,7 +203,7 @@ fn acp_client_handshake_streaming_and_cancel_over_child_stdio() {
         .find(|event| event["method"] == "session/new")
         .expect("session/new in log");
     assert_eq!(first_session["params"]["cwd"], "/work/project");
-    assert_eq!(first_session["params"]["mcpServers"][0]["type"], "stdio");
+    assert_eq!(first_session["params"]["mcpServers"][0]["env"], json!([]));
     assert_eq!(
         first_session["params"]["mcpServers"][0]["command"],
         "poracode-mcp"

@@ -38,7 +38,7 @@ pub enum Command {
     Stop(StopOptions),
     /// Configure remote access settings for the host.
     Up(UpOptions),
-    /// Check or report standalone release update state.
+    /// Install a published release over an installer-made install.
     Update(UpdateOptions),
     /// Remove an installer-managed prefix and command links.
     Uninstall(UninstallOptions),
@@ -57,12 +57,18 @@ pub struct VersionOptions {
 pub const DEFAULT_LOG_LINES: usize = 100;
 
 /// Options for `logs`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct LogsOptions {
     /// Explicit host root; `None` resolves the profile default at run time.
     pub root: Option<PathBuf>,
     /// Number of trailing lines to print.
     pub lines: usize,
+    /// Keep printing lines as they are written.
+    pub follow: bool,
+    /// Print one JSON record per line.
+    pub json: bool,
+    /// Read this file instead of the profile's log.
+    pub log_file: Option<PathBuf>,
 }
 
 /// Options for `status`.
@@ -121,6 +127,10 @@ pub struct ServeOptions {
     pub port: Option<u16>,
     /// Open the web app URL in the default browser once ready.
     pub open: bool,
+    /// Server configuration file; `None` reads the profile's own.
+    pub config: Option<PathBuf>,
+    /// Comma-separated proxy addresses whose forwarding headers name the visitor.
+    pub trusted_proxies: Option<String>,
     /// Optional profile namespace forwarded to `--profile-namespace`.
     pub profile_namespace: Option<String>,
     /// Optional host mode (`desktop`, `helper`, `cli`) forwarded to `--host-mode`.
@@ -160,6 +170,8 @@ pub struct PairOptions {
 pub struct StopOptions {
     /// Explicit host root; `None` resolves the profile default at run time.
     pub root: Option<PathBuf>,
+    /// Stop only if this process is the owner or the `serve` that started it.
+    pub if_pid: Option<u32>,
 }
 
 /// Options for `up`.
@@ -184,9 +196,9 @@ pub struct UpOptions {
 /// Options for `update`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct UpdateOptions {
-    /// Target version; `None` checks the current release.
+    /// Target version; `None` takes the newest of the channel.
     pub version: Option<String>,
-    /// Release channel (`stable` | `nightly`).
+    /// Release channel (`stable` | `nightly`); `None` keeps the installed one.
     pub channel: Option<String>,
     /// Explicit install prefix.
     pub prefix: Option<PathBuf>,
@@ -208,7 +220,7 @@ pub struct UninstallOptions {
 }
 
 /// Options for `upgrade`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct UpgradeOptions {
     /// Tarball path to stage, or an optional path when resuming.
     pub from: Option<PathBuf>,
@@ -236,15 +248,16 @@ Usage:
   {HELPER_NAME} --version
   {HELPER_NAME} --help
   {HELPER_NAME} version [--json]
-  {HELPER_NAME} logs [--root <dir>] [--lines <n>]
+  {HELPER_NAME} logs [--root <dir>] [--lines <n>] [--follow] [--json] [--log-file <path>]
   {HELPER_NAME} status [--root <dir>] [--json]
   {HELPER_NAME} service status [--root <dir> | --prefix <dir>] [--json]
   {HELPER_NAME} backup [--root <dir>] --out <dir> [--json] [--allow-live]
   {HELPER_NAME} doctor [--root <dir>] [--resources <dir>] [--json]
-  {HELPER_NAME} serve [--root <dir>] [--host <ip>] [--port <port>] [--framed-ipc] [-- <hostd args>]
+  {HELPER_NAME} serve [--root <dir>] [--open|--no-open] [--config <path>] [--host <ip>] [--port <port>]
+             [--trusted-proxies <list>] [--framed-ipc] [-- <hostd args>]
   {HELPER_NAME} relay [--host <ip>] [--port <port>] [-- <relay args>]
   {HELPER_NAME} pair [--root <dir>] [--json]
-  {HELPER_NAME} stop [--root <dir>]
+  {HELPER_NAME} stop [--root <dir>] [--if-pid <pid>]
   {HELPER_NAME} up [--local-only|--tailnet|--lan|--bind-mode <mode>] [--no-service] [--root <dir>] [--host <ip>] [--port <port>] [--relay-host <url>]
   {HELPER_NAME} update [<version>] [--channel stable|nightly] [--prefix <dir>] [--json]
   {HELPER_NAME} uninstall [--yes] [--json] [--bin-dir <dir>] [--prefix <dir>]
@@ -368,12 +381,17 @@ fn parse_version(mut parser: Parser) -> Result<Command, String> {
 
 fn parse_logs(mut parser: Parser) -> Result<Command, String> {
     let mut options = LogsOptions {
-        root: None,
         lines: DEFAULT_LOG_LINES,
+        ..LogsOptions::default()
     };
     while let Some(argument) = parser.next() {
         let (name, inline) = split_flag(&argument);
         match name {
+            "--follow" if inline.is_none() => options.follow = true,
+            "--json" if inline.is_none() => options.json = true,
+            "--log-file" => {
+                options.log_file = Some(PathBuf::from(parser.value(inline, "--log-file")?));
+            }
             "--root" => {
                 options.root = Some(PathBuf::from(parser.value(inline, "--root")?));
             }
@@ -502,6 +520,7 @@ fn parse_doctor(mut parser: Parser) -> Result<Command, String> {
 
 fn parse_serve(mut parser: Parser) -> Result<Command, String> {
     let mut options = ServeOptions::default();
+    let mut open = None;
     while let Some(argument) = parser.next() {
         if argument == "--" {
             options.passthrough = parser.remaining();
@@ -514,7 +533,18 @@ fn parse_serve(mut parser: Parser) -> Result<Command, String> {
             }
             "--host" => options.host = Some(parser.value(inline, "--host")?),
             "--port" => options.port = Some(parse_port(parser.value(inline, "--port")?)?),
-            "--open" if inline.is_none() => options.open = true,
+            "--open" | "--no-open" if inline.is_none() => {
+                if open.replace(name == "--open").is_some() {
+                    return Err("pass --open or --no-open once".to_owned());
+                }
+                options.open = name == "--open";
+            }
+            "--config" => {
+                options.config = Some(PathBuf::from(parser.value(inline, "--config")?));
+            }
+            "--trusted-proxies" => {
+                options.trusted_proxies = Some(parser.value(inline, "--trusted-proxies")?);
+            }
             "--profile-namespace" => {
                 options.profile_namespace = Some(parser.value(inline, "--profile-namespace")?);
             }
@@ -576,6 +606,16 @@ fn parse_stop(mut parser: Parser) -> Result<Command, String> {
         let (name, inline) = split_flag(&argument);
         match name {
             "--root" => options.root = Some(PathBuf::from(parser.value(inline, "--root")?)),
+            "--if-pid" => {
+                let value = parser.value(inline, "--if-pid")?;
+                options.if_pid = Some(
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|pid| *pid > 0)
+                        .ok_or_else(|| format!("--if-pid must be a process id, got {value}"))?,
+                );
+            }
             _ => return Err(format!("unknown stop argument: {argument}")),
         }
     }
@@ -849,8 +889,8 @@ mod tests {
         assert_eq!(
             parse_ok(&["logs"]),
             Command::Logs(LogsOptions {
-                root: None,
                 lines: DEFAULT_LOG_LINES,
+                ..LogsOptions::default()
             })
         );
         assert_eq!(
@@ -858,13 +898,14 @@ mod tests {
             Command::Logs(LogsOptions {
                 root: Some(PathBuf::from("/tmp/root")),
                 lines: 25,
+                ..LogsOptions::default()
             })
         );
         assert_eq!(
             parse_ok(&["logs", "--lines=7"]),
             Command::Logs(LogsOptions {
-                root: None,
                 lines: 7,
+                ..LogsOptions::default()
             })
         );
         assert_eq!(
@@ -1048,6 +1089,25 @@ mod tests {
     }
 
     #[test]
+    fn serve_takes_the_server_config_and_web_app_options() {
+        assert_eq!(
+            parse_ok(&[
+                "serve",
+                "--config=/etc/poracode.json",
+                "--trusted-proxies",
+                "10.0.0.1,10.1.0.0/16",
+                "--no-open",
+            ]),
+            Command::Serve(ServeOptions {
+                config: Some(PathBuf::from("/etc/poracode.json")),
+                trusted_proxies: Some("10.0.0.1,10.1.0.0/16".to_owned()),
+                ..ServeOptions::default()
+            })
+        );
+        parse_err(&["serve", "--open", "--no-open"]);
+    }
+
+    #[test]
     fn relay_forwards_arguments_after_the_separator() {
         assert_eq!(
             parse_ok(&[
@@ -1105,8 +1165,17 @@ mod tests {
             parse_ok(&["stop", "--root=/tmp/root"]),
             Command::Stop(StopOptions {
                 root: Some(PathBuf::from("/tmp/root")),
+                if_pid: None,
             })
         );
+        assert_eq!(
+            parse_ok(&["stop", "--if-pid", "4242"]),
+            Command::Stop(StopOptions {
+                root: None,
+                if_pid: Some(4242),
+            })
+        );
+        assert!(parse_err(&["stop", "--if-pid", "0"]).contains("process id"));
         assert_eq!(
             parse_ok(&["up", "--local-only", "--no-service", "--port", "49200"]),
             Command::Up(UpOptions {

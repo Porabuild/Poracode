@@ -1,6 +1,6 @@
 use super::{
-    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalLaunchRequest, TerminalProvider,
-    TerminalStatus, status::iterm2_progress,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, TerminalArgv, TerminalLaunchRequest,
+    TerminalProvider, TerminalStatus, WslMcp, status::iterm2_progress,
 };
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -16,12 +16,15 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         osc: Some(iterm2_progress),
         announce_iterm2: true,
         ..TerminalStatus::NONE
     },
     takes_hooks: true,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Argument(&["--prompt-interactive"]),
     composer: Composer::DEFAULT,
 };

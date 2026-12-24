@@ -247,69 +247,87 @@ args = ["docs-mcp"]
 }
 
 #[test]
-fn mcp_app_session_open_control_and_close_lifecycle() {
+fn an_app_reaches_only_what_its_server_offers_to_apps() {
+    let script = r#"
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  const mime = "text/html;profile=mcp-app";
+  const results = {
+    initialize: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fake" } },
+    "tools/list": { tools: [
+      { name: "widget", _meta: { ui: { resourceUri: "ui://demo/widget" } } },
+      { name: "refresh", _meta: { ui: { visibility: ["app"] } } },
+      { name: "model_only", _meta: { ui: { visibility: ["model"] } } },
+      { name: "blocked" },
+    ] },
+    "resources/read": { contents: [{ uri: "ui://demo/widget", mimeType: mime, text: "<h1>Hi</h1>" }] },
+    "resources/list": { resources: [{ uri: "ui://demo/widget", _meta: { ui: { csp: {} } } }] },
+    "tools/call": { content: [{ type: "text", text: "ran " + params?.name + " " + params?.arguments?.n }] },
+  };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result: results[method] }));
+});
+"#;
     let (_dir, svc) = test_service();
     let sid = Uuid::new_v4().to_string();
-    let req_id = Uuid::new_v4().to_string();
-    let mut apps = HashMap::new();
-    apps.insert("widget".to_owned(), "ui://demo/widget".to_owned());
-    let mut resources = HashMap::new();
-    resources.insert(
-        "ui://demo/widget".to_owned(),
-        json!({ "uri": "ui://demo/widget", "mimeType": "text/html", "text": "<h1>Hi</h1>" }),
-    );
-    svc.open_app_session(McpAppSession {
-        session_id: sid.clone(),
-        thread_id: "thread-1".to_owned(),
-        server_name: "demo".to_owned(),
-        apps,
-        tools: vec![json!({ "name": "refresh" })],
-        resources,
-        model_context: HashMap::new(),
-        cancelled_requests: Vec::new(),
-    });
-    assert_eq!(svc.active_app_session_count(), 1);
-
-    let read = svc
-        .dispatch(
-            "controlMcpApp",
-            &json!({
-                "threadId": "thread-1",
-                "requestId": req_id,
-                "app": { "version": 1, "sessionId": sid, "toolName": "widget", "resourceUri": "ui://demo/widget" },
-                "action": { "type": "readResource" }
-            }),
-        )
-        .expect("readResource");
-    assert_eq!(read["result"]["contents"][0]["text"], "<h1>Hi</h1>");
-
-    let list = svc
-        .dispatch(
-            "controlMcpApp",
-            &json!({
-                "threadId": "thread-1",
-                "requestId": Uuid::new_v4().to_string(),
-                "app": { "version": 1, "sessionId": sid, "toolName": "widget", "resourceUri": "ui://demo/widget" },
-                "action": { "type": "listTools" }
-            }),
-        )
-        .expect("listTools");
-    assert_eq!(list["result"]["tools"][0]["name"], "refresh");
-
-    assert!(svc.close_app_session(&sid));
-    assert_eq!(svc.active_app_session_count(), 0);
-    assert!(
+    let mut session = McpAppSession::connect(
+        &sid,
+        "thread-1",
+        "node",
+        &["-e".to_owned(), script.to_owned()],
+        &BTreeMap::new(),
+        &["blocked".to_owned()],
+        Duration::from_secs(20),
+    )
+    .expect("connect");
+    session
+        .apps
+        .insert("widget".to_owned(), "ui://demo/widget".to_owned());
+    svc.open_app_session(session);
+    let control = |thread: &str, uri: &str, action: Value| {
         svc.dispatch(
             "controlMcpApp",
             &json!({
-                "threadId": "thread-1",
+                "threadId": thread,
                 "requestId": Uuid::new_v4().to_string(),
-                "app": { "version": 1, "sessionId": sid, "toolName": "widget", "resourceUri": "ui://demo/widget" },
-                "action": { "type": "listTools" }
-            })
+                "app": { "version": 1, "sessionId": sid, "toolName": "widget", "resourceUri": uri },
+                "action": action,
+            }),
         )
-        .is_err()
+    };
+    let ask = |action: Value| control("thread-1", "ui://demo/widget", action);
+
+    let read = ask(json!({ "type": "readResource" })).expect("readResource");
+    assert_eq!(read["result"]["contents"][0]["text"], "<h1>Hi</h1>");
+    assert_eq!(
+        read["result"]["contents"][0]["_meta"]["ui"]["csp"],
+        json!({})
     );
+
+    let list = ask(json!({ "type": "listTools" })).expect("listTools");
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert_eq!(names, ["widget", "refresh"]);
+
+    let call =
+        |name: &str| ask(json!({ "type": "callTool", "name": name, "arguments": { "n": 7 } }));
+    let called = call("refresh").expect("callTool");
+    assert_eq!(called["result"]["content"][0]["text"], "ran refresh 7");
+    for hidden in ["model_only", "blocked", "missing"] {
+        assert!(call(hidden).is_err(), "{hidden}");
+    }
+
+    let listing = json!({ "type": "listTools" });
+    assert!(control("thread-2", "ui://demo/widget", listing.clone()).is_err());
+    assert!(control("thread-1", "ui://demo/other", listing.clone()).is_err());
+
+    assert!(svc.close_app_session(&sid));
+    assert_eq!(svc.active_app_session_count(), 0);
+    assert!(ask(listing).is_err());
 }
 
 #[test]

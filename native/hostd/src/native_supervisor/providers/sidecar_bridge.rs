@@ -100,6 +100,10 @@ impl SidecarSessionSink for SidecarBridgeSink {
         self.sink.on_turn_completed(turn_id, Some(state));
     }
 
+    fn on_slash_commands(&self, _session_id: &str, commands: &Value) {
+        self.sink.on_slash_commands(commands.clone());
+    }
+
     fn on_session_status(
         &self,
         _session_id: &str,
@@ -138,6 +142,8 @@ pub(super) fn sidecar_turn_settings(config: &Value, launch: &Value, local: bool)
         "effort",
         "contextSize",
         "fast",
+        "thinking",
+        "workflows",
         "mode",
         "approvalPolicy",
         "approvalsReviewer",
@@ -322,6 +328,14 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
         self.sidecar
             .rollback(&self.session_id, num_turns)
             .map(|_| ())
+    }
+
+    fn invoke_session_action(&self, action_id: &str, payload: &Value) -> Result<Value, String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("sidecar session is closed".to_owned());
+        }
+        self.sidecar
+            .invoke_session_action(&self.session_id, action_id, payload.clone())
     }
 
     fn close(&self) -> Result<(), String> {
@@ -518,7 +532,7 @@ pub(super) fn sidecar_mcp_servers(
             _ => name,
         };
         mcp_servers.push(json!({
-            "id": id, "name": name, "enabled": true, "timeoutMs": if name == "crossagents" { 600000 } else { 30000 },
+            "id": id, "name": name, "enabled": true, "timeoutMs": builtin_mcp_timeout_ms(name),
             "transport": { "type": "http", "url": url, "headers": { "Authorization": format!("Bearer {token}") } }
         }));
     }
@@ -592,6 +606,7 @@ pub(super) fn open_sidecar_session(
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+    let provider_id = super::sidecar_provider_id(&config.provider_id);
     let mut wsl_location = sidecar_wsl_location(
         &config.extra["projectLocation"],
         &config.extra["config"]["executionEnvironment"],
@@ -599,7 +614,7 @@ pub(super) fn open_sidecar_session(
     )?;
     if wsl_location.is_some()
         && (!cfg!(windows)
-            || !matches!(config.provider_id.as_str(), "claude" | "cursor")
+            || !matches!(provider_id, "claude" | "cursor")
             || config.sidecar_profile_env.is_some())
     {
         return Err("This sidecar configuration is not supported in WSL.".into());
@@ -615,11 +630,8 @@ pub(super) fn open_sidecar_session(
         relay_path: None,
         grants: Vec::new(),
     };
-    let mcp_servers = wsl_mcp.servers(
-        &config.provider_id,
-        &config.user_mcp_servers,
-        &config.mcp_servers,
-    )?;
+    let mcp_servers =
+        wsl_mcp.servers(provider_id, &config.user_mcp_servers, &config.mcp_servers)?;
     if let Some(location) = &mut wsl_location {
         location.relay_path = wsl_mcp.relay_path.clone();
     }
@@ -628,7 +640,7 @@ pub(super) fn open_sidecar_session(
     sidecar.start_session_with_profile_env(
         &session_id,
         &config.thread_id,
-        &config.provider_id,
+        provider_id,
         wsl_location
             .as_ref()
             .map_or(config.cwd.as_str(), |loc| loc.linux_path.as_str()),
@@ -638,6 +650,7 @@ pub(super) fn open_sidecar_session(
         config.sidecar_profile_env.as_ref(),
         config.extra["config"]["contextSize"].as_str(),
         wsl_location.as_ref(),
+        Some(&config.extra["agentSettings"]).filter(|settings| settings.is_object()),
         bridge.clone(),
     )?;
 

@@ -55,6 +55,8 @@ fn acp_terminal_output_keeps_only_bounded_tail() {
         truncated: false,
         exit_code: None,
         exited: false,
+        disposed: false,
+        killed_at: None,
     };
     state.append_output(b"abc", 5);
     assert!(!state.truncated);
@@ -167,39 +169,6 @@ fn acp_broker_rejects_late_requests_after_cancel_and_close() {
 }
 
 #[test]
-fn one_shot_result_moves_the_accumulated_stream() {
-    use super::*;
-
-    let sink = OneShotSink::new();
-    for _ in 0..1024 {
-        sink.on_runtime_event(json!({
-            "type": "content.delta", "stream": "assistant_text", "delta": "answer\n"
-        }));
-    }
-    let allocation = lock_unpoisoned(&sink.state).text.as_ptr();
-    let result = sink.take_result().expect("one-shot result");
-    assert_eq!(result, "answer\n".repeat(1024));
-    assert_eq!(result.as_ptr(), allocation);
-    assert!(lock_unpoisoned(&sink.state).text.is_empty());
-}
-
-#[test]
-fn one_shot_answers_leave_sub_agent_text_out() {
-    use super::*;
-
-    let sink = OneShotSink::new();
-    for event in [
-        json!({"type":"item.started","itemId":"child","parentItemId":"agent"}),
-        json!({"type":"content.delta","itemId":"child","stream":"assistant_text","delta":"child prose"}),
-        json!({"type":"item.started","itemId":"answer"}),
-        json!({"type":"content.delta","itemId":"answer","stream":"assistant_text","delta":"answer"}),
-    ] {
-        sink.on_runtime_event(event);
-    }
-    assert_eq!(sink.take_result().expect("one-shot result"), "answer");
-}
-
-#[test]
 fn muse_interrupt_targets_native_turn_with_uuid_v7_command() {
     use super::*;
     let frame = muse_interrupt_frame("session", Some("native-turn"));
@@ -263,7 +232,7 @@ fn acp_explicit_resume_failure_never_creates_a_new_session() {
             AcpBackend::Generic(AcpClient::new(std::io::Cursor::new(response), Vec::new()));
         assert!(
             backend
-                .open_or_resume_session(&init, "/workspace", &[], Some("old"), &mut Handler)
+                .open_or_resume_session(&init, "/workspace", &[], Some("old"), None, &mut Handler)
                 .is_err()
         );
         let AcpBackend::Generic(client) = backend else {
@@ -475,7 +444,7 @@ fn acp_missing_legacy_selector_allows_only_provider_defaults() {
     for model in ["auto", "default", "explicit-model"] {
         let reply = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"unsupported\"}}\n";
         let mut backend = AcpBackend::Generic(AcpClient::new(reply.as_slice(), Vec::new()));
-        let result = backend.sync_selection("session", &mut None, Some(model), None);
+        let result = backend.sync_selection("session", &mut None, Some(model), None, true);
         assert_eq!(result.is_ok(), model != "explicit-model");
     }
 }
@@ -488,18 +457,40 @@ fn cold_catalog_default_keeps_the_negotiated_model() {
         "currentValue":"vendor/model","options":[{"value":"vendor/model"}]}]));
     for model in ["default", "auto"] {
         backend
-            .sync_selection("s", &mut options, Some(model), None)
+            .sync_selection("s", &mut options, Some(model), None, true)
             .expect("keep session default");
     }
     assert!(
         backend
-            .sync_selection("s", &mut options, Some("unknown"), None)
+            .sync_selection("s", &mut options, Some("unknown"), None, true)
             .is_err()
     );
     let AcpBackend::Generic(client) = backend else {
         unreachable!()
     };
     assert!(client.writer().is_empty());
+}
+
+#[test]
+fn a_misreported_model_is_selected_though_it_looks_current() {
+    use super::{AcpBackend, AcpClient, Value, acp_profiles, json};
+    assert!(acp_profiles::misreports_first_model("copilot"));
+    let reply = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n";
+    let mut backend = AcpBackend::Generic(AcpClient::new(reply.as_slice(), Vec::new()));
+    let mut options = Some(json!([{"type":"select","id":"model","category":"model",
+        "currentValue":"auto","options":[{"value":"auto"},{"value":"auto"}]}]));
+    backend
+        .sync_selection("s", &mut options, Some("auto"), None, true)
+        .expect("trusted");
+    backend
+        .sync_selection("s", &mut options, Some("auto"), None, false)
+        .expect("sent");
+    let AcpBackend::Generic(client) = backend else {
+        unreachable!()
+    };
+    let request: Value = serde_json::from_slice(client.writer()).expect("one request");
+    assert_eq!(request["method"], "session/set_config_option");
+    assert_eq!(request["params"]["value"], "auto");
 }
 
 #[test]
@@ -512,11 +503,11 @@ fn acp_select_auto_preserves_fixed_model_and_applies_effort() {
         {"type":"select","id":"reasoning_effort","category":"model","currentValue":"medium","options":[{"value":"low"}]}
     ]));
     backend
-        .sync_selection("s", &mut options, Some("auto"), Some("low"))
+        .sync_selection("s", &mut options, Some("auto"), Some("low"), true)
         .expect("auto");
     assert!(
         backend
-            .sync_selection("s", &mut options, Some("unavailable"), None)
+            .sync_selection("s", &mut options, Some("unavailable"), None, true)
             .is_err()
     );
     let AcpBackend::Generic(client) = backend else {
@@ -1353,14 +1344,14 @@ fn codex_context_matches_composer_presets_and_custom_sizes() {
 #[test]
 fn sidecar_turns_apply_current_policy_without_forwarding_private_fields() {
     let launch = json!({"model":"alias","contextSize":"128k"});
-    let latest = json!({"model":"new","fast":true,"mode":"plan","approvalPolicy":"never","env":{"SECRET":"private"}});
+    let latest = json!({"model":"new","fast":true,"thinking":false,"workflows":true,"mode":"plan","approvalPolicy":"never","env":{"SECRET":"private"}});
     assert_eq!(
         sidecar_turn_settings(&latest, &launch, true),
-        json!({"model":"alias","contextSize":"128k","mode":"plan","approvalPolicy":"never"})
+        json!({"model":"alias","contextSize":"128k","thinking":false,"workflows":true,"mode":"plan","approvalPolicy":"never"})
     );
     assert_eq!(
         sidecar_turn_settings(&latest, &launch, false),
-        json!({"model":"new","fast":true,"mode":"plan","approvalPolicy":"never"})
+        json!({"model":"new","fast":true,"thinking":false,"workflows":true,"mode":"plan","approvalPolicy":"never"})
     );
 }
 
@@ -1384,7 +1375,19 @@ fn codex_local_profile_pins_settings_across_context_changes() {
     assert_eq!(settings.turn["approvalPolicy"], "never");
     assert!(settings.turn.get("effort").is_none());
     assert!(settings.turn["serviceTier"].is_null());
-    assert_eq!(settings.window, 32768);
+    assert_eq!(settings.window, Some(32768));
+}
+
+#[test]
+fn codex_local_profile_without_a_context_length_keeps_the_server_window() {
+    let mut settings = CodexPromptSettings::new(&json!({"model":"cloud", "contextSize":"1m"}));
+    settings.pin_local(&json!({"model":"alias"}));
+    let overrides = settings
+        .resume_params("thread", "/repo")
+        .config
+        .expect("overrides");
+    assert!(overrides.get("model_context_window").is_none());
+    assert!(overrides.get("model_auto_compact_token_limit").is_none());
 }
 
 #[test]
@@ -1851,6 +1854,60 @@ fn custom_mcp_translation_scopes_headers_and_preserves_stdio() {
 }
 
 #[test]
+fn codex_knows_saved_and_built_in_servers_by_their_names() {
+    let user = |id: &str, name: &str| UserMcpServer {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        timeout_ms: 30_000,
+        disabled_tools: Vec::new(),
+        approval_mode: None,
+        transport: UserMcpTransport::Http {
+            url: format!("https://example.test/{id}"),
+            headers: BTreeMap::new(),
+        },
+    };
+    let users = [user("1", "issue-tracker"), user("2", "docs")];
+    let builtin = McpServer::Http {
+        name: "computer_use".to_owned(),
+        url: "http://127.0.0.1:1234/mcp".to_owned(),
+        headers: vec![poracode_supervisor::acp_client::HttpHeader {
+            name: "Authorization".to_owned(),
+            value: "Bearer fixture-token".to_owned(),
+        }],
+    };
+    let (mut config, _) =
+        codex_builtin_mcp_config(&[builtin], Some("/trusted/relay"), &mut Vec::new())
+            .expect("built-in");
+    apply_codex_mcp(
+        &mut config,
+        &codex_user_mcp_config(&users).expect("users").0,
+    );
+    let own = codex_own_servers(&json!({"config":{"mcp_servers":{"docs":{"command":"docs"}}}}))
+        .expect("own servers");
+    use_codex_names(&mut config, &users, &own);
+
+    let config = config.expect("config");
+    let entries = config.as_object().expect("entries");
+    assert_eq!(
+        entries["mcp_servers.issue-tracker"]["url"],
+        "https://example.test/1"
+    );
+    assert_eq!(
+        entries["mcp_servers.computer_use"]["command"],
+        "/trusted/relay"
+    );
+    // Codex has a server of this name: one of them runs, and under a name of its own.
+    assert_eq!(entries["mcp_servers.docs"], json!({"enabled": false}));
+    let aliases: Vec<_> = entries
+        .keys()
+        .filter(|key| key.starts_with("mcp_servers.poracode_"))
+        .collect();
+    assert_eq!(aliases.len(), 1, "{aliases:?}");
+    assert_eq!(entries[aliases[0]]["url"], "https://example.test/2");
+    assert!(codex_own_servers(&json!({})).is_none());
+}
+
+#[test]
 fn custom_mcp_rejects_unsupported_restrictions() {
     let server = UserMcpServer {
         id: "id".to_owned(),
@@ -1932,6 +1989,33 @@ fn builtin_mcp_rejects_invalid_servers() {
     assert!(codex_builtin_mcp_config(&[server("other")], None, &mut Vec::new()).is_err());
 }
 
+/// The host keeps running a tool after its client gives up, so every launch
+/// path waits longer than the longest `wait_for_thread` (1800 s).
+#[test]
+fn app_controls_calls_outlast_the_longest_bounded_wait() {
+    let server = McpServer::Http {
+        name: "poracode".to_owned(),
+        url: "http://127.0.0.1:1238/mcp".to_owned(),
+        headers: vec![HttpHeader {
+            name: "Authorization".to_owned(),
+            value: "Bearer fixture-token".to_owned(),
+        }],
+    };
+    let servers = std::slice::from_ref(&server);
+    let codex = codex_builtin_mcp_config(servers, None, &mut Vec::new())
+        .expect("codex")
+        .0
+        .expect("codex config");
+    for entry in codex.as_object().expect("servers").values() {
+        assert_eq!(entry["tool_timeout_sec"], 1_860);
+        assert!(entry.get("default_tools_approval_mode").is_none());
+    }
+    let sidecar = sidecar_mcp_servers("claude", &[], servers).expect("sidecar");
+    assert_eq!(sidecar[0]["timeoutMs"], 1_860_000);
+    let terminal = super::super::user_mcp::UserMcpServer::from_builtin(&server);
+    assert_eq!(terminal.timeout_ms, 1_860_000);
+}
+
 #[test]
 fn builtins_preserve_distinct_servers_and_reject_unsafe_endpoints() {
     let server = |name: &str, url: &str| McpServer::Http {
@@ -2002,7 +2086,8 @@ fn builtins_preserve_distinct_servers_and_reject_unsafe_endpoints() {
             .as_object()
             .expect("servers")
             .values()
-            .any(|entry| entry["tool_timeout_sec"] == 600)
+            .any(|entry| entry["tool_timeout_sec"] == 600
+                && entry["default_tools_approval_mode"] == "approve")
     );
     for url in [
         "http://example.com:1235/mcp",
@@ -2268,7 +2353,34 @@ fn codex_goal_notifications_preserve_identity_and_filter_threads() {
     assert!(mapper.goal_seen);
 }
 
+mod acp_agy_rows;
+mod acp_background_rows;
+mod acp_bypass_launch;
+mod acp_config_options;
+mod acp_config_sync;
+mod acp_dropped_session;
+mod acp_errors;
+mod acp_files;
+mod acp_followed_sessions;
+mod acp_meta_tools;
+mod acp_permissions;
+mod acp_questions;
+mod acp_sessions;
+mod acp_terminals;
+mod acp_tool_calls;
+mod acp_turn_hold;
+mod antigravity_reports;
+mod antigravity_subagents;
+mod codex_app_server;
+mod commandcode_steps;
+mod devin_background;
+mod devin_diagnostics;
+mod fx_acp;
+mod gemini_env;
+mod muse_msp;
 mod opencode_transcript;
+mod pi_session;
+mod qwen_task_ends;
 
 #[cfg(unix)]
 mod turns;
@@ -2982,6 +3094,150 @@ done
     executor.clean_shutdown();
 }
 
+/// A sidecar session against a Node script that answers hello and
+/// `start_session`, then handles each later frame with `on_frame`.
+fn scripted_sidecar_session(
+    dir: &TempDir,
+    provider_id: &str,
+    on_frame: &str,
+    sink: Arc<dyn ProviderEventSink>,
+) -> (Arc<SidecarManager>, Arc<dyn ProviderSessionHandle>) {
+    let script = dir.path().join("fake-sidecar.cjs");
+    std::fs::write(
+        &script,
+        format!(
+            r#"const send = (event) => process.stdout.write(JSON.stringify(event) + "\n");
+let started;
+require("node:readline").createInterface({{ input: process.stdin }}).on("line", (line) => {{
+  const frame = JSON.parse(line);
+  if (frame.type === "hello") return send({{ type: "hello", protocolVersion: 6, sidecarVersion: "test" }});
+  if (frame.type === "start_session") {{
+    started = frame;
+    return send({{ type: "session_started", sessionId: frame.sessionId }});
+  }}
+  if (frame.type === "shutdown") process.exit(0);
+  {on_frame}
+}});"#
+        ),
+    )
+    .expect("write fake sidecar");
+    let manager = Arc::new(SidecarManager::new(
+        crate::native_supervisor::sidecar_host::SidecarHostConfig::new()
+            .with_script_path(&script)
+            .with_node_executable("node"),
+    ));
+    let config = ProviderSessionConfig::new(
+        provider_id,
+        "thread-1",
+        dir.path().to_string_lossy().as_ref(),
+    );
+    let session = open_sidecar_session(&manager, &config, sink).expect("open sidecar session");
+    (manager, session)
+}
+
+struct IgnoreEvents;
+
+impl ProviderEventSink for IgnoreEvents {
+    fn on_runtime_event(&self, _: Value) {}
+}
+
+#[test]
+fn sidecar_sessions_run_provider_session_actions() {
+    let dir = TempDir::new().expect("tempdir");
+    let (manager, session) = scripted_sidecar_session(
+        &dir,
+        "claude",
+        r#"if (frame.type !== "invoke_session_action") return;
+  const ok = frame.payload.taskId === "live";
+  send({ type: "rpc_result", rpcId: frame.rpcId, ok,
+    ...(ok ? { result: { action: frame.actionId } } : { error: "task is gone" }) });"#,
+        Arc::new(IgnoreEvents),
+    );
+    assert_eq!(
+        session.invoke_session_action("background-task.stop.v1", &json!({"taskId":"live"})),
+        Ok(json!({"action":"background-task.stop.v1"}))
+    );
+    assert_eq!(
+        session.invoke_session_action("background-task.stop.v1", &json!({"taskId":"old"})),
+        Err("task is gone".to_owned())
+    );
+    session.close().expect("close");
+    manager.clean_shutdown();
+}
+
+#[test]
+fn sidecar_sessions_report_their_slash_commands() {
+    struct Sink(Mutex<Vec<Value>>, mpsc::Sender<()>);
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, _: Value) {}
+        fn on_slash_commands(&self, commands: Value) {
+            lock_unpoisoned(&self.0).push(commands);
+            let _ = self.1.send(());
+        }
+    }
+    let dir = TempDir::new().expect("tempdir");
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let sink = Arc::new(Sink(Mutex::default(), seen_tx));
+    let (manager, session) = scripted_sidecar_session(
+        &dir,
+        "claude",
+        r#"if (frame.type !== "send_prompt") return;
+  send({ type: "session_status", sessionId: frame.sessionId, status: "working",
+    slashCommands: [{ id: "ship", label: "ship" }] });"#,
+        Arc::clone(&sink) as Arc<dyn ProviderEventSink>,
+    );
+    session.send_prompt("turn", "go").expect("send prompt");
+    seen_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("slash commands");
+    assert_eq!(
+        *lock_unpoisoned(&sink.0),
+        [json!([{"id":"ship","label":"ship"}])]
+    );
+    session.close().expect("close");
+    manager.clean_shutdown();
+}
+
+#[test]
+fn a_borrowed_sdk_runtime_starts_under_the_sidecars_provider_id() {
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<Value>>, Condvar);
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, event: Value) {
+            lock_unpoisoned(&self.0).push(event);
+            self.1.notify_all();
+        }
+    }
+    let dir = TempDir::new().expect("tempdir");
+    let sink = Arc::new(Sink::default());
+    let (manager, session) = scripted_sidecar_session(
+        &dir,
+        "grok",
+        r#"if (frame.type !== "send_prompt") return;
+  send({ type: "runtime_event", sessionId: frame.sessionId,
+    event: { type: "content.delta", itemId: "a", stream: "assistant_text", delta: started.providerId } });"#,
+        Arc::clone(&sink) as Arc<dyn ProviderEventSink>,
+    );
+    assert_eq!(session.provider_id(), "grok");
+    session.send_prompt("turn", "go").expect("send prompt");
+    let (events, _) = sink
+        .1
+        .wait_timeout_while(
+            lock_unpoisoned(&sink.0),
+            Duration::from_secs(10),
+            |events| !events.iter().any(|event| event["type"] == "content.delta"),
+        )
+        .expect("events");
+    let delta = events
+        .iter()
+        .find(|event| event["type"] == "content.delta")
+        .expect("delta");
+    assert_eq!(delta["delta"], "cursor");
+    drop(events);
+    session.close().expect("close");
+    manager.clean_shutdown();
+}
+
 #[cfg(unix)]
 #[test]
 fn node_sidecar_lane_bridges_sidecar_events() {
@@ -2994,7 +3250,7 @@ set -eu
 while IFS= read -r line; do
   case "$line" in
     *'"type":"hello"'*)
-      printf '%s\n' '{"type":"hello","protocolVersion":5,"sidecarVersion":"test"}'
+      printf '%s\n' '{"type":"hello","protocolVersion":6,"sidecarVersion":"test"}'
       ;;
     *'"type":"start_session"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')

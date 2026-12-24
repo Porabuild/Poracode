@@ -12,7 +12,7 @@
 //!   `terminal-osc`, `terminal-exited`, plus `thread-output` / `thread-exited`
 //!   / `thread-reset`).
 //! - Host utility procedures (`getResourceAdmissionStatus`, `listWslDistros`,
-//!   `getAvailableWindowsShells`, `resolveLinkMetadata`).
+//!   `getAvailableWindowsShells`).
 //! - Workflow transcript and agent chat readers (`workflowGetRun`,
 //!   `workflowAgentChat`).
 //! - Cross-agent coordination (`getCrossagentRouting`,
@@ -47,6 +47,9 @@ use crate::scrollback::{
     TerminalColumnChange, TerminalScrollbackPersistence, utf16_len,
 };
 
+mod script;
+pub(crate) use script::{ProjectScript, ShellExit, script_lines};
+
 /// Maximum in-memory live scrollback retained per terminal (UTF-16 code units).
 pub const MAX_TERMINAL_SCROLLBACK_CHARS: usize = MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS;
 /// Maximum UTF-16 code units returned by `controlWorkspaceTerminal` `"read"`.
@@ -56,12 +59,12 @@ pub const DEFAULT_TERMINAL_COLS: u16 = 120;
 /// Default PTY height when the client has not measured yet.
 pub const DEFAULT_TERMINAL_ROWS: u16 = 30;
 const MAX_RETAINED_SHELL_SNAPSHOTS: usize = 64;
-const RETAINED_SHELL_TTL: Duration = Duration::from_secs(5 * 60);
+const RETAINED_SHELL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
 const OVERLOAD_RETRY_AFTER_MS: u64 = 1_000;
 
 /// All supervisor IPC procedure names handled by [`TerminalAndCoreService`].
-pub const TERMINAL_AND_CORE_METHODS: [&str; 19] = [
+pub const TERMINAL_AND_CORE_METHODS: [&str; 18] = [
     "startShell",
     "writeTerminal",
     "resizeTerminal",
@@ -75,7 +78,6 @@ pub const TERMINAL_AND_CORE_METHODS: [&str; 19] = [
     "getResourceAdmissionStatus",
     "listWslDistros",
     "getAvailableWindowsShells",
-    "resolveLinkMetadata",
     "workflowGetRun",
     "workflowAgentChat",
     "getCrossagentRouting",
@@ -139,6 +141,8 @@ struct LiveTerminalSession {
     latest_title: Option<String>,
     latest_cwd: Option<String>,
     report_workspace_close: bool,
+    /// Where a saved script's exit status goes.
+    exit_slot: Option<ShellExit>,
     handle: Option<Arc<ExecdExecutionHandle>>,
     last_acked_gen_id: Option<String>,
     last_acked_byte: u64,
@@ -246,6 +250,15 @@ impl ServiceState {
         self.retained_order
             .retain(|key| self.retained.contains_key(key));
     }
+}
+
+/// What a terminal session belongs to.
+struct SessionOrigin {
+    is_shell: bool,
+    project_location: Option<ProjectLocation>,
+    worktree_path: Option<String>,
+    start_in_home: bool,
+    exit_slot: Option<ShellExit>,
 }
 
 struct ShellStartGuard<'a>(&'a Mutex<ServiceState>, String, &'a Condvar);
@@ -382,10 +395,13 @@ impl TerminalAndCoreService {
     ) -> Result<Arc<ExecdExecutionHandle>, String> {
         self.spawn_terminal_session(
             thread_id,
-            false,
-            project_location,
-            worktree_path,
-            false,
+            SessionOrigin {
+                is_shell: false,
+                project_location,
+                worktree_path,
+                start_in_home: false,
+                exit_slot: None,
+            },
             params,
         )
     }
@@ -432,7 +448,6 @@ impl TerminalAndCoreService {
             "getResourceAdmissionStatus" => Ok(self.get_resource_admission_status((0, 0), (0, 0))),
             "listWslDistros" => Ok(crate::managed_supervisor::wsl::list_distros()),
             "getAvailableWindowsShells" => Ok(crate::managed_supervisor::shells::list_available()),
-            "resolveLinkMetadata" => self.resolve_link_metadata(payload),
             "workflowGetRun" => self.workflow_get_run(payload),
             "workflowAgentChat" => self.workflow_agent_chat(payload),
             "getCrossagentRouting" => Ok(self.get_crossagent_routing()),
@@ -497,16 +512,19 @@ impl TerminalAndCoreService {
                 .chain(&state.retiring_shells)
                 .filter_map(|(id, session)| {
                     let shell = lock_unpoisoned(session);
-                    let cwd = match &shell.project_location {
+                    let recorded = shell.worktree_path.as_deref();
+                    let workspace = match &shell.project_location {
                         Some(
                             ProjectLocation::Windows { path, .. }
                             | ProjectLocation::Posix { path, .. },
-                        ) => path,
-                        _ => return None,
+                        ) => recorded.unwrap_or(path).to_owned(),
+                        Some(ProjectLocation::Wsl {
+                            distro, linux_path, ..
+                        }) => super::wsl::location_unc_path(distro, recorded.unwrap_or(linux_path)),
+                        None => return None,
                     };
-                    let workspace = shell.worktree_path.as_deref().unwrap_or(cwd);
                     (!shell.start_in_home
-                        && super::git_workspace::worktree_contains(path, workspace))
+                        && super::git_workspace::worktree_contains(path, &workspace))
                     .then(|| (id.clone(), Arc::clone(session)))
                 })
                 .collect()
@@ -612,6 +630,13 @@ impl TerminalAndCoreService {
         Ok(confirmed)
     }
 
+    /// Whether the service still tracks the shell, running or being closed.
+    /// A shell's exit status is written before it stops being tracked.
+    pub(crate) fn tracks_shell(&self, id: &str) -> bool {
+        let state = lock_unpoisoned(&self.state);
+        state.sessions.contains_key(id) || state.retiring_shells.contains_key(id)
+    }
+
     /// Runs a saved project script in its own shell and waits until it ends.
     pub(crate) fn run_script(&self, location: &Value, script: &str) -> Result<(), String> {
         let shell_id = format!("shell:host-worktree-{}", uuid::Uuid::new_v4());
@@ -620,7 +645,7 @@ impl TerminalAndCoreService {
             "projectLocation": location,
             "windowsShellRuntime": "powershell",
         });
-        self.start_shell(&request, Some(script))?;
+        self.start_shell(&request, Some(ProjectScript::Cleanup(script)))?;
         let deadline = Instant::now() + SCRIPT_TIMEOUT;
         while lock_unpoisoned(&self.state)
             .sessions
@@ -641,7 +666,7 @@ impl TerminalAndCoreService {
     pub(crate) fn start_shell(
         &self,
         payload: &Value,
-        setup_script: Option<&str>,
+        script: Option<ProjectScript<'_>>,
     ) -> Result<(), String> {
         if self.shutdown.load(Ordering::Acquire) {
             return Err("Terminal service is shutting down.".to_owned());
@@ -709,45 +734,18 @@ impl TerminalAndCoreService {
             windows_runtime,
             settings_doc.as_ref().and_then(|(v, _)| v.as_object()),
         );
-        // Only a saved host project script may supply this argument. Never
-        // derive it from a remote startShell payload or write into a later PTY.
-        if let Some(script) = setup_script {
-            let lines: Vec<_> = script
-                .lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !s.starts_with('#'))
-                .collect();
-            if lines.is_empty() {
-                return Ok(());
-            }
-            match &location {
-                ProjectLocation::Windows { .. } => {
-                    if command.to_ascii_lowercase().ends_with("cmd.exe") {
-                        return Err("Worktree setup requires PowerShell.".to_owned());
-                    }
-                    let chain = lines.iter().rev().fold("exit 0".to_owned(), |tail, line| {
-                        format!("{line}; if ($?) {{ {tail} }}")
-                    });
-                    args.extend(["-Command".to_owned(), format!("{chain}; exit 1")]);
-                }
-                ProjectLocation::Wsl { .. } => {
-                    args.extend([
-                        "--exec".into(),
-                        "/bin/bash".into(),
-                        "-lc".into(),
-                        lines.join(" && "),
-                    ]);
-                }
-                ProjectLocation::Posix { .. } => {
-                    args.extend(["-c".into(), lines.join(" && ")]);
-                }
-            }
+        if let Some(script) = script
+            && !script::add_script_args(script, &location, &command, &mut args)?
+        {
+            return Ok(());
         }
-        let mut env = collect_sanitized_env();
-        env.entry("TERM".to_owned())
-            .or_insert_with(|| "xterm-256color".to_owned());
-        env.entry("COLORTERM".to_owned())
-            .or_insert_with(|| "truecolor".to_owned());
+        // A native shell sees what was installed since the host started.
+        let mut env = if matches!(location, ProjectLocation::Wsl { .. }) {
+            collect_sanitized_env()
+        } else {
+            super::binary_exec::collect_sanitized_env_with_merged_path()
+        };
+        super::binary_exec::set_terminal_type(&mut env);
         if let ProjectLocation::Wsl { .. } = &location {
             let existing = env.get("WSLENV").cloned().unwrap_or_default();
             let mut parts: Vec<String> = if existing.is_empty() {
@@ -785,10 +783,13 @@ impl TerminalAndCoreService {
 
         self.spawn_terminal_session(
             &shell_id,
-            true,
-            Some(location),
-            worktree_path,
-            start_in_home,
+            SessionOrigin {
+                is_shell: true,
+                project_location: Some(location),
+                worktree_path,
+                start_in_home,
+                exit_slot: script.and_then(ProjectScript::exit_slot),
+            },
             params,
         )?;
         Ok(())
@@ -797,12 +798,16 @@ impl TerminalAndCoreService {
     fn spawn_terminal_session(
         &self,
         id: &str,
-        is_shell: bool,
-        project_location: Option<ProjectLocation>,
-        worktree_path: Option<String>,
-        start_in_home: bool,
+        origin: SessionOrigin,
         params: ExecdStartParams,
     ) -> Result<Arc<ExecdExecutionHandle>, String> {
+        let SessionOrigin {
+            is_shell,
+            project_location,
+            worktree_path,
+            start_in_home,
+            exit_slot,
+        } = origin;
         let instance_id = Uuid::new_v4().to_string();
         let cols = params.cols.clamp(1, 32_767);
         let rows = params.rows.clamp(1, 32_767);
@@ -822,6 +827,7 @@ impl TerminalAndCoreService {
             latest_title: None,
             latest_cwd: None,
             report_workspace_close: false,
+            exit_slot,
             handle: None,
             last_acked_gen_id: None,
             last_acked_byte: 0,
@@ -1006,6 +1012,9 @@ impl TerminalAndCoreService {
                 };
                 s.exited = true;
                 s.exit_code = exit_code;
+                if let Some(slot) = &s.exit_slot {
+                    let _ = slot.set(exit_code);
+                }
                 if !managed {
                     s.handle = None;
                 }
@@ -1158,12 +1167,13 @@ impl TerminalAndCoreService {
             return Err("data must not be empty".to_owned());
         }
         let session = {
-            let guard = lock_unpoisoned(&self.state);
-            guard
-                .sessions
-                .get(thread_id)
-                .cloned()
-                .ok_or_else(|| format!("Unknown thread session: {thread_id}"))?
+            let mut guard = lock_unpoisoned(&self.state);
+            match guard.sessions.get(thread_id).cloned() {
+                Some(session) => session,
+                // Typed as the process exited.
+                None if guard.get_retained(thread_id).is_some() => return Ok(()),
+                None => return Err(format!("Unknown thread session: {thread_id}")),
+            }
         };
         let handle = {
             let s = lock_unpoisoned(&session);
@@ -1742,20 +1752,6 @@ impl TerminalAndCoreService {
         })
     }
 
-    fn resolve_link_metadata(&self, payload: &Value) -> Result<Value, String> {
-        let url = req_str(payload, "url")?;
-        if !url.starts_with("https://") && !url.starts_with("http://") {
-            return Ok(json!({ "title": Value::Null, "description": Value::Null }));
-        }
-        let html_result = fetch_link_preview_html(url);
-        let Ok(fetched) = html_result else {
-            return Ok(json!({ "title": Value::Null, "description": Value::Null }));
-        };
-        let html = fetched.get("html").and_then(Value::as_str).unwrap_or("");
-        let (title, description) = parse_link_metadata(html);
-        Ok(json!({ "title": title, "description": description }))
-    }
-
     // -----------------------------------------------------------------------
     // Workflows (`workflowGetRun`, `workflowAgentChat`)
     // -----------------------------------------------------------------------
@@ -1883,6 +1879,17 @@ impl TerminalAndCoreService {
     // -----------------------------------------------------------------------
 
     pub(super) fn get_crossagent_routing(&self) -> Value {
+        self.with_routing_inputs(crossagent_routing_snapshot)
+    }
+
+    /// What delegation offers a task with these tags.
+    pub(super) fn crossagent_catalog(&self, tags: &[String]) -> Value {
+        self.with_routing_inputs(|statuses, settings| {
+            super::crossagent_ranking::snapshot(statuses, settings, tags)
+        })
+    }
+
+    fn with_routing_inputs(&self, rank: impl FnOnce(&[Value], &Value) -> Value) -> Value {
         let settings = crate::settings_authority::read_compat_shared_object(
             self.settings.as_deref(),
             self.db.as_deref(),
@@ -1894,7 +1901,7 @@ impl TerminalAndCoreService {
             .routing_statuses
             .as_ref()
             .map(|statuses| lock_unpoisoned(statuses));
-        crossagent_routing_snapshot(statuses.as_ref().map_or(&[], |s| s.0.as_slice()), &settings)
+        rank(statuses.as_ref().map_or(&[], |s| s.0.as_slice()), &settings)
     }
 
     fn confirm_crossagent_routing_override(&self, payload: &Value) -> Result<(), String> {
@@ -2252,7 +2259,16 @@ fn build_shell_command(
             let shell = std::env::var("SHELL")
                 .ok()
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "/bin/sh".to_owned());
+                .unwrap_or_else(|| {
+                    // Services often run without SHELL.
+                    let bash = "/bin/bash";
+                    let shell = if Path::new(bash).exists() {
+                        bash
+                    } else {
+                        "/bin/sh"
+                    };
+                    shell.to_owned()
+                });
             let args = if shell.ends_with("/sh") {
                 Vec::new()
             } else {
@@ -2275,196 +2291,6 @@ fn decode_utf16le_base64(b64: &str) -> Option<String> {
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     Some(String::from_utf16_lossy(&units))
-}
-
-fn fetch_link_preview_html(url: &str) -> Result<Value, String> {
-    let (_tx, rx) = tokio::sync::watch::channel(());
-    if tokio::runtime::Handle::try_current().is_ok() {
-        let url_owned = url.to_owned();
-        let join = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| format!("Failed to build link preview runtime: {e}"))?;
-            let _guard = rt.enter();
-            crate::managed_supervisor::link_preview::fetch(&url_owned, rx)
-        });
-        join.join()
-            .map_err(|_| "Link preview worker thread failed".to_owned())?
-    } else {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("Failed to build link preview runtime: {e}"))?;
-        let _guard = rt.enter();
-        crate::managed_supervisor::link_preview::fetch(url, rx)
-    }
-}
-
-/// Extract `og:title` / `<title>` and `og:description` / `description` from HTML.
-pub fn parse_link_metadata(html: &str) -> (Option<String>, Option<String>) {
-    let meta = read_meta_tags(html);
-    let raw_title = meta
-        .get("og:title")
-        .map(String::as_str)
-        .or_else(|| extract_title_tag(html));
-    let raw_desc = meta
-        .get("og:description")
-        .or_else(|| meta.get("description"))
-        .map(String::as_str);
-    (
-        raw_title.and_then(|s| clean_metadata_text(s, 240)),
-        raw_desc.and_then(|s| clean_metadata_text(s, 600)),
-    )
-}
-
-fn extract_title_tag(html: &str) -> Option<&str> {
-    let lower = html.to_ascii_lowercase();
-    let start = lower.find("<title")?;
-    let after_open = html[start..].find('>')? + start + 1;
-    let close_rel = lower[after_open..].find("</title>")?;
-    Some(&html[after_open..after_open + close_rel])
-}
-
-fn read_meta_tags(html: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    let lower = html.to_ascii_lowercase();
-    let mut cursor = 0usize;
-    while let Some(rel) = lower[cursor..].find("<meta") {
-        let start = cursor + rel;
-        let Some(end_rel) = html[start..].find('>') else {
-            break;
-        };
-        let tag = &html[start..=start + end_rel];
-        cursor = start + end_rel + 1;
-        let attrs = parse_html_attributes(tag);
-        let key = attrs
-            .get("property")
-            .or_else(|| attrs.get("name"))
-            .map(|k| k.to_ascii_lowercase());
-        if let (Some(k), Some(content)) = (key, attrs.get("content"))
-            && !k.is_empty()
-            && !content.is_empty()
-        {
-            out.entry(k).or_insert_with(|| content.clone());
-        }
-    }
-    out
-}
-
-fn parse_html_attributes(tag: &str) -> HashMap<String, String> {
-    let mut attrs = HashMap::new();
-    let bytes = tag.as_bytes();
-    let mut i = 5usize.min(bytes.len()); // skip "<meta"
-    while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-            i += 1;
-        }
-        let name_start = i;
-        while i < bytes.len()
-            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b':')
-        {
-            i += 1;
-        }
-        if i == name_start {
-            i += 1;
-            continue;
-        }
-        let name = tag[name_start..i].to_ascii_lowercase();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b'=' {
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let val = if bytes[i] == b'"' || bytes[i] == b'\'' {
-            let quote = bytes[i];
-            i += 1;
-            let start = i;
-            while i < bytes.len() && bytes[i] != quote {
-                i += 1;
-            }
-            let s = &tag[start..i];
-            if i < bytes.len() {
-                i += 1;
-            }
-            s
-        } else {
-            let start = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
-                i += 1;
-            }
-            &tag[start..i]
-        };
-        attrs.insert(name, val.to_owned());
-    }
-    attrs
-}
-
-fn clean_metadata_text(raw: &str, max_len: usize) -> Option<String> {
-    let decoded = decode_html_entities(raw);
-    let collapsed: String = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = collapsed.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.chars().count() <= max_len {
-        return Some(trimmed.to_owned());
-    }
-    let truncated: String = trimmed.chars().take(max_len.saturating_sub(1)).collect();
-    Some(format!("{}…", truncated.trim_end()))
-}
-
-fn decode_html_entities(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after = &rest[amp + 1..];
-        if let Some(semi) = after.find(';')
-            && semi > 0
-            && semi <= 12
-        {
-            let entity = &after[..semi];
-            let replacement = match entity.to_ascii_lowercase().as_str() {
-                "amp" => Some("&".to_owned()),
-                "apos" | "#39" => Some("'".to_owned()),
-                "gt" => Some(">".to_owned()),
-                "lt" => Some("<".to_owned()),
-                "quot" => Some("\"".to_owned()),
-                "nbsp" => Some(" ".to_owned()),
-                "hellip" => Some("…".to_owned()),
-                "mdash" => Some("—".to_owned()),
-                "ndash" => Some("–".to_owned()),
-                code if code.starts_with("#x") => u32::from_str_radix(&code[2..], 16)
-                    .ok()
-                    .and_then(char::from_u32)
-                    .map(|c| c.to_string()),
-                code if code.starts_with('#') => code[1..]
-                    .parse::<u32>()
-                    .ok()
-                    .and_then(char::from_u32)
-                    .map(|c| c.to_string()),
-                _ => None,
-            };
-            if let Some(rep) = replacement {
-                out.push_str(&rep);
-                rest = &after[semi + 1..];
-                continue;
-            }
-        }
-        out.push('&');
-        rest = after;
-    }
-    out.push_str(rest);
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -3283,341 +3109,13 @@ fn extract_plain_user_text(message: &Map<String, Value>) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+/// The ranking the settings UI shows: no task, so no tags and no runtimes.
 fn crossagent_routing_snapshot(statuses: &[Value], settings: &Value) -> Value {
-    let list = |key: &str| {
-        settings
-            .get(key)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
-    let disabled = list("disabledAgents");
-    let paused = list("crossagentPausedProviders");
-    let favorites = list("favoriteModels");
-    let agent_usage = list("agentSelectionUsage");
-    let cross_usage = list("crossagentSelectionUsage");
-    let mut providers = Vec::new();
-    let mut scored = Vec::new();
-    let profiles = super::detection::providers::parse_configured_agent_instances(settings);
-    for (provider_index, status) in statuses.iter().enumerate() {
-        let Some(kind) = status["kind"].as_str() else {
-            continue;
-        };
-        let driver = profiles
-            .iter()
-            .find(|instance| instance.kind == kind)
-            .map_or(kind, |instance| instance.driver.as_str());
-        if (super::detection_usage::find_detection_spec(driver).is_none()
-            && !(driver == "acp-generic" && kind != driver))
-            || status["installed"] != true
-            || disabled.iter().any(|v| v.as_str() == Some(kind))
-        {
-            continue;
-        }
-        let label = status["label"].as_str().unwrap_or(kind);
-        let variants = status["runtimeVariants"].as_object();
-        let gui_variant = variants.and_then(|variants| {
-            variants.values().find(|v| {
-                v["presentationMode"] == "gui"
-                    && v["installed"] == true
-                    && v["authState"] == "authenticated"
-            })
-        });
-        let (caps, execution) = if let Some(variant) = gui_variant {
-            (&variant["capabilities"], "structured")
-        } else {
-            if status["authState"] != "authenticated"
-                || (variants.is_some() && driver != "antigravity")
-            {
-                continue;
-            }
-            if variants.is_some() {
-                (&status["capabilities"], "one-shot")
-            } else {
-                (
-                    status["capabilities"]
-                        .get("presentationCapabilities")
-                        .and_then(|v| v.get("gui"))
-                        .unwrap_or(&status["capabilities"]),
-                    "structured",
-                )
-            }
-        };
-        providers.push(json!({"kind":kind,"label":label,"execution":execution}));
-        if paused.iter().any(|v| v.as_str() == Some(kind)) {
-            continue;
-        }
-        let hidden = |key: &str, model: &str| {
-            settings
-                .get(key)
-                .and_then(|v| v.get(kind))
-                .and_then(Value::as_array)
-                .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(model)))
-        };
-        let models: Vec<&Value> = caps["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| {
-                m["id"].as_str().is_some_and(|id| {
-                    !hidden("hiddenModels", id) && !hidden("crossagentHiddenModels", id)
-                })
-            })
-            .collect();
-        if models.is_empty() {
-            continue;
-        }
-        let model_for = |id: &str| {
-            models
-                .iter()
-                .copied()
-                .find(|m| m["id"].as_str() == Some(id))
-        };
-        let valid_usage = |entry: &&Value| {
-            let Some(id) = entry["modelId"].as_str() else {
-                return false;
-            };
-            let Some(_) = model_for(id) else { return false };
-            let efforts = caps["modelEfforts"]
-                .get(id)
-                .and_then(Value::as_array)
-                .or_else(|| caps["efforts"].as_array());
-            let effort_ok = entry["effort"].as_str().is_none_or(|effort| {
-                efforts.is_some_and(|values| values.iter().any(|v| v.as_str() == Some(effort)))
-            });
-            let fast_ok = entry["fast"] != true
-                || caps["fastModels"]
-                    .as_array()
-                    .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id)));
-            effort_ok && fast_ok
-        };
-        let explicit = |entry: &Value, field: &str| {
-            entry["explicitFields"]
-                .get(field)
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
-        };
-        let mut agent: Vec<&Value> = agent_usage
-            .iter()
-            .filter(|v| v["agentKind"] == kind)
-            .filter(valid_usage)
-            .collect();
-        let mut cross: Vec<&Value> = cross_usage
-            .iter()
-            .filter(|v| v["agentKind"] == kind)
-            .collect();
-        let usage_order = |a: &&Value, b: &&Value| {
-            (
-                b["count"].as_u64().unwrap_or(0),
-                b["lastUsedAt"].as_u64().unwrap_or(0),
-            )
-                .cmp(&(
-                    a["count"].as_u64().unwrap_or(0),
-                    a["lastUsedAt"].as_u64().unwrap_or(0),
-                ))
-        };
-        agent.sort_by(usage_order);
-        cross.sort_by(usage_order);
-        let favorite = |id: &str| {
-            favorites
-                .iter()
-                .any(|v| v["agentKind"] == kind && v["modelId"] == id)
-        };
-        let favorite_ids: Vec<&str> = favorites
-            .iter()
-            .filter(|v| v["agentKind"] == kind)
-            .filter_map(|v| v["modelId"].as_str())
-            .filter(|id| model_for(id).is_some())
-            .collect();
-        let favorite_usage: Vec<&Value> = agent
-            .iter()
-            .copied()
-            .filter(|v| v["modelId"].as_str().is_some_and(favorite))
-            .collect();
-        let fallback = if !favorite_ids.is_empty() {
-            favorite_usage
-                .first()
-                .and_then(|v| v["modelId"].as_str())
-                .unwrap_or(favorite_ids[0])
-        } else {
-            agent
-                .first()
-                .and_then(|v| v["modelId"].as_str())
-                .unwrap_or_else(|| models[0]["id"].as_str().unwrap_or(""))
-        };
-        let preferred = cross
-            .iter()
-            .find(|v| {
-                explicit(v, "model")
-                    && v["modelId"]
-                        .as_str()
-                        .is_some_and(|id| model_for(id).is_some())
-            })
-            .and_then(|v| v["modelId"].as_str())
-            .unwrap_or(fallback);
-        let provider_votes: Vec<&Value> = cross
-            .iter()
-            .copied()
-            .filter(|v| explicit(v, "provider"))
-            .collect();
-        let score = |votes: Vec<&Value>, source: &'static str| {
-            let count = votes
-                .iter()
-                .map(|v| v["count"].as_u64().unwrap_or(0))
-                .sum::<u64>();
-            let recent = votes
-                .iter()
-                .map(|v| v["lastUsedAt"].as_u64().unwrap_or(0))
-                .max()
-                .unwrap_or(0);
-            (source, count, recent)
-        };
-        let primary_score = if !provider_votes.is_empty() {
-            score(provider_votes, "crossagent-usage")
-        } else if !favorite_ids.is_empty() {
-            score(favorite_usage, "favorite")
-        } else if !agent.is_empty() {
-            score(agent.clone(), "agent-usage")
-        } else {
-            ("built-in", 0, 0)
-        };
-        let mut position = 0usize;
-        for model in models
-            .iter()
-            .copied()
-            .filter(|m| m["id"] != preferred)
-            .chain(std::iter::once(model_for(preferred).unwrap_or(models[0])))
-        {
-            let id = model["id"].as_str().unwrap_or("");
-            let primary = id == preferred;
-            let (source, count, recent) = if primary {
-                primary_score
-            } else {
-                let votes: Vec<&Value> = cross
-                    .iter()
-                    .copied()
-                    .filter(|v| v["modelId"] == id && explicit(v, "model"))
-                    .collect();
-                let usage: Vec<&Value> = agent
-                    .iter()
-                    .copied()
-                    .filter(|v| v["modelId"] == id)
-                    .collect();
-                if !votes.is_empty() {
-                    score(votes, "crossagent-usage")
-                } else if favorite(id) {
-                    score(usage, "favorite")
-                } else if !usage.is_empty() {
-                    score(usage, "agent-usage")
-                } else {
-                    ("built-in", 0, 0)
-                }
-            };
-            let bucket = match source {
-                "crossagent-usage" => 0,
-                "favorite" | "agent-usage" => 2,
-                _ => 3,
-            };
-            let learned = cross
-                .iter()
-                .filter(|v| v["modelId"] == id)
-                .flat_map(|v| {
-                    v["tags"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(move |tag| (tag, v["count"].as_u64().unwrap_or(0)))
-                })
-                .fold(BTreeMap::<&str, u64>::new(), |mut tags, (tag, count)| {
-                    *tags.entry(tag).or_default() += count;
-                    tags
-                });
-            let mut tags: Vec<_> = learned.into_iter().collect();
-            tags.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-            let efforts = caps["modelEfforts"]
-                .get(id)
-                .and_then(Value::as_array)
-                .or_else(|| caps["efforts"].as_array());
-            let supports_effort = |effort: &str| {
-                efforts.is_some_and(|values| values.iter().any(|v| v.as_str() == Some(effort)))
-            };
-            let default_effort = caps["modelDefaultEfforts"]
-                .get(id)
-                .and_then(Value::as_str)
-                .or_else(|| caps["defaultEffort"].as_str())
-                .filter(|e| supports_effort(e));
-            let model_votes: Vec<&Value> = cross
-                .iter()
-                .copied()
-                .filter(|v| v["modelId"] == id)
-                .collect();
-            let agent_vote = agent.iter().copied().find(|v| v["modelId"] == id);
-            let effort = model_votes
-                .iter()
-                .find_map(|v| {
-                    (explicit(v, "effort"))
-                        .then(|| v["effort"].as_str())
-                        .flatten()
-                        .filter(|e| supports_effort(e))
-                })
-                .or_else(|| agent_vote.and_then(|v| v["effort"].as_str()))
-                .or(default_effort);
-            let fast_available = caps["fastModels"]
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id)));
-            let fast = model_votes
-                .iter()
-                .find_map(|v| {
-                    (explicit(v, "fast"))
-                        .then(|| v["fast"].as_bool())
-                        .flatten()
-                        .filter(|fast| !*fast || fast_available)
-                })
-                .or_else(|| agent_vote.and_then(|v| v["fast"].as_bool()))
-                .unwrap_or(false);
-            let mut entry = json!({"provider":kind,"label":label,"execution":execution,
-                "source":source,"usageCount":count,"model":{"id":id,"label":model["label"].as_str().unwrap_or(id)},
-                "fast":fast,"learnedTags":tags.into_iter().take(8).map(|(tag,count)| json!({"tag":tag,"count":count})).collect::<Vec<_>>()});
-            if let Some(effort) = effort {
-                entry["reasoning"] = json!(effort);
-            }
-            scored.push((
-                bucket,
-                std::cmp::Reverse(count),
-                std::cmp::Reverse(recent),
-                if primary { 0 } else { position + 1 },
-                provider_index,
-                primary,
-                kind.to_owned(),
-                entry,
-            ));
-            if !primary {
-                position += 1;
-            }
-        }
+    let mut snapshot = super::crossagent_ranking::snapshot(statuses, settings, &[]);
+    if let Some(snapshot) = snapshot.as_object_mut() {
+        snapshot.remove("catalog");
     }
-    scored.sort_by_key(|s| (s.0, s.1, s.2, s.3, s.4));
-    let mut emitted = HashSet::new();
-    let mut deferred: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut ranked = Vec::new();
-    for (_, _, _, _, _, primary, kind, entry) in scored {
-        if primary {
-            emitted.insert(kind.clone());
-            ranked.push(entry);
-            if let Some(waiting) = deferred.remove(&kind) {
-                ranked.extend(waiting);
-            }
-        } else if emitted.contains(&kind) {
-            ranked.push(entry);
-        } else {
-            deferred.entry(kind).or_default().push(entry);
-        }
-    }
-    for (index, entry) in ranked.iter_mut().enumerate() {
-        entry["rank"] = json!(index + 1);
-    }
-    json!({"ranked":ranked,"providers":providers})
+    snapshot
 }
 
 // ---------------------------------------------------------------------------

@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::events::HEAVY_PR_FIELDS;
+
 /// Maximum raw inbound WebSocket message size (16 MiB).
 pub const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum UTF-16 code units allowed in one `terminal-input` payload (`MAX_TERMINAL_WS_INPUT_CHARS`).
@@ -120,8 +122,6 @@ pub const BULK_RUNTIME_CONTENT_EVENT_TYPES: [&str; 4] = [
     "item.completed",
     "content.delta",
 ];
-
-const HEAVY_PR_FIELDS: [&str; 3] = ["diff", "files", "reviewThreads"];
 
 /// Whether `event_type` is in [`REMOTELY_CONSUMED_EVENT_TYPES`].
 #[inline]

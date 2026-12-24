@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::auth::{AuthError, AuthStore, AuthenticatedSession, parse_bearer};
 use crate::db::EmbeddedDb;
+use crate::desktop_ipc::supervisor_launcher::ThreadProcedureLock;
 use crate::durable::DurableServices;
 use crate::events::EventBus;
 use crate::image_store::ImageStore;
@@ -201,10 +202,30 @@ pub struct V3Response {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
-    pub file: Option<std::sync::Arc<std::fs::File>>,
+    pub file: Option<std::sync::Arc<ResponseFile>>,
     pub content_length: Option<usize>,
     pub cache_control: Option<Box<str>>,
     pub headers: Vec<(String, String)>,
+}
+
+/// A response body streamed from disk.
+#[derive(Debug)]
+pub struct ResponseFile {
+    pub file: std::fs::File,
+    /// Set when the stream runs under a grant that can end early.
+    pub(crate) guard: Option<MediaStreamGuard>,
+}
+
+/// What ends a media stream before its last byte.
+pub struct MediaStreamGuard {
+    pub(crate) lifetime: crate::forward_registry::ForwardLifetime,
+    pub(crate) deadline_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl std::fmt::Debug for MediaStreamGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaStreamGuard").finish_non_exhaustive()
+    }
 }
 
 impl V3Response {
@@ -456,8 +477,14 @@ impl<'a> V3DispatchContext<'a> {
                 "Process launch overrides are not allowed.",
             ));
         }
+        // A send or start from a remote client waits out a checkpoint revert.
+        let thread_lock = ThreadProcedureLock::new(method, &payload);
+        let _thread_guard = thread_lock.as_ref().map(ThreadProcedureLock::guard);
         if let Some(native) = self.native_supervisor {
-            if matches!(method, "startThread" | "sendThreadInput") {
+            if matches!(
+                method,
+                "startThread" | "sendThreadInput" | "ensureThreadRunning"
+            ) {
                 use crate::native_supervisor::sessions::ThreadCommandError;
                 return native.dispatch_thread_command(method, &payload).map_err(
                     |error| match error {
@@ -467,6 +494,11 @@ impl<'a> V3DispatchContext<'a> {
                         ThreadCommandError::LaunchFailed(msg) => {
                             V3Response::error(422, "thread_launch_failed", &msg)
                         }
+                        refused @ ThreadCommandError::ReadUnavailable => V3Response::error(
+                            422,
+                            "thread_read_unavailable",
+                            &refused.into_message(),
+                        ),
                         ThreadCommandError::Other(msg) => map_supervisor_reply_error(&msg),
                     },
                 );
@@ -493,31 +525,13 @@ impl<'a> V3DispatchContext<'a> {
         })
     }
 
-    /// Merge supplemental git summaries from desktop IPC cache and durable `GitStateCache`.
+    /// The host's git summaries of these threads, else the desktop window's.
     pub(crate) fn supplemental_git_summaries(&self, thread_ids: &[&str]) -> Value {
-        let mut merged = match self.durable.map(|d| d.git_summaries_for(thread_ids)) {
-            Some(Value::Object(map)) => map,
-            _ => serde_json::Map::new(),
-        };
-        if let Some(support) = self.service_support
-            && let Some(Value::Object(map)) = support.git_summaries_for(thread_ids)
-        {
-            merged.extend(map);
-        }
-        Value::Object(merged)
+        self.events.git_summaries_for(thread_ids)
     }
 
     pub(crate) fn ordered_git_summaries(&self, thread_ids: &[&str]) -> Value {
-        let mut merged = match self.durable.map(|d| d.git_summaries_in_order(thread_ids)) {
-            Some(Value::Object(map)) => map,
-            _ => serde_json::Map::new(),
-        };
-        if let Some(support) = self.service_support
-            && let Some(Value::Object(map)) = support.git_summaries_in_order(thread_ids)
-        {
-            merged.extend(map);
-        }
-        Value::Object(merged)
+        self.events.git_summaries_in_order(thread_ids)
     }
 
     /// Optional variant of [`Self::call_supervisor`] returning `None` when
@@ -565,17 +579,19 @@ fn map_supervisor_reply_error(msg: &str) -> V3Response {
     if msg == FILE_SAVE_CONFLICT_MESSAGE {
         return V3Response::error(409, "file_save_conflict", msg);
     }
-    for code in [
-        "git_admission_queue_full",
-        "git_admission_wait_timeout",
-        "git_admission_cancelled",
-        "host_resource_busy",
-        "host_resource_policy_unavailable",
+    // A host that will not start more work says so definitely; a client reads
+    // any 5xx as "may have happened".
+    for (status, code) in [
+        (503, "git_admission_queue_full"),
+        (503, "git_admission_wait_timeout"),
+        (503, "git_admission_cancelled"),
+        (429, "host_resource_busy"),
+        (429, "host_resource_policy_unavailable"),
     ] {
         if let Some(rest) = msg.strip_prefix(code)
             && rest.starts_with(':')
         {
-            return V3Response::error(503, code, msg);
+            return V3Response::error(status, code, msg);
         }
     }
     V3Response::error(502, "supervisor_bridge_error", msg)

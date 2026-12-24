@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use super::host::{arg, object, text};
 use super::*;
 use crate::db::HOME_PROJECT_ID;
+use crate::durable::thread_titles::UntitledThread;
 
 mod config;
 mod worktree;
@@ -226,7 +227,8 @@ impl AppControlsMcpServer {
         )
         .map_err(refused)?;
         let custom = arg(args, "title").trim();
-        let title = if custom.is_empty() {
+        let untitled = custom.is_empty();
+        let title = if untitled {
             derived_title(&statuses, &location, request.agent_kind, prompt, segments)
         } else {
             custom.to_owned()
@@ -272,6 +274,16 @@ impl AppControlsMcpServer {
             )
             .map_err(refused)?;
         self.publish_threads_changed(&[&id]);
+        if untitled && let Some(durable) = self.durable.as_ref().and_then(Weak::upgrade) {
+            durable.generate_thread_title(UntitledThread {
+                id: &id,
+                title: &title,
+                agent_kind: request.agent_kind,
+                location: &location,
+                prompt,
+                segments: &json!(segments),
+            });
+        }
 
         let mut launch = json!({
             "threadId": id,
@@ -321,7 +333,7 @@ impl AppControlsMcpServer {
 
     /// Removes the row of a thread that never started. A session may have
     /// opened before the prompt was refused.
-    fn discard_unstarted_thread(&self, id: &str, error: String) -> String {
+    pub(super) fn discard_unstarted_thread(&self, id: &str, error: String) -> String {
         let closed = self.call_supervisor("closeThread", json!({ "threadId": id }));
         match self.db.delete_thread(id, &self.events) {
             Ok(_) => {
@@ -406,10 +418,11 @@ fn derived_title(
     }
 }
 
-pub(super) fn specs() -> Vec<ToolSpec> {
+/// The composer's launch choices, as a tool argument.
+pub(super) fn composer_config_schema() -> Value {
     let boolean = || json!({ "type": "boolean" });
     let strings = || json!({ "type": "object" });
-    let config = json!({
+    json!({
         "type": "object",
         "additionalProperties": false,
         "required": ["model"],
@@ -436,7 +449,22 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             "executionEnvironment": strings(),
         },
         "description": "Composer launch config (model, effort, MCP/plugin overrides, etc.).",
-    });
+    })
+}
+
+pub(super) fn initial_size_schema() -> Value {
+    object(
+        &["cols", "rows"],
+        json!({
+            "cols": { "type": "integer", "minimum": 20, "maximum": 400 },
+            "rows": { "type": "integer", "minimum": 5, "maximum": 200 },
+        }),
+    )
+}
+
+pub(super) fn specs() -> Vec<ToolSpec> {
+    let boolean = || json!({ "type": "boolean" });
+    let config = composer_config_schema();
     let schema = object(
         &["projectId", "prompt"],
         json!({
@@ -447,13 +475,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             "agentInstanceId": text(),
             "config": config,
             "presentationMode": { "type": "string", "enum": ["gui", "terminal"] },
-            "initialSize": object(
-                &["cols", "rows"],
-                json!({
-                    "cols": { "type": "integer", "minimum": 20, "maximum": 400 },
-                    "rows": { "type": "integer", "minimum": 5, "maximum": 200 },
-                }),
-            ),
+            "initialSize": initial_size_schema(),
             "segments": { "type": "array", "items": { "type": "object" } },
             "workspaceId": text(),
             "prNumber": { "type": "integer", "minimum": 1 },

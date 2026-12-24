@@ -39,7 +39,7 @@ impl ThreadSessionService {
             };
             (handle, token)
         };
-        let result = handle.respond_server_request(&request_id, response);
+        let result = self.answer_request(thread_id, &handle, &request_id, response);
         if let Some(token) = token {
             self.inner
                 .finish_request(thread_id, &request_id, &token, result.is_ok());
@@ -123,7 +123,8 @@ impl ThreadSessionService {
                 (handle, built)
             };
 
-            let res = handle.respond_server_request(request_id, provider_response.clone());
+            let res =
+                self.answer_request(thread_id, &handle, request_id, provider_response.clone());
             self.inner
                 .finish_request(thread_id, request_id, request_token, res.is_ok());
             res?;

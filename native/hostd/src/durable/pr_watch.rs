@@ -291,7 +291,7 @@ impl DurableServices {
     }
 
     /// A source host or provider call, with the host's message on failure.
-    fn source_call(&self, method: &str, payload: Value) -> Result<Value, String> {
+    pub(super) fn source_call(&self, method: &str, payload: Value) -> Result<Value, String> {
         self.supervisor_request(method, payload)
             .map_err(|error| match error {
                 crate::supervisor_bridge::SupervisorBridgeError::Reply(message) => message,

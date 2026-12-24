@@ -1,7 +1,7 @@
 //! Qoder reports writes to its goal manager as edits to a file named "file".
 use super::*;
 
-pub(super) enum Change {
+enum Change {
     Set(String),
     Status(&'static str),
     View,
@@ -13,7 +13,7 @@ pub(super) struct Goals {
     item: Option<String>,
     objective: Option<String>,
     status: Option<&'static str>,
-    pub(super) pending: HashMap<String, Change>,
+    pending: HashMap<String, Change>,
 }
 
 fn tool_change(payload: &Value) -> Option<Change> {
@@ -44,7 +44,7 @@ fn tool_change(payload: &Value) -> Option<Change> {
 }
 
 impl Goals {
-    pub(super) fn map_tool(
+    fn map_tool(
         &mut self,
         update: &SessionUpdate,
         thread: &str,
@@ -79,7 +79,7 @@ impl Goals {
         true
     }
 
-    pub(super) fn command(&mut self, prompt: &str, thread: &str, sink: &dyn ProviderEventSink) {
+    fn command(&mut self, prompt: &str, thread: &str, sink: &dyn ProviderEventSink) {
         let mut parts = prompt.trim().splitn(2, char::is_whitespace);
         if parts.next() != Some("/goal") {
             return;
@@ -151,6 +151,30 @@ impl Goals {
     }
 }
 
+impl acp_profiles::UpdateReader for Goals {
+    fn read(
+        &mut self,
+        update: &SessionUpdate,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) -> bool {
+        self.map_tool(update, &mapper.thread_id, sink)
+    }
+
+    fn prompt_completed(
+        &mut self,
+        prompt: &str,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        self.command(prompt, &mapper.thread_id, sink);
+    }
+
+    fn turn_ended(&mut self, _mapper: &mut CanonicalTurnMapper, _sink: &dyn ProviderEventSink) {
+        self.pending.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,8 +191,8 @@ mod tests {
     fn goal_commands_reuse_the_item_until_clear() {
         let sink = Sink::default();
         let mut goals = Goals::default();
-        assert!(acp_profiles::goals("qoder").is_some());
-        assert!(acp_profiles::goals("acp").is_none());
+        assert!(acp_profiles::update_reader("qoder").is_some());
+        assert!(acp_profiles::update_reader("acp").is_none());
         for prompt in [
             "/goal set Ship it --turns 8",
             "/goal pause",

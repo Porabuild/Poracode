@@ -2,7 +2,7 @@ use super::session::{entries_at_depth, name, read_text_prefix};
 use super::{
     Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
     TerminalAttach, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
-    attach::TerminalAttachment, status::StatusRule, status::idle, status::working,
+    WslMcp, attach::TerminalAttachment, status::StatusRule, status::idle, status::working,
 };
 use crate::native_supervisor::pi_mcp::pi_mcp_launch;
 
@@ -14,11 +14,14 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: &[],
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Argument(&[]),
     composer: Composer {
         pause_ms: 150,
@@ -42,8 +45,8 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
 
 /// Transcripts live in `sessions/<cwd slug>/*.jsonl`.
 fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
-    let root = match scope.var("PI_CODING_AGENT_SESSION_DIR") {
-        Some(sessions) => Some(sessions.into()),
+    let root = match scope.path_var("PI_CODING_AGENT_SESSION_DIR") {
+        Some(sessions) => Some(sessions),
         None => scope
             .dir("PI_CODING_AGENT_DIR", ".pi/agent")
             .map(|agent| agent.join("sessions")),
@@ -72,9 +75,11 @@ fn attach(launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
 const STATUS: &[StatusRule] = &[
     idle("pi-aborted", 40, r"(?i)\b(?:aborted|cancelled)\b"),
     idle("pi-error", 30, r"(?i)\b(?:error|failed)\b"),
+    // Above `pi-error`: tool output says "failed" while the footer still
+    // offers to abort.
     working(
         "pi-working",
-        20,
+        35,
         r"(?i)esc\s+to\s+(?:abort|cancel)|ctrl-c\s+to\s+(?:abort|cancel)",
     ),
     idle(

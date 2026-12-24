@@ -4,6 +4,14 @@
 //! native helpers it was configured with (`helpers`), and serves loopback
 //! operational HTTP endpoints (`http`).
 
+// Before every module: this `eprintln!` stands in for the standard one in all
+// of them, so each diagnostic also reaches the host's log file.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        $crate::diagnostics::report(::std::format_args!($($arg)*))
+    };
+}
+
 mod agent_profiles;
 pub mod allocator;
 pub mod app_controls;
@@ -22,7 +30,9 @@ pub mod dev_servers;
 pub mod device_hub;
 pub mod device_launch;
 pub mod device_preview;
+pub mod diagnostics;
 pub mod durable;
+mod event_size;
 pub mod events;
 mod experiment_guard;
 pub mod forward_auth;
@@ -53,6 +63,7 @@ pub mod managed_static;
 pub mod managed_supervisor;
 pub mod managed_tls;
 pub mod managed_upload;
+mod mcp_app_sandbox;
 pub mod mcp_private_temp;
 pub mod mdns;
 pub mod native_supervisor;
@@ -61,6 +72,7 @@ mod packaged_assets;
 mod portable_path;
 pub mod profile_service;
 pub mod project_commands;
+mod project_icons;
 pub mod promotion;
 pub mod provider_registry;
 pub mod provider_store;
@@ -72,6 +84,7 @@ pub mod relay_client;
 mod remote_audit;
 pub mod remote_http_bridge;
 pub mod remote_profile;
+mod remote_trust;
 mod removals;
 pub mod runtime_download;
 pub mod scrollback;
@@ -86,6 +99,8 @@ pub mod supervisor_bridge;
 pub mod thread_notifications;
 pub mod upgrade_backup;
 pub mod usage_http;
+mod utility_generation;
+pub mod web_app_launch;
 #[cfg(windows)]
 mod windows_file;
 pub mod windows_path;

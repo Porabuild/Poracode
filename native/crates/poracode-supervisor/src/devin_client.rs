@@ -183,7 +183,7 @@ pub enum DevinEvent {
     TurnCompleted(Box<DevinTurnCompletion>),
     /// A JSON-RPC error that ended the prompt.
     Error(Box<DevinStreamError>),
-    /// An agent-initiated request, answered `-32601`.
+    /// An agent-initiated request, already answered.
     ServerRequest {
         /// JSON-RPC id to answer.
         id: Value,
@@ -290,11 +290,27 @@ impl From<io::Error> for DevinClientError {
     }
 }
 
+/// A served request this client refuses to answer with a result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevinRequestError {
+    /// JSON-RPC error code.
+    pub code: i64,
+    /// What the agent is told.
+    pub message: String,
+}
+
+/// Answers a request the agent makes of this client; `None` for a method it
+/// does not serve.
+pub type DevinRequestHandler =
+    Box<dyn FnMut(&str, &Value) -> Option<Result<Value, DevinRequestError>> + Send>;
+
 /// A blocking Devin JSONL client over a [`Read`]/[`Write`] pair.
 pub struct DevinClient<R, W> {
     reader: BufReader<R>,
     writer: W,
     next_id: u64,
+    request_handler: Option<DevinRequestHandler>,
+    capability_meta: Option<Value>,
     oob_waiters: crate::json_lines::OobResponseWaiters,
 }
 
@@ -305,6 +321,8 @@ impl<R: Read, W: Write> DevinClient<R, W> {
             reader: BufReader::new(reader),
             writer,
             next_id: 1,
+            request_handler: None,
+            capability_meta: None,
             oob_waiters: Default::default(),
         }
     }
@@ -314,12 +332,25 @@ impl<R: Read, W: Write> DevinClient<R, W> {
         std::sync::Arc::clone(&self.oob_waiters)
     }
 
+    /// Serve the agent's own requests; without this every one is refused.
+    pub fn set_request_handler(&mut self, handler: DevinRequestHandler) {
+        self.request_handler = Some(handler);
+    }
+
+    /// Vendor capabilities to advertise in `clientCapabilities._meta`; set
+    /// before [`Self::initialize`], and only for what the handler serves.
+    pub fn set_capability_meta(&mut self, meta: Value) {
+        self.capability_meta = Some(meta);
+    }
+
     /// The writer side, for tests and diagnostics.
     pub fn writer(&self) -> &W {
         &self.writer
     }
 
     /// Run the ACP handshake, advertising no filesystem or terminal support.
+    /// Devin sends sub-agent metadata and streaming message ids only to a
+    /// client that asks for them, so those vendor flags are advertised.
     pub fn initialize(
         &mut self,
         client_name: &str,
@@ -328,14 +359,28 @@ impl<R: Read, W: Write> DevinClient<R, W> {
         if client_name.trim().is_empty() || client_version.trim().is_empty() {
             return Err(invalid("Devin client name and version must not be empty"));
         }
+        let mut capabilities = json!({
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false,
+            "_meta": {
+                "cognition.ai/subagentSupport": true,
+                "cognition.ai/partialContent": true,
+                "cognition.ai/messageGrouping": true
+            }
+        });
+        for (key, value) in self
+            .capability_meta
+            .iter()
+            .filter_map(Value::as_object)
+            .flatten()
+        {
+            capabilities["_meta"][key] = value.clone();
+        }
         let result = self.request(
             "initialize",
             json!({
                 "protocolVersion": DEVIN_PROTOCOL_VERSION,
-                "clientCapabilities": {
-                    "fs": { "readTextFile": false, "writeTextFile": false },
-                    "terminal": false
-                },
+                "clientCapabilities": capabilities,
                 "clientInfo": { "name": client_name, "version": client_version }
             }),
         )?;
@@ -537,7 +582,7 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                     method: request_method,
                     params: request_params,
                 } => {
-                    self.answer_agent_request(&request_id, request_method)?;
+                    self.answer_agent_request(&request_id, request_method, &request_params)?;
                     on_event(&DevinEvent::ServerRequest {
                         id: request_id,
                         method: request_method.to_owned(),
@@ -626,6 +671,77 @@ impl<R: Read, W: Write> DevinClient<R, W> {
         }
     }
 
+    /// Whether a whole line is waiting that [`Self::pump_idle`] can handle
+    /// without reading from the transport.
+    pub fn has_buffered_input(&self) -> bool {
+        self.reader.buffer().contains(&b'\n')
+    }
+
+    /// Handle one line the agent sent while no prompt was in flight: a session
+    /// update, one of its own requests, or the answer to a request written
+    /// outside this client. Call it once there is something to read. False once
+    /// the agent has closed the stream.
+    pub fn pump_idle(
+        &mut self,
+        session_id: &str,
+        on_event: &mut dyn FnMut(&DevinEvent),
+    ) -> Result<bool, DevinClientError> {
+        use crate::json_lines::ObjectLine;
+        let line = crate::json_lines::read_object_line(&mut self.reader, |line, message| {
+            DevinClientError::MalformedJson { line, message }
+        })?;
+        match line {
+            ObjectLine::Object(raw) => {
+                match classify_frame(&raw)? {
+                    DevinFrame::Response { id, result, error } => {
+                        self.deliver_oob(id, result, error);
+                    }
+                    frame => self.handle_frame(frame, &raw, session_id, on_event)?,
+                }
+                Ok(true)
+            }
+            ObjectLine::Skipped => Ok(true),
+            ObjectLine::Closed => Ok(false),
+        }
+    }
+
+    /// A message from the agent that is not a response.
+    fn handle_frame(
+        &mut self,
+        frame: DevinFrame<'_>,
+        raw: &Value,
+        session_id: &str,
+        on_event: &mut dyn FnMut(&DevinEvent),
+    ) -> Result<(), DevinClientError> {
+        match frame {
+            DevinFrame::Notification { method, params } => {
+                if method == "session/update" {
+                    if belongs_to_session(&params, session_id) {
+                        for event in parse_session_update(&params)? {
+                            on_event(&event);
+                        }
+                    }
+                } else {
+                    on_event(&DevinEvent::Notification {
+                        method: method.to_owned(),
+                        params,
+                    });
+                }
+            }
+            DevinFrame::ServerRequest { id, method, params } => {
+                self.answer_agent_request(&id, method, &params)?;
+                on_event(&DevinEvent::ServerRequest {
+                    id,
+                    method: method.to_owned(),
+                    params,
+                    raw: raw.clone(),
+                });
+            }
+            DevinFrame::Response { .. } | DevinFrame::Unknown => {}
+        }
+        Ok(())
+    }
+
     /// Reads until the prompt `request_id` is answered: the inner result is
     /// the response's `result` or `error` member.
     fn await_prompt(
@@ -656,31 +772,7 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                         .map(Ok)
                         .ok_or_else(|| invalid("session/prompt response carries no result"));
                 }
-                DevinFrame::Notification { method, params } => {
-                    if method == "session/update" {
-                        if !belongs_to_session(&params, session_id) {
-                            continue;
-                        }
-                        for event in parse_session_update(&params)? {
-                            on_event(&event);
-                        }
-                        continue;
-                    }
-                    on_event(&DevinEvent::Notification {
-                        method: method.to_owned(),
-                        params,
-                    });
-                }
-                DevinFrame::ServerRequest { id, method, params } => {
-                    self.answer_agent_request(&id, method)?;
-                    on_event(&DevinEvent::ServerRequest {
-                        id,
-                        method: method.to_owned(),
-                        params,
-                        raw: raw.clone(),
-                    });
-                }
-                DevinFrame::Unknown => {}
+                frame => self.handle_frame(frame, &raw, session_id, on_event)?,
             }
         }
     }
@@ -742,21 +834,36 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                 DevinFrame::ServerRequest {
                     id: request_id,
                     method: request_method,
-                    ..
+                    params,
                 } => {
-                    self.answer_agent_request(&request_id, request_method)?;
+                    self.answer_agent_request(&request_id, request_method, &params)?;
                 }
                 DevinFrame::Notification { .. } | DevinFrame::Unknown => {}
             }
         }
     }
 
-    fn answer_agent_request(&mut self, id: &Value, method: &str) -> Result<(), DevinClientError> {
-        self.send_message(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": { "code": -32601, "message": format!("Unknown method: {method}") }
-        }))
+    fn answer_agent_request(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: &Value,
+    ) -> Result<(), DevinClientError> {
+        let handler = self.request_handler.as_mut();
+        let message = match handler.and_then(|handler| handler(method, params)) {
+            Some(Ok(result)) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Some(Err(error)) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": error.code, "message": error.message }
+            }),
+            None => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("Unknown method: {method}") }
+            }),
+        };
+        self.send_message(&message)
     }
 
     fn read_message(&mut self) -> Result<Value, DevinClientError> {
@@ -1052,6 +1159,27 @@ mod tests {
         DevinClient::new(Cursor::new(input), Vec::new())
     }
 
+    #[test]
+    fn a_served_agent_request_is_answered_with_its_result() {
+        let mut client = scripted(&[
+            json!({"jsonrpc":"2.0","id":7,"method":"session/request_permission",
+                "params":{"sessionId":"session-1"}}),
+            json!({"jsonrpc":"2.0","id":8,"method":"fs/read_text_file","params":{}}),
+            response(1, json!({"stopReason":"end_turn"})),
+        ]);
+        client.set_request_handler(Box::new(|method, params| {
+            (method == "session/request_permission")
+                .then(|| Ok(json!({ "asked": params["sessionId"] })))
+        }));
+        client
+            .send_prompt("session-1", "hello", &mut |_| {})
+            .expect("prompt");
+        let written = written_messages(client.writer());
+        assert_eq!(written[1]["id"], 7);
+        assert_eq!(written[1]["result"], json!({"asked":"session-1"}));
+        assert_eq!(written[2]["error"]["code"], -32601);
+    }
+
     fn client_with_raw_input(input: &str) -> DevinClient<Cursor<Vec<u8>>, Vec<u8>> {
         DevinClient::new(Cursor::new(input.as_bytes().to_vec()), Vec::new())
     }
@@ -1114,6 +1242,14 @@ mod tests {
             messages[0]["params"]["clientCapabilities"]["terminal"],
             json!(false)
         );
+        for flag in ["subagentSupport", "partialContent", "messageGrouping"] {
+            assert_eq!(
+                messages[0]["params"]["clientCapabilities"]["_meta"]
+                    [format!("cognition.ai/{flag}")],
+                json!(true),
+                "{flag}"
+            );
+        }
     }
 
     #[test]

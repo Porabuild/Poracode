@@ -62,7 +62,9 @@ import {
 // v95 refreshes login commands and versions parsed with trailing punctuation.
 // v96 restores Devin Fusion/SWE collapsed modelFamilies descriptors and SWE sub-provider grouping.
 // v97 refreshes native launches, Qwen Preview models and Grok SDK runtime detection.
-export const STATUS_CACHE_VERSION = 97;
+// v98 re-probes Claude so it offers the read-only one-shot workspace again, which
+// review guide writers need.
+export const STATUS_CACHE_VERSION = 98;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {

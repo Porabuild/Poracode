@@ -1,6 +1,7 @@
 //! Copying finished turns into project memory.
 
 use super::*;
+use crate::host_memory::{MemoryRole, MemorySettings, repo_key_of};
 
 impl DurableServices {
     /// Run one bounded memory capture pass enforcing B4 limits:
@@ -25,7 +26,6 @@ impl DurableServices {
                 .0
             }
         };
-        let memory_cfg = shared_settings.get("memory").unwrap_or(&Value::Null);
         let enabled = memory_capture_enabled(&shared_settings);
         let activating = {
             let mut st = lock_unpoisoned(&self.memory_state);
@@ -51,8 +51,7 @@ impl DurableServices {
         }
 
         let mut stats = MemoryCaptureStats::default();
-        let spool_on_delete =
-            crate::host_memory::MemorySettings::from_shared(&shared_settings).spool_on_delete;
+        let memory = MemorySettings::from_shared(&shared_settings);
 
         // Drain bounded spool rows first (at most 25 rows returned by writer).
         let spool = self
@@ -64,19 +63,16 @@ impl DurableServices {
                 let Some(spool_id) = item.get("id").and_then(Value::as_str) else {
                     continue;
                 };
-                if spool_on_delete {
+                if self.shutdown.is_triggered() {
+                    break;
+                }
+                if memory.spool_on_delete {
                     let text = item.get("text").and_then(Value::as_str).unwrap_or("");
-                    let analyzed = self
-                        .db
-                        .execute_op(
-                            "analyze_memory_observations",
-                            &json!({ "kind": "user", "text": text }),
-                        )
-                        .map_err(|e| e.message)?;
-                    let obs = analyzed
-                        .get("observations")
-                        .cloned()
-                        .unwrap_or_else(|| json!([]));
+                    let project = item.get("projectId").and_then(Value::as_str);
+                    // The chat is gone, so a failed model run settles for the rules.
+                    let Some(obs) = self.observe(&shared_settings, project, text, false)? else {
+                        break;
+                    };
                     let captured = self
                         .db
                         .execute_op(
@@ -86,7 +82,7 @@ impl DurableServices {
                                 "spoolId": spool_id,
                                 "threadId": item.get("threadId").cloned().unwrap_or(Value::Null),
                                 "projectId": item.get("projectId").cloned().unwrap_or(Value::Null),
-                                "repoKey": Value::Null,
+                                "repoKey": repo_key_of(&self.db, item),
                                 "now": format_iso_ms(now_ms_val),
                                 "observations": obs,
                             }),
@@ -103,15 +99,12 @@ impl DurableServices {
             }
         }
 
-        let settle_ms = memory_cfg
-            .get("settleSeconds")
-            .and_then(Value::as_i64)
-            .map(|s| s.saturating_mul(1000))
-            .unwrap_or(DEFAULT_MEMORY_SETTLE_MS);
+        let settle_ms = memory.settle_ms();
         let mut remaining_rows = MEMORY_CAPTURE_MAX_ROWS_PER_PASS;
         let mut remaining_bytes = MEMORY_CAPTURE_MAX_BYTES_PER_PASS;
         let mut after = String::new();
-        let max_batch = 25usize;
+        // Each capture can cost a model run.
+        let max_batch = 5usize;
 
         while stats.captured < max_batch && remaining_rows > 0 && remaining_bytes > 0 {
             if self.shutdown.is_triggered() {
@@ -172,17 +165,20 @@ impl DurableServices {
                     .map_err(|e| e.message)?;
                 continue;
             }
-            let analyzed = self
-                .db
-                .execute_op(
-                    "analyze_memory_observations",
-                    &json!({ "kind": "user", "text": text }),
-                )
-                .map_err(|e| e.message)?;
-            let obs = analyzed
-                .get("observations")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
+            let project = Some(project_id).filter(|id| !id.is_empty());
+            let observed = self.observe(&shared_settings, project, text, true);
+            // The model can take minutes; Memory may be off or the host leaving.
+            if self.shutdown.is_triggered() || !self.memory_still_learning()? {
+                break;
+            }
+            let obs = match observed {
+                Ok(Some(obs)) => obs,
+                Ok(None) => break,
+                Err(_) => {
+                    self.postpone_memory_capture(thread_id, expected_cursor, now_ms_val)?;
+                    continue;
+                }
+            };
             match self.db.execute_op(
                 "capture_memory",
                 &json!({
@@ -192,7 +188,7 @@ impl DurableServices {
                     "observations": obs,
                     "threadId": thread_id,
                     "projectId": project_id,
-                    "repoKey": Value::Null,
+                    "repoKey": repo_key_of(&self.db, &slice),
                     "now": updated_at,
                 }),
             ) {
@@ -201,26 +197,89 @@ impl DurableServices {
                 }
                 Ok(_) => {}
                 Err(_) => {
-                    self.db
-                        .execute_op(
-                            "set_memory_thread_state",
-                            &json!({
-                                "threadId": thread_id,
-                                "expectedCursor": expected_cursor,
-                                "updatedAt": updated_at,
-                                "nextAttemptAt": format_iso_ms(now_ms_val.saturating_add(MEMORY_RETRY_BACKOFF_MS)),
-                            }),
-                        )
-                        .map_err(|e| e.message)?;
+                    self.postpone_memory_capture(thread_id, expected_cursor, now_ms_val)?;
                 }
             }
         }
         Ok(stats)
     }
+
+    /// What a captured text teaches: the capture model's reading when the text
+    /// is worth asking about, else the explicit rules in it. An unreadable
+    /// answer falls back to the rules; a failed run does too unless a later
+    /// pass can ask again. `None` means Memory stopped learning meanwhile.
+    fn observe(
+        &self,
+        settings: &Value,
+        project_id: Option<&str>,
+        text: &str,
+        can_retry: bool,
+    ) -> Result<Option<Value>, String> {
+        let analyze = |kind: &str, text: &str| {
+            self.db
+                .execute_op(
+                    "analyze_memory_observations",
+                    &json!({ "kind": kind, "text": text }),
+                )
+                .map_err(|e| e.message)
+        };
+        let mut rules = analyze("user", text)?;
+        if rules["shouldCallModel"] != true {
+            return Ok(Some(rules["observations"].take()));
+        }
+        let answer = self.complete_memory_prompt(
+            settings,
+            project_id,
+            MemoryRole::Capture,
+            &format!("{}\n\n{text}", super::memory_model::EXTRACT_PROMPT),
+        );
+        if self.shutdown.is_triggered() || !self.memory_still_learning()? {
+            return Ok(None);
+        }
+        let observations = match answer {
+            Ok(raw) => {
+                let mut parsed = analyze("model", &raw)?;
+                if parsed["valid"] == true {
+                    parsed["observations"].take()
+                } else {
+                    eprintln!("poracode-hostd: the memory capture answer was not readable");
+                    rules["observations"].take()
+                }
+            }
+            Err(error) if can_retry => return Err(error),
+            Err(_) => rules["observations"].take(),
+        };
+        Ok(Some(observations))
+    }
+
+    fn memory_still_learning(&self) -> Result<bool, String> {
+        Ok(memory_capture_enabled(&self.memory_shared_settings()?))
+    }
+
+    /// Leave a thread's turns unread until the backoff passes.
+    fn postpone_memory_capture(
+        &self,
+        thread_id: &str,
+        cursor: i64,
+        now_ms_val: u64,
+    ) -> Result<(), String> {
+        self.db
+            .execute_op(
+                "set_memory_thread_state",
+                &json!({
+                    "threadId": thread_id,
+                    "expectedCursor": cursor,
+                    "updatedAt": format_iso_ms(now_ms_val),
+                    "nextAttemptAt": format_iso_ms(now_ms_val.saturating_add(MEMORY_RETRY_BACKOFF_MS)),
+                }),
+            )
+            .map(|_| ())
+            .map_err(|e| e.message)
+    }
 }
 
 pub(super) fn memory_capture_enabled(settings: &Value) -> bool {
-    let memory = crate::host_memory::MemorySettings::from_shared(settings);
+    let memory = MemorySettings::from_shared(settings);
     memory.enabled && memory.learning
 }
 
@@ -241,8 +300,11 @@ pub(super) fn spawn_memory_capture_loop(
                 let legacy = settings.is_none();
                 let enabled = settings.as_ref().is_some_and(memory_capture_enabled);
                 if legacy || enabled {
-                    if let Err(error) = svc.run_memory_capture_pass(now_ms()) {
-                        eprintln!("poracode-hostd: memory capture stopped early: {error}");
+                    match svc.run_memory_capture_pass(now_ms()) {
+                        Ok(_) => svc.run_scheduled_dream(now_ms()),
+                        Err(error) => {
+                            eprintln!("poracode-hostd: memory capture stopped early: {error}");
+                        }
                     }
                 } else {
                     // Re-enabling must start a fresh admission boundary.

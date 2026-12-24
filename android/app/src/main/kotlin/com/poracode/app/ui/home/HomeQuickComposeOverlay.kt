@@ -210,7 +210,7 @@ internal fun HomeQuickComposeOverlay(
         }
         configuration = selectedAgent?.let {
             val runtimeConfig = base.copy(runtimeVariant = runtimeVariant)
-            HomeQuickComposeCatalog(it, effectiveMode, runtimeConfig, userHiddenModels, showAllPermissionModes).normalize(runtimeConfig)
+            HomeQuickComposeCatalog(it, effectiveMode, runtimeConfig, userHiddenModels, showAllPermissionModes).withDefaults(runtimeConfig)
         } ?: base
         configurationSelectionKey = key
     }

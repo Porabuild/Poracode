@@ -337,7 +337,8 @@ async fn exchange(
         status,
         content_type,
         body: bytes,
-        file: spool.map(std::sync::Arc::new),
+        file: spool
+            .map(|file| std::sync::Arc::new(crate::http_v3::ResponseFile { file, guard: None })),
         content_length: Some(head_length.unwrap_or(length)),
         cache_control,
         headers: out_headers,
@@ -741,7 +742,9 @@ mod tests {
         response
             .file
             .expect("spool")
-            .as_ref()
+            .file
+            .try_clone()
+            .expect("spool handle")
             .read_to_end(&mut bytes)
             .expect("read spool");
         assert_eq!(bytes.len(), MEMORY_LIMIT + 1);

@@ -22,10 +22,24 @@ use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, build_context_size_capabilities, capitalize_segment,
     make_model_option, sort_efforts_canonical,
 };
+use crate::native_supervisor::detection::providers::{InstalledExecutable, ManagedInstall};
 
 const OPENCODE_PREFERRED_DEFAULT_EFFORT: &str = "max";
 const OPENCODE_MIN_VERSION: (u32, u32, u32) = (2, 4, 1);
+/// The app's shared `provider.versionUnsupported` message.
+const UNSUPPORTED_VERSION: &str =
+    "The installed provider version is unsupported. Update it in provider settings.";
 
+/// Where the host's installer puts the CLI, under the user's home. The package
+/// names its binary `opencode.exe` on every platform.
+const MANAGED_BINARY: &str = ".opencode2/node_modules/@opencode/cli/bin/opencode.exe";
+
+pub(crate) const INSTALL: ManagedInstall = ManagedInstall {
+    resolve: install,
+    wsl_home: &[MANAGED_BINARY],
+};
+
+/// A stable release of the protocol major the host speaks.
 fn supported_version(version: &str) -> bool {
     version.split('.').count() == 3
         && version.bytes().all(|c| c.is_ascii_digit() || c == b'.')
@@ -33,19 +47,19 @@ fn supported_version(version: &str) -> bool {
             .is_some_and(|v| v.0 == OPENCODE_MIN_VERSION.0 && v >= OPENCODE_MIN_VERSION)
 }
 
-fn managed_opencode_binary() -> Option<PathBuf> {
-    managed_binary_at(&user_home_dir()?)
+fn install(custom_dirs: Option<&[PathBuf]>) -> Option<InstalledExecutable> {
+    let (path, version) = resolve_opencode_binary(custom_dirs)?;
+    let refusal = version
+        .as_deref()
+        .filter(|version| !supported_version(version))
+        .map(|_| UNSUPPORTED_VERSION);
+    Some(InstalledExecutable { path, refusal })
 }
 
-fn managed_binary_at(home: &Path) -> Option<PathBuf> {
-    let candidate = home
-        .join(".opencode2")
-        .join("node_modules")
-        .join("@opencode")
-        .join("cli")
-        .join("bin")
-        .join("opencode.exe");
-    // @opencode/cli's postinstall targets the package bin entry on every OS.
+fn managed_opencode_binary(home: &Path) -> Option<PathBuf> {
+    let candidate = MANAGED_BINARY
+        .split('/')
+        .fold(home.to_path_buf(), |path, part| path.join(part));
     if candidate.is_file() {
         return Some(candidate);
     }
@@ -53,34 +67,41 @@ fn managed_binary_at(home: &Path) -> Option<PathBuf> {
     (!cfg!(windows) && previous.is_file()).then_some(previous)
 }
 
+/// The executable `path` stands for. OpenCode 2.0 left `opencode2` behind as a
+/// stub that prints a rename notice and exits; the real executable sits beside
+/// it or inside its package.
+fn usable_binary(path: PathBuf) -> Option<PathBuf> {
+    let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    if is_opencode_1_package_path(&path) || is_opencode_1_package_path(&target) {
+        return None;
+    }
+    let is_stub = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            ["opencode2.cjs", "opencode2.cmd", "opencode2.ps1"]
+                .iter()
+                .any(|stub| name.eq_ignore_ascii_case(stub))
+        });
+    if !is_stub {
+        return Some(path);
+    }
+    let directory = path.parent()?;
+    let beside = directory.join("opencode.exe");
+    if beside.is_file() {
+        return Some(beside);
+    }
+    // A link names the stub inside its package, a Windows shim sits beside it.
+    [directory, target.parent()?].iter().find_map(|root| {
+        let packaged = root.join("node_modules/@opencode/cli/bin/opencode.exe");
+        let sibling = root.join("opencode.exe");
+        [sibling, packaged].into_iter().find(|path| path.is_file())
+    })
+}
+
 fn is_opencode_1_package_path(path: &Path) -> bool {
     let norm = path.to_string_lossy().replace('\\', "/");
     norm.contains("/opencode-ai/") && !norm.contains("/@opencode/")
-}
-
-fn usable_binary(path: &Path) -> Option<PathBuf> {
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    if is_opencode_1_package_path(path) || is_opencode_1_package_path(&target) {
-        return None;
-    }
-    // Older npm installs leave a rename notice as the opencode2 entry point.
-    if matches!(
-        target.file_name()?.to_str(),
-        Some("opencode2.cjs" | "opencode2.cmd" | "opencode2.ps1")
-    ) {
-        let dir = target.parent()?;
-        return [
-            dir.join("opencode.exe"),
-            dir.join("node_modules")
-                .join("@opencode")
-                .join("cli")
-                .join("bin")
-                .join("opencode.exe"),
-        ]
-        .into_iter()
-        .find(|candidate| candidate.is_file());
-    }
-    Some(path.to_owned())
 }
 
 fn is_loopback_base_url(url_str: &str) -> bool {
@@ -99,22 +120,21 @@ fn is_loopback_base_url(url_str: &str) -> bool {
 pub fn resolve_opencode_binary(
     custom_dirs: Option<&[PathBuf]>,
 ) -> Option<(PathBuf, Option<String>)> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if custom_dirs.is_none()
-        && let Some(managed) = managed_opencode_binary()
-    {
-        candidates.push(managed);
-    }
-    if let Some(bin) = resolve_binary_with_search("opencode", custom_dirs) {
-        candidates.push(bin);
-    }
-    if let Some(bin2) = resolve_binary_with_search("opencode2", custom_dirs) {
-        candidates.push(bin2);
-    }
+    let managed = user_home_dir()
+        .filter(|_| custom_dirs.is_none())
+        .and_then(|home| managed_opencode_binary(&home));
+    let candidates = [
+        managed,
+        resolve_binary_with_search("opencode", custom_dirs),
+        resolve_binary_with_search("opencode2", custom_dirs),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(usable_binary);
 
     let empty_env = BTreeMap::new();
     let mut fallback: Option<(PathBuf, Option<String>)> = None;
-    for candidate in candidates.iter().filter_map(|path| usable_binary(path)) {
+    for candidate in candidates {
         let ver = read_binary_version_bounded(
             &candidate,
             &["--version"],
@@ -393,10 +413,18 @@ impl OpenCodeApi {
         if !is_loopback_base_url(base) {
             return None;
         }
-        let home = user_home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .to_string_lossy()
-            .into_owned();
+        // The directory is named to the server, which may run in a distribution.
+        let home = match crate::native_supervisor::detection::probe_scope::current() {
+            Some(distro) => distro
+                .env
+                .get("HOME")
+                .cloned()
+                .unwrap_or_else(|| "/".to_owned()),
+            None => user_home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .to_string_lossy()
+                .into_owned(),
+        };
         Some(Self {
             base: base.to_owned(),
             authorization: format!("Basic {}", STANDARD.encode(format!("opencode:{password}"))),
@@ -708,30 +736,10 @@ pub fn probe_opencode(
 
     let mut auth_state = None;
     let mut provider_metadata = None;
-    let mut resolved_bin_str = None;
-    let mut resolved_ver = None;
+    let usable = bin.and_then(|path| usable_binary(path.to_owned()));
+    let effective_bin = usable.as_deref();
 
-    let preferred = if instance_env.is_none() {
-        resolve_opencode_binary(None)
-    } else {
-        None
-    };
-    let fallback_bin = bin.and_then(usable_binary);
-    let effective_bin = preferred
-        .as_ref()
-        .map(|(p, _)| p.as_path())
-        .or(fallback_bin.as_deref());
-    if let Some((p, v)) = preferred.as_ref() {
-        resolved_bin_str = Some(p.to_string_lossy().into_owned());
-        resolved_ver = v.clone();
-    } else if let Some(path) = effective_bin.filter(|path| Some(*path) != bin) {
-        resolved_bin_str = Some(path.to_string_lossy().into_owned());
-        resolved_ver =
-            read_binary_version_bounded(path, &["--version"], &env, Duration::from_secs(5));
-    }
-
-    let version_for_check = resolved_ver.as_deref().or(version);
-    let can_probe_v2 = version_for_check.is_none_or(supported_version);
+    let can_probe_v2 = version.is_none_or(supported_version);
 
     if let Some(exe) = effective_bin {
         if can_probe_v2
@@ -778,8 +786,6 @@ pub fn probe_opencode(
         .or_else(|| Some("opencode auth login".to_owned()));
 
     ProviderStatusOverlay {
-        executable_path: resolved_bin_str,
-        version: resolved_ver,
         auth_state,
         login_command: login_cmd,
         provider_metadata,
@@ -806,31 +812,21 @@ mod tests {
     }
 
     #[test]
-    fn managed_package_bin_matches_the_installer_on_every_platform() {
-        let home = tempfile::tempdir().unwrap();
-        let bin = home
-            .path()
-            .join(".opencode2/node_modules/@opencode/cli/bin");
-        fs::create_dir_all(&bin).unwrap();
-        let exe = bin.join("opencode.exe");
-        fs::write(&exe, []).unwrap();
-        assert_eq!(managed_binary_at(home.path()), Some(exe));
-    }
-
-    #[test]
     fn migration_notice_is_never_used_as_a_runtime() {
         let dir = tempfile::tempdir().unwrap();
         let stub = dir.path().join("opencode2.cmd");
         fs::write(&stub, "migration notice").unwrap();
-        assert!(usable_binary(&stub).is_none());
+        assert!(usable_binary(stub.clone()).is_none());
         let bin = dir.path().join("node_modules/@opencode/cli/bin");
         fs::create_dir_all(&bin).unwrap();
         let cli = bin.join("opencode.exe");
         fs::write(&cli, []).unwrap();
-        assert_eq!(usable_binary(&stub), Some(fs::canonicalize(&cli).unwrap()));
+        let found = |path: PathBuf| usable_binary(path).map(|p| fs::canonicalize(p).unwrap());
+        let cli = fs::canonicalize(cli).unwrap();
+        assert_eq!(found(stub), Some(cli.clone()));
         let alias = bin.join("opencode2.cjs");
         fs::write(&alias, []).unwrap();
-        assert_eq!(usable_binary(&alias), Some(fs::canonicalize(cli).unwrap()));
+        assert_eq!(found(alias), Some(cli));
     }
 
     #[test]
@@ -901,5 +897,75 @@ mod tests {
         let agents = vec![json!({ "id": "build", "mode": "primary", "hidden": false })];
         let (caps, _, _) = available_opencode_catalog(&[], &[], &[], None, &agents);
         assert_eq!(caps.modes, Some(vec!["agent".to_owned()]));
+    }
+
+    /// A CLI that answers `--version`, where one is needed.
+    fn fake_cli(path: &Path, version: &str) {
+        #[cfg(windows)]
+        fs::write(path, format!("@echo off\r\necho {version}\r\n")).expect("fake CLI");
+        #[cfg(unix)]
+        crate::test_script::write_executable(path, &format!("#!/bin/sh\necho {version}\n"));
+    }
+
+    const SHIM: &str = if cfg!(windows) { ".cmd" } else { "" };
+
+    #[test]
+    fn the_managed_install_has_the_packages_binary_name_everywhere() {
+        let home = tempfile::tempdir().expect("home");
+        let bin = home
+            .path()
+            .join(".opencode2/node_modules/@opencode/cli/bin");
+        fs::create_dir_all(&bin).expect("package");
+        fs::write(bin.join("opencode.exe"), "binary").expect("binary");
+        assert_eq!(
+            managed_opencode_binary(home.path()),
+            Some(
+                home.path()
+                    .join(".opencode2")
+                    .join("node_modules")
+                    .join("@opencode")
+                    .join("cli")
+                    .join("bin")
+                    .join("opencode.exe")
+            )
+        );
+    }
+
+    #[test]
+    fn the_rename_stub_resolves_to_the_packaged_executable() {
+        let dir = tempfile::tempdir().expect("dir");
+        let bin = dir.path().join("node_modules/@opencode/cli/bin");
+        fs::create_dir_all(&bin).expect("package");
+        fs::write(bin.join("opencode.exe"), "binary").expect("binary");
+        #[cfg(windows)]
+        fs::write(dir.path().join("opencode2.cmd"), "@exit /b 1\r\n").expect("stub");
+        #[cfg(unix)]
+        {
+            let stub = dir.path().join("opencode2.cjs");
+            crate::test_script::write_executable(&stub, "#!/bin/sh\nexit 1\n");
+            std::os::unix::fs::symlink(&stub, dir.path().join("opencode2")).expect("alias");
+        }
+        let (found, _) =
+            resolve_opencode_binary(Some(&[dir.path().to_path_buf()])).expect("resolved");
+        assert_eq!(
+            found,
+            dir.path()
+                .join("node_modules/@opencode/cli/bin/opencode.exe")
+        );
+    }
+
+    #[test]
+    fn an_old_cli_is_reported_but_never_launched() {
+        let old = tempfile::tempdir().expect("old");
+        fake_cli(&old.path().join(format!("opencode{SHIM}")), "1.14.30");
+        let found = (INSTALL.resolve)(Some(&[old.path().to_path_buf()])).expect("detected");
+        assert_eq!(found.refusal, Some(UNSUPPORTED_VERSION));
+
+        // Not `opencode2.cmd`, which is the rename stub's name.
+        let newer = format!("opencode2{}", if cfg!(windows) { ".bat" } else { "" });
+        fake_cli(&old.path().join(&newer), "2.6.7");
+        let found = (INSTALL.resolve)(Some(&[old.path().to_path_buf()])).expect("detected");
+        assert_eq!(found.path, old.path().join(newer));
+        assert_eq!(found.refusal, None);
     }
 }

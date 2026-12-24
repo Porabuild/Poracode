@@ -37,6 +37,11 @@ use crate::settings_authority::{SettingsAuthority, SettingsWriteOptions};
 use crate::shutdown::ShutdownSignal;
 use crate::static_web::StaticWeb;
 
+/// Hosted web clients a production desktop accepts.
+const HOSTED_APP_URLS: [&str; 2] = [
+    "https://app.poracode.com",
+    "https://app-nightly.poracode.com",
+];
 const DEFAULT_REMOTE_ACCESS_PORT: u16 = 49152;
 const REMOTE_ACCESS_PORT_RANGE_END: u16 = 49252;
 const PREFERRED_PORT_RETRY_ATTEMPTS: usize = 6;
@@ -143,8 +148,18 @@ impl DesktopRemoteAccessController {
     /// Start the initial HTTP/WS listener based on persisted settings.
     pub fn start_initial(&self) -> Result<SocketAddr, String> {
         let _rebind = lock_unpoisoned(&self.rebind_lock);
-        self.rebind_locked(false)
-            .map_err(|err| format!("desktop remote access start failed: {err}"))
+        let addr = self
+            .rebind_locked(false)
+            .map_err(|err| format!("desktop remote access start failed: {err}"))?;
+        self.warm_up_for_remote_clients();
+        Ok(addr)
+    }
+
+    /// Read the recent checkouts before the first remote client asks for them.
+    fn warm_up_for_remote_clients(&self) {
+        if lock_unpoisoned(&self.state).remote_enabled {
+            self.deps.durable.prewarm_git_read();
+        }
     }
 
     /// Apply desktop initialization metadata (`channel`, `devServerUrl`, `appVersion`).
@@ -280,9 +295,12 @@ impl DesktopRemoteAccessController {
             return Ok(json!({ "status": "disabled" }));
         }
         let minted = self.mint_pairing_internal(preset)?;
-        {
-            let mut guard = lock_unpoisoned(&self.state);
-            guard.pairing = Some(minted);
+        let shown = lock_unpoisoned(&self.state).pairing.replace(minted);
+        if let Some((credential, ..)) = shown {
+            self.deps
+                .auth
+                .revoke_pairing_credential(&credential)
+                .map_err(|e| ServiceRpcError::Failed(e.message))?;
         }
         let info = self.pairing_info_json()?;
         self.publish_pairing_changed(&info);
@@ -348,6 +366,7 @@ impl DesktopRemoteAccessController {
             guard.tailscale_last_error = None;
         }
         self.rebind_locked(!enabled)?;
+        self.warm_up_for_remote_clients();
         let info = self.pairing_info_json()?;
         self.publish_pairing_changed(&info);
         Ok(info)
@@ -499,6 +518,34 @@ impl DesktopRemoteAccessController {
         Ok(())
     }
 
+    /// Replace the displayed code as soon as a device has used it.
+    pub fn watch_pairing(self: &Arc<Self>) {
+        let controller = Arc::downgrade(self);
+        self.deps.auth.on_pairing_consumed(move |credential| {
+            if let Some(controller) = controller.upgrade() {
+                controller.replace_consumed_pairing(credential);
+            }
+        });
+    }
+
+    fn replace_consumed_pairing(&self, credential: &str) {
+        {
+            let mut guard = lock_unpoisoned(&self.state);
+            // Managed and extension grants leave the displayed code alone.
+            if guard
+                .pairing
+                .as_ref()
+                .is_none_or(|(shown, ..)| shown != credential)
+            {
+                return;
+            }
+            guard.pairing = None;
+        }
+        if let Ok(info) = self.pairing_info_json() {
+            self.publish_pairing_changed(&info);
+        }
+    }
+
     fn publish_pairing_changed(&self, info: &Value) {
         self.deps.events.publish(json!({
             "type": "remote-access-pairing-changed",
@@ -511,7 +558,7 @@ impl DesktopRemoteAccessController {
         preset: Option<&str>,
     ) -> Result<(String, String, u64), ServiceRpcError> {
         let scopes = if preset == Some("viewer") {
-            vec!["session:read".to_owned()]
+            crate::auth::VIEWER_SCOPES.map(str::to_owned).to_vec()
         } else {
             crate::auth::OPERATOR_SCOPES
                 .iter()
@@ -592,6 +639,14 @@ impl DesktopRemoteAccessController {
             self.deps
                 .durable
                 .set_pairing_endpoints(primary.clone(), local_http);
+            let published = [
+                Some(primary.clone()),
+                guard.tailscale_serve_url.clone(),
+                guard.advertised_url.clone(),
+            ];
+            listener.server_state.update_trust(|trust| {
+                trust.set_published(published.into_iter().flatten().collect())
+            });
             listener
                 .server_state
                 .set_advertised_http_base_url(Some(primary));
@@ -740,7 +795,9 @@ impl DesktopRemoteAccessController {
         if remote_enabled {
             let _ = remote_profile::remember_port(&self.deps.base_dir, &bind_host, addr.port());
             if tailscale_https {
+                server_state.update_trust(|trust| trust.set_endpoint_pending(true));
                 self.configure_tailscale_serve(addr.port());
+                server_state.update_trust(|trust| trust.set_endpoint_pending(false));
             } else {
                 let mut guard = lock_unpoisoned(&self.state);
                 guard.tailscale_serve_url = None;
@@ -762,6 +819,21 @@ impl DesktopRemoteAccessController {
                 .durable
                 .set_pairing_endpoints(url.clone(), local_http);
             server_state.set_advertised_http_base_url(Some(url));
+        }
+
+        {
+            let guard = lock_unpoisoned(&self.state);
+            let origins = desktop_app_origins(
+                guard.channel.as_deref(),
+                guard.dev_server_url.as_deref(),
+                advertised_lan_ip(&bind_host).as_deref(),
+            );
+            server_state.update_trust(|trust| trust.set_app_origins(origins));
+        }
+
+        // With Remote Access off the listener answers loopback names only.
+        if !remote_enabled {
+            server_state.update_trust(|trust| trust.restrict_to_loopback());
         }
 
         // Desktop owners intentionally keep host-control's attach endpoint as `null`
@@ -1220,6 +1292,29 @@ fn resolve_pairing_app_url(channel: Option<&str>, dev_server_url: Option<&str>) 
     }
 }
 
+/// Web apps the desktop's own pairing links open, which then call this host.
+fn desktop_app_origins(
+    channel: Option<&str>,
+    dev_server_url: Option<&str>,
+    advertised_host: Option<&str>,
+) -> Vec<String> {
+    let mut origins: Vec<String> = resolve_pairing_app_url(channel, dev_server_url)
+        .into_iter()
+        .collect();
+    if env_trimmed("PORACODE_REMOTE_ACCESS_PAIRING_APP_URL").is_none() && dev_server_url.is_none() {
+        origins.extend(HOSTED_APP_URLS.map(str::to_owned));
+    }
+    // In dev, other devices load the web client from the Vite server.
+    if let Some(mut url) = dev_server_url.and_then(|raw| Url::parse(raw).ok())
+        && url
+            .set_host(Some(advertised_host.unwrap_or("127.0.0.1")))
+            .is_ok()
+    {
+        origins.push(url.origin().ascii_serialization());
+    }
+    origins
+}
+
 fn build_pairing_url(
     http_base_url: &str,
     encoded_token: &str,
@@ -1240,6 +1335,57 @@ fn build_pairing_url(
     }
 }
 
+/// How a standalone listener words the pairing links it hands out.
+#[derive(Clone, Debug)]
+pub struct PairingLinks {
+    advertised: String,
+    local: String,
+    app_url: Option<String>,
+    tls_fingerprint: Option<String>,
+}
+
+impl PairingLinks {
+    /// Other devices get the advertised host, or the LAN address of a wildcard
+    /// bind, through the configured pairing app and with the certificate pin.
+    pub fn for_listener(
+        bind_host: &str,
+        address: SocketAddr,
+        tls_fingerprint: Option<&str>,
+    ) -> Self {
+        let tls = tls_fingerprint.is_some();
+        let local = local_http_url_for(address, tls);
+        let advertised = advertised_lan_ip(bind_host).map_or_else(
+            || local.clone(),
+            |host| origin_url(tls, &host, address.port()),
+        );
+        PairingLinks {
+            advertised,
+            local,
+            app_url: env_trimmed("PORACODE_REMOTE_ACCESS_PAIRING_APP_URL"),
+            tls_fingerprint: tls_fingerprint.map(str::to_owned),
+        }
+    }
+
+    pub(crate) fn pairing_url(&self, encoded_token: &str) -> String {
+        build_pairing_url(
+            &self.advertised,
+            encoded_token,
+            self.app_url.as_deref(),
+            self.tls_fingerprint.as_deref(),
+        )
+    }
+
+    /// The same credential on this machine, for a client that runs on it.
+    pub(crate) fn local_pairing_url(&self, encoded_token: &str) -> String {
+        build_pairing_url(
+            &self.local,
+            encoded_token,
+            None,
+            self.tls_fingerprint.as_deref(),
+        )
+    }
+}
+
 fn to_ws_url(http_url: &str) -> String {
     let trimmed = http_url.trim_end_matches('/');
     if let Some(rest) = trimmed.strip_prefix("https://") {
@@ -1253,7 +1399,7 @@ fn to_ws_url(http_url: &str) -> String {
 
 fn local_http_url_for(addr: SocketAddr, tls: bool) -> String {
     let host = if addr.ip().is_unspecified() {
-        "127.0.0.1".to_owned()
+        if addr.is_ipv6() { "::1" } else { "127.0.0.1" }.to_owned()
     } else {
         addr.ip().to_string()
     };
@@ -1374,6 +1520,20 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_links_pin_the_certificate_and_never_name_a_wildcard() {
+        let address = SocketAddr::from(([0, 0, 0, 0], 49200));
+        let links = PairingLinks::for_listener("0.0.0.0", address, Some("ab12"));
+        let remote = links.pairing_url("t");
+        assert!(remote.starts_with("https://"), "scheme");
+        assert!(!remote.contains("0.0.0.0"), "wildcard");
+        assert!(remote.ends_with("/#token=t&fp=sha256:ab12"), "fragment");
+        assert_eq!(
+            links.local_pairing_url("t"),
+            "https://127.0.0.1:49200/#token=t&fp=sha256:ab12"
+        );
+    }
 
     #[cfg(windows)]
     const ACCESS_DENIED: i32 = windows_sys::Win32::Networking::WinSock::WSAEACCES;
@@ -1497,5 +1657,28 @@ mod tests {
             db.clean_shutdown();
         }
         Ok(())
+    }
+
+    #[test]
+    fn production_desktops_accept_the_hosted_apps_and_dev_desktops_their_dev_server() {
+        if env_trimmed("PORACODE_REMOTE_ACCESS_PAIRING_APP_URL").is_some() {
+            return;
+        }
+        assert_eq!(
+            desktop_app_origins(Some("stable"), None, Some("192.168.1.5")),
+            [
+                "https://poracode.com",
+                "https://app.poracode.com",
+                "https://app-nightly.poracode.com",
+            ]
+        );
+        assert_eq!(
+            desktop_app_origins(
+                Some("nightly"),
+                Some("http://localhost:5173/"),
+                Some("192.168.1.5")
+            ),
+            ["http://192.168.1.5:5173"]
+        );
     }
 }

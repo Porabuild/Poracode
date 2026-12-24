@@ -84,6 +84,7 @@ impl DurableServices {
             self.on_pr_merged(watch, pr["baseBranch"].as_str().unwrap_or_default());
         }
         if pr["state"] == "merged" || pr["state"] == "closed" {
+            self.publish_pr_status(watch, &pr, None);
             return self.delete_watch(&key);
         }
 
@@ -98,12 +99,14 @@ impl DurableServices {
             pr["isInMergeQueue"] == true || pr["isMergeQueueEnabled"] != true;
         if watch["lastCheckKey"] == submitted.as_str() && !needs_repair && still_queued_or_no_queue
         {
+            self.publish_pr_status(watch, &pr, None);
             return Ok(());
         }
         // A blocker only the host's policy can lift was already inspected.
         let passive =
             crate::managed_pr_watch::evaluate(&json!({ "pr": pr }))?["passiveBlockerKey"].clone();
         if passive.is_string() && passive == watch["lastCheckKey"] {
+            self.publish_pr_status(watch, &pr, None);
             return Ok(());
         }
 
@@ -130,6 +133,7 @@ impl DurableServices {
         {
             return Err(WATCH_CHANGED.to_owned());
         }
+        self.publish_pr_status(watch, &pr, Some(body));
         let submitted = merge_receipt(&pr);
         // Another client may have queued this head already.
         if details["isInMergeQueue"] == true {
@@ -200,13 +204,19 @@ impl DurableServices {
             return Ok(());
         }
         if watch["autoMerge"] == true && seen.signals["autoMergeReady"] == true {
-            return self.auto_merge(watch, query, &seen.pr);
+            return self.auto_merge(watch, query, &seen);
         }
         self.patch_pr_watch(&key, settled(observed))
     }
 
     /// Merge the inspected head, and nothing pushed after it.
-    fn auto_merge(&self, watch: &Value, mut query: Value, pr: &Value) -> Result<(), String> {
+    fn auto_merge(
+        &self,
+        watch: &Value,
+        mut query: Value,
+        seen: &Observation,
+    ) -> Result<(), String> {
+        let pr = &seen.pr;
         let preferred = self.host_setting("prMergeMethod");
         let preferred = preferred.as_str().unwrap_or("squash");
         let methods = pr["source"]["capabilities"]["mergeMethods"]
@@ -224,8 +234,8 @@ impl DurableServices {
         self.source_call("forgeMergePrAtHead", query.clone())?;
 
         // The merge is submitted: a failed read must not submit it again.
-        let state = match self.source_call("forgeGetPrDetails", query) {
-            Ok(after) => after["pr"]["state"].clone(),
+        let after = match self.source_call("forgeGetPrDetails", query) {
+            Ok(mut after) => after["pr"].take(),
             Err(error) => {
                 eprintln!("poracode-hostd: could not read a merged pull request: {error}");
                 Value::Null
@@ -240,11 +250,33 @@ impl DurableServices {
         {
             return Ok(());
         }
-        if state != "merged" {
-            return self.patch_pr_watch(&key, settled(json!(merge_receipt(pr))));
+        if after["state"] != "merged" {
+            self.patch_pr_watch(&key, settled(json!(merge_receipt(pr))))?;
+            if after.is_object() {
+                self.publish_pr_status(&current, &after, Some(&seen.details));
+            }
+            return Ok(());
         }
+        self.publish_pr_status(&current, &after, Some(&seen.details));
+        self.events
+            .publish(json!({ "type": "pr-watch-merged", "event": event_target(&current) }));
         self.on_pr_merged(&current, pr["baseBranch"].as_str().unwrap_or_default());
         self.delete_watch(&key)
+    }
+
+    /// Tell every client what this check saw. The desktop's own refresh stops
+    /// reading a pull request once the checks settle, so a merge would otherwise
+    /// not show; other clients read it from the git model.
+    fn publish_pr_status(&self, watch: &Value, pr: &Value, details: Option<&Value>) {
+        self.apply_observed_pull_request(watch, pr, details);
+        let mut event = event_target(watch);
+        event["headBranch"] = watch["headBranch"].clone();
+        event["pr"] = pr.clone();
+        if let Some(details) = details {
+            event["details"] = details.clone();
+        }
+        self.events
+            .publish(json!({ "type": "pr-watch-status", "event": event }));
     }
 
     /// Whether the user's choices are still the ones this check read.
@@ -259,6 +291,18 @@ impl DurableServices {
         self.db.delete_pr_watch(&key.0, key.1, &self.events)?;
         Ok(())
     }
+}
+
+/// What both desktop events name.
+fn event_target(watch: &Value) -> Value {
+    let mut target = json!({ "projectId": watch["projectId"], "prNumber": watch["prNumber"] });
+    if watch["worktreePath"]
+        .as_str()
+        .is_some_and(|path| !path.is_empty())
+    {
+        target["worktreePath"] = watch["worktreePath"].clone();
+    }
+    target
 }
 
 /// Marks a head whose merge was submitted.

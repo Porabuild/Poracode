@@ -22,41 +22,58 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::events::EventBus;
-
 mod accounts;
 mod actions;
 mod attachments;
+mod azure;
+mod branch_head;
+mod candidates;
 mod capabilities;
 mod credentials;
 mod gh;
+mod gitcafe;
+mod gitea;
 mod github;
+mod gitlab;
 mod http;
+mod logins;
 mod mappers;
 mod metadata;
+#[cfg(test)]
+pub(in crate::native_supervisor) mod mock_http;
 mod pulls;
 mod remote;
 mod rest;
+mod review;
 mod review_diff;
+mod review_guide;
 mod review_store;
 mod runtime;
 mod stacks;
 #[cfg(test)]
 mod tests;
 mod util;
+mod workflow_yaml;
 
 use accounts::*;
+pub(super) use azure::merge_readiness;
+pub(super) use branch_head::BranchHead;
 pub use capabilities::ForgeKind;
 use gh::*;
+use logins::HostLogin;
 use mappers::*;
 pub use remote::*;
+pub(in crate::native_supervisor) use review_guide::ReviewGuideWriter;
+use review_guide::ReviewGuides;
 pub(in crate::native_supervisor) use runtime::*;
 pub use util::resolve_binary;
 pub(super) use util::url_encode;
 use util::*;
 
 const MAX_DIFF_BYTES: usize = 50 * 1024 * 1024;
-const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// A larger response is an error, never a shorter one. The WSL helper holds
+/// the same limit.
+const MAX_HTTP_RESPONSE_BYTES: usize = 50 * 1024 * 1024;
 const HTTP_TIMEOUT_SECS: u64 = 30;
 const DEFAULT_RUN_LOG_MAX_CHARS: usize = 40_000;
 const MAX_RUN_LOG_CHARS: usize = 200_000;
@@ -209,7 +226,6 @@ type PollFlight = Arc<std::sync::OnceLock<Result<Value, String>>>;
 
 pub struct ForgeService {
     base_dir: PathBuf,
-    events: Arc<EventBus>,
     http_agent: ureq::Agent,
     pub(super) runtime: Arc<dyn ForgeRuntime>,
     accounts: AccountCache,
@@ -218,7 +234,7 @@ pub struct ForgeService {
     polling_problems: Mutex<HashMap<String, PollingProblemEntry>>,
     pub(super) azure_patch_flights: super::forges_bitbucket_azure::AzurePatchFlights,
     viewed_files_lock: Mutex<()>,
-    review_guides_lock: Mutex<()>,
+    guides: Arc<ReviewGuides>,
     #[cfg(test)]
     api_root_override: Option<String>,
     #[cfg(test)]
@@ -226,7 +242,7 @@ pub struct ForgeService {
 }
 
 impl ForgeService {
-    pub fn new(base_dir: PathBuf, events: Arc<EventBus>) -> Self {
+    pub fn new(base_dir: PathBuf) -> Self {
         let http_agent = match tls_config() {
             Ok(tls) => ureq::Agent::config_builder()
                 .http_status_as_error(false)
@@ -245,7 +261,6 @@ impl ForgeService {
         };
         Self {
             base_dir,
-            events,
             http_agent,
             runtime: Arc::new(SystemRuntime::default()),
             accounts: AccountCache::default(),
@@ -254,7 +269,7 @@ impl ForgeService {
             polling_problems: Mutex::new(HashMap::new()),
             azure_patch_flights: Default::default(),
             viewed_files_lock: Mutex::new(()),
-            review_guides_lock: Mutex::new(()),
+            guides: Arc::default(),
             #[cfg(test)]
             api_root_override: None,
             #[cfg(test)]
@@ -265,23 +280,18 @@ impl ForgeService {
     #[cfg(test)]
     pub(super) fn new_with_api_override(
         base_dir: PathBuf,
-        events: Arc<EventBus>,
         api_root_override: String,
         api_auth_override: String,
     ) -> Self {
-        let mut svc = Self::new(base_dir, events);
+        let mut svc = Self::new(base_dir);
         svc.api_root_override = Some(api_root_override);
         svc.api_auth_override = Some(api_auth_override);
         svc
     }
 
     #[cfg(test)]
-    pub(super) fn with_runtime(
-        base_dir: PathBuf,
-        events: Arc<EventBus>,
-        runtime: Arc<dyn ForgeRuntime>,
-    ) -> Self {
-        let mut svc = Self::new(base_dir, events);
+    pub(super) fn with_runtime(base_dir: PathBuf, runtime: Arc<dyn ForgeRuntime>) -> Self {
+        let mut svc = Self::new(base_dir);
         svc.runtime = runtime;
         svc.wsl_http_helpers = Some(["x64".to_owned(), "arm64".to_owned()]);
         svc
@@ -292,6 +302,7 @@ impl ForgeService {
     }
 
     pub fn clean_shutdown(&self) {
+        self.guides.shutdown();
         if let Ok(mut guard) = self.polling_problems.lock() {
             guard.clear();
         }
@@ -371,6 +382,15 @@ impl ForgeService {
     }
 
     fn resolve_repo(&self, params: &Value) -> Result<Option<ResolvedRepo>, String> {
+        let Some(mut repo) = self.locate_repo(params)? else {
+            return Ok(None);
+        };
+        self.bind_account(&mut repo)?;
+        Ok(Some(repo))
+    }
+
+    /// The repository the project's remote names, without asking its host.
+    fn locate_repo(&self, params: &Value) -> Result<Option<ResolvedRepo>, String> {
         let loc = params
             .get("projectLocation")
             .ok_or_else(|| "projectLocation is required".to_owned())?;
@@ -429,29 +449,54 @@ impl ForgeService {
             .clone();
 
         let requested = requested_account(params)?;
-        if let Some(account) = &requested {
+        // A public host names its forge; only others depend on what is configured.
+        let unknown = known_forge(&selected.host).is_none();
+        let logins = if unknown {
+            self.host_logins(&place)?
+        } else {
+            Vec::new()
+        };
+        let mut matching: Vec<&HostLogin> = logins
+            .iter()
+            .filter(|login| login.serves(&selected))
+            .collect();
+        // The longest base path names the deployment.
+        matching.sort_by_key(|login| std::cmp::Reverse(login.host.len()));
+
+        let requested_host = requested
+            .as_ref()
+            .map(|account| normalize_forge_host(&account.host))
+            .transpose()?;
+        if let (Some(account), Some(wanted)) = (&requested, &requested_host) {
             // An unknown SSH host can be an alias of the account's.
-            let may_be_alias = known_forge(&selected.host).is_none()
+            let may_be_alias = unknown
                 && remote_output
                     .lines()
                     .filter_map(parse_git_remote_fetch_line)
                     .any(|(name, url)| name == selected.remote && is_ssh_remote(&url));
-            if !may_be_alias && !selected.is_on(&normalize_forge_host(&account.host)?) {
+            let configured = matching
+                .iter()
+                .any(|login| &login.host == wanted && login.forge.as_str() == account.forge);
+            if !may_be_alias && !selected.is_on(wanted) && !configured {
                 return Err(HOST_MISMATCH.to_owned());
             }
         }
 
-        let host = if let Some(acc) = &requested {
-            normalize_forge_host(&acc.host)?
-        } else {
-            selected.host.clone()
-        };
+        let login = matching.first();
+        let host = requested_host
+            .clone()
+            .or_else(|| login.map(|login| login.host.clone()))
+            .unwrap_or_else(|| selected.host.clone());
 
-        let forge = requested
-            .as_ref()
-            .and_then(|acc| ForgeKind::from_str_opt(&acc.forge))
-            .or_else(|| known_forge(&host))
-            .unwrap_or(ForgeKind::GitHub);
+        let forge = match &requested {
+            Some(account) => ForgeKind::from_str_opt(&account.forge),
+            None => login.map(|login| login.forge),
+        }
+        .or_else(|| known_forge(&host))
+        .unwrap_or(ForgeKind::GitHub);
+        if requested.is_some() && known_forge(&host).is_some_and(|known| known != forge) {
+            return Err(HOST_MISMATCH.to_owned());
+        }
 
         let subpath = Url::parse(&host)
             .ok()
@@ -490,7 +535,13 @@ impl ForgeService {
                                 } else {
                                     &push.path
                                 };
-                                (push.host == selected.host || push.is_on(&host))
+                                let alias = is_ssh_remote(url)
+                                    && logins.iter().any(|login| {
+                                        login.forge == forge
+                                            && login.host == host
+                                            && login.is_ssh_host_of(&push.host)
+                                    });
+                                (push.host == selected.host || push.is_on(&host) || alias)
                                     && if forge == ForgeKind::GitHub {
                                         push_repo.eq_ignore_ascii_case(&repository)
                                     } else {
@@ -503,7 +554,7 @@ impl ForgeService {
             false
         };
 
-        let mut repo = ResolvedRepo {
+        Ok(Some(ResolvedRepo {
             forge,
             host,
             repository,
@@ -512,9 +563,7 @@ impl ForgeService {
             capabilities: forge.capabilities_json(auto_fix),
             place,
             gh_env: Vec::new(),
-        };
-        self.bind_account(&mut repo)?;
-        Ok(Some(repo))
+        }))
     }
 
     /// Check the selected account, or record the one that would be used.

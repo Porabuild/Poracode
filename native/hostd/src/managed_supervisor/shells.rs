@@ -126,10 +126,12 @@ pub(crate) fn list_available() -> serde_json::Value {
         package_pwsh(&local.join("Microsoft/WinGet/Packages"), &mut msix_from_fs);
         pwsh_version_dirs(&local.join("scoop/apps/pwsh"), &mut candidates);
     }
-    if msix_from_fs.is_empty() {
-        msix_from_fs = query_appx_install_locations();
-    }
     candidates.extend(msix_from_fs);
+    let alias = app_execution_alias.is_some();
+    let found = candidates.iter().any(|path| path.is_file());
+    if !found {
+        candidates.extend(packaged_pwsh(alias));
+    }
 
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -170,7 +172,24 @@ fn is_app_execution_alias(path: &std::path::Path) -> bool {
         .is_some_and(|(_, tail)| !tail.contains('\\'))
 }
 
-/// Query AppX only when the package directories could not be enumerated.
+/// The query starts Windows PowerShell, so one answer serves until what it
+/// found is gone, or a Store alias appears where it found nothing.
+#[cfg(windows)]
+fn packaged_pwsh(alias: bool) -> Vec<std::path::PathBuf> {
+    static FOUND: std::sync::Mutex<Option<Vec<std::path::PathBuf>>> = std::sync::Mutex::new(None);
+    let mut found = FOUND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stale = found.as_ref().is_none_or(|paths| {
+        (alias && paths.is_empty()) || paths.iter().any(|path| !path.is_file())
+    });
+    if stale {
+        *found = Some(query_appx_install_locations());
+    }
+    found.clone().unwrap_or_default()
+}
+
+/// Query AppX only when no PowerShell 7 was found otherwise.
 /// The child has no inherited console, no stdin, a 5 second deadline, and
 /// stdout is capped at 1 MiB. This preserves the old fallback without letting
 /// a hung PowerShell process or unexpected output stall supervisor dispatch.

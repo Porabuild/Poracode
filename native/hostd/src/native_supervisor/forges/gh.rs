@@ -2,18 +2,21 @@ use super::*;
 
 impl ForgeService {
     pub(super) fn gh_check_available(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.resolve_repo(params).ok().flatten();
-        if let Some(r) = &repo
-            && r.forge != ForgeKind::GitHub
-        {
-            return Ok(json!({ "available": true }));
-        }
-        let place = request_place(params)?;
-        let available = self
-            .runtime
-            .run(&place, &Invocation::new("gh", &["auth", "status"]))
-            .is_ok_and(|output| output.success());
-        Ok(json!({ "available": available }))
+        let location = &params["projectLocation"];
+        Ok(json!({ "available": self.review_available(location) }))
+    }
+
+    /// Whether the project can show pull requests: it has a remote on a source
+    /// host, and `gh` is installed when that host is GitHub.
+    pub(in crate::native_supervisor) fn review_available(&self, location: &Value) -> bool {
+        let Ok(Some(repo)) = self.locate_repo(&json!({ "projectLocation": location })) else {
+            return false;
+        };
+        repo.forge != ForgeKind::GitHub
+            || self
+                .runtime
+                .run(&repo.place, &Invocation::new("gh", &["--version"]))
+                .is_ok_and(|output| output.success())
     }
 
     pub(super) fn gh_list_accounts(&self, params: &Value) -> Result<Value, String> {

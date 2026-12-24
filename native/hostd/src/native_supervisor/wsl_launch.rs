@@ -196,9 +196,11 @@ impl WslTarget {
             || command.contains(['\\', ':'])
             || command == "/mnt"
             || command.starts_with("/mnt/")
-            || [".exe", ".cmd", ".bat", ".ps1"]
-                .iter()
-                .any(|suffix| lower.ends_with(suffix))
+            // A Linux path says where the file is, whatever it is called.
+            || (!command.starts_with('/')
+                && [".exe", ".cmd", ".bat", ".ps1"]
+                    .iter()
+                    .any(|suffix| lower.ends_with(suffix)))
         {
             return Err(format!(
                 "{command} is not a Linux command, so it cannot run in WSL distribution {}.",
@@ -222,6 +224,34 @@ unset IFS; PATH=$keep
 p=$(command -v -- "$1") || exit 127
 printf '\n{FOUND}%s\n' "$p""#
         );
+        let (success, found) = self.probe_executable(&script, &[name])?;
+        found.filter(|_| success).ok_or_else(|| {
+            format!(
+                "{name} is not installed in WSL distribution {}.",
+                self.distro
+            )
+        })
+    }
+
+    /// The first of `paths`, relative to the distribution's home, that is an
+    /// executable there.
+    pub(crate) fn home_executable(&self, paths: &[&str]) -> Result<Option<String>, String> {
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        let script = format!(
+            r#"for p; do if [ -x "$HOME/$p" ]; then printf '\n{FOUND}%s\n' "$HOME/$p"; break; fi; done"#
+        );
+        Ok(self.probe_executable(&script, paths)?.1)
+    }
+
+    /// Run a lookup `script` in the login shell: whether it succeeded, and the
+    /// absolute path it reported.
+    fn probe_executable(
+        &self,
+        script: &str,
+        args: &[&str],
+    ) -> Result<(bool, Option<String>), String> {
         let system = super::binary_exec::wsl_system_directory()?;
         let root = system.parent().ok_or("Missing Windows system root")?;
         let mut probe = super::binary_exec::hidden_command(system.join("wsl.exe"));
@@ -230,26 +260,22 @@ printf '\n{FOUND}%s\n' "$p""#
             .env("SystemRoot", root)
             .env("WINDIR", root)
             .current_dir(&system)
-            .args(self.wsl_args(&command_string(&script, &[name])));
+            .args(self.wsl_args(&command_string(script, args)));
         let output =
             super::binary_exec::run_command_with_output_limit(probe, RESOLVE_TIMEOUT, 64 * 1024)
                 .map_err(|error| {
                     format!(
-                        "Could not look for {name} in WSL distribution {}: {error}",
+                        "Could not look for {} in WSL distribution {}: {error}",
+                        args.join(", "),
                         self.distro
                     )
                 })?;
-        String::from_utf8_lossy(&output.stdout)
+        let found = String::from_utf8_lossy(&output.stdout)
             .lines()
             .find_map(|line| line.strip_prefix(FOUND))
-            .filter(|found| found.starts_with('/') && output.status.success())
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                format!(
-                    "{name} is not installed in WSL distribution {}.",
-                    self.distro
-                )
-            })
+            .filter(|found| found.starts_with('/'))
+            .map(str::to_owned);
+        Ok((output.status.success(), found))
     }
 
     /// Arguments that name a host file or directory, such as a staged
@@ -266,11 +292,15 @@ printf '\n{FOUND}%s\n' "$p""#
     }
 
     fn translate_value(&self, value: &str) -> Result<String, String> {
-        let names_host_path = (parse_wsl_unc_path(value).is_some()
-            || windows_path_to_wsl_mnt(value).is_some())
-            && std::path::Path::new(value).exists();
+        // `@file` asks a CLI to read the file.
+        let (mark, path) = value
+            .strip_prefix('@')
+            .map_or(("", value), |path| ("@", path));
+        let names_host_path = (parse_wsl_unc_path(path).is_some()
+            || windows_path_to_wsl_mnt(path).is_some())
+            && std::path::Path::new(path).exists();
         if names_host_path {
-            self.linux_path(value)
+            Ok(format!("{mark}{}", self.linux_path(path)?))
         } else {
             Ok(value.to_owned())
         }

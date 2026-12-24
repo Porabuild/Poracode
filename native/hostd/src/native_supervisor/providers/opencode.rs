@@ -1,6 +1,11 @@
 //! OpenCode server sessions.
 
+use super::one_shot::ServerRun;
 use super::*;
+use crate::host_admin::redact_diagnostic_line;
+use crate::native_supervisor::detection::capabilities::strip_ansi;
+
+use super::acp_content::{file_uri, is_windows_absolute, mime_for};
 
 // ---------------------------------------------------------------------------
 // OpenCodeHttpSse lane
@@ -227,6 +232,9 @@ pub(super) struct OpenCodeSessionHandle {
     pub(super) goal_admitting: AtomicBool,
     pub(super) goal_workers: Arc<AtomicUsize>,
     pub(super) client: Arc<OpenCodeClient>,
+    /// Where the server runs; attachment references resolve against it.
+    pub(super) cwd: String,
+    pub(super) in_wsl: bool,
     pub(super) initial_model: Option<String>,
     pub(super) initial_effort: Option<String>,
     pub(super) applied_model: Mutex<Option<(String, String, Option<String>)>>,
@@ -303,6 +311,43 @@ impl OpenCodeSessionHandle {
     }
 }
 
+/// The attachments the server can read itself, so a picture reaches the model
+/// and not only its path. Anything it may not decode stays the `@path` mention
+/// the prompt text already carries.
+fn prompt_files(segments: Option<&Value>, cwd: &str, in_wsl: bool) -> Vec<Value> {
+    segments
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|segment| matches!(segment["kind"].as_str(), Some("attachment" | "file")))
+        .filter_map(|segment| {
+            let path = segment["path"].as_str().filter(|path| !path.is_empty())?;
+            // A server in a distribution cannot open a Windows path.
+            if in_wsl && (is_windows_absolute(path) || path.starts_with('\\')) {
+                return None;
+            }
+            let mime = segment["mimeType"]
+                .as_str()
+                .filter(|mime| !mime.is_empty() && *mime != "application/octet-stream")
+                .unwrap_or_else(|| mime_for(path));
+            let readable = ["image/", "audio/", "text/"]
+                .iter()
+                .any(|kind| mime.starts_with(kind))
+                || matches!(mime, "application/json" | "application/pdf");
+            if !readable {
+                return None;
+            }
+            let absolute = if path.starts_with('/') || is_windows_absolute(path) {
+                path.to_owned()
+            } else {
+                format!("{}/{path}", cwd.trim_end_matches(['/', '\\']))
+            };
+            let name = absolute.rsplit(['/', '\\']).next().unwrap_or_default();
+            Some(json!({ "uri": file_uri(&absolute), "name": name }))
+        })
+        .collect()
+}
+
 /// The agent for a thread's mode, given the one its session had. Outside plan
 /// mode that is the user's own agent, or `build` for a session left in `plan`.
 pub(super) fn opencode_agent<'a>(config: &Value, current: Option<&'a str>) -> &'a str {
@@ -321,7 +366,7 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         config: &Value,
         servers: &[UserMcpServer],
         builtins: &[McpServer],
-        _segments: Option<&Value>,
+        segments: Option<&Value>,
     ) -> Result<(), String> {
         {
             let mut mcp = lock_unpoisoned(&self.mcp);
@@ -334,7 +379,7 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
                 config.get("approvalPolicy").and_then(Value::as_str),
             )?;
         }
-        self.start_turn(turn_id, prompt, Some(config))
+        self.start_segmented_turn(turn_id, prompt, Some(config), segments)
     }
 
     fn start_turn(
@@ -342,6 +387,16 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         turn_id: &str,
         prompt: &str,
         config: Option<&Value>,
+    ) -> Result<(), String> {
+        self.start_segmented_turn(turn_id, prompt, config, None)
+    }
+
+    fn start_segmented_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+        segments: Option<&Value>,
     ) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("OpenCode session is closed".to_owned());
@@ -352,7 +407,11 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         }
         let _command = lock_unpoisoned(&self.command_gate);
         *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
-        if let Err(err) = self.client.send_prompt(&self.opencode_session_id, prompt) {
+        let files = prompt_files(segments, &self.cwd, self.in_wsl);
+        if let Err(err) =
+            self.client
+                .send_prompt_with_files(&self.opencode_session_id, prompt, &files, false)
+        {
             let mut turn = lock_unpoisoned(&self.active_turn_id);
             if turn.as_deref() == Some(turn_id) {
                 *turn = None;
@@ -475,9 +534,19 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
 
     fn steer_turn(
         &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
+        self.steer_segmented_turn(turn_id, prompt, config, None)
+    }
+
+    fn steer_segmented_turn(
+        &self,
         _turn_id: &str,
         prompt: &str,
         _config: Option<&Value>,
+        segments: Option<&Value>,
     ) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("OpenCode session is closed".to_owned());
@@ -485,8 +554,9 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         if prompt.trim().is_empty() {
             return Err("prompt must not be empty".to_owned());
         }
+        let files = prompt_files(segments, &self.cwd, self.in_wsl);
         self.client
-            .steer_prompt(&self.opencode_session_id, prompt)
+            .send_prompt_with_files(&self.opencode_session_id, prompt, &files, true)
             .map_err(|err| err.to_string())
     }
 
@@ -703,17 +773,27 @@ pub(super) fn spawn_opencode_server(
             let mut buf = BufReader::new(reader);
             let mut line = String::new();
             let mut sent_url = false;
+            // What it printed before it was ready says why it stopped.
+            let mut tail: VecDeque<String> = VecDeque::new();
             loop {
                 line.clear();
                 match buf.read_line(&mut line) {
                     Ok(0) => {
-                        let _ = ready_tx.send(OpenCodeReadyLine::Eof(
-                            "opencode serve exited before reporting ready URL".to_owned(),
-                        ));
+                        let mut message =
+                            "opencode serve exited before reporting its URL and password"
+                                .to_owned();
+                        for line in &tail {
+                            message.push('\n');
+                            message.push_str(line);
+                        }
+                        let _ = ready_tx.send(OpenCodeReadyLine::Eof(message));
                         break;
                     }
                     Ok(_) => {
                         let trimmed = line.trim();
+                        if !sent_url {
+                            keep_startup_line(&mut tail, trimmed);
+                        }
                         if !sent_url
                             && (trimmed.starts_with("server listening")
                                 || trimmed.contains("http://127.0.0.1:"))
@@ -747,12 +827,13 @@ pub(super) fn spawn_opencode_server(
     let mut ready_url: Option<String> = None;
     let mut ready_password: Option<String> = config.env.get("OPENCODE_SERVER_PASSWORD").cloned();
 
-    while ready_url.is_none() {
+    // The password follows the address; every request without it is refused.
+    while ready_url.is_none() || ready_password.is_none() {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             let _ = writer.close();
             let _ = stdout_thread.join();
-            return Err("timed out waiting for opencode serve ready URL".to_owned());
+            return Err("timed out waiting for the opencode serve URL and password".to_owned());
         }
         match ready_rx.recv_timeout(remaining) {
             Ok(OpenCodeReadyLine::Url(url)) => ready_url = Some(url),
@@ -765,15 +846,9 @@ pub(super) fn spawn_opencode_server(
             Err(_) => {
                 let _ = writer.close();
                 let _ = stdout_thread.join();
-                return Err("timed out waiting for opencode serve ready URL".to_owned());
+                return Err("timed out waiting for the opencode serve URL and password".to_owned());
             }
         }
-    }
-
-    if ready_password.is_none()
-        && let Ok(OpenCodeReadyLine::Password(pw)) = ready_rx.recv_timeout(OPENCODE_PASSWORD_GRACE)
-    {
-        ready_password = Some(pw);
     }
 
     let Some(url) = ready_url else {
@@ -794,6 +869,21 @@ pub(super) fn spawn_opencode_server(
     })
 }
 
+const STARTUP_TAIL_LINES: usize = 8;
+const STARTUP_LINE_CHARS: usize = 300;
+
+/// Adds a line of server output to the tail shown when startup fails.
+fn keep_startup_line(tail: &mut VecDeque<String>, line: &str) {
+    if line.is_empty() || line.to_ascii_lowercase().contains("password") {
+        return;
+    }
+    let line = redact_diagnostic_line(&strip_ansi(line));
+    tail.push_back(line.chars().take(STARTUP_LINE_CHARS).collect());
+    if tail.len() > STARTUP_TAIL_LINES {
+        tail.pop_front();
+    }
+}
+
 /// The arguments that start a server of this host's own.
 pub(super) fn opencode_serve_args() -> Vec<String> {
     ["serve", "--hostname=127.0.0.1", "--port=0", "--print-logs"]
@@ -811,6 +901,79 @@ pub(super) fn opencode_client(address: SocketAddr, password: Option<&str>) -> Op
         )),
         None => client,
     }
+}
+
+/// One utility answer from a server started for it: a session that is never
+/// prompted, asked to generate, then removed.
+pub(super) fn generate_once(run: &ServerRun<'_>) -> Result<String, String> {
+    let mut config =
+        ProviderSessionConfig::new(run.kind, format!("oneshot-{}", Uuid::new_v4()), run.cwd);
+    config.env.clone_from(run.env);
+    config.wsl.clone_from(&run.wsl);
+    let mut args = run.args.to_vec();
+    args.extend(opencode_serve_args());
+    let server = spawn_opencode_server(run.execd, &config, run.command, args)?;
+    let stop = |server: OpenCodeServerProcess| {
+        let _ = server.writer.close();
+        let _ = server.stdout_thread.join();
+    };
+    let client = opencode_client(server.address, server.password.as_deref());
+    let session = Mutex::new(None::<String>);
+    let outcome = std::thread::scope(|scope| {
+        let request = scope.spawn(|| -> Result<String, String> {
+            let error = |error: poracode_supervisor::opencode_client::OpenCodeClientError| {
+                error.to_string()
+            };
+            let client = client.clone().with_timeout(run.timeout);
+            let deadline = Instant::now() + run.timeout;
+            while !client.plugins_ready(run.cwd).map_err(error)? {
+                if run.cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    return Err("OpenCode did not finish starting.".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let id = client
+                .create_session(&OpenCodeCreateSession::new().with_directory(run.cwd))
+                .map_err(error)?
+                .id;
+            *lock_unpoisoned(&session) = Some(id.clone());
+            if let Some((provider, model)) = run.model.split_once('/')
+                && !provider.is_empty()
+            {
+                client
+                    .switch_model(&id, provider, model, run.effort)
+                    .map_err(error)?;
+            }
+            client.generate(&id, run.prompt).map_err(error)
+        });
+        let deadline = Instant::now() + run.timeout;
+        while !request.is_finished() {
+            if run.cancel.load(Ordering::Acquire) {
+                // Stopping the server is what unblocks the pending request.
+                return Err("one-shot prompt cancelled".to_owned());
+            }
+            if Instant::now() >= deadline {
+                return Err("Agent timed out".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let answer = request
+            .join()
+            .map_err(|_| "OpenCode generation stopped unexpectedly.".to_owned())?;
+        if let Some(id) = lock_unpoisoned(&session).take()
+            && let Err(error) = client
+                .clone()
+                .with_timeout(Duration::from_secs(5))
+                .delete_session(&id)
+        {
+            eprintln!("could not remove a temporary OpenCode session: {error}");
+        }
+        answer
+    });
+    // A scope waits for the request thread, so an abandoned request has to lose
+    // its server first.
+    stop(server);
+    outcome
 }
 
 pub(super) fn open_opencode_session(
@@ -1067,34 +1230,19 @@ pub(super) fn open_opencode_session(
                             }
                             goal_tools.insert(id.to_owned());
                         }
-                        if let Some(id) = data.get("id").and_then(Value::as_str) {
+                        if data["id"].is_string() {
                             if let Some(tid) =
                                 observe_opencode_output(&mut active_turn, &sse_turn_slot)
                             {
                                 mapper.emit_turn_started(sse_sink.as_ref(), &tid);
                             }
-                            // `session.tool.called` carries no name; the mapper keeps the first.
-                            let name = data.get("name").and_then(Value::as_str).unwrap_or("");
-                            if !transcript.subagents.tool_event(
-                                &sse_sid,
-                                event,
-                                &mut mapper,
-                                sse_sink.as_ref(),
-                            ) {
-                                mapper.emit_tool_call(
-                                    sse_sink.as_ref(),
-                                    id,
-                                    name,
-                                    "running",
-                                    data.get("input").cloned(),
-                                    None,
-                                );
-                            }
+                            transcript.handle(&sse_sid, event, &mut mapper, sse_sink.as_ref());
                         }
                     }
-                    "session.tool.success" => {
+                    "session.tool.success" | "session.tool.failed" => {
                         let tracked = data["id"].as_str().is_some_and(|id| goal_tools.remove(id));
-                        if data["sessionID"].as_str() == Some(sse_sid.as_str())
+                        if event_type == "session.tool.success"
+                            && data["sessionID"].as_str() == Some(sse_sid.as_str())
                             && tracked
                             && let Some(content) = data["content"].as_array()
                             && let Ok(result) = serde_json::from_str::<Value>(
@@ -1114,45 +1262,7 @@ pub(super) fn open_opencode_session(
                             );
                             sse_goal_signal.notify_all();
                         }
-                        if !transcript.subagents.tool_event(
-                            &sse_sid,
-                            event,
-                            &mut mapper,
-                            sse_sink.as_ref(),
-                        ) && let Some(id) = data.get("id").and_then(Value::as_str)
-                        {
-                            let name = data.get("name").and_then(Value::as_str).unwrap_or("");
-                            mapper.emit_tool_call(
-                                sse_sink.as_ref(),
-                                id,
-                                name,
-                                "success",
-                                None,
-                                data.get("content").cloned(),
-                            );
-                        }
-                    }
-                    "session.tool.failed" => {
-                        if let Some(id) = data.get("id").and_then(Value::as_str) {
-                            goal_tools.remove(id);
-                            if transcript.subagents.tool_event(
-                                &sse_sid,
-                                event,
-                                &mut mapper,
-                                sse_sink.as_ref(),
-                            ) {
-                                continue;
-                            }
-                            let name = data.get("name").and_then(Value::as_str).unwrap_or("");
-                            mapper.emit_tool_call(
-                                sse_sink.as_ref(),
-                                id,
-                                name,
-                                "error",
-                                None,
-                                data.get("error").cloned(),
-                            );
-                        }
+                        transcript.handle(&sse_sid, event, &mut mapper, sse_sink.as_ref());
                     }
                     "session.execution.succeeded" | "session.idle" => {
                         if let Some(tid) =
@@ -1273,7 +1383,10 @@ pub(super) fn open_opencode_session(
                             );
                         }
                     }
-                    "session.step.ended" => sse_context.step_ended(data),
+                    "session.step.ended" => {
+                        transcript.end_step(data, &sse_thread_id, sse_sink.as_ref());
+                        sse_context.step_ended(data);
+                    }
                     "session.step.failed" => {
                         // A real failure is output of the turn it ends.
                         if data["error"]["type"] != "aborted"
@@ -1282,6 +1395,7 @@ pub(super) fn open_opencode_session(
                         {
                             mapper.emit_turn_started(sse_sink.as_ref(), &tid);
                         }
+                        transcript.end_step(data, &sse_thread_id, sse_sink.as_ref());
                         transcript
                             .errors
                             .step_failed(data, &mut mapper, sse_sink.as_ref());
@@ -1319,6 +1433,8 @@ pub(super) fn open_opencode_session(
         goal_admitting: AtomicBool::new(false),
         goal_workers: Arc::new(AtomicUsize::new(0)),
         client,
+        cwd: config.cwd.clone(),
+        in_wsl: config.wsl.is_some(),
         initial_model: config.model.clone(),
         initial_effort: config.reasoning_effort.clone(),
         applied_model: Mutex::new(None),
@@ -1338,4 +1454,88 @@ pub(super) fn open_opencode_session(
         exited_emitted,
         sink,
     }))
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod startup_tests {
+    use super::*;
+    use crate::native_supervisor::execd_client::ExecdClientConfig;
+
+    #[test]
+    fn a_server_that_exits_early_says_what_it_printed_without_secrets() {
+        let dir = tempfile::tempdir().expect("dir");
+        let script = dir.path().join(if cfg!(windows) {
+            "server.cmd"
+        } else {
+            "server.sh"
+        });
+        let lines = [
+            "Configuration is invalid: unrecognized key",
+            "server password hunter2",
+            "apiKey=abc123",
+        ];
+        #[cfg(windows)]
+        std::fs::write(
+            &script,
+            format!(
+                "@echo off\r\n{}",
+                lines.map(|line| format!("echo {line}\r\n")).concat()
+            ),
+        )
+        .expect("script");
+        #[cfg(unix)]
+        crate::test_script::write_executable(
+            &script,
+            &format!(
+                "#!/bin/sh\n{}",
+                lines.map(|line| format!("echo '{line}'\n")).concat()
+            ),
+        );
+        let execd = ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("execd");
+        let cwd = dir.path().to_str().expect("path");
+        let config = ProviderSessionConfig::new("opencode", "startup", cwd);
+        let error =
+            spawn_opencode_server(&execd, &config, script.to_str().expect("path"), Vec::new())
+                .err()
+                .expect("startup fails");
+        assert!(
+            error.contains("Configuration is invalid: unrecognized key"),
+            "{error}"
+        );
+        assert!(error.contains("apiKey=[redacted]"), "{error}");
+        assert!(
+            !error.contains("hunter2") && !error.contains("abc123"),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn readable_attachments_travel_as_files_and_others_stay_mentions() {
+        let segments = json!([
+            {"kind":"text", "content":"look"},
+            {"kind":"attachment", "path":"/tmp/shot.png", "mimeType":"image/png"},
+            {"kind":"file", "path":"notes.md"},
+            {"kind":"attachment", "path":"/tmp/archive.bin"},
+        ]);
+        assert_eq!(
+            prompt_files(Some(&segments), "/work", false),
+            [
+                json!({"uri":"file:///tmp/shot.png", "name":"shot.png"}),
+                json!({"uri":"file:///work/notes.md", "name":"notes.md"}),
+            ]
+        );
+        let windows = json!([{"kind":"attachment", "path":"C:\\Users\\a b\\shot.png"}]);
+        assert_eq!(
+            prompt_files(Some(&windows), "/work", false),
+            [json!({"uri":"file://C:/Users/a%20b/shot.png", "name":"shot.png"})]
+        );
+        assert!(prompt_files(Some(&windows), "/work", true).is_empty());
+    }
 }

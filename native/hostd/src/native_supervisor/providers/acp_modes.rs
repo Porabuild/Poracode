@@ -25,12 +25,16 @@ impl<'a> Posture<'a> {
 
     /// The user asked never to be prompted.
     pub(super) fn is_full_bypass(&self) -> bool {
-        !self.plan
-            && matches!(
-                self.policy,
-                Some("bypassPermissions" | "yolo" | "never" | "dontAsk")
-            )
+        !self.plan && is_full_bypass_policy(self.policy)
     }
+}
+
+/// The approval policies that ask for no prompts at all.
+pub(super) fn is_full_bypass_policy(policy: Option<&str>) -> bool {
+    matches!(
+        policy,
+        Some("bypassPermissions" | "yolo" | "never" | "dontAsk")
+    )
 }
 
 /// How one provider maps a posture onto its modes.
@@ -46,14 +50,19 @@ pub(super) const STANDARD: ModeProfile = ModeProfile {
     host_approves: |posture, available| posture.is_full_bypass() && !has_native(posture, available),
 };
 
-/// The name a mode id is compared by: agents may advertise URLs or paths.
-fn key(id: &str) -> String {
+/// A mode's own name: agents may advertise URLs or paths.
+pub(super) fn base_name(id: &str) -> &str {
     let base = if id.contains('#') {
         id.rsplit('#').next()
     } else {
         id.rsplit('/').next()
     };
-    base.unwrap_or(id).trim().to_ascii_lowercase()
+    base.unwrap_or(id).trim()
+}
+
+/// The name a mode id is compared by.
+fn key(id: &str) -> String {
+    base_name(id).to_ascii_lowercase()
 }
 
 /// The advertised id of the first candidate the session offers.
@@ -135,6 +144,13 @@ impl SessionModes {
     }
 
     /// A config selector, when present, supersedes the mode list.
+    /// Whether the session is already known to be in this mode.
+    pub(super) fn is_current(&self, mode_id: &str) -> bool {
+        self.current
+            .as_deref()
+            .is_some_and(|current| key(current) == key(mode_id))
+    }
+
     pub(super) fn available(&self, options: Option<&Value>) -> Vec<String> {
         let mut values = Vec::new();
         if let Some(option) = mode_option(options) {

@@ -108,31 +108,95 @@ pub(super) fn install(
     replace: bool,
     build: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
+    Ok(stage(root, name, replace, build)?.commit()?.keep())
+}
+
+/// A skill built beside its destination and not yet in place. Dropping it
+/// removes what was built.
+pub(super) struct Staged {
+    destination: PathBuf,
+    disabled: PathBuf,
+    staged: PathBuf,
+}
+
+/// A skill now in place, with what it replaced kept aside until [`Self::keep`].
+pub(super) struct Installed {
+    destination: PathBuf,
+    backups: Vec<(PathBuf, PathBuf)>,
+}
+
+pub(super) fn stage(
+    root: &Path,
+    name: &std::ffi::OsStr,
+    replace: bool,
+    build: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Staged, String> {
     let destination = root.join(name);
-    let existing: Vec<PathBuf> = [destination.clone(), root.join(DISABLED_DIR).join(name)]
-        .into_iter()
-        .filter(|path| occupied(path))
-        .collect();
-    if !existing.is_empty() && !replace {
+    let disabled = root.join(DISABLED_DIR).join(name);
+    if !replace && (occupied(&destination) || occupied(&disabled)) {
         return Err(format!(
             "Destination skill already exists: {}",
             destination.display()
         ));
     }
     fs::create_dir_all(root).map_err(|e| format!("Failed creating skill root: {e}"))?;
-    let staged = root.join(format!(".poracode-import-{}", Uuid::new_v4()));
-    let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let swapped = build(&staged).and_then(|()| {
-        for original in existing {
-            let backup = original.with_file_name(format!(".poracode-backup-{}", Uuid::new_v4()));
-            fs::rename(&original, &backup)
-                .map_err(|e| format!("Failed replacing existing skill: {e}"))?;
-            backups.push((original, backup));
+    let staged = Staged {
+        destination,
+        disabled,
+        staged: root.join(format!(".poracode-import-{}", Uuid::new_v4())),
+    };
+    build(&staged.staged)?;
+    Ok(staged)
+}
+
+impl Staged {
+    pub(super) fn commit(self) -> Result<Installed, String> {
+        let mut installed = Installed {
+            destination: self.destination.clone(),
+            backups: Vec::new(),
+        };
+        let swapped = [&self.destination, &self.disabled]
+            .into_iter()
+            .filter(|path| occupied(path))
+            .try_for_each(|original| {
+                let backup =
+                    original.with_file_name(format!(".poracode-backup-{}", Uuid::new_v4()));
+                fs::rename(original, &backup)
+                    .map_err(|e| format!("Failed replacing existing skill: {e}"))?;
+                installed.backups.push((original.clone(), backup));
+                Ok(())
+            })
+            .and_then(|()| {
+                fs::rename(&self.staged, &self.destination)
+                    .map_err(|e| format!("Failed installing skill: {e}"))
+            });
+        match swapped {
+            Ok(()) => Ok(installed),
+            Err(error) => {
+                installed.restore();
+                Err(error)
+            }
         }
-        fs::rename(&staged, &destination).map_err(|e| format!("Failed installing skill: {e}"))
-    });
-    if let Err(error) = swapped {
-        for (original, backup) in backups {
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if occupied(&self.staged) {
+            discard(&self.staged);
+        }
+    }
+}
+
+impl Installed {
+    /// Removes what was installed and puts back what it replaced.
+    pub(super) fn rollback(self) {
+        discard(&self.destination);
+        self.restore();
+    }
+
+    fn restore(self) {
+        for (original, backup) in self.backups {
             if let Err(e) = fs::rename(&backup, &original) {
                 eprintln!(
                     "[skills] could not restore {} from {}: {e}",
@@ -141,19 +205,20 @@ pub(super) fn install(
                 );
             }
         }
-        if occupied(&staged)
-            && let Err(e) = remove(&staged)
-        {
-            eprintln!("[skills] could not remove {}: {e}", staged.display());
-        }
-        return Err(error);
     }
-    for (_, backup) in backups {
-        if let Err(e) = remove(&backup) {
-            eprintln!("[skills] could not remove {}: {e}", backup.display());
+
+    pub(super) fn keep(self) -> PathBuf {
+        for (_, backup) in &self.backups {
+            discard(backup);
         }
+        self.destination
     }
-    Ok(destination)
+}
+
+fn discard(path: &Path) {
+    if let Err(e) = remove(path) {
+        eprintln!("[skills] could not remove {}: {e}", path.display());
+    }
 }
 
 /// True for a broken link too, which `Path::exists` reports as missing.

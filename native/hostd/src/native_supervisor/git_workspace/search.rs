@@ -1,6 +1,8 @@
 //! Ranked file and folder search.
 
 use super::*;
+use unicode_normalization::UnicodeNormalization as _;
+use unicode_normalization::char::is_combining_mark;
 
 pub(super) struct SearchCaches {
     pub(super) tree: Mutex<SearchIndexCache<ProjectTreeEntry>>,
@@ -485,17 +487,17 @@ impl CompiledGlob {
 }
 
 pub(super) fn compile_glob_matcher(patterns: &[String], match_base: bool) -> impl Fn(&str) -> bool {
-    let compiled: Vec<CompiledGlob> = patterns
+    let compiled: Vec<BraceGlob> = patterns
         .iter()
-        .filter_map(|p| compile_single_glob(p, match_base))
+        .filter_map(|p| BraceGlob::compile(p, match_base))
         .collect();
     move |path: &str| compiled.iter().any(|g| g.matches_path(path) != g.negated)
 }
 
 pub(super) fn compile_ordered_glob_matcher(patterns: &[String]) -> impl Fn(&str) -> bool {
-    let compiled: Vec<CompiledGlob> = patterns
+    let compiled: Vec<BraceGlob> = patterns
         .iter()
-        .filter_map(|p| compile_single_glob(p, false))
+        .filter_map(|p| BraceGlob::compile(p, false))
         .collect();
     let all_negated = !compiled.is_empty() && compiled.iter().all(|g| g.negated);
     move |path: &str| {
@@ -511,6 +513,121 @@ pub(super) fn compile_ordered_glob_matcher(patterns: &[String]) -> impl Fn(&str)
         }
         matched
     }
+}
+
+/// One pattern as written: it matches when any of its brace alternatives does,
+/// and a leading `!` negates that as a whole.
+struct BraceGlob {
+    negated: bool,
+    alternatives: Vec<CompiledGlob>,
+}
+
+impl BraceGlob {
+    fn compile(raw: &str, match_base: bool) -> Option<Self> {
+        let alternatives: Vec<CompiledGlob> = expand_braces(raw)
+            .iter()
+            .filter_map(|p| compile_single_glob(p, match_base))
+            .collect();
+        Some(Self {
+            negated: alternatives.first()?.negated,
+            alternatives,
+        })
+    }
+
+    fn matches_path(&self, path: &str) -> bool {
+        self.alternatives.iter().any(|g| g.matches_path(path))
+    }
+}
+
+/// Far beyond any hand-written pattern; past it the braces stay literal.
+const MAX_BRACE_EXPANSIONS: usize = 1024;
+
+/// `{a,b}` and `{1..3}` alternatives, as minimatch expands them.
+fn expand_braces(pattern: &str) -> Vec<String> {
+    let mut done = Vec::new();
+    let mut pending = vec![(pattern.to_owned(), 0usize)];
+    while let Some((current, from)) = pending.pop() {
+        match first_brace_group(&current, from) {
+            Some((open, close, options)) => {
+                if done.len() + pending.len() + options.len() > MAX_BRACE_EXPANSIONS {
+                    return vec![pattern.to_owned()];
+                }
+                // Pushed last first, so results keep the written order.
+                for option in options.iter().rev() {
+                    let next = format!("{}{option}{}", &current[..open], &current[close + 1..]);
+                    pending.push((next, open));
+                }
+            }
+            None => done.push(current),
+        }
+    }
+    done
+}
+
+/// The first `{...}` at or after `from` that names alternatives: its byte
+/// bounds and what each one stands for.
+fn first_brace_group(pattern: &str, from: usize) -> Option<(usize, usize, Vec<String>)> {
+    let bytes = pattern.as_bytes();
+    (from..bytes.len())
+        .filter(|&open| {
+            bytes[open] == b'{' && (open == 0 || !matches!(bytes[open - 1], b'\\' | b'$'))
+        })
+        .find_map(|open| {
+            let mut depth = 0usize;
+            let mut start = open + 1;
+            let mut options = Vec::new();
+            for (index, byte) in bytes.iter().enumerate().skip(open + 1) {
+                match byte {
+                    b'{' => depth += 1,
+                    b'}' if depth > 0 => depth -= 1,
+                    b',' if depth == 0 => {
+                        options.push(pattern[start..index].to_owned());
+                        start = index + 1;
+                    }
+                    b'}' => {
+                        let last = &pattern[start..index];
+                        if options.is_empty() {
+                            options = brace_range(last)?;
+                        } else {
+                            options.push(last.to_owned());
+                        }
+                        return Some((open, index, options));
+                    }
+                    _ => {}
+                }
+            }
+            None
+        })
+}
+
+fn brace_range(body: &str) -> Option<Vec<String>> {
+    let (first, last) = body.split_once("..")?;
+    let numbers = |a: i64, b: i64| {
+        (a.abs_diff(b) < MAX_BRACE_EXPANSIONS as u64)
+            .then(|| (a.min(b)..=a.max(b)).map(|n| n.to_string()))
+            .map(|range| {
+                let mut range: Vec<String> = range.collect();
+                if a > b {
+                    range.reverse();
+                }
+                range
+            })
+    };
+    if let (Ok(a), Ok(b)) = (first.parse(), last.parse()) {
+        return numbers(a, b);
+    }
+    let letter = |text: &str| {
+        let mut chars = text.chars();
+        chars
+            .next()
+            .filter(|c| c.is_ascii_alphabetic() && chars.next().is_none())
+    };
+    let (a, b) = (letter(first)?, letter(last)?);
+    let mut range: Vec<String> = (a.min(b)..=a.max(b)).map(String::from).collect();
+    if a > b {
+        range.reverse();
+    }
+    Some(range)
 }
 
 pub(super) fn expand_directory_globs(patterns: &[String]) -> Vec<String> {
@@ -540,8 +657,16 @@ pub(super) fn partition_exclude_patterns(patterns: &[String]) -> (HashSet<String
     (ignore_names, residual)
 }
 
+/// Case and accents are ignored, however the accents are encoded.
 pub(super) fn fold_search_text(input: &str) -> String {
-    input.to_lowercase()
+    if input.is_ascii() {
+        return input.to_ascii_lowercase();
+    }
+    input
+        .nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .collect::<String>()
+        .to_lowercase()
 }
 
 pub(super) fn match_search_term(text: &str, term: &str, fuzzy: bool) -> Option<f64> {

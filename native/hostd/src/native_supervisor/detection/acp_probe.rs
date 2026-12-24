@@ -103,11 +103,15 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
     env.entry("TERM".to_owned())
         .or_insert_with(|| "xterm-256color".to_owned());
 
-    let fallback_cwd =
-        super::binary::user_home_dir().unwrap_or_else(|| Path::new(".").to_path_buf());
+    let in_distro = super::probe_scope::current().is_some();
+    let fallback_cwd = if in_distro {
+        Path::new(super::probe_scope::PROBE_CWD).to_path_buf()
+    } else {
+        super::binary::user_home_dir().unwrap_or_else(|| Path::new(".").to_path_buf())
+    };
     let effective_cwd = opts
         .cwd
-        .filter(|p| p.is_dir())
+        .filter(|p| !in_distro && p.is_dir())
         .unwrap_or(fallback_cwd.as_path());
 
     let mut cmd = build_probe_command(bin, opts.args, &env, Some(effective_cwd));
@@ -1115,7 +1119,7 @@ pub fn map_acp_modes(modes_obj: &Value) -> (Vec<String>, Vec<Value>) {
     (modes, policies)
 }
 
-fn map_acp_slash_commands(commands: &[Value]) -> Vec<Value> {
+pub(crate) fn map_acp_slash_commands(commands: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     for cmd in commands {
         let Some(name) = cmd["name"].as_str().filter(|s| !s.is_empty()) else {

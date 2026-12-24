@@ -38,21 +38,32 @@ describe("migrateAgentStatusCache", () => {
   it("re-probes v90 devin entries on v91 migration while keeping other providers", () => {
     const devin = makeStatus({ kind: "devin", label: "Devin" });
     const devinProfile = makeStatus({ kind: "devin:work", label: "Devin Work" });
-    const claude = makeStatus({ kind: "claude", label: "Claude" });
+    const codex = makeStatus({ kind: "codex", label: "Codex" });
     const antigravity = makeStatus({ kind: "antigravity", label: "Antigravity" });
     const state = {
-      agentStatuses: [devin, devinProfile, claude, antigravity],
+      agentStatuses: [devin, devinProfile, codex, antigravity],
       wslAgentStatuses: [{ ...devin, envKind: "wsl" as const, envDistro: "Ubuntu" }],
     };
     expect(migrateAgentStatusCache(state, 90)).toMatchObject({
-      agentStatuses: [claude, antigravity],
+      agentStatuses: [codex, antigravity],
       wslAgentStatuses: [],
       hasCompletedDiscovery: true,
     });
     expect(migrateAgentStatusCache(state, 91)).toMatchObject({
-      agentStatuses: [devin, devinProfile, claude, antigravity],
+      agentStatuses: [devin, devinProfile, codex, antigravity],
       wslAgentStatuses: [{ ...devin, envKind: "wsl", envDistro: "Ubuntu" }],
     });
+  });
+
+  it("re-probes v92 Claude rows that offer no read-only workspace", () => {
+    const claude = makeStatus({ kind: "claude" });
+    const other = makeStatus();
+    const state = { agentStatuses: [claude, other] };
+    expect(migrateAgentStatusCache(state, 92)).toMatchObject({
+      agentStatuses: [other],
+      hasCompletedDiscovery: true,
+    });
+    expect(migrateAgentStatusCache(state, 93).agentStatuses).toEqual([claude, other]);
   });
 
   it.each([36, 37, 43])(

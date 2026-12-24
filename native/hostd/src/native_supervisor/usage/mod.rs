@@ -615,6 +615,22 @@ impl UsageInner {
         out
     }
 
+    /// The distributions of enabled WSL projects.
+    fn wsl_project_distros(&self) -> Vec<String> {
+        let projects = self.db.execute_op("read_projects", &json!({}));
+        projects
+            .ok()
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|project| project["disabled"] != true)
+            .filter(|project| project["location"]["kind"] == "wsl")
+            .filter_map(|project| project["location"]["distro"].as_str())
+            .map(str::to_owned)
+            .collect()
+    }
+
     fn needs_background_refresh(&self, settings_doc: &Value, selected_ids: &[String]) -> bool {
         !self.due_provider_ids(settings_doc, selected_ids).is_empty()
     }
@@ -809,6 +825,7 @@ impl UsageInner {
         };
 
         let targets = self.build_targets(&settings_doc, requested_ids);
+        let wsl = Arc::new(collectors::WslSignIns::system(self.wsl_project_distros()));
         let now_ms = epoch_ms_now();
 
         let worker_count = targets.len().clamp(1, 6);
@@ -852,6 +869,8 @@ impl UsageInner {
                             env_overrides: target.env_overrides.clone(),
                             now_ms: epoch_ms_now(),
                             isolated_home: target.isolated_home,
+                            home: None,
+                            wsl: Some(Arc::clone(&wsl)),
                         };
                         let mut collect = target.spec.collect;
                         if let Some(explicit) = collectors::explicit_collector(&target.provider_id)

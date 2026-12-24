@@ -2,7 +2,6 @@
 //! `devin`, `muse`, `pi`, `commandcode`, and `fx`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -25,6 +24,7 @@ use crate::native_supervisor::detection::capabilities::{
     capitalize_segment, capitalize_word, is_dotted_number, make_model_option,
     sort_efforts_canonical, strip_ansi, strip_bracket_params,
 };
+use crate::native_supervisor::detection::probe_scope;
 
 use super::devin_models::{
     DevinVariants, build_devin_sub_providers, devin_fast_capable_family_members, devin_gui_catalog,
@@ -34,30 +34,24 @@ use super::devin_models::{
 // ── 1. Devin ────────────────────────────────────────────────────────────────
 
 fn devin_credentials_path(extra: &BTreeMap<String, String>) -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        let root = extra
-            .get("APPDATA")
+    let env_value = |key: &str| {
+        extra
+            .get(key)
             .cloned()
-            .or_else(|| env::var("APPDATA").ok())
+            .or_else(|| probe_scope::host_env(key))
             .filter(|s| !s.trim().is_empty())
+    };
+    // A distribution is Linux even when the host is not.
+    if cfg!(windows) && probe_scope::current().is_none() {
+        let root = env_value("APPDATA")
             .map(PathBuf::from)
             .or_else(|| user_home_dir().map(|home| home.join("AppData/Roaming")))?;
-        Some(root.join("devin/credentials.toml"))
+        return Some(root.join("devin/credentials.toml"));
     }
-    #[cfg(not(windows))]
-    {
-        if let Some(xdg) = extra
-            .get("XDG_DATA_HOME")
-            .cloned()
-            .or_else(|| env::var("XDG_DATA_HOME").ok())
-            .filter(|s| !s.trim().is_empty())
-        {
-            return Some(PathBuf::from(xdg).join("devin").join("credentials.toml"));
-        }
-        let home = user_home_dir()?;
-        Some(home.join(".local/share/devin/credentials.toml"))
+    if let Some(xdg) = env_value("XDG_DATA_HOME") {
+        return Some(probe_scope::host_path(&xdg).join("devin/credentials.toml"));
     }
+    Some(user_home_dir()?.join(".local/share/devin/credentials.toml"))
 }
 
 fn has_devin_credentials(content: &str) -> bool {
@@ -242,6 +236,9 @@ pub fn probe_devin(
                     .collect(),
             );
             gui_caps.approval_policies = Some(gui_policies);
+            // The same CLI serves the Terminal, so both offer its commands.
+            caps.slash_commands = (!acp.slash_commands.is_empty()).then_some(acp.slash_commands);
+            gui_caps.slash_commands = caps.slash_commands.clone();
             gui_caps.live_input_mode = Some("server".to_owned());
             caps.presentation_capabilities = Some(json!({ "gui": base_cap_json(&gui_caps) }));
             // Logged-out sessions can initialize successfully. Only an
@@ -689,10 +686,10 @@ fn pi_agent_dir(extra: &BTreeMap<String, String>) -> Option<PathBuf> {
     if let Some(dir) = extra
         .get("PI_CODING_AGENT_DIR")
         .cloned()
-        .or_else(|| env::var("PI_CODING_AGENT_DIR").ok())
+        .or_else(|| probe_scope::host_env("PI_CODING_AGENT_DIR"))
         .filter(|s| !s.trim().is_empty())
     {
-        return Some(PathBuf::from(dir));
+        return Some(probe_scope::host_path(&dir));
     }
     user_home_dir().map(|h| h.join(".pi").join("agent"))
 }
@@ -1660,36 +1657,52 @@ pub fn probe_fx(
         conn_env.insert("FX_PROVIDER".to_owned(), "codex".to_owned());
         conn_env.insert("FX_MODEL".to_owned(), "poracode-status-probe".to_owned());
 
+        let distro = probe_scope::current();
         let (status_out, (models_out, conn_out)) = std::thread::scope(|s| {
             let exe_ref = exe;
             let env_ref = &env;
             let conn_env_ref = &conn_env;
-            let status_h = s.spawn(move || {
-                run_command_with_timeout(
-                    exe_ref,
-                    &["status", "--json"],
-                    env_ref,
-                    None,
-                    Duration::from_secs(15),
-                )
+            let status_h = s.spawn({
+                let distro = distro.clone();
+                move || {
+                    probe_scope::run_in(distro, || {
+                        run_command_with_timeout(
+                            exe_ref,
+                            &["status", "--json"],
+                            env_ref,
+                            None,
+                            Duration::from_secs(15),
+                        )
+                    })
+                }
             });
-            let models_h = s.spawn(move || {
-                run_command_with_timeout(
-                    exe_ref,
-                    &["models", "--json"],
-                    env_ref,
-                    None,
-                    Duration::from_secs(15),
-                )
+            let models_h = s.spawn({
+                let distro = distro.clone();
+                move || {
+                    probe_scope::run_in(distro, || {
+                        run_command_with_timeout(
+                            exe_ref,
+                            &["models", "--json"],
+                            env_ref,
+                            None,
+                            Duration::from_secs(15),
+                        )
+                    })
+                }
             });
-            let conn_h = s.spawn(move || {
-                run_command_with_timeout(
-                    exe_ref,
-                    &["status", "--json"],
-                    conn_env_ref,
-                    None,
-                    Duration::from_secs(15),
-                )
+            let conn_h = s.spawn({
+                let distro = distro.clone();
+                move || {
+                    probe_scope::run_in(distro, || {
+                        run_command_with_timeout(
+                            exe_ref,
+                            &["status", "--json"],
+                            conn_env_ref,
+                            None,
+                            Duration::from_secs(15),
+                        )
+                    })
+                }
             });
             (
                 status_h.join().unwrap_or_default(),
@@ -1748,6 +1761,49 @@ pub fn probe_fx(
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devin_offers_the_commands_its_agent_advertises() {
+        let dir = tempfile::tempdir().expect("dir");
+        let replies = [
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"review","description":"Review changes"}]}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#,
+        ];
+        #[cfg(windows)]
+        let script = {
+            let script = dir.path().join("devin.cmd");
+            let body = format!(
+                "@echo off\r\nif not \"%1\"==\"acp\" exit /b 1\r\nset /p request=\r\necho {}\r\n\
+                 set /p request=\r\necho {}\r\necho {}\r\nset /p request=\r\n",
+                replies[0], replies[1], replies[2]
+            );
+            std::fs::write(&script, body).expect("script");
+            script
+        };
+        #[cfg(unix)]
+        let script = {
+            let script = dir.path().join("devin");
+            let body = format!(
+                "#!/bin/sh\n[ \"$1\" = acp ] || exit 1\nread -r request\nprintf '%s\\n' '{}'\n\
+                 read -r request\nprintf '%s\\n' '{}' '{}'\nread -r request\n",
+                replies[0], replies[1], replies[2]
+            );
+            crate::test_script::write_executable(&script, &body);
+            script
+        };
+        // Keep the probe away from any real sign-in on this machine.
+        let home = dir.path().to_string_lossy().into_owned();
+        let env: BTreeMap<String, String> = ["APPDATA", "XDG_DATA_HOME", "HOME", "USERPROFILE"]
+            .map(|name| (name.to_owned(), home.clone()))
+            .into();
+
+        let overlay = probe_devin(Some(&script), None, Some(&env));
+        let caps = overlay.capabilities;
+        let caps = json!([caps.slash_commands, caps.presentation_capabilities]).to_string();
+        // Each command carries its description twice, for chat and terminal.
+        assert_eq!(caps.matches("Review changes").count(), 4, "{caps}");
+    }
 
     #[test]
     fn commandcode_model_names_cache_coalesces_and_preserves_stale_public_names() {

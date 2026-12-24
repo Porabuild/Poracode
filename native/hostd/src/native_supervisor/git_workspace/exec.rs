@@ -34,15 +34,57 @@ pub(super) fn git_creation_flags(class: GitProcessClass) -> u32 {
     }
 }
 
-pub(super) fn run_command_bounded(
+/// When a command is ended early.
+#[derive(Clone, Copy)]
+pub(super) struct RunLimit<'a> {
+    timeout: Duration,
+    stop: Option<&'a AtomicBool>,
+}
+
+impl From<Duration> for RunLimit<'_> {
+    fn from(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            stop: None,
+        }
+    }
+}
+
+impl RunLimit<'_> {
+    fn wait(self, child: &mut Child) -> Result<ExitStatus, ChildWaitError> {
+        let mut end = Instant::now() + self.timeout;
+        if let Some(stop) = self.stop {
+            let mut stopping = false;
+            let mut pause = Duration::from_millis(10);
+            // The wait below reports how the child ended.
+            while matches!(child.try_wait(), Ok(None)) {
+                if !stopping && stop.load(Ordering::Acquire) {
+                    stopping = true;
+                    end = end.min(Instant::now() + STOPPED_COMMAND_GRACE);
+                }
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                thread::sleep(pause.min(left));
+                pause = (pause * 2).min(Duration::from_millis(100));
+            }
+        }
+        let left = end.saturating_duration_since(Instant::now());
+        wait_child_with_timeout(child, left, true)
+    }
+}
+
+pub(super) fn run_command_bounded<'a>(
     mut cmd: Command,
     args: &[String],
     cwd: &Path,
     extra_env: &[(&str, &str)],
     stdin_input: Option<&str>,
-    timeout: Duration,
+    limit: impl Into<RunLimit<'a>>,
     max_buffer: usize,
 ) -> Result<(ExitStatus, String, String), GitCommandError> {
+    let limit = limit.into();
     cmd.args(args)
         .current_dir(cwd)
         .stdin(if stdin_input.is_some() {
@@ -99,7 +141,7 @@ pub(super) fn run_command_bounded(
         }
     });
 
-    let status = match wait_child_with_timeout(&mut child, timeout, true) {
+    let status = match limit.wait(&mut child) {
         Ok(status) => status,
         Err(ChildWaitError::TimedOut) => {
             let _ = stdout_handle.join();
@@ -109,7 +151,7 @@ pub(super) fn run_command_bounded(
                 code: None,
                 stdout: String::new(),
                 stderr: String::new(),
-                message: format!("{program} timed out after {}ms", timeout.as_millis()),
+                message: format!("{program} timed out after {}ms", limit.timeout.as_millis()),
             });
         }
         Err(ChildWaitError::Failed(err)) => {
@@ -185,31 +227,44 @@ pub(super) fn exec_git_detailed(
             message,
         })?;
 
+    let limit = RunLimit {
+        timeout: opts.timeout,
+        stop: opts.stop,
+    };
     let (status, stdout, stderr) = match location {
         ProjectLocation::Wsl {
             distro, linux_path, ..
         } => {
             #[cfg(windows)]
             {
-                // Windows does not pass variables on to Linux processes.
-                let command = std::iter::once("env".to_owned())
-                    .chain(
-                        env_pairs
-                            .iter()
-                            .map(|(key, value)| format!("{key}={value}")),
-                    )
-                    .chain(["git".to_owned()])
-                    .chain(full_args);
-                let wsl_args = super::super::wsl::exec_args(distro, Some(linux_path), command);
-                run_command_bounded(
-                    super::super::binary_exec::hidden_command("wsl.exe"),
-                    &wsl_args,
-                    Path::new("."),
-                    &[],
-                    opts.stdin_input,
-                    opts.timeout,
-                    opts.max_buffer,
-                )?
+                let connected = (class == GitProcessClass::Short)
+                    .then(|| {
+                        wsl_commands::run_git(distro, linux_path, &full_args, &env_pairs, opts)
+                    })
+                    .flatten();
+                if let Some(done) = connected {
+                    done?
+                } else {
+                    // Windows does not pass variables on to Linux processes.
+                    let command = std::iter::once("env".to_owned())
+                        .chain(
+                            env_pairs
+                                .iter()
+                                .map(|(key, value)| format!("{key}={value}")),
+                        )
+                        .chain(["git".to_owned()])
+                        .chain(full_args);
+                    let wsl_args = super::super::wsl::exec_args(distro, Some(linux_path), command);
+                    run_command_bounded(
+                        super::super::binary_exec::hidden_command("wsl.exe"),
+                        &wsl_args,
+                        Path::new("."),
+                        &[],
+                        opts.stdin_input,
+                        limit,
+                        opts.max_buffer,
+                    )?
+                }
             }
             #[cfg(not(windows))]
             {
@@ -241,7 +296,7 @@ pub(super) fn exec_git_detailed(
                 Path::new(path),
                 &env_pairs,
                 opts.stdin_input,
-                opts.timeout,
+                limit,
                 opts.max_buffer,
             )?
         }

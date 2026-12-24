@@ -736,7 +736,7 @@ fn class3_on_demand_sidecar_spawns_lazily_and_reaps_back_to_stopped_when_idle() 
         "fake-sidecar.sh",
         r#"#!/bin/sh
 set -eu
-printf '%s\n' '{"type":"hello","protocolVersion":5,"sidecarVersion":"test"}'
+printf '%s\n' '{"type":"hello","protocolVersion":6,"sidecarVersion":"test"}'
 while IFS= read -r line; do
   case "$line" in
     *'"type":"hello"'*)

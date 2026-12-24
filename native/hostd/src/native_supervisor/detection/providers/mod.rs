@@ -6,16 +6,87 @@ pub mod antigravity;
 pub mod claude;
 pub mod cli_providers;
 pub mod codex;
+mod commandcode_update;
 pub(super) mod devin_models;
 pub mod opencode;
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use crate::native_supervisor::detection::binary::resolve_binary_with_search;
 use crate::native_supervisor::detection::capabilities::ProviderStatusOverlay;
+use crate::native_supervisor::detection_usage::{AgentDetectionSpec, find_detection_spec};
+use crate::native_supervisor::wsl_launch::WslTarget;
+
+/// A CLI that is not simply the first matching command on `PATH`.
+pub(crate) struct ManagedInstall {
+    /// Picks among the installs on this machine.
+    pub(crate) resolve: fn(Option<&[PathBuf]>) -> Option<InstalledExecutable>,
+    /// Install locations under a WSL distribution's home that win over `PATH`.
+    pub(crate) wsl_home: &'static [&'static str],
+}
+
+pub(crate) struct InstalledExecutable {
+    pub(crate) path: PathBuf,
+    /// Why a launch must not run it. Detection still reports the install.
+    pub(crate) refusal: Option<&'static str>,
+}
+
+pub(crate) fn managed_install(kind: &str) -> Option<&'static ManagedInstall> {
+    match kind {
+        "opencode" => Some(&opencode::INSTALL),
+        _ => None,
+    }
+}
+
+/// The executable detection reports for a provider on this machine.
+pub(crate) fn detected_executable(
+    spec: &AgentDetectionSpec,
+    custom_dirs: Option<&[PathBuf]>,
+) -> Option<PathBuf> {
+    match managed_install(spec.kind) {
+        Some(install) => (install.resolve)(custom_dirs).map(|found| found.path),
+        None => spec
+            .binaries
+            .iter()
+            .find_map(|name| resolve_binary_with_search(name, custom_dirs)),
+    }
+}
+
+/// What a launch of `kind` runs for `command`. A provider's own command name
+/// becomes the executable detection resolves, so chat, terminal and utility
+/// runs use the install the app shows. Any other command is kept.
+pub(crate) fn launch_command(
+    kind: &str,
+    command: &str,
+    wsl: Option<&WslTarget>,
+) -> Result<String, String> {
+    let kept = || command.to_owned();
+    let Some(spec) = find_detection_spec(kind).filter(|spec| spec.binaries.contains(&command))
+    else {
+        return Ok(kept());
+    };
+    let install = managed_install(spec.kind);
+    if let Some(target) = wsl {
+        // Inside a distribution the launch looks the name up itself.
+        let managed = install.map(|install| target.home_executable(install.wsl_home));
+        return Ok(managed.transpose()?.flatten().unwrap_or_else(kept));
+    }
+    let path = match install {
+        Some(install) => match (install.resolve)(None) {
+            Some(InstalledExecutable {
+                refusal: Some(refusal),
+                ..
+            }) => return Err(refusal.to_owned()),
+            found => found.map(|found| found.path),
+        },
+        None => detected_executable(spec, None),
+    };
+    Ok(path.map_or_else(kept, |path| path.to_string_lossy().into_owned()))
+}
 
 /// The native Windows installers coexist with legacy npm command shims.
 #[cfg(windows)]
@@ -42,6 +113,18 @@ pub(crate) fn confirm_usage_auth(status: &mut Value, snapshot: &Value) -> bool {
     match snapshot["providerId"].as_str() {
         Some("antigravity") => antigravity::confirm_usage_auth(status, snapshot),
         _ => false,
+    }
+}
+
+/// The values a provider's own config file sets, for providers that read them.
+pub(crate) fn config_defaults(
+    base_kind: &str,
+    instance: Option<&ConfiguredAgentInstance>,
+    base_dir: &Path,
+) -> Option<Map<String, Value>> {
+    match base_kind {
+        "codex" => Some(codex::config_defaults(instance, base_dir)),
+        _ => None,
     }
 }
 
@@ -128,7 +211,7 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "claude",
-        minimum_version: 93,
+        minimum_version: 98,
         retired_kinds: &[],
     },
     StatusCachePolicy {
@@ -243,6 +326,25 @@ pub fn acp_registry_retired_reason(id: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether a startup probe skips model discovery, so the last probed list
+/// stands in until the next refresh.
+pub(crate) fn reuses_startup_inventory(kind: &str) -> bool {
+    kind == "gemini"
+}
+
+/// An update command a provider derives from where its CLI is installed, in
+/// place of the CLI's own updater.
+pub(crate) fn install_path_update(
+    kind: &str,
+    env_kind: &str,
+    install_path: &str,
+) -> Option<(&'static str, Vec<String>)> {
+    match kind {
+        "commandcode" => commandcode_update::from_install_path(env_kind, install_path),
+        _ => None,
+    }
+}
+
 pub fn acp_registry_npx_arg_rewrites(
     registry_id: &str,
 ) -> &'static [(&'static str, &'static str, &'static str)] {
@@ -285,6 +387,7 @@ fn parse_single_agent_instance(
     fallback_id: Option<&str>,
     entry: &Value,
     seen_kinds: &mut HashSet<String>,
+    distro: Option<&str>,
 ) -> Option<ConfiguredAgentInstance> {
     if entry["enabled"].as_bool() == Some(false) {
         return None;
@@ -313,9 +416,13 @@ fn parse_single_agent_instance(
 
     let cfg = entry.get("config");
     let has_env_cmds = cfg.and_then(|c| c.get("environmentCommands")).is_some();
+    // An agent installed per environment keeps one command for each of them.
     let native_cmd_cfg = if has_env_cmds {
         cfg.and_then(|c| c.get("environmentCommands"))
-            .and_then(|ec| ec.get("native"))
+            .and_then(|ec| match distro {
+                Some(distro) => ec.get("wsl").and_then(|wsl| wsl.get(distro)),
+                None => ec.get("native"),
+            })
     } else {
         cfg
     };
@@ -416,8 +523,18 @@ pub fn configured_agent_instances(
     root: &std::path::Path,
     shared_settings: &Value,
 ) -> Vec<ConfiguredAgentInstance> {
+    configured_agent_instances_in(root, shared_settings, None)
+}
+
+/// [`configured_agent_instances`] as a WSL distribution runs them, when one is
+/// named.
+pub fn configured_agent_instances_in(
+    root: &std::path::Path,
+    shared_settings: &Value,
+    distro: Option<&str>,
+) -> Vec<ConfiguredAgentInstance> {
     let secrets = crate::secret_keyring::SecretKeyring::for_root(root);
-    let mut instances = parse_configured_agent_instances(shared_settings);
+    let mut instances = parse_instances(shared_settings, distro);
     for instance in &mut instances {
         instance
             .env
@@ -436,6 +553,10 @@ pub fn configured_agent_instances(
 }
 
 pub fn parse_configured_agent_instances(shared_settings: &Value) -> Vec<ConfiguredAgentInstance> {
+    parse_instances(shared_settings, None)
+}
+
+fn parse_instances(shared_settings: &Value, distro: Option<&str>) -> Vec<ConfiguredAgentInstance> {
     let Some(raw_instances) = shared_settings.get("agentInstances") else {
         return Vec::new();
     };
@@ -443,13 +564,16 @@ pub fn parse_configured_agent_instances(shared_settings: &Value) -> Vec<Configur
     let mut seen_kinds = HashSet::new();
     if let Some(map) = raw_instances.as_object() {
         for (key, entry) in map {
-            if let Some(parsed) = parse_single_agent_instance(Some(key), entry, &mut seen_kinds) {
+            if let Some(parsed) =
+                parse_single_agent_instance(Some(key), entry, &mut seen_kinds, distro)
+            {
                 out.push(parsed);
             }
         }
     } else if let Some(arr) = raw_instances.as_array() {
         for entry in arr {
-            if let Some(parsed) = parse_single_agent_instance(None, entry, &mut seen_kinds) {
+            if let Some(parsed) = parse_single_agent_instance(None, entry, &mut seen_kinds, distro)
+            {
                 out.push(parsed);
             }
         }

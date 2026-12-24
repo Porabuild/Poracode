@@ -184,7 +184,7 @@ internal fun HomeQuickComposeControlsSheet(
                 PoracodeChoiceSection(
                     label = stringResource(R.string.rich_chat_effort),
                     options = efforts.map { PoracodeChoiceOption(it.id, it.label, it.modelDescription) },
-                    selectedId = catalog.displayEffort(draft) ?: efforts.first().id,
+                    selectedId = catalog.displayEffort(draft) ?: catalog.defaultEffort(draft.model) ?: efforts.first().id,
                     onSelect = { draft = catalog.applyEffort(draft, it) },
                 )
             }
@@ -193,7 +193,7 @@ internal fun HomeQuickComposeControlsSheet(
                 PoracodeChoiceSection(
                     label = stringResource(R.string.rich_chat_context),
                     options = contexts.map { PoracodeChoiceOption(it.id, it.label, it.modelDescription) },
-                    selectedId = draft.contextSize ?: contexts.first().id,
+                    selectedId = draft.contextSize ?: catalog.defaultContext(draft.model) ?: contexts.first().id,
                     onSelect = { draft = draft.copy(contextSize = it) },
                 )
             }

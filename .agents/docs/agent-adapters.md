@@ -9,7 +9,7 @@ MCP, and hook-runtime subsystems are in [Provider Runtime](provider-runtime.md).
 
 Shared code is code that is not inside one provider's own module
 (`native/hostd/src/native_supervisor/providers/<kind>.rs` and its `<kind>_*.rs`
-siblings, `providers/terminal/<kind>.rs`,
+siblings, `providers/terminal/<kind>.rs`, `providers/one_shot/<kind>.rs`,
 `native/hostd/src/agent_profiles/<kind>.rs`,
 `native/crates/poracode-supervisor/src/<kind>_client.rs`,
 `src/supervisor/agents/<kind>/` or `src/renderer/components/providers/<kind>/`).
@@ -59,13 +59,43 @@ Existing extension points built on the same pattern:
   picker never parses vendor pricing formats.
 
 Terminal launches compose a `TerminalProvider` per provider
-(`providers/terminal/<kind>.rs`). ACP mode mapping (`ModeProfile`) and MCP
-quirks (`McpAssumption`) are registered in `providers/acp_profiles.rs`.
+(`providers/terminal/<kind>.rs`). ACP mode mapping (`ModeProfile`), MCP quirks
+(`McpAssumption`), the native select behind the fast toggle (`fast_binding`),
+non-standard sign-in errors (`sign_in_check`) and tool calls in a shape of the
+agent's own (`tool_call_normalizer`, read by both transcript rows and approval
+cards) are registered in `providers/acp_profiles.rs`. A hook reports a goal
+change by setting `_meta.poracodeGoal` on the update; `goal_commands` marks
+agents whose goal is only visible in the `/goal` prompts. `update_shape` and
+`permission_normalizer` rewrite a whole session update or permission request
+before the shared code reads it, and `prepare_workspace` readies the project
+folder before the agent starts. `config_options` rewrites every list of config
+options the agent reports, on session open, in setter replies and in updates,
+before anything picks controls from it. An `update_shape` hook nests a sub-agent's own updates under the
+call that runs it by setting `_meta.poracodeParentCall`. It keeps a call whose
+work reports after the turn open with `_meta.poracodeBackground`, and ends it
+from any later update with `_meta.poracodeFinishCall`, which also carries other
+news of a row already shown. `_meta.poracodeSubAgent` adds `progress` and
+`subAgentStatus` to a sub-agent's row. `followed` is for work an agent reports
+only in files beside its session: a `session_follow::Watch` reads them on a
+thread that runs only while there is work, with bounded reads confined to the
+provider's folder, and its `session/update`s reach the worker during and between
+prompts. `bypass_launch_args`
+declares launch flags that make the agent approve every tool request itself: a
+session started with them gets no answer from the host, and a turn that crosses
+the full-bypass line starts the process again and resumes the conversation
+(`providers/bypass_relaunch.rs`). `ProviderSessionHandle::needs_relaunch` tells
+the sessions layer not to steer such a turn into the running process.
+`dropped_session` recognizes an agent that lost a live session it can still
+reopen: the worker reopens it and sends the prompt once more, or ends the
+session when it cannot (`providers/acp_recovery.rs`). `reply_watch` (with
+`reply_poll`) tells the ACP client that a reply is over although its prompt is
+still open: the turn ends, running commands stay open as detached rows, and the
+late answer is dropped.
 
 Gap: the Node ACP hooks (`AcpSessionBehavior`, `AcpTextStreamExtension`, the
 `acp*` transforms, turn-context and steer-context delivery, prompt-steering
-profiles, dropped-session recovery) were deleted with the Node supervisor, and
-the Rust host has no general form of them beyond the two above. Check the
+profiles) were deleted with the Node supervisor, and
+the Rust host has no general form of them beyond the ones above. Check the
 provider module before relying on a behavior one of them used to provide.
 
 If none of the three fits, add a new hook with a capability-shaped name and
@@ -97,10 +127,10 @@ string literals, so review covers identifiers, types, regexes and parsers.
 
 Antigravity holds `session/prompt` unresolved while background tasks run, so the
 stop reason arrives only when every task exits — never, for a dev server. Such a
-boundary belongs in the Antigravity client, exposed to the shared session as a
-capability ("this agent reports end-of-reply out of band"), never as a silence
-timeout that could complete a turn silently. Gap: the Rust host does not detect
-this boundary.
+boundary belongs in the provider folder, exposed to the ACP client as a
+capability ("this agent reports end-of-reply out of band":
+`acp_profiles::reply_watch`), never as a silence timeout that could complete a
+turn silently.
 
 The block-shape primitives in `src/shared/taskNotificationText.ts` predate this
 rule and are shared with the renderer's transcript rendering; they are a known
@@ -130,9 +160,18 @@ for the Node sidecar code. A provider consists of these parts:
   `terminal_provider` (`providers/terminal.rs`): argv and environment, session
   ids, MCP and hook attachment, output status rules and OSC parsing, and the
   launch prompt. `sessions/launch.rs` composes it.
-- **Session import** — `session_roots` and `session_ext` on the detection spec.
-  `listImportableSessions` scans only inside those roots and writes nothing to
-  provider homes. Remote clients import with the host's `import-session` thread
+- **Utility runs** — a `OneShotProvider` in
+  `native_supervisor/providers/one_shot/<kind>.rs` (titles, commit messages,
+  judging, review guides). Set `read_only_workspace` only when the command holds
+  the agent to reading its working directory whatever the files there say: it
+  reports `supportsReadOnlyOneShotWorkspace`, and the agent may then be run on
+  a pull request's checkout, which is untrusted.
+- **Session import** — a provider declares `SessionImportSupport` (account
+  directory, store, filename filter, summary and transcript readers) in
+  `providers/<kind>_import.rs` and registers it in `providers/session_import.rs`.
+  `native_supervisor/session_import.rs` owns bounds, paging and replay, includes
+  each saved profile's home, reads only inside those stores and writes nothing
+  to provider homes. Remote clients import with the host's `import-session` thread
   command (capability `sessionImport` v1); `importSessionTranscript` stays
   desktop-local.
 

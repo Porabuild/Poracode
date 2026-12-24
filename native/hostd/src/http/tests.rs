@@ -4,17 +4,17 @@ use super::*;
 fn relay_requests_never_receive_direct_loopback_privileges() {
     let peer: SocketAddr = "127.0.0.1:12345".parse().expect("peer");
     let mut request = v1_request("GET", "/ws", "token");
-    assert!(is_direct_loopback(&request, peer));
+    assert!(is_direct_loopback(&request, peer, &state()));
     request
         .headers
         .push(("x-poracode-relay-request".into(), "1".into()));
-    assert!(!is_direct_loopback(&request, peer));
+    assert!(!is_direct_loopback(&request, peer, &state()));
     assert!(
         matches!(ws_dispatch(&request, peer, &state()), Dispatch::Respond(response) if response.status == 403)
     );
     request.headers.pop();
     let remote: SocketAddr = "192.0.2.1:12345".parse().expect("peer");
-    assert!(!is_direct_loopback(&request, remote));
+    assert!(!is_direct_loopback(&request, remote, &state()));
 }
 fn state() -> ServerState {
     ServerState::new("owner-gen".to_owned(), json!({}))
@@ -1306,15 +1306,20 @@ fn read_from_peer(data: &[u8], deadline: Duration, shutdown_write: bool) -> Head
     let mut client = std::net::TcpStream::connect(addr).expect("connect");
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
-        read_request_head(&mut Connection::from(stream), deadline, None)
+        read_request_head(&mut Connection::from(stream), deadline, None, &|_| Ok(()))
     });
-    client.write_all(data).expect("write request");
+    let sent = client.write_all(data);
     if shutdown_write {
         client
             .shutdown(std::net::Shutdown::Write)
             .expect("shutdown write");
     }
     let result = server.join().expect("reader thread");
+    // A reader that refuses a request leaves the rest unread, and closing such a
+    // socket resets it. The peer may then fail to write what nobody reads.
+    if !matches!(result, HeadRead::Oversized | HeadRead::BodyTooLarge) {
+        sent.expect("write request");
+    }
     drop(client);
     result
 }
@@ -1359,6 +1364,38 @@ fn bounded_catalog_responses_reuse_only_fully_buffered_json() {
         assert!(!response.reusable_body());
     }
     assert!(!Response::attachment("image/png", vec![0]).reusable_body());
+}
+
+#[test]
+fn a_refused_request_is_answered_even_when_its_body_is_still_arriving() {
+    let state = ServerState::new("refusal-test".to_owned(), json!({"ok": true}));
+    let server = HttpServer::bind("127.0.0.1", 0, state).expect("bind");
+    let addr = server.local_addr().expect("address");
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let signal = Arc::new(crate::shutdown::ShutdownSignal::new());
+    let (stop, wake) = (Arc::clone(&shutdown), Arc::clone(&signal));
+    let worker = std::thread::spawn(move || server.serve_with_signal(&stop, &wake));
+
+    let body = vec![b'x'; 4 * MAX_BODY_BYTES];
+    let mut client = TcpStream::connect(addr).expect("connect");
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    write!(
+        client,
+        "POST /api HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .expect("send head");
+    client.write_all(&body).expect("send the whole body");
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).expect("read the answer");
+    assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+    assert!(answer.contains("request_body_too_large"), "{answer}");
+
+    shutdown.store(true, Ordering::Release);
+    signal.trigger();
+    worker.join().expect("server stops");
 }
 
 #[test]
@@ -1514,6 +1551,84 @@ fn oversized_body_is_rejected_before_reading_it() {
 }
 
 #[test]
+fn only_a_settings_write_may_carry_a_large_settings_body() {
+    let read = |line: &str, length: usize| {
+        let mut request =
+            format!("{line} HTTP/1.1\r\nContent-Length: {length}\r\n\r\n").into_bytes();
+        if length <= 2 * MAX_BODY_BYTES {
+            request.resize(request.len() + length, b'x');
+        }
+        read_from_peer(&request, Duration::from_secs(10), false)
+    };
+    let large = 2 * MAX_BODY_BYTES;
+    assert!(matches!(
+        read("POST /api/settings", large),
+        HeadRead::Complete(_, body, ..) if body.len() == large
+    ));
+    for (line, length) in [
+        ("POST /api/settings", 16 * MAX_BODY_BYTES + 1),
+        ("GET /api/settings", MAX_BODY_BYTES + 1),
+        ("POST /api/settings/mcp-servers", MAX_BODY_BYTES + 1),
+    ] {
+        assert!(
+            matches!(read(line, length), HeadRead::BodyTooLarge),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_large_body_is_not_read_before_its_sender_is_authenticated() {
+    let (state, auth, access) = state_with_auth();
+    let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+    let reader = auth
+        .exchange_pairing(&pairing, Some(&["session:read".to_owned()]), None)
+        .expect("exchange");
+    let reader = reader["accessToken"].as_str().expect("access");
+    // Only the head is sent: an answer proves the body was never waited for.
+    let answer = |authorization: &str, length: usize| {
+        let head = format!(
+            "POST /api/settings HTTP/1.1\r\nHost: localhost\r\n{authorization}Content-Length: {length}\r\n\r\n"
+        );
+        admit_large_body(head.as_bytes(), &state).map_err(|response| response.status)
+    };
+    let large = 2 * MAX_BODY_BYTES;
+    assert_eq!(answer("", large), Err(401));
+    assert_eq!(
+        answer("Authorization: Bearer nonsense\r\n", large),
+        Err(401)
+    );
+    assert_eq!(
+        answer(&format!("Authorization: Bearer {reader}\r\n"), large),
+        Err(403)
+    );
+    assert_eq!(
+        answer(&format!("Authorization: Bearer {access}\r\n"), large),
+        Ok(())
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let admit = |head: &[u8]| admit_large_body(head, &state);
+        read_request_head(
+            &mut Connection::from(stream),
+            Duration::from_secs(30),
+            None,
+            &admit,
+        )
+    });
+    client
+        .write_all(
+            format!("POST /api/settings HTTP/1.1\r\nContent-Length: {large}\r\n\r\n").as_bytes(),
+        )
+        .expect("head");
+    let read = server.join().expect("reader thread");
+    assert!(matches!(read, HeadRead::Refused(response) if response.status == 401));
+}
+
+#[test]
 fn slow_drip_head_hits_the_total_deadline() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
@@ -1524,6 +1639,7 @@ fn slow_drip_head_hits_the_total_deadline() {
             &mut Connection::from(stream),
             Duration::from_millis(150),
             None,
+            &|_| Ok(()),
         )
     });
     let request = b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n";
@@ -2332,6 +2448,7 @@ fn metrics_includes_process_and_remote_sections_and_legacy_settings_redacts_secr
     assert_eq!(legacy_resp.status, 200);
     let raw = String::from_utf8_lossy(&legacy_resp.body);
     assert!(!raw.contains("super-secret-token"));
+    assert!(!raw.contains("mcpServers"), "{raw}");
     let put = Request {
         method: "PUT".to_owned(),
         body: hyper::body::Bytes::from_static(br#"{"themeMode":"dark"}"#),
@@ -2340,6 +2457,7 @@ fn metrics_includes_process_and_remote_sections_and_legacy_settings_redacts_secr
     let response = put_settings(&put, &state, &db);
     assert_eq!(response.status, 200);
     assert!(!String::from_utf8_lossy(&response.body).contains("super-secret-token"));
+    assert!(!String::from_utf8_lossy(&response.body).contains("mcpServers"));
     assert!(settings.read_full().expect("settings").settings["mcpServers"][0]["transport"]["headers"]["Authorization"].is_string());
 }
 
@@ -2550,4 +2668,461 @@ fn legacy_environment_proxy_rejects_http_and_ws_without_dialing() {
     srv_shutdown.store(true, Ordering::Release);
     srv_signal.trigger();
     let _ = srv_thread.join();
+}
+
+fn get_with_host(path: &str, host: Option<&str>) -> Request {
+    Request {
+        method: "GET".to_owned(),
+        raw_target: path.to_owned(),
+        path: path.to_owned(),
+        query: Vec::new(),
+        headers: host
+            .map(|host| ("host".to_owned(), host.to_owned()))
+            .into_iter()
+            .collect(),
+        body: hyper::body::Bytes::new(),
+    }
+}
+
+fn status_for(state: &ServerState, request: &Request, peer: SocketAddr) -> u16 {
+    match dispatch(request, peer, state) {
+        Dispatch::Respond(response) => response.status,
+        _ => panic!("unexpected upgrade"),
+    }
+}
+
+#[test]
+fn rebound_host_names_are_refused_before_any_route() {
+    let mut state = state();
+    state.listen = Some("0.0.0.0:49152".parse().expect("listen"));
+    state.update_trust(|trust| {
+        trust.set_published(vec!["https://mybox.tailnet-example.ts.net".to_owned()]);
+    });
+    let lan: SocketAddr = "192.168.1.20:50000".parse().expect("lan peer");
+    for path in ["/metrics", "/.well-known/poracode/environment", "/healthz"] {
+        for host in [
+            Some("attacker.example.net"),
+            Some("attacker.example.net:49152"),
+            Some("elsewhere.tailnet-example.ts.net"),
+            Some("mybox.tailnet-example.ts.net:8443"),
+            None,
+        ] {
+            let Dispatch::Respond(response) =
+                dispatch(&get_with_host(path, host), loopback_peer(), &state)
+            else {
+                panic!("unexpected upgrade");
+            };
+            assert_eq!(response.status, 403, "{path} {host:?}");
+            assert_eq!(error_code(&response), "host_not_allowed", "{path} {host:?}");
+        }
+    }
+    // A device on the network must name the bound port.
+    for host in ["192.168.1.5:80", "192.168.1.5:49153", "localhost:8000"] {
+        let request = get_with_host("/healthz", Some(host));
+        assert_eq!(status_for(&state, &request, lan), 403, "{host}");
+    }
+    for host in [
+        "127.0.0.1:49152",
+        "localhost:49152",
+        "[::1]:49152",
+        "192.168.1.5:49152",
+        "192.168.1.5",
+        "mybox.tailnet-example.ts.net",
+        "mybox.tailnet-example.ts.net:443",
+        "mybox.tailnet-example.ts.net:49152",
+    ] {
+        let request = get_with_host("/healthz", Some(host));
+        assert_eq!(status_for(&state, &request, lan), 200, "{host}");
+    }
+    // An SSH or adb tunnel arrives from loopback naming the client's own port.
+    for host in ["127.0.0.1:61000", "localhost:61000"] {
+        let request = get_with_host("/healthz", Some(host));
+        assert_eq!(status_for(&state, &request, loopback_peer()), 200, "{host}");
+    }
+    let request = get_with_host("/healthz", Some("192.168.1.5:61000"));
+    assert_eq!(status_for(&state, &request, loopback_peer()), 403);
+}
+
+#[test]
+fn a_pending_advertised_endpoint_answers_retry_instead_of_refusal() {
+    let mut state = state();
+    state.listen = Some("127.0.0.1:49152".parse().expect("listen"));
+    state.update_trust(|trust| trust.set_endpoint_pending(true));
+    let request = get_with_host("/healthz", Some("mybox.tailnet-example.ts.net"));
+    let Dispatch::Respond(response) = dispatch(&request, loopback_peer(), &state) else {
+        panic!("unexpected upgrade");
+    };
+    assert_eq!(response.status, 503);
+    assert_eq!(error_code(&response), "host_starting");
+    state.update_trust(|trust| trust.set_endpoint_pending(false));
+    assert_eq!(status_for(&state, &request, loopback_peer()), 403);
+}
+
+#[test]
+fn proxied_requests_are_never_direct_loopback() {
+    let state = state();
+    let metrics = |headers: &[(&str, &str)], state: &ServerState| {
+        let mut request = get_with_host("/metrics", None);
+        request.headers = headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        status_for(state, &request, loopback_peer())
+    };
+    assert_eq!(metrics(&[], &state), 200);
+    for header in ["x-forwarded-for", "forwarded", "x-real-ip"] {
+        assert_eq!(metrics(&[(header, "203.0.113.9")], &state), 403, "{header}");
+        assert_eq!(metrics(&[(header, "")], &state), 403, "{header} empty");
+    }
+    state.update_trust(|trust| trust.set_proxies(vec!["127.0.0.0/8".to_owned()]));
+    assert_eq!(metrics(&[], &state), 403);
+}
+
+#[test]
+fn token_exchange_budget_follows_the_visitor_only_behind_a_trusted_proxy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth = Arc::new(AuthStore::open(dir.path()));
+    let state = state().with_auth(auth);
+    let exchange = |visitor: &str| {
+        let mut request = request_with_body(
+            "POST",
+            "/oauth/token",
+            "",
+            json!({ "grantType": "pairing-token", "credential": "invalid" }),
+        );
+        request
+            .headers
+            .push(("x-forwarded-for".to_owned(), visitor.to_owned()));
+        oauth_token(&request, loopback_peer(), &state).status
+    };
+    // Untrusted: a client-chosen header cannot mint a fresh budget.
+    for attempt in 0..20 {
+        assert_eq!(exchange(&format!("203.0.113.{attempt}")), 401);
+    }
+    assert_eq!(exchange("203.0.113.200"), 429);
+
+    state.update_trust(|trust| trust.set_proxies(vec!["127.0.0.1".to_owned()]));
+    for _ in 0..20 {
+        // The entry nearest the proxy is the visitor; earlier ones are its claims.
+        assert_eq!(exchange("198.51.100.99, 198.51.100.1"), 401);
+    }
+    assert_eq!(exchange("198.51.100.98, 198.51.100.1"), 429);
+    assert_eq!(exchange("198.51.100.2"), 401);
+}
+
+fn allowed_origin(state: &ServerState, origin: &str, host: &str) -> (u16, Option<String>) {
+    let mut request = get_with_host("/healthz", Some(host));
+    request
+        .headers
+        .push(("origin".to_owned(), origin.to_owned()));
+    let Dispatch::Respond(response) = dispatch(&request, loopback_peer(), state) else {
+        panic!("unexpected upgrade");
+    };
+    let allowed = response
+        .headers
+        .iter()
+        .find(|(name, _)| name == "Access-Control-Allow-Origin")
+        .map(|(_, value)| value.clone());
+    (response.status, allowed)
+}
+
+#[test]
+fn only_listed_browser_origins_are_granted_cors() {
+    let state = state();
+    state.update_trust(|trust| {
+        trust.set_published(vec!["https://host.tailnet-example.ts.net".to_owned()]);
+        trust.set_app_origins(vec![
+            "https://app.poracode.com".to_owned(),
+            "http://192.168.1.5:5173/".to_owned(),
+        ]);
+        trust.set_relay_public_url("https://relay.example.com/s/server-1");
+    });
+    let host = "127.0.0.1:49152";
+    for origin in [
+        "https://app.poracode.com",
+        "http://192.168.1.5:5173",
+        "https://relay.example.com",
+        "https://host.tailnet-example.ts.net",
+        "http://localhost:3000",
+        "capacitor://localhost",
+        "chrome-extension://idhpcefbiobbcccipohielcldnhobcgm",
+    ] {
+        assert_eq!(
+            allowed_origin(&state, origin, host),
+            (200, Some(origin.to_owned())),
+            "{origin}"
+        );
+    }
+    for (origin, host) in [
+        ("http://app.poracode.com", host),
+        ("https://evil.app.poracode.com", host),
+        ("https://app.poracode.com.evil.example", host),
+        ("https://app.poracode.com:8443", host),
+        ("https://relay.example.com.evil.example", host),
+        ("https://other.tailnet-example.ts.net", host),
+        // Naming the request's own Host earns nothing.
+        ("http://203.0.113.5:49152", "203.0.113.5:49152"),
+        ("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", host),
+        ("chrome-extension://idhpcefbiobbcccipohielcldnhobcgm/", host),
+    ] {
+        assert_eq!(
+            allowed_origin(&state, origin, host),
+            (403, None),
+            "{origin}"
+        );
+    }
+}
+
+#[test]
+fn pinned_extension_origins_need_a_direct_loopback_peer() {
+    let state = state();
+    let mut request = get_with_host("/healthz", None);
+    request.headers = vec![
+        (
+            "origin".to_owned(),
+            "chrome-extension://idhpcefbiobbcccipohielcldnhobcgm".to_owned(),
+        ),
+        ("x-forwarded-for".to_owned(), "203.0.113.9".to_owned()),
+    ];
+    assert_eq!(status_for(&state, &request, loopback_peer()), 403);
+    request.headers.pop();
+    let remote: SocketAddr = "198.51.100.12:44321".parse().expect("remote peer");
+    assert_eq!(status_for(&state, &request, remote), 403);
+    assert_eq!(status_for(&state, &request, loopback_peer()), 200);
+}
+
+#[test]
+fn a_wildcard_listener_holds_and_serves_its_loopback_port() {
+    let server =
+        Arc::new(HttpServer::bind_listener("0.0.0.0", 0, state(), None, true).expect("bind"));
+    let port = server.local_addr().expect("address").port();
+    // A second host must not be able to take this host's loopback traffic.
+    let rival = std::net::TcpListener::bind(("127.0.0.1", port));
+    assert_eq!(
+        rival.expect_err("loopback is held").kind(),
+        std::io::ErrorKind::AddrInUse
+    );
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let signal = Arc::new(crate::shutdown::ShutdownSignal::new());
+    let serving = {
+        let (server, shutdown, signal) = (
+            Arc::clone(&server),
+            Arc::clone(&shutdown),
+            Arc::clone(&signal),
+        );
+        std::thread::spawn(move || server.serve_with_signal(&shutdown, &signal))
+    };
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .expect("timeout");
+    write!(
+        stream,
+        "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .expect("send");
+    let mut response = [0_u8; 15];
+    stream.read_exact(&mut response).expect("response");
+    assert_eq!(&response, b"HTTP/1.1 200 OK");
+    signal.trigger();
+    serving.join().expect("server thread");
+}
+
+/// Send `body` in `pieces`, pausing `gap` before each.
+fn read_dripped_body(path: &str, pieces: usize, gap: Duration) -> HeadRead {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let mut client = TcpStream::connect(addr).expect("connect");
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        read_request_head(
+            &mut Connection::from(stream),
+            Duration::from_millis(400),
+            None,
+            &|_| Ok(()),
+        )
+    });
+    let head = format!("POST {path} HTTP/1.1\r\nContent-Length: {pieces}\r\n\r\n");
+    client.write_all(head.as_bytes()).expect("head");
+    for _ in 0..pieces {
+        std::thread::sleep(gap);
+        if client.write_all(b"x").is_err() {
+            break;
+        }
+    }
+    server.join().expect("reader thread")
+}
+
+#[test]
+fn only_a_progressing_upload_outlives_the_request_deadline() {
+    // Ten pieces 80 ms apart take twice the 400 ms budget.
+    let gap = Duration::from_millis(80);
+    assert!(matches!(
+        read_dripped_body("/api/files/attachment", 10, gap),
+        HeadRead::Complete(..)
+    ));
+    assert!(matches!(
+        read_dripped_body("/api/projects/command", 10, gap),
+        HeadRead::TimedOut
+    ));
+    // A stalled upload still frees its handler.
+    assert!(matches!(
+        read_dripped_body("/api/files/attachment", 2, Duration::from_millis(900)),
+        HeadRead::TimedOut
+    ));
+}
+
+#[test]
+fn the_mcp_app_sandbox_is_served_instead_of_the_web_app() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("index.html"), "the app").expect("index");
+    let state = state().with_web(Arc::new(StaticWeb::new(dir.path()).expect("web")));
+    let csp = "%7B%22connectDomains%22%3A%5B%22https%3A%2F%2Fapi.example.com%22%5D%7D";
+    let head = format!("GET /mcp-apps/sandbox/v1?csp={csp} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let request = parse_request(head.as_bytes(), Vec::new());
+    let Dispatch::Respond(response) = dispatch(&request, loopback_peer(), &state) else {
+        panic!("a response");
+    };
+
+    assert_eq!(response.status, 200);
+    assert_eq!(response.cache_control.as_deref(), Some("no-store"));
+    assert!(body_text(&response).contains("ui/notifications/sandbox-proxy-ready"));
+    let policy = response
+        .headers
+        .iter()
+        .find(|(name, _)| name == "Content-Security-Policy")
+        .map(|(_, value)| value.as_str())
+        .expect("policy");
+    assert!(
+        policy.contains("connect-src https://api.example.com"),
+        "{policy}"
+    );
+}
+
+#[test]
+fn the_web_app_is_served_like_a_hosted_build() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let write = |name: &str, body: &str| {
+        std::fs::write(dir.path().join(name), body).expect("web file");
+    };
+    std::fs::create_dir(dir.path().join("assets")).expect("assets");
+    write(
+        "index.html",
+        "<html><head><script src=\"./assets/entry.js\"></script></head><body></body></html>",
+    );
+    write("assets/entry.js", &"x".repeat(4096));
+    write("manifest.webmanifest", "{}");
+    write(
+        "service-worker.js",
+        "const CACHE = '__PORACODE_BUILD_VERSION__';",
+    );
+    let state = state().with_web(Arc::new(StaticWeb::new(dir.path()).expect("web")));
+    let get = |path: &str, headers: &[(&str, &str)]| {
+        let mut request = get_with_host(path, None);
+        request.headers = headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        match dispatch(&request, loopback_peer(), &state) {
+            Dispatch::Respond(response) => response,
+            _ => panic!("unexpected upgrade"),
+        }
+    };
+    let header = |response: &Response, name: &str| {
+        response
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    };
+
+    // A deep link must still find the assets at the root.
+    let shell = get("/thread/abc", &[("accept", "text/html")]);
+    assert_eq!(shell.status, 200);
+    assert!(body_text(&shell).contains("src=\"/assets/entry.js\""));
+    assert!(body_text(&shell).contains("name=\"poracode-build-asset-base\""));
+    assert_eq!(shell.cache_control.as_deref(), Some("no-cache"));
+
+    let asset = get("/assets/entry.js", &[("accept-encoding", "gzip")]);
+    assert_eq!(
+        asset.cache_control.as_deref(),
+        Some("public, max-age=31536000, immutable")
+    );
+    assert_eq!(header(&asset, "content-encoding").as_deref(), Some("gzip"));
+    assert!(asset.body.len() < 4096);
+    assert_eq!(
+        asset.content_length.unwrap_or(asset.body.len()),
+        asset.body.len()
+    );
+
+    let ranged = get("/assets/entry.js", &[("range", "bytes=0-9")]);
+    assert_eq!(ranged.status, 206);
+    assert_eq!(ranged.body, b"xxxxxxxxxx");
+    assert_eq!(
+        header(&ranged, "content-range").as_deref(),
+        Some("bytes 0-9/4096")
+    );
+
+    // An unfinalized worker would never invalidate its cache.
+    assert_eq!(get("/service-worker.js", &[]).status, 404);
+    assert_eq!(get("/manifest.webmanifest", &[]).status, 200);
+}
+
+/// Stream an 8 MiB file under a grant, let `cut` act after the first byte, and
+/// return the body bytes the client received.
+fn guarded_download(
+    deadline_ms: u64,
+    cut: impl FnOnce(&crate::forward_registry::ForwardLifetime),
+) -> usize {
+    const LENGTH: usize = 8 * 1024 * 1024;
+    let mut file = tempfile::tempfile().expect("file");
+    file.set_len(LENGTH as u64).expect("size");
+    std::io::Seek::rewind(&mut file).expect("rewind");
+    let lifetime = crate::forward_registry::ForwardLifetime::new(0, None);
+    let response = Response {
+        status: 200,
+        content_type: "video/mp4".to_owned(),
+        body: Vec::new(),
+        file: Some(std::sync::Arc::new(crate::http_v3::ResponseFile {
+            file,
+            guard: Some(crate::http_v3::MediaStreamGuard {
+                lifetime: lifetime.clone(),
+                deadline_ms: std::sync::Arc::new(AtomicU64::new(deadline_ms)),
+            }),
+        })),
+        content_length: Some(LENGTH),
+        cache_control: None,
+        headers: Vec::new(),
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let mut client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+    let (server, _) = listener.accept().expect("accept");
+    let writer = std::thread::spawn(move || {
+        let _ = send_response(&mut Connection::from(server), &response, "GET", false);
+    });
+    let mut head = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        client.read_exact(&mut byte).expect("head");
+        head.push(byte[0]);
+    }
+    let mut received = 0;
+    if client.read(&mut byte).is_ok_and(|count| count == 1) {
+        received = 1;
+        cut(&lifetime);
+        let mut chunk = vec![0; 64 * 1024];
+        while let Ok(count @ 1..) = client.read(&mut chunk) {
+            received += count;
+        }
+    }
+    writer.join().expect("writer");
+    received
+}
+
+#[test]
+fn a_media_stream_ends_with_its_grant() {
+    assert_eq!(guarded_download(u64::MAX, |_| {}), 8 * 1024 * 1024);
+    assert!(guarded_download(u64::MAX, |lifetime| lifetime.revoke()) < 8 * 1024 * 1024);
+    assert_eq!(guarded_download(0, |_| {}), 0);
 }

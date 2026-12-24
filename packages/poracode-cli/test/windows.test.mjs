@@ -423,6 +423,25 @@ void test("runServerStop runs `node <entry> stop` and reports the exit code", as
   assert.equal(calls[0].options.windowsHide, true);
 });
 
+void test("runServerStop passes a native runtime no entry argument", async () => {
+  const calls = [];
+  const child = new FakeChild();
+  const promise = runServerStop({
+    entry: null,
+    env: {},
+    timeoutMs: 1000,
+    execPath: "C:\\rt\\bin\\poracode.exe",
+    expectedPid: 4242,
+    spawnImpl: (_command, args) => {
+      calls.push(args);
+      return child;
+    },
+  });
+  child.emit("exit", 0);
+  assert.equal(await promise, 0);
+  assert.deepEqual(calls[0], ["stop", "--if-pid", "4242"]);
+});
+
 void test("runServerStop never rejects when the stop process cannot start", async () => {
   assert.equal(
     await runServerStop({

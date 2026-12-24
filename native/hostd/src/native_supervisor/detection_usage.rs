@@ -1,23 +1,23 @@
-//! Native agent detection, usage, ACP registry, hooks, session import, LSP,
+//! Native agent detection, usage, ACP registry, hooks
 //! and HexVoice service (`DetectionUsageService`) for `poracode-hostd`.
 //!
 //! PROVIDER ISOLATION: All built-in provider metadata is declared in the
 //! static `AGENT_DETECTION_SPECS` table. Every handler operates uniformly over
 //! `&AgentDetectionSpec` with zero `kind == "<provider>"` branches.
 
+use super::hook_plugins::HookPlugins;
 use poracode_forge_http::tls_config;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::env;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use uuid::Uuid;
 
 use super::agent_cli::AgentTarget;
 use super::binary_exec::{command_for_binary, run_command_with_timeout};
@@ -26,15 +26,19 @@ use super::detection::binary::{
     extract_semver_like, invalidate_binary_caches, read_binary_version_bounded, resolve_binary,
     resolve_binary_with_search, user_home_dir,
 };
-use super::detection::capabilities::apply_status_overlay;
+use super::detection::capabilities::{ProviderStatusOverlay, apply_status_overlay};
 use super::detection::providers::{
-    ConfiguredAgentInstance, configured_agent_instances, probe_acp_generic, probe_provider_runtime,
+    ConfiguredAgentInstance, config_defaults, configured_agent_instances, detected_executable,
+    probe_acp_generic, probe_provider_runtime, reuses_startup_inventory,
 };
+#[cfg(any(windows, test))]
+use super::detection::providers::{configured_agent_instances_in, managed_install};
 use super::detection::status_cache::{
-    StartupVersions, read_status_cache_at, write_status_cache_atomic,
-    write_status_cache_with_versions,
+    StartupVersions, read_status_cache_at, write_status_cache_with_versions,
 };
+use super::lsp::LanguageServers;
 use super::providers::account_support::package_support;
+use super::session_import::{ImportStore, SessionImportScanner, import_events, import_stores};
 use super::usage::UsageService;
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
@@ -42,14 +46,19 @@ use crate::events::EventBus;
 mod accounts;
 mod model_providers;
 mod update_run;
+#[cfg(any(windows, test))]
+mod wsl_detection;
 use update_run::UpdateTarget;
+#[cfg(windows)]
+pub(super) use wsl_detection::{login_path_prefix, run_wsl_script};
 
 const ACP_REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
-const MAX_LSP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const HEX_MAX_AUDIO_BYTES: usize = 16_000 * 2 * 300 + 44;
 const HEX_JOBS_MAX_ENTRIES: usize = 16;
 const HEX_JOB_TERMINAL_TTL_MS: u128 = 300_000;
+/// A busy machine takes seconds to start a CLI.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const LATEST_VERSION_TTL: Duration = Duration::from_secs(15 * 60);
 const LATEST_VERSION_MAX_ENTRIES: usize = 64;
 const ACCOUNT_CACHE_TTL_MS: u128 = 60_000;
@@ -122,9 +131,10 @@ pub struct AgentDetectionSpec {
     pub auth_logout_supported: bool,
     pub first_class_acp_registry_id: Option<&'static str>,
     pub hook_plugin_bundled_version: &'static str,
-    pub session_roots: &'static [&'static str],
-    pub session_ext: Option<&'static str>,
     pub supports_one_shot: bool,
+    /// Delegated runs may use the one-shot command while no chat runtime of
+    /// this agent is ready.
+    pub delegates_one_shot: bool,
     pub supports_resume: bool,
     pub presentation_mode: &'static str,
     pub presentation_modes: &'static [&'static str],
@@ -165,9 +175,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[".claude/projects"],
-        session_ext: Some("jsonl"),
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -225,9 +234,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: true,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[".codex/sessions"],
-        session_ext: Some("jsonl"),
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -282,9 +290,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[".gemini/tmp"],
-        session_ext: Some("json"),
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -327,9 +334,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -392,9 +398,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -433,9 +438,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -477,9 +481,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -536,9 +539,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -593,9 +595,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: true,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -640,9 +641,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: true,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -681,9 +681,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -735,9 +734,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "1.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "gui",
         presentation_modes: &["terminal", "gui"],
@@ -792,9 +790,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[".pi/agent/sessions"],
-        session_ext: Some("jsonl"),
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -833,9 +830,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: Some("factory-droid"),
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "gui",
         presentation_modes: &["gui"],
@@ -886,9 +882,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -932,9 +927,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "gui",
         presentation_modes: &["gui"],
@@ -976,9 +970,8 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         auth_logout_supported: false,
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
-        session_roots: &[],
-        session_ext: None,
         supports_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         presentation_mode: "terminal",
         presentation_modes: &["terminal", "gui"],
@@ -992,86 +985,6 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         default_sandbox_modes: &[],
     },
 ];
-
-// --- Declarative LSP Server Registry ---
-
-struct LspServerSpec {
-    language_id: &'static str,
-    commands: &'static [(&'static str, &'static [&'static str])],
-}
-
-const LSP_SERVER_SPECS: &[LspServerSpec] = &[
-    LspServerSpec {
-        language_id: "typescript",
-        commands: &[
-            ("node_modules/.bin/typescript-language-server", &["--stdio"]),
-            ("typescript-language-server", &["--stdio"]),
-        ],
-    },
-    LspServerSpec {
-        language_id: "python",
-        commands: &[("pyright-langserver", &["--stdio"]), ("pylsp", &[])],
-    },
-    LspServerSpec {
-        language_id: "go",
-        commands: &[("gopls", &["serve"])],
-    },
-    LspServerSpec {
-        language_id: "css",
-        commands: &[
-            ("node_modules/.bin/vscode-css-language-server", &["--stdio"]),
-            ("vscode-css-language-server", &["--stdio"]),
-            ("css-languageserver", &["--stdio"]),
-        ],
-    },
-    LspServerSpec {
-        language_id: "html",
-        commands: &[
-            (
-                "node_modules/.bin/vscode-html-language-server",
-                &["--stdio"],
-            ),
-            ("vscode-html-language-server", &["--stdio"]),
-            ("html-languageserver", &["--stdio"]),
-        ],
-    },
-    LspServerSpec {
-        language_id: "json",
-        commands: &[
-            (
-                "node_modules/.bin/vscode-json-language-server",
-                &["--stdio"],
-            ),
-            ("vscode-json-language-server", &["--stdio"]),
-        ],
-    },
-    LspServerSpec {
-        language_id: "rust",
-        commands: &[("rust-analyzer", &[])],
-    },
-];
-
-struct LspSession {
-    language_id: String,
-    stdin: Arc<Mutex<ChildStdin>>,
-    child: Arc<Mutex<Child>>,
-    pending_responses: Arc<Mutex<HashMap<String, mpsc::Sender<Value>>>>,
-    shutdown: Arc<AtomicBool>,
-    reader_thread: Option<JoinHandle<()>>,
-}
-
-impl LspSession {
-    fn terminate(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if let Some(handle) = self.reader_thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 pub(super) struct HexVoiceJob {
@@ -1260,6 +1173,30 @@ fn status_wsl_distro(status: &Value) -> Option<&str> {
         .or_else(|| status["wslDistro"].as_str())
 }
 
+fn accepted_status<'a>(
+    statuses: &'a (Vec<Value>, Vec<Value>),
+    agent_kind: &str,
+    wsl_distro: Option<&str>,
+) -> Option<&'a Value> {
+    let rows = if wsl_distro.is_some() {
+        &statuses.1
+    } else {
+        &statuses.0
+    };
+    rows.iter().find(|row| {
+        row["kind"] == agent_kind
+            && wsl_distro.is_none_or(|distro| status_wsl_distro(row) == Some(distro))
+    })
+}
+
+/// The version of `agent_kind` its accepted status on this host reports.
+pub(super) fn accepted_version(statuses: &AcceptedStatuses, agent_kind: &str) -> Option<String> {
+    let guard = statuses.lock().unwrap_or_else(|p| p.into_inner());
+    accepted_status(&guard, agent_kind, None)?["version"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// The skill names the accepted status of `agent_kind` reports as disabled,
 /// on this host or in `wsl_distro`.
 pub(super) fn disabled_skill_names(
@@ -1268,16 +1205,7 @@ pub(super) fn disabled_skill_names(
     wsl_distro: Option<&str>,
 ) -> Vec<String> {
     let guard = statuses.lock().unwrap_or_else(|p| p.into_inner());
-    let rows = if wsl_distro.is_some() {
-        &guard.1
-    } else {
-        &guard.0
-    };
-    rows.iter()
-        .find(|row| {
-            row["kind"] == agent_kind
-                && wsl_distro.is_none_or(|distro| status_wsl_distro(row) == Some(distro))
-        })
+    accepted_status(&guard, agent_kind, wsl_distro)
         .and_then(|row| row["capabilities"]["disabledSkillNames"].as_array())
         .into_iter()
         .flatten()
@@ -1321,6 +1249,8 @@ pub struct DetectionUsageService {
     acp_registry_url: String,
     discovery_cancelled: Arc<AtomicBool>,
     discovery_epoch: Arc<AtomicU64>,
+    /// What supersedes a scoped refresh: a full one or shutdown, never cancel.
+    refresh_epoch: AtomicU64,
     startup_state: Arc<Mutex<StartupDiscoveryState>>,
     accepted_statuses: AcceptedStatuses,
     status_cache_complete: Arc<AtomicBool>,
@@ -1332,7 +1262,8 @@ pub struct DetectionUsageService {
     acp_auth_ops: Mutex<HashMap<String, (u128, Arc<AtomicBool>)>>,
     /// Sign-ins that finished or were cancelled; their ids cannot start again.
     retired_logins: Mutex<VecDeque<String>>,
-    lsp_sessions: Mutex<HashMap<String, LspSession>>,
+    language_servers: LanguageServers,
+    session_import: SessionImportScanner,
     hex_jobs: Arc<Mutex<HashMap<String, HexVoiceJob>>>,
     hex_voice: super::hex_voice::HexVoiceRuntime,
     account_cache: Mutex<HashMap<String, (u128, Value)>>,
@@ -1341,9 +1272,18 @@ pub struct DetectionUsageService {
     acp_skip_warm_probe: bool,
     /// Stops the live sessions of an adapter kind before its install goes.
     session_closer: Option<SessionCloser>,
+    /// Where the packaged helpers, the hook forwarder among them, are.
+    helpers_dir: Option<PathBuf>,
+    /// Stands in for the user's home when hook files are edited.
+    #[cfg(test)]
+    hook_home: Option<PathBuf>,
 }
 
 impl DetectionUsageService {
+    pub(super) fn diagnostics_source(&self) -> super::lsp::diagnostics::Source {
+        self.language_servers.diagnostics_source()
+    }
+
     pub(super) fn routing_statuses(&self) -> AcceptedStatuses {
         Arc::clone(&self.accepted_statuses)
     }
@@ -1370,11 +1310,13 @@ impl DetectionUsageService {
             base_dir,
             db,
             settings: None,
+            language_servers: LanguageServers::new(Arc::clone(&events)),
             events,
             http_agent,
             acp_registry_url: ACP_REGISTRY_URL.to_owned(),
             discovery_cancelled: Arc::new(AtomicBool::new(false)),
             discovery_epoch: Arc::new(AtomicU64::new(0)),
+            refresh_epoch: AtomicU64::new(0),
             startup_state: Arc::new(Mutex::new(StartupDiscoveryState::default())),
             accepted_statuses: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
             status_cache_complete: Arc::new(AtomicBool::new(false)),
@@ -1385,7 +1327,7 @@ impl DetectionUsageService {
             usage,
             acp_auth_ops: Mutex::new(HashMap::new()),
             retired_logins: Mutex::new(VecDeque::new()),
-            lsp_sessions: Mutex::new(HashMap::new()),
+            session_import: SessionImportScanner::default(),
             hex_jobs: Arc::new(Mutex::new(HashMap::new())),
             hex_voice,
             account_cache: Mutex::new(HashMap::new()),
@@ -1393,6 +1335,9 @@ impl DetectionUsageService {
             search_path_override: None,
             acp_skip_warm_probe: false,
             session_closer: None,
+            helpers_dir: super::hook_plugins::installed_helpers_dir(),
+            #[cfg(test)]
+            hook_home: None,
         };
         svc.preload_caches();
         svc
@@ -1441,6 +1386,7 @@ impl DetectionUsageService {
     pub fn clean_shutdown(&self) {
         self.discovery_cancelled.store(true, Ordering::Release);
         self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
+        self.refresh_epoch.fetch_add(1, Ordering::SeqCst);
         self.probe_slots.wake_waiters();
         self.usage.clean_shutdown();
         if let Ok(mut ops) = self.acp_auth_ops.lock() {
@@ -1448,11 +1394,7 @@ impl DetectionUsageService {
                 flag.store(true, Ordering::Release);
             }
         }
-        if let Ok(mut sessions) = self.lsp_sessions.lock() {
-            for (_, mut session) in sessions.drain() {
-                session.terminate();
-            }
-        }
+        self.language_servers.shutdown();
         self.hex_voice.clean_shutdown();
         if let Ok(mut jobs) = self.hex_jobs.lock() {
             jobs.clear();
@@ -1486,13 +1428,15 @@ impl DetectionUsageService {
             "manageAgentCredentials" => self.manage_agent_credentials(params),
             "manageModelProviders" => self.manage_model_providers(params),
             "getAgentHookPluginStatuses" => self.get_agent_hook_plugin_statuses(params),
-            "installAgentHookPlugin" => Self::change_agent_hook_plugin(),
-            "uninstallAgentHookPlugin" => Self::change_agent_hook_plugin(),
+            "installAgentHookPlugin" => self.change_agent_hook_plugin(params, HookPlugins::install),
+            "uninstallAgentHookPlugin" => {
+                self.change_agent_hook_plugin(params, HookPlugins::uninstall)
+            }
             "listImportableSessions" => self.list_importable_sessions(params),
             "importSessionTranscript" => self.import_session_transcript(params),
-            "lspStart" => self.lsp_start(params),
-            "lspStop" => self.lsp_stop(params),
-            "lspSendMessage" => self.lsp_send_message(params),
+            "lspStart" => self.language_servers.start(params),
+            "lspStop" => self.language_servers.stop(params),
+            "lspSendMessage" => self.language_servers.send(params),
             "hexVoice" => self.hex_voice(params),
             _ => Err(format!("Unsupported detection/usage method: {method}")),
         }
@@ -1613,46 +1557,42 @@ impl DetectionUsageService {
             })
         };
 
-        let pending_sweep = if !self.discovery_cancelled.load(Ordering::Acquire) {
+        // Cancel reset what has started, so this request can begin it again.
+        let pending_sweep = {
             let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
-            if self.discovery_cancelled.load(Ordering::Acquire) {
-                None
-            } else {
-                let start_native = !startup.native_started;
-                if start_native {
-                    startup.native_started = true;
-                }
-                let new_wsl_distros: Vec<String> = if let Some(ref distros) = wsl_distros {
-                    distros
-                        .iter()
-                        .filter(|d| startup.wsl_distros.insert((*d).clone()))
-                        .cloned()
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-
-                if start_native || !new_wsl_distros.is_empty() {
-                    // Read or bump discovery_epoch under startup_state so concurrent
-                    // getAgentStatuses calls cannot race and abort each other.
-                    let epoch = if start_native {
-                        self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1
-                    } else {
-                        self.discovery_epoch.load(Ordering::Acquire)
-                    };
-                    let sweep_wsl =
-                        if start_native && new_wsl_distros.is_empty() && wsl_distros.is_none() {
-                            None
-                        } else {
-                            Some(new_wsl_distros)
-                        };
-                    Some((start_native, sweep_wsl, epoch))
-                } else {
-                    None
-                }
+            let start_native = !startup.native_started;
+            if start_native {
+                startup.native_started = true;
             }
-        } else {
-            None
+            let new_wsl_distros: Vec<String> = if let Some(ref distros) = wsl_distros {
+                distros
+                    .iter()
+                    .filter(|d| startup.wsl_distros.insert((*d).clone()))
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            if start_native || !new_wsl_distros.is_empty() {
+                self.discovery_cancelled.store(false, Ordering::Release);
+                // Read or bump discovery_epoch under startup_state so concurrent
+                // getAgentStatuses calls cannot race and abort each other.
+                let epoch = if start_native {
+                    self.discovery_epoch.fetch_add(1, Ordering::SeqCst) + 1
+                } else {
+                    self.discovery_epoch.load(Ordering::Acquire)
+                };
+                let sweep_wsl =
+                    if start_native && new_wsl_distros.is_empty() && wsl_distros.is_none() {
+                        None
+                    } else {
+                        Some(new_wsl_distros)
+                    };
+                Some((start_native, sweep_wsl, epoch))
+            } else {
+                None
+            }
         };
 
         if let Some((start_native, sweep_wsl, epoch)) = pending_sweep {
@@ -1700,6 +1640,22 @@ impl DetectionUsageService {
         Ok(result)
     }
 
+    /// One agent's status, keeping the last version of an unchanged executable.
+    fn probe_remembering(
+        &self,
+        spec: &AgentDetectionSpec,
+        instance: Option<&ConfiguredAgentInstance>,
+    ) -> Value {
+        probe_spec_instance_mode(
+            spec,
+            instance,
+            self.search_path_override.as_deref(),
+            Some(&self.base_dir),
+            false,
+            Some(&StartupVersions::remembered(&self.base_dir)),
+        )
+    }
+
     fn probe_selected_agent(&self, params: &Value) -> Result<Value, String> {
         let version = params["version"].as_u64().unwrap_or(0);
         if version != 1 {
@@ -1735,7 +1691,6 @@ impl DetectionUsageService {
                     find_detection_spec(agent_kind)
                 }
             });
-        let search = self.search_path_override.as_deref();
         let status = if disabled {
             if let Some(inst) = instance {
                 Some(disabled_stub_status(agent_kind, &inst.label, spec))
@@ -1750,12 +1705,10 @@ impl DetectionUsageService {
                     Some(probe_acp_generic(instance))
                 }
             } else {
-                spec.map(|spec| {
-                    probe_spec_instance(spec, Some(instance), search, Some(&self.base_dir))
-                })
+                spec.map(|spec| self.probe_remembering(spec, Some(instance)))
             }
         } else {
-            spec.map(|spec| probe_spec_native(spec, search))
+            spec.map(|spec| self.probe_remembering(spec, None))
         };
 
         Ok(json!({
@@ -1793,11 +1746,20 @@ impl DetectionUsageService {
     fn refresh_agent_statuses(&self, params: &Value) -> Result<Value, String> {
         invalidate_binary_caches();
         let (scope, param_wsl) = Self::parse_refresh_scope(params);
-        self.discovery_cancelled.store(false, Ordering::Release);
+        // Cancel stops full discovery only; a scoped refresh follows an install
+        // or sign-in the user is waiting on.
+        static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
+        let (cancelled, current_epoch): (&AtomicBool, &AtomicU64) = if scope.is_scoped {
+            (&NEVER_CANCELLED, &self.refresh_epoch)
+        } else {
+            (&self.discovery_cancelled, &self.discovery_epoch)
+        };
         let epoch = if scope.is_scoped {
             // Keep in-flight startup discovery sweeps alive across targeted single-card refreshes.
-            self.discovery_epoch.load(Ordering::Acquire)
+            self.refresh_epoch.load(Ordering::Acquire)
         } else {
+            self.discovery_cancelled.store(false, Ordering::Release);
+            self.refresh_epoch.fetch_add(1, Ordering::SeqCst);
             let mut startup = self.startup_state.lock().unwrap_or_else(|p| p.into_inner());
             if scope.include_native {
                 startup.native_started = true;
@@ -1836,8 +1798,8 @@ impl DetectionUsageService {
             &self.db,
             self.settings.as_deref(),
             &self.events,
-            &self.discovery_cancelled,
-            &self.discovery_epoch,
+            cancelled,
+            current_epoch,
             &self.accepted_statuses,
             &self.status_cache_complete,
             &self.sweep_commit_lock,
@@ -1947,7 +1909,23 @@ impl DetectionUsageService {
     }
 
     fn list_acp_registry(&self) -> Result<Value, String> {
-        super::acp_registry::list_registry(&self.acp_registry_ctx())
+        let (manifest, updated) = super::acp_registry::auto_update::list_and_update(
+            &self.acp_registry_ctx(),
+            &self.wsl_project_distros(),
+        )?;
+        for install in updated {
+            let env = if install.distro.is_some() {
+                "wsl"
+            } else {
+                "windows"
+            };
+            self.reprobe_installation(&install.kind, env, install.distro.as_deref());
+        }
+        Ok(manifest)
+    }
+
+    fn wsl_project_distros(&self) -> Vec<String> {
+        self.db.enabled_wsl_distros().unwrap_or_default()
     }
 
     fn install_acp_registry_agent(&self, params: &Value) -> Result<Value, String> {
@@ -1992,7 +1970,7 @@ impl DetectionUsageService {
         let agent_kind = params["agentKind"]
             .as_str()
             .ok_or_else(|| "agentKind is required".to_owned())?;
-        let Some(spec) = find_detection_spec(agent_kind) else {
+        let Some(spec) = base_detection_spec(agent_kind) else {
             return Ok(build_unsupported_update_result());
         };
         let env_kind =
@@ -2106,7 +2084,13 @@ impl DetectionUsageService {
             if env_kind == "wsl" {
                 #[cfg(windows)]
                 if let Some(distro) = wsl_distro.as_deref() {
-                    let batch = probe_wsl_distro_batch(distro, &[spec], &BTreeSet::new());
+                    let batch = wsl_detection::probe_wsl_distro_batch(
+                        distro,
+                        &[wsl_detection::WslAgent::builtin(spec)],
+                        &BTreeSet::new(),
+                        &wsl_detection::read_login_env(distro),
+                        &wsl_detection::run_wsl_script,
+                    );
                     return batch
                         .first()
                         .and_then(|s| s["version"].as_str())
@@ -2176,39 +2160,51 @@ impl DetectionUsageService {
         // A CLI that no longer starts was changed too.
         if result["ok"].as_bool() == Some(true) || spec.verify_install_after_update {
             invalidate_binary_caches();
-            self.reprobe_and_publish_single(spec, env_kind, wsl_distro.as_deref());
+            self.reprobe_installation(agent_kind, env_kind, wsl_distro.as_deref());
         }
 
         Ok(result)
     }
 
-    fn reprobe_and_publish_single(
-        &self,
-        spec: &'static AgentDetectionSpec,
-        env_kind: &str,
-        wsl_distro: Option<&str>,
-    ) {
-        let updated_status = if env_kind == "wsl" {
-            #[cfg(windows)]
-            if let Some(distro) = wsl_distro {
-                probe_wsl_distro_batch(distro, &[spec], &BTreeSet::new())
-                    .into_iter()
-                    .next()
-            } else {
-                None
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = wsl_distro;
-                None
-            }
-        } else {
-            Some(probe_spec_native(spec, None))
+    /// Detect again every agent the updated executable runs: a provider and its
+    /// profiles share one install.
+    fn reprobe_installation(&self, agent_kind: &str, env_kind: &str, wsl_distro: Option<&str>) {
+        let in_wsl = env_kind == "wsl";
+        let same_distro =
+            |row: &Value| wsl_distro.is_none() || status_wsl_distro(row) == wsl_distro;
+        let kinds = {
+            let guard = self
+                .accepted_statuses
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let rows = if in_wsl { &guard.1 } else { &guard.0 };
+            kinds_sharing_install(rows.iter().filter(|row| same_distro(row)), agent_kind)
         };
-
-        let Some(status) = updated_status else {
+        let Ok((shared_settings, _)) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        ) else {
             return;
         };
+        let updated = if in_wsl {
+            self.reprobe_in_distro(&shared_settings, &kinds, wsl_distro)
+        } else {
+            let instances = configured_agent_instances(&self.base_dir, &shared_settings);
+            kinds
+                .iter()
+                .filter_map(|kind| {
+                    let instance = instances.iter().find(|instance| &instance.kind == kind);
+                    let spec = instance.map_or_else(
+                        || base_detection_spec(kind),
+                        |instance| find_detection_spec(&instance.driver),
+                    )?;
+                    Some(self.probe_remembering(spec, instance))
+                })
+                .collect()
+        };
+        if updated.is_empty() {
+            return;
+        }
 
         let _commit = self
             .sweep_commit_lock
@@ -2219,34 +2215,58 @@ impl DetectionUsageService {
                 .accepted_statuses
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            if env_kind == "wsl" {
-                guard.1.retain(|s| {
-                    !(s["kind"].as_str() == Some(spec.kind)
-                        && (wsl_distro.is_none() || status_wsl_distro(s) == wsl_distro))
-                });
-                guard.1.push(status.clone());
-            } else {
-                guard.0.retain(|s| s["kind"].as_str() != Some(spec.kind));
-                guard.0.push(status.clone());
+            let rows = if in_wsl { &mut guard.1 } else { &mut guard.0 };
+            for status in &updated {
+                rows.retain(|row| !(row["kind"] == status["kind"] && same_distro(row)));
+                rows.push(status.clone());
             }
             (guard.0.clone(), guard.1.clone())
         };
 
         if self.status_cache_complete.load(Ordering::Acquire) {
-            if env_kind == "wsl" {
-                write_status_cache_with_versions(&self.base_dir, &windows_out, &wsl_out, None);
-            } else {
-                write_status_cache_atomic(&self.base_dir, &windows_out, &wsl_out);
-            }
+            write_status_cache_with_versions(&self.base_dir, &windows_out, &wsl_out, None);
+        }
+        for status in updated {
+            self.events.publish(json!({
+                "type": "agent-status-updated",
+                "status": status,
+            }));
         }
         self.events.publish(json!({
-            "type": "agent-status-updated",
-            "status": status,
+            "type": if in_wsl { "wsl-agent-statuses" } else { "windows-agent-statuses" },
+            "statuses": if in_wsl { &wsl_out } else { &windows_out },
         }));
-        self.events.publish(json!({
-            "type": if env_kind == "wsl" { "wsl-agent-statuses" } else { "windows-agent-statuses" },
-            "statuses": if env_kind == "wsl" { &wsl_out } else { &windows_out },
-        }));
+    }
+
+    #[cfg(windows)]
+    fn reprobe_in_distro(
+        &self,
+        shared_settings: &Value,
+        kinds: &BTreeSet<String>,
+        wsl_distro: Option<&str>,
+    ) -> Vec<Value> {
+        let Some(distro) = wsl_distro else {
+            return Vec::new();
+        };
+        let specs: Vec<&AgentDetectionSpec> = AGENT_DETECTION_SPECS
+            .iter()
+            .filter(|spec| kinds.contains(spec.kind))
+            .collect();
+        let instances =
+            configured_agent_instances_in(&self.base_dir, shared_settings, Some(distro));
+        let agents = wsl_detection::wsl_agents(&specs, instances, Some(kinds));
+        wsl_detection::reprobe(distro, &agents, &self.base_dir)
+    }
+
+    #[cfg(not(windows))]
+    #[allow(clippy::unused_self)]
+    fn reprobe_in_distro(
+        &self,
+        _shared_settings: &Value,
+        _kinds: &BTreeSet<String>,
+        _wsl_distro: Option<&str>,
+    ) -> Vec<Value> {
+        Vec::new()
     }
 
     fn fetch_text_with_limit(&self, url: &str, accept: &str, max_bytes: usize) -> Option<String> {
@@ -2329,7 +2349,7 @@ impl DetectionUsageService {
             return Ok(result);
         }
 
-        let Some(spec) = find_detection_spec(agent_kind) else {
+        let Some(spec) = base_detection_spec(agent_kind) else {
             return Ok(json!({ "source": "unknown" }));
         };
 
@@ -2514,23 +2534,51 @@ impl DetectionUsageService {
         {
             return Ok(val.clone());
         }
-        let account = read_account_from_spec(spec);
-        let result = match account {
-            Some(acc) => json!({ "account": acc }),
-            None => json!({}),
+        let Some(account) =
+            read_account_from_spec(spec).or_else(|| self.detected_account(agent_kind, params))
+        else {
+            // Not remembered: detection may still be running.
+            return Ok(json!({}));
         };
+        let result = json!({ "account": account });
         if let Ok(mut cache) = self.account_cache.lock() {
             insert_account_cache_entry(&mut cache, agent_kind.to_owned(), now, result.clone());
         }
         Ok(result)
     }
 
+    /// Who detection found signed in, for a provider whose sign-in is no
+    /// readable file.
+    fn detected_account(&self, agent_kind: &str, params: &Value) -> Option<Value> {
+        let distros = Self::parse_wsl_distros(params);
+        let guard = self.accepted_statuses.lock().ok()?;
+        let wsl = filter_wsl_statuses(&guard.1, distros.as_deref());
+        guard
+            .0
+            .iter()
+            .chain(&wsl)
+            .find(|status| status["kind"] == agent_kind && status["installed"] == true)
+            .map(|status| &status["providerMetadata"])
+            .filter(|account| account.as_object().is_some_and(|fields| !fields.is_empty()))
+            .cloned()
+    }
+
     fn get_agent_config_defaults(&self, params: &Value) -> Result<Value, String> {
         let agent_kind = params["agentKind"]
             .as_str()
             .ok_or_else(|| "agentKind is required".to_owned())?;
-        let defaults = find_detection_spec(agent_kind)
-            .map(read_config_defaults_from_spec)
+        let (shared_settings, _) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        )?;
+        let instance = configured_agent_instances(&self.base_dir, &shared_settings)
+            .into_iter()
+            .find(|instance| instance.kind == agent_kind);
+        let base_kind = instance
+            .as_ref()
+            .map_or(agent_kind, |instance| instance.driver.as_str());
+        let defaults = config_defaults(base_kind, instance.as_ref(), &self.base_dir)
+            .or_else(|| find_detection_spec(agent_kind).map(read_config_defaults_from_spec))
             .unwrap_or_default();
         Ok(json!({ "defaults": defaults }))
     }
@@ -2555,8 +2603,16 @@ impl DetectionUsageService {
 
     // --- CLI Hook Plugins ---
 
-    /// Launches load no provider hook plugin yet, so none is offered and an
-    /// installation is never claimed.
+    fn hook_plugins(&self) -> HookPlugins {
+        let plugins = HookPlugins::new(self.base_dir.clone(), self.helpers_dir.clone());
+        #[cfg(test)]
+        let plugins = match self.hook_home.clone() {
+            Some(home) => plugins.with_home(home),
+            None => plugins,
+        };
+        plugins
+    }
+
     fn get_agent_hook_plugin_statuses(&self, params: &Value) -> Result<Value, String> {
         let agent_kind = params["agentKind"]
             .as_str()
@@ -2568,27 +2624,30 @@ impl DetectionUsageService {
         let Some(spec) = find_detection_spec(agent_kind) else {
             return Ok(Value::Array(Vec::new()));
         };
+        let plugins = self.hook_plugins();
         let statuses = envs
-            .into_iter()
-            .map(|env| {
-                json!({
-                    "agentKind": spec.kind,
-                    "env": env,
-                    "supported": false,
-                    "installed": false,
-                    "bundledVersion": spec.hook_plugin_bundled_version,
-                    "canUninstall": false,
-                })
-            })
+            .iter()
+            .map(|env| plugins.status(spec.kind, env, Some(spec.hook_plugin_bundled_version)))
             .collect();
         Ok(Value::Array(statuses))
     }
 
-    fn change_agent_hook_plugin() -> Result<Value, String> {
-        Err(
-            "This host cannot install or remove CLI hook plugins yet. Nothing was changed."
-                .to_owned(),
-        )
+    fn change_agent_hook_plugin(
+        &self,
+        params: &Value,
+        change: fn(&HookPlugins, &str, &Value) -> Result<(), String>,
+    ) -> Result<Value, String> {
+        let agent_kind = params["agentKind"]
+            .as_str()
+            .ok_or_else(|| "agentKind is required".to_owned())?;
+        let env = &params["env"];
+        if !matches!(env["kind"].as_str(), Some("native" | "wsl")) {
+            return Err("env is required".to_owned());
+        }
+        let plugins = self.hook_plugins();
+        change(&plugins, agent_kind, env)?;
+        let bundled = find_detection_spec(agent_kind).map(|spec| spec.hook_plugin_bundled_version);
+        Ok(json!({ "status": plugins.status(agent_kind, env, bundled) }))
     }
 
     fn is_mock_agents_mode() -> bool {
@@ -2598,94 +2657,23 @@ impl DetectionUsageService {
 
     // --- Session Import ---
 
+    fn session_import_stores(&self) -> Result<Vec<ImportStore>, String> {
+        let user_home = user_home_dir().ok_or_else(|| "Home directory unavailable".to_owned())?;
+        let (shared_settings, _) = crate::settings_authority::read_compat_shared_object(
+            self.settings.as_deref(),
+            Some(&self.db),
+        )?;
+        Ok(import_stores(&self.base_dir, &shared_settings, &user_home))
+    }
+
     fn list_importable_sessions(&self, params: &Value) -> Result<Value, String> {
-        let filter_kind = params["agentKind"].as_str();
-        let filter_cwd = params["cwd"].as_str();
-        let query = params["query"]
-            .as_str()
-            .map(|q| q.trim().to_ascii_lowercase())
-            .filter(|q| !q.is_empty());
-
-        let Some(home) = user_home_dir() else {
-            return Ok(json!({
-                "sessions": [],
-                "facets": { "agentKinds": [], "folders": [] },
-                "truncated": false,
-            }));
-        };
-
-        let mut sessions = Vec::new();
-        let mut facet_kinds = BTreeSet::new();
-        let mut facet_folders = BTreeSet::new();
-        let mut truncated = false;
-
-        for spec in AGENT_DETECTION_SPECS {
-            if let Some(k) = filter_kind
-                && spec.kind != k
-            {
-                continue;
-            }
-            if spec.session_roots.is_empty() {
-                continue;
-            }
-            let ext = spec.session_ext.unwrap_or("jsonl");
-            for rel_root in spec.session_roots {
-                let root = home.join(rel_root);
-                if !root.is_dir() {
-                    continue;
-                }
-                let mut files = Vec::new();
-                collect_session_files(&root, ext, 0, &mut files, &mut truncated);
-                for file_path in files {
-                    if let Some(item) = parse_importable_session_summary(spec.kind, &file_path) {
-                        let item_cwd = item["cwd"].as_str();
-                        if let Some(fc) = filter_cwd
-                            && item_cwd != Some(fc)
-                        {
-                            continue;
-                        }
-                        if let Some(q) = &query {
-                            let preview =
-                                item["preview"].as_str().unwrap_or("").to_ascii_lowercase();
-                            let title = item["title"].as_str().unwrap_or("").to_ascii_lowercase();
-                            let cwd_l = item_cwd.unwrap_or("").to_ascii_lowercase();
-                            if !preview.contains(q) && !title.contains(q) && !cwd_l.contains(q) {
-                                continue;
-                            }
-                        }
-                        facet_kinds.insert(spec.kind.to_owned());
-                        if let Some(c) = item_cwd {
-                            facet_folders.insert(c.to_owned());
-                        }
-                        sessions.push(item);
-                        if sessions.len() >= 200 {
-                            truncated = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        sessions.sort_by(|a, b| {
-            b["updatedAt"]
-                .as_str()
-                .unwrap_or("")
-                .cmp(a["updatedAt"].as_str().unwrap_or(""))
-        });
-
-        Ok(json!({
-            "sessions": sessions,
-            "facets": {
-                "agentKinds": facet_kinds.into_iter().collect::<Vec<_>>(),
-                "folders": facet_folders.into_iter().collect::<Vec<_>>(),
-            },
-            "truncated": truncated,
-        }))
+        Ok(self
+            .session_import
+            .list(&self.session_import_stores()?, params))
     }
 
     fn import_session_transcript(&self, params: &Value) -> Result<Value, String> {
-        let (count, events) = Self::session_import_events(params)?;
+        let (count, events) = self.session_import_events(params)?;
         for chunk in events.chunks(200) {
             self.events.publish(json!({
                 "type": "thread-runtime-events",
@@ -2696,309 +2684,11 @@ impl DetectionUsageService {
         Ok(json!({ "messageCount": count }))
     }
 
-    pub(crate) fn session_import_events(params: &Value) -> Result<(usize, Vec<Value>), String> {
-        let thread_id = params["threadId"]
-            .as_str()
-            .ok_or_else(|| "threadId is required".to_owned())?;
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let path_str = params["path"]
-            .as_str()
-            .ok_or_else(|| "path is required".to_owned())?;
-        let provider_session_id = params["providerSessionId"]
-            .as_str()
-            .ok_or_else(|| "providerSessionId is required".to_owned())?;
-
-        let spec = find_detection_spec(agent_kind)
-            .ok_or_else(|| "Unsupported session import agent".to_owned())?;
-        let home = user_home_dir().ok_or_else(|| "Home directory unavailable".to_owned())?;
-        let canonical = Path::new(path_str)
-            .canonicalize()
-            .map_err(|_| "Unknown transcript path".to_owned())?;
-        let allowed = spec.session_roots.iter().any(|rel| {
-            home.join(rel)
-                .canonicalize()
-                .is_ok_and(|r| canonical.starts_with(&r))
-        });
-        if !allowed
-            || !canonical.is_file()
-            || canonical.extension().and_then(|e| e.to_str()) != spec.session_ext
-        {
-            return Err("Unknown transcript path".to_owned());
-        }
-        if !parse_importable_session_summary(agent_kind, &canonical)
-            .is_some_and(|session| session["providerSessionId"] == provider_session_id)
-        {
-            return Err("The transcript no longer matches the selected session.".to_owned());
-        }
-
-        let messages = read_transcript_messages(&canonical);
-        if messages.is_empty() {
-            return Err("No messages could be imported from this transcript.".to_owned());
-        }
-        let count = messages.len();
-        let mut events = Vec::new();
-        for (role, text) in messages {
-            let item_id = format!("import-{}", Uuid::new_v4());
-            if role == "user" {
-                events.push(json!({
-                    "type": "item.started",
-                    "threadId": thread_id,
-                    "itemId": item_id,
-                    "itemType": "user_message",
-                    "payload": { "content": [{ "kind": "text", "text": text }] },
-                }));
-            } else {
-                events.push(json!({
-                    "type": "item.started",
-                    "threadId": thread_id,
-                    "itemId": item_id,
-                    "itemType": "assistant_message",
-                }));
-                events.push(json!({
-                    "type": "content.delta",
-                    "threadId": thread_id,
-                    "itemId": item_id,
-                    "stream": "assistant_text",
-                    "delta": text,
-                }));
-            }
-            events.push(json!({
-                "type": "item.completed",
-                "threadId": thread_id,
-                "itemId": item_id,
-            }));
-        }
-
-        Ok((count, events))
-    }
-
-    // --- LSP (Content-Length JSON-RPC over stdio) ---
-
-    fn lsp_start(&self, params: &Value) -> Result<Value, String> {
-        let session_id = params["sessionId"]
-            .as_str()
-            .ok_or_else(|| "sessionId is required".to_owned())?
-            .to_owned();
-        let language_id = params["languageId"]
-            .as_str()
-            .ok_or_else(|| "languageId is required".to_owned())?
-            .to_owned();
-        let project_loc = params
-            .get("projectLocation")
-            .ok_or_else(|| "projectLocation is required".to_owned())?;
-        let cwd = match project_loc["kind"].as_str() {
-            Some("posix" | "windows") => project_loc["path"].as_str().map(PathBuf::from),
-            Some("wsl") => project_loc["uncPath"]
-                .as_str()
-                .or_else(|| project_loc["linuxPath"].as_str())
-                .map(PathBuf::from),
-            _ => None,
-        };
-
-        {
-            let guard = self.lsp_sessions.lock().unwrap_or_else(|p| p.into_inner());
-            if guard.contains_key(&session_id) {
-                return Ok(Value::Null);
-            }
-        }
-
-        let Some(spec) = LSP_SERVER_SPECS
-            .iter()
-            .find(|s| s.language_id == language_id)
-        else {
-            self.events.publish(json!({
-                "type": "lsp-status",
-                "sessionId": session_id,
-                "status": "error",
-                "languageId": language_id,
-                "error": format!("No language server configured for \"{language_id}\""),
-            }));
-            return Err("Language server is unavailable.".to_owned());
-        };
-
-        let Some((bin, args)) = resolve_lsp_command(spec, cwd.as_deref()) else {
-            self.events.publish(json!({
-                "type": "lsp-status",
-                "sessionId": session_id,
-                "status": "error",
-                "languageId": language_id,
-                "error": format!("Language server binary not found for \"{language_id}\""),
-            }));
-            return Err("Language server is unavailable.".to_owned());
-        };
-
-        self.events.publish(json!({
-            "type": "lsp-status",
-            "sessionId": session_id,
-            "status": "starting",
-            "languageId": language_id,
-        }));
-
-        let owned_args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-        let mut cmd = command_for_binary(&bin, &owned_args);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if let Some(dir) = &cwd
-            && dir.is_dir()
-        {
-            cmd.current_dir(dir);
-        }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed starting language server: {e}"))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Missing LSP stdin pipe".to_owned())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Missing LSP stdout pipe".to_owned())?;
-
-        let pending_responses: Arc<Mutex<HashMap<String, mpsc::Sender<Value>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let events = Arc::clone(&self.events);
-        let sid_clone = session_id.clone();
-        let lang_clone = language_id.clone();
-        let pending_clone = Arc::clone(&pending_responses);
-        let shutdown_clone = Arc::clone(&shutdown);
-
-        let reader_thread = thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            while !shutdown_clone.load(Ordering::Acquire) {
-                match read_lsp_frame(&mut reader) {
-                    Ok(Some(msg)) => {
-                        if let Some(id_val) = msg.get("id").filter(|v| !v.is_null())
-                            && msg.get("method").is_none()
-                        {
-                            let id_key = id_val.to_string();
-                            if let Ok(mut pending) = pending_clone.lock()
-                                && let Some(tx) = pending.remove(&id_key)
-                            {
-                                let _ = tx.send(msg);
-                                continue;
-                            }
-                        }
-                        events.publish(json!({
-                            "type": "lsp-message",
-                            "sessionId": sid_clone,
-                            "message": msg,
-                        }));
-                    }
-                    Ok(None) | Err(_) => break,
-                }
-            }
-            if !shutdown_clone.load(Ordering::Acquire) {
-                events.publish(json!({
-                    "type": "lsp-status",
-                    "sessionId": sid_clone,
-                    "status": "stopped",
-                    "languageId": lang_clone,
-                }));
-            }
-        });
-
-        let session = LspSession {
-            language_id: language_id.clone(),
-            stdin: Arc::new(Mutex::new(stdin)),
-            child: Arc::new(Mutex::new(child)),
-            pending_responses,
-            shutdown,
-            reader_thread: Some(reader_thread),
-        };
-        if let Ok(mut guard) = self.lsp_sessions.lock() {
-            guard.insert(session_id.clone(), session);
-        }
-        self.events.publish(json!({
-            "type": "lsp-status",
-            "sessionId": session_id,
-            "status": "ready",
-            "languageId": language_id,
-        }));
-        Ok(Value::Null)
-    }
-
-    fn lsp_stop(&self, params: &Value) -> Result<Value, String> {
-        let session_id = params["sessionId"]
-            .as_str()
-            .ok_or_else(|| "sessionId is required".to_owned())?;
-        let removed = self
-            .lsp_sessions
-            .lock()
-            .ok()
-            .and_then(|mut g| g.remove(session_id));
-        if let Some(mut session) = removed {
-            let lang = session.language_id.clone();
-            session.terminate();
-            self.events.publish(json!({
-                "type": "lsp-status",
-                "sessionId": session_id,
-                "languageId": lang,
-                "status": "stopped",
-            }));
-        }
-        Ok(Value::Null)
-    }
-
-    fn lsp_send_message(&self, params: &Value) -> Result<Value, String> {
-        let session_id = params["sessionId"]
-            .as_str()
-            .ok_or_else(|| "sessionId is required".to_owned())?;
-        let message = params
-            .get("message")
-            .ok_or_else(|| "message is required".to_owned())?;
-
-        let (stdin_arc, pending_arc) = {
-            let guard = self.lsp_sessions.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(session) = guard.get(session_id) else {
-                return Ok(Value::Null);
-            };
-            (
-                Arc::clone(&session.stdin),
-                Arc::clone(&session.pending_responses),
-            )
-        };
-
-        let rx = if let Some(id_val) = message.get("id").filter(|v| !v.is_null())
-            && message.get("method").is_some()
-        {
-            let (tx, rx) = mpsc::channel();
-            if let Ok(mut pending) = pending_arc.lock() {
-                pending.insert(id_val.to_string(), tx);
-            }
-            Some((id_val.to_string(), rx))
-        } else {
-            None
-        };
-
-        let frame = encode_lsp_frame(message)?;
-        {
-            let mut stdin = stdin_arc
-                .lock()
-                .map_err(|_| "LSP stdin lock poisoned".to_owned())?;
-            stdin
-                .write_all(&frame)
-                .and_then(|()| stdin.flush())
-                .map_err(|e| format!("Failed writing LSP message: {e}"))?;
-        }
-
-        if let Some((id_key, rx)) = rx {
-            match rx.recv_timeout(Duration::from_secs(15)) {
-                Ok(resp) => Ok(resp),
-                Err(_) => {
-                    if let Ok(mut pending) = pending_arc.lock() {
-                        pending.remove(&id_key);
-                    }
-                    Ok(Value::Null)
-                }
-            }
-        } else {
-            Ok(Value::Null)
-        }
+    pub(crate) fn session_import_events(
+        &self,
+        params: &Value,
+    ) -> Result<(usize, Vec<Value>), String> {
+        import_events(&self.session_import_stores()?, params)
     }
 
     // --- HexVoice ---
@@ -3349,6 +3039,17 @@ fn resolve_update_command_with_install_path(
     env_kind: &str,
     skip_built_in: bool,
 ) -> Option<UpdateCommandPlan> {
+    if !skip_built_in
+        && let Some(path) = install_path.or(executable_path)
+        && let Some((binary, args)) =
+            super::detection::providers::install_path_update(spec.kind, env_kind, path)
+    {
+        return Some(UpdateCommandPlan {
+            binary: binary.to_owned(),
+            args,
+            strategy: "npm-global",
+        });
+    }
     if let Some(install_p) = install_path
         && Some(install_p) != executable_path
         && let Some(manager) =
@@ -3563,181 +3264,6 @@ fn build_update_value(spec: &AgentDetectionSpec) -> Value {
     Value::Object(update)
 }
 
-#[allow(dead_code)]
-fn quote_posix_sh(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for ch in s.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
-}
-
-#[cfg(windows)]
-fn is_wsl_provider_path(path: &str) -> bool {
-    path.starts_with('/') && !path.starts_with("/mnt/") && !path.chars().any(char::is_control)
-}
-
-#[cfg(windows)]
-fn probe_wsl_distro_batch(
-    distro: &str,
-    specs: &[&'static AgentDetectionSpec],
-    disabled_agents: &BTreeSet<String>,
-) -> Vec<Value> {
-    if specs.is_empty() || super::wsl::validate_distro_name(distro).is_err() {
-        return Vec::new();
-    }
-    let mut script = String::from(super::wsl::WSL_PROVIDER_PATH);
-    let mut out = Vec::with_capacity(specs.len());
-    let mut active_indices = Vec::new();
-
-    for (idx, spec) in specs.iter().enumerate() {
-        if disabled_agents.contains(spec.kind) {
-            let mut obj = Map::new();
-            obj.insert("kind".into(), json!(spec.kind));
-            obj.insert("label".into(), json!(spec.label));
-            obj.insert("installed".into(), json!(true));
-            obj.insert("authState".into(), json!("unknown"));
-            obj.insert("capabilities".into(), build_spec_capabilities(spec));
-            obj.insert("envKind".into(), json!("wsl"));
-            obj.insert("envDistro".into(), json!(distro));
-            out.push((idx, Value::Object(obj)));
-            continue;
-        }
-        active_indices.push((idx, *spec));
-        script.push_str("p=\"\"; v=\"\"; a=\"unknown\";\n");
-        for bin in spec.binaries {
-            let q = quote_posix_sh(bin);
-            script.push_str(&format!(
-                "if [ -z \"$p\" ]; then p=$(command -v {q} 2>/dev/null || true); fi\n"
-            ));
-        }
-        script.push_str("case \"$p\" in \"\"|/mnt/*) p=\"\" ;; /*) [ -f \"$p\" ] && [ -x \"$p\" ] || p=\"\" ;; *) p=\"\" ;; esac\n");
-        script.push_str("if [ -n \"$p\" ]; then\n");
-        let env_prefix: String = spec
-            .base_spawn_env
-            .iter()
-            .map(|(k, v)| format!("{k}={} ", quote_posix_sh(v)))
-            .collect();
-        let ver_args: String = spec
-            .version_args
-            .iter()
-            .map(|a| quote_posix_sh(a))
-            .collect::<Vec<_>>()
-            .join(" ");
-        script.push_str(&format!(
-            "  if command -v timeout >/dev/null 2>&1; then raw=$({env_prefix}timeout 3 \"$p\" {ver_args} 2>&1 </dev/null || true); else raw=$({env_prefix}\"$p\" {ver_args} 2>&1 </dev/null || true); fi\n"
-        ));
-        script.push_str("  v=$(printf '%s' \"$raw\" | tr '\\r\\n|' '   ' | cut -c1-120)\n");
-        for var in spec.auth_env_vars {
-            script.push_str(&format!(
-                "  if [ -n \"${{{var}:-}}\" ]; then a=\"authenticated\"; fi\n"
-            ));
-        }
-        for file in spec.auth_files {
-            let qf = quote_posix_sh(file);
-            script.push_str(&format!(
-                "  if [ \"$a\" != \"authenticated\" ] && [ -f \"$HOME\"/{qf} ] && [ -s \"$HOME\"/{qf} ]; then a=\"authenticated\"; fi\n"
-            ));
-        }
-        script.push_str(&format!(
-            "  printf '__PORA_{idx}|1|%s|%s|%s\\n' \"$p\" \"$v\" \"$a\"\nelse\n  printf '__PORA_{idx}|0|||missing\\n'\nfi\n"
-        ));
-    }
-    script.push_str("exit 0\n");
-
-    let mut parsed_rows: HashMap<usize, (bool, Option<String>, Option<String>, String)> =
-        HashMap::new();
-    if !active_indices.is_empty() {
-        use std::os::windows::process::CommandExt;
-        let Ok(system) = super::binary_exec::wsl_system_directory() else {
-            return Vec::new();
-        };
-        let mut cmd = Command::new(system.join("wsl.exe"));
-        cmd.args(["-d", distro, "--exec", "/bin/sh", "-c", &script])
-            .env_remove("WSLENV")
-            .env_remove("PATH")
-            .current_dir(&system);
-        cmd.creation_flags(super::binary_exec::CREATE_NO_WINDOW);
-        if let Ok(output) = run_command_with_timeout(cmd, Duration::from_secs(12)) {
-            let text = String::from_utf8_lossy(&output.stdout);
-            for line in text.lines() {
-                let Some(rest) = line.strip_prefix("__PORA_") else {
-                    continue;
-                };
-                let mut parts = rest.splitn(5, '|');
-                let Some(idx) = parts.next().and_then(|s| s.parse::<usize>().ok()) else {
-                    continue;
-                };
-                let installed = parts.next() == Some("1");
-                let exec_path = parts
-                    .next()
-                    .map(str::trim)
-                    .filter(|s| is_wsl_provider_path(s))
-                    .map(str::to_owned);
-                let installed = installed && exec_path.is_some();
-                let version = parts.next().and_then(extract_semver_like);
-                let auth_state = parts
-                    .next()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("unknown")
-                    .to_owned();
-                parsed_rows.insert(idx, (installed, exec_path, version, auth_state));
-            }
-        }
-    }
-
-    for (idx, spec) in active_indices {
-        let (installed, exec_path, version, auth_state) =
-            parsed_rows
-                .remove(&idx)
-                .unwrap_or((false, None, None, "missing".to_owned()));
-        let mut caps = build_spec_capabilities(spec);
-        if let Some(wsl_modes) = spec.wsl_presentation_modes
-            && let Some(cap_obj) = caps.as_object_mut()
-        {
-            cap_obj.insert(
-                "presentationModes".into(),
-                Value::Array(wsl_modes.iter().map(|m| json!(m)).collect()),
-            );
-        }
-        let update_val = build_update_value(spec);
-        let mut obj = Map::new();
-        obj.insert("kind".into(), json!(spec.kind));
-        obj.insert("label".into(), json!(spec.label));
-        obj.insert("installed".into(), json!(installed));
-        if let Some(bin) = exec_path {
-            obj.insert("executablePath".into(), json!(bin));
-        }
-        if let Some(ver) = version {
-            obj.insert("version".into(), json!(ver));
-        }
-        obj.insert("authState".into(), json!(auth_state));
-        if spec.auth_logout_supported {
-            obj.insert("authLogoutSupported".into(), json!(true));
-        }
-        if let Some(login) = spec.login_command {
-            obj.insert("loginCommand".into(), json!(login));
-        }
-        if update_val.as_object().is_some_and(|m| !m.is_empty()) {
-            obj.insert("update".into(), update_val);
-        }
-        obj.insert("capabilities".into(), caps);
-        obj.insert("envKind".into(), json!("wsl"));
-        obj.insert("envDistro".into(), json!(distro));
-        out.push((idx, Value::Object(obj)));
-    }
-
-    out.sort_by_key(|(idx, _)| *idx);
-    out.into_iter().map(|(_, v)| v).collect()
-}
-
 #[allow(clippy::too_many_arguments)]
 fn run_native_discovery_sweep(
     base_dir: &Path,
@@ -3788,10 +3314,10 @@ fn run_native_discovery_sweep(
         .collect();
 
     let mut windows_probed: Vec<Value> = Vec::new();
-    let versions = if passive_startup && include_native && !is_mock {
-        StartupVersions::load(base_dir)
-    } else {
-        StartupVersions::default()
+    let versions = match (include_native && !is_mock, passive_startup) {
+        (true, true) => StartupVersions::load(base_dir),
+        (true, false) => StartupVersions::remembered(base_dir),
+        (false, _) => StartupVersions::default(),
     };
     if include_native {
         let mut targets: Vec<SweepTarget> = Vec::new();
@@ -3856,7 +3382,7 @@ fn run_native_discovery_sweep(
                                         path_override,
                                         Some(base_dir),
                                         passive_startup,
-                                        None,
+                                        (!is_mock).then_some(&versions),
                                     ),
                                     SweepTarget::AcpGeneric(inst) => probe_acp_generic(inst),
                                 };
@@ -3896,7 +3422,10 @@ fn run_native_discovery_sweep(
                                     &publication_guard.0,
                                 );
                             }
-                            if passive_startup && target.spec().is_some_and(|s| s.kind == "gemini")
+                            if passive_startup
+                                && target
+                                    .spec()
+                                    .is_some_and(|s| reuses_startup_inventory(s.kind))
                             {
                                 reuse_gemini_startup_inventory(&mut status, &publication_guard.0);
                             }
@@ -3937,22 +3466,62 @@ fn run_native_discovery_sweep(
             if super::wsl::validate_distro_name(distro).is_err() {
                 continue;
             }
-            let Some(_permit) = probe_slots.acquire(discovery_cancelled, discovery_epoch, epoch)
+            let Some(permit) = probe_slots.acquire(discovery_cancelled, discovery_epoch, epoch)
             else {
                 break;
             };
             probed_distros.insert(distro.clone());
-            let batch = probe_wsl_distro_batch(distro, &filtered_specs, &disabled_agents);
-            for status in batch {
+            let agents = wsl_detection::wsl_agents(
+                &filtered_specs,
+                configured_agent_instances_in(base_dir, &shared_settings, Some(distro)),
+                scope_kinds.as_ref(),
+            );
+            let login_env = wsl_detection::read_login_env(distro);
+            let batch = wsl_detection::probe_wsl_distro_batch(
+                distro,
+                &agents,
+                &disabled_agents,
+                &login_env,
+                &wsl_detection::run_wsl_script,
+            );
+            // Each agent probe below takes its own slot.
+            drop(permit);
+            let in_distro = wsl_detection::probe_distro(distro, login_env);
+            let finished = wsl_detection::finish_rows(batch, &agents, |agent, mut row| {
+                if let Some(in_distro) = in_distro
+                    .as_ref()
+                    .filter(|_| wsl_detection::needs_probe(agent, &row, &disabled_agents))
+                {
+                    let _permit =
+                        probe_slots.acquire(discovery_cancelled, discovery_epoch, epoch)?;
+                    wsl_detection::probe_installed(
+                        agent,
+                        &mut row,
+                        in_distro,
+                        base_dir,
+                        passive_startup,
+                    );
+                }
+                let publication_guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
                 if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
-                    break;
+                    return None;
+                }
+                if passive_startup && row["kind"].as_str().is_some_and(reuses_startup_inventory) {
+                    let previous: Vec<Value> = publication_guard
+                        .1
+                        .iter()
+                        .filter(|cached| cached["envDistro"] == row["envDistro"])
+                        .cloned()
+                        .collect();
+                    reuse_gemini_startup_inventory(&mut row, &previous);
                 }
                 events.publish(json!({
                     "type": incremental_event_type,
-                    "status": status,
+                    "status": row,
                 }));
-                wsl_probed.push(status);
-            }
+                Some(row)
+            });
+            wsl_probed.extend(finished);
         }
     }
     #[cfg(not(windows))]
@@ -4024,9 +3593,31 @@ pub fn find_detection_spec(kind: &str) -> Option<&'static AgentDetectionSpec> {
     AGENT_DETECTION_SPECS.iter().find(|s| s.kind == kind)
 }
 
+/// `kind` and every other agent in `rows` that runs the same executable.
+fn kinds_sharing_install<'a>(
+    rows: impl Iterator<Item = &'a Value> + Clone,
+    kind: &str,
+) -> BTreeSet<String> {
+    let path = rows
+        .clone()
+        .find(|row| row["kind"] == kind)
+        .and_then(|row| row["executablePath"].as_str());
+    rows.filter(|row| {
+        path.is_some() && row["installed"] == true && row["executablePath"].as_str() == path
+    })
+    .filter_map(|row| row["kind"].as_str())
+    .chain(std::iter::once(kind))
+    .map(str::to_owned)
+    .collect()
+}
+
+/// The spec an agent runs on: a profile's (`driver:id`) is its provider's.
+fn base_detection_spec(kind: &str) -> Option<&'static AgentDetectionSpec> {
+    find_detection_spec(kind.split_once(':').map_or(kind, |(base, _)| base))
+}
+
 fn base_spawn_env(kind: &str) -> &'static [(&'static str, &'static str)] {
-    let base = kind.split_once(':').map_or(kind, |(base, _)| base);
-    find_detection_spec(base).map_or(&[], |spec| spec.base_spawn_env)
+    base_detection_spec(kind).map_or(&[], |spec| spec.base_spawn_env)
 }
 
 // Detached self-updaters can escape even a hidden Windows console. Explicit
@@ -4096,6 +3687,9 @@ pub fn build_spec_capabilities(spec: &AgentDetectionSpec) -> Value {
     cap.insert("supportsResume".into(), json!(spec.supports_resume));
     cap.insert("supportsDirectInput".into(), json!(true));
     cap.insert("supportsOneShot".into(), json!(spec.supports_one_shot));
+    if super::providers::one_shot::reads_workspace_only(spec.kind) {
+        cap.insert("supportsReadOnlyOneShotWorkspace".into(), json!(true));
+    }
     cap.insert("liveInputMode".into(), json!("terminal"));
     cap.insert("presentationMode".into(), json!(spec.presentation_mode));
     cap.insert("presentationModes".into(), json!(spec.presentation_modes));
@@ -4181,6 +3775,100 @@ fn probe_spec_instance(
     probe_spec_instance_mode(spec, instance, path_override, base_dir, false, None)
 }
 
+/// What the provider itself says about an installed CLI. Startup sweeps skip
+/// the probes that would open an account session.
+fn provider_overlay(
+    spec: &AgentDetectionSpec,
+    bin: Option<&Path>,
+    version: Option<&str>,
+    probe_env: &BTreeMap<String, String>,
+    instance_env: Option<&BTreeMap<String, String>>,
+    passive_startup: bool,
+) -> Option<ProviderStatusOverlay> {
+    if passive_startup && spec.kind == "gemini" {
+        Some(super::detection::providers::acp_providers::probe_gemini(
+            None,
+            version,
+            Some(probe_env),
+        ))
+    } else if passive_startup && spec.kind == "grok" {
+        Some(super::detection::providers::acp_providers::probe_grok(
+            bin,
+            true,
+            version,
+            Some(probe_env),
+        ))
+    } else {
+        probe_provider_runtime(spec.kind, bin, version, instance_env)
+    }
+}
+
+/// Merge a probe's findings, keeping the profile's own identity.
+fn apply_probe_overlay(
+    status: &mut Value,
+    overlay: ProviderStatusOverlay,
+    instance: Option<&ConfiguredAgentInstance>,
+) {
+    apply_status_overlay(status, overlay);
+    apply_terminal_login_env(status);
+    if let Some(inst) = instance
+        && let Some(status_obj) = status.as_object_mut()
+    {
+        status_obj.insert("kind".into(), json!(inst.kind));
+        status_obj.insert("label".into(), json!(inst.label));
+    }
+}
+
+/// A profile pointed at a local model needs no account and offers that model.
+fn apply_local_profile(
+    status: &mut Value,
+    instance: Option<&ConfiguredAgentInstance>,
+    local_model: Option<&str>,
+) {
+    if instance.is_some_and(|inst| {
+        (inst.driver == "codex" && inst.codex_local)
+            || (inst.driver == "claude" && local_model.is_some())
+    }) {
+        status["authState"] = json!("authenticated");
+        if let Some(obj) = status.as_object_mut() {
+            for key in [
+                "providerMetadata",
+                "loginCommand",
+                "loginCommandDisplay",
+                "authMethods",
+                "authLogoutSupported",
+            ] {
+                obj.remove(key);
+            }
+        }
+        if let Some(model) = local_model
+            && let Some(caps) = status["capabilities"].as_object_mut()
+        {
+            caps.insert("models".into(), json!([{ "id": model, "label": model }]));
+            caps.insert("efforts".into(), json!([]));
+            caps.insert("modelEfforts".into(), json!({}));
+            for key in [
+                "defaultEffort",
+                "defaultHiddenModels",
+                "modelDefaultEfforts",
+                "subProviders",
+                "modelSubProvider",
+                "modelFamilies",
+                "contextSizes",
+                "modelContextSizes",
+                "defaultContextSize",
+                "fastModels",
+                "fastDisabledReason",
+                "thinkingModels",
+                "workflowModels",
+                "workflowLabel",
+            ] {
+                caps.remove(key);
+            }
+        }
+    }
+}
+
 fn probe_spec_instance_mode(
     spec: &AgentDetectionSpec,
     instance: Option<&ConfiguredAgentInstance>,
@@ -4191,15 +3879,15 @@ fn probe_spec_instance_mode(
 ) -> Value {
     let is_mock = path_override.is_none() && DetectionUsageService::is_mock_agents_mode();
     let mut local_model = None;
-    let cli_profile = super::providers::cli_profile_env(spec.kind);
+    let own_account = super::providers::profile_probe_env(spec.kind);
     let profile_env = if let Some(inst) = instance
-        .filter(|inst| cli_profile.is_some() || matches!(inst.driver.as_str(), "codex" | "claude"))
+        .filter(|inst| own_account.is_some() || matches!(inst.driver.as_str(), "codex" | "claude"))
     {
         let env = base_dir
             .ok_or_else(|| "Profile data root unavailable".to_owned())
             .and_then(|root| {
-                if let Some(profile) = cli_profile {
-                    return profile(root, &inst.id, None, false);
+                if let Some(profile) = own_account {
+                    return profile(root, &inst.id);
                 }
                 if inst.driver == "claude" {
                     let launch = super::claude_profile::claude_profile_launch(
@@ -4231,15 +3919,10 @@ fn probe_spec_instance_mode(
     let resolved_bin = if is_mock {
         None
     } else if let Some(bin_override) = custom_bin {
-        resolve_binary_with_search(bin_override, path_override).or_else(|| {
-            spec.binaries
-                .iter()
-                .find_map(|b| resolve_binary_with_search(b, path_override))
-        })
+        resolve_binary_with_search(bin_override, path_override)
+            .or_else(|| detected_executable(spec, path_override))
     } else {
-        spec.binaries
-            .iter()
-            .find_map(|b| resolve_binary_with_search(b, path_override))
+        detected_executable(spec, path_override)
     };
     let installed = resolved_bin.is_some();
     let mut probe_env = profile_env
@@ -4248,16 +3931,13 @@ fn probe_spec_instance_mode(
         .cloned()
         .unwrap_or_default();
     apply_base_spawn_env(spec.kind, &mut probe_env);
-    let version_timeout = if path_override.is_none() {
-        Duration::from_secs(3)
-    } else {
-        Duration::from_secs(2)
-    };
     let version = resolved_bin.as_ref().and_then(|bin| {
-        let run =
-            || read_binary_version_bounded(bin, spec.version_args, &probe_env, version_timeout);
+        let run = || {
+            read_binary_version_bounded(bin, spec.version_args, &probe_env, VERSION_PROBE_TIMEOUT)
+        };
+        let kind = instance.map_or(spec.kind, |inst| inst.kind.as_str());
         match versions {
-            Some(cache) => cache.probe(spec.kind, bin, now_ms(), run),
+            Some(cache) => cache.probe(kind, bin, now_ms(), run),
             None => run(),
         }
     });
@@ -4305,85 +3985,23 @@ fn probe_spec_instance_mode(
     let mut status = Value::Object(obj);
 
     let overlay = if !is_mock && path_override.is_none() {
-        if passive_startup && spec.kind == "gemini" {
-            Some(super::detection::providers::acp_providers::probe_gemini(
-                None,
-                version.as_deref(),
-                Some(&probe_env),
-            ))
-        } else if passive_startup && spec.kind == "grok" {
-            Some(super::detection::providers::acp_providers::probe_grok(
-                resolved_bin.as_deref(),
-                true,
-                version.as_deref(),
-                Some(&probe_env),
-            ))
-        } else {
-            probe_provider_runtime(
-                spec.kind,
-                resolved_bin.as_deref(),
-                version.as_deref(),
-                profile_env
-                    .as_ref()
-                    .or_else(|| instance.map(|inst| &inst.env)),
-            )
-        }
+        provider_overlay(
+            spec,
+            resolved_bin.as_deref(),
+            version.as_deref(),
+            &probe_env,
+            profile_env
+                .as_ref()
+                .or_else(|| instance.map(|inst| &inst.env)),
+            passive_startup,
+        )
     } else {
         None
     };
     if let Some(overlay) = overlay {
-        apply_status_overlay(&mut status, overlay);
-        apply_terminal_login_env(&mut status);
-        if let Some(inst) = instance
-            && let Some(status_obj) = status.as_object_mut()
-        {
-            status_obj.insert("kind".into(), json!(inst.kind));
-            status_obj.insert("label".into(), json!(inst.label));
-        }
+        apply_probe_overlay(&mut status, overlay, instance);
     }
-
-    if instance.is_some_and(|inst| {
-        (inst.driver == "codex" && inst.codex_local)
-            || (inst.driver == "claude" && local_model.is_some())
-    }) {
-        status["authState"] = json!("authenticated");
-        if let Some(obj) = status.as_object_mut() {
-            for key in [
-                "providerMetadata",
-                "loginCommand",
-                "loginCommandDisplay",
-                "authMethods",
-                "authLogoutSupported",
-            ] {
-                obj.remove(key);
-            }
-        }
-        if let Some(model) = local_model.as_deref()
-            && let Some(caps) = status["capabilities"].as_object_mut()
-        {
-            caps.insert("models".into(), json!([{ "id": model, "label": model }]));
-            caps.insert("efforts".into(), json!([]));
-            caps.insert("modelEfforts".into(), json!({}));
-            for key in [
-                "defaultEffort",
-                "defaultHiddenModels",
-                "modelDefaultEfforts",
-                "subProviders",
-                "modelSubProvider",
-                "modelFamilies",
-                "contextSizes",
-                "modelContextSizes",
-                "defaultContextSize",
-                "fastModels",
-                "fastDisabledReason",
-                "thinkingModels",
-                "workflowModels",
-                "workflowLabel",
-            ] {
-                caps.remove(key);
-            }
-        }
-    }
+    apply_local_profile(&mut status, instance, local_model.as_deref());
     status
 }
 
@@ -4391,13 +4009,27 @@ fn codex_probe_env(
     instance: &ConfiguredAgentInstance,
     base_dir: &Path,
 ) -> Result<BTreeMap<String, String>, String> {
+    codex_probe_env_in(instance, base_dir, None)
+}
+
+/// The profile's environment as a probe on the host or in `distro` needs it.
+fn codex_probe_env_in(
+    instance: &ConfiguredAgentInstance,
+    base_dir: &Path,
+    distro: Option<&str>,
+) -> Result<BTreeMap<String, String>, String> {
     let home = super::sessions::codex_profile_home(
         base_dir,
         &instance.id,
         instance.codex_local,
         instance.codex_home.as_deref(),
     )?;
-    let home = super::sessions::native_profile_home(&home)?;
+    let home = match distro {
+        Some(distro) => super::sessions::resolve_profile_home(&home, Some(distro))?,
+        None => super::sessions::native_profile_home(&home)?
+            .to_string_lossy()
+            .into_owned(),
+    };
     let mut env = instance.env.clone();
     let keys = [
         "CODEX_HOME",
@@ -4406,7 +4038,7 @@ fn codex_probe_env(
         "CODEX_ACCESS_TOKEN",
     ];
     env.retain(|key, _| !keys.iter().any(|k| key.eq_ignore_ascii_case(k)));
-    env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
+    env.insert("CODEX_HOME".into(), home);
     for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"] {
         env.insert(key.into(), String::new());
     }
@@ -4444,7 +4076,7 @@ fn read_binary_version(
     for (k, v) in base_spawn_env {
         cmd.env(k, v);
     }
-    let out = run_command_with_timeout(cmd, Duration::from_secs(6)).ok()?;
+    let out = run_command_with_timeout(cmd, VERSION_PROBE_TIMEOUT).ok()?;
     let text = format!(
         "{} {}",
         String::from_utf8_lossy(&out.stdout),
@@ -4507,207 +4139,6 @@ fn read_config_defaults_from_spec(spec: &AgentDetectionSpec) -> Map<String, Valu
     defaults
 }
 
-// --- LSP Framing & Resolution ---
-
-pub fn encode_lsp_frame(message: &Value) -> Result<Vec<u8>, String> {
-    let body = serde_json::to_vec(message).map_err(|e| e.to_string())?;
-    let header = format!("Content-Length: {}\r\n\r\n", body.len());
-    let mut frame = Vec::with_capacity(header.len() + body.len());
-    frame.extend_from_slice(header.as_bytes());
-    frame.extend_from_slice(&body);
-    Ok(frame)
-}
-
-pub fn read_lsp_frame<R: BufRead>(reader: &mut R) -> Result<Option<Value>, String> {
-    let mut content_length: Option<usize> = None;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let bytes = reader.read_line(&mut line).map_err(|e| e.to_string())?;
-        if bytes == 0 {
-            return Ok(None);
-        }
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = trimmed.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-length")
-            && let Ok(len) = value.trim().parse::<usize>()
-        {
-            content_length = Some(len);
-        }
-    }
-    let len =
-        content_length.ok_or_else(|| "Missing Content-Length header in LSP frame".to_owned())?;
-    if len > MAX_LSP_FRAME_BYTES {
-        return Err("LSP frame exceeds maximum size".to_owned());
-    }
-    let mut body = vec![0u8; len];
-    reader.read_exact(&mut body).map_err(|e| e.to_string())?;
-    let val: Value =
-        serde_json::from_slice(&body).map_err(|e| format!("Invalid LSP JSON body: {e}"))?;
-    Ok(Some(val))
-}
-
-fn resolve_lsp_command(
-    spec: &LspServerSpec,
-    project_cwd: Option<&Path>,
-) -> Option<(PathBuf, &'static [&'static str])> {
-    for (cmd, args) in spec.commands {
-        if cmd.starts_with("node_modules/")
-            && let Some(cwd) = project_cwd
-        {
-            let local = cwd.join(cmd);
-            #[cfg(windows)]
-            for ext in ["cmd", "exe", "bat", ""] {
-                let candidate = if ext.is_empty() {
-                    local.clone()
-                } else {
-                    local.with_extension(ext)
-                };
-                if candidate.is_file() {
-                    return Some((candidate, *args));
-                }
-            }
-            #[cfg(not(windows))]
-            if local.is_file() {
-                return Some((local, *args));
-            }
-        }
-        if let Some(bin) = resolve_binary(cmd) {
-            return Some((bin, *args));
-        }
-    }
-    None
-}
-
-// --- Session Import Helpers ---
-
-fn collect_session_files(
-    dir: &Path,
-    ext: &str,
-    depth: usize,
-    out: &mut Vec<PathBuf>,
-    truncated: &mut bool,
-) {
-    if depth > 4 || out.len() >= 250 {
-        if out.len() >= 250 {
-            *truncated = true;
-        }
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if ft.is_dir() {
-            collect_session_files(&path, ext, depth + 1, out, truncated);
-        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
-            out.push(path);
-        }
-    }
-}
-
-fn parse_importable_session_summary(agent_kind: &str, path: &Path) -> Option<Value> {
-    let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    let mut preview = String::new();
-    let mut cwd: Option<String> = None;
-    let mut session_id = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("session")
-        .to_owned();
-    let mut lines_read = 0usize;
-    while lines_read < 30 {
-        line.clear();
-        if reader.read_line(&mut line).ok()? == 0 {
-            break;
-        }
-        lines_read += 1;
-        if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-            if let Some(id) = val["sessionId"].as_str().or_else(|| val["id"].as_str())
-                && !id.is_empty()
-            {
-                session_id = id.to_owned();
-            }
-            if cwd.is_none()
-                && let Some(c) = val["cwd"].as_str()
-            {
-                cwd = Some(c.to_owned());
-            }
-            if preview.is_empty()
-                && let Some(txt) = val["message"]["content"]
-                    .as_str()
-                    .or_else(|| val["text"].as_str())
-                    .filter(|s| !s.trim().is_empty())
-            {
-                preview = txt.lines().next().unwrap_or("").chars().take(160).collect();
-            }
-        }
-    }
-    let mtime_ms = fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis());
-    let cwd_exists = cwd.as_deref().is_some_and(|c| Path::new(c).exists());
-    let mut obj = Map::new();
-    obj.insert("id".into(), json!(format!("{agent_kind}:{session_id}")));
-    obj.insert("agentKind".into(), json!(agent_kind));
-    obj.insert("providerSessionId".into(), json!(session_id));
-    obj.insert("path".into(), json!(path.to_string_lossy()));
-    if let Some(c) = cwd {
-        obj.insert("cwd".into(), json!(c));
-    }
-    obj.insert("updatedAt".into(), json!(iso_from_ms(mtime_ms)));
-    obj.insert("preview".into(), json!(preview));
-    obj.insert("cwdExists".into(), json!(cwd_exists));
-    Some(Value::Object(obj))
-}
-
-fn read_transcript_messages(path: &Path) -> Vec<(String, String)> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let mut messages = Vec::new();
-    for line in text.lines() {
-        let Ok(val) = serde_json::from_str::<Value>(line.trim()) else {
-            continue;
-        };
-        let role = val["type"]
-            .as_str()
-            .or_else(|| val["role"].as_str())
-            .or_else(|| val["message"]["role"].as_str())
-            .unwrap_or("");
-        let norm_role = if role == "user" || role == "human" {
-            "user"
-        } else if role == "assistant" || role == "model" {
-            "assistant"
-        } else {
-            continue;
-        };
-        if let Some(content) = val["message"]["content"]
-            .as_str()
-            .or_else(|| val["content"].as_str())
-            .or_else(|| val["text"].as_str())
-            .filter(|s| !s.is_empty())
-        {
-            messages.push((norm_role.to_owned(), content.to_owned()));
-        }
-    }
-    messages
-}
-
 pub(super) fn is_valid_wav_16khz(audio: &[u8]) -> bool {
     if audio.len() < 44 {
         return false;
@@ -4741,7 +4172,7 @@ pub(super) fn iso_now() -> String {
     iso_from_ms(now_ms())
 }
 
-fn iso_from_ms(ms: u128) -> String {
+pub(super) fn iso_from_ms(ms: u128) -> String {
     let secs = (ms / 1000) as i64;
     let millis = ms % 1000;
     let days = secs.div_euclid(86_400);

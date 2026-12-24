@@ -1,4 +1,5 @@
 import type { RuntimeEvent } from "@/shared/contracts";
+import { attachErrorDetails, msg } from "@/shared/messages";
 import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -22,6 +23,10 @@ type SessionFactoryFn = (input: CreateStructuredSessionInput) => Promise<Structu
 
 const claudeCreateStructuredSession = vi.fn<SessionFactoryFn>();
 const cursorCreateGrokSdkSession = vi.fn<SessionFactoryFn>();
+const primeProjectShellEnv = vi.fn<(cwd: string) => Promise<undefined>>();
+
+// A real probe would start the user's login shell.
+vi.mock("@/supervisor/agents/base/processRuntime", () => ({ primeProjectShellEnv }));
 
 vi.mock("@/supervisor/agents/claude/sdkSession", () => ({
   ClaudeSdkSession: {
@@ -390,6 +395,75 @@ describe("createProductionSidecarDriver", () => {
     await driver.shutdown?.();
   });
 
+  it("starts the provider with the host's saved agent settings", async () => {
+    const fake = makeFakeHandle();
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+      agentSettings: { chromeIntegration: false, scrollSpeed: "3" },
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    expect(claudeCreateStructuredSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentSettings: { chromeIntegration: false, scrollSpeed: "3" },
+      }),
+    );
+    harness.close();
+    await harness.loop;
+  });
+
+  it("runs a provider session action and explains a failed one", async () => {
+    const invokeSessionAction = vi
+      .fn<NonNullable<StructuredSessionHandle["invokeSessionAction"]>>()
+      .mockResolvedValueOnce({ output: "done" })
+      .mockRejectedValueOnce(new Error("task is gone"));
+    const fake = makeFakeHandle({ invokeSessionAction });
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    const invoke = (rpcId: string) =>
+      harness.send({
+        type: "invoke_session_action",
+        rpcId,
+        sessionId: "s",
+        actionId: "background-task.output.v1",
+        payload: { taskId: "task" },
+      });
+    invoke("one");
+    await expect(harness.nextEvent()).resolves.toEqual({
+      type: "rpc_result",
+      rpcId: "one",
+      sessionId: "s",
+      ok: true,
+      result: { output: "done" },
+    });
+    expect(invokeSessionAction).toHaveBeenCalledWith("background-task.output.v1", {
+      taskId: "task",
+    });
+    invoke("two");
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      rpcId: "two",
+      ok: false,
+      error: attachErrorDetails(msg("thread.sessionActionFailed"), "task is gone"),
+    });
+    harness.close();
+    await harness.loop;
+  });
+
   it("releases only the ended session and reuses its capacity", async () => {
     const first = makeFakeHandle();
     const second = makeFakeHandle();
@@ -728,6 +802,121 @@ describe("createProductionSidecarDriver", () => {
     expect(claudeCreateStructuredSession).not.toHaveBeenCalled();
     expect(cursorCreateGrokSdkSession).not.toHaveBeenCalled();
 
+    await driver.shutdown?.();
+  });
+
+  it("keeps a profile session's error reasons and drops its launch values", async () => {
+    const startTurn = vi
+      .fn<NonNullable<StructuredSessionHandle["startTurn"]>>()
+      .mockRejectedValue(new Error("Usage limit reached for /profiles/work (key fixture-key)"));
+    const fake = makeFakeHandle({ startTurn });
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+      profileEnv: { CLAUDE_CONFIG_DIR: "/profiles/work", API_KEY: "fixture-key" },
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+
+    fake.getListener()!.onRuntimeEvent!({
+      type: "warning",
+      threadId: "t",
+      message: "Retrying after a rate limit in /profiles/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      event: { message: "Retrying after a rate limit in <redacted>" },
+    });
+    fake.getListener()!.onRuntimeEvent!({
+      type: "error",
+      threadId: "t",
+      message: "Please sign in again: fixture-key",
+      reason: "auth_required",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      event: { message: "Please sign in again: <redacted>", reason: "auth_required" },
+    });
+    harness.send({ type: "send_prompt", sessionId: "s", turnId: "one", prompt: "hello" });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      message: "Usage limit reached for <redacted> (key <redacted>)",
+    });
+    harness.close();
+    await harness.loop;
+  });
+
+  it("reads the project's shell environment before starting the provider", async () => {
+    const order: string[] = [];
+    primeProjectShellEnv.mockImplementationOnce(async (cwd) => {
+      order.push(cwd);
+      return undefined;
+    });
+    claudeCreateStructuredSession.mockImplementationOnce(async () => {
+      order.push("provider");
+      return makeFakeHandle().handle;
+    });
+    const driver = createProductionSidecarDriver();
+    await driver.startSession({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work/project",
+    });
+    expect(order).toEqual(["/work/project", "provider"]);
+    await driver.shutdown?.();
+  });
+
+  it("reports a session's slash commands when they change", async () => {
+    const fake = makeFakeHandle();
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    const slashCommands = [{ id: "ship", label: "ship", description: "Ship it" }];
+    const update = { status: "idle", attention: "none", slashCommands } as const;
+
+    fake.getListener()!.onUpdate(update);
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "session_status",
+      slashCommands,
+    });
+    // Every update repeats the inventory; only a change needs the wire.
+    fake.getListener()!.onUpdate(update);
+    await expect(harness.nextEvent()).resolves.not.toHaveProperty("slashCommands");
+    fake.getListener()!.onUpdate({ ...update, slashCommands: [] });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ slashCommands: [] });
+    harness.close();
+    await harness.loop;
+  });
+
+  it("keeps many chat sessions open by default", async () => {
+    claudeCreateStructuredSession.mockImplementation(async () => makeFakeHandle().handle);
+    const driver = createProductionSidecarDriver();
+    for (let index = 0; index < 64; index++) {
+      await expect(
+        Promise.resolve(
+          driver.startSession({
+            type: "start_session",
+            sessionId: `s-${index}`,
+            threadId: `t-${index}`,
+            providerId: "claude",
+            cwd: "/tmp/project",
+          }),
+        ),
+      ).resolves.toBeUndefined();
+    }
     await driver.shutdown?.();
   });
 

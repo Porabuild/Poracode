@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import hostSettingsKeys from "../../native/hostd/src/shared_settings_keys.json";
 import {
   defaultSharedSettings,
   normalizeKeepAwakeConditions,
@@ -1807,5 +1808,11 @@ describe("opencode2 -> opencode settings migration", () => {
       model: "gemini-3.5-flash",
       effort: "Medium",
     });
+  });
+});
+
+describe("host settings keys", () => {
+  it("lists every shared setting, so the host can refuse unknown ones", () => {
+    expect(hostSettingsKeys).toEqual(Object.keys(sharedSettingsSchema.shape).sort());
   });
 });

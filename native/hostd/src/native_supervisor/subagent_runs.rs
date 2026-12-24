@@ -1,6 +1,6 @@
 //! Provider custody for explicitly delegated subagent runs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -9,35 +9,45 @@ use poracode_supervisor::{SubagentRegistry, SubagentRun, SubagentRunStatus};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::providers::{ProviderEventSink, ProviderExecutor, ProviderSessionConfig};
+use super::crossagent_spawn::Target;
+use super::providers::child_access::Access;
+use super::providers::{ProviderEventSink, ProviderExecutor, ProviderSessionHandle};
+use super::sessions::child_launch::ChildLaunch;
+use super::subagent_tile::RunTile;
 
-/// A verified parent policy that permits a read-only child without approvals.
-#[derive(Clone)]
-pub struct SubagentParentPolicy(Arc<AtomicBool>, Option<String>);
+pub(crate) mod record;
+#[cfg(test)]
+mod session_tests;
+mod steer;
+pub(crate) use record::{Provenance, RoleRun, RunRecord, RunSpec};
+pub(crate) use steer::Finished;
 
-impl SubagentParentPolicy {
-    pub fn allows_spawn(config: &Value) -> bool {
-        matches!(
-            config["sandboxMode"].as_str(),
-            Some("read-only" | "workspace-write" | "danger-full-access")
-        ) && config["approvalPolicy"] == "never"
-            && matches!(config["mode"].as_str(), None | Some("agent"))
-    }
+/// One agent to try, and the first message for it.
+pub(crate) struct Attempt {
+    pub(crate) launch: ChildLaunch,
+    pub(crate) prompt: String,
+    pub(crate) agent: Target,
+}
 
-    pub fn from_config(config: &Value, revoked: Arc<AtomicBool>) -> Result<Self, String> {
-        if !Self::allows_spawn(config) {
-            return Err("Parent policy cannot be safely delegated.".into());
-        }
-        if revoked.load(Ordering::Acquire) {
-            return Err("Delegation grant was revoked.".into());
-        }
-        Ok(Self(revoked, None))
-    }
+/// What the caller asked a run to do, and where its events go.
+pub(crate) struct RunRequest {
+    pub(crate) label: String,
+    /// The agent asked for, then its fallbacks.
+    pub(crate) attempts: Vec<Attempt>,
+    /// Try a fallback after any failure, not only a failed start.
+    pub(crate) retry_any: bool,
+    /// The run continues an earlier one's session.
+    pub(crate) resumed: bool,
+    pub(crate) spec: RunSpec,
+    /// Delivers an event to the parent thread.
+    pub(crate) emit: Box<dyn Fn(Value) + Send>,
+}
 
-    pub fn with_wsl(mut self, distro: &str) -> Result<Self, String> {
-        self.1 = Some(super::wsl::validate_distro_name(distro)?.to_owned());
-        Ok(self)
-    }
+/// Text waiting for an interrupted turn to end.
+struct FollowUp {
+    prompt: String,
+    deadline: Instant,
+    drained: bool,
 }
 
 pub(super) fn wsl_distro(location: &Value, config: &Value) -> Option<String> {
@@ -54,68 +64,75 @@ pub(super) fn wsl_distro(location: &Value, config: &Value) -> Option<String> {
     selected.map(str::to_owned)
 }
 
-fn wsl_cwd(distro: &str, cwd: &str) -> Result<String, String> {
-    let path = if let Some((owner, path)) = super::wsl::parse_wsl_unc_path(cwd) {
-        if !owner.eq_ignore_ascii_case(distro) {
-            return Err("Delegated directory belongs to another distribution.".into());
-        }
-        path
-    } else {
-        super::wsl::windows_path_to_wsl_mnt(cwd).unwrap_or_else(|| cwd.to_owned())
-    };
-    if !path.starts_with('/')
-        || path.starts_with("//")
-        || path.contains('\\')
-        || path.chars().any(char::is_control)
-        || path.split('/').any(|part| part == "..")
-    {
-        return Err("Invalid delegated WSL directory.".into());
-    }
-    Ok(path)
-}
-
-fn restricted_child_config(
-    policy: &SubagentParentPolicy,
-    child_id: &str,
-    model: Option<&str>,
-    cwd: &str,
-) -> Result<ProviderSessionConfig, String> {
-    if policy.0.load(Ordering::Acquire) {
-        return Err("Delegation grant was revoked.".into());
-    }
-    let cwd = match policy.1.as_deref() {
-        Some(distro) => wsl_cwd(distro, cwd)?,
-        None => cwd.to_owned(),
-    };
-    let mut config = ProviderSessionConfig::new("codex", child_id, &cwd);
-    if let Some(distro) = policy.1.as_deref() {
-        config.extra = serde_json::json!({
-            "projectLocation": {"kind":"wsl", "distro":distro, "linuxPath":cwd},
-            "config": {"executionEnvironment": {"kind":"wsl", "distro":distro}}
-        });
-    }
-    config.model = model.map(str::to_owned);
-    config.sandbox_mode = Some("read-only".into());
-    config.approval_mode = Some("never".into());
-    config.restricted_mcp = true;
-    config.args_override = Some(vec![
-        "-c".into(),
-        "web_search=\"disabled\"".into(),
-        "app-server".into(),
-    ]);
-    Ok(config)
-}
-
 struct RunState {
     outcome: Option<SubagentRunStatus>,
     start_gate: Arc<Mutex<()>>,
     retry_close: bool,
     revoked: Arc<AtomicBool>,
+    parent: String,
+    access: Access,
+    /// Child events waiting for the worker to show them in the parent.
+    outbox: Vec<Value>,
+    /// Requests the child waits on.
+    requests: BTreeSet<String>,
+    handle: Option<Arc<dyn ProviderSessionHandle>>,
+    /// Nothing more may run for this id.
+    cancelled: bool,
+    /// Which attempt the other fields describe.
+    attempt: usize,
+    /// The turn in flight, once dispatched.
+    turn_id: Option<String>,
+    turn: Value,
+    follow_up: Option<FollowUp>,
+    /// What this attempt's session is continued with.
+    session: Option<String>,
+    agent: Option<Target>,
+    label: String,
+}
+
+impl RunState {
+    fn new(parent: &str, access: Access, revoked: Arc<AtomicBool>) -> Self {
+        Self {
+            outcome: None,
+            start_gate: Arc::new(Mutex::new(())),
+            retry_close: false,
+            revoked,
+            parent: parent.to_owned(),
+            access,
+            outbox: Vec::new(),
+            requests: BTreeSet::new(),
+            handle: None,
+            cancelled: false,
+            attempt: 0,
+            turn_id: None,
+            turn: Value::Null,
+            follow_up: None,
+            session: None,
+            agent: None,
+            label: String::new(),
+        }
+    }
+
+    /// Ready the run for its next fallback.
+    fn next_attempt(&mut self) {
+        self.outcome = None;
+        self.retry_close = false;
+        self.attempt += 1;
+        self.outbox.clear();
+        self.requests.clear();
+        self.handle = None;
+        self.turn_id = None;
+        self.follow_up = None;
+        self.session = None;
+    }
 }
 
 struct Shared {
     registry: Arc<SubagentRegistry>,
     live: Mutex<HashMap<String, RunState>>,
+    finished: Mutex<HashMap<String, Finished>>,
+    /// Locked after `live` when both are needed.
+    records: Mutex<record::Records>,
     changed: Condvar,
     stopping: AtomicBool,
 }
@@ -128,12 +145,16 @@ struct RunSink {
     shared: Arc<Shared>,
     run_id: String,
     child_id: String,
+    attempt: usize,
 }
 
 impl RunSink {
     fn finish(&self, status: SubagentRunStatus) {
         let mut live = lock(&self.shared.live);
-        if let Some(run) = live.get_mut(&self.run_id) {
+        if let Some(run) = live
+            .get_mut(&self.run_id)
+            .filter(|run| run.attempt == self.attempt)
+        {
             run.outcome.get_or_insert(status);
             self.shared.changed.notify_all();
         }
@@ -145,25 +166,63 @@ impl ProviderEventSink for RunSink {
         if event["threadId"] != self.child_id {
             return;
         }
-        let live = lock(&self.shared.live);
-        if !live
-            .get(&self.run_id)
-            .is_some_and(|run| run.outcome.is_none())
-        {
+        let mut live = lock(&self.shared.live);
+        let Some(run) = live
+            .get_mut(&self.run_id)
+            .filter(|run| run.attempt == self.attempt && run.outcome.is_none())
+        else {
             return;
-        }
-        if event["type"] == "content.delta" && event["stream"] == "assistant_text" {
-            if let Some(delta) = event["delta"].as_str() {
-                let _ = self.shared.registry.append_transcript(&self.run_id, delta);
+        };
+        let request = event["requestId"].as_str();
+        match (event["type"].as_str(), request) {
+            (Some("request.opened"), Some(request)) => {
+                run.requests.insert(request.to_owned());
             }
-        } else if event["type"] == "turn.completed" {
-            let status = match event["state"].as_str() {
-                Some("completed") => SubagentRunStatus::Completed,
-                Some("interrupted" | "cancelled") => SubagentRunStatus::Cancelled,
-                _ => SubagentRunStatus::Failed,
-            };
-            drop(live);
-            self.finish(status);
+            (Some("request.resolved"), Some(request)) => {
+                run.requests.remove(request);
+            }
+            _ => {}
+        }
+        if event["type"] == "content.delta"
+            && event["stream"] == "assistant_text"
+            && let Some(delta) = event["delta"].as_str()
+            && self
+                .shared
+                .registry
+                .append_transcript(&self.run_id, delta)
+                .is_ok()
+            && let Some(record) = lock(&self.shared.records).get_mut(&self.run_id)
+        {
+            record.append(event["itemId"].as_str(), delta);
+        }
+        if event["type"] == "error"
+            && let Some(message) = event["message"].as_str()
+            && let Some(record) = lock(&self.shared.records).get_mut(&self.run_id)
+        {
+            record.failed_with(message);
+        }
+        if event["type"] == "turn.completed" {
+            if let Some(follow_up) = run.follow_up.as_mut().filter(|f| !f.drained) {
+                follow_up.drained = true;
+            } else {
+                run.outcome = Some(match event["state"].as_str() {
+                    Some("completed") => SubagentRunStatus::Completed,
+                    Some("interrupted" | "cancelled") => SubagentRunStatus::Cancelled,
+                    _ => SubagentRunStatus::Failed,
+                });
+            }
+        } else {
+            run.outbox.push(event);
+        }
+        self.shared.changed.notify_all();
+    }
+
+    fn on_session_ref(&self, session_ref: &str) {
+        if let Some(run) = lock(&self.shared.live)
+            .get_mut(&self.run_id)
+            .filter(|run| run.attempt == self.attempt)
+        {
+            run.session = Some(session_ref.to_owned());
         }
     }
 
@@ -184,6 +243,8 @@ impl SubagentRuns {
             shared: Arc::new(Shared {
                 registry,
                 live: Mutex::new(HashMap::new()),
+                finished: Mutex::new(HashMap::new()),
+                records: Mutex::default(),
                 changed: Condvar::new(),
                 stopping: AtomicBool::new(false),
             }),
@@ -191,138 +252,95 @@ impl SubagentRuns {
         }
     }
 
-    /// The caller resolves the provider and model from the current authorized roster.
-    pub fn spawn(
+    /// The caller builds each attempt's launch from the parent's settings and
+    /// project.
+    pub(crate) fn spawn(
         &self,
         parent: &str,
-        policy: SubagentParentPolicy,
-        model: Option<&str>,
-        cwd: &str,
-        prompt: &str,
-        label: &str,
+        revoked: Arc<AtomicBool>,
+        request: RunRequest,
     ) -> Result<String, String> {
-        if cwd.trim().is_empty()
-            || prompt.trim().is_empty()
-            || prompt.len() > 256 * 1024
-            || label.len() > 1024
-        {
-            return Err("Only a validated Codex read-only delegation is supported.".into());
+        let RunRequest {
+            label,
+            attempts,
+            retry_any,
+            resumed,
+            spec,
+            emit,
+        } = request;
+        let invalid = |attempt: &Attempt| {
+            attempt.prompt.trim().is_empty() || attempt.prompt.len() > 256 * 1024
+        };
+        let Some(first) = attempts.first() else {
+            return Err("Invalid delegation request.".into());
+        };
+        if label.len() > 1024 || attempts.iter().any(invalid) {
+            return Err("Invalid delegation request.".into());
         }
         let run_id = Uuid::new_v4().to_string();
-        let child_id = Uuid::new_v4().to_string();
-        let config = restricted_child_config(&policy, &child_id, model, cwd)?;
-        let start_gate = Arc::new(Mutex::new(()));
+        let child_id = first.launch.config.thread_id.clone();
+        let access = attempts
+            .iter()
+            .map(|attempt| attempt.launch.access)
+            .max()
+            .unwrap_or(first.launch.access);
+        let mut state = RunState::new(parent, access, Arc::clone(&revoked));
+        state.label = label.clone();
+        let mut tile = RunTile::new(parent, &run_id, &label, &first.agent.provider)
+            .resumed(resumed)
+            .role(
+                spec.role
+                    .as_ref()
+                    .map(|role| (role.label.clone(), role.title.clone())),
+            );
         let mut live = lock(&self.shared.live);
-        if self.shared.stopping.load(Ordering::Acquire)
-            || policy.0.load(Ordering::Acquire)
-            || live.len() >= 128
-        {
+        if self.shared.stopping.load(Ordering::Acquire) || revoked.load(Ordering::Acquire) {
             return Err("Delegation is revoked or at capacity.".into());
         }
         self.shared
             .registry
-            .register(parent, &run_id, &child_id, label)
+            .register(parent, &run_id, &child_id, &label)
             .map_err(|e| e.to_string())?;
-        live.insert(
-            run_id.clone(),
-            RunState {
-                outcome: None,
-                start_gate: Arc::clone(&start_gate),
-                retry_close: false,
-                revoked: Arc::clone(&policy.0),
-            },
+        lock(&self.shared.records).insert(
+            &self.shared.registry,
+            &run_id,
+            RunRecord::new(
+                parent,
+                spec,
+                attempts
+                    .iter()
+                    .map(|attempt| attempt.agent.clone())
+                    .collect(),
+                retry_any,
+            ),
         );
+        live.insert(run_id.clone(), state);
         let shared = Arc::clone(&self.shared);
         let executor = Arc::clone(&self.executor);
         let worker_id = run_id.clone();
-        let prompt = prompt.to_owned();
         let spawned = std::thread::Builder::new()
             .name("subagent-run".into())
             .spawn(move || {
-                let sink = Arc::new(RunSink {
-                    shared: Arc::clone(&shared),
-                    run_id: worker_id.clone(),
-                    child_id,
-                });
-                let opened = if shared.stopping.load(Ordering::Acquire)
-                    || policy.0.load(Ordering::Acquire)
-                    || !lock(&shared.live)
-                        .get(&worker_id)
-                        .is_some_and(|run| run.outcome.is_none())
-                {
-                    Err("Delegation revoked.".into())
-                } else {
-                    executor.open_session(config, sink.clone())
-                };
-                match opened {
-                    Ok(handle) => {
-                        // A cancellation during startup is observed before dispatch.
-                        {
-                            let _gate = lock(&start_gate);
-                            let should_start = !shared.stopping.load(Ordering::Acquire)
-                                && !policy.0.load(Ordering::Acquire)
-                                && lock(&shared.live)
-                                    .get(&worker_id)
-                                    .is_some_and(|run| run.outcome.is_none());
-                            if !should_start {
-                                sink.finish(SubagentRunStatus::Cancelled);
-                            }
-                            if should_start && handle.start_turn(&worker_id, &prompt, None).is_err()
-                            {
-                                sink.finish(SubagentRunStatus::Failed);
-                            }
-                        }
-                        let mut live = lock(&shared.live);
-                        let deadline = Instant::now() + Duration::from_secs(30 * 60);
-                        while live
-                            .get(&worker_id)
-                            .is_some_and(|run| run.outcome.is_none())
-                        {
-                            let remaining = deadline.saturating_duration_since(Instant::now());
-                            if remaining.is_zero() {
-                                if let Some(run) = live.get_mut(&worker_id) {
-                                    run.outcome = Some(SubagentRunStatus::Failed);
-                                }
-                                break;
-                            }
-                            (live, _) = shared
-                                .changed
-                                .wait_timeout(live, remaining)
-                                .unwrap_or_else(|e| e.into_inner());
-                        }
-                        drop(live);
-                        // Closing can join the provider event reader, so never close from a callback.
-                        loop {
-                            if handle.close().is_ok() {
-                                finish_worker(&shared, &worker_id);
-                                break;
-                            }
-                            // Keep custody of an unconfirmed close. A later cancellation
-                            // retries it without spinning or admitting a replacement.
-                            let mut live = lock(&shared.live);
-                            if let Some(run) = live.get_mut(&worker_id) {
-                                run.outcome = Some(SubagentRunStatus::Failed);
-                            }
-                            while live.get(&worker_id).is_some_and(|run| !run.retry_close) {
-                                live = shared.changed.wait(live).unwrap_or_else(|e| e.into_inner());
-                            }
-                            if let Some(run) = live.get_mut(&worker_id) {
-                                run.retry_close = false;
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        sink.finish(if policy.0.load(Ordering::Acquire) {
-                            SubagentRunStatus::Cancelled
-                        } else {
-                            SubagentRunStatus::Failed
-                        });
-                        finish_worker(&shared, &worker_id);
+                emit(tile.started());
+                let mut attempts = attempts.into_iter().peekable();
+                while let Some(attempt) = attempts.next() {
+                    let next = attempts.peek().map(|next| next.agent.provider.clone());
+                    let worker = Worker {
+                        shared: &shared,
+                        executor: &executor,
+                        id: &worker_id,
+                        revoked: &revoked,
+                        emit: &emit,
+                    };
+                    if !worker.run(attempt, &mut tile, next.as_deref(), retry_any) {
+                        break;
                     }
                 }
+                finish_worker(&shared, &worker_id);
             });
         if spawned.is_err() {
             live.remove(&run_id);
+            lock(&self.shared.records).remove(&run_id);
             let _ = self
                 .shared
                 .registry
@@ -365,7 +383,10 @@ impl SubagentRuns {
                 statuses.iter().any(settled)
             } else {
                 statuses.iter().all(settled)
-            }) || Instant::now() >= deadline
+            }) || ids
+                .iter()
+                .any(|id| live.get(id).is_some_and(|run| !run.requests.is_empty()))
+                || Instant::now() >= deadline
             {
                 return ids
                     .iter()
@@ -387,6 +408,100 @@ impl SubagentRuns {
         }
     }
 
+    /// What is kept about an owned run.
+    pub(crate) fn record(&self, parent: &str, id: &str) -> Option<RunRecord> {
+        lock(&self.shared.records)
+            .get(id)
+            .filter(|record| record.parent == parent)
+            .cloned()
+    }
+
+    /// The parent's runs of a crew role, oldest first, with their records.
+    pub(crate) fn role_runs(
+        &self,
+        parent: &str,
+        role: &str,
+    ) -> Vec<(String, SubagentRunStatus, RunRecord)> {
+        let records = lock(&self.shared.records);
+        self.shared
+            .registry
+            .summaries_for_parent(parent)
+            .into_iter()
+            .filter_map(|run| {
+                let record = records
+                    .get(&run.run_id)
+                    .filter(|record| record.spec.role.as_ref().is_some_and(|r| r.id == role))?;
+                Some((run.run_id, run.status, record.clone()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn registry(&self) -> &SubagentRegistry {
+        &self.shared.registry
+    }
+
+    /// Where an owned run stands, with what is kept about it.
+    pub(crate) fn state(&self, parent: &str, id: &str) -> Option<(SubagentRunStatus, RunRecord)> {
+        let status = self
+            .shared
+            .registry
+            .run_tail(id, 0)
+            .filter(|run| run.parent_thread_id() == parent)?
+            .status();
+        Some((status, self.record(parent, id)?))
+    }
+
+    /// Block until a run changes, or for `timeout`.
+    pub(crate) fn wait_change(&self, timeout: Duration) {
+        let live = lock(&self.shared.live);
+        drop(self.shared.changed.wait_timeout(live, timeout));
+    }
+
+    /// How many runs of a crew role are still working.
+    pub(crate) fn role_running(&self, parent: &str, role: &str) -> usize {
+        self.role_runs(parent, role)
+            .iter()
+            .filter(|(_, status, _)| !status.is_terminal())
+            .count()
+    }
+
+    /// Note which run picked up an earlier one's session.
+    pub(crate) fn mark_continued(&self, id: &str, next: &str) {
+        if let Some(record) = lock(&self.shared.records).get_mut(id) {
+            record.continued_by = Some(next.to_owned());
+        }
+    }
+
+    /// How many requests of an owned run wait for the user.
+    pub(crate) fn pending_requests(&self, parent: &str, id: &str) -> usize {
+        lock(&self.shared.live)
+            .get(id)
+            .filter(|run| run.parent == parent)
+            .map_or(0, |run| run.requests.len())
+    }
+
+    /// Hand the user's answer to the child that asked.
+    pub(crate) fn respond(
+        &self,
+        parent: &str,
+        id: &str,
+        request_id: &str,
+        response: Value,
+    ) -> Result<(), String> {
+        let handle = lock(&self.shared.live)
+            .get(id)
+            .filter(|run| {
+                run.parent == parent && run.outcome.is_none() && run.requests.contains(request_id)
+            })
+            .and_then(|run| run.handle.clone())
+            .ok_or("This request is no longer pending.")?;
+        handle.respond_server_request(request_id, response)?;
+        if let Some(run) = lock(&self.shared.live).get_mut(id) {
+            run.requests.remove(request_id);
+        }
+        Ok(())
+    }
+
     /// Request cancellation of an owned run. Retirement remains with its worker.
     pub fn cancel(&self, parent: &str, id: &str) -> Result<(), String> {
         if !self
@@ -400,6 +515,11 @@ impl SubagentRuns {
         }
         self.cancel_run(id);
         Ok(())
+    }
+
+    /// Stop the children that now hold more than their parent does.
+    pub(crate) fn cap(&self, parent: &str, level: Access) {
+        cap_runs(&self.shared, parent, level);
     }
 
     fn cancel_run(&self, id: &str) {
@@ -418,6 +538,7 @@ impl SubagentRuns {
         self.shared.stopping.store(true, Ordering::Release);
         for run in live.values_mut() {
             run.outcome.get_or_insert(SubagentRunStatus::Cancelled);
+            run.cancelled = true;
             run.retry_close = true;
         }
         self.shared.changed.notify_all();
@@ -437,6 +558,261 @@ impl SubagentRuns {
     }
 }
 
+/// One run's thread, driving one attempt at a time.
+struct Worker<'a> {
+    shared: &'a Arc<Shared>,
+    executor: &'a ProviderExecutor,
+    id: &'a str,
+    revoked: &'a AtomicBool,
+    emit: &'a dyn Fn(Value),
+}
+
+impl Worker<'_> {
+    fn stopped(&self) -> bool {
+        self.shared.stopping.load(Ordering::Acquire) || self.revoked.load(Ordering::Acquire)
+    }
+
+    /// Run one attempt to its end and close its session. True when the next
+    /// fallback should be tried.
+    fn run(
+        &self,
+        attempt: Attempt,
+        tile: &mut RunTile,
+        next: Option<&str>,
+        retry_any: bool,
+    ) -> bool {
+        let Attempt {
+            launch,
+            prompt,
+            agent,
+        } = attempt;
+        let ChildLaunch {
+            config,
+            turn,
+            mcp: _grants,
+            ..
+        } = launch;
+        tile.moved_to(&agent.provider);
+        let (gate, sink) = {
+            let mut live = lock(&self.shared.live);
+            let Some(run) = live.get_mut(self.id) else {
+                return false;
+            };
+            run.turn = turn.clone();
+            run.agent = Some(agent);
+            let sink = Arc::new(RunSink {
+                shared: Arc::clone(self.shared),
+                run_id: self.id.to_owned(),
+                child_id: config.thread_id.clone(),
+                attempt: run.attempt,
+            });
+            (Arc::clone(&run.start_gate), sink)
+        };
+        let wanted = || {
+            !self.stopped()
+                && lock(&self.shared.live)
+                    .get(self.id)
+                    .is_some_and(|run| run.outcome.is_none())
+        };
+        let opened = if wanted() {
+            self.executor.open_session(config, sink.clone())
+        } else {
+            Err("Delegation revoked.".into())
+        };
+        let mut dispatched = false;
+        let handle = match opened {
+            Ok(handle) => {
+                if let Some(run) = lock(&self.shared.live).get_mut(self.id) {
+                    run.handle = Some(Arc::clone(&handle));
+                }
+                // A cancellation during startup is observed before dispatch.
+                {
+                    let _gate = lock(&gate);
+                    if !wanted() {
+                        sink.finish(SubagentRunStatus::Cancelled);
+                    } else {
+                        match handle.start_turn(self.id, &prompt, Some(&turn)) {
+                            Ok(()) => {
+                                dispatched = true;
+                                if let Some(run) = lock(&self.shared.live).get_mut(self.id) {
+                                    run.turn_id = Some(self.id.to_owned());
+                                }
+                                if let Some(record) = lock(&self.shared.records).get_mut(self.id) {
+                                    record.dispatched();
+                                }
+                            }
+                            Err(error) => {
+                                if let Some(record) = lock(&self.shared.records).get_mut(self.id) {
+                                    record.failed_with(&error);
+                                }
+                                sink.finish(SubagentRunStatus::Failed);
+                            }
+                        }
+                    }
+                }
+                follow_run(self.shared, self.id, tile, self.emit);
+                Some(handle)
+            }
+            Err(error) => {
+                let _ = self.shared.registry.append_transcript(self.id, &error);
+                if let Some(record) = lock(&self.shared.records).get_mut(self.id) {
+                    record.note(&error);
+                    record.failed_with(&error);
+                }
+                sink.finish(if self.revoked.load(Ordering::Acquire) {
+                    SubagentRunStatus::Cancelled
+                } else {
+                    SubagentRunStatus::Failed
+                });
+                None
+            }
+        };
+        let retry = next.is_some()
+            && !self.stopped()
+            && lock(&self.shared.live).get(self.id).is_some_and(|run| {
+                !run.cancelled
+                    && run.outcome == Some(SubagentRunStatus::Failed)
+                    && (retry_any || !dispatched)
+            });
+        if retry {
+            tile.abandon().into_iter().for_each(self.emit);
+        } else {
+            finish_tile(self.shared, self.id, tile, self.emit);
+        }
+        if let Some(handle) = handle {
+            self.close(&*handle);
+        }
+        let mut live = lock(&self.shared.live);
+        let Some(run) = live.get_mut(self.id) else {
+            return false;
+        };
+        if run.session.is_none() {
+            run.session = run.handle.as_ref().and_then(|handle| handle.session_id());
+        }
+        if !retry || run.cancelled {
+            return false;
+        }
+        run.next_attempt();
+        if let Some(record) = lock(&self.shared.records).get_mut(self.id) {
+            record.close_attempt();
+        }
+        drop(live);
+        if let Some(next) = next {
+            let note = format!("\n[The agent failed; trying {next}.]\n");
+            let _ = self.shared.registry.append_transcript(self.id, &note);
+            if let Some(record) = lock(&self.shared.records).get_mut(self.id) {
+                record.note(&note);
+            }
+        }
+        true
+    }
+
+    /// Closing can join the provider event reader, so never close from a
+    /// callback.
+    fn close(&self, handle: &dyn ProviderSessionHandle) {
+        while handle.close().is_err() {
+            // Keep custody of an unconfirmed close. A later cancellation
+            // retries it without spinning or admitting a replacement.
+            let mut live = lock(&self.shared.live);
+            if let Some(run) = live.get_mut(self.id) {
+                run.outcome = Some(SubagentRunStatus::Failed);
+            }
+            while live.get(self.id).is_some_and(|run| !run.retry_close) {
+                live = self
+                    .shared
+                    .changed
+                    .wait(live)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+            if let Some(run) = live.get_mut(self.id) {
+                run.retry_close = false;
+            }
+        }
+    }
+}
+
+/// Show the child's events in the parent until the attempt has an outcome.
+fn follow_run(shared: &Shared, id: &str, tile: &mut RunTile, emit: &dyn Fn(Value)) {
+    let deadline = Instant::now() + Duration::from_secs(30 * 60);
+    loop {
+        let (events, done, follow_up) = {
+            let mut live = lock(&shared.live);
+            loop {
+                let Some(run) = live.get_mut(id) else {
+                    return;
+                };
+                let draining = run
+                    .follow_up
+                    .as_ref()
+                    .filter(|f| !f.drained)
+                    .map(|f| f.deadline);
+                let until = draining.map_or(deadline, |drain| drain.min(deadline));
+                let remaining = until.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    run.outcome.get_or_insert(SubagentRunStatus::Failed);
+                }
+                let drained = run.follow_up.as_ref().is_some_and(|f| f.drained);
+                if run.outcome.is_some() || !run.outbox.is_empty() || drained {
+                    let next = (drained && run.outcome.is_none())
+                        .then(|| run.follow_up.take())
+                        .flatten()
+                        .and_then(|f| {
+                            Some((f.prompt, run.handle.clone()?, Arc::clone(&run.start_gate)))
+                        });
+                    break (std::mem::take(&mut run.outbox), run.outcome.is_some(), next);
+                }
+                (live, _) = shared
+                    .changed
+                    .wait_timeout(live, remaining)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        // Delivered unlocked: the parent's session takes its own locks.
+        for event in events {
+            tile.forward(event).into_iter().for_each(emit);
+        }
+        if done {
+            return;
+        }
+        if let Some((prompt, handle, gate)) = follow_up {
+            let _gate = lock(&gate);
+            let turn_id = Uuid::new_v4().to_string();
+            let turn = {
+                let live = lock(&shared.live);
+                let Some(run) = live.get(id).filter(|run| run.outcome.is_none()) else {
+                    continue;
+                };
+                run.turn.clone()
+            };
+            let started = handle.start_turn(&turn_id, &prompt, Some(&turn));
+            if let Some(run) = lock(&shared.live).get_mut(id) {
+                match started {
+                    Ok(()) => run.turn_id = Some(turn_id),
+                    Err(_) => {
+                        run.outcome.get_or_insert(SubagentRunStatus::Failed);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn finish_tile(shared: &Shared, id: &str, tile: &mut RunTile, emit: &dyn Fn(Value)) {
+    let status = lock(&shared.live)
+        .get_mut(id)
+        .and_then(|run| {
+            run.requests.clear();
+            run.outcome
+        })
+        .unwrap_or(SubagentRunStatus::Failed);
+    let result = shared
+        .registry
+        .run_tail(id, 16_000)
+        .map(|run| run.transcript_tail().to_owned())
+        .unwrap_or_default();
+    tile.finished(status, &result).into_iter().for_each(emit);
+}
+
 fn cancel_run(shared: &Shared, id: &str) {
     let gate = lock(&shared.live)
         .get(id)
@@ -448,6 +824,7 @@ fn cancel_run(shared: &Shared, id: &str) {
     let mut live = lock(&shared.live);
     if let Some(run) = live.get_mut(id) {
         run.outcome.get_or_insert(SubagentRunStatus::Cancelled);
+        run.cancelled = true;
         run.retry_close = true;
         shared.changed.notify_all();
     }
@@ -464,13 +841,52 @@ fn cancel_grant_runs(shared: &Shared, revoked: &Arc<AtomicBool>) {
     }
 }
 
+fn cap_runs(shared: &Shared, parent: &str, level: Access) {
+    let ids: Vec<_> = lock(&shared.live)
+        .iter()
+        .filter(|(_, run)| run.parent == parent && run.access > level)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ids {
+        cancel_run(shared, &id);
+    }
+}
+
 fn finish_worker(shared: &Shared, id: &str) {
     let mut live = lock(&shared.live);
-    let status = live
-        .remove(id)
+    let run = live.remove(id);
+    let status = run
+        .as_ref()
         .and_then(|run| run.outcome)
         .unwrap_or(SubagentRunStatus::Failed);
     let _ = shared.registry.settle(id, status);
+    if status == SubagentRunStatus::Completed
+        && let Some(run) = run
+        && let (Some(session), Some(agent)) = (run.session, run.agent)
+    {
+        let kept: BTreeSet<String> = shared
+            .registry
+            .summaries_for_parent(&run.parent)
+            .into_iter()
+            .map(|summary| summary.run_id)
+            .collect();
+        let spec = lock(&shared.records)
+            .get(id)
+            .map(|record| record.spec.clone())
+            .unwrap_or_default();
+        let mut finished = lock(&shared.finished);
+        finished.retain(|id, other| other.parent != run.parent || kept.contains(id));
+        finished.insert(
+            id.to_owned(),
+            Finished {
+                parent: run.parent,
+                agent,
+                label: run.label,
+                session,
+                spec,
+            },
+        );
+    }
     shared.changed.notify_all();
 }
 
@@ -478,65 +894,6 @@ fn finish_worker(shared: &Shared, id: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn restricted_wsl_child_preserves_identity_without_native_fallback() -> Result<(), String> {
-        let revoked = Arc::new(AtomicBool::new(false));
-        let policy = SubagentParentPolicy::from_config(
-            &json!({"sandboxMode":"workspace-write", "approvalPolicy":"never"}),
-            Arc::clone(&revoked),
-        )?
-        .with_wsl("Ubuntu")?;
-        for (cwd, expected) in [
-            (r"\\wsl.localhost\Ubuntu\home\user\repo", "/home/user/repo"),
-            (r"C:\work\repo", "/mnt/c/work/repo"),
-            ("/home/user/repo", "/home/user/repo"),
-        ] {
-            let child = restricted_child_config(&policy, "child", Some("model"), cwd)?;
-            assert_eq!(child.provider_id, "codex");
-            assert_eq!(child.thread_id, "child");
-            assert_eq!(child.cwd, expected);
-            assert_eq!(child.model.as_deref(), Some("model"));
-            assert_eq!(child.sandbox_mode.as_deref(), Some("read-only"));
-            assert_eq!(child.approval_mode.as_deref(), Some("never"));
-            assert!(child.restricted_mcp);
-            assert!(child.mcp_servers.is_empty() && child.user_mcp_servers.is_empty());
-            assert!(child.env.is_empty());
-            assert_eq!(child.extra["projectLocation"]["distro"], "Ubuntu");
-            assert_eq!(child.extra["projectLocation"]["linuxPath"], expected);
-            assert_eq!(
-                child.extra["config"]["executionEnvironment"]["distro"],
-                "Ubuntu"
-            );
-            assert_eq!(
-                child.args_override.as_deref(),
-                Some(
-                    &[
-                        "-c".to_owned(),
-                        "web_search=\"disabled\"".to_owned(),
-                        "app-server".to_owned()
-                    ][..]
-                )
-            );
-            let target = super::super::wsl_launch::WslTarget::select(
-                &child.extra["projectLocation"],
-                &child.extra["config"],
-                &child.cwd,
-            )?
-            .ok_or("missing WSL target")?;
-            assert_eq!(
-                (target.distro.as_str(), target.cwd.as_str()),
-                ("Ubuntu", expected)
-            );
-            assert!(super::super::providers::codex_wsl_env(&child.env)?.is_empty());
-        }
-        assert!(
-            restricted_child_config(&policy, "child", None, r"\\wsl$\Debian\home\user").is_err()
-        );
-        revoked.store(true, Ordering::Release);
-        assert!(restricted_child_config(&policy, "child", None, "/home/user/repo").is_err());
-        Ok(())
-    }
 
     #[test]
     fn wsl_delegation_uses_only_the_matching_trusted_distribution() {
@@ -558,52 +915,6 @@ mod tests {
             .is_none()
         );
         assert!(wsl_distro(&json!({"kind":"wsl","distro":"--invalid"}), &json!({})).is_none());
-        assert_eq!(
-            wsl_cwd("Ubuntu", r"\\wsl.localhost\Ubuntu\home\test").as_deref(),
-            Ok("/home/test")
-        );
-        assert_eq!(
-            wsl_cwd("Ubuntu", r"C:\work\repo").as_deref(),
-            Ok("/mnt/c/work/repo")
-        );
-        assert_eq!(wsl_cwd("Ubuntu", "/home/test").as_deref(), Ok("/home/test"));
-        for cwd in [
-            r"\\wsl$\Debian\home\test",
-            "/home/../other",
-            "//server/share",
-            "relative",
-            "/bad\npath",
-        ] {
-            assert!(wsl_cwd("Ubuntu", cwd).is_err());
-        }
-    }
-
-    #[test]
-    fn parent_policy_requires_known_restricted_approval_and_live_grant() {
-        let revoked = Arc::new(AtomicBool::new(false));
-        assert!(
-            SubagentParentPolicy::from_config(
-                &json!({"sandboxMode":"workspace-write", "approvalPolicy":"never"}),
-                Arc::clone(&revoked),
-            )
-            .is_ok()
-        );
-        for config in [
-            json!({}),
-            json!({"sandboxMode":"read-only", "approvalPolicy":"on-request"}),
-            json!({"sandboxMode":"unknown", "approvalPolicy":"never"}),
-            json!({"sandboxMode":"read-only", "approvalPolicy":"never", "mode":"plan"}),
-        ] {
-            assert!(SubagentParentPolicy::from_config(&config, Arc::clone(&revoked)).is_err());
-        }
-        revoked.store(true, Ordering::Release);
-        assert!(
-            SubagentParentPolicy::from_config(
-                &json!({"sandboxMode":"read-only", "approvalPolicy":"never"}),
-                revoked,
-            )
-            .is_err()
-        );
     }
 
     #[test]
@@ -618,13 +929,10 @@ mod tests {
             registry: Arc::clone(&registry),
             live: Mutex::new(HashMap::from([(
                 "run".into(),
-                RunState {
-                    outcome: None,
-                    start_gate: Arc::new(Mutex::new(())),
-                    retry_close: false,
-                    revoked: Arc::new(AtomicBool::new(false)),
-                },
+                RunState::new("parent", Access::Ask, Arc::new(AtomicBool::new(false))),
             )])),
+            finished: Mutex::new(HashMap::new()),
+            records: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
         });
@@ -632,6 +940,7 @@ mod tests {
             shared: Arc::clone(&shared),
             run_id: "run".into(),
             child_id: "child".into(),
+            attempt: 0,
         };
         for (thread, delta) in [("other", "ignored"), ("child", "answer")] {
             sink.on_runtime_event(json!({"type":"content.delta", "threadId":thread, "stream":"assistant_text", "delta":delta}));
@@ -665,23 +974,15 @@ mod tests {
             live: Mutex::new(HashMap::from([
                 (
                     "a".into(),
-                    RunState {
-                        outcome: None,
-                        start_gate: Arc::new(Mutex::new(())),
-                        retry_close: false,
-                        revoked: Arc::clone(&grant),
-                    },
+                    RunState::new("parent", Access::Ask, Arc::clone(&grant)),
                 ),
                 (
                     "b".into(),
-                    RunState {
-                        outcome: None,
-                        start_gate: Arc::new(Mutex::new(())),
-                        retry_close: false,
-                        revoked: Arc::clone(&other),
-                    },
+                    RunState::new("parent", Access::Ask, Arc::clone(&other)),
                 ),
             ])),
+            finished: Mutex::new(HashMap::new()),
+            records: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
         };
@@ -691,5 +992,114 @@ mod tests {
         assert_eq!(live["a"].outcome, Some(SubagentRunStatus::Cancelled));
         assert_eq!(live["b"].outcome, None);
         assert!(!live["b"].retry_close);
+    }
+
+    #[test]
+    fn narrowing_the_parent_stops_only_its_children_that_now_exceed_it() {
+        let registry = Arc::new(SubagentRegistry::default());
+        let state =
+            |parent: &str, access| RunState::new(parent, access, Arc::new(AtomicBool::new(false)));
+        let shared = Arc::new(Shared {
+            registry: Arc::clone(&registry),
+            live: Mutex::new(HashMap::from([
+                ("full".into(), state("a", Access::Full)),
+                ("reader".into(), state("a", Access::ReadOnly)),
+                ("other".into(), state("b", Access::Full)),
+            ])),
+            finished: Mutex::new(HashMap::new()),
+            records: Mutex::default(),
+            changed: Condvar::new(),
+            stopping: AtomicBool::new(false),
+        });
+        cap_runs(&shared, "a", Access::Ask);
+        let live = lock(&shared.live);
+        assert_eq!(live["full"].outcome, Some(SubagentRunStatus::Cancelled));
+        assert_eq!(live["reader"].outcome, None);
+        assert_eq!(live["other"].outcome, None);
+    }
+
+    #[test]
+    fn an_interrupted_turns_end_is_not_the_end_of_a_corrected_run() {
+        let registry = Arc::new(SubagentRegistry::default());
+        assert!(
+            registry
+                .register("parent", "run", "child", "review")
+                .is_ok()
+        );
+        let mut state = RunState::new("parent", Access::Ask, Arc::new(AtomicBool::new(false)));
+        state.follow_up = Some(FollowUp {
+            prompt: "try again".into(),
+            deadline: Instant::now() + Duration::from_secs(30),
+            drained: false,
+        });
+        let shared = Arc::new(Shared {
+            registry,
+            live: Mutex::new(HashMap::from([("run".into(), state)])),
+            finished: Mutex::new(HashMap::new()),
+            records: Mutex::default(),
+            changed: Condvar::new(),
+            stopping: AtomicBool::new(false),
+        });
+        let sink = RunSink {
+            shared: Arc::clone(&shared),
+            run_id: "run".into(),
+            child_id: "child".into(),
+            attempt: 0,
+        };
+        let ended = json!({"type":"turn.completed","threadId":"child","state":"interrupted"});
+        sink.on_runtime_event(ended.clone());
+        {
+            let live = lock(&shared.live);
+            assert_eq!(live["run"].outcome, None);
+            assert!(live["run"].follow_up.as_ref().is_some_and(|f| f.drained));
+        }
+        sink.on_runtime_event(ended);
+        assert_eq!(
+            lock(&shared.live)["run"].outcome,
+            Some(SubagentRunStatus::Cancelled)
+        );
+    }
+
+    #[test]
+    fn a_waiting_child_is_shown_to_its_parent_and_answered_only_by_it() {
+        let registry = Arc::new(SubagentRegistry::default());
+        assert!(
+            registry
+                .register("parent", "run", "child", "review")
+                .is_ok()
+        );
+        let shared = Arc::new(Shared {
+            registry,
+            live: Mutex::new(HashMap::from([(
+                "run".into(),
+                RunState::new("parent", Access::Ask, Arc::new(AtomicBool::new(false))),
+            )])),
+            finished: Mutex::new(HashMap::new()),
+            records: Mutex::default(),
+            changed: Condvar::new(),
+            stopping: AtomicBool::new(false),
+        });
+        let sink = RunSink {
+            shared: Arc::clone(&shared),
+            run_id: "run".into(),
+            child_id: "child".into(),
+            attempt: 0,
+        };
+        sink.on_runtime_event(json!({"type":"request.opened","threadId":"child","requestId":"r1"}));
+        assert_eq!(lock(&shared.live)["run"].requests.len(), 1);
+        sink.on_runtime_event(
+            json!({"type":"turn.completed","threadId":"child","state":"completed"}),
+        );
+        let mut tile = RunTile::new("parent", "run", "review", "helper");
+        let shown = Mutex::new(Vec::new());
+        let emit = |event: Value| lock(&shown).push(event);
+        follow_run(&shared, "run", &mut tile, &emit);
+        finish_tile(&shared, "run", &mut tile, &emit);
+        let shown = lock(&shown);
+        assert_eq!(shown[0]["requestId"], "run::r1");
+        assert_eq!(shown[1]["type"], "request.resolved");
+        assert_eq!(shown[1]["outcome"], "cancelled");
+        assert_eq!(shown[2]["payload"]["crossagentStatus"], "completed");
+        assert!(lock(&shared.live)["run"].requests.is_empty());
     }
 }

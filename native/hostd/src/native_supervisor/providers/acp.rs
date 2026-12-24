@@ -8,73 +8,78 @@ pub(super) struct HostAcpHandler {
     pub(super) terminals: Arc<AcpTerminalRegistry>,
     /// Set per turn: answer plain permission requests without asking.
     pub(super) auto_approve: bool,
+    /// Home-relative folders the provider keeps its own state in.
+    pub(super) agent_dirs: &'static [&'static str],
+    pub(super) call_args: acp_permissions::ReportedArgs,
+    pub(super) normalize_request: Option<acp_profiles::PermissionShape>,
+    pub(super) normalize_call: Option<fn(&mut Value)>,
+    /// Shared with the update handlers, which show it each update.
+    pub(super) reply_watch: Option<SharedReplyWatch>,
+    /// The provider's reading of messages outside the protocol.
+    pub(super) extension: Option<Box<dyn acp_profiles::ExtensionReader>>,
 }
 
+pub(super) type SharedReplyWatch = Arc<Mutex<Box<dyn acp_profiles::ReplyWatch>>>;
+
 impl HostAcpHandler {
+    fn workspace(&self) -> AcpWorkspace<'_> {
+        AcpWorkspace {
+            root: &self.terminals.default_cwd,
+            wsl: self.terminals.wsl.as_ref(),
+            agent_dirs: self.agent_dirs,
+        }
+    }
+
     fn terminal_service(&self) -> Result<&AcpTerminalRegistry, RpcError> {
         if !self.services.terminal {
             return Err(RpcError::new(-32601, "Client service unavailable"));
         }
         Ok(&self.terminals)
     }
-
-    /// The file the agent names, as the host opens it.
-    fn host_path(&self, path: &str) -> Result<String, RpcError> {
-        match &self.terminals.wsl {
-            Some(target) => target
-                .host_path(path)
-                .map_err(|err| RpcError::new(-32602, err)),
-            None => Ok(path.to_owned()),
-        }
-    }
 }
 
 impl AcpClientHandler for HostAcpHandler {
-    fn request_permission(&mut self, params: Value) -> Result<Value, RpcError> {
+    fn prompt_sent(&mut self) {
+        if let Some(watch) = &self.reply_watch {
+            lock_unpoisoned(watch).start();
+        }
+    }
+
+    fn reply_ended_out_of_band(&mut self) -> bool {
+        self.reply_watch
+            .as_ref()
+            .is_some_and(|watch| lock_unpoisoned(watch).ended())
+    }
+
+    fn request_permission(&mut self, mut params: Value) -> Result<Value, RpcError> {
+        if let Some(normalize) = &self.normalize_request {
+            normalize(&mut params);
+        }
+        // A question stays with the user whatever the approval posture.
+        let questions = acp_questions::permission_questions(&params);
+        if !questions.is_empty() {
+            return Ok(acp_questions::ask_permission_questions(
+                &self.broker,
+                &params,
+                &questions,
+            ));
+        }
         if self.auto_approve
             && let Some(option_id) = acp_modes::auto_approval(&params)
         {
             return Ok(json!({ "outcome": { "outcome": "selected", "optionId": option_id } }));
         }
-        let tool_call = params.get("toolCall").unwrap_or(&Value::Null);
-        let title = tool_call
-            .get("title")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let kind = tool_call
-            .get("kind")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let raw_input = tool_call.get("rawInput").cloned();
-
-        let request_type = classify_acp_request_type(kind, title, raw_input.as_ref());
-        let summary = title.or(kind).unwrap_or("Approval requested");
-        let details = json!({
-            "toolName": title.or(kind).unwrap_or("tool"),
-            "input": raw_input.unwrap_or(Value::Null),
-        });
-        let options = params
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|opt| {
-                        let option_id = opt.get("optionId").and_then(Value::as_str)?;
-                        let label = opt.get("name").and_then(Value::as_str).unwrap_or(option_id);
-                        Some(json!({ "optionId": option_id, "label": label }))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-
-        let response = self.broker.ask(
-            request_type,
-            summary,
-            Some(details),
-            Some(Value::Array(options)),
-        );
+        let reported = params["toolCall"]["toolCallId"]
+            .as_str()
+            .and_then(|id| lock_unpoisoned(&self.call_args).get(id).cloned());
+        if reported.is_none()
+            && let Some(normalize) = self.normalize_call
+            && let Some(tool_call) = params.get_mut("toolCall")
+        {
+            normalize(tool_call);
+        }
+        let (request_type, payload) = acp_permissions::approval(&params, reported.as_ref());
+        let response = self.broker.ask_with(request_type, payload);
         let Some(resp) = response else {
             return Ok(json!({ "outcome": { "outcome": "cancelled" } }));
         };
@@ -96,6 +101,26 @@ impl AcpClientHandler for HostAcpHandler {
         Ok(json!({ "outcome": { "outcome": "cancelled" } }))
     }
 
+    fn extension_notification(&mut self, method: &str, params: &Value) -> Extension {
+        self.extension
+            .as_mut()
+            .map_or_else(Extension::default, |reader| {
+                reader.notification(method, params)
+            })
+    }
+
+    fn extension_response(&mut self, method: &str, outcome: Result<Value, String>) -> Extension {
+        self.extension
+            .as_mut()
+            .map_or_else(Extension::default, |reader| {
+                reader.response(method, outcome)
+            })
+    }
+
+    fn elicitation(&mut self, params: Value) -> Result<Value, RpcError> {
+        Ok(acp_questions::ask_elicitation(&self.broker, params))
+    }
+
     fn fs_read_text_file(&mut self, params: Value) -> Result<Value, RpcError> {
         if !self.services.fs_read {
             return Err(RpcError::new(-32601, "Client service unavailable"));
@@ -105,8 +130,22 @@ impl AcpClientHandler for HostAcpHandler {
             .and_then(Value::as_str)
             .filter(|p| !p.trim().is_empty())
             .ok_or_else(|| RpcError::new(-32602, "fs/read_text_file requires path"))?;
-        let text = std::fs::read_to_string(self.host_path(path_str)?)
-            .map_err(|err| RpcError::new(-32000, format!("failed to read {path_str}: {err}")))?;
+        let workspace = self.workspace();
+        let file = workspace.authorize(path_str, AcpAccess::Read)?;
+        let text = match std::fs::read_to_string(&file.host) {
+            Ok(text) => text,
+            Err(error) => {
+                let missing = fs_error(path_str, &error);
+                let Some(skill) = (missing.code == -32002)
+                    .then(|| workspace.global_skill(path_str))
+                    .flatten()
+                else {
+                    return Err(missing);
+                };
+                let skill = workspace.authorize(&skill, AcpAccess::Read)?;
+                std::fs::read_to_string(skill.host).map_err(|_| missing)?
+            }
+        };
         let line_start = params
             .get("line")
             .and_then(Value::as_u64)
@@ -143,24 +182,52 @@ impl AcpClientHandler for HostAcpHandler {
             .get("content")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new(-32602, "fs/write_text_file requires content"))?;
-        let host = self.host_path(path_str)?;
-        let path = Path::new(&host);
+        let file = self.workspace().authorize(path_str, AcpAccess::Write)?;
+        let path = file.host.as_path();
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             let _ = std::fs::create_dir_all(parent);
         }
-        std::fs::write(path, content)
-            .map_err(|err| RpcError::new(-32000, format!("failed to write {path_str}: {err}")))?;
+        std::fs::write(path, content).map_err(|err| fs_error(path_str, &err))?;
         Ok(json!({}))
     }
 
-    fn terminal_create(&mut self, params: Value) -> Result<Value, RpcError> {
-        self.terminal_service()?.create(&params)
+    fn terminal_create(&mut self, mut params: Value) -> Result<Value, RpcError> {
+        self.terminal_service()?;
+        let requested = params["cwd"]
+            .as_str()
+            .filter(|cwd| !cwd.trim().is_empty())
+            .unwrap_or(&self.terminals.default_cwd)
+            .to_owned();
+        let cwd = self
+            .workspace()
+            .authorize(&requested, AcpAccess::Terminal)?;
+        let entry = std::fs::metadata(&cwd.host).map_err(|err| fs_error(&requested, &err))?;
+        if !entry.is_dir() {
+            return Err(refused("ACP terminal cwd is not a directory."));
+        }
+        if let Some(object) = params.as_object_mut() {
+            object.insert("cwd".to_owned(), Value::String(cwd.agent));
+        }
+        self.terminals.create(&params)
     }
 
     fn terminal_output(&mut self, params: Value) -> Result<Value, RpcError> {
         self.terminal_service()?.output(&params)
+    }
+
+    fn ready_updates(&mut self) -> Vec<Value> {
+        self.extension
+            .as_mut()
+            .map_or_else(Vec::new, |extension| extension.ready())
+    }
+
+    fn defer_reply(&mut self, id: &Value, method: &str, params: &Value) -> bool {
+        method == "terminal/wait_for_exit"
+            && self
+                .terminal_service()
+                .is_ok_and(|terminals| terminals.defer_wait(id, params))
     }
 
     fn terminal_wait_for_exit(&mut self, params: Value) -> Result<Value, RpcError> {
@@ -176,38 +243,49 @@ impl AcpClientHandler for HostAcpHandler {
     }
 }
 
-pub(super) fn classify_acp_request_type(
-    kind: Option<&str>,
-    title: Option<&str>,
-    raw_input: Option<&Value>,
-) -> &'static str {
-    if raw_input
-        .and_then(|v| v.get("command"))
-        .and_then(Value::as_str)
-        .is_some()
-    {
-        return "command_execution_approval";
-    }
-    let k = kind.unwrap_or("").to_ascii_lowercase();
-    let t = title.unwrap_or("").to_ascii_lowercase();
-    if k == "execute" || k == "shell" || t.starts_with("run") || t.starts_with("exec") {
-        return "command_execution_approval";
-    }
-    if k == "edit" || t.contains("edit") || t.contains("patch") {
-        return "apply_patch_approval";
-    }
-    if k == "write" || t.contains("write") {
-        return "file_change_approval";
-    }
-    "tool_call_approval"
-}
-
 pub(super) fn map_acp_session_update(
     update: &SessionUpdate,
     mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
     terminals: &AcpTerminalRegistry,
 ) {
+    // A goal change on a call stands for the call; on anything else the update
+    // still says what it said.
+    if acp_meta_tools::goal_marker(&update.payload, mapper, sink)
+        && let SessionUpdateKind::ToolCall { tool_call_id } = &update.kind
+    {
+        mapper.acp_hidden_tools.insert(tool_call_id.clone());
+    }
+    let finish = &update.payload["_meta"][acp_meta_tools::FINISH_CALL_META];
+    if let Some(call_id) = finish["toolCallId"].as_str() {
+        update_shown_call(finish, call_id, mapper, sink, terminals);
+    }
+    if let Some(call_id) = update.payload["_meta"][acp_meta_tools::PARENT_CALL_META].as_str() {
+        let mut own = update.clone();
+        // The parent may be a call of a sub-agent itself, which its own
+        // mapper finds. A sub-agent whose row has ended has nowhere to show
+        // its work.
+        let owner = if mapper.open_tools.contains_key(call_id)
+            || mapper.acp_detached.contains_key(call_id)
+        {
+            if let Some(meta) = own.payload["_meta"].as_object_mut() {
+                meta.remove(acp_meta_tools::PARENT_CALL_META);
+            }
+            call_id.to_owned()
+        } else if let Some(owner) = mapper.child_holding(call_id) {
+            owner
+        } else {
+            return;
+        };
+        in_sub_agent(mapper, sink, &owner, |child, nested| {
+            map_acp_session_update(&own, child, nested, terminals);
+        });
+        return;
+    }
+    if update.payload["_meta"][acp_meta_tools::NEW_MESSAGE_META] == true {
+        mapper.close_assistant(sink);
+        mapper.close_reasoning(sink);
+    }
     match &update.kind {
         SessionUpdateKind::AgentMessageChunk(block) => {
             if let ContentBlock::Text { text } = block {
@@ -221,72 +299,21 @@ pub(super) fn map_acp_session_update(
         }
         SessionUpdateKind::ToolCall { tool_call_id }
         | SessionUpdateKind::ToolCallUpdate { tool_call_id } => {
-            let title = update
-                .payload
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let kind = update
-                .payload
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            // An update repeats only what changed, so without a title the row
-            // keeps the name it already has.
-            let name = if title.is_empty() && !mapper.open_tools.contains_key(tool_call_id) {
-                kind
-            } else {
-                title
-            };
-            let raw_status = update
-                .payload
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("in_progress");
-            let status = match raw_status {
-                "completed" | "success" => "success",
-                "failed" | "error" | "cancelled" => "error",
-                _ => "running",
-            };
-            let args = update.payload.get("rawInput").cloned();
-            if let Some(id) = update
-                .payload
-                .get("content")
-                .and_then(Value::as_array)
-                .and_then(|entries| {
-                    entries.iter().find_map(|entry| {
-                        (entry["type"] == "terminal")
-                            .then(|| entry["terminalId"].as_str())
-                            .flatten()
-                            .filter(|id| !id.is_empty())
-                    })
-                })
+            // The question form and its answer row stand in for this call.
+            if matches!(update.kind, SessionUpdateKind::ToolCall { .. })
+                && acp_questions::is_ask_user_tool(&update.payload)
             {
-                mapper
-                    .acp_tool_terminals
-                    .insert(tool_call_id.clone(), id.to_owned());
+                mapper.acp_hidden_tools.insert(tool_call_id.clone());
             }
-            let result = update
-                .payload
-                .get("rawOutput")
-                .filter(|value| !value.is_null())
-                .cloned()
-                .or_else(|| {
-                    acp_terminal_result(
-                        update.payload.get("content"),
-                        mapper
-                            .acp_tool_terminals
-                            .get(tool_call_id)
-                            .map(String::as_str),
-                        |id| terminals.terminal_text(id),
-                    )
-                    .map(Value::String)
-                })
-                .or_else(|| update.payload.get("content").cloned());
-            mapper.emit_tool_call(sink, tool_call_id, name, status, args, result);
-            if matches!(status, "success" | "error") {
-                mapper.acp_tool_terminals.remove(tool_call_id);
+            if mapper.acp_hidden_tools.contains(tool_call_id)
+                || acp_meta_tools::tool_call(&update.payload, tool_call_id, mapper, sink)
+            {
+                return;
             }
+            if update.payload["_meta"][acp_meta_tools::BACKGROUND_META] == true {
+                mapper.acp_background.insert(tool_call_id.clone());
+            }
+            acp_tool_calls::map_tool_call(&update.payload, tool_call_id, mapper, sink, terminals);
         }
         SessionUpdateKind::Other(kind) => {
             if kind == "usage_update"
@@ -316,56 +343,54 @@ pub(super) fn map_acp_session_update(
     }
 }
 
-fn prompt_error(error: &AcpClientError) -> String {
-    if let AcpClientError::Rpc {
-        message,
-        data: Some(data),
-        ..
-    } = error
-    {
-        let message = message.trim().to_ascii_lowercase();
-        if (message.is_empty()
-            || message == "internal error"
-            || message.starts_with("internal error:"))
-            && let Some(detail) = ["details", "detail"]
-                .iter()
-                .filter_map(|field| data[*field].as_str().map(str::trim))
-                .find(|value| !value.is_empty())
-        {
-            return crate::host_admin::redact_diagnostic_line(detail)
-                .chars()
-                .take(2048)
-                .collect();
-        }
-    }
-    error.to_string()
+/// Runs `work` on what the sub-agent of `owner` has open, under its row.
+fn in_sub_agent(
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    owner: &str,
+    work: impl FnOnce(&mut CanonicalTurnMapper, &dyn ProviderEventSink),
+) {
+    let detached = || mapper.acp_detached.get(owner).map(|(open, _)| open);
+    let Some((parent, _)) = mapper.open_tools.get(owner).or_else(detached).cloned() else {
+        return;
+    };
+    let mut child = mapper
+        .acp_children
+        .remove(owner)
+        .unwrap_or_else(|| CanonicalTurnMapper::new(mapper.thread_id.clone()));
+    let nested = acp_meta_tools::NestedSink {
+        sink,
+        parent: &parent,
+    };
+    work(&mut child, &nested);
+    mapper.acp_children.insert(owner.to_owned(), child);
 }
 
-#[test]
-fn generic_prompt_errors_surface_only_the_redacted_detail() {
-    let rpc = |message: &str, data: Value| AcpClientError::Rpc {
-        code: -32603,
-        message: message.to_owned(),
-        data: Some(data),
-    };
-    assert_eq!(
-        prompt_error(&rpc(
-            "Internal error",
-            json!({"details":" 401 Bearer private ", "debug":"hidden"})
-        )),
-        "401 Bearer [redacted]"
-    );
-    assert_eq!(
-        prompt_error(&rpc(
-            "internal error: RPC",
-            json!({"details":" ", "detail":"No model"})
-        )),
-        "No model"
-    );
-    let specific = rpc("Quota exceeded", json!({"details":"other"}));
-    assert_eq!(prompt_error(&specific), specific.to_string());
-    let structured = rpc("Internal error", json!({"details":{"key":"private"}}));
-    assert_eq!(prompt_error(&structured), structured.to_string());
+/// Applies an [`acp_meta_tools::FINISH_CALL_META`] update to the row it names.
+fn update_shown_call(
+    update: &Value,
+    call_id: &str,
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    terminals: &AcpTerminalRegistry,
+) {
+    let here = mapper.open_tools.contains_key(call_id) || mapper.acp_detached.contains_key(call_id);
+    if !here {
+        if let Some(owner) = mapper.child_holding(call_id) {
+            in_sub_agent(mapper, sink, &owner, |child, nested| {
+                update_shown_call(update, call_id, child, nested, terminals);
+            });
+        }
+        return;
+    }
+    let detached = mapper.attach_call(call_id);
+    if update["_meta"][acp_meta_tools::BACKGROUND_META] == true {
+        mapper.acp_background.insert(call_id.to_owned());
+    }
+    acp_tool_calls::map_tool_call(update, call_id, mapper, sink, terminals);
+    if detached {
+        mapper.detach_call(call_id);
+    }
 }
 
 fn turn_outcome(
@@ -423,7 +448,14 @@ fn disabled_client_services_reject_even_unadvertised_calls() -> Result<(), Strin
         services: AcpClientCapabilities::default(),
         terminals: AcpTerminalRegistry::new(Arc::new(execd), ".", None),
         auto_approve: true,
+        agent_dirs: &[],
+        call_args: Arc::default(),
+        normalize_request: None,
+        normalize_call: None,
+        reply_watch: None,
+        extension: None,
     };
+    assert!(!handler.defer_reply(&json!(1), "terminal/wait_for_exit", &Value::Null));
     for result in [
         handler.fs_read_text_file(Value::Null),
         handler.fs_write_text_file(Value::Null),
@@ -499,6 +531,13 @@ pub(super) fn acp_select_value(options: Option<&Value>, desired: &str) -> Option
 }
 
 impl<R: Read, W: Write> AcpBackend<R, W> {
+    /// Antigravity and Grok have their own handshakes and no such extensions.
+    pub(super) fn set_initialize_meta(&mut self, meta: Value) {
+        if let Self::Generic(client) = self {
+            client.set_initialize_meta(meta);
+        }
+    }
+
     pub(super) fn initialize_with_capabilities(
         &mut self,
         client_name: &str,
@@ -527,10 +566,19 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         cwd: &str,
         mcp_servers: &[McpServer],
         resume_session_id: Option<&str>,
+        check: Option<acp_errors::SignInCheck>,
         handler: &mut dyn AcpClientHandler,
     ) -> Result<SessionOpenOutcome, String> {
         if let Some(sid) = resume_session_id {
             let mut ignore = |_: &SessionUpdate| {};
+            let failed = |error: AcpClientError| {
+                let found = acp_errors::failure(&error, check);
+                if found.auth_required {
+                    found.message
+                } else {
+                    acp_errors::resume_failure(&error)
+                }
+            };
             return if init
                 .agent_capabilities
                 .session_capabilities
@@ -539,25 +587,31 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                 match self {
                     Self::Generic(c) => c
                         .session_resume_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
-                        .map_err(|e| e.to_string()),
+                        .map_err(failed),
                     Self::Antigravity(c) => c
                         .resume_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
-                        .map_err(|e| e.to_string()),
+                        .map_err(|e| match e {
+                            AntigravityClientError::Acp(e) => failed(e),
+                            other => other.to_string(),
+                        }),
                     Self::Grok(c) => c
                         .resume_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
-                        .map_err(|e| e.to_string()),
+                        .map_err(|GrokClientError::Acp(e)| failed(e)),
                 }
             } else {
                 match self {
                     Self::Generic(c) => c
                         .session_load_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
-                        .map_err(|e| e.to_string()),
+                        .map_err(failed),
                     Self::Antigravity(c) => c
                         .load_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
-                        .map_err(|e| e.to_string()),
+                        .map_err(|e| match e {
+                            AntigravityClientError::Acp(e) => failed(e),
+                            other => other.to_string(),
+                        }),
                     Self::Grok(c) => c
                         .load_session_with_handler(sid, cwd, mcp_servers, &mut ignore, handler)
-                        .map_err(|e| e.to_string()),
+                        .map_err(|GrokClientError::Acp(e)| failed(e)),
                 }
             };
         }
@@ -568,15 +622,17 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         };
         client
             .session_new_outcome(cwd, mcp_servers)
-            .map_err(|e| e.to_string())
+            .map_err(|e| acp_errors::failure(&e, check).message)
     }
 
+    /// `trust_model` skips a model the agent already reports as current.
     pub(super) fn sync_selection(
         &mut self,
         session_id: &str,
         options: &mut Option<Value>,
         model: Option<&str>,
         effort: Option<&str>,
+        trust_model: bool,
     ) -> Result<(), String> {
         let antigravity = matches!(self, Self::Antigravity(_));
         let client = match self {
@@ -646,7 +702,9 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                         if is_model { "model" } else { "effort" }
                     )
                 })?;
-            if option.get("currentValue").and_then(Value::as_str) == Some(value.as_str()) {
+            if option.get("currentValue").and_then(Value::as_str) == Some(value.as_str())
+                && (trust_model || !is_model)
+            {
                 continue;
             }
             let response = client
@@ -675,6 +733,38 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
         client.session_prompt_with_handler_on_sent(session_id, content, on_update, handler, on_sent)
     }
 
+    pub(super) fn set_dropped_session_check(&mut self, check: DroppedSessionCheck) {
+        match self {
+            Self::Generic(c) => c.set_dropped_session_check(check),
+            Self::Antigravity(c) => c.acp_mut().set_dropped_session_check(check),
+            Self::Grok(c) => c.acp_mut().set_dropped_session_check(check),
+        }
+    }
+
+    pub(super) fn set_config_options_shape(&mut self, shape: fn(&mut Value)) {
+        match self {
+            Self::Generic(c) => c.set_config_options_shape(shape),
+            Self::Antigravity(c) => c.acp_mut().set_config_options_shape(shape),
+            Self::Grok(c) => c.acp_mut().set_config_options_shape(shape),
+        }
+    }
+
+    pub(super) fn take_dropped_session(&mut self) -> bool {
+        match self {
+            Self::Generic(c) => c.take_dropped_session(),
+            Self::Antigravity(c) => c.acp_mut().take_dropped_session(),
+            Self::Grok(c) => c.acp_mut().take_dropped_session(),
+        }
+    }
+
+    pub(super) fn take_late_reply(&mut self) -> bool {
+        match self {
+            Self::Generic(c) => c.take_late_reply(),
+            Self::Antigravity(c) => c.acp_mut().take_late_reply(),
+            Self::Grok(c) => c.acp_mut().take_late_reply(),
+        }
+    }
+
     /// The answer to a steer that the agent has not given yet.
     pub(super) fn steer_reply(
         &mut self,
@@ -696,6 +786,27 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                 .extension_reply(steer_id, on_update, handler)
                 .map(SteerReply::Raw),
         }
+    }
+
+    pub(super) fn has_buffered_input(&mut self) -> bool {
+        match self {
+            Self::Generic(client) => client.has_buffered_input(),
+            Self::Antigravity(client) => client.acp_mut().has_buffered_input(),
+            Self::Grok(client) => client.acp_mut().has_buffered_input(),
+        }
+    }
+
+    pub(super) fn pump_idle(
+        &mut self,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<bool, AcpClientError> {
+        let client = match self {
+            Self::Generic(client) => client,
+            Self::Antigravity(client) => client.acp_mut(),
+            Self::Grok(client) => client.acp_mut(),
+        };
+        client.pump_idle(on_update, handler)
     }
 
     /// Selects a mode through its config option when the agent has one.
@@ -748,6 +859,10 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
 pub(super) struct AcpDispatch {
     pub(super) queued: BTreeSet<String>,
     pub(super) running: Option<String>,
+    /// A turn the agent started itself, with no prompt in flight.
+    pub(super) self_started: Option<String>,
+    /// The running turn the user last stopped.
+    pub(super) interrupted: Option<String>,
 }
 
 impl AcpDispatch {
@@ -762,7 +877,11 @@ impl AcpDispatch {
 
     pub(super) fn cancel(&mut self, turn_id: &str) -> bool {
         self.queued.remove(turn_id);
-        self.running.as_deref() == Some(turn_id)
+        if self.running.as_deref() == Some(turn_id) {
+            self.interrupted = Some(turn_id.to_owned());
+            return true;
+        }
+        self.self_started.as_deref() == Some(turn_id)
     }
 }
 
@@ -793,11 +912,42 @@ pub(super) fn open_acp_session(
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
-    let provider = manifest.map_or_else(
+    let fixed_at_launch =
+        !acp_profiles::bypass_launch_args(base_provider(manifest, config)).is_empty();
+    let session = open_acp_process(execd, lane, manifest, config, Arc::clone(&sink))?;
+    if !fixed_at_launch {
+        return Ok(session);
+    }
+    let execd = Arc::clone(execd);
+    let manifest = manifest.cloned();
+    Ok(Arc::new(bypass_relaunch::BypassRelaunch::new(
+        session,
+        config.clone(),
+        Box::new(move |config| {
+            open_acp_process(&execd, lane, manifest.as_ref(), config, Arc::clone(&sink))
+        }),
+    )))
+}
+
+/// The provider behind a session, without the profile it may run under.
+fn base_provider<'a>(
+    manifest: Option<&'a AcpProviderManifest>,
+    config: &'a ProviderSessionConfig,
+) -> &'a str {
+    manifest.map_or_else(
         || config.provider_id.split(':').next().unwrap_or_default(),
-        |m| m.id.as_str(),
-    );
-    let extra_env = acp_profiles::launch_env(provider, config.approval_mode.as_deref());
+        |manifest| manifest.id.as_str(),
+    )
+}
+
+fn open_acp_process(
+    execd: &Arc<ExecdClient>,
+    lane: RuntimeLane,
+    manifest: Option<&AcpProviderManifest>,
+    config: &ProviderSessionConfig,
+    sink: Arc<dyn ProviderEventSink>,
+) -> Result<Arc<StdioSessionHandle>, String> {
+    let provider = base_provider(manifest, config);
     let (command, mut args) = match lane {
         RuntimeLane::Acp => {
             let m = manifest.ok_or_else(|| "missing ACP manifest".to_owned())?;
@@ -832,36 +982,28 @@ pub(super) fn open_acp_session(
             (launch.binary, args)
         }
         RuntimeLane::GrokAcp => {
-            let mut launch = GrokLaunchConfig::new().with_cwd(&config.cwd);
-            if let Some(cmd) = config
-                .command_override
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                launch = launch.with_binary(cmd);
-            }
-            if let Some(model) = &config.model {
-                launch = launch.with_model(model);
-            }
-            if let Some(effort) = &config.reasoning_effort {
-                launch = launch.with_reasoning_effort(effort);
-            }
-            let mut args = config
+            let launch = super::grok_acp::launch(config);
+            let args = config
                 .args_override
                 .clone()
                 .unwrap_or_else(|| launch.args());
-            if let Some(socket) = super::grok::leader_socket(&config.env) {
-                args.splice(0..0, ["--leader-socket".to_owned(), socket]);
-            }
             (launch.binary, args)
         }
         _ => return Err(format!("unsupported ACP lane: {lane:?}")),
     };
 
+    let bypass_args = if acp_modes::is_full_bypass_policy(config.approval_mode.as_deref()) {
+        acp_profiles::bypass_launch_args(provider)
+    } else {
+        &[]
+    };
+    let bypassing = !bypass_args.is_empty();
+    args.extend(bypass_args.iter().map(|arg| (*arg).to_owned()));
+
     let is_deepseek = manifest.is_some_and(|manifest| manifest.id == "deepseek");
     let deepseek_home = is_deepseek && deepseek_home_location(&config.extra["projectLocation"]);
     let deepseek_patch = if is_deepseek {
-        let settings = &config.extra["deepseekSettings"];
+        let settings = &config.extra["agentSettings"];
         let windows = config.extra["projectLocation"]["kind"] == "windows";
         let dir = stage_deepseek_policy(&mut args, settings, windows)?;
         if let Some(session) = config.resume_session_id.as_deref() {
@@ -878,8 +1020,19 @@ pub(super) fn open_acp_session(
     };
 
     let user_mcp = acp_user_mcp_servers(&config.user_mcp_servers)?;
-    let pipe = spawn_pipe_for_config(execd, "acp", &command, args, config, extra_env)?;
-    let (reader, writer) = pipe.split();
+    if let Some(prepare) = acp_profiles::prepare_workspace(provider) {
+        prepare(config);
+    }
+    let mut env = acp_profiles::launch_env(provider, config.approval_mode.as_deref());
+    env.extend(
+        acp_profiles::env(provider)
+            .iter()
+            .filter(|(key, _)| !config.env.contains_key(*key))
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
+    );
+    let pipe = spawn_pipe_for_config(execd, "acp", &command, args, config, env)?;
+    let (mut reader, writer) = pipe.split();
+    reader.wake = acp_profiles::reply_poll(provider);
     let writer_for_handle = writer.clone();
 
     let mut backend = match lane {
@@ -891,10 +1044,21 @@ pub(super) fn open_acp_session(
         _ => return Err(format!("unsupported ACP lane: {lane:?}")),
     };
 
+    if let Some(check) = acp_profiles::dropped_session(provider) {
+        backend.set_dropped_session_check(check);
+    }
+    if let Some(shape) = acp_profiles::config_options(provider) {
+        backend.set_config_options_shape(shape);
+    }
+
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
     let terminals = AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd, config.wsl.clone());
+    let reply_writer = writer_for_handle.clone();
+    terminals.set_replies(move |line| {
+        // A closed pipe means the agent is gone and needs no answer.
+        let _ = reply_writer.write_line(line);
+    });
     let hide_update = acp_profiles::hide_update(provider);
-    let mut goals = acp_profiles::goals(provider);
     let empty_response_error = acp_profiles::empty_response_error(provider);
     let usage_profile = acp_profiles::usage(provider);
     let provider_usd = acp_profiles::provider_usd(provider);
@@ -904,7 +1068,22 @@ pub(super) fn open_acp_session(
         broker: Arc::clone(&broker),
         terminals: Arc::clone(&terminals),
         auto_approve: false,
+        call_args: Arc::default(),
+        normalize_request: acp_profiles::permission_normalizer(provider, config),
+        normalize_call: acp_profiles::tool_call_normalizer(provider),
+        agent_dirs: acp_profiles::home_dirs(provider),
+        reply_watch: None,
+        extension: None,
     };
+    let followed = acp_profiles::followed(provider, config).map(|(reader, outbox)| {
+        handler.extension = Some(Box::new(outbox));
+        reader
+    });
+    let extension_shape = acp_profiles::extensions(provider).map(|extensions| {
+        handler.extension = Some(extensions.reader);
+        backend.set_initialize_meta(extensions.initialize_meta);
+        extensions.shape
+    });
 
     let init = backend
         .initialize_with_capabilities(
@@ -915,6 +1094,8 @@ pub(super) fn open_acp_session(
         .inspect_err(|_| {
             let _ = writer_for_handle.close();
         })?;
+    let sign_in_check = acp_profiles::sign_in_check(provider);
+    let goal_commands = acp_profiles::goal_commands(provider);
     let requested_mcp: Vec<_> = config.mcp_servers.iter().chain(user_mcp.iter()).collect();
     let advertised = &init.agent_capabilities.mcp_capabilities;
     let session_cwd = acp_profiles::session_cwd(provider, &config.cwd);
@@ -922,13 +1103,14 @@ pub(super) fn open_acp_session(
         &requested_mcp,
         advertised.http,
         advertised.sse,
-        acp_profiles::mcp(&config.provider_id),
+        acp_profiles::mcp(provider),
         |servers| {
             backend.open_or_resume_session(
                 &init,
                 &session_cwd,
                 servers,
                 config.resume_session_id.as_deref(),
+                sign_in_check,
                 &mut handler,
             )
         },
@@ -938,6 +1120,9 @@ pub(super) fn open_acp_session(
     })?;
 
     let acp_session_id = opened.session_id;
+    let reply_watch = acp_profiles::reply_watch(provider, config, &acp_session_id)
+        .map(|watch| Arc::new(Mutex::new(watch)));
+    handler.reply_watch.clone_from(&reply_watch);
     if let Some(dir) = &deepseek_patch
         && let Err(error) = write_deepseek_policy(
             dir.path(),
@@ -958,13 +1143,39 @@ pub(super) fn open_acp_session(
     let mut acp_options = opened.config_options;
     let mut active_selection = acp_selection::Selection::from_session(config);
     let controls = manifest.and_then(|m| acp_profiles::controls(&m.id));
-    let initial_model = config.model.clone();
+    let mut activity = acp_activity::SessionActivity::new(
+        acp_config_sync::ConfigBindings {
+            fast: acp_profiles::fast_binding(provider),
+            // These agents advertise one value per model and effort pair.
+            model: (lane != RuntimeLane::AntigravityAcp).then(|| {
+                controls.map_or(str::trim as fn(&str) -> &str, |controls| controls.normalize)
+            }),
+        },
+        config.resume_session_id.is_some(),
+        acp_profiles::tool_call_normalizer(provider),
+    );
+    activity.reader = followed.or_else(|| acp_profiles::update_reader(provider));
+    if let Some(reader) = &mut activity.reader {
+        reader.attach(acp_profiles::ReaderSession {
+            config,
+            session_id: &acp_session_id,
+            sink: Arc::clone(&sink),
+        });
+    }
+    activity.shape = extension_shape.or_else(|| acp_profiles::update_shape(provider, config));
+    activity.only_session =
+        (!acp_profiles::reads_child_sessions(provider)).then(|| acp_session_id.clone());
+    activity.publish_controls(sink.as_ref(), acp_options.as_ref());
+    let fast_model = acp_profiles::fast_model(provider);
+    let initial_fast = config.extra["config"]["fast"].as_bool();
+    let initial_model = config.model.as_deref().map(|model| {
+        acp_selection::fast_variant(fast_model, model, initial_fast, acp_options.as_ref())
+    });
     let initial_effort = config.reasoning_effort.clone();
-    let launch_model = lane == RuntimeLane::GrokAcp
-        || (lane == RuntimeLane::Acp
-            && manifest.is_some_and(|manifest| manifest.id == "kimi")
-            && config.args_override.is_none());
-    let mut selected_model = if launch_model {
+    let misreports_model = acp_profiles::misreports_first_model(provider);
+    // Grok starts on the model it was launched with. For the others only the
+    // session tells: Kimi takes a model flag and ignores it here.
+    let mut selected_model = if lane == RuntimeLane::GrokAcp {
         initial_model.clone()
     } else {
         None
@@ -988,6 +1199,7 @@ pub(super) fn open_acp_session(
     let steering = acp_profiles::steering(provider).filter(|profile| (profile.offered)(&init));
     let oob_waiters = backend.oob_waiters();
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
+    handler.call_args = Arc::clone(&mapper.acp_call_args);
     mapper.emit_session_started(sink.as_ref());
     mcp_delivery::warn_undelivered(
         sink.as_ref(),
@@ -998,6 +1210,13 @@ pub(super) fn open_acp_session(
     );
 
     let (tx, rx) = mpsc::channel::<WorkerCommand>();
+    let pipe_core = Arc::clone(&writer_for_handle.core);
+    let pipe_pending = install_pipe_wake(&pipe_core, tx.clone());
+    let pipe_tx = tx.clone();
+    if let Some(extension) = &mut handler.extension {
+        let (tx, pending) = (tx.clone(), Arc::clone(&pipe_pending));
+        extension.wake_with(Box::new(move || wake_pipe_worker(&tx, &pending)));
+    }
     let exited_emitted = Arc::new(AtomicBool::new(false));
     let cancel_requested = Arc::new(AtomicBool::new(false));
 
@@ -1008,19 +1227,72 @@ pub(super) fn open_acp_session(
     let worker_terminals = Arc::clone(&terminals);
     let dispatch_gate = Arc::new(Mutex::new(AcpDispatch::default()));
     let worker_gate = Arc::clone(&dispatch_gate);
+    let mut recovery = acp_recovery::Recovery {
+        init: init.clone(),
+        cwd: session_cwd.clone().into_owned(),
+        servers: sent_mcp,
+        sign_in_check,
+        session_id: acp_session_id.clone(),
+        gate: Arc::clone(&dispatch_gate),
+        reopened: None,
+        again: None,
+        retried: None,
+    };
     let steers = AcpSteers::new(
         oob_waiters,
         Arc::clone(&dispatch_gate),
         Arc::clone(&cancel_requested),
     );
     let worker_steers = Arc::clone(&steers);
-    let worker_cancelled = Arc::clone(&cancel_requested);
     let worker_broker = Arc::clone(&broker);
+    let worker_cancelled = Arc::clone(&cancel_requested);
     let worker = thread::Builder::new()
         .name(format!("provider-acp-{}", config.thread_id))
         .spawn(move || {
             let mut exit_reason: Option<String> = None;
-            while let Ok(cmd) = rx.recv() {
+            loop {
+                if backend.has_buffered_input() || pipe_has_data(&pipe_core) {
+                    wake_pipe_worker(&pipe_tx, &pipe_pending);
+                }
+                let cmd = match recovery.again.take() {
+                    Some(cmd) => cmd,
+                    None => match activity.quiet_at {
+                        Some(at) => {
+                            match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                                Ok(cmd) => cmd,
+                                Err(mpsc::RecvTimeoutError::Timeout) => {
+                                    // A silent build or test is still the agent working.
+                                    let in_command = mapper
+                                        .acp_tools
+                                        .values()
+                                        .any(|(item_type, _)| *item_type == "command_execution");
+                                    if in_command {
+                                        activity.keep_open();
+                                    } else {
+                                        activity.quiet_at = None;
+                                        if let Some(turn) =
+                                            lock_unpoisoned(&worker_gate).self_started.take()
+                                        {
+                                            activity.turn_ended(&mut mapper, worker_sink.as_ref());
+                                            activity.complete_turn(
+                                                &mut mapper,
+                                                worker_sink.as_ref(),
+                                                &turn,
+                                                "completed",
+                                            );
+                                        }
+                                    }
+                                    continue;
+                                }
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        }
+                        None => match rx.recv() {
+                            Ok(cmd) => cmd,
+                            Err(_) => break,
+                        },
+                    },
+                };
                 match cmd {
                     WorkerCommand::Prompt {
                         turn_id,
@@ -1029,12 +1301,93 @@ pub(super) fn open_acp_session(
                         turn_config,
                         ..
                     } => {
-                        mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        let _ = backend.take_dropped_session();
+                        if let Some(opened) = recovery.reopened.take() {
+                            session_modes = acp_modes::SessionModes::new(
+                                opened.modes.as_ref(),
+                                opened.config_options.as_ref(),
+                            );
+                            acp_options = opened.config_options;
+                            selected_model = None;
+                            selected_effort = None;
+                        }
+                        // A prompt sent again keeps the turn it opened.
+                        let retry = recovery.is_retry(&turn_id);
+                        // What the agent already said belongs before this turn.
+                        for params in handler.ready_updates() {
+                            if let Ok(update) = parse_session_update(&params) {
+                                activity.apply(
+                                    &update,
+                                    acp_activity::SessionView {
+                                        modes: &mut session_modes,
+                                        options: &mut acp_options,
+                                        mapper: &mut mapper,
+                                        sink: worker_sink.as_ref(),
+                                        terminals: &worker_terminals,
+                                    },
+                                );
+                            }
+                        }
+                        for _ in 0..if retry { 0 } else { 1024 } {
+                            if !(backend.has_buffered_input() || pipe_has_data(&pipe_core)) {
+                                break;
+                            }
+                            let mut on_update = |update: &SessionUpdate| {
+                                activity.apply(
+                                    update,
+                                    acp_activity::SessionView {
+                                        modes: &mut session_modes,
+                                        options: &mut acp_options,
+                                        mapper: &mut mapper,
+                                        sink: worker_sink.as_ref(),
+                                        terminals: &worker_terminals,
+                                    },
+                                );
+                            };
+                            // A lost agent is reported by the prompt below.
+                            if !matches!(backend.pump_idle(&mut on_update, &mut handler), Ok(true))
+                            {
+                                break;
+                            }
+                        }
+                        // The prompt below ends whatever turn that answer would have.
+                        let _ = backend.take_late_reply();
+                        activity.end_replay();
+                        activity.quiet_at = None;
+                        activity.muted = false;
+                        // A steer can adopt the self-started turn's own id.
+                        if let Some(turn) = lock_unpoisoned(&worker_gate).self_started.take()
+                            && turn != turn_id
+                        {
+                            activity.turn_ended(&mut mapper, worker_sink.as_ref());
+                            activity.complete_turn(
+                                &mut mapper,
+                                worker_sink.as_ref(),
+                                &turn,
+                                "completed",
+                            );
+                        }
+                        activity.turn_started();
+                        if !retry {
+                            mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        }
+                        if let Some(command) = goal_commands.filter(|_| !retry) {
+                            command(&prompt, &mut mapper, worker_sink.as_ref());
+                        }
                         let model = turn_config
                             .as_deref()
                             .and_then(|value| value.get("model"))
                             .and_then(Value::as_str)
                             .or(initial_model.as_deref());
+                        let fast = turn_config
+                            .as_deref()
+                            .and_then(|value| value["fast"].as_bool())
+                            .or(initial_fast);
+                        let wired = model.map(|model| {
+                            let options = acp_options.as_ref();
+                            acp_selection::fast_variant(fast_model, model, fast, options)
+                        });
+                        let model = wired.as_deref();
                         let effort = turn_config
                             .as_deref()
                             .and_then(|value| {
@@ -1068,10 +1421,11 @@ pub(super) fn open_acp_session(
                             turn_config.as_deref(),
                             launch_policy.as_deref(),
                         );
-                        handler.auto_approve = (mode_profile.host_approves)(
-                            &posture,
-                            &session_modes.available(acp_options.as_ref()),
-                        );
+                        handler.auto_approve = !bypassing
+                            && (mode_profile.host_approves)(
+                                &posture,
+                                &session_modes.available(acp_options.as_ref()),
+                            );
                         if !lock_unpoisoned(&worker_gate).queued.contains(&turn_id) {
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
                             continue;
@@ -1085,9 +1439,24 @@ pub(super) fn open_acp_session(
                             &mut backend,
                             &mut handler,
                         ) {
+                            let attempt = acp_recovery::Attempt {
+                                turn_id: &turn_id,
+                                prompt: &prompt,
+                                segments: segments.as_ref(),
+                                config: turn_config.as_deref(),
+                            };
+                            let dropped =
+                                recovery.after_failure(attempt, true, &mut backend, &mut handler);
+                            if matches!(dropped, acp_recovery::Dropped::Reopened) {
+                                continue;
+                            }
                             lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
                             mapper.emit_error(worker_sink.as_ref(), &error);
                             mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
+                            if matches!(dropped, acp_recovery::Dropped::Lost) {
+                                exit_reason = Some(error);
+                                break;
+                            }
                             continue;
                         }
                         if controls.is_some()
@@ -1141,13 +1510,15 @@ pub(super) fn open_acp_session(
                                             selected_effort.as_deref() != effort
                                                 || selected_model.as_deref() != model
                                         }),
+                                        selected_model.is_some() || !misreports_model,
                                     )
                                 };
+                            activity.publish_controls(worker_sink.as_ref(), acp_options.as_ref());
                             if let Err(error) = selection_result {
                                 // The model may already have changed before the effort failed.
                                 selected_model = None;
                                 selected_effort = None;
-                                if !lock_unpoisoned(&worker_gate).queued.remove(&turn_id) {
+                                if !lock_unpoisoned(&worker_gate).queued.contains(&turn_id) {
                                     mapper.emit_turn_completed(
                                         worker_sink.as_ref(),
                                         &turn_id,
@@ -1155,12 +1526,32 @@ pub(super) fn open_acp_session(
                                     );
                                     continue;
                                 }
+                                let attempt = acp_recovery::Attempt {
+                                    turn_id: &turn_id,
+                                    prompt: &prompt,
+                                    segments: segments.as_ref(),
+                                    config: turn_config.as_deref(),
+                                };
+                                let dropped = recovery.after_failure(
+                                    attempt,
+                                    true,
+                                    &mut backend,
+                                    &mut handler,
+                                );
+                                if matches!(dropped, acp_recovery::Dropped::Reopened) {
+                                    continue;
+                                }
+                                lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
                                 mapper.emit_error(worker_sink.as_ref(), &error);
                                 mapper.emit_turn_completed(
                                     worker_sink.as_ref(),
                                     &turn_id,
                                     "failed",
                                 );
+                                if matches!(dropped, acp_recovery::Dropped::Lost) {
+                                    exit_reason = Some(error);
+                                    break;
+                                }
                                 continue;
                             }
                             selected_model = model.map(str::to_owned);
@@ -1183,7 +1574,10 @@ pub(super) fn open_acp_session(
                         let mut on_sent = || drop(dispatch.take());
                         let mut had_activity = false;
                         let mut on_update = |update: &SessionUpdate| {
-                            if update.session_id != worker_sid
+                            if let Some(watch) = &reply_watch {
+                                lock_unpoisoned(watch).observe(update);
+                            }
+                            if !activity.accepts(update)
                                 || hide_update(
                                     &update.kind,
                                     worker_cancelled.load(Ordering::Acquire),
@@ -1195,22 +1589,15 @@ pub(super) fn open_acp_session(
                                 SessionUpdateKind::Other(kind) => kind == "plan",
                                 _ => true,
                             };
-                            if update.kind
-                                == SessionUpdateKind::Other("current_mode_update".to_owned())
-                                && let Some(mode) = update.payload["currentModeId"].as_str()
-                            {
-                                session_modes.current = Some(mode.to_owned());
-                            }
-                            if let Some(goals) = &mut goals
-                                && goals.map_tool(update, &worker_thread_id, worker_sink.as_ref())
-                            {
-                                return;
-                            }
-                            map_acp_session_update(
+                            activity.apply(
                                 update,
-                                &mut mapper,
-                                worker_sink.as_ref(),
-                                &worker_terminals,
+                                acp_activity::SessionView {
+                                    modes: &mut session_modes,
+                                    options: &mut acp_options,
+                                    mapper: &mut mapper,
+                                    sink: worker_sink.as_ref(),
+                                    terminals: &worker_terminals,
+                                },
                             );
                         };
                         let content = acp_content::prompt_blocks(
@@ -1269,6 +1656,10 @@ pub(super) fn open_acp_session(
                                 sample_index += 1;
                             },
                         );
+                        activity.turn_ended(&mut mapper, worker_sink.as_ref());
+                        if handler.reply_ended_out_of_band() {
+                            mapper.detach_commands();
+                        }
                         match result {
                             Ok(resp) => {
                                 let state = turn_outcome(
@@ -1281,43 +1672,199 @@ pub(super) fn open_acp_session(
                                     mapper.emit_error(worker_sink.as_ref(), message);
                                     "failed"
                                 });
-                                if state == "completed"
-                                    && let Some(goals) = &mut goals
-                                {
-                                    goals.command(&prompt, &worker_thread_id, worker_sink.as_ref());
+                                if state == "completed" {
+                                    activity.prompt_completed(
+                                        &prompt,
+                                        &mut mapper,
+                                        worker_sink.as_ref(),
+                                    );
                                 }
-                                mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
+                                activity.muted = matches!(state, "cancelled" | "interrupted");
+                                activity.complete_turn(
+                                    &mut mapper,
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    state,
+                                );
+                            }
+                            Err(err)
+                                if lock_unpoisoned(&worker_gate).interrupted.as_deref()
+                                    == Some(turn_id.as_str())
+                                    && acp_errors::is_abort(&err) =>
+                            {
+                                activity.muted = true;
+                                activity.complete_turn(
+                                    &mut mapper,
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "cancelled",
+                                );
                             }
                             Err(err) => {
-                                let message = prompt_error(&err);
-                                mapper.emit_error(worker_sink.as_ref(), &message);
-                                mapper.emit_turn_completed(
+                                let stopped = lock_unpoisoned(&worker_gate).interrupted.as_deref()
+                                    == Some(turn_id.as_str());
+                                let attempt = acp_recovery::Attempt {
+                                    turn_id: &turn_id,
+                                    prompt: &prompt,
+                                    segments: segments.as_ref(),
+                                    config: turn_config.as_deref(),
+                                };
+                                let dropped = recovery.after_failure(
+                                    attempt,
+                                    !had_activity && !stopped,
+                                    &mut backend,
+                                    &mut handler,
+                                );
+                                if matches!(dropped, acp_recovery::Dropped::Reopened) {
+                                    continue;
+                                }
+                                let failure = acp_errors::failure(&err, sign_in_check);
+                                let message = failure.message;
+                                if failure.auth_required {
+                                    mapper.emit_auth_error(worker_sink.as_ref(), &message);
+                                } else {
+                                    mapper.emit_error(worker_sink.as_ref(), &message);
+                                }
+                                activity.complete_turn(
+                                    &mut mapper,
                                     worker_sink.as_ref(),
                                     &turn_id,
                                     "failed",
                                 );
                                 // The agent is still there after a rejected
-                                // prompt; only a lost transport ends the session.
-                                if matches!(err, AcpClientError::Io(_) | AcpClientError::Closed) {
+                                // prompt; only a lost transport or session ends it.
+                                if matches!(dropped, acp_recovery::Dropped::Lost)
+                                    || matches!(err, AcpClientError::Io(_) | AcpClientError::Closed)
+                                {
                                     exit_reason = Some(message);
                                     break;
                                 }
                             }
-                        }
-                        if let Some(goals) = &mut goals {
-                            goals.pending.clear();
                         }
                         worker_terminals.clear_released();
                     }
                     WorkerCommand::Rollback { reply, .. } => {
                         let _ = reply.send(Err("ACP rollback is unsupported.".to_owned()));
                     }
-                    WorkerCommand::PipeReady => {}
+                    WorkerCommand::PipeReady => {
+                        pipe_pending.store(false, Ordering::Release);
+                        let stopped = worker_cancelled.load(Ordering::Acquire);
+                        if stopped
+                            && let Some(turn) = lock_unpoisoned(&worker_gate).self_started.take()
+                        {
+                            activity.quiet_at = None;
+                            activity.muted = true;
+                            activity.turn_ended(&mut mapper, worker_sink.as_ref());
+                            activity.complete_turn(
+                                &mut mapper,
+                                worker_sink.as_ref(),
+                                &turn,
+                                "cancelled",
+                            );
+                        }
+                        let found = handler.ready_updates();
+                        let readable = backend.has_buffered_input() || pipe_has_data(&pipe_core);
+                        if found.is_empty() && !readable {
+                            continue;
+                        }
+                        let was_idle = lock_unpoisoned(&worker_gate).self_started.is_none();
+                        let mut on_update = |update: &SessionUpdate| {
+                            let idle = lock_unpoisoned(&worker_gate).self_started.is_none();
+                            // Output of a detached command is not the agent at work.
+                            let detached = update.payload["toolCallId"]
+                                .as_str()
+                                .is_some_and(|id| mapper.acp_detached.contains_key(id));
+                            let works = !detached && activity.starts_turn(update);
+                            if works && idle {
+                                let turn = format!("turn-{}", Uuid::new_v4());
+                                worker_cancelled.store(false, Ordering::Release);
+                                lock_unpoisoned(&worker_gate).self_started = Some(turn.clone());
+                                mapper.emit_turn_started(worker_sink.as_ref(), &turn);
+                            }
+                            if works {
+                                activity.keep_open();
+                            }
+                            activity.apply(
+                                update,
+                                acp_activity::SessionView {
+                                    modes: &mut session_modes,
+                                    options: &mut acp_options,
+                                    mapper: &mut mapper,
+                                    sink: worker_sink.as_ref(),
+                                    terminals: &worker_terminals,
+                                },
+                            );
+                        };
+                        for params in &found {
+                            if let Ok(update) = parse_session_update(params) {
+                                on_update(&update);
+                            }
+                        }
+                        if !readable {
+                            // A reply read from the session's files is whole, so
+                            // the turn it opened has nothing to wait for.
+                            // The gate is not held while the turn is ended.
+                            let opened = was_idle
+                                .then(|| lock_unpoisoned(&worker_gate).self_started.take())
+                                .flatten();
+                            if let Some(turn) = opened {
+                                activity.quiet_at = None;
+                                activity.turn_ended(&mut mapper, worker_sink.as_ref());
+                                activity.complete_turn(
+                                    &mut mapper,
+                                    worker_sink.as_ref(),
+                                    &turn,
+                                    "completed",
+                                );
+                            }
+                            continue;
+                        }
+                        let pumped = backend.pump_idle(&mut on_update, &mut handler);
+                        // The held prompt's answer ends the turn its report opened.
+                        if backend.take_late_reply()
+                            && let Some(turn) = lock_unpoisoned(&worker_gate).self_started.take()
+                        {
+                            activity.quiet_at = None;
+                            activity.turn_ended(&mut mapper, worker_sink.as_ref());
+                            activity.complete_turn(
+                                &mut mapper,
+                                worker_sink.as_ref(),
+                                &turn,
+                                "completed",
+                            );
+                        }
+                        match pumped {
+                            Ok(true) => {}
+                            // A stream the host is closing is not a failure.
+                            Ok(false) => {
+                                exit_reason = (!worker_terminals.is_closed())
+                                    .then(|| AcpClientError::Closed.to_string());
+                                break;
+                            }
+                            Err(error @ AcpClientError::Io(_)) => {
+                                exit_reason =
+                                    (!worker_terminals.is_closed()).then(|| error.to_string());
+                                break;
+                            }
+                            // One bad message does not end the session.
+                            Err(error) => {
+                                eprintln!("[acp] ignored a message between turns: {error}")
+                            }
+                        }
+                    }
                     WorkerCommand::HydrateGoal { .. } | WorkerCommand::Close => {
                         backend.close_session(&worker_sid);
                         break;
                     }
                 }
+            }
+            activity.session_closing();
+            let detached: Vec<String> = mapper.acp_detached.keys().cloned().collect();
+            if !detached.is_empty() {
+                for id in detached {
+                    mapper.attach_call(&id);
+                }
+                mapper.close_open_items(worker_sink.as_ref(), true);
             }
             worker_terminals.close_all();
             emit_session_exited_once(
@@ -1332,6 +1879,7 @@ pub(super) fn open_acp_session(
             format!("failed to spawn ACP worker thread: {err}")
         })?;
 
+    let steer_keeps_message = steering.is_some_and(|profile| profile.replies_in_new_message);
     let steer_fn = steering.map(|profile| steers.sender(profile, compose_steer));
 
     Ok(Arc::new(StdioSessionHandle {
@@ -1357,7 +1905,9 @@ pub(super) fn open_acp_session(
             writer.write_line(&line)
         }),
         steer_fn,
+        steer_keeps_message,
         rollback_fn: None,
+        create_anchor_fn: None,
         restore_anchor_fn: None,
         goal_fn: None,
         voice: None,

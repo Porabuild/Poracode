@@ -56,12 +56,14 @@ pub(crate) fn start_worktree_setup(
                 "shellId":format!("shell:worktree-setup:{hash:08x}"),"projectLocation":worktree,
                 "worktreePath":registered,"windowsShellRuntime":"powershell"
             }),
-            Some(script),
+            Some(crate::native_supervisor::terminal::ProjectScript::Setup(
+                script,
+            )),
         )
         .map(|_| ())
 }
 
-pub(super) fn prepare_worktree(
+pub(crate) fn prepare_worktree(
     ctx: &V3DispatchContext<'_>,
     body: &Value,
 ) -> Result<(), V3Response> {
@@ -152,11 +154,20 @@ pub(super) fn prepare_worktree(
         start_worktree_setup(native, &project, registered, script)
             .map_err(|msg| V3Response::error(502, "worktree_setup_failed", &msg))?;
     }
+    // A desktop owning this host shows the setup terminal.
+    let _ = ctx.call_native_request(
+        "dispatch-thread-command",
+        json!({"kind":"prepare-worktree", "threadId":body["threadId"], "projectId":project_id,
+            "worktreePath":registered}),
+    );
     Ok(())
 }
 
-pub(crate) fn import_session(db: &crate::db::EmbeddedDb, body: &Value) -> Result<(), V3Response> {
-    use crate::native_supervisor::detection_usage::DetectionUsageService;
+pub(crate) fn import_session(
+    db: &crate::db::EmbeddedDb,
+    supervisor: Option<&crate::native_supervisor::NativeSupervisor>,
+    body: &Value,
+) -> Result<(), V3Response> {
     for key in [
         "projectId",
         "title",
@@ -204,7 +215,15 @@ pub(crate) fn import_session(db: &crate::db::EmbeddedDb, body: &Value) -> Result
             "Session already imported.",
         ));
     }
-    let (_, events) = DetectionUsageService::session_import_events(body)
+    let supervisor = supervisor.ok_or_else(|| {
+        V3Response::error(
+            503,
+            "supervisor_unavailable",
+            "Supervisor is not available.",
+        )
+    })?;
+    let (_, events) = supervisor
+        .session_import_events(body)
         .map_err(|msg| V3Response::error(400, "invalid_session", &msg))?;
     let now = now_iso();
     let thread = json!({
@@ -387,7 +406,7 @@ pub(super) fn handle_thread_command(
             let result = if kind == "prepare-worktree" {
                 prepare_worktree(ctx, &body)
             } else {
-                import_session(db, &body).map(|()| {
+                import_session(db, ctx.native_supervisor, &body).map(|()| {
                     ctx.events
                         .publish(json!({"type":"remote-threads-changed","threadIds":[thread_id]}));
                 })
@@ -452,7 +471,7 @@ pub(super) fn handle_thread_command(
                     V3Response::json(200, result)
                 }
                 // Refused before any agent process existed.
-                Err(refused) if refused.status == 422 => {
+                Err(refused) if matches!(refused.status, 422 | 429) => {
                     receipt.fail();
                     refused
                 }
@@ -645,7 +664,8 @@ pub(super) fn handle_thread_command(
                     V3Response::error(error.status, &error.code, &error.message)
                 }
                 Ok((true, project_id)) if body["isNewWorktree"] == true => {
-                    let request = json!({ "projectId": project_id, "worktreePath": path });
+                    let request = json!({ "threadId": thread_id, "projectId": project_id,
+                        "worktreePath": path });
                     match prepare_worktree(ctx, &request) {
                         Ok(()) => V3Response::json(200, json!({ "ok": true })),
                         Err(response) => response,

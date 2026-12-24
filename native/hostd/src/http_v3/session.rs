@@ -7,12 +7,11 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::{Map, Value, json};
 
 use crate::app_controls::{
-    contains_mcp_redaction, redact_mcp_server, redact_shared_settings,
-    restore_redacted_mcp_transport,
+    contains_mcp_redaction, redact_mcp_server, restore_redacted_mcp_transport,
 };
 use crate::auth::{AuthenticatedSession, OPERATOR_SCOPES};
 use crate::db::{EmbeddedDb, ProjectMcpEditError, ProjectNotesSave};
-use crate::http::launch_plan_json;
+use crate::host_memory::MemorySettings;
 use crate::managed_upload::{MAX_CHUNK_BYTES, MAX_PARALLEL_CHUNKS, MAX_UPLOAD_BYTES};
 use poracode_hostdb_writer::writer::now_iso;
 
@@ -684,6 +683,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         let mut projection = json!({
             "seq": seq,
             "snapshotEpoch": epoch,
+            "gitState": ctx.events.git_snapshot(),
         });
         if let Some(workspaces) = host_workspaces(ctx) {
             projection["workspaces"] = workspaces;
@@ -749,6 +749,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         .unwrap_or_else(|| json!({}));
     let mut out = Map::new();
     out.insert("snapshotSeq".to_owned(), json!(snapshot_seq));
+    out.insert("gitState".to_owned(), ctx.events.git_snapshot());
     out.insert("snapshotEpoch".to_owned(), json!(snapshot_epoch));
     out.insert("projects".to_owned(), Value::Array(projects));
     if let Some(cursor) = legacy
@@ -843,8 +844,8 @@ fn normalize_agent_statuses_response(val: Value, omit_slash: bool) -> Value {
         let mut items = entry.and_then(Value::as_array).cloned().unwrap_or_default();
         if omit_slash {
             for item in &mut items {
-                if let Some(item_obj) = item.as_object_mut() {
-                    item_obj.remove("slashCommands");
+                if let Some(capabilities) = item["capabilities"].as_object_mut() {
+                    capabilities.remove("slashCommands");
                 }
             }
         }
@@ -873,14 +874,21 @@ fn normalize_agent_statuses_response(val: Value, omit_slash: bool) -> Value {
     Value::Object(out)
 }
 
+/// The host's agents, with those of every distribution a project lives in.
+/// Detection looks inside a distribution only once it is named here.
+fn agent_statuses(ctx: &V3DispatchContext<'_>) -> Option<Result<Value, V3Response>> {
+    let distros = match ctx.db.map(EmbeddedDb::enabled_wsl_distros).transpose() {
+        Ok(distros) => distros.unwrap_or_default(),
+        Err(error) => return Some(Err(V3Response::error(500, "database_error", &error))),
+    };
+    ctx.call_supervisor_opt("getAgentStatuses", json!({ "wslDistros": distros }))
+}
+
 fn handle_agent_statuses(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let omit_slash = req
         .query_param("slashCommands")
         .is_some_and(|v| v == "0" || v == "false");
-    if let Some(res) = ctx.call_supervisor_opt(
-        "getAgentStatuses",
-        json!({ "omitSlashCommands": omit_slash }),
-    ) {
+    if let Some(res) = agent_statuses(ctx) {
         return match res {
             Ok(val) => V3Response::json(200, normalize_agent_statuses_response(val, omit_slash)),
             Err(resp) => resp,
@@ -904,26 +912,28 @@ fn handle_agent_slash_commands(
         Ok(k) => k,
         Err(resp) => return resp,
     };
-    if let Some(result) = ctx.call_supervisor_opt("getAgentSlashCommands", json!({ "kind": kind }))
-    {
-        return match result {
-            Ok(val) => V3Response::json(200, val),
-            Err(resp) => resp,
-        };
-    }
-    if let Some(dispatcher) = ctx.provider_dispatcher
-        && let Ok(plan) = dispatcher.resolve(kind)
-    {
-        return V3Response::json(
-            200,
-            json!({
-                "kind": kind,
-                "commands": [],
-                "plan": launch_plan_json(&plan),
-            }),
+    let statuses = match agent_statuses(ctx) {
+        Some(Ok(statuses)) => statuses,
+        Some(Err(response)) => return response,
+        None => Value::Null,
+    };
+    let Some(agent) = ["windows", "wsl"]
+        .into_iter()
+        .filter_map(|environment| statuses[environment].as_array())
+        .flatten()
+        .find(|agent| agent["kind"] == *kind)
+    else {
+        return V3Response::error(
+            404,
+            "agent_not_found",
+            &format!("No detected agent \"{kind}\"."),
         );
-    }
-    V3Response::json(200, json!({ "kind": kind, "commands": [] }))
+    };
+    let commands = agent["capabilities"]["slashCommands"].as_array();
+    V3Response::json(
+        200,
+        json!({ "kind": kind, "commands": commands.cloned().unwrap_or_default() }),
+    )
 }
 
 fn computer_use_target_dir() -> Option<&'static str> {
@@ -1303,9 +1313,10 @@ fn remote_settings(raw: &Value) -> Value {
         settings[format!("{prefix}Effort")] = json!("");
         settings[format!("{prefix}Fast")] = json!(false);
     }
-    if let (Value::Object(out), Value::Object(stored)) =
-        (&mut settings, redact_shared_settings(raw))
-    {
+    if let (Value::Object(out), Value::Object(stored)) = (
+        &mut settings,
+        crate::settings_authority::remote_settings_view(raw),
+    ) {
         out.extend(stored);
     }
     settings
@@ -2116,16 +2127,10 @@ fn handle_mcp_settings_operation(req: &V3Request<'_>, ctx: &V3DispatchContext<'_
     }
 }
 
-fn memory_settings(ctx: &V3DispatchContext<'_>) -> Result<Value, V3Response> {
+fn memory_settings(ctx: &V3DispatchContext<'_>) -> Result<MemorySettings, V3Response> {
     let (settings, _) = crate::settings_authority::read_compat_shared_object(ctx.settings, ctx.db)
         .map_err(|_| V3Response::error(500, "database_error", "The host database read failed."))?;
-    let memory = &settings["memory"];
-    Ok(json!({
-        "enabled": memory["enabled"].as_bool().unwrap_or(false),
-        "learning": memory["learning"].as_bool().unwrap_or(true),
-        "syncEnabled": memory["syncEnabled"].as_bool().unwrap_or(true),
-        "captureTiming": memory["captureTiming"].as_str().filter(|timing| matches!(*timing, "settle-90s" | "custom" | "lifecycle")).unwrap_or("settle-2m"),
-    }))
+    Ok(MemorySettings::from_shared(&settings))
 }
 
 fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -2140,38 +2145,40 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     let Some(action) = body.get("action").and_then(Value::as_str) else {
         return V3Response::error(400, "invalid_request", "action is required.");
     };
+    if matches!(action, "status" | "list")
+        && let Some(id) = body["projectId"].as_str()
+    {
+        match db.execute_op("read_project", &json!({ "id": id })) {
+            Ok(Value::Null) => return memory_refusal("project_not_found"),
+            Ok(_) => {}
+            Err(err) => return V3Response::error(400, &err.code, &err.message),
+        }
+    }
+    let mut read = body.clone();
+    if matches!(action, "status" | "list") {
+        read["repoKey"] = json!(crate::host_memory::repo_key_of(db, &body));
+    }
     let res = match action {
         "status" => {
-            let mut status = match memory_settings(ctx) {
+            let settings = match memory_settings(ctx) {
                 Ok(settings) => settings,
                 Err(resp) => return resp,
             };
-            db.execute_op("read_memory_status", &body).map(|row| {
-                if let (Value::Object(fields), Value::Object(counts)) = (&mut status, row) {
-                    fields.extend(counts);
-                }
-                status
-            })
-        }
-        "list" => db.execute_op("read_memory_entries", &body),
-        "save" => {
-            let mut params = body
-                .get("entry")
-                .and_then(Value::as_object)
-                .cloned()
-                .or_else(|| body.as_object().cloned())
-                .unwrap_or_default();
-            if !params.contains_key("now") {
-                params.insert("now".to_owned(), json!(now_iso()));
+            match crate::host_memory::status(db, &settings, &read) {
+                Ok(status) => Ok(status),
+                Err(message) => return V3Response::error(400, "database_error", &message),
             }
-            db.execute_op("save_user_memory", &Value::Object(params))
         }
-        "delete" => db
-            .execute_op("delete_memory_entry", &body)
-            .map(|_| json!({ "ok": true })),
-        "thread-mode" => db.execute_op("set_memory_thread_state", &body),
-        "suggestions" => db.execute_op("read_memory_suggestions", &body),
-        "undo" => db.execute_op("undo_memory_dream", &body),
+        "list" => db.execute_op("read_memory_entries", &read),
+        "save" | "delete" => match edit_memory_catalog(db, action, &body) {
+            Ok(result) => match result["refusal"].as_str() {
+                Some(refusal) => return memory_refusal(refusal),
+                None => Ok(result),
+            },
+            Err(err) => Err(err),
+        },
+        // The contract offers clients nothing else: undo, thread modes and
+        // suggestions belong to the desktop and to agents.
         _ => {
             return V3Response::error(
                 400,
@@ -2184,6 +2191,45 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         Ok(val) => V3Response::json(200, json!({ "action": action, "result": val })),
         Err(err) => V3Response::error(400, &err.code, &err.message),
     }
+}
+
+/// A save or delete from a client whose copy may be old, checked by the writer
+/// against the row it would change.
+fn edit_memory_catalog(
+    db: &EmbeddedDb,
+    action: &str,
+    body: &Value,
+) -> Result<Value, poracode_hostdb_writer::writer::OpError> {
+    let fields = body
+        .get("entry")
+        .filter(|entry| action == "save" && entry.is_object())
+        .unwrap_or(body);
+    let mut input = fields.clone();
+    input["action"] = json!(action);
+    // Project memories follow the repository, so the host names it.
+    let repo_key = input["projectId"]
+        .as_str()
+        .filter(|_| action == "delete" || (input["scope"] == "project" && input["id"].is_null()))
+        .and_then(|id| crate::host_memory::repo_key(db, id).ok().flatten());
+    input["repoKey"] = json!(repo_key);
+    let now = json!(now_iso());
+    if action == "save" {
+        input["now"] = now;
+    } else {
+        input["deletedAt"] = now;
+        input["recordTombstone"] = json!(true);
+    }
+    db.execute_op("edit_memory_catalog", &input)
+}
+
+fn memory_refusal(refusal: &str) -> V3Response {
+    let (status, message) = match refusal {
+        "project_not_found" => (404, "Project not found."),
+        "memory_not_found" => (404, "Memory not found."),
+        "memory_scope_conflict" => (409, "The memory scope has changed."),
+        _ => (400, "Choose a valid memory scope."),
+    };
+    V3Response::error(status, refusal, message)
 }
 
 fn handle_memory_sync(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -2206,7 +2252,7 @@ fn handle_memory_sync(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
         Ok(settings) => settings,
         Err(resp) => return resp,
     };
-    if settings["enabled"] != true || settings["syncEnabled"] != true {
+    if !settings.enabled || !settings.sync_enabled {
         return V3Response::json(
             200,
             json!({"synced":false,"state":{"entries":[],"tombstones":[]}}),

@@ -25,7 +25,7 @@ mod runtime_gap;
 mod start;
 
 use commands::*;
-pub(crate) use commands::{import_session, start_worktree_setup};
+pub(crate) use commands::{import_session, prepare_worktree, start_worktree_setup};
 pub(crate) use history::decode_completed_turn_cursor;
 use history::*;
 use runtime_gap::*;
@@ -268,15 +268,16 @@ fn handle_agent_vision(
     let streaming = req.query_param("streaming") == Some("1");
     let attached_cu = ctx.native_supervisor.and_then(|sup| sup.computer_use());
     let cu = ctx.computer_use.or(attached_cu.as_deref());
-    if let Some(service) = cu
-        && let Some(val) = service.read_vision(thread_id, preview, streaming)
+    let desktop = |preview: bool| {
+        ctx.call_native_request(
+            "agent-vision",
+            json!({ "threadId": thread_id, "preview": preview, "streaming": streaming }),
+        )?
+        .ok()
+    };
+    if let Some(val) =
+        crate::computer_use::read_thread_vision(cu, desktop, thread_id, preview, streaming)
     {
-        return V3Response::json(200, val);
-    }
-    if let Some(Ok(val)) = ctx.call_native_request(
-        "agent-vision",
-        json!({ "threadId": thread_id, "preview": preview, "streaming": streaming }),
-    ) {
         return V3Response::json(200, val);
     }
     if let Some(Ok(val)) = ctx.call_supervisor_opt(
@@ -593,7 +594,8 @@ fn run_receipted_supervisor_call(
             V3Response::json(200, result)
         }
         Err(resp) => {
-            if resp.status == 422 {
+            // Refused before anything ran.
+            if matches!(resp.status, 422 | 429) {
                 receipt.fail();
             } else {
                 receipt.uncertain();

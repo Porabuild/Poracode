@@ -15,7 +15,8 @@
 import { StringDecoder } from "node:string_decoder";
 import { win32 } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import type { PromptSegment, RuntimeEvent } from "@/shared/contracts";
+import { z } from "zod";
+import type { AgentSlashCommand, PromptSegment, RuntimeEvent } from "@/shared/contracts";
 import { threadConfigSchema, type ThreadConfig } from "@/shared/contracts/config";
 import { promptSegmentSchema } from "@/shared/contracts/thread";
 import {
@@ -25,6 +26,7 @@ import {
   mcpServerSchema,
   type McpServer,
 } from "@/shared/contracts/mcpServer";
+import { diagnosticSecrets, redactDiagnosticText } from "./redactDiagnostics";
 import { runtimeEventLines } from "./runtimeEventFrames";
 
 /**
@@ -32,11 +34,13 @@ import { runtimeEventLines } from "./runtimeEventFrames";
  * Rust `SIDECAR_PROTOCOL_VERSION`. Version 5 replaces the narrowed text, tool,
  * request and warning events with `runtime_event` carrying any canonical
  * `RuntimeEvent`, so neither side can read the other's version 4 stream.
+ * Version 6 adds `start_session.agentSettings`, `invoke_session_action`, the
+ * `thinking` and `workflows` prompt settings and `session_status.slashCommands`.
  */
-export const SIDECAR_PROTOCOL_VERSION = 5;
+export const SIDECAR_PROTOCOL_VERSION = 6;
 
 /** Default sessions one sidecar process may serve at once. */
-export const DEFAULT_MAX_CONCURRENT_SESSIONS = 8;
+export const DEFAULT_MAX_CONCURRENT_SESSIONS = 256;
 
 /** Default idle timeout the host lifecycle enforces (see {@link SidecarPolicy}). */
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
@@ -92,6 +96,8 @@ export interface SidecarStartSessionRequest {
   readonly resumeSessionId?: string;
   readonly profileEnv?: Readonly<Record<string, string>>;
   readonly mcpServers?: readonly McpServer[];
+  /** The provider's saved settings as they apply to this machine. */
+  readonly agentSettings?: Record<string, boolean | string>;
 }
 
 /** Send a user prompt to an existing session. */
@@ -115,6 +121,8 @@ const sidecarPromptConfigSchema = threadConfigSchema
     effort: true,
     contextSize: true,
     fast: true,
+    thinking: true,
+    workflows: true,
     mode: true,
     approvalPolicy: true,
     approvalsReviewer: true,
@@ -128,6 +136,8 @@ export type SidecarPromptConfig = Pick<
   | "effort"
   | "contextSize"
   | "fast"
+  | "thinking"
+  | "workflows"
   | "mode"
   | "approvalPolicy"
   | "approvalsReviewer"
@@ -191,6 +201,15 @@ export interface SidecarRestoreRevertAnchorRequest {
   readonly anchor: unknown;
 }
 
+/** Run one of the provider's session actions. */
+export interface SidecarInvokeSessionActionRequest {
+  readonly type: "invoke_session_action";
+  readonly rpcId: string;
+  readonly sessionId: string;
+  readonly actionId: string;
+  readonly payload: unknown;
+}
+
 /** Ask the sidecar to exit after it settles its sessions. */
 export interface SidecarShutdownRequest {
   readonly type: "shutdown";
@@ -208,6 +227,7 @@ export type SidecarRequest =
   | SidecarRollbackRequest
   | SidecarCreateRevertAnchorRequest
   | SidecarRestoreRevertAnchorRequest
+  | SidecarInvokeSessionActionRequest
   | SidecarShutdownRequest;
 
 /** First frame after the sidecar is ready to serve sessions. */
@@ -248,6 +268,8 @@ export interface SidecarSessionStatusEvent {
   readonly status: string;
   readonly attention?: string;
   readonly providerSessionId?: string;
+  /** Present when the session's own command inventory changed. */
+  readonly slashCommands?: readonly AgentSlashCommand[];
 }
 
 /** Correlated response to an interactive or control RPC request. */
@@ -336,6 +358,8 @@ export interface SidecarSessionDriver {
   createRevertAnchor?(request: SidecarCreateRevertAnchorRequest): unknown | Promise<unknown>;
   /** Restore conversation state to a previously captured revert anchor. */
   restoreRevertAnchor?(request: SidecarRestoreRevertAnchorRequest): unknown | Promise<unknown>;
+  /** Run a provider session action and resolve with its result. */
+  invokeSessionAction?(request: SidecarInvokeSessionActionRequest): unknown | Promise<unknown>;
   /** Release every session before the process exits. */
   shutdown?(): void | Promise<void>;
 }
@@ -469,6 +493,10 @@ export function isScopedWslMcpServer(server: McpServer, relayPath: string | unde
     isPrivateMcpLaunchFile(transport.args[1])
   );
 }
+
+const sidecarAgentSettingsSchema = z
+  .record(z.string(), z.union([z.boolean(), z.string()]))
+  .optional();
 
 function requiredString(frame: FrameRecord, key: string): string | undefined {
   const value = frame[key];
@@ -741,6 +769,11 @@ export async function runSidecarLoop(
       );
       return;
     }
+    const agentSettings = sidecarAgentSettingsSchema.safeParse(frame.agentSettings);
+    if (!agentSettings.success) {
+      failInvalidFrame(frame, "start_session agent settings are invalid");
+      return;
+    }
     if (sessions.has(sessionId) || endingSessions.has(sessionId)) {
       emitError({
         sessionId,
@@ -772,6 +805,7 @@ export async function runSidecarLoop(
       ...(resumeSessionId.value !== undefined ? { resumeSessionId: resumeSessionId.value } : {}),
       ...(profileEnv !== undefined ? { profileEnv: profileEnv as Record<string, string> } : {}),
       ...(mcpServers.length > 0 ? { mcpServers } : {}),
+      ...(agentSettings.data ? { agentSettings: agentSettings.data } : {}),
     };
     const session: LiveSession = {
       sessionId,
@@ -795,12 +829,16 @@ export async function runSidecarLoop(
         if (sessions.get(sessionId) !== session) return;
         sessions.delete(sessionId);
         session.activeTurn = null;
+        const { profileEnv: launchEnv, mcpServers: launchServers } = request;
         emitError({
           sessionId,
           code: "session_start_failed",
           message:
-            request.mcpServers?.length || request.profileEnv !== undefined
-              ? "Sidecar provider session failed to start."
+            launchEnv !== undefined || launchServers?.length
+              ? redactDiagnosticText(
+                  errorMessage(error),
+                  diagnosticSecrets(launchEnv, launchServers),
+                )
               : errorMessage(error),
           fatal: false,
         });
@@ -1211,6 +1249,32 @@ export async function runSidecarLoop(
     });
   };
 
+  const handleInvokeSessionAction = (frame: FrameRecord): void => {
+    const actionId = requiredString(frame, "actionId");
+    if (!actionId || !isRecord(frame.payload)) {
+      const rpcId = requiredString(frame, "rpcId");
+      failInvalidFrame(frame, "invoke_session_action requires actionId and a payload object");
+      if (rpcId) {
+        emitRpcResult(rpcId, requiredString(frame, "sessionId") ?? undefined, false, {
+          error: "invoke_session_action requires actionId and a payload object",
+        });
+      }
+      return;
+    }
+    runSessionRpc(frame, "invoke_session_action", async (_session, sessionId) => {
+      if (!driver.invokeSessionAction) {
+        throw new Error("Sidecar driver does not support invoke_session_action");
+      }
+      return driver.invokeSessionAction({
+        type: "invoke_session_action",
+        rpcId: String(frame.rpcId),
+        sessionId,
+        actionId,
+        payload: frame.payload,
+      });
+    });
+  };
+
   const handleFrame = (line: string): void => {
     let parsed: unknown;
     try {
@@ -1262,6 +1326,9 @@ export async function runSidecarLoop(
         return;
       case "restore_revert_anchor":
         handleRestoreRevertAnchor(parsed);
+        return;
+      case "invoke_session_action":
+        handleInvokeSessionAction(parsed);
         return;
       case "shutdown":
         stopReason = "shutdown";

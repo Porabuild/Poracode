@@ -106,6 +106,40 @@ fn partial_frame_cannot_extend_registration_deadline() {
 }
 
 #[test]
+fn a_stopped_pump_leaves_the_socket_for_the_close_frame() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let socket = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+    let (mut peer, _) = listener.accept().expect("accept");
+    peer.set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("timeout");
+    let writer = Arc::new(Mutex::new(RelayTransport::Plain(
+        socket.try_clone_private().expect("clone"),
+    )));
+    let dispatch = RequestDispatch {
+        handler: Arc::new(|_, _| RelayResponse::default()),
+        stream_handler: None,
+        streaming: false,
+        requests: http_stream::Requests::default(),
+    };
+
+    // `close` asked for the stop and has not written its Close frame yet.
+    pump_control_link(
+        &mut FrameReader::new(RelayTransport::Plain(socket)),
+        &writer,
+        &dispatch,
+        &AtomicBool::new(true),
+        &AtomicBool::new(true),
+        None,
+        CONTROL_HEARTBEAT,
+    );
+
+    send_close(&writer, CLOSE_NORMAL, "client closed");
+    let mut frame = [0u8; 2];
+    peer.read_exact(&mut frame).expect("close frame");
+    assert_eq!(frame[0], 0x80 | OP_CLOSE);
+}
+
+#[test]
 fn close_interrupts_a_saturated_writer() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
     let socket = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");

@@ -55,23 +55,34 @@ use crate::scrollback::{
 };
 
 mod activity;
+pub(crate) mod child_launch;
+pub(crate) mod child_mcp;
 mod controlled;
+mod delegated;
+mod failed_start;
 mod follow_ups;
 mod hook_launch;
+mod inherited_history;
 mod input;
+mod instance_launch;
 mod launch;
 mod launch_instructions;
 mod launch_mcp;
 mod launch_profile;
+pub(crate) use launch_profile::managed_profile_home;
+mod profile_resolve;
 mod provider_sink;
 mod retire;
 mod skill_prompts;
+mod state_order;
 mod stop;
 mod subagent_routing;
 mod terminal_io;
 mod terminal_session_ref;
 mod terminal_state;
 mod terminal_status;
+mod terminal_term;
+mod thread_started;
 mod turn_prep;
 mod user_message;
 mod voice;
@@ -86,6 +97,7 @@ use subagent_routing::*;
 use terminal_session_ref::*;
 use terminal_state::*;
 use terminal_status::*;
+use user_message::*;
 use voice::*;
 
 /// All 35 thread-session supervisor IPC procedure names handled by [`ThreadSessionService`].
@@ -287,6 +299,8 @@ struct LiveThreadSession {
     app_controls_access: Option<AppControlsSessionAccess>,
     crossagent_access: Option<CrossagentSessionAccess>,
     browser_access: Vec<(&'static str, super::browser_mcp::BrowserAccess)>,
+    /// Held so the saved servers' loopback routes last as long as the session.
+    app_routes: Option<super::mcp::AppRouteLease>,
     disabled_built_in_mcp_servers: Vec<String>,
     disabled_built_in_mcp_tools: HashMap<String, Vec<String>>,
     wsl_launch: bool,
@@ -299,6 +313,9 @@ struct LiveThreadSession {
     skill_location: Value,
     active_turn_id: Option<String>,
     last_completed_event_turn_id: Option<String>,
+    /// Transcript rows the agent started and has not finished, by item id and
+    /// type.
+    open_items: BTreeMap<String, String>,
     pending_steer: Option<PendingSteerSlot>,
     interrupting: Option<stop::PendingInterrupt>,
     /// The turn the user stopped, until the provider reports that it ended.
@@ -338,14 +355,26 @@ impl LiveThreadSession {
         self.browser_access
             .retain(|(flag, _)| config[*flag] == true && !environment_changed);
         self.config = config.clone();
+        self.cap_children();
+    }
+
+    /// Children never keep more than the thread now has.
+    fn cap_children(&self) {
+        if let Some(grant) = &self.crossagent_access
+            && self.presentation_mode == PresentationMode::Gui
+        {
+            grant.cap_children(
+                &self.thread_id,
+                super::providers::child_access::access(&self.provider_id, &self.config),
+            );
+        }
     }
 
     fn cross_host_thread_reads_available(&self) -> bool {
-        self.app_controls_access.is_some()
-            && !self
-                .disabled_built_in_mcp_tools
-                .get("app-controls")
-                .is_some_and(|tools| tools.iter().any(|t| t == "read_thread"))
+        offers_read_thread(
+            self.app_controls_access.is_some(),
+            &self.disabled_built_in_mcp_tools,
+        )
     }
 
     fn snapshot_json(&self) -> Value {
@@ -436,7 +465,18 @@ impl LiveThreadSession {
             json!(self.thread_status_source),
         );
         obj.insert("updatedAt".to_owned(), json!(now_iso()));
+        obj.insert(state_order::SEQUENCE.to_owned(), state_order::next());
         Value::Object(obj)
+    }
+
+    /// Whether closing the host now ends a turn that nobody asked to stop. Such
+    /// a turn can be picked up again after the restart.
+    fn turn_cut_off(&self) -> bool {
+        self.interrupting.is_none()
+            && (matches!(
+                self.status,
+                ThreadStatus::Working | ThreadStatus::NeedsApproval | ThreadStatus::NeedsReply
+            ) || self.attention == ThreadAttention::Working)
     }
 
     fn provider_session_id(&self) -> Option<&str> {
@@ -470,6 +510,8 @@ struct SessionsState {
     last_turn_model: HashMap<String, String>,
     /// The id a client already gave the divider it painted for a model switch.
     model_switch_items: HashMap<String, String>,
+    /// The newest message of each thread.
+    user_messages: HashMap<String, UserMessageState>,
     /// Replaces the default wait for an interrupt to be confirmed.
     interrupt_deadline: Option<Duration>,
 }
@@ -524,6 +566,8 @@ pub struct ThreadSessionService {
 pub(crate) enum ThreadCommandError {
     MissingSession(String),
     LaunchFailed(String),
+    /// A launch mentioning a thread its agent could not read; nothing ran.
+    ReadUnavailable,
     Other(String),
 }
 
@@ -531,6 +575,7 @@ impl ThreadCommandError {
     pub(crate) fn into_message(self) -> String {
         match self {
             Self::MissingSession(msg) | Self::LaunchFailed(msg) | Self::Other(msg) => msg,
+            Self::ReadUnavailable => turn_prep::MENTION_TOOLS_UNAVAILABLE.to_owned(),
         }
     }
 }
@@ -539,6 +584,13 @@ impl From<String> for ThreadCommandError {
     fn from(message: String) -> Self {
         Self::Other(message)
     }
+}
+
+fn offers_read_thread(app_controls: bool, disabled: &HashMap<String, Vec<String>>) -> bool {
+    app_controls
+        && !disabled
+            .get("app-controls")
+            .is_some_and(|tools| tools.iter().any(|tool| tool == "read_thread"))
 }
 
 struct AgentStartGuard<'a>(&'a ThreadSessionInner, String);
@@ -565,6 +617,8 @@ struct ThreadSessionInner {
     hook_coordinator: Arc<HookCoordinator>,
     // Acquire before state when routing a provider event. Release state before DB I/O.
     runtime_routing: Mutex<()>,
+    /// Threads already counted as new in this process.
+    started_threads: Mutex<HashSet<String>>,
     runtime: Arc<runtime_events::RuntimePublisher>,
     backend: Arc<dyn ProviderBackend>,
     mcp: Mutex<Option<Arc<super::mcp::McpService>>>,
@@ -572,9 +626,13 @@ struct ThreadSessionInner {
     app_controls: Mutex<Option<Arc<AppControlsMcpServer>>>,
     /// Where the packaged helpers, including the hook forwarder, are installed.
     helpers_dir: Mutex<Option<PathBuf>>,
+    /// Stands in for the user's home when hook files are read.
+    #[cfg(test)]
+    hook_home: Mutex<Option<PathBuf>>,
     computer_use: Mutex<Option<Arc<ComputerUseService>>>,
     extra_env: Mutex<BTreeMap<String, String>>,
     state: Mutex<SessionsState>,
+    published_states: Mutex<state_order::Published>,
     agent_started: std::sync::Condvar,
     disposed: AtomicBool,
 }
@@ -712,6 +770,7 @@ impl ThreadSessionService {
     ) -> Self {
         let inner = Arc::new(ThreadSessionInner {
             runtime_routing: Mutex::new(()),
+            started_threads: Mutex::new(HashSet::new()),
             runtime: runtime_events::RuntimePublisher::new(db.clone(), events.clone()),
             secrets: crate::secret_keyring::SecretKeyring::for_root(&base_dir),
             base_dir,
@@ -725,10 +784,13 @@ impl ThreadSessionService {
             mcp: Mutex::new(None),
             plugins: OnceLock::new(),
             app_controls: Mutex::new(None),
-            helpers_dir: Mutex::new(hook_launch::installed_helpers_dir()),
+            helpers_dir: Mutex::new(super::hook_plugins::installed_helpers_dir()),
+            #[cfg(test)]
+            hook_home: Mutex::default(),
             computer_use: Mutex::new(None),
             extra_env: Mutex::new(BTreeMap::new()),
             state: Mutex::new(SessionsState::default()),
+            published_states: Mutex::default(),
             agent_started: std::sync::Condvar::new(),
             disposed: AtomicBool::new(false),
         });
@@ -747,35 +809,6 @@ impl ThreadSessionService {
     pub(super) fn set_app_controls(&self, server: Arc<AppControlsMcpServer>) {
         self.receive_hooks_from(&server);
         *lock_unpoisoned(&self.inner.app_controls) = Some(server);
-    }
-
-    pub(super) fn crossagent_parent(
-        &self,
-        thread_id: &str,
-        grant_id: &str,
-    ) -> Option<(Option<super::subagent_runs::SubagentParentPolicy>, String)> {
-        let state = lock_unpoisoned(&self.inner.state);
-        let session = state.sessions.get(thread_id)?;
-        let grant = session.crossagent_access.as_ref()?;
-        if grant.is_revoked()
-            || grant.grant_id() != grant_id
-            || session.active_turn_id.is_none()
-            || session.persistence_failed
-            || (session.wsl_launch && session.wsl_distro.is_none())
-            || session.config["crossagentMcp"] != true
-        {
-            return None;
-        }
-        let policy = super::subagent_runs::SubagentParentPolicy::from_config(
-            &session.config,
-            grant.revocation(),
-        )
-        .and_then(|policy| match session.wsl_distro.as_deref() {
-            Some(distro) => policy.with_wsl(distro),
-            None => Ok(policy),
-        })
-        .ok();
-        Some((policy, session.cwd.clone()))
     }
 
     pub(super) fn set_plugins(&self, service: Arc<super::skills_plugins::SkillsPluginsService>) {
@@ -821,14 +854,13 @@ impl ThreadSessionService {
         }
         match method {
             "getThreadSnapshots" => Ok(self.get_thread_snapshots()),
-            "startThread" | "sendThreadInput" => self
+            "startThread" | "sendThreadInput" | "ensureThreadRunning" => self
                 .dispatch_thread_command(method, payload)
                 .map_err(ThreadCommandError::into_message),
             "controlThreadExecution" => self.control_thread_execution(payload),
             "reserveThreadExecution" => self.reserve_thread_execution(payload),
             "controlledThreadRequest" => self.controlled_thread_request(payload),
             "appThreadRequests" => self.app_thread_requests(payload),
-            "ensureThreadRunning" => self.ensure_thread_running(payload),
             "interruptThread" => self.interrupt_thread(payload).map(|()| Value::Null),
             "controlThreadGoal" => self.control_thread_goal(payload).map(|()| Value::Null),
             "listThreadSessionActions" => self.list_thread_session_actions(payload),
@@ -841,11 +873,15 @@ impl ThreadSessionService {
             "createRevertAnchor" => self.create_revert_anchor(payload),
             "restoreToRevertAnchor" => self.restore_to_revert_anchor(payload).map(|()| Value::Null),
             "setPendingSteer" => self
-                .with_activity(payload, || self.set_pending_steer(payload))
+                .with_mention_grant(payload, || {
+                    self.with_activity(payload, || self.set_pending_steer(payload))
+                })
                 .map(|()| Value::Null),
             "clearPendingSteer" => self.clear_pending_steer(payload).map(|()| Value::Null),
             "queueThreadFollowUp" => self
-                .with_activity(payload, || self.queue_thread_follow_up(payload))
+                .with_mention_grant(payload, || {
+                    self.with_activity(payload, || self.queue_thread_follow_up(payload))
+                })
                 .map(|()| Value::Null),
             "removeQueuedThreadFollowUp" => self
                 .remove_queued_thread_follow_up(payload)
@@ -854,7 +890,7 @@ impl ThreadSessionService {
                 .reorder_queued_thread_follow_up(payload)
                 .map(|()| Value::Null),
             "editQueuedThreadFollowUp" => self
-                .edit_queued_thread_follow_up(payload)
+                .with_mention_grant(payload, || self.edit_queued_thread_follow_up(payload))
                 .map(|()| Value::Null),
             "steerQueuedThreadFollowUp" => self
                 .steer_queued_thread_follow_up(payload)
@@ -1087,9 +1123,13 @@ impl ThreadSessionService {
                     if let Some(prev_sid) = session.provider_session_id().map(str::to_owned) {
                         guard.index_session_ref(&tid, Some(&prev_sid), None);
                     }
+                    let cut_off = session.turn_cut_off();
                     session.status = ThreadStatus::Inactive;
                     session.attention = ThreadAttention::None;
-                    let event = session.thread_state_event(true);
+                    let mut event = session.thread_state_event(true);
+                    if cut_off {
+                        event["interruptedTurn"] = json!("restart");
+                    }
                     let structured = session.structured_handle.take();
                     let pty = session.terminal.take().and_then(|mut t| t.handle.take());
                     out.push(DrainedSession {
@@ -1479,6 +1519,11 @@ impl ThreadSessionInner {
         if let Some(thread_id) = event.get("threadId").and_then(Value::as_str) {
             self.runtime.flush(thread_id);
         }
+        // Held until the event is out: the saved and the announced order match.
+        let mut published = lock_unpoisoned(&self.published_states);
+        let Some(event) = published.admit(event) else {
+            return;
+        };
         if let Some(cu) = lock_unpoisoned(&self.computer_use).clone()
             && let Some(thread_id) = event
                 .get("threadId")
@@ -1492,10 +1537,10 @@ impl ThreadSessionInner {
             }
             cu.set_thread_turn_active(thread_id, active);
         }
-        if self.db.persist_thread_state_event(event).is_err() {
+        if self.db.persist_thread_state_event(&event).is_err() {
             eprintln!("thread state persistence failed; durable state may be stale");
         }
-        self.events.publish(event.clone());
+        self.events.publish(event);
     }
 
     fn emit_runtime_event(&self, thread_id: &str, event: Value) {

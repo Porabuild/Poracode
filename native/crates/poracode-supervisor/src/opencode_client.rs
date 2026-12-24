@@ -284,20 +284,71 @@ impl OpenCodeClient {
         Ok(())
     }
 
+    /// Whether the server has finished activating its plugins, which it
+    /// reports by listing them.
+    pub fn plugins_ready(&self, directory: &str) -> Result<bool, OpenCodeClientError> {
+        let path = format!(
+            "/api/plugin?location%5Bdirectory%5D={}",
+            encode_path_segment(directory)
+        );
+        let response = self.request_json("GET", &path, None)?;
+        Ok(response
+            .as_ref()
+            .and_then(|value| value["data"].as_array())
+            .is_some_and(|plugins| !plugins.is_empty()))
+    }
+
+    /// Answer one prompt without a tool loop (`POST /api/session/{id}/generate`).
+    pub fn generate(&self, session_id: &str, prompt: &str) -> Result<String, OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        let path = format!("/api/session/{}/generate", encode_path_segment(session_id));
+        let response = self.request_json("POST", &path, Some(&json!({ "prompt": prompt })))?;
+        response
+            .as_ref()
+            .and_then(|value| value["data"]["text"].as_str())
+            .map(str::to_owned)
+            .ok_or_else(|| invalid("generate response has no text"))
+    }
+
+    /// Remove a session and its history (`DELETE /api/session/{id}`).
+    pub fn delete_session(&self, session_id: &str) -> Result<(), OpenCodeClientError> {
+        if session_id.trim().is_empty() {
+            return Err(invalid("session id must not be empty"));
+        }
+        let path = format!("/api/session/{}", encode_path_segment(session_id));
+        self.request_json("DELETE", &path, None)?;
+        Ok(())
+    }
+
     /// Send one prompt to a session.
     pub fn send_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
-        self.post_prompt(session_id, text, false)
+        self.post_prompt(session_id, text, &[], false)
     }
 
     /// Steer the active execution through the V2 prompt endpoint.
     pub fn steer_prompt(&self, session_id: &str, text: &str) -> Result<(), OpenCodeClientError> {
-        self.post_prompt(session_id, text, true)
+        self.post_prompt(session_id, text, &[], true)
+    }
+
+    /// Send or steer a prompt with `files`, `{uri, name}` references the
+    /// server reads itself.
+    pub fn send_prompt_with_files(
+        &self,
+        session_id: &str,
+        text: &str,
+        files: &[Value],
+        steer: bool,
+    ) -> Result<(), OpenCodeClientError> {
+        self.post_prompt(session_id, text, files, steer)
     }
 
     fn post_prompt(
         &self,
         session_id: &str,
         text: &str,
+        files: &[Value],
         steer: bool,
     ) -> Result<(), OpenCodeClientError> {
         if session_id.trim().is_empty() {
@@ -308,6 +359,9 @@ impl OpenCodeClient {
         }
         let path = format!("/api/session/{}/prompt", encode_path_segment(session_id));
         let mut body = json!({ "text": text });
+        if !files.is_empty() {
+            body["files"] = json!(files);
+        }
         if steer {
             body["delivery"] = json!("steer");
         }
@@ -1371,6 +1425,27 @@ mod tests {
         let client = OpenCodeClient::new(address);
 
         client.send_prompt("ses_abc", "Hello").expect("send prompt");
+    }
+
+    #[test]
+    fn a_prompt_carries_its_file_references() {
+        let address = serve_once(|mut stream| {
+            let (_, _, body) = read_request(&mut stream);
+            let body: Value = serde_json::from_slice(&body).expect("request JSON");
+            assert_eq!(
+                body,
+                json!({ "text": "Look", "files": [{"uri":"file:///a.png", "name":"a.png"}] })
+            );
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("204 response");
+            stream.flush().expect("flush response");
+        });
+        let files = [json!({"uri":"file:///a.png", "name":"a.png"})];
+
+        OpenCodeClient::new(address)
+            .send_prompt_with_files("ses_abc", "Look", &files, false)
+            .expect("send prompt");
     }
 
     #[test]

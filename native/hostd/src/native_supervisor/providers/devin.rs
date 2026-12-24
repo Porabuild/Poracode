@@ -1,5 +1,6 @@
 //! Devin sessions.
 
+use super::super::lsp::diagnostics::Snapshot;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -166,6 +167,7 @@ pub(super) fn configure_devin_session<R: Read, W: Write>(
 pub(super) fn open_devin_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
+    diagnostics: Option<super::super::lsp::diagnostics::Source>,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
     let user_mcp = acp_user_mcp_servers(&config.user_mcp_servers)?;
@@ -184,6 +186,30 @@ pub(super) fn open_devin_session(
     let writer_for_handle = writer.clone();
 
     let mut client = DevinClient::new(reader, writer);
+    let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
+    let terminals = AcpTerminalRegistry::new(Arc::clone(execd), &config.cwd, config.wsl.clone());
+    let call_args = super::acp_permissions::ReportedArgs::default();
+    // Bound to the launch's project: an agent asks about its own checkout only.
+    let diagnostics = diagnostics.map(|source| {
+        let location = config.extra["projectLocation"].clone();
+        move || source(&location)
+    });
+    if diagnostics.is_some() {
+        client.set_capability_meta(devin_diagnostics::capability_meta());
+    }
+    let handler = HostAcpHandler {
+        services: AcpClientCapabilities::all(),
+        broker: Arc::clone(&broker),
+        terminals: Arc::clone(&terminals),
+        auto_approve: false,
+        agent_dirs: &[],
+        call_args: Arc::clone(&call_args),
+        normalize_request: None,
+        normalize_call: None,
+        reply_watch: None,
+        extension: None,
+    };
+    client.set_request_handler(agent_requests(handler, diagnostics));
     let init = client
         .initialize(&config.client_name, &config.client_version)
         .map_err(|err| {
@@ -236,6 +262,7 @@ pub(super) fn open_devin_session(
 
     sink.on_session_ref(&session.session_id);
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
+    mapper.acp_call_args = call_args;
     mapper.emit_session_started(sink.as_ref());
     mcp_delivery::warn_undelivered(
         sink.as_ref(),
@@ -257,6 +284,18 @@ pub(super) fn open_devin_session(
         Arc::clone(&cancel_requested),
     );
     let worker_cancelled = Arc::clone(&cancel_requested);
+    let worker_broker = Arc::clone(&broker);
+    let pipe_core = Arc::clone(&writer_for_handle.core);
+    let pipe_pending = install_pipe_wake(&pipe_core, tx.clone());
+    let pipe_tx = tx.clone();
+    let mut view = devin_view::DevinView::new(
+        &session.session_id,
+        mapper,
+        Arc::clone(&sink),
+        terminals,
+        Arc::clone(&dispatch_gate),
+        Arc::clone(&cancel_requested),
+    );
     let worker_sink = Arc::clone(&sink);
     let worker_thread_id = config.thread_id.clone();
     let worker_sid = session.session_id.clone();
@@ -271,6 +310,7 @@ pub(super) fn open_devin_session(
         .unwrap_or_default();
     let prompt_cwd = config.cwd.clone();
     let prompt_wsl = config.wsl.clone();
+    let steer_keeps_message = steering.is_some_and(|profile| profile.replies_in_new_message);
     let steer_fn = steering.map(|profile| {
         let (cwd, wsl, caps) = (
             prompt_cwd.clone(),
@@ -289,7 +329,26 @@ pub(super) fn open_devin_session(
         .name(format!("provider-devin-{}", config.thread_id))
         .spawn(move || {
             let mut exit_reason: Option<String> = None;
-            while let Ok(cmd) = rx.recv() {
+            loop {
+                if client.has_buffered_input() || pipe_has_data(&pipe_core) {
+                    wake_pipe_worker(&pipe_tx, &pipe_pending);
+                }
+                let cmd = match view.activity.quiet_at {
+                    Some(at) => {
+                        match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                            Ok(cmd) => cmd,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                view.quiet();
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    None => match rx.recv() {
+                        Ok(cmd) => cmd,
+                        Err(_) => break,
+                    },
+                };
                 match cmd {
                     WorkerCommand::Prompt {
                         turn_id,
@@ -298,7 +357,21 @@ pub(super) fn open_devin_session(
                         turn_config,
                         ..
                     } => {
-                        mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        // What the agent already said belongs before this turn.
+                        for _ in 0..1024 {
+                            if !(client.has_buffered_input() || pipe_has_data(&pipe_core)) {
+                                break;
+                            }
+                            // A lost agent is reported by the prompt below.
+                            if !matches!(view.pump(&mut client), Ok(true)) {
+                                break;
+                            }
+                        }
+                        view.end_self_started("completed");
+                        view.activity.muted = false;
+                        view.shape.turn_started();
+                        view.mapper
+                            .emit_turn_started(worker_sink.as_ref(), &turn_id);
                         if let Some(turn_config) = turn_config.as_deref()
                             && let Err(err) = configure_devin_session(
                                 &mut client,
@@ -313,15 +386,11 @@ pub(super) fn open_devin_session(
                             )
                         {
                             if !lock_unpoisoned(&worker_gate).queued.remove(&turn_id) {
-                                mapper.emit_turn_completed(
-                                    worker_sink.as_ref(),
-                                    &turn_id,
-                                    "cancelled",
-                                );
+                                view.complete_turn(&turn_id, "cancelled");
                                 continue;
                             }
-                            mapper.emit_error(worker_sink.as_ref(), &err);
-                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
+                            view.mapper.emit_error(worker_sink.as_ref(), &err);
+                            view.complete_turn(&turn_id, "failed");
                             continue;
                         }
                         if let Some(selected) =
@@ -341,54 +410,21 @@ pub(super) fn open_devin_session(
                         let mut gate = lock_unpoisoned(&worker_gate);
                         if !gate.begin(&turn_id, &worker_cancelled) {
                             drop(gate);
-                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "cancelled");
+                            view.complete_turn(&turn_id, "cancelled");
+                            continue;
+                        }
+                        // A Stop left permission requests refused.
+                        if !worker_broker.resume() {
+                            gate.running = None;
+                            drop(gate);
+                            view.complete_turn(&turn_id, "cancelled");
                             continue;
                         }
                         let mut dispatch = Some(gate);
                         let mut saw_error = false;
-                        let mut on_event = |event: &DevinEvent| match event {
-                            DevinEvent::TextDelta { text, .. } => {
-                                mapper.emit_text_delta(worker_sink.as_ref(), text);
-                            }
-                            DevinEvent::ReasoningDelta { text, .. } => {
-                                mapper.emit_reasoning_delta(worker_sink.as_ref(), text);
-                            }
-                            DevinEvent::ToolCall(tc) => {
-                                let status = match (tc.phase, tc.status.as_deref()) {
-                                    (_, Some("completed")) => "success",
-                                    (_, Some("failed" | "cancelled")) => "error",
-                                    (
-                                        DevinToolCallPhase::Started | DevinToolCallPhase::Updated,
-                                        _,
-                                    ) => "running",
-                                };
-                                let name = match tc.title.as_deref() {
-                                    Some(title) => title,
-                                    None if mapper.open_tools.contains_key(&tc.tool_call_id) => "",
-                                    None => tc.kind.as_deref().unwrap_or(""),
-                                };
-                                mapper.emit_tool_call(
-                                    worker_sink.as_ref(),
-                                    &tc.tool_call_id,
-                                    name,
-                                    status,
-                                    tc.raw_input.clone(),
-                                    tc.content_text.as_ref().map(|t| json!(t)),
-                                );
-                            }
-                            DevinEvent::Error(err) => {
-                                saw_error = true;
-                                mapper.emit_error(worker_sink.as_ref(), &err.message);
-                            }
-                            DevinEvent::SessionUpdate { kind, raw } if kind == "usage_update" => {
-                                if let Some(event) = acp_usage::context(&worker_thread_id, raw) {
-                                    worker_sink.on_runtime_event(event);
-                                }
-                            }
-                            DevinEvent::TurnCompleted(_)
-                            | DevinEvent::ServerRequest { .. }
-                            | DevinEvent::SessionUpdate { .. }
-                            | DevinEvent::Notification { .. } => {}
+                        let mut on_event = |event: &DevinEvent| {
+                            saw_error |= matches!(event, DevinEvent::Error(_));
+                            view.show(event);
                         };
                         let result = client.send_prompt_content(
                             &worker_sid,
@@ -454,17 +490,14 @@ pub(super) fn open_devin_session(
                                         }
                                     }
                                 };
-                                mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, state);
+                                view.complete_turn(&turn_id, state);
                             }
                             Err(err) => {
                                 if !saw_error {
-                                    mapper.emit_error(worker_sink.as_ref(), &err.to_string());
+                                    view.mapper
+                                        .emit_error(worker_sink.as_ref(), &err.to_string());
                                 }
-                                mapper.emit_turn_completed(
-                                    worker_sink.as_ref(),
-                                    &turn_id,
-                                    "failed",
-                                );
+                                view.complete_turn(&turn_id, "failed");
                                 if matches!(err, DevinClientError::Io(_) | DevinClientError::Closed)
                                 {
                                     exit_reason = Some(err.to_string());
@@ -476,13 +509,39 @@ pub(super) fn open_devin_session(
                     WorkerCommand::Rollback { reply, .. } => {
                         let _ = reply.send(Err("Devin rollback is unsupported.".to_owned()));
                     }
-                    WorkerCommand::PipeReady => {}
+                    WorkerCommand::PipeReady => {
+                        pipe_pending.store(false, Ordering::Release);
+                        if worker_cancelled.load(Ordering::Acquire)
+                            && lock_unpoisoned(&worker_gate).self_started.is_some()
+                        {
+                            view.end_self_started("cancelled");
+                        }
+                        if !client.has_buffered_input() && !pipe_has_data(&pipe_core) {
+                            continue;
+                        }
+                        match view.pump(&mut client) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                exit_reason = Some(DevinClientError::Closed.to_string());
+                                break;
+                            }
+                            Err(error @ DevinClientError::Io(_)) => {
+                                exit_reason = Some(error.to_string());
+                                break;
+                            }
+                            // One bad message does not end the session.
+                            Err(error) => {
+                                eprintln!("[devin] ignored a message between turns: {error}")
+                            }
+                        }
+                    }
                     WorkerCommand::HydrateGoal { .. } | WorkerCommand::Close => {
                         let _ = client.close_session(&worker_sid);
                         break;
                     }
                 }
             }
+            view.close();
             emit_session_exited_once(
                 &worker_exited,
                 worker_sink.as_ref(),
@@ -503,7 +562,7 @@ pub(super) fn open_devin_session(
         lane: RuntimeLane::DevinAcp,
         tx: Mutex::new(Some(tx)),
         worker: Mutex::new(Some(worker)),
-        broker: PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink)),
+        broker,
         pipe_writer: writer_for_handle,
         cancel_fn: Box::new(|writer, session_id, _| {
             let Some(sid) = session_id else {
@@ -518,7 +577,9 @@ pub(super) fn open_devin_session(
             writer.write_line(&line)
         }),
         steer_fn,
+        steer_keeps_message,
         rollback_fn: None,
+        create_anchor_fn: None,
         restore_anchor_fn: None,
         goal_fn: None,
         voice: None,
@@ -533,9 +594,302 @@ pub(super) fn open_devin_session(
     }))
 }
 
+/// What one event shows in the chat, with Devin's own fields read.
+pub(super) fn transcript_update(
+    shape: &mut devin_acp_shape::Shape,
+    session_id: &str,
+    event: &DevinEvent,
+) -> Option<SessionUpdate> {
+    let mut update = shared_update(session_id, event)?;
+    shape.update(&mut update).then_some(update)
+}
+
+/// Replies, tool calls and plans are standard ACP updates, so they become rows
+/// the same way as for other ACP sessions.
+fn shared_update(session_id: &str, event: &DevinEvent) -> Option<SessionUpdate> {
+    let block = |text: &str| ContentBlock::Text {
+        text: text.to_owned(),
+    };
+    let (kind, payload) = match event {
+        DevinEvent::TextDelta { text, raw } => (
+            SessionUpdateKind::AgentMessageChunk(block(text)),
+            raw.clone(),
+        ),
+        DevinEvent::ReasoningDelta { text, raw } => (
+            SessionUpdateKind::AgentThoughtChunk(block(text)),
+            raw.clone(),
+        ),
+        DevinEvent::ToolCall(call) => {
+            let tool_call_id = call.tool_call_id.clone();
+            let kind = match call.phase {
+                DevinToolCallPhase::Started => SessionUpdateKind::ToolCall { tool_call_id },
+                DevinToolCallPhase::Updated => SessionUpdateKind::ToolCallUpdate { tool_call_id },
+            };
+            let mut payload = call.raw.clone();
+            // Input streams in after the call opens; an empty one must not
+            // replace what the row already shows.
+            if call.raw_input.is_none()
+                && let Some(payload) = payload.as_object_mut()
+            {
+                payload.remove("rawInput");
+            }
+            (kind, payload)
+        }
+        DevinEvent::SessionUpdate { kind, raw } => {
+            (SessionUpdateKind::Other(kind.clone()), raw.clone())
+        }
+        _ => return None,
+    };
+    Some(SessionUpdate {
+        session_id: session_id.to_owned(),
+        kind,
+        payload,
+    })
+}
+
+/// The requests Devin makes of the host. It asks before it runs a tool in
+/// every mode but bypass, answered on the same card as for other ACP sessions,
+/// and pulls the editor's diagnostics when the host offers them.
+fn agent_requests(
+    mut handler: HostAcpHandler,
+    diagnostics: Option<impl Fn() -> Option<Snapshot> + Send + 'static>,
+) -> DevinRequestHandler {
+    Box::new(move |method, params| match method {
+        "session/request_permission" => handler.request_permission(params.clone()).ok().map(Ok),
+        devin_diagnostics::METHOD => {
+            devin_diagnostics::answer(params, diagnostics.as_ref().map(|read| || read()))
+        }
+        _ => None,
+    })
+}
+
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plans_and_edit_diffs_reach_the_chat() {
+        struct Events(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Events {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        // Read through the client, as a turn does.
+        let diff = json!([{"type":"diff", "path":"a.rs", "oldText":"a", "newText":"b"}]);
+        let updates = [
+            json!({"sessionUpdate":"plan", "entries":[{"content":"Fix it", "status":"in_progress"}]}),
+            json!({"sessionUpdate":"tool_call", "toolCallId":"edit", "title":"Edit a.rs",
+                "status":"completed", "content":diff}),
+        ];
+        let mut input = updates
+            .map(|update| {
+                json!({"jsonrpc":"2.0", "method":"session/update",
+                    "params":{"sessionId":"session", "update":update}})
+                .to_string()
+            })
+            .join("\n");
+        input.push_str(
+            "\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n",
+        );
+        let state = tempfile::tempdir().expect("fixture");
+        let execd = ExecdClient::new(
+            super::super::super::execd_client::ExecdClientConfig::direct_only(state.path()),
+        )
+        .expect("execd");
+        let terminals = AcpTerminalRegistry::new(Arc::new(execd), ".", None);
+        let sink = Events(Mutex::new(Vec::new()));
+        let mut mapper = CanonicalTurnMapper::new("thread");
+        DevinClient::new(std::io::Cursor::new(input), Vec::new())
+            .send_prompt("session", "go", &mut |event| {
+                if let Some(update) = shared_update("session", event) {
+                    map_acp_session_update(&update, &mut mapper, &sink, &terminals);
+                }
+            })
+            .expect("turn");
+        let events = lock_unpoisoned(&sink.0)
+            .iter()
+            .map(Value::to_string)
+            .collect::<String>();
+        assert!(events.contains("Fix it"), "{events}");
+        assert!(
+            events.contains(r#""editOldText":"a","editNewText":"b""#),
+            "{events}"
+        );
+    }
+
+    /// Updates of one prompt as Devin sends them: a goal, a sub-agent with a
+    /// call of its own, and a command that failed.
+    #[test]
+    fn goals_sub_agents_and_exit_codes_reach_the_chat() {
+        struct Events(Mutex<Vec<Value>>);
+        impl ProviderEventSink for Events {
+            fn on_runtime_event(&self, event: Value) {
+                lock_unpoisoned(&self.0).push(event);
+            }
+        }
+        let text = |text: &str| json!([{"type":"content", "content":{"type":"text", "text":text}}]);
+        let goal = |status: &str| {
+            json!({"sessionUpdate":"session_info_update", "_meta":{"cognition.ai/goal":
+                {"id":"0", "objective":"Ship it", "status":status, "turns":1}}})
+        };
+        let said = |message: &str, text: &str| {
+            json!({"sessionUpdate":"agent_message_chunk", "content":{"type":"text", "text":text},
+                "_meta":{"cognition.ai/streamingMessageId":message}})
+        };
+        let launch = json!({"cognition.ai/inferenceToolName":"run_subagent"});
+        let updates = [
+            goal("running"),
+            json!({"sessionUpdate":"tool_call", "toolCallId":"call", "title":"Ran explore subagent",
+                "rawInput":{"title":"Multiply", "task":"11 * 13", "profile":"subagent_explore",
+                    "is_background":true}, "_meta":launch}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"a0", "status":"in_progress",
+                "_meta":{"cognition.ai/subagent_started":{"agentId":"a0", "title":"Multiply",
+                    "task":"11 * 13", "profile":"Explore", "isBackground":true}}}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"call", "status":"completed",
+                "content":text("Started"), "_meta":launch}),
+            json!({"sessionUpdate":"tool_call", "toolCallId":"child", "title":"Read a.rs",
+                "kind":"read", "status":"completed", "rawInput":{"file_path":"a.rs"},
+                "_meta":{"cognition.ai/subagent_context":{"parentAgentId":"a0"}}}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"a0", "status":"completed",
+                "_meta":{"cognition.ai/subagent_completed":{"agentId":"a0", "success":true,
+                    "summary":"143"}}}),
+            json!({"sessionUpdate":"tool_call", "toolCallId":"exec", "title":"make",
+                "kind":"execute", "status":"completed", "content":text("Exited with code 2"),
+                "_meta":{"cognition.ai/inferenceToolName":"exec"}}),
+            goal("complete"),
+            said("m1", "One, "),
+            said("m1", "two."),
+            said("m2", "Stopped."),
+        ];
+        let mut input = updates
+            .map(|update| {
+                json!({"jsonrpc":"2.0", "method":"session/update",
+                    "params":{"sessionId":"session", "update":update}})
+                .to_string()
+            })
+            .join("\n");
+        input.push_str(
+            "\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n",
+        );
+        let state = tempfile::tempdir().expect("fixture");
+        let execd = ExecdClient::new(
+            super::super::super::execd_client::ExecdClientConfig::direct_only(state.path()),
+        )
+        .expect("execd");
+        let terminals = AcpTerminalRegistry::new(Arc::new(execd), ".", None);
+        let sink = Events(Mutex::new(Vec::new()));
+        let mut mapper = CanonicalTurnMapper::new("thread");
+        let mut shape = devin_acp_shape::Shape::default();
+        DevinClient::new(std::io::Cursor::new(input), Vec::new())
+            .send_prompt("session", "go", &mut |event| {
+                if let Some(update) = transcript_update(&mut shape, "session", event) {
+                    map_acp_session_update(&update, &mut mapper, &sink, &terminals);
+                }
+            })
+            .expect("turn");
+        let events = lock_unpoisoned(&sink.0).clone();
+        let of = |kind: &str| {
+            events
+                .iter()
+                .filter(|event| event["type"] == kind)
+                .collect::<Vec<_>>()
+        };
+        let started = of("item.started");
+        // The goal card, the sub-agent row, its call, the command and two
+        // messages.
+        assert_eq!(started.len(), 6, "{started:?}");
+        let written = |row: &Value| {
+            of("content.delta")
+                .into_iter()
+                .filter(|event| event["itemId"] == row["itemId"])
+                .filter_map(|event| event["delta"].as_str())
+                .collect::<String>()
+        };
+        assert_eq!(written(started[4]), "One, two.");
+        assert_eq!(written(started[5]), "Stopped.");
+        assert_eq!(started[0]["itemType"], "goal");
+        assert_eq!(started[0]["payload"]["objective"], "Ship it");
+        assert_eq!(started[1]["payload"]["name"], "Multiply");
+        assert_eq!(started[1]["payload"]["isSubAgent"], true);
+        // Devin names the profile properly once the agent starts.
+        assert!(
+            of("item.updated")
+                .iter()
+                .any(|event| event["payload"]["args"]["subagent_type"] == "Explore")
+        );
+        assert_eq!(started[2]["parentItemId"], started[1]["itemId"]);
+        let done: Vec<_> = of("item.completed")
+            .into_iter()
+            .filter(|event| event["itemId"] == started[1]["itemId"])
+            .collect();
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert_eq!(done[0]["payload"]["result"], "143");
+        assert!(events.iter().any(|event| event["payload"]["exitCode"] == 2));
+        assert!(
+            events
+                .iter()
+                .any(|event| event["payload"]["status"] == "complete")
+        );
+    }
+
+    #[test]
+    fn a_permission_request_waits_for_the_users_choice() {
+        struct Card(mpsc::Sender<Value>);
+        impl ProviderEventSink for Card {
+            fn on_runtime_event(&self, event: Value) {
+                if event["type"] == "request.opened" {
+                    let _ = self.0.send(event);
+                }
+            }
+        }
+        let (tx, opened) = mpsc::channel();
+        let broker = PendingRequestBroker::new("thread", Arc::new(Card(tx)));
+        let state = tempfile::tempdir().expect("fixture");
+        let execd = ExecdClient::new(
+            super::super::super::execd_client::ExecdClientConfig::direct_only(state.path()),
+        )
+        .expect("execd");
+        let handler = HostAcpHandler {
+            broker: Arc::clone(&broker),
+            services: AcpClientCapabilities::all(),
+            terminals: AcpTerminalRegistry::new(Arc::new(execd), ".", None),
+            auto_approve: false,
+            agent_dirs: &[],
+            call_args: Arc::new(Mutex::new(
+                [("call".to_owned(), json!({"command":"cargo test"}))].into(),
+            )),
+            normalize_request: None,
+            normalize_call: None,
+            reply_watch: None,
+            extension: None,
+        };
+        let mut handler = agent_requests(handler, None::<fn() -> Option<Snapshot>>);
+        let request = json!({
+            "toolCall": {"toolCallId":"call", "title":"Run tests", "kind":"execute"},
+            "options": [{"optionId":"allow", "name":"Allow", "kind":"allow_once"}],
+        });
+        let answer = thread::spawn(move || handler("session/request_permission", &request));
+        let card = opened
+            .recv_timeout(Duration::from_secs(10))
+            .expect("approval card");
+        assert_eq!(card["requestType"], "command_execution_approval");
+        // The command comes from the call that opened the row.
+        assert!(card.to_string().contains("cargo test"), "{card}");
+        broker
+            .resolve(
+                card["requestId"].as_str().expect("request id"),
+                json!({"optionId":"allow"}),
+            )
+            .expect("resolve");
+        assert_eq!(
+            answer.join().expect("handler"),
+            Some(Ok(
+                json!({"outcome":{"outcome":"selected","optionId":"allow"}})
+            ))
+        );
+    }
 
     #[test]
     fn repeated_devin_responses_share_the_native_sample_key() {

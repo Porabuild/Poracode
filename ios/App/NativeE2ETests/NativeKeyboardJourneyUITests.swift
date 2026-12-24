@@ -368,15 +368,41 @@ extension NativeFamilyJourneyUITests {
     let gitOperation = "procedure:getGitStatus"
     let gitReadsBeforeShortcut = try await journalCount(hostID: "primary", operationID: gitOperation)
     try await typeNativeE2EKey("g", modifiers: [.command, .shift])
-    let gitOpened = app.buttons["native-e2e.git.panel-menu"].waitForExistence(timeout: 5)
+    let changes = app.buttons["native-e2e.git.panel-menu"]
+    let gitOpened = changes.waitForExistence(timeout: 5)
+    var lostShortcut = ""
     if !gitOpened {
       keyboardProof("git-shortcut-not-opened")
       let hierarchy = XCTAttachment(string: app.debugDescription)
       hierarchy.name = "git-shortcut-ui-hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
+      lostShortcut = await describeLostGitShortcut(changes: changes, file: file, search: search)
     }
-    XCTAssertTrue(gitOpened)
+    XCTAssertTrue(gitOpened, lostShortcut)
     try await waitForJournal(hostID: "primary", operationID: gitOperation, count: gitReadsBeforeShortcut + 1)
     keyboardProof("git-opened-with-shortcut")
+  }
+
+  /// Tells a lost key press from a command that is missing alone or with the others.
+  private func describeLostGitShortcut(
+    changes: XCUIElement, file: XCUIElement, search: XCUIElement
+  ) async -> String {
+    if await shortcutOpens(changes, key: "g", modifiers: [.command, .shift]) {
+      return "Command-Shift-G opened Changes only on the second press."
+    }
+    if await shortcutOpens(file, key: "e", modifiers: [.command, .shift]) {
+      return "Command-Shift-G did nothing twice, but Command-Shift-E opened Files."
+    }
+    if await shortcutOpens(search, key: "k", modifiers: .command) {
+      return "The thread's shortcuts did nothing, but Command-K opened Search."
+    }
+    return "No shortcut did anything."
+  }
+
+  private func shortcutOpens(
+    _ element: XCUIElement, key: String, modifiers: XCUIElement.KeyModifierFlags
+  ) async -> Bool {
+    do { try await typeNativeE2EKey(key, modifiers: modifiers) } catch { return false }
+    return element.waitForExistence(timeout: 5)
   }
 
   private func closeKeyboardEditorPage() {

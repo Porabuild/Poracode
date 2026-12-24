@@ -33,6 +33,21 @@ fn stored(mcp: &AppControlsMcpServer, id: &str) -> Value {
 #[test]
 fn a_fork_is_a_new_inactive_thread_and_deleting_removes_it() {
     let (_dir, mcp, _) = server();
+    // Only a completed turn of a chat can be forked.
+    mcp.db
+        .execute_op(
+            "replace_thread_runtime_items",
+            &json!({"threadId": "t", "items": [{"id": "reply", "type": "assistant_message",
+                "state": "completed", "payload": {}, "streams": {}}]}),
+        )
+        .unwrap();
+    mcp.db
+        .execute_op(
+            "replace_thread_completed_turns",
+            &json!({"threadId": "t", "turns": [{"startedAt": "2026-01-01", "endedAt": "2026-01-01",
+                "anchorItemId": "reply"}]}),
+        )
+        .unwrap();
     let fork = call(
         &mcp,
         "fork_thread",

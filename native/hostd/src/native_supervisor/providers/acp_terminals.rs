@@ -12,6 +12,53 @@ pub(super) struct AcpTerminalState {
     pub(super) truncated: bool,
     pub(super) exit_code: Option<i32>,
     pub(super) exited: bool,
+    /// Released or stopped: nothing will ask for its exit status again.
+    pub(super) disposed: bool,
+    pub(super) killed_at: Option<Instant>,
+}
+
+/// How long a killed command has to report how it ended.
+const KILL_EXIT_GRACE: Duration = Duration::from_secs(5);
+const MAX_PENDING_WAITS: usize = 64;
+
+/// Writes one response line to the agent.
+type Replies = Arc<dyn Fn(&str) + Send + Sync>;
+
+impl AcpManagedTerminal {
+    fn dispose(&self) {
+        lock_unpoisoned(&self.state).disposed = true;
+        self.cv.notify_all();
+    }
+
+    fn await_exit(&self) -> Value {
+        let mut guard = lock_unpoisoned(&self.state);
+        loop {
+            if guard.exited {
+                return json!({
+                    "exitCode": guard.exit_code.unwrap_or(0),
+                    "signal": Value::Null,
+                });
+            }
+            let remaining = guard
+                .killed_at
+                .map(|at| KILL_EXIT_GRACE.saturating_sub(at.elapsed()));
+            if guard.disposed || remaining.is_some_and(|left| left.is_zero()) {
+                return json!({ "exitCode": Value::Null, "signal": "SIGTERM" });
+            }
+            guard = match remaining {
+                Some(left) => {
+                    self.cv
+                        .wait_timeout(guard, left)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .0
+                }
+                None => self
+                    .cv
+                    .wait(guard)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            };
+        }
+    }
 }
 
 impl AcpTerminalState {
@@ -55,6 +102,8 @@ pub(super) struct AcpTerminalRegistry {
     /// Set when the agent, and so the commands it asks for, run in WSL.
     pub(super) wsl: Option<super::super::wsl_launch::WslTarget>,
     pub(super) state: Mutex<AcpTerminalRegistryState>,
+    replies: OnceLock<Replies>,
+    pending_waits: Arc<AtomicUsize>,
 }
 
 #[derive(Default)]
@@ -117,6 +166,8 @@ impl AcpTerminalRegistry {
             default_cwd: default_cwd.into(),
             wsl,
             state: Mutex::new(AcpTerminalRegistryState::default()),
+            replies: OnceLock::new(),
+            pending_waits: Arc::default(),
         })
     }
 
@@ -178,6 +229,8 @@ impl AcpTerminalRegistry {
                 truncated: false,
                 exit_code: None,
                 exited: false,
+                disposed: false,
+                killed_at: None,
             }),
             cv: Condvar::new(),
             handle: Mutex::new(None),
@@ -275,24 +328,39 @@ impl AcpTerminalRegistry {
     }
 
     pub(super) fn wait_for_exit(&self, params: &Value) -> Result<Value, RpcError> {
-        let term = self.get(params)?;
-        let deadline = Instant::now() + ACP_TERMINAL_WAIT_TIMEOUT;
-        let mut guard = lock_unpoisoned(&term.state);
-        while !guard.exited {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(RpcError::new(-32000, "terminal/wait_for_exit timed out"));
-            }
-            let (next, _) = term
-                .cv
-                .wait_timeout(guard, remaining)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard = next;
+        Ok(self.get(params)?.await_exit())
+    }
+
+    /// Where deferred responses are written. Without it waits are answered
+    /// in place.
+    pub(super) fn set_replies(&self, write: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.replies.set(Arc::new(write));
+    }
+
+    /// Answer a `terminal/wait_for_exit` once the command ends. A command can
+    /// run for any length of time, and meanwhile the agent polls, kills it and
+    /// keeps streaming. False leaves the request to be answered in place.
+    pub(super) fn defer_wait(&self, id: &Value, params: &Value) -> bool {
+        let (Some(replies), Ok(term)) = (self.replies.get(), self.get(params)) else {
+            return false;
+        };
+        let pending = Arc::clone(&self.pending_waits);
+        if pending.fetch_add(1, Ordering::AcqRel) >= MAX_PENDING_WAITS {
+            pending.fetch_sub(1, Ordering::AcqRel);
+            return false;
         }
-        Ok(json!({
-            "exitCode": guard.exit_code.unwrap_or(0),
-            "signal": Value::Null,
-        }))
+        let (replies, id) = (Arc::clone(replies), id.clone());
+        let spawned = thread::Builder::new()
+            .name("acp-terminal-wait".to_owned())
+            .spawn(move || {
+                let result = term.await_exit();
+                pending.fetch_sub(1, Ordering::AcqRel);
+                replies(&json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string());
+            });
+        if spawned.is_err() {
+            self.pending_waits.fetch_sub(1, Ordering::AcqRel);
+        }
+        spawned.is_ok()
     }
 
     pub(super) fn kill(&self, params: &Value) -> Result<Value, RpcError> {
@@ -300,6 +368,8 @@ impl AcpTerminalRegistry {
         let handle = lock_unpoisoned(&term.handle).clone();
         if let Some(handle) = handle {
             let _ = handle.close();
+            lock_unpoisoned(&term.state).killed_at = Some(Instant::now());
+            term.cv.notify_all();
         }
         Ok(json!({}))
     }
@@ -324,6 +394,7 @@ impl AcpTerminalRegistry {
             term
         };
         if let Some(term) = term {
+            term.dispose();
             let handle = lock_unpoisoned(&term.handle).take();
             if let Some(handle) = handle {
                 let _ = handle.close();
@@ -355,6 +426,11 @@ impl AcpTerminalRegistry {
         lock_unpoisoned(&self.state).released.clear();
     }
 
+    /// Whether the session is being closed by the host.
+    pub(super) fn is_closed(&self) -> bool {
+        lock_unpoisoned(&self.state).closed
+    }
+
     pub(super) fn close_all(&self) {
         let drained: Vec<_> = {
             let mut state = lock_unpoisoned(&self.state);
@@ -381,6 +457,7 @@ impl AcpTerminalRegistry {
 
     pub(super) fn stop_terminals(terminals: Vec<Arc<AcpManagedTerminal>>) {
         for term in terminals {
+            term.dispose();
             let handle = lock_unpoisoned(&term.handle).take();
             if let Some(handle) = handle {
                 let _ = handle.close();

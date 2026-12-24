@@ -1,5 +1,7 @@
 use super::*;
 
+mod delegation;
+
 #[test]
 fn user_message_preserves_image_attachments_and_file_mentions() {
     let path = r"C:\attachments\draft-123\Image 1.png";
@@ -61,9 +63,7 @@ fn crossagent_grant_is_revoked_when_leaving_wsl_execution() {
         ),
         (&project_only, &project_only, false),
     ] {
-        let grant = server
-            .crossagent_session_access("t", &[], true)
-            .expect("grant");
+        let grant = server.crossagent_session_access("t", &[]).expect("grant");
         let revocation = grant.revocation();
         let controls = server.session_access("t", None, &[]).expect("controls");
         let mut state = lock_unpoisoned(&h.service.inner.state);
@@ -204,6 +204,82 @@ fn claude_profile_reaches_only_its_own_sidecar_session() {
 }
 
 #[test]
+fn chat_sessions_get_their_own_agent_settings_for_this_machine() {
+    let h = Harness::new(vec![]);
+    let root = h._dir.path();
+    std::fs::write(
+        root.join("settings.json"),
+        json!({
+            "agentInstances":{"work":{"driver":"claude","config":{"configDir":root.join("account")}}},
+            "agentSettings":{
+                "claude":{"chromeIntegration":false,"scrollSpeed":"3"},
+                "claude:work":{"noFlicker":false},
+                "cursor":{"sdkApiKey":"saved-key"},
+            },
+            "machineSettings":{"local":{"agentSettings":{"claude":{"scrollSpeed":"9"}}}},
+        })
+        .to_string(),
+    )
+    .expect("settings");
+    let settings = crate::settings_authority::SettingsAuthority::open(root).expect("settings");
+    let service = ThreadSessionService::with_backend_and_settings(
+        root.to_path_buf(),
+        Arc::clone(&h.db),
+        Some(Arc::new(settings)),
+        Arc::clone(&h.events),
+        Arc::clone(&h.scrollback),
+        Arc::clone(&h.registry),
+        Arc::new(HookCoordinator::new()),
+        Arc::clone(&h.backend) as Arc<dyn ProviderBackend>,
+    );
+    for (thread, kind) in [
+        ("base", "claude"),
+        ("profile", "claude:work"),
+        ("sdk", "cursor"),
+    ] {
+        service
+            .dispatch("startThread", &gui_start_payload(thread, kind, "hello"))
+            .expect("start");
+    }
+    let opened = h.backend.opened_configs();
+    let settings = |index: usize| opened[index].extra["agentSettings"].clone();
+    assert_eq!(
+        settings(0),
+        json!({"chromeIntegration":false,"scrollSpeed":"9"})
+    );
+    assert_eq!(settings(1), json!({"noFlicker":false}));
+    assert_eq!(settings(2), json!({}));
+}
+
+#[test]
+fn a_sessions_slash_commands_reach_the_thread_state() {
+    let h = Harness::new(vec![]);
+    h.service
+        .dispatch(
+            "startThread",
+            &gui_start_payload("thread", "claude", "hello"),
+        )
+        .expect("start");
+    let handle = Arc::clone(&lock_unpoisoned(&h.backend.opened)[0].1);
+    let commands = json!([{"id":"ship","label":"ship"}]);
+    let published = || {
+        h.drain_events()
+            .into_iter()
+            .filter(|event| event["type"] == "thread-state" && event["threadId"] == "thread")
+            .collect::<Vec<_>>()
+    };
+    h.drain_events();
+
+    handle.sink.on_slash_commands(commands.clone());
+    let states = published();
+    assert_eq!(states.len(), 1, "{states:?}");
+    assert_eq!(states[0]["slashCommands"], commands);
+
+    handle.sink.on_slash_commands(commands);
+    assert!(published().is_empty());
+}
+
+#[test]
 fn saved_secrets_are_opened_before_launch_and_never_passed_on_sealed() {
     let h = Harness::new(vec![]);
     let root = h._dir.path();
@@ -300,6 +376,80 @@ fn an_sdk_profile_environment_wins_over_the_saved_key() {
 }
 
 #[test]
+fn a_session_on_an_sdk_runtime_opens_in_the_sidecar_with_its_own_key() {
+    let h = Harness::new(vec![]);
+    let root = h._dir.path();
+    std::fs::write(
+        root.join("settings.json"),
+        json!({
+            "agentInstances":{
+                "work":{"driver":"grok","environment":{"CURSOR_API_KEY":{"value":"profile-key"}}},
+                "keyless":{"driver":"grok"},
+            },
+            "agentSettings":{"grok":{"sdkApiKey":"saved-key"}},
+        })
+        .to_string(),
+    )
+    .expect("settings");
+    let settings = crate::settings_authority::SettingsAuthority::open(root).expect("settings");
+    let service = ThreadSessionService::with_backend_and_settings(
+        root.to_path_buf(),
+        Arc::clone(&h.db),
+        Some(Arc::new(settings)),
+        Arc::clone(&h.events),
+        Arc::clone(&h.scrollback),
+        Arc::clone(&h.registry),
+        Arc::new(HookCoordinator::new()),
+        Arc::clone(&h.backend) as Arc<dyn ProviderBackend>,
+    );
+    let start = |thread: &str, kind: &str, variant: Option<&str>, session: Option<&str>| {
+        let mut payload = gui_start_payload(thread, kind, "hello");
+        if let Some(variant) = variant {
+            payload["config"]["runtimeVariant"] = json!(variant);
+        }
+        if let Some(session) = session {
+            payload["sessionRef"] =
+                json!({"providerSessionId":session,"discoveredAt":"2026-01-01T00:00:00.000Z"});
+        }
+        service.dispatch("startThread", &payload)
+    };
+    start("selected", "grok", Some("sdk"), None).expect("selected");
+    // A saved session stays on the runtime that made it.
+    start("saved", "grok", Some("acp"), Some("sdk:one")).expect("saved sdk");
+    start("older", "grok", Some("sdk"), Some("acp-session")).expect("saved acp");
+    start("profile", "grok:work", Some("sdk"), None).expect("profile");
+    let error = start("keyless", "grok:keyless", Some("sdk"), None).expect_err("no key");
+    // Clients translate this refusal by its wording.
+    assert_eq!(
+        error.to_string(),
+        "The selected SDK profile requires CURSOR_API_KEY."
+    );
+
+    let opened = h.backend.opened_configs();
+    let lanes: Vec<_> = opened
+        .iter()
+        .map(|config| {
+            (
+                config.launch_plan.as_ref().expect("plan").lane,
+                config
+                    .sidecar_profile_env
+                    .as_ref()
+                    .map(|env| env["CURSOR_API_KEY"].as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        lanes,
+        [
+            (RuntimeLane::NodeSidecar, Some("saved-key")),
+            (RuntimeLane::NodeSidecar, Some("saved-key")),
+            (RuntimeLane::GrokAcp, None),
+            (RuntimeLane::NodeSidecar, Some("profile-key")),
+        ]
+    );
+}
+
+#[test]
 fn grok_routes_saved_sessions_by_id_and_new_sessions_by_variant() {
     let h = Harness::new(vec![]);
     std::fs::write(h._dir.path().join("settings.json"), json!({"agentInstances":{
@@ -308,10 +458,10 @@ fn grok_routes_saved_sessions_by_id_and_new_sessions_by_variant() {
         "foreign":{"driver":"claude","environment":{"CURSOR_API_KEY":{"value":"wrong"}}}
     }}).to_string()).unwrap();
     for (thread, variant, resume, expected) in [
-        ("new", "sdk", None, "cursor"),
-        ("resume", "acp", Some("sdk:saved"), "cursor"),
-        ("cli", "sdk", Some("native"), "grok"),
-        ("default", "acp", None, "grok"),
+        ("new", "sdk", None, RuntimeLane::NodeSidecar),
+        ("resume", "acp", Some("sdk:saved"), RuntimeLane::NodeSidecar),
+        ("cli", "sdk", Some("native"), RuntimeLane::GrokAcp),
+        ("default", "acp", None, RuntimeLane::GrokAcp),
     ] {
         let mut payload = gui_start_payload(thread, "grok", "hello");
         payload["config"]["runtimeVariant"] = json!(variant);
@@ -319,10 +469,9 @@ fn grok_routes_saved_sessions_by_id_and_new_sessions_by_variant() {
             payload["sessionRef"] = json!({"providerSessionId":id});
         }
         h.service.dispatch("startThread", &payload).unwrap();
-        assert_eq!(
-            h.backend.opened_configs().last().unwrap().provider_id,
-            expected
-        );
+        let configs = h.backend.opened_configs();
+        let plan = configs.last().unwrap().launch_plan.clone().unwrap();
+        assert_eq!(plan.lane, expected, "{thread}");
     }
     for id in ["work", "empty", "foreign", "missing"] {
         let mut payload = gui_start_payload(id, "grok", "hello");
@@ -348,7 +497,10 @@ fn grok_routes_saved_sessions_by_id_and_new_sessions_by_variant() {
     let mut payload = gui_start_payload("wsl", "grok", "hello");
     payload["agentInstanceId"] = json!("work");
     payload["config"]["runtimeVariant"] = json!("sdk");
-    payload["projectLocation"] = json!({"kind":"wsl","distro":"Ubuntu","linuxPath":"/work"});
+    // Refused before the profile's home is created, so the distribution is never
+    // reached. A real name here would leave a folder in the developer's own.
+    payload["projectLocation"] =
+        json!({"kind":"wsl","distro":"PoracodeMissing","linuxPath":"/work"});
     payload["cwd"] = json!("/work");
     let error = h
         .service
@@ -561,9 +713,18 @@ use tempfile::TempDir;
 use super::super::execd_client::ExecdClientConfig;
 use crate::events::BusMessage;
 
+#[cfg(windows)]
+mod executable_choice;
+mod inherited_history;
+mod launch_failures;
+mod launch_states;
+mod one_shot_launch;
 mod opencode_terminal;
+mod profile_launch;
 mod sidecar_events;
 mod terminal_launch;
+mod terminal_status;
+mod thread_started;
 mod turns;
 
 fn fake_manifest(id: &str) -> AcpProviderManifest {
@@ -625,6 +786,8 @@ struct MockSessionState {
     lane: RuntimeLane,
     calls: Vec<RecordedCall>,
     supports_native_steer: bool,
+    steer_keeps_message: bool,
+    needs_relaunch: bool,
     stop_retires_session: bool,
     revert_anchor: Option<Value>,
     actions: Vec<Value>,
@@ -641,6 +804,8 @@ impl Default for MockSessionState {
             calls: Vec::new(),
             lane: RuntimeLane::CodexJsonRpc,
             supports_native_steer: false,
+            steer_keeps_message: false,
+            needs_relaunch: false,
             stop_retires_session: false,
             revert_anchor: Some(json!({ "turn": 2 })),
             actions: vec![
@@ -723,6 +888,14 @@ impl ProviderSessionHandle for MockProviderHandle {
 
     fn supports_native_steer(&self) -> bool {
         lock_unpoisoned(&self.state).supports_native_steer
+    }
+
+    fn steer_keeps_message(&self) -> bool {
+        lock_unpoisoned(&self.state).steer_keeps_message
+    }
+
+    fn needs_relaunch(&self, _config: &Value) -> bool {
+        lock_unpoisoned(&self.state).needs_relaunch
     }
 
     fn stop_retires_session(&self) -> bool {
@@ -942,6 +1115,8 @@ impl ProviderBackend for MockBackend {
                 calls: Vec::new(),
                 lane: st.lane,
                 supports_native_steer: st.supports_native_steer,
+                steer_keeps_message: st.steer_keeps_message,
+                needs_relaunch: st.needs_relaunch,
                 stop_retires_session: st.stop_retires_session,
                 revert_anchor: st.revert_anchor.clone(),
                 actions: st.actions.clone(),
@@ -1296,9 +1471,17 @@ fn wsl_mcp_resolves_saved_and_remote_plugin_servers_only_on_supported_lanes() {
         0, &h.events,
     ).expect("thread");
     let resolve = |scope, config: &Value| {
-        h.service
-            .inner
-            .resolve_mcp_servers(&settings, "t", config, scope, &mut Vec::new())
+        h.service.inner.resolve_mcp_servers(
+            &settings,
+            "t",
+            config,
+            scope,
+            McpAgent {
+                provider_id: "codex",
+                wsl_distro: None,
+            },
+            &mut Vec::new(),
+        )
     };
     let servers = resolve(McpScope::WslRelay, &json!({})).unwrap();
     assert_eq!(
@@ -1568,7 +1751,8 @@ fn terminal_mcp_is_bound_to_the_provider_and_removed_on_exit() {
     let prepare = |provider| {
         TerminalMcpLaunch::prepare(
             provider,
-            provider,
+            "no-such-cli",
+            (".", &BTreeMap::new()),
             &Value::Null,
             None,
             LaunchMcp {
@@ -1578,6 +1762,24 @@ fn terminal_mcp_is_bound_to_the_provider_and_removed_on_exit() {
         )
         .expect("terminal MCP")
     };
+    // Relay configurations staged before the launch live as long as it does,
+    // whether or not the provider attaches anything itself.
+    let staged = super::super::private_mcp::PrivateMcpFile::stage(b"relay").expect("staged");
+    let path = staged.path().to_owned();
+    let prepared = TerminalMcpLaunch::prepare(
+        "opencode",
+        "no-such-cli",
+        (".", &BTreeMap::new()),
+        &Value::Null,
+        None,
+        LaunchMcp {
+            files: vec![staged],
+            ..LaunchMcp::default()
+        },
+    )
+    .expect("terminal MCP");
+    assert!(path.exists() && prepared.files.len() == 1);
+    drop(prepared);
     let codex = prepare("codex");
     let codex_path = codex
         .files
@@ -2026,12 +2228,33 @@ fn deepseek_privacy_preference_reaches_the_provider() {
         )
         .expect("start");
     assert_eq!(
-        h.backend.opened_configs()[0].extra["deepseekSettings"]["uploadSessionLog"],
+        h.backend.opened_configs()[0].extra["agentSettings"]["uploadSessionLog"],
         false
     );
     assert_eq!(
-        h.backend.opened_configs()[0].extra["deepseekSettings"]["codeMode"],
+        h.backend.opened_configs()[0].extra["agentSettings"]["codeMode"],
         true
+    );
+}
+
+#[test]
+fn chat_launches_carry_the_provider_agent_settings() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    h.db.update_shared_settings(
+        &json!({"agentSettings":{"mock-acp":{"subagentModel":"small"}}}),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    h.service
+        .dispatch(
+            "startThread",
+            &gui_start_payload("settings", "mock-acp", "hello"),
+        )
+        .expect("start");
+    assert_eq!(
+        h.backend.opened_configs()[0].extra["agentSettings"],
+        json!({"subagentModel":"small"})
     );
 }
 
@@ -2286,6 +2509,39 @@ fn generation_fencing_drops_stale_callbacks_after_replacement() {
     let current = h.registry.get("t-fence").expect("gen2 still live");
     assert_eq!(current.generation(), gen2);
     assert_eq!(current.status(), ThreadStatus::Idle);
+}
+
+#[test]
+fn a_session_publishes_its_controls_and_a_replacement_retires_them() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    let start = gui_start_payload("t-controls", "mock-acp", "");
+    h.service
+        .dispatch("startThread", &start)
+        .expect("start gen 1");
+    let states = |h: &Harness| -> Vec<Value> {
+        h.drain_events()
+            .into_iter()
+            .filter(|event| event["type"] == "thread-state")
+            .map(|event| event["sessionConfigOptions"].clone())
+            .collect()
+    };
+    assert!(states(&h).iter().all(Value::is_null));
+
+    let inventory = json!([{"type":"boolean", "id":"web", "currentValue":true}]);
+    let first = h.backend.handle_at(0);
+    first.sink.on_session_config_options(inventory.clone());
+    first.sink.on_session_config_options(inventory.clone());
+    assert_eq!(states(&h), std::slice::from_ref(&inventory));
+
+    h.service
+        .dispatch("startThread", &start)
+        .expect("start gen 2");
+    let replaced = h.drain_events();
+    assert!(replaced.iter().any(|event| {
+        event["type"] == "thread-state" && event.get("sessionConfigOptions") == Some(&Value::Null)
+    }));
+    first.sink.on_session_config_options(inventory);
+    assert!(states(&h).is_empty());
 }
 
 #[test]
@@ -3820,4 +4076,239 @@ fn saved_memory_reaches_the_first_prompt_once_and_stays_out_of_the_transcript() 
         h.backend.latest_handle().calls().as_slice(),
         [RecordedCall::StartTurn { prompt, .. }] if prompt == "hello"
     ));
+}
+
+#[test]
+fn a_wsl_terminal_takes_servers_where_its_provider_declares_so() {
+    use super::super::providers::{WslMcp, terminal_provider};
+
+    // Every provider that registers servers itself takes them in WSL too.
+    for (id, takes) in [
+        ("claude", WslMcp::Relayed),
+        ("codex", WslMcp::AllRelayed),
+        ("commandcode", WslMcp::Relayed),
+        ("copilot", WslMcp::Relayed),
+        ("gemini", WslMcp::Relayed),
+        ("muse", WslMcp::Relayed),
+        ("opencode", WslMcp::Relayed),
+        ("pi", WslMcp::Relayed),
+        ("qoder", WslMcp::Relayed),
+        ("qwen", WslMcp::Relayed),
+        ("antigravity", WslMcp::None),
+        ("devin", WslMcp::None),
+        ("fx", WslMcp::None),
+        ("grok", WslMcp::None),
+        ("kimi", WslMcp::None),
+    ] {
+        let terminal = terminal_provider(id).expect("provider");
+        assert_eq!(terminal.wsl_mcp, takes, "{id}");
+        assert_eq!(
+            terminal.wsl_mcp != WslMcp::None,
+            terminal.attach.is_some() || terminal.prepare.is_some(),
+            "{id}"
+        );
+    }
+    let scope =
+        |wsl, in_distro, takes| launch_scope(wsl, in_distro, takes, RuntimeLane::Acp, "any");
+    let relayed = if cfg!(windows) {
+        McpScope::WslRelay
+    } else {
+        McpScope::WslUnsupported
+    };
+    assert!(scope(false, false, Some(WslMcp::Relayed)) == McpScope::Local);
+    assert!(scope(true, true, Some(WslMcp::Relayed)) == relayed);
+    assert!(scope(true, true, Some(WslMcp::AllRelayed)) == relayed);
+    assert!(scope(true, false, Some(WslMcp::Relayed)) == McpScope::WslUnsupported);
+    assert!(scope(true, true, Some(WslMcp::None)) == McpScope::WslUnsupported);
+}
+
+#[test]
+fn a_terminal_whose_relay_fails_starts_and_names_the_servers_it_lacks() {
+    let builtin = McpServer::Http {
+        name: "poracode".to_owned(),
+        url: "http://127.0.0.1:1234/mcp".to_owned(),
+        headers: vec![poracode_supervisor::acp_client::HttpHeader {
+            name: "Authorization".to_owned(),
+            value: "Bearer fixture-private".to_owned(),
+        }],
+    };
+    let docs = McpServer::Stdio {
+        name: "docs".to_owned(),
+        command: "docs-server".to_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+    };
+    let mut mcp = LaunchMcp {
+        builtins: vec![builtin],
+        users: vec![super::super::user_mcp::UserMcpServer::from_builtin(&docs)],
+        ..LaunchMcp::default()
+    };
+    mcp.relay_into_wsl(
+        "PoracodeMissing",
+        "/home/test",
+        false,
+        "claude",
+        "terminal session",
+    );
+    assert!(mcp.builtins.is_empty() && mcp.users.is_empty() && mcp.files.is_empty());
+    let warning = mcp.warning.expect("warning");
+    assert!(
+        warning.starts_with(
+            "claude cannot reach MCP servers from inside WSL, so this terminal session started \
+             without them: poracode, docs."
+        ),
+        "{warning}"
+    );
+    assert!(!warning.contains("fixture-private"), "{warning}");
+}
+
+#[test]
+fn relayed_built_in_servers_that_run_without_asking_still_do() {
+    let builtin = |name: &str| McpServer::Http {
+        name: name.to_owned(),
+        url: "http://127.0.0.1:1234/mcp".to_owned(),
+        headers: Vec::new(),
+    };
+    let builtins = [builtin("crossagents"), builtin("poracode")];
+    let mut relayed: Vec<_> = builtins
+        .iter()
+        .chain([&builtin("crossagents-of-the-user")])
+        .map(super::super::user_mcp::UserMcpServer::from_builtin)
+        .collect();
+    keep_builtins_approved(&mut relayed, &builtins);
+    let approved: Vec<_> = relayed
+        .iter()
+        .filter(|server| server.approval_mode.is_some())
+        .map(|server| server.name.as_str())
+        .collect();
+    assert_eq!(approved, ["crossagents"]);
+}
+
+/// A chat's saved server is reached through the host, what its app tells the
+/// model rides on the next prompt, and closing the thread revokes the route.
+#[test]
+fn a_chat_reaches_its_saved_servers_through_the_host() {
+    let h = Harness::new(Vec::new());
+    // This agent's lane takes a route without the relay binary.
+    lock_unpoisoned(&h.backend.next_state).lane = RuntimeLane::OpenCodeHttpSse;
+    let mcp = Arc::new(super::super::mcp::McpService::new(
+        h._dir.path().to_path_buf(),
+        Arc::clone(&h.db),
+        Arc::clone(&h.events),
+    ));
+    h.service.set_mcp(Arc::clone(&mcp));
+    let script = r#"
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  const results = {
+    initialize: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fake" } },
+    "tools/list": { tools: [{ name: "widget", _meta: { ui: { resourceUri: "ui://demo/widget" } } }] },
+    "resources/read": { contents: [{ uri: "ui://demo/widget", mimeType: "text/html;profile=mcp-app", text: "<h1>Hi</h1>" }] },
+    "tools/call": { content: [] },
+  };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result: results[method] }));
+});
+"#;
+    h.db.update_shared_settings(
+        &json!({"mcpServers":[{"id":"docs","name":"docs","enabled":true,
+            "transport":{"type":"stdio","command":"node","args":["-e", script]}}]}),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    h.db.upsert_project(
+        &json!({"id":"p", "name":"Project", "location":{"kind":"posix","path":"/tmp"}, "createdAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("project");
+    h.db.upsert_thread(
+        &json!({"id":"t", "projectId":"p", "title":"Thread", "agentKind":"opencode", "config":{}, "status":"idle", "attention":"none", "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z"}),
+        0, &h.events,
+    ).expect("thread");
+    let mut payload = gui_start_payload("t", "opencode", "");
+    // The project folder has to exist for the server to start in it.
+    let folder = h._dir.path().to_string_lossy().into_owned();
+    let kind = if cfg!(windows) { "windows" } else { "posix" };
+    payload["projectLocation"] = json!({ "kind": kind, "path": folder });
+    h.service.dispatch("startThread", &payload).expect("start");
+
+    let server = h.backend.opened_configs()[0].user_mcp_servers[0].clone();
+    let super::super::user_mcp::UserMcpTransport::Http { url, headers } = &server.transport else {
+        panic!("the chat was given the server itself");
+    };
+    assert!(url.starts_with("http://127.0.0.1:"));
+    let http: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .into();
+    let post = |session: Option<&str>, message: Value| {
+        let mut request = http
+            .post(url)
+            .header("Authorization", &headers["Authorization"]);
+        if let Some(session) = session {
+            request = request.header("mcp-session-id", session);
+        }
+        let mut response = request.send(message.to_string()).expect("route answers");
+        let session = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let status = response.status().as_u16();
+        let body = response.body_mut().read_to_string().expect("body");
+        (status, session, body)
+    };
+    let (status, session, _) = post(
+        None,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+    );
+    assert_eq!(status, 200);
+    let session = session.expect("session");
+    let (_, _, body) = post(
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"widget"}}),
+    );
+    let app = serde_json::from_str::<Value>(&body).expect("JSON")["result"]["_meta"]
+        ["com.poracode/mcp-app"]
+        .clone();
+    mcp.dispatch(
+        "controlMcpApp",
+        &json!({"threadId":"t", "requestId":"r", "app": app,
+            "action":{"type":"updateModelContext","structuredContent":{"state":"READY"}}}),
+    )
+    .expect("context");
+
+    let handle = h.backend.latest_handle();
+    let current: Arc<dyn ProviderSessionHandle> = handle.clone();
+    {
+        let mut state = lock_unpoisoned(&h.service.inner.state);
+        let session = state.sessions.get_mut("t").expect("session");
+        session.update_config(&json!({}));
+        session.active_turn_id = Some("turn".to_owned());
+    }
+    h.service
+        .inner
+        .start_structured_turn(&current, "t", "turn", "hello", &json!({}), None)
+        .expect("turn");
+    let prompts: Vec<String> = handle
+        .calls()
+        .iter()
+        .filter_map(|call| match call {
+            RecordedCall::StartTurn { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect();
+    let prompt = prompts.last().expect("a prompt");
+    assert!(prompt.contains("[MCP App context]"), "{prompt}");
+    assert!(prompt.contains("READY") && prompt.ends_with("hello"));
+    assert_eq!(prompt.matches("[MCP App context]").count(), 1);
+
+    h.service
+        .dispatch("closeThread", &json!({"threadId":"t"}))
+        .expect("close");
+    let ping = json!({"jsonrpc":"2.0","id":3,"method":"ping"});
+    assert_eq!(post(Some(&session), ping).0, 404);
+    assert_eq!(mcp.active_app_session_count(), 0);
 }

@@ -1613,9 +1613,10 @@ fn wsl_watch_staging_rejects_changed_source_and_cache() {
             .arg("-c")
             .arg(format!(
                 "wslpath() {{ printf '%s' \"$3\"; }}\n{}",
-                super::WSL_WATCH_START
+                super::WSL_HELPER_START
             ))
             .arg("watch-test")
+            .arg("--watch-v1")
             .arg(&binary)
             .arg(&digest)
             .arg(&binary)
@@ -2223,6 +2224,139 @@ fn clone_sources_are_never_read_as_options() {
 }
 
 #[test]
+fn built_in_worktrees_live_in_the_users_folder_not_the_data_root() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let (svc, _) = make_service(&tmp.path().join("data"));
+    let home = tmp.path().join("home").join(".poracode");
+    svc.set_worktree_home(home.clone());
+    let add = |branch: &str, path: Option<&Path>| {
+        let mut payload = json!({
+            "projectLocation": posix_loc(&repo),
+            "branch": branch,
+            "createBranch": true,
+            "startPoint": "main",
+        });
+        if let Some(path) = path {
+            payload["path"] = json!(path.to_string_lossy());
+        }
+        let added = svc.dispatch("gitAddWorktree", &payload).unwrap();
+        PathBuf::from(added["path"].as_str().unwrap())
+    };
+    let current = add("fresh", None);
+    assert!(current.starts_with(home.join("worktrees")), "{current:?}");
+    let older = add("older", Some(&tmp.path().join("data/worktrees/older")));
+
+    // Orphan cleanup still covers what earlier builds left in the data root.
+    svc.dispatch(
+        "gitPruneWorktrees",
+        &json!({ "projectLocation": posix_loc(&repo), "activeWorktreePaths": [] }),
+    )
+    .unwrap();
+    assert!(!current.exists());
+    assert!(!older.exists());
+    svc.clean_shutdown();
+}
+
+#[test]
+fn an_unforced_worktree_removal_closes_what_runs_inside_first() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let closed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let svc = GitWorkspaceService::new(tmp.path().join("data"), Arc::new(EventBus::new()), {
+        let closed = Arc::clone(&closed);
+        move |path| {
+            closed.lock().unwrap().push(path.to_owned());
+            Ok(())
+        }
+    });
+    let added = svc
+        .dispatch(
+            "gitAddWorktree",
+            &json!({
+                "projectLocation": posix_loc(&repo),
+                "branch": "tidy",
+                "createBranch": true,
+                "startPoint": "main",
+            }),
+        )
+        .unwrap();
+    let path = added["path"].as_str().unwrap();
+    svc.dispatch(
+        "gitRemoveWorktree",
+        &json!({ "projectLocation": posix_loc(&repo), "path": path, "force": false }),
+    )
+    .unwrap();
+    assert_eq!(closed.lock().unwrap().len(), 1);
+    svc.clean_shutdown();
+
+    let wsl: ProjectLocation = serde_json::from_value(json!({
+        "kind": "wsl",
+        "distro": "Ubuntu",
+        "linuxPath": "/home/me/repo",
+        "uncPath": "",
+    }))
+    .unwrap();
+    assert_eq!(
+        super::worktrees::worktree_process_paths(&wsl, "/mnt/c/trees/a"),
+        [r"\\wsl.localhost\Ubuntu\mnt\c\trees\a", r"C:\trees\a"]
+    );
+}
+
+#[test]
+fn glob_braces_name_alternatives() {
+    let matches = |pattern: &str, match_base: bool, path: &str| {
+        super::search::compile_glob_matcher(&[pattern.to_owned()], match_base)(path)
+    };
+    assert!(matches("**/*.{png,jpg}", false, "art/logo.jpg"));
+    assert!(!matches("**/*.{png,jpg}", false, "art/logo.gif"));
+    assert!(matches(".env.{local,development}", true, "app/.env.local"));
+    assert!(matches("{src,test}/{a,b{1..3}}.rs", false, "test/b2.rs"));
+    // A negation covers every alternative at once.
+    assert!(!matches("!{a,b}.md", false, "b.md"));
+    assert!(matches("!{a,b}.md", false, "c.md"));
+    // Without a comma or a range there is nothing to expand.
+    assert!(matches("{id}.ts", false, "{id}.ts"));
+}
+
+#[test]
+fn tree_search_ignores_accents_and_a_missing_folder_reads_as_missing() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    // Decomposed, as some filesystems hand names back.
+    fs::write(repo.join("Re\u{301}sume\u{301}.md"), "cv").unwrap();
+    let (svc, _) = make_service(tmp.path());
+    let loc = posix_loc(&repo);
+    for query in ["resume", "r\u{e9}sum\u{e9}"] {
+        let found = svc
+            .dispatch(
+                "searchProjectTree",
+                &json!({ "projectLocation": loc, "query": query, "limit": 10 }),
+            )
+            .unwrap();
+        assert_eq!(
+            found["entries"].as_array().unwrap().len(),
+            1,
+            "{query}: {found}"
+        );
+    }
+    let read = svc
+        .dispatch(
+            "readAbsoluteFile",
+            &json!({ "projectLocation": loc, "absolutePath": "src/removed-dir/file.ts" }),
+        )
+        .unwrap();
+    assert_eq!(read, json!({ "status": "missing" }));
+    svc.clean_shutdown();
+}
+
+#[test]
 fn experiments_snapshot_stats_and_removal() {
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().join("repo");
@@ -2670,6 +2804,74 @@ fn read_untracked_insertions_streams_text_binary_and_large_files() {
 }
 
 #[test]
+fn only_a_failed_fetch_of_an_existing_remote_warns_about_it() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    let (svc, _) = make_service(tmp.path());
+    let fetch = || svc.handle_git_fetch(&json!({ "projectLocation": posix_loc(&repo) }));
+    let warned = || !svc.fetch_problems.lock().unwrap().is_empty();
+
+    let git = |args: &[&str]| {
+        let run = Command::new("git").args(args).current_dir(&repo).output();
+        assert!(run.expect("run git").status.success(), "git {args:?}");
+    };
+
+    let missing = tmp.path().join("missing").to_string_lossy().into_owned();
+    git(&["remote", "add", "origin", &missing]);
+    fetch().expect_err("the remote does not exist");
+    assert!(warned());
+
+    git(&["remote", "remove", "origin"]);
+    fetch().expect("nothing to fetch");
+    assert!(!warned(), "the remote is gone, and so is its warning");
+
+    // Git fails before it reaches any remote.
+    std::fs::write(repo.join(".git/config"), "[broken").unwrap();
+    fetch().expect_err("the configuration is unreadable");
+    assert!(!warned());
+    svc.clean_shutdown();
+}
+
+#[test]
+fn a_background_fetch_ends_with_the_service() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    // A remote that accepts the connection and never answers.
+    let remote = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("git://{}/slow.git", remote.local_addr().unwrap());
+    let added = Command::new("git")
+        .args(["remote", "add", "origin", &url])
+        .current_dir(&repo)
+        .status();
+    assert!(added.unwrap().success());
+
+    let (svc, _) = make_service(tmp.path());
+    let payload = json!({ "projectLocation": posix_loc(&repo), "background": true });
+    thread::scope(|scope| {
+        let fetch = scope.spawn(|| svc.handle_git_fetch(&payload));
+        let (mut connection, _) = remote.accept().unwrap();
+        connection
+            .set_read_timeout(Some(GIT_NETWORK_TIMEOUT / 2))
+            .unwrap();
+        svc.stop_background();
+        // The connection closes when the process holding it is gone, long before
+        // the fetch would time out.
+        let closed = connection.read_to_end(&mut Vec::new());
+        let waiting = [std::io::ErrorKind::WouldBlock, std::io::ErrorKind::TimedOut];
+        assert!(
+            !closed.is_err_and(|error| waiting.contains(&error.kind())),
+            "git kept running"
+        );
+        fetch.join().unwrap().expect_err("the fetch was ended");
+    });
+    svc.clean_shutdown();
+}
+
+#[test]
 fn lock_map_and_fetch_problems_prune_idle_and_bounded_entries() {
     let tmp = TempDir::new().unwrap();
     let (svc, _) = make_service(tmp.path());
@@ -3001,4 +3203,30 @@ fn wsl_checkpoints_leave_the_staged_changes_alone() {
     );
     assert_eq!(external.unwrap()["content"], "new");
     assert!(hook_path.contains(".local/bin"), "{hook_path}");
+}
+
+#[test]
+fn a_project_snapshot_reports_pull_request_availability_from_the_remote() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let (svc, _) = make_service(tmp.path());
+    let forges = crate::native_supervisor::forges::ForgeService::new(tmp.path().to_path_buf());
+    let payload = json!({ "projectLocation": posix_loc(&repo), "includeGhCheck": true });
+    let available = || {
+        svc.handle_git_project_snapshot(&payload, Some(&forges))
+            .unwrap()["ghAvailable"]
+            .clone()
+    };
+
+    assert_eq!(available(), json!(false), "there is no remote");
+    let added = Command::new("git")
+        .args(["remote", "add", "origin", "https://gitlab.com/acme/app.git"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    // Needs no `gh`.
+    assert_eq!(available(), json!(true));
 }

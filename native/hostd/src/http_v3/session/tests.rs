@@ -329,6 +329,8 @@ fn environment_descriptor_and_bounded_or_legacy_snapshots_omit_nulls() {
         assert!(body["snapshotEpoch"].is_string());
         assert!(body["runtimeSummariesByThread"].is_object());
         assert!(body["gitSummariesByThread"].is_object());
+        assert_eq!(body["gitState"]["revision"], 0);
+        assert!(body["gitState"]["pullRequestKeyByBranch"].is_object());
         assert!(body["updatedAt"].is_string());
         assert!(body["projects"][0].get("icon").is_none());
     }
@@ -710,6 +712,120 @@ fn memory_catalog_save_list_and_delete_round_trip() {
 }
 
 #[test]
+fn memory_catalog_refuses_stale_and_misscoped_edits() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    for id in ["p", "other"] {
+        db.upsert_project(
+            &json!({"id": id, "name": id,
+                "location": {"kind": "posix", "path": format!("/tmp/{id}")},
+                "createdAt": "2026-01-01T00:00:00.000Z"}),
+            0,
+            &events,
+        )
+        .expect("project");
+    }
+    let (ctx, token) = test_ctx(&db, &auth, &events, "desktop");
+    let headers = [
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    let call = |body: Value| {
+        let body = serde_json::to_vec(&body).expect("body");
+        let response = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/memory/catalog",
+                query: &[],
+                headers: &headers,
+                body: &body,
+            },
+            &ctx,
+        )
+        .expect("matched");
+        let body: Value = serde_json::from_slice(&response.body).expect("json");
+        (response.status, body)
+    };
+    let entry = json!({"scope": "project", "projectId": "p", "category": "project",
+        "summary": "Use the ledger", "body": "Use the ledger", "polarity": "fact", "pinned": false});
+    let save = |entry: &Value| call(json!({"action": "save", "entry": entry}));
+    let (status, saved) = save(&entry);
+    assert_eq!(status, 200, "{saved}");
+    let id = saved["result"]["id"].as_str().expect("id").to_owned();
+    let listed = || call(json!({"action": "list", "projectId": "p"})).1["result"].clone();
+    let before = listed();
+
+    let mut edit = entry.clone();
+    edit["id"] = json!(id);
+    for (change, status, code) in [
+        (json!({"projectId": "other"}), 409, "memory_scope_conflict"),
+        (
+            json!({"scope": "global", "projectId": null, "category": "preference"}),
+            409,
+            "memory_scope_conflict",
+        ),
+        (json!({"projectId": "gone"}), 404, "project_not_found"),
+        (json!({"id": "deleted-elsewhere"}), 404, "memory_not_found"),
+        (
+            json!({"id": null, "projectId": null}),
+            400,
+            "invalid_memory_scope",
+        ),
+        (
+            json!({"id": null, "scope": "global"}),
+            400,
+            "invalid_memory_scope",
+        ),
+    ] {
+        let mut stale = edit.clone();
+        for (key, value) in change.as_object().expect("change") {
+            stale[key.as_str()] = value.clone();
+        }
+        let (got, body) = save(&stale);
+        assert_eq!(
+            (got, &body["error"]["code"]),
+            (status, &json!(code)),
+            "{stale}"
+        );
+        assert_eq!(listed(), before, "{stale}");
+    }
+    for action in ["list", "status"] {
+        let (status, body) = call(json!({"action": action, "projectId": "gone"}));
+        assert_eq!(status, 404, "{body}");
+    }
+    let (status, body) = call(json!({"action": "delete", "id": id, "projectId": "other"}));
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (404, &json!("memory_not_found"))
+    );
+    assert_eq!(listed(), before);
+
+    edit["summary"] = json!("Updated");
+    edit["body"] = json!("Updated");
+    let (status, body) = save(&edit);
+    assert_eq!(
+        (status, &body["result"]["summary"]),
+        (200, &json!("Updated")),
+        "{body}"
+    );
+    let delete = json!({"action": "delete", "id": id, "projectId": "p"});
+    assert_eq!(call(delete.clone()).0, 200);
+    assert_eq!(call(delete).0, 200);
+    // Saving an entry that was deleted meanwhile must not bring it back.
+    let (status, body) = save(&edit);
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (404, &json!("memory_not_found"))
+    );
+    assert_eq!(listed(), json!([]));
+}
+
+#[test]
 fn computer_use_available_in_root_checks_manifest_and_binary() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
@@ -865,4 +981,180 @@ fn remote_profile_commands_write_the_profile_and_mask_its_secret() {
     let (status, error) = call("POST", path, create.to_string().as_bytes());
     assert_eq!(status, 409, "{error}");
     assert!(error.contains("profile_already_exists"));
+}
+
+#[test]
+fn settings_responses_carry_only_the_remote_subset() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let settings =
+        crate::settings_authority::SettingsAuthority::open(tmp.path()).expect("settings");
+    settings
+        .patch(
+            json!({
+                "providerOrder": ["sample"],
+                "mcpServers": [{"id": "srv", "name": "docs", "transport": {
+                    "type": "stdio", "command": "node", "args": ["--api-key", "fake-arg-secret"]}}],
+                "agentInstances": {"work": {"displayName": "fake-profile"}},
+                "lastUsedProjectDirs": {"sample": "/fake/dir"},
+                "providerConfigs": {"sample": {"token": "fake-config-secret"}},
+                "privacy": {"usage": false},
+                "newsLineEnabled": false,
+            })
+            .as_object()
+            .cloned()
+            .expect("object"),
+            None,
+            crate::settings_authority::SettingsWriteOptions::user_ui(),
+        )
+        .expect("seed");
+    // Keys a patch cannot set, as the secret writer saves them.
+    for (agent, key) in [("grok", "sdkApiKey"), ("grok-sdk", "sdkApiKey")] {
+        settings
+            .update_subject(
+                crate::settings_authority::SettingsSubject::AgentSetting {
+                    agent_kind: agent.to_owned(),
+                    key: key.to_owned(),
+                },
+                Some(json!("fake-sealed-secret")),
+                None,
+                false,
+            )
+            .expect("seed secret");
+    }
+    let (mut ctx, token) = test_ctx(&db, &auth, &events, "helper");
+    ctx.settings = Some(&settings);
+    let headers = [
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    for (method, body) in [
+        ("GET", b"".as_slice()),
+        ("POST", br#"{"usage":{"autoRefresh":false}}"#.as_slice()),
+    ] {
+        let response = dispatch_v3_api(
+            &V3Request {
+                method,
+                path: "/api/settings",
+                query: &[],
+                headers: &headers,
+                body,
+            },
+            &ctx,
+        )
+        .expect("matched");
+        assert_eq!(response.status, 200);
+        let text = String::from_utf8_lossy(&response.body);
+        assert!(!text.contains("fake-"), "{text}");
+        let body: Value = serde_json::from_slice(&response.body).expect("json");
+        let view = body["settings"].as_object().expect("settings");
+        assert_eq!(view["providerOrder"], json!(["sample"]));
+        assert_eq!(view["newsLineEnabled"], false);
+        for hidden in [
+            "mcpServers",
+            "agentInstances",
+            "lastUsedProjectDirs",
+            "providerConfigs",
+            "privacy",
+        ] {
+            assert!(!view.contains_key(hidden), "{hidden}");
+        }
+        for agent in ["grok", "grok-sdk"] {
+            assert_eq!(view["agentSettings"][agent], json!({}), "{agent}");
+        }
+    }
+}
+
+#[test]
+fn memory_catalog_reads_include_the_same_repository_from_another_clone() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    crate::host_memory::bind_test_repository(tmp.path());
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let kind = if cfg!(windows) { "windows" } else { "posix" };
+    db.upsert_project(
+        &json!({"id": "p", "name": "P",
+            "location": {"kind": kind, "path": tmp.path().to_string_lossy()},
+            "createdAt": "2026-01-01T00:00:00.000Z"}),
+        0,
+        &events,
+    )
+    .expect("project");
+    let bound = crate::host_memory::repo_key(&db, "p")
+        .expect("key")
+        .expect("bound");
+    let at = "2026-01-01T00:00:00.000Z";
+    let entry = json!({"id": "synced", "scope": "project", "projectId": "elsewhere",
+        "repoKey": bound, "category": "project", "summary": "Use the ledger",
+        "body": "Use the ledger", "confidence": 1.0, "polarity": "fact", "quote": null,
+        "lockedByUser": true, "pinned": false, "archived": false, "usageCount": 0,
+        "lastUsedAt": null, "createdAt": at, "updatedAt": at, "source": "user"});
+    db.execute_op("upsert_memory_entry", &json!({ "entry": entry }))
+        .expect("synced");
+
+    let (ctx, token) = test_ctx(&db, &auth, &events, "desktop");
+    let headers = [
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    let call = |action: &str| {
+        // A client's idea of the repository is not the host's.
+        let body = json!({"action": action, "projectId": "p", "repoKey": "github.com/other/repo"});
+        let body = serde_json::to_vec(&body).expect("body");
+        let response = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/memory/catalog",
+                query: &[],
+                headers: &headers,
+                body: &body,
+            },
+            &ctx,
+        )
+        .expect("matched");
+        serde_json::from_slice::<Value>(&response.body).expect("json")["result"].clone()
+    };
+
+    assert_eq!(call("list")[0]["id"], "synced");
+    assert_eq!(call("status")["entryCount"], 1);
+}
+
+#[test]
+fn memory_catalog_refuses_actions_its_contract_does_not_list() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let (svc, _lease) = crate::durable::tests::test_services(&tmp.path().join("host"));
+    let (db, events) = crate::durable::tests::shared_state(&svc);
+    let (ctx, token) = test_ctx(&db, &auth, &events, "desktop");
+    let headers = [
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    for body in [
+        json!({"action": "undo", "id": "run", "now": "2026-01-01T00:00:00.000Z"}),
+        json!({"action": "thread-mode", "threadId": "t", "mode": "off"}),
+        json!({"action": "suggestions"}),
+    ] {
+        let request = V3Request {
+            method: "POST",
+            path: "/api/memory/catalog",
+            query: &[],
+            headers: &headers,
+            body: &serde_json::to_vec(&body).expect("body"),
+        };
+        let response = dispatch_v3_api(&request, &ctx).expect("matched");
+        assert_eq!(response.status, 400, "{body}");
+    }
 }

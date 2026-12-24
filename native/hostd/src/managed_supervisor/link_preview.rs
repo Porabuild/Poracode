@@ -35,6 +35,38 @@ pub(crate) fn fetch(
     Ok(json!({"html":html}))
 }
 
+/// Fetch from a thread that has no runtime of its own to drive the request.
+pub(crate) fn fetch_blocking(value: &str) -> Result<String, String> {
+    let url = Url::parse(value).map_err(|_| "invalid link preview URL")?;
+    drive_on_own_runtime(async move {
+        timeout(REQUEST_TIMEOUT, fetch_redirects(url))
+            .await
+            .map_err(|_| "link preview request timed out".to_owned())?
+    })?
+}
+
+/// The runtime itself must block on the future: `Handle::block_on` leaves a
+/// current-thread runtime's sockets and timers undriven, so it never returns.
+/// The thread keeps this callable from inside another runtime.
+fn drive_on_own_runtime<F>(future: F) -> Result<F::Output, String>
+where
+    F: Future + Send,
+    F::Output: Send,
+{
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map(|runtime| runtime.block_on(future))
+                    .map_err(|error| format!("Failed to build link preview runtime: {error}"))
+            })
+            .join()
+            .map_err(|_| "Link preview worker thread failed".to_owned())?
+    })
+}
+
 async fn fetch_redirects(mut url: Url) -> Result<String, String> {
     validate_url(&url)?;
     for redirects in 0..=MAX_REDIRECTS {
@@ -160,7 +192,7 @@ fn append_html_chunk(body: &mut Vec<u8>, chunk: &[u8]) -> bool {
     !contains_head_end(chunk)
 }
 
-pub(super) fn client_tls_config() -> Result<TlsConnector, String> {
+pub(crate) fn client_tls_config() -> Result<TlsConnector, String> {
     static CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
@@ -263,6 +295,33 @@ mod tests {
             tokio::task::spawn_blocking(move || fetch("https://preview.invalid/", closed)).await?;
         assert_eq!(result, Err("link preview cancelled".into()));
         Ok(())
+    }
+
+    #[test]
+    fn blocking_fetch_runtime_drives_timers_and_sockets() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(drive_on_own_runtime(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+                let address = listener.local_addr()?;
+                let (connected, accepted) =
+                    tokio::join!(TcpStream::connect(address), listener.accept());
+                connected?;
+                accepted?;
+                let timer = timeout(Duration::from_millis(10), std::future::pending::<()>());
+                Ok::<_, std::io::Error>(timer.await.is_err())
+            }));
+        });
+        let outcome = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the runtime must drive its own sockets and timers");
+        assert!(matches!(outcome, Ok(Ok(true))), "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn blocking_fetch_runs_inside_another_runtime() {
+        let result = fetch_blocking("https://127.0.0.1/");
+        assert_eq!(result, Err("unsupported link preview URL".into()));
     }
 
     #[test]

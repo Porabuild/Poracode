@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Top-level keys of the shared settings. `settings.test.ts` keeps the list
+/// equal to the schema.
+static SHARED_SETTINGS_KEYS: std::sync::LazyLock<std::collections::HashSet<String>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../shared_settings_keys.json")).unwrap_or_default()
+    });
+
 /// Top-level shared-settings keys that agents are forbidden from modifying
 /// through `update_settings` (mirrors `PROTECTED_SETTINGS_KEYS` in
 /// `src/host/app-controls/mcp/tools/settings.ts`).
@@ -191,6 +198,20 @@ impl SettingsAuthority {
             return Err(SettingsAuthorityError::ForbiddenKey(
                 "allowModelTraining".to_owned(),
             ));
+        }
+
+        // A misspelled key would be stored, reported as applied and never read.
+        let mut unknown: Vec<&str> = patch_map
+            .keys()
+            .map(String::as_str)
+            .filter(|key| *key != "privacy" && !SHARED_SETTINGS_KEYS.contains(*key))
+            .collect();
+        if !unknown.is_empty() {
+            unknown.sort_unstable();
+            return Err(SettingsAuthorityError::Invalid(format!(
+                "Unknown settings: {}. Nothing was changed; get_settings shows the existing ones.",
+                unknown.join(", ")
+            )));
         }
 
         use crate::settings_authority::{CompatSettingsWriteError, write_compat_settings_patch};
@@ -451,12 +472,9 @@ pub(super) fn redact_agent_settings(settings: &mut Value) {
     let Some(agents) = settings.as_object_mut() else {
         return;
     };
-    for (kind, settings) in agents {
-        if (kind == "grok" || kind == "cursor")
-            && let Some(settings) = settings.as_object_mut()
-            && let Some(key) = settings.get_mut("sdkApiKey")
-        {
-            *key = Value::String(REDACTED_VALUE.to_owned());
+    for (kind, key) in crate::settings_authority::withheld_agent_settings() {
+        if let Some(value) = agents.get_mut(kind).and_then(|values| values.get_mut(key)) {
+            *value = Value::String(REDACTED_VALUE.to_owned());
         }
     }
 }
@@ -646,4 +664,26 @@ pub(super) fn restore_redacted_url(next: &str, existing: &str) -> String {
         })
         .collect();
     format!("{next_base}?{}", restored.join("&"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use serde_json::json;
+
+    #[test]
+    fn unknown_settings_are_refused_and_nothing_is_saved() {
+        let (_dir, mcp) = crate::app_controls::tests::test_mcp();
+        let before = mcp.settings.read_redacted().expect("settings");
+        let error = mcp
+            .settings
+            .update_settings(&json!({ "themeMode": "dark", "themMode": "light" }), None)
+            .expect_err("unknown key");
+        assert!(error.to_string().contains("themMode"), "{error}");
+        assert_eq!(mcp.settings.read_redacted().expect("settings"), before);
+        mcp.settings
+            .update_settings(&json!({ "themeMode": "dark" }), None)
+            .expect("known key");
+    }
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use poracode_supervisor::ProviderClass;
 
-use super::terminal_launch::{FakeCli, start_payload};
+use super::terminal_launch::{FakeCli, create_thread, start_payload};
 use super::*;
 
 /// Requests an `opencode serve` stand-in received, in order.
@@ -222,6 +222,59 @@ fn a_new_session_takes_the_saved_restrictions_before_the_tui_opens() {
 }
 
 #[test]
+fn the_tui_s_server_takes_the_app_s_and_saved_mcp_servers() {
+    let (api, port) = Api::serve(None);
+    let cli = fake_opencode(port);
+    let h = Harness::new(Vec::new());
+    h.service
+        .set_app_controls(Arc::new(AppControlsMcpServer::new(
+            "fixture".into(),
+            "test".into(),
+            Arc::clone(&h.db),
+            Arc::clone(&h.events),
+            Arc::new(
+                crate::settings_authority::SettingsAuthority::open(h._dir.path())
+                    .expect("settings"),
+            ),
+            None,
+        )));
+    create_thread(&h, "with-mcp", "opencode:fake");
+    let server = json!({"id":"docs", "name":"docs", "enabled":true, "disabledTools":["write"],
+        "transport":{"type":"http", "url":"https://example.test/mcp",
+            "headers":{"X-Key":"private-value"}}});
+    // A profile that names the binary keeps the installed CLI out of the test.
+    let profile = json!({"driver":"opencode", "config":{"binary": cli.path}});
+    h.db.update_shared_settings(
+        &json!({ "mcpServers": [server], "agentInstances": {"fake": profile} }),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    h.run_terminal(&start_payload("with-mcp", "opencode:fake", json!({})));
+
+    let docs = api.sent("PUT", "/api/experimental/mcp/docs")["config"].clone();
+    assert_eq!(docs["url"], "https://example.test/mcp");
+    assert_eq!(docs["headers"], json!({"X-Key":"private-value"}));
+    let app = api.sent("PUT", "/api/experimental/mcp/poracode")["config"].clone();
+    assert!(
+        app["headers"]["Authorization"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("Bearer ")),
+        "{app}"
+    );
+    // The last rules on the session also hide the switched-off tool.
+    let rules = api.sent("PATCH", "/api/session/ses_new")["permissions"].clone();
+    assert!(
+        rules.as_array().is_some_and(|rules| rules
+            .iter()
+            .any(|rule| rule["action"] == "docs_write" && rule["effect"] == "deny")),
+        "{rules}"
+    );
+    // Credentials travel to the server only, never on a command line.
+    assert!(!cli.args().contains("private-value"), "{}", cli.args());
+}
+
+#[test]
 fn a_resumed_session_leaves_plan_mode_when_the_thread_did() {
     let (api, port) = Api::serve(None);
     let cli = fake_opencode(port);
@@ -348,4 +401,69 @@ fn a_thread_closed_while_its_session_is_set_up_never_opens() {
         assert!(std::time::Instant::now() < deadline, "server still running");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn a_chat_s_tool_events_reach_the_pane_as_titled_rows() {
+    use super::super::super::providers::{ProviderEventSink, ProviderExecutor};
+    use super::super::super::sidecar_host::{SidecarHostConfig, SidecarManager};
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<Value>>);
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, event: Value) {
+            lock_unpoisoned(&self.0).push(event);
+        }
+    }
+    let (api, port) = Api::serve(None);
+    let cli = fake_opencode(port);
+    let h = Harness::new(Vec::new());
+    let executor = ProviderExecutor::new(
+        Arc::clone(h.backend.execd()),
+        Arc::new(SidecarManager::new(SidecarHostConfig::new())),
+        Arc::new(ProviderRuntimeDispatcher::from_manifests(Vec::new()).expect("dispatcher")),
+    );
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let mut config = ProviderSessionConfig::new("opencode", "rows", &cwd);
+    config.command_override = Some(cli.path.to_string_lossy().into_owned());
+    let sink = Arc::new(Sink::default());
+    let handle = executor.open_session(config, sink.clone()).expect("open");
+    let hang_up = HangUp(api.clone());
+    for (kind, extra) in [
+        ("session.tool.input.started", json!({"name":"read"})),
+        ("session.tool.called", json!({"input":{"filePath":"a.rs"}})),
+        (
+            "session.tool.success",
+            json!({"content":[{"type":"text","text":"body"}]}),
+        ),
+    ] {
+        let mut data = json!({"sessionID":"ses_new","assistantMessageID":"msg","id":"call"});
+        for (key, value) in extra.as_object().expect("fields") {
+            data[key] = value.clone();
+        }
+        let event = json!({"type":kind,"data":data});
+        for stream in lock_unpoisoned(&api.events).iter_mut() {
+            write!(stream, "data: {event}\n\n").expect("event");
+        }
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let done = loop {
+        let found = lock_unpoisoned(&sink.0)
+            .iter()
+            .find(|event| {
+                event["type"] == "item.completed" && event["payload"]["status"] == "success"
+            })
+            .cloned();
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(std::time::Instant::now() < deadline, "no completed row");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        done["payload"],
+        json!({"name":"a.rs","title":"a.rs","kind":"read","status":"success",
+            "locations":[{"path":"a.rs"}],"args":{"filePath":"a.rs"},"result":"body"})
+    );
+    drop(hang_up);
+    let _ = handle.close();
 }

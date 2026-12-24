@@ -1,8 +1,10 @@
+use super::super::kimi_trust::trust_folder;
 use super::session::{entries_at_depth, name, read_text_prefix};
 use super::{
-    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
-    TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus, status::StatusRule,
-    status::approval, status::idle, status::reply, status::rule, status::working,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, SessionScope, SessionStore,
+    StoredSession, TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession,
+    TerminalStatus, WslMcp, status::StatusRule, status::approval, status::idle, status::reply,
+    status::rule, status::working,
 };
 use regex::Regex;
 use std::sync::LazyLock;
@@ -15,11 +17,14 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::None,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Typed,
     composer: Composer {
         ready: Some(ready),
@@ -43,7 +48,17 @@ fn dialog(output: &str) -> bool {
     DIALOG.as_ref().is_some_and(|re| re.is_match(output))
 }
 
+/// Written while the launch is built, before the CLI can ask.
+fn trust_project(request: &TerminalLaunchRequest<'_>) {
+    if !request.scope.wsl
+        && let Some(home) = request.scope.dir("KIMI_CODE_HOME", ".kimi-code")
+    {
+        trust_folder(&home, &request.scope.cwd);
+    }
+}
+
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
+    trust_project(request);
     let mut launch = TerminalArgv::default();
     if let TerminalSession::Resume(id) = request.session {
         launch.push(&["--session", id]);

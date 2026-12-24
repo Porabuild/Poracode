@@ -144,3 +144,19 @@ fn a_runtime_variant_carried_over_from_the_caller_is_a_chosen_setup() {
         json!({"model": "m", "runtimeVariant": "alt", "approvalPolicy": "ask"})
     );
 }
+
+#[test]
+fn only_a_thread_created_without_a_title_gets_one_generated() {
+    let titles = tempfile::tempdir().unwrap();
+    let (durable, _lease, requests) = crate::durable::launching(titles.path(), |_| Ok(json!({})));
+    let (_dir, mcp, _calls) = server("");
+    let mcp = mcp.with_durable(&durable);
+    create(&mcp, json!({"title": "Mine"})).unwrap();
+    let quiet = std::time::Duration::from_millis(200);
+    assert!(requests.recv_timeout(quiet).is_err());
+    create(&mcp, json!({})).unwrap();
+    let (method, _) = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(method, "getAgentStatuses");
+}

@@ -230,6 +230,32 @@ fn sign_in_discovers_registers_and_exchanges_with_pkce() {
 }
 
 #[test]
+fn a_redirect_signs_in_even_when_nothing_waits_for_it() {
+    let (_dir, service) = test_service();
+    let server = standard((
+        200,
+        json!({"access_token": "access-1", "token_type": "Bearer"}),
+    ));
+    let started = begin(&service, &server);
+    let iss: String =
+        form_urlencoded::byte_serialize(format!("{}/auth", server.base).as_bytes()).collect();
+    let state = &started.query["state"];
+    assert_eq!(
+        redirect(&started, &format!("code=the-code&state={state}&iss={iss}")),
+        200
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while signed_in(&service) == json!([]) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(signed_in(&service), json!([server.mcp_url()]));
+    // A later wait reports the same result without spending the code again.
+    assert_eq!(finish(&service, &started)["status"], "authorized");
+    assert_eq!(server.bodies("/auth/token").len(), 1);
+}
+
+#[test]
 fn a_failed_exchange_saves_no_token_and_keeps_the_registration() {
     let (_dir, service) = test_service();
     // No metadata at all: the default endpoints on the server's origin.

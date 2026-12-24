@@ -1,5 +1,6 @@
 //! Provider profiles for one launch.
 
+use super::super::providers::profile_launch::{ProfileContext, ProfileSettings, profile_provider};
 use super::*;
 
 pub(super) struct CodexProfileLaunch {
@@ -12,33 +13,120 @@ pub(super) struct AgentInstanceLaunch {
     pub(super) binary: Option<String>,
     pub(super) args: Vec<String>,
     pub(super) env: BTreeMap<String, String>,
-    pub(super) cli_env: BTreeMap<String, String>,
     pub(super) claude_config: Value,
     pub(super) claude: Option<super::super::claude_profile::ClaudeProfileLaunch>,
     pub(super) codex: Option<CodexProfileLaunch>,
     pub(super) codex_home: Option<String>,
     pub(super) codex_local: Option<Value>,
+    /// The account home and arguments the agent's profile support adds.
+    pub(super) profile: ProfileSettings,
+}
+
+/// `agentSettings[kind]` with this machine's overrides on top, like
+/// `effectiveAgentSettings`. Model-training consent is one choice per host.
+pub(super) fn effective_agent_settings(
+    settings: &Value,
+    kind: &str,
+    distro: Option<&str>,
+) -> Value {
+    let machine = distro.map_or_else(
+        || "local".to_owned(),
+        |distro| format!("local/wsl:{distro}"),
+    );
+    let mut values = settings["agentSettings"][kind]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    if let Some(overrides) =
+        settings["machineSettings"][&machine]["agentSettings"][kind].as_object()
+    {
+        values.extend(
+            overrides
+                .iter()
+                .filter(|(key, _)| *key != "allowModelTraining")
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+    }
+    Value::Object(values)
+}
+
+/// Saved secrets reach a provider through its environment, never its settings.
+pub(super) fn without_secrets(mut settings: Value) -> Value {
+    if let Some(values) = settings.as_object_mut() {
+        for (_, key) in super::super::providers::account_support::SENSITIVE_AGENT_SETTINGS {
+            values.remove(key);
+        }
+    }
+    settings
+}
+
+/// The sidecar SDK sign-in of a launch, when it runs in the sidecar.
+fn plan_sidecar_account(
+    plan: &RuntimeLaunchPlan,
+) -> Option<&'static super::super::providers::SidecarAccount> {
+    if plan.lane != RuntimeLane::NodeSidecar {
+        return None;
+    }
+    super::super::providers::sidecar_account(super::super::providers::sidecar_provider_id(
+        &plan.provider_id,
+    ))
+}
+
+/// Whether `plan` runs its sidecar inside WSL. That sidecar accepts no host
+/// environment, so a host profile is refused. Ask before the profile is
+/// prepared: preparing one creates its home in the distribution.
+pub(super) fn sidecar_runs_in_wsl(
+    plan: &RuntimeLaunchPlan,
+    location: &Value,
+    config: &Value,
+    cwd: &str,
+) -> Result<bool, String> {
+    if plan_sidecar_account(plan).is_none() {
+        return Ok(false);
+    }
+    let wsl = super::super::providers::sidecar_wsl_location(
+        location,
+        &config["executionEnvironment"],
+        cwd,
+    )?
+    .is_some();
+    if wsl && plan.instance_id.is_some() {
+        return Err(
+            "WSL cannot use a host SDK profile. Select the SDK configured in the distribution."
+                .to_owned(),
+        );
+    }
+    Ok(wsl)
 }
 
 impl ThreadSessionService {
-    /// The API key saved in settings for the SDK runtime, as the environment
-    /// that carries it to the sidecar. A WSL sidecar accepts no host
-    /// environment and reads the key from the distribution instead.
-    pub(super) fn saved_sdk_key(
+    /// How a session on a sidecar SDK signs in, as the environment that carries
+    /// the key. A profile uses its own key alone: the saved and inherited ones
+    /// belong to another account. A WSL sidecar accepts no host environment and
+    /// reads the key from the distribution instead.
+    pub(super) fn sdk_sign_in(
         &self,
-        account: &super::super::providers::SidecarAccount,
+        plan: &RuntimeLaunchPlan,
+        profile: Option<&AgentInstanceLaunch>,
         settings: &Value,
-        payload: &Value,
+        location: &Value,
         config: &Value,
         cwd: &str,
     ) -> Result<Option<BTreeMap<String, String>>, String> {
-        if super::super::providers::sidecar_wsl_location(
-            &payload["projectLocation"],
-            &config["executionEnvironment"],
-            cwd,
-        )?
-        .is_some()
-        {
+        let Some(account) = plan_sidecar_account(plan) else {
+            return Ok(None);
+        };
+        let wsl = sidecar_runs_in_wsl(plan, location, config, cwd)?;
+        if plan.instance_id.is_some() {
+            let key = profile
+                .and_then(|profile| account.profile_key(&profile.env))
+                .ok_or_else(|| format!("The selected SDK profile requires {}.", account.key_env))?;
+            return Ok(Some(BTreeMap::from([(
+                account.key_env.to_owned(),
+                key.to_owned(),
+            )])));
+        }
+        if wsl {
             return Ok(None);
         }
         let Some(saved) = account.saved_key(settings) else {
@@ -74,22 +162,23 @@ impl ThreadSessionService {
             .get("agentInstances")
             .or_else(|| root.pointer("/settings/shared-settings/agentInstances"))
             .or_else(|| root.pointer("/shared-settings/agentInstances"));
+        // These keep an account per profile: a profile that cannot be read must
+        // not become the default account.
+        let support = profile_provider(provider);
+        let strict = matches!(provider, "codex" | "claude") || support.is_some();
         let Some(instance) = instances.and_then(|map| map.get(instance_id)) else {
-            if matches!(provider, "codex" | "claude") {
+            if strict {
                 return Err(format!("The selected {provider} profile is unavailable."));
             }
             return Ok(None);
         };
-        if let Some(driver) = crate::agent_profiles::profile_driver(provider)
-            && driver.credential_env_var.is_some()
-            && instance["driver"]
-                .as_str()
-                .and_then(crate::agent_profiles::profile_driver)
-                .is_none_or(|selected| selected.driver != driver.driver)
-        {
-            return Err("The selected profile belongs to another provider.".into());
-        }
-        if matches!(provider, "codex" | "claude") && instance["driver"] != provider {
+        let legacy_driver = support.is_some_and(|support| {
+            support
+                .legacy_drivers
+                .iter()
+                .any(|driver| instance["driver"] == *driver)
+        });
+        if strict && instance["driver"] != provider && !legacy_driver {
             return Err("The selected profile belongs to another provider.".into());
         }
 
@@ -159,6 +248,18 @@ impl ThreadSessionService {
             .pointer("/config/local")
             .filter(|v| !v.is_null())
             .cloned();
+        let profile = match support {
+            Some(support) => (support.launch)(&ProfileContext {
+                data_root: &self.inner.base_dir,
+                id: instance_id,
+                config: &instance["config"],
+                env: &env,
+                distro: wsl_distro,
+                instances: instances.unwrap_or(&Value::Null),
+                resolve_home: &|home| resolve_profile_home(home, wsl_distro),
+            })?,
+            None => ProfileSettings::default(),
+        };
         Ok(Some(AgentInstanceLaunch {
             claude_config: if provider == "claude" {
                 instance["config"].clone()
@@ -167,12 +268,12 @@ impl ThreadSessionService {
             },
             claude: None,
             codex: None,
-            cli_env: BTreeMap::new(),
             binary,
             args,
             env,
             codex_home,
             codex_local,
+            profile,
         }))
     }
 
@@ -307,7 +408,7 @@ pub(super) fn codex_wsl_profile_path(
 ) -> Result<String, String> {
     let home = home.trim();
     let resolved = if home == "~" || home.starts_with("~/") {
-        let base = distro_home.ok_or("Unable to resolve Codex profile home in WSL")?;
+        let base = distro_home.ok_or("Unable to resolve the profile home in WSL")?;
         if !base.starts_with('/') || base.ends_with('/') {
             return Err("Invalid WSL home".into());
         }
@@ -358,14 +459,14 @@ pub(crate) fn resolve_profile_home(home: &str, distro: Option<&str>) -> Result<S
                 std::time::Duration::from_secs(10),
                 4096,
             )
-            .map_err(|_| "Unable to resolve Codex profile home in WSL".to_owned())
+            .map_err(|_| "Unable to resolve the profile home in WSL".to_owned())
             .and_then(|output| {
                 if output.status.success() {
                     String::from_utf8(output.stdout)
                         .map(|value| value.trim_end_matches(['\r', '\n']).to_owned())
-                        .map_err(|_| "Unable to resolve Codex profile home in WSL".to_owned())
+                        .map_err(|_| "Unable to resolve the profile home in WSL".to_owned())
                 } else {
-                    Err("Unable to resolve Codex profile home in WSL".to_owned())
+                    Err("Unable to resolve the profile home in WSL".to_owned())
                 }
             })
         };
@@ -380,7 +481,7 @@ pub(crate) fn resolve_profile_home(home: &str, distro: Option<&str>) -> Result<S
     }
     let resolved = native_profile_home(home)?;
     std::fs::create_dir_all(&resolved)
-        .map_err(|e| format!("Cannot create Codex profile home: {e}"))?;
+        .map_err(|e| format!("Cannot create the profile home: {e}"))?;
     resolved
         .into_os_string()
         .into_string()
@@ -440,4 +541,30 @@ pub(super) fn codex_local_profile_args(
         _ => return Err("Invalid local Codex context configuration".into()),
     }
     Ok((args, Some(model.to_owned())))
+}
+
+impl AgentInstanceLaunch {
+    /// What this profile changes about a command of the agent's own.
+    pub(super) fn provider_profile(self) -> super::super::providers::one_shot::ProviderProfile {
+        let mut env = self.env;
+        let mut args = Vec::new();
+        let mut model = self.profile.model;
+        if let Some(codex) = self.codex {
+            env.extend(codex.env);
+            args = codex.args;
+            model = codex.model;
+        }
+        if let Some(claude) = self.claude {
+            env.extend(claude.env);
+            model = claude.model;
+        }
+        env.extend(self.profile.env);
+        args.extend(self.profile.args);
+        super::super::providers::one_shot::ProviderProfile {
+            env,
+            args,
+            command: self.binary,
+            model,
+        }
+    }
 }

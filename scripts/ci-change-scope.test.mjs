@@ -328,6 +328,8 @@ void test("Rust helper jobs run for their own helper or parity surfaces", () => 
     nativeIos: false,
     nativeShared: true,
   });
+  // The host links the relay library, so a library change runs the host tests.
+  assert.equal(classifyChanges(["native/mcp-relay/src/framing.rs"]).hostServices, true);
   assert.deepEqual(classifyChanges(["src/supervisor/mcp/mcpHttpRelay.ts"]), {
     core: true,
     tui: true,

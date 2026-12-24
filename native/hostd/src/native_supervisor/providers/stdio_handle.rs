@@ -14,7 +14,10 @@ pub(super) struct StdioSessionHandle {
     pub(super) pipe_writer: ExecdPipeWriter,
     pub(super) cancel_fn: CancelSessionFn,
     pub(super) steer_fn: Option<SteerSessionFn>,
+    /// See [`ProviderSessionHandle::steer_keeps_message`].
+    pub(super) steer_keeps_message: bool,
     pub(super) rollback_fn: Option<RollbackSessionFn>,
+    pub(super) create_anchor_fn: Option<CreateAnchorFn>,
     pub(super) restore_anchor_fn: Option<RestoreAnchorFn>,
     pub(super) goal_fn: Option<GoalSessionFn>,
     pub(super) voice: Option<Arc<CodexVoice>>,
@@ -29,6 +32,13 @@ pub(super) struct StdioSessionHandle {
 }
 
 impl StdioSessionHandle {
+    /// Ends the process because another is about to carry the conversation on,
+    /// so the session does not report that it exited.
+    pub(super) fn retire(&self) -> Result<(), String> {
+        self.exited_emitted.store(true, Ordering::Release);
+        self.close()
+    }
+
     pub(super) fn enqueue_turn(
         &self,
         turn_id: &str,
@@ -36,6 +46,9 @@ impl StdioSessionHandle {
         config: Option<&Value>,
         claude_mcp: Option<Value>,
         segments: Option<&Value>,
+        // Stopped before it could be queued: an ACP worker reports it
+        // cancelled without giving it to the agent.
+        stopped: bool,
     ) -> Result<(), String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("provider session is closed".to_owned());
@@ -83,7 +96,9 @@ impl StdioSessionHandle {
         if let Some(turns) = &self.codex_turns {
             lock_unpoisoned(turns).insert(turn_id.to_owned(), PendingCodexTurn::default());
         }
-        if let Some(state) = dispatch.as_mut() {
+        if let Some(state) = dispatch.as_mut()
+            && !stopped
+        {
             state.queued.insert(turn_id.to_owned());
         }
         tx.send(WorkerCommand::Prompt {
@@ -169,7 +184,7 @@ impl ProviderSessionHandle for StdioSessionHandle {
         prompt: &str,
         config: Option<&Value>,
     ) -> Result<(), String> {
-        self.enqueue_turn(turn_id, prompt, config, None, None)
+        self.enqueue_turn(turn_id, prompt, config, None, None, false)
     }
 
     fn start_segmented_turn(
@@ -179,7 +194,7 @@ impl ProviderSessionHandle for StdioSessionHandle {
         config: Option<&Value>,
         segments: Option<&Value>,
     ) -> Result<(), String> {
-        self.enqueue_turn(turn_id, prompt, config, None, segments)
+        self.enqueue_turn(turn_id, prompt, config, None, segments, false)
     }
 
     fn start_mcp_turn(
@@ -195,11 +210,15 @@ impl ProviderSessionHandle for StdioSessionHandle {
             return Err("This provider does not support live MCP updates.".to_owned());
         }
         let desired = super::super::claude_mcp::ClaudeMcpConfig::servers(builtins, servers)?;
-        self.enqueue_turn(turn_id, prompt, Some(config), Some(desired), None)
+        self.enqueue_turn(turn_id, prompt, Some(config), Some(desired), None, false)
     }
 
     fn supports_native_steer(&self) -> bool {
         self.steer_fn.is_some()
+    }
+
+    fn steer_keeps_message(&self) -> bool {
+        self.steer_keeps_message
     }
 
     fn steer_turn(
@@ -224,6 +243,13 @@ impl ProviderSessionHandle for StdioSessionHandle {
         if turn_id.trim().is_empty() || prompt.trim().is_empty() {
             return Err("turn_id and prompt must not be empty".to_owned());
         }
+        // Steering a turn the agent started itself is an ordinary prompt.
+        let self_started = self.acp_dispatch.as_deref().is_some_and(|dispatch| {
+            lock_unpoisoned(dispatch).self_started.as_deref() == Some(turn_id)
+        });
+        if self_started {
+            return self.start_segmented_turn(turn_id, prompt, config, segments);
+        }
         let steer_fn = self
             .steer_fn
             .as_ref()
@@ -237,6 +263,16 @@ impl ProviderSessionHandle for StdioSessionHandle {
             config,
             segments,
         )
+    }
+
+    fn create_revert_anchor(&self, num_turns: u64) -> Result<Option<Value>, String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("provider session is closed".to_owned());
+        }
+        match &self.create_anchor_fn {
+            Some(f) => f(num_turns),
+            None => Ok(None),
+        }
     }
 
     fn restore_revert_anchor(&self, anchor: &Value) -> Result<(), String> {
@@ -291,6 +327,12 @@ impl ProviderSessionHandle for StdioSessionHandle {
             active_turn.as_deref(),
         );
         drop(dispatch);
+        // A self-started turn has no prompt to return, so the worker is told.
+        if self.acp_dispatch.is_some()
+            && let Some(tx) = lock_unpoisoned(&self.tx).as_ref()
+        {
+            let _ = tx.send(WorkerCommand::PipeReady);
+        }
         if let Some(terminals) = terminals {
             // Keep each handle until release so a failed enqueue can be retried.
             for term in terminals {

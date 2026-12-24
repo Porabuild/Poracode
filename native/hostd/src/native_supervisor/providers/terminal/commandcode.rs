@@ -2,11 +2,12 @@ use super::session::{entries, is_uuid, name};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
 use super::{
-    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
-    TerminalAttach, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
-    attach::TerminalAttachment, status::StatusRule, status::approval, status::idle, status::reply,
-    status::working,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, SessionScope, SessionStore,
+    StoredSession, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
+    TerminalSession, TerminalStatus, WslMcp, attach::TerminalAttachment, status::StatusRule,
+    status::approval, status::idle, status::reply, status::working,
 };
+use crate::native_supervisor::hook_plugins::{HookFile, UserHooks};
 use crate::native_supervisor::pi_mcp::helper_path;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
@@ -27,13 +28,33 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: Some(&USER_HOOKS),
     launch_prompt: LaunchPrompt::Argument(&[]),
     composer: Composer::DEFAULT,
+};
+
+/// Command Code takes hooks only from its settings, which hold the user's
+/// other choices too.
+pub(super) const USER_HOOKS: UserHooks = UserHooks {
+    file: HookFile {
+        path: |home, _| home.join(".commandcode").join("settings.json"),
+        legacy_file: None,
+        required: &[],
+        own_file: false,
+        keep_empty_hooks: false,
+    },
+    events: &["PreToolUse", "PostToolUse", "Stop"],
+    entry: |lines, event| {
+        let command = format!("{} {event}", lines.native);
+        serde_json::json!({ "hooks": [{ "type": "command", "command": command }] })
+    },
 };
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
@@ -61,23 +82,27 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     launch
 }
 
-/// Transcripts live in `projects/<slug of the cwd>/<id>.jsonl` beside sidecar
-/// files whose names are not bare ids.
-fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
-    let Some(home) = scope.home() else {
-        return Ok(Vec::new());
-    };
-    // The slug only rearranges separators, so compare without them.
+/// Whether `directory` under `.commandcode/projects` belongs to `cwd`. The
+/// CLI's slug only rearranges separators, so compare without them.
+pub(crate) fn is_project_directory(directory: &str, cwd: &str) -> bool {
     let letters = |text: &str| -> String {
         text.chars()
             .filter(char::is_ascii_alphanumeric)
             .map(|c| c.to_ascii_lowercase())
             .collect()
     };
-    let project = letters(&scope.cwd);
+    letters(directory) == letters(cwd)
+}
+
+/// Transcripts live in `projects/<slug of the cwd>/<id>.jsonl` beside sidecar
+/// files whose names are not bare ids.
+fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
+    let Some(home) = scope.home() else {
+        return Ok(Vec::new());
+    };
     let mut transcripts = Vec::new();
     for directory in entries(&home.join(".commandcode/projects"))? {
-        if letters(name(&directory.path)) == project {
+        if is_project_directory(name(&directory.path), &scope.cwd) {
             transcripts.extend(entries(&directory.path)?);
         }
     }

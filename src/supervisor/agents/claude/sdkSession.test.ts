@@ -71,6 +71,11 @@ vi.mock("node:child_process", async () => {
   };
 });
 
+// The private file needs a real helper process; sdkMcpConfigFile.test.ts covers it.
+vi.mock("./sdkMcpConfigFile", () => ({
+  writeClaudeMcpConfigFile: async () => ({ path: "mcp.json", dispose: async () => true }),
+}));
+
 vi.mock("../binaryResolver", () => ({
   resolveAgentBinaryPath: mockBinaryResolver.resolveAgentBinaryPath,
 }));
@@ -341,7 +346,44 @@ function sdkTaskNotification(
 }
 
 describe("ClaudeSdkSession", () => {
-  it("does not spawn managed MCP credentials or deliver a prompt cancelled during sync", async () => {
+  it("spawns with the managed MCP servers, so one that cannot connect never fails the turn", async () => {
+    const fake = createFakeQuery();
+    const setMcpServers = vi.fn<() => Promise<unknown>>();
+    Object.assign(fake.runtime, { setMcpServers });
+    mockSdk.query.mockReturnValue(fake.runtime);
+    const server = {
+      id: "docs",
+      name: "docs",
+      timeoutMs: 30000,
+      transport: {
+        type: "http" as const,
+        url: "https://example.test/mcp",
+        headers: { Authorization: "Bearer example" },
+      },
+    };
+    const session = await ClaudeSdkSession.createSidecar({
+      threadId: "thread-managed-mcp-spawn",
+      projectLocation,
+      config,
+      presentationMode: "gui",
+      mcpServers: [server],
+    });
+    try {
+      await session.openThread(config);
+      const { options } = mockSdk.query.mock.calls.at(-1)![0] as {
+        options: { extraArgs: Record<string, string> };
+      };
+      expect(options.extraArgs["mcp-config"]).toBeTruthy();
+      expect(JSON.stringify(options)).not.toContain("Bearer example");
+      await session.updateMcpServers([server]);
+      await session.startTurn("hello", config);
+      expect(setMcpServers).not.toHaveBeenCalled();
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it("does not deliver a prompt cancelled while its MCP servers change", async () => {
     const fake = createFakeQuery();
     const syncing = Promise.withResolvers<{
       added: string[];
@@ -386,6 +428,7 @@ describe("ClaudeSdkSession", () => {
         ]),
       ).rejects.toThrow("cannot enforce");
       await session.openThread(config);
+      await session.updateMcpServers([]);
       const turn = session.startTurn("cancelled prompt", config);
       await vi.waitFor(() => expect(setMcpServers).toHaveBeenCalledOnce());
       const query = mockSdk.query.mock.calls.at(-1)![0] as {
@@ -406,7 +449,11 @@ describe("ClaudeSdkSession", () => {
       Object.assign(replacement.runtime, { setMcpServers: replacementSync });
       mockSdk.query.mockReturnValue(replacement.runtime);
       await session.startTurn("next prompt", config);
-      expect(replacementSync).toHaveBeenCalledOnce();
+      const restarted = mockSdk.query.mock.calls.at(-1)![0] as {
+        options: { extraArgs: Record<string, string> };
+      };
+      expect(restarted.options.extraArgs).not.toHaveProperty("mcp-config");
+      expect(replacementSync).not.toHaveBeenCalled();
       syncing.resolve({ added: ["docs"], removed: [], errors: {} });
       await session.dispose();
       await expect(next).resolves.toMatchObject({ done: true });

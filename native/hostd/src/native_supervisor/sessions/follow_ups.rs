@@ -154,6 +154,7 @@ impl ThreadSessionService {
             if !session.presentation_mode.is_gui() {
                 return Err("Pending steer is only supported for GUI threads.".to_owned());
             }
+            session.require_mention_tools(segments.as_ref())?;
             session.update_config(&config);
             let handle = session
                 .structured_handle
@@ -175,11 +176,7 @@ impl ThreadSessionService {
         } else {
             format_prompt_from_segments(segments.as_ref(), prompt)
         };
-        let user_item_id = payload
-            .get("userMessageItemId")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
+        let user_item_id = self.inner.expect_message(thread_id, payload);
 
         if status == ThreadStatus::Working
             && !has_existing_steer
@@ -300,6 +297,7 @@ impl ThreadSessionService {
                 if session.presentation_mode != PresentationMode::Gui {
                     return Err("Follow-up queue is only supported for GUI threads.".to_owned());
                 }
+                session.require_mention_tools(segments.as_ref())?;
                 session.status
             };
             let queue = guard
@@ -427,6 +425,9 @@ impl ThreadSessionService {
 
         let queue_event = {
             let mut guard = lock_unpoisoned(&self.inner.state);
+            if let Some(session) = guard.sessions.get(thread_id) {
+                session.require_mention_tools(segments.as_ref())?;
+            }
             let queue = guard
                 .follow_up_queues
                 .get_mut(thread_id)
@@ -573,7 +574,8 @@ impl ThreadSessionService {
             .sessions
             .contains_key(thread_id);
         if !live {
-            self.ensure_thread_running(&json!({ "threadId": thread_id }))?;
+            self.ensure_thread_running(&json!({ "threadId": thread_id }))
+                .map_err(ThreadCommandError::into_message)?;
         }
         Ok(())
     }

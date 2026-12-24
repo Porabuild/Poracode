@@ -54,6 +54,7 @@ fn generate_ssh_scripts() -> std::io::Result<()> {
         (&scripts, "REMOTE_HOSTD_ENV_SCRIPT"),
         (&scripts, "PROBE_REMOTE_RUNTIME_SCRIPT"),
         (&scripts, "PREPARE_REMOTE_UPLOAD_SCRIPT"),
+        (&scripts, "RELEASE_REMOTE_RUNTIME_SCRIPT"),
         (&scripts, "INSTALL_REMOTE_RUNTIME_SCRIPT"),
         (&scripts, "LAUNCH_REMOTE_SERVER_SCRIPT"),
         (&scripts, "PAIR_REMOTE_SERVER_SCRIPT"),

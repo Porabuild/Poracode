@@ -60,8 +60,8 @@ What the Rust host does not offer is listed under
 | Fork or delete a conversation                                 | `fork_thread`, `delete_thread`                         | Durable thread commands used by interactive clients                                                                                 |
 | Remove a checkout and its linked conversations                | `delete_worktree_group`                                | Complete group membership check, thread custody, cleanup scripts, and Git worktree removal                                          |
 | Move a thread into a new worktree                             | `move_thread_to_worktree`                              | Confirmed retirement, Git checkout and optional change transfer, catalog assignment, and host reopen                                |
-| Continue in another provider                                  | `handoff_thread` (not offered)                         | Shared handoff strategy and context formatting, host provider switch and replacement launch                                         |
-| Move a thread to another machine                              | `thread_transfer` (not offered)                        | Existing paired desktop client selects and streams to the destination. The source host confirms archive after commit                |
+| Continue in another provider                                  | `handoff_thread`                                       | Shared handoff strategy and context formatting, host provider switch and replacement launch                                         |
+| Move a thread to another machine                              | `thread_transfer`                                      | Existing paired desktop client selects and streams to the destination. The source host confirms archive after commit                |
 | Reorder projects, threads and thread blocks                   | `reorder_project`, `reorder_thread`                    | Relative catalog transactions and bounded membership publication                                                                    |
 | Unload a runtime                                              | `stop_thread`                                          | Supervisor close. Pane dismissal is owned by the interactive client                                                                 |
 
@@ -78,6 +78,16 @@ the visible question and field contracts.
 Live replies bind the parent thread and request incarnation before dispatch.
 Forwarded prompts reuse the subagent run's owner and request routing.
 
+Delegation is the separate Crossagents server, not an app-controls tool. The host
+advertises every name in `BUILT_IN_MCP_SERVER_TOOL_NAMES.crossagents`. Saved
+task-tag routes and remembered choices are written through the settings owner in
+the format the settings screen reads. A delegated child gets the parent's saved
+and built-in MCP servers under the parent's switches, never Crossagents.
+`run_workflow` refuses Windows hosts and WSL parents, and workflows do not
+survive a host restart. Gaps: `list_agents` does not add the crew's role list,
+and a continued crew session does not check that its context length is still
+offered.
+
 Project Notes use `get_project_notes` and `update_project_notes`. Desktop,
 web/PWA, iOS, and Android share the host revision check. Once a project has a
 guarded save, older clients may read it and cannot replace it without a revision.
@@ -88,15 +98,21 @@ operations to its scope, and preserves incognito mode.
 The same tool uses the Memory Settings Dream and undo commands, the composer's
 thread mode command, and the Skills panel's suggestion actions. Dream runs
 coalesce across entry points, and suggestion decisions use exact pending IDs.
-Gap: the Rust host has no path to the desktop client that owns the paired grants,
-so `sync` is refused and **Sync now** stays client-only. Dream consolidates by rule;
-no model is called.
+`sync` asks the desktop client that owns the paired grants, as **Sync now** does,
+and is refused without one. Dream consolidates by rule; no model is called.
 
 `manage_experiment` reads this host's experiments and applies rename and manual
 crown selection under the store-wide revision check. Stats use the stored
 candidate checkout and base commit. Judge cancellation uses the existing
-supervisor procedure. Launch, judge, merge, publication, and cleanup are done in
-the desktop app.
+supervisor procedure. Launch, judge, merge, publication, and cleanup are
+desktop client workflows: the host checks the revision and calling thread,
+relays one request per `operationKey` over `experiment-workflow`, and refuses
+them without an owning desktop.
+
+`handoff_thread` chooses between transcript access and attached context, then
+switches the thread in place or starts a fork or replacement. A chat history is
+sized to the target's context window; inline context, used when the attachment
+cannot be written, is capped at 50,000 characters.
 
 `list_local_ports`, `open_local_port`, and `close_local_port` use the owning
 desktop's Ports panel service. Close retains exact process identity validation.
@@ -121,6 +137,11 @@ Project composer settings use `get_project` and `set_project_draft_config`
 over the host's narrow catalog command. `list_installed_agents` projects
 provider options with the same presentation and project-environment helpers
 as the New Thread composer.
+
+Saved project actions use `project_action`. The host owns the runs: each is a
+shell that ends with the action's own exit status, so no prompt is awaited and
+no command is typed. Runs live until the host stops. Clients start their own
+action shells, so there is no matching client command.
 
 Integrated workspace shells use `manage_terminal`. Launch reuses the app's
 supervisor shell start. Other actions bind the checkout at the supervisor
@@ -156,6 +177,19 @@ a step it would otherwise poll from a shell, as `gh_get_pr` does with
 returns an empty list. Dispatch retries reads and staging that a busy Git queue
 refused, and tells the caller how to continue for other operations.
 
+`thread_transfer` asks the desktop client, which holds the pairing grants for
+both hosts, and refuses without it. The source host checks the thread, keys the
+move by `operationKey` in the command receipts, only looks up a move whose
+outcome it lost, and archives the source once the destination confirms.
+`open_thread` and `notify_user` go to the desktop window and report `opened` or
+`delivered` as false when no desktop confirms.
+
+The device tools act on the calling thread's own lease in the host's device
+workspace (`device_workspace/agent.rs`), so busy, limit and expiry rules match a
+client's. They need a session token bound to the thread and the Devices plugin
+on. The lease ends with its thread, with the host, or after a lifetime without
+use. No tool folds a device: the Rust host has no fold input.
+
 Window placement, pane focus, and local draft editing are client actions.
 
 Telemetry consent (`privacy` in shared settings) is deliberately user-only:
@@ -166,24 +200,14 @@ controls live in Settings → Privacy and the first-run choice (see
 
 ## Rust host gaps
 
-These tools are not registered until the host command behind them works. A tool
-that reports success for an action the host does not perform is worse than none.
-
-- `manage_provider_hooks`: the host cannot install or remove CLI hook plugins;
-  the commands report them as unsupported.
-- `list_devices`, `open_device`, `inspect_device`, `control_device` and
-  `screenshot_device`: the host has no agent-owned device lease.
-- `open_thread`, `notify_user`: no route from the host to the desktop window.
-- `thread_transfer`: needs the desktop client's paired connections.
-- `handoff_thread`: the handoff strategy and context formatting are not ported.
-- `project_action`: the host has no saved-script run service.
+Register a tool only when the host command behind it works. A tool that reports
+success for an action the host does not perform is worse than none. Until then
+keep it out of the bundled skills and `BUILT_IN_MCP_SERVER_TOOL_NAMES` too.
 
 Registered with less than the app does:
 
-- `manage_experiment` offers reads, rename, winner selection and judge
-  cancellation. Its workflows belong to the desktop client.
-- `manage_provider_installation` `remove` does not stop the provider's live
-  threads.
+- `manage_provider_hooks` has no Codex hooks (Node ran Codex with a private
+  `CODEX_HOME`, which the host does not set up) and none inside WSL.
 - Pull request tools on GitLab, Gitea, Forgejo and GitCafe cover only part of
   what they do on GitHub, and those hosts have no automatic fixes
   (`native_supervisor/forges/capabilities.rs`).

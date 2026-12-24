@@ -11,7 +11,7 @@ Delegate only on an explicit user request in this thread; it persists. Honor cho
 
 Use the skill path/ID in context; don't rediscover it. Resolve server-qualified names and only next-needed schemas in one pass; reuse loaded instructions, bindings and results. Batch setup in one code execution if supported, printing only key fields/evidence.
 
-Known selections go straight to `spawn_agent`; `get_agent` for models, `list_agents` for providers, `runtimeVariant` for a named runtime.
+Known selections go straight to `spawn_agent`; `get_agent` for models, `list_agents` for providers. On a crew thread, `crew_instructions` lists the roles; spawn with `role`.
 
 ## Coordinate complete assignments
 
@@ -21,18 +21,18 @@ Each brief: objective, settled decisions/references, exact write ownership (or r
 
 ## Run and collect
 
-Set a descriptive `name`, 1–5 `tags`; `result_mode="compact"` when advertised. Launch independent tasks together via `tasks`; `run_workflow` schedules known dependencies — each stage: `id`, `write_scope`, `depends_on` as needed. Scopes aren't sandboxes. Failed checks/findings block descendants; requirements go in summary/evidence, not findings. Workflows: native macOS/Linux only.
+Set a descriptive `name`. Launch independent tasks together via `tasks`; for known dependencies, wait for the earlier result and put what matters into the next brief. `fallbacks` name other agents to try when one fails to start (`retry_on="any-failure"` also after it started). A worker never gets more permission than this thread.
 
-Spawn/workflow/steer wait by default; `background=true` only with useful independent work, then join all required results before ending the turn. Work survives turn completion, stops only on explicit parent Stop/close, and completion injects no parent message.
+Spawn/steer wait by default; `background=true` only with useful independent work, then join all required results before ending the turn. Work survives turn completion, stops only on explicit parent Stop/close, and completion injects no parent message.
 
 Waits default to 480 seconds (also the cap), returning early when done or input is needed; skip routine overrides. Keep joins in the same pending execution; resume a yielded harness call with its longest allowed wait. Elapsed time never justifies steering, cancelling or abandoning.
 
-Default quiet reads preserve unread output, surface state/errors. Treat compact reports as claims; verify key evidence. Use `get_status` or `full_output=true` only for a specific missing fact. Carry cursors; after `wait_mode="any"` join only remaining runs. Keep evidence in assigned ownership; runs are memory-only. `include_trace=true` on `get_status`/`wait_for_agent` adds a bounded selection/fallback trace that expires with the run; older hosts may not offer it.
+Treat reports as claims; verify key evidence. Use `get_status` or `full_output=true` only for a specific missing fact. Carry cursors; after `wait_mode="any"` join only remaining runs. Keep evidence in assigned ownership; runs are memory-only.
 
 ## Correct and reuse
 
-After a complete result, send one consolidated correction via `steer_agent`. Supported workers resume the same provider session/context via returned `run_id`/`continued_from`; old reports stay unchanged — agree ownership before a standalone follow-up (`continued_by` marks later receipts). Retry only failed pre-dispatch startups, from the original receipt after cleanup.
+After a complete result, send one consolidated correction via `steer_agent`. A completed worker resumes its provider session under the returned `run_id` (`continued_from` names the earlier run), once per run; old reports stay unchanged. Failed or cancelled runs are not resumed — spawn a new worker.
 
-Active steering is rare: only a changed requirement, verified invalid assumption or unwaitable ownership conflict. Batch corrections, wait for the full result; further steers need a new material fact. Never send reminders or speculative suggestions. `accepted`/`can_steer` mean input available, not processed — wait, don't resend.
+Active steering is rare: only a changed requirement, verified invalid assumption or unwaitable ownership conflict. Batch corrections, wait for the full result; further steers need a new material fact. Never send reminders or speculative suggestions. `accepted` means delivered, not processed — wait, don't resend.
 
-Use the live schema on older hosts: unsupported options mean concise standalone tasks; delivery-only steering needs a later wait. Honor the live cap (240s on some older hosts). Startup retries are default; replaying dispatched work needs explicit justification and authority.
+Startup retries are default; replaying dispatched work needs explicit justification and authority. Use only options the live schema lists.

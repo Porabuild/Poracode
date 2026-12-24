@@ -1,6 +1,9 @@
 //! Memory behaviour shared by the desktop RPC, the remote catalog and the
 //! agent tools. Rows are read and written by the database writer.
 
+mod model_choice;
+pub(crate) use model_choice::{Attempt, MemoryRole, ModelChoice};
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -16,6 +19,8 @@ pub(crate) struct MemorySettings {
     pub learning: bool,
     pub sync_enabled: bool,
     pub capture_timing: String,
+    pub capture_custom_minutes: u64,
+    pub dream_cadence: String,
     pub suggest_skills: bool,
     pub skill_threshold: u64,
     pub archive_unused_days: i64,
@@ -37,6 +42,15 @@ impl MemorySettings {
                 .filter(|value| matches!(*value, "settle-90s" | "custom" | "lifecycle"))
                 .unwrap_or("settle-2m")
                 .to_owned(),
+            capture_custom_minutes: memory["captureCustomMinutes"]
+                .as_u64()
+                .filter(|value| (1..=240).contains(value))
+                .unwrap_or(10),
+            dream_cadence: memory["dreamCadence"]
+                .as_str()
+                .filter(|value| matches!(*value, "3d" | "weekly" | "manual"))
+                .unwrap_or("daily")
+                .to_owned(),
             suggest_skills: flag("suggestSkills", true),
             skill_threshold: memory["skillThreshold"]
                 .as_u64()
@@ -51,13 +65,64 @@ impl MemorySettings {
                 .filter(|value| (200..=8000).contains(value))
                 .unwrap_or(2000),
             suppress_native: flag("suppressNative", false),
-            spool_on_delete: memory["deletePolicy"] != "forget",
+            spool_on_delete: memory["deletePolicy"].as_str().unwrap_or("spool") == "spool",
+        }
+    }
+
+    /// How long a chat stays idle before it is read. `None` waits until the
+    /// chat is done or archived.
+    pub(crate) fn settle_ms(&self) -> Option<u64> {
+        match self.capture_timing.as_str() {
+            "lifecycle" => None,
+            "settle-90s" => Some(90_000),
+            "custom" => Some(self.capture_custom_minutes * 60_000),
+            _ => Some(120_000),
+        }
+    }
+
+    /// The least time between scheduled Dreams. `None` is manual only.
+    pub(crate) fn dream_interval_ms(&self) -> Option<u64> {
+        const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+        match self.dream_cadence.as_str() {
+            "manual" => None,
+            "3d" => Some(3 * DAY_MS),
+            "weekly" => Some(7 * DAY_MS),
+            _ => Some(DAY_MS),
         }
     }
 }
 
 fn op(db: &EmbeddedDb, name: &str, params: &Value) -> Result<Value, String> {
     db.execute_op(name, params).map_err(|error| error.message)
+}
+
+/// The stored counts for `request`, with the settings every client reads
+/// beside them.
+pub(crate) fn status(
+    db: &EmbeddedDb,
+    settings: &MemorySettings,
+    request: &Value,
+) -> Result<Value, String> {
+    let mut status = op(db, "read_memory_status", request)?;
+    status["enabled"] = json!(settings.enabled);
+    status["learning"] = json!(settings.learning);
+    status["syncEnabled"] = json!(settings.sync_enabled);
+    status["captureTiming"] = json!(settings.capture_timing);
+    Ok(status)
+}
+
+/// Make `dir` read as a clone of `github.com/acme/app`.
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+pub(crate) fn bind_test_repository(dir: &Path) {
+    let git = dir.join(".git");
+    for folder in ["objects", "refs"] {
+        std::fs::create_dir_all(git.join(folder)).expect("git folder");
+    }
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("head");
+    let config = "[core]\n\trepositoryformatversion = 0\n\
+                  [remote \"origin\"]\n\turl = https://github.com/acme/app.git\n";
+    std::fs::write(git.join("config"), config).expect("config");
 }
 
 /// The repository binding of a project's notes. Home has none.
@@ -67,6 +132,14 @@ pub(crate) fn repo_key(db: &EmbeddedDb, project_id: &str) -> Result<Option<Strin
     }
     let project = op(db, "read_project", &json!({ "id": project_id }))?;
     Ok(memory_repo_key(&project["location"]))
+}
+
+/// A catalog read or write of a project also covers its repository's notes. The
+/// host names the repository, whatever the request says.
+pub(crate) fn repo_key_of(db: &EmbeddedDb, request: &Value) -> Option<String> {
+    request["projectId"]
+        .as_str()
+        .and_then(|id| repo_key(db, id).ok().flatten())
 }
 
 fn project_repo_keys(db: &EmbeddedDb) -> Result<Map<String, Value>, String> {
@@ -84,21 +157,29 @@ fn project_repo_keys(db: &EmbeddedDb) -> Result<Map<String, Value>, String> {
 
 /// Rule-based consolidation of the pending notes.
 pub(crate) fn dream(db: &EmbeddedDb, settings: &MemorySettings) -> Result<Value, String> {
-    op(
-        db,
-        "consolidate_memory",
-        &json!({
-            "runId": uuid::Uuid::new_v4().to_string(),
-            "now": poracode_hostdb_writer::writer::now_iso(),
-            "projectRepoKeys": project_repo_keys(db)?,
-            "consolidated": [],
-            "retireIds": [],
-            "reviewedCandidateIds": [],
-            "suggestSkills": settings.suggest_skills,
-            "skillThreshold": settings.skill_threshold,
-            "archiveUnusedDays": settings.archive_unused_days,
-        }),
-    )
+    let review = json!({ "consolidated": [], "retireIds": [], "reviewedCandidateIds": [] });
+    consolidate(db, settings, &review)
+}
+
+/// Consolidate with what the Dream model made of the notes. A `revision` in the
+/// review refuses the run when the notes changed while the model was working.
+pub(crate) fn consolidate(
+    db: &EmbeddedDb,
+    settings: &MemorySettings,
+    review: &Value,
+) -> Result<Value, String> {
+    let mut input = json!({
+        "runId": uuid::Uuid::new_v4().to_string(),
+        "now": poracode_hostdb_writer::writer::now_iso(),
+        "projectRepoKeys": project_repo_keys(db)?,
+        "suggestSkills": settings.suggest_skills,
+        "skillThreshold": settings.skill_threshold,
+        "archiveUnusedDays": settings.archive_unused_days,
+    });
+    if let (Value::Object(input), Some(review)) = (&mut input, review.as_object()) {
+        input.extend(review.clone());
+    }
+    op(db, "consolidate_memory", &input)
 }
 
 /// Approve or dismiss a pending skill suggestion. Approval writes `SKILL.md`

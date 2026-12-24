@@ -36,7 +36,7 @@ describe("buildDesktopBackendInitialize", () => {
       },
       environmentAssets: {
         agentPluginsDir: "/assets/agent-plugins",
-        preassembledArchiveDir: "/assets/ssh-runtime-archive",
+        releaseVersion: "1.0.0",
       },
       supervisor: {
         appVersion: "1.0.0",
@@ -62,7 +62,7 @@ describe("buildDesktopBackendInitialize", () => {
     expect(payload.supervisor.secretStorageKey).toBe("fixture");
     expect(payload.desktop?.environmentAssets).toEqual({
       agentPluginsDir: "/assets/agent-plugins",
-      preassembledArchiveDir: "/assets/ssh-runtime-archive",
+      releaseVersion: "1.0.0",
     });
   });
 

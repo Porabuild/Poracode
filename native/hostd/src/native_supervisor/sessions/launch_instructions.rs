@@ -1,6 +1,6 @@
-//! Instructions a structured session owes its first turn: the client's launch
-//! instructions and the user's saved memory notes. They reach the provider
-//! only, never the transcript.
+//! Instructions a structured session owes its first turn: the history a fork
+//! inherited, the client's launch instructions and the user's saved memory
+//! notes. They reach the provider only, never the transcript.
 
 use super::*;
 use crate::host_memory::{self, MemorySettings};
@@ -9,6 +9,7 @@ use crate::host_memory::{self, MemorySettings};
 pub(super) struct LaunchInstructions {
     text: String,
     memory_ids: Vec<String>,
+    inherited_history: bool,
 }
 
 /// Saved notes for this launch and their ids. Incognito threads get none.
@@ -69,7 +70,10 @@ impl LaunchInstructions {
         settings: &Value,
         thread_id: &str,
         payload: &Value,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>, String> {
+        // A launch that cannot tell the agent what the chat shows must not run.
+        let history = super::inherited_history::owed_history(db, thread_id)?;
+        let inherited_history = history.is_some();
         let memory = launch_memory(db, settings, thread_id, &payload["projectLocation"])
             .unwrap_or_else(|error| {
                 eprintln!("memory launch instructions skipped: {error}");
@@ -77,6 +81,7 @@ impl LaunchInstructions {
             });
         let (memory_text, memory_ids) = memory.unzip();
         let text = [
+            history,
             payload["initialInstructions"].as_str().map(str::to_owned),
             memory_text,
         ]
@@ -85,10 +90,11 @@ impl LaunchInstructions {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-        (!text.is_empty()).then(|| Self {
+        Ok((!text.is_empty()).then(|| Self {
             text,
             memory_ids: memory_ids.unwrap_or_default(),
-        })
+            inherited_history,
+        }))
     }
 }
 
@@ -126,16 +132,32 @@ impl ThreadSessionInner {
         config: &Value,
         segments: Option<&Value>,
     ) -> Result<(), String> {
-        let owed = lock_unpoisoned(&self.state)
-            .sessions
-            .get(thread_id)
-            .filter(|session| !invokes_command(prompt, session.slash_commands.as_ref()))
-            .and_then(|session| session.launch_instructions.clone());
-        let Some(owed) = owed else {
+        let (owed, command) =
+            lock_unpoisoned(&self.state)
+                .sessions
+                .get(thread_id)
+                .map_or((None, false), |session| {
+                    if invokes_command(prompt, session.slash_commands.as_ref()) {
+                        (None, true)
+                    } else {
+                        (session.launch_instructions.clone(), false)
+                    }
+                });
+        // Read for every turn, so the model sees the app's latest state.
+        let app_context = (!command)
+            .then(|| self.app_model_context(thread_id))
+            .flatten();
+        let blocks: Vec<&str> = owed
+            .as_ref()
+            .map(|owed| owed.text.as_str())
+            .into_iter()
+            .chain(app_context.as_deref())
+            .collect();
+        if blocks.is_empty() {
             return self
                 .submit_structured_turn(handle, thread_id, turn_id, prompt, config, segments);
-        };
-        let prefix = format!("{}\n\n", owed.text);
+        }
+        let prefix = format!("{}\n\n", blocks.join("\n\n"));
         // Some providers rebuild the text from the segments.
         let segments = segments.cloned().map(|mut segments| {
             if let Some(list) = segments.as_array_mut() {
@@ -151,8 +173,22 @@ impl ThreadSessionInner {
             config,
             segments.as_ref(),
         )?;
+        let Some(owed) = owed else {
+            return Ok(());
+        };
         if let Some(session) = lock_unpoisoned(&self.state).sessions.get_mut(thread_id) {
             session.launch_instructions = None;
+        }
+        if owed.inherited_history
+            && let Err(error) = self.db.execute_op(
+                "acknowledge_thread_fork_initial_instructions",
+                &json!({ "threadId": thread_id }),
+            )
+        {
+            eprintln!(
+                "inherited history was not marked delivered: {}",
+                error.message
+            );
         }
         if !owed.memory_ids.is_empty()
             && let Err(error) = self.db.execute_op(

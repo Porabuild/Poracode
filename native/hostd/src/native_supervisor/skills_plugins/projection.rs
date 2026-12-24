@@ -1,6 +1,8 @@
-//! Copies Poracode's shared skills into the folders of providers that do not
-//! read `.agents/skills`. Only folders this module created are changed or
-//! removed; a link, or a folder someone else made, is left as it is.
+//! Links or copies Poracode's shared skills into the folders of providers that
+//! do not read `.agents/skills`. A provider version that follows links gets
+//! them, so a skill adds no second copy to a project. Only a copy this module
+//! made, or an absolute link to a shared skill, is changed or removed; any
+//! other link or folder is left as it is.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,13 +10,19 @@ use std::path::{Path, PathBuf};
 
 use poracode_supervisor::skills_scanner::SKILL_FILE_NAME;
 
-use super::super::providers::skill_support::{SKILL_SUPPORT, skill_support};
+use super::super::detection::binary::parse_semver_triplet;
+use super::super::git_workspace::strip_windows_verbatim;
+use super::super::providers::skill_support::{SKILL_SUPPORT, SkillRoot, skill_support};
 use super::super::skill_entries;
+use super::import::link_dir;
 use super::roots::{Environment, canonical};
 use super::{
     compute_skill_digest, copy_dir_safely, manifest, plugin_link_or_reparse,
     read_skill_frontmatter, validate_skill_file,
 };
+
+/// The version of an agent installed on this host.
+pub(super) type AgentVersion = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 const DISABLED_DIR: &str = ".disabled";
 
@@ -29,6 +37,7 @@ struct Source {
 pub(super) fn sync(
     environment: &Environment,
     agent_kind: Option<&str>,
+    version: &AgentVersion,
     variable: &dyn Fn(&str) -> Option<String>,
     disabled: &dyn Fn(&Path) -> bool,
 ) {
@@ -54,9 +63,28 @@ pub(super) fn sync(
             .flat_map(|support| resolve(support.projection_roots))
             .map(|path| canonical(&path))
             .collect();
-        let targets: Vec<PathBuf> = selected
+        // A link made from Windows leads nowhere inside a distribution.
+        let follows_links = |root: &SkillRoot, kind: &str| {
+            environment.distro.is_none()
+                && root.links_from.is_some_and(|first| {
+                    version(kind)
+                        .and_then(|own| parse_semver_triplet(&own))
+                        .is_some_and(|own| own >= first)
+                })
+        };
+        let targets: Vec<(PathBuf, bool)> = selected
             .iter()
-            .flat_map(|support| resolve(support.projection_roots))
+            .flat_map(|support| {
+                support
+                    .projection_roots
+                    .iter()
+                    .map(move |root| (support, root))
+            })
+            .filter_map(|(support, root)| {
+                let folder = environment.provider_root(root, scope, variable)?;
+                let links = follows_links(root, agent_kind.unwrap_or(support.kind));
+                Some((folder.path, links))
+            })
             .collect();
         let retired: Vec<PathBuf> = selected
             .iter()
@@ -68,10 +96,10 @@ pub(super) fn sync(
         }
         let sources = shared_skills(&managed.path, disabled);
         let mut done: Vec<PathBuf> = Vec::new();
-        for (target, sources) in targets
+        for (target, sources, links) in targets
             .into_iter()
-            .map(|target| (target, Some(&sources)))
-            .chain(retired.into_iter().map(|target| (target, None)))
+            .map(|(target, links)| (target, Some(&sources), links))
+            .chain(retired.into_iter().map(|target| (target, None, false)))
         {
             let key = canonical(&target);
             // A folder linked to the shared one already holds every skill.
@@ -82,7 +110,7 @@ pub(super) fn sync(
                 continue;
             }
             done.push(key);
-            sync_folder(&target, &managed_path, sources);
+            sync_folder(&target, &managed_path, sources, links);
         }
     }
 }
@@ -131,8 +159,29 @@ fn owned_copy(folder: &Path, managed: &Path) -> Option<manifest::SkillManifest> 
     .then_some(record)
 }
 
+/// Whether `folder` is a link this module may have made to a shared skill,
+/// which need not exist any more. Its own links are always absolute, so a
+/// relative one, as a project may track, belongs to someone else.
+fn owned_link(folder: &Path, managed: &Path) -> bool {
+    fs::symlink_metadata(folder).is_ok_and(|metadata| plugin_link_or_reparse(&metadata))
+        && fs::read_link(folder).is_ok_and(|source| {
+            let source = strip_windows_verbatim(&source);
+            source.is_absolute()
+                && source.file_name() == folder.file_name()
+                && source
+                    .parent()
+                    .is_some_and(|parent| canonical(parent) == managed)
+        })
+}
+
 /// `sources` is `None` for a folder that no longer receives copies.
-fn sync_folder(target: &Path, managed: &Path, sources: Option<&BTreeMap<String, Source>>) {
+fn sync_folder(
+    target: &Path,
+    managed: &Path,
+    sources: Option<&BTreeMap<String, Source>>,
+    links: bool,
+) {
+    let receives = sources.is_some();
     let empty = BTreeMap::new();
     let sources = sources.unwrap_or(&empty);
     // Git without symlink support checks a tracked link out as a file.
@@ -146,7 +195,7 @@ fn sync_folder(target: &Path, managed: &Path, sources: Option<&BTreeMap<String, 
             .to_str()
             .is_some_and(|name| sources.contains_key(name));
         if !wanted
-            && owned_copy(&folder, managed).is_some()
+            && (owned_copy(&folder, managed).is_some() || receives && owned_link(&folder, managed))
             && let Err(error) = fs::remove_dir_all(&folder)
         {
             eprintln!("[skills] could not remove {}: {error}", folder.display());
@@ -159,12 +208,18 @@ fn sync_folder(target: &Path, managed: &Path, sources: Option<&BTreeMap<String, 
         }
         let destination = target.join(name);
         let replace = match owned_copy(&destination, managed) {
-            Some(record) if record.source_hash == source.hash => continue,
+            Some(record) if !links && record.source_hash == source.hash => continue,
             Some(_) => true,
             None if fs::symlink_metadata(&destination).is_ok() => continue,
             None => false,
         };
         let installed = skill_entries::install(target, name.as_ref(), replace, |staged| {
+            if links {
+                match link_dir(&strip_windows_verbatim(&source.folder), staged) {
+                    Ok(()) => return Ok(()),
+                    Err(error) => eprintln!("[skills] copying {name}, a link failed: {error}"),
+                }
+            }
             copy_dir_safely(&source.folder, staged)?;
             manifest::write(
                 staged,

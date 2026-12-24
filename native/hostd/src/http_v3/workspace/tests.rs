@@ -582,13 +582,26 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     assert_eq!(full_resp.content_type, "audio/wav");
     assert!(full_resp.body.is_empty());
     let mut full_bytes = Vec::new();
-    std::io::Read::read_to_end(
-        &mut full_resp.file.as_ref().unwrap().as_ref(),
-        &mut full_bytes,
-    )
-    .unwrap();
+    std::io::Read::read_to_end(&mut &full_resp.file.as_ref().unwrap().file, &mut full_bytes)
+        .unwrap();
     assert_eq!(full_bytes, wav_bytes);
     assert_eq!(full_resp.cache_control.as_deref(), Some("no-store"));
+    for expected in [
+        (
+            "content-disposition",
+            "inline; filename=\"tone.wav\"; filename*=UTF-8''tone.wav",
+        ),
+        ("content-security-policy", "sandbox; default-src 'none'"),
+        ("referrer-policy", "no-referrer"),
+    ] {
+        assert!(
+            full_resp
+                .headers
+                .iter()
+                .any(|(k, v)| (k.as_str(), v.as_str()) == expected),
+            "{expected:?}"
+        );
+    }
     assert!(
         full_resp
             .headers
@@ -620,7 +633,7 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     assert!(range_resp.body.is_empty());
     let mut range_bytes = Vec::new();
     std::io::Read::read_to_end(
-        &mut range_resp.file.as_ref().unwrap().as_ref().take(8),
+        &mut (&range_resp.file.as_ref().unwrap().file).take(8),
         &mut range_bytes,
     )
     .unwrap();
@@ -678,6 +691,28 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     assert_eq!(renew_json["sizeBytes"], 64);
     assert_eq!(renew_json["contentType"], "audio/wav");
 
+    // A replaced file never continues under the old grant.
+    std::fs::write(media_dir.join("tone.wav"), [7_u8; 65]).expect("replace wav");
+    for (method, path, query, body) in [
+        ("GET", "/api/files/media", &query[..], &[][..]),
+        ("POST", "/api/files/media-renew", &[][..], &renew_body[..]),
+    ] {
+        let response = dispatch_v3_api(
+            &V3Request {
+                method,
+                path,
+                query,
+                headers: &auth_headers,
+                body,
+            },
+            &ctx,
+        )
+        .expect("matched replaced media");
+        assert_eq!(response.status, 409, "{method} {path}");
+        let error: Value = serde_json::from_slice(&response.body).expect("error json");
+        assert_eq!(error["error"]["code"], "media_file_changed");
+    }
+
     // 6. Release media ticket
     let release_resp = dispatch_v3_api(
         &V3Request {
@@ -720,6 +755,45 @@ fn file_media_ticket_range_renew_release_lifecycle() {
     )
     .expect("matched renew after release");
     assert_eq!(renew_after_release.status, 404);
+
+    // Release and session revocation both end a stream already under way.
+    let body = full_resp.file.expect("streamed body");
+    let released = body.guard.as_ref().expect("guarded stream");
+    assert!(released.lifetime.is_revoked());
+    let response = dispatch_v3_api(
+        &V3Request {
+            method: "POST",
+            path: "/api/files/media-ticket",
+            query: &[],
+            headers: &auth_headers,
+            body: &ticket_body,
+        },
+        &ctx,
+    )
+    .expect("matched second ticket");
+    let second: Value = serde_json::from_slice(&response.body).expect("ticket json");
+    let second_query = [(
+        "ticket".to_owned(),
+        second["ticket"].as_str().expect("ticket").to_owned(),
+    )];
+    let streaming = dispatch_v3_api(
+        &V3Request {
+            method: "GET",
+            path: "/api/files/media",
+            query: &second_query,
+            headers: &[],
+            body: &[],
+        },
+        &ctx,
+    )
+    .expect("matched second media")
+    .file
+    .expect("streamed body");
+    let streaming = streaming.guard.as_ref().expect("guarded stream");
+    assert!(!streaming.lifetime.is_revoked());
+    let session = auth.list_sessions(|_| false)[0].id.clone();
+    assert!(auth.revoke_session(&session).expect("revoke"));
+    assert!(streaming.lifetime.is_revoked());
 }
 
 #[test]
@@ -1216,4 +1290,201 @@ fn new_worktrees_follow_the_project_then_the_host_setting() {
         place(&saved, relative, &wsl),
         at("/repo/.poracode/worktrees", true)
     );
+}
+
+#[test]
+fn download_names_are_safe_in_both_header_forms() {
+    assert_eq!(
+        super::content_disposition("r\u{e9}sum\u{e9} \"a\"(1)*'\r\n/.zip", true),
+        "attachment; filename=\"r_sum_ _a_(1)*'___.zip\"; \
+         filename*=UTF-8''r%C3%A9sum%C3%A9%20%22a%22%281%29%2A%27___.zip"
+    );
+    assert_eq!(
+        super::content_disposition("", false),
+        "inline; filename=\"preview\"; filename*=UTF-8''preview"
+    );
+}
+
+/// A manager's request against a host with `root` registered as a project.
+fn manager_request(
+    root: &Path,
+    method: &str,
+    path: &str,
+    query: &[(String, String)],
+    body: &[u8],
+) -> V3Response {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let (pairing, _, _) = auth
+        .mint_pairing_with_options(
+            crate::auth::PairingOptions {
+                scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                label: None,
+                ttl_ms: crate::auth::PAIRING_TTL_MS,
+                ephemeral: false,
+                session_ttl_ms: None,
+            },
+            false,
+        )
+        .expect("mint");
+    let token = auth
+        .exchange_pairing(&pairing, None, None)
+        .expect("exchange")["accessToken"]
+        .as_str()
+        .expect("token")
+        .to_owned();
+    db.upsert_project(
+        &json!({
+            "id": "p-links",
+            "name": "Links",
+            "location": { "kind": "posix", "path": root.to_string_lossy() },
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &events,
+    )
+    .expect("register project");
+    let ctx = V3DispatchContext {
+        owner_generation: "gen-1",
+        desktop_id: "desk-1",
+        host_label: "Host",
+        host_mode: "desktop",
+        app_version: "1.0.0",
+        http_base_url: "http://127.0.0.1:8080",
+        ws_base_url: "ws://127.0.0.1:8080/ws",
+        direct_loopback_peer: true,
+        forwards: None,
+        environments: None,
+        db: Some(&db),
+        auth: Some(&auth),
+        events: &events,
+        native_supervisor: None,
+        supervisor_bridge: None,
+        supervisor_sessions: None,
+        provider_dispatcher: None,
+        settings: None,
+        base_dir: None,
+        durable: None,
+        uploads: None,
+        local_images: None,
+        image_store: None,
+        uptime_ms: 0,
+        requests_total: 0,
+        ws_active: 0,
+        helpers: None,
+        service_support: None,
+        native_requests: None,
+        host_capabilities: None,
+        computer_use: None,
+    };
+    dispatch_v3_api(
+        &V3Request {
+            method,
+            path,
+            query,
+            headers: &[("authorization".to_owned(), format!("Bearer {token}"))],
+            body,
+        },
+        &ctx,
+    )
+    .expect("matched route")
+}
+
+/// The media-ticket status for `path` under `location`.
+fn media_ticket_status(root: &Path, location: Value, access: &str, path: &str) -> u16 {
+    let body =
+        serde_json::to_vec(&json!({"access": access, "projectLocation": location, "path": path}))
+            .expect("body");
+    manager_request(root, "POST", "/api/files/media-ticket", &[], &body).status
+}
+
+fn link_directory(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .expect("mklink")
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn media_links_are_followed_only_while_they_stay_in_the_project() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("project");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(root.join("real")).expect("project");
+    std::fs::create_dir_all(&outside).expect("outside");
+    std::fs::write(root.join("real").join("in.png"), b"png").expect("in");
+    std::fs::write(outside.join("out.png"), b"png").expect("out");
+    link_directory(&root.join("real"), &root.join("inner"));
+    link_directory(&outside, &root.join("escape"));
+    let location = json!({"kind": "posix", "path": root.to_string_lossy()});
+    let status =
+        |access: &str, path: &str| media_ticket_status(&root, location.clone(), access, path);
+
+    assert_eq!(status("project", "inner/in.png"), 200);
+    assert_eq!(status("project", "escape/out.png"), 403);
+    let linked = root.join("escape").join("out.png");
+    assert_eq!(status("external", &linked.to_string_lossy()), 200);
+}
+
+#[cfg(windows)]
+#[test]
+fn external_media_resolves_linux_paths_of_a_wsl_project() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let file = tmp.path().join("shot.png");
+    std::fs::write(&file, b"png").expect("png");
+    let linux = crate::native_supervisor::wsl::windows_path_to_wsl_mnt(&file.to_string_lossy())
+        .expect("mnt path");
+    let location = json!({
+        "kind": "wsl", "distro": "Ubuntu",
+        "linuxPath": "/home/me/repo",
+        "uncPath": r"\\wsl.localhost\Ubuntu\home\me\repo"
+    });
+    assert_eq!(
+        media_ticket_status(tmp.path(), location.clone(), "external", &linux),
+        200
+    );
+    let posix = json!({"kind": "posix", "path": tmp.path().to_string_lossy()});
+    assert_eq!(
+        media_ticket_status(tmp.path(), posix, "external", &linux),
+        400,
+        "Linux paths are only mapped for WSL projects"
+    );
+}
+
+#[test]
+fn image_routes_serve_a_card_variant_only_when_asked() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let file = tmp.path().join("shot.png");
+    let noisy = image::RgbImage::from_fn(1200, 600, |x, y| {
+        let n = x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503);
+        let [_, r, g, b] = n.to_be_bytes();
+        image::Rgb([r, g, b])
+    });
+    noisy.save(&file).expect("png");
+    let original = std::fs::read(&file).expect("read");
+    let get = |variant: Option<&str>| {
+        let mut query = vec![("path".to_owned(), file.to_string_lossy().into_owned())];
+        query.extend(variant.map(|v| ("variant".to_owned(), v.to_owned())));
+        manager_request(tmp.path(), "GET", "/api/files/image", &query, &[])
+    };
+
+    let full = get(None);
+    assert_eq!((full.status, &full.body), (200, &original));
+    let card = get(Some("card"));
+    assert_eq!(
+        (card.status, card.content_type.as_str()),
+        (200, "image/jpeg")
+    );
+    assert_eq!(card.content_length, Some(card.body.len()));
+    assert!(card.body.len() < original.len());
 }

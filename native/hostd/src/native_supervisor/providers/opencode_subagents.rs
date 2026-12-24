@@ -14,7 +14,7 @@ const MAX_PENDING_EVENTS: usize = 512;
 const MAX_PENDING_BYTES: usize = 1024 * 1024;
 const MAX_REPORT_BYTES: usize = 64 * 1024;
 const INTERRUPTED: &str = "Interrupted: agent session ended before completion.";
-const UNFINISHED: &str = "Tool execution ended without a result.";
+pub(super) const UNFINISHED: &str = "Tool execution ended without a result.";
 
 /// Session, assistant message and tool call id of a launch.
 type LaunchKey = (String, String, String);
@@ -376,13 +376,20 @@ impl OpenCodeSubagents {
                     }
                 }
                 "session.step.ended" => {
+                    child.rows.end_step(data, &self.thread_id, &tagged);
                     child.mapper.close_assistant(&tagged);
                     child.mapper.close_reasoning(&tagged);
                 }
-                "session.step.failed" => child.mapper.close_open_items(&tagged, true),
+                "session.step.failed" => {
+                    child.rows.end_step(data, &self.thread_id, &tagged);
+                    child.mapper.close_open_items(&tagged, true);
+                }
                 kind if kind.starts_with("session.tool.") => {
                     if !self.tool_event(session, event, &mut child.mapper, &tagged) {
-                        child_tool_row(event, &mut child.mapper, &tagged);
+                        child
+                            .rows
+                            .tools
+                            .event(kind, data, &mut child.mapper, &tagged);
                     }
                 }
                 _ => {
@@ -599,25 +606,4 @@ fn content_result(content: &Value) -> Option<Value> {
         Some(text) => json!(text.join("\n")),
         None => content.clone(),
     })
-}
-
-fn child_tool_row(
-    event: OpenCodeEvent<'_>,
-    mapper: &mut CanonicalTurnMapper,
-    sink: &dyn ProviderEventSink,
-) {
-    let data = event.data;
-    let Some(id) = data["id"].as_str() else {
-        return;
-    };
-    let name = data["name"].as_str().unwrap_or_default();
-    let (status, args, result) = match event.kind {
-        "session.tool.input.started" | "session.tool.called" => {
-            ("running", data.get("input").cloned(), None)
-        }
-        "session.tool.success" => ("success", None, data.get("content").cloned()),
-        "session.tool.failed" => ("error", None, data.get("error").cloned()),
-        _ => return,
-    };
-    mapper.emit_tool_call(sink, id, name, status, args, result);
 }

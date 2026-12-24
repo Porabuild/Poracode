@@ -63,7 +63,7 @@ impl UserMcpServer {
         Self {
             id: name.clone(),
             name: name.clone(),
-            timeout_ms: 30_000,
+            timeout_ms: super::providers::builtin_mcp_timeout_ms(name),
             disabled_tools: Vec::new(),
             approval_mode: None,
             transport,
@@ -289,9 +289,26 @@ fn project_servers(
     Ok(resolved)
 }
 
+/// One enabled saved server, or nothing when it is disabled or invalid.
+pub(super) fn parse_saved(saved: &Value) -> Option<UserMcpServer> {
+    project_servers(std::slice::from_ref(saved), &[], &Value::Null)
+        .ok()?
+        .pop()
+}
+
 pub(super) fn wrap_relay(server: &mut UserMcpServer, relay_path: &str) {
     let stdio = server.disabled_tools.is_empty()
         && matches!(server.transport, UserMcpTransport::Stdio { .. });
+    wrap(server, relay_path, stdio);
+}
+
+/// The relay's full proxy even for stdio, which also keeps the host's
+/// environment from the server.
+pub(super) fn wrap_filter(server: &mut UserMcpServer, relay_path: &str) {
+    wrap(server, relay_path, false);
+}
+
+fn wrap(server: &mut UserMcpServer, relay_path: &str, stdio: bool) {
     let config = json!({
         "version": if stdio { 1 } else { 3 },
         "server": {"name":server.name,"timeoutMs":server.timeout_ms,"transport":server.transport},
@@ -306,6 +323,67 @@ pub(super) fn wrap_relay(server: &mut UserMcpServer, relay_path: &str) {
         command: relay_path.to_owned(),
         args: Vec::new(),
         env: BTreeMap::from([(key.to_owned(), URL_SAFE_NO_PAD.encode(config.to_string()))]),
+        cwd: None,
+    };
+    server.disabled_tools.clear();
+}
+
+/// Gives a Streamable HTTP server to an agent as a stdio server: the relay
+/// passes every message through and applies the disabled tools. Other
+/// transports are left as they are.
+pub(super) fn wrap_http_relay(server: &mut UserMcpServer, relay_path: &str) {
+    let UserMcpTransport::Http { url, headers } = &server.transport else {
+        return;
+    };
+    let config = json!({
+        "version": 1,
+        "url": url,
+        "headers": headers,
+        "timeoutMs": server.timeout_ms,
+        "disabledTools": server.disabled_tools,
+    });
+    server.transport = UserMcpTransport::Stdio {
+        command: relay_path.to_owned(),
+        args: Vec::new(),
+        env: BTreeMap::from([(
+            "PORACODE_MCP_HTTP_RELAY_CONFIG".to_owned(),
+            URL_SAFE_NO_PAD.encode(config.to_string()),
+        )]),
+        cwd: None,
+    };
+    server.disabled_tools.clear();
+}
+
+/// Puts the server behind the relay that trims tool schemas, for an agent whose
+/// model rejects deeper ones or patterns it cannot compile.
+pub(super) fn wrap_schema_limits(server: &mut UserMcpServer, relay_path: &str, max_depth: usize) {
+    let filtering = !server.disabled_tools.is_empty();
+    let mut config = json!({
+        "version": 3,
+        "maxSchemaDepth": max_depth,
+        "omitInvalidSchemaPatterns": true,
+        "server": {"name":server.name,"timeoutMs":server.timeout_ms,"transport":server.transport},
+        "disabledTools": server.disabled_tools,
+    });
+    let mut env = BTreeMap::new();
+    if !filtering {
+        config["schemaOnly"] = json!(true);
+        // The schema-only relay hands its own environment on to a stdio server.
+        if let UserMcpTransport::Stdio {
+            env: server_env, ..
+        } = &server.transport
+        {
+            env.clone_from(server_env);
+        }
+    }
+    env.insert(
+        "PORACODE_MCP_FILTER_CONFIG_V3".to_owned(),
+        URL_SAFE_NO_PAD.encode(config.to_string()),
+    );
+    server.transport = UserMcpTransport::Stdio {
+        command: relay_path.to_owned(),
+        args: Vec::new(),
+        env,
         cwd: None,
     };
     server.disabled_tools.clear();

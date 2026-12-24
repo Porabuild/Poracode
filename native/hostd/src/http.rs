@@ -61,7 +61,7 @@ use std::collections::HashSet;
 use std::io::{Read, Write};
 #[cfg(test)]
 use std::net::TcpStream;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -82,6 +82,7 @@ use crate::attachments::{AttachmentError, AttachmentStore};
 use crate::auth::{AuthStore, parse_bearer};
 use crate::db::{EmbeddedDb, ProjectNotesSave, SingleHistoryItem};
 use crate::events::EventBus;
+use crate::remote_trust::RemoteTrust;
 use crate::static_web::{StaticOutcome, StaticWeb, is_reserved, normalized_path};
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
@@ -97,11 +98,18 @@ pub(crate) const MAX_WS_HANDLERS: u64 = 64;
 const MAX_HEAD_BYTES: usize = 128 * 1024;
 /// Max request body bytes buffered for ordinary JSON payloads. Attachment
 /// uploads get [`crate::attachments::MAX_UPLOAD_BODY_BYTES`] instead; see
-/// [`head_allows_large_body`].
+/// [`large_body_limit`].
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Total wall-clock budget for reading one request head plus body. Per-read
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
+
+/// Longest the rest of a refused request is read and dropped.
+const REFUSED_DRAIN_DEADLINE: Duration = Duration::from_secs(2);
+/// Total budget for the body of an upload route (Node's `requestTimeout`); a
+/// slow link needs it. A stall longer than [`REQUEST_READ_DEADLINE`] still ends
+/// the request.
+const UPLOAD_READ_DEADLINE: Duration = Duration::from_secs(300);
 
 /// Standalone control servers may run without writable profile storage.
 fn read_or_create_identity(base_dir: &Path, default_label: &str) -> (String, String) {
@@ -163,6 +171,7 @@ pub struct ServerState {
     app_version: String,
     tls_enabled: bool,
     advertised_http_base_url: Mutex<Option<String>>,
+    trust: Mutex<RemoteTrust>,
     service_support: Option<Arc<crate::desktop_ipc::service_rpc::EmbeddedServiceSupport>>,
     native_requests: Option<Arc<crate::desktop_ipc::protocol::NativeRequestManager>>,
     host_capabilities: Arc<Mutex<Option<Value>>>,
@@ -216,6 +225,7 @@ impl ServerState {
             app_version: crate::HELPER_VERSION.to_owned(),
             tls_enabled: false,
             advertised_http_base_url: Mutex::new(None),
+            trust: Mutex::new(RemoteTrust::from_env()),
             service_support: None,
             native_requests: None,
             host_capabilities: Arc::new(Mutex::new(None)),
@@ -259,6 +269,39 @@ impl ServerState {
             .advertised_http_base_url
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = normalized;
+    }
+
+    fn trust(&self) -> std::sync::MutexGuard<'_, RemoteTrust> {
+        self.trust
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Change what this listener trusts beyond loopback.
+    pub(crate) fn update_trust(&self, update: impl FnOnce(&mut RemoteTrust)) {
+        update(&mut self.trust());
+    }
+
+    /// The refusal for a `Host` this listener does not answer to. Unbound
+    /// state has no port to compare against and serves no socket.
+    fn host_refusal(&self, request: &Request, peer: SocketAddr) -> Option<Response> {
+        let port = self.listen?.port();
+        let trust = self.trust();
+        if request
+            .header("host")
+            .is_some_and(|host| trust.admits_host(host, port, peer.ip().is_loopback()))
+        {
+            return None;
+        }
+        Some(if trust.endpoint_pending() {
+            endpoint_pending_response()
+        } else {
+            Response::error_with_message(
+                403,
+                "host_not_allowed",
+                "Request host is not allowed for this server.",
+            )
+        })
     }
 
     /// Attach desktop service support (update status cache, window presence).
@@ -643,6 +686,8 @@ impl HandlerSlots {
 /// A bound HTTP listener with a bounded number of connection handlers.
 pub struct HttpServer {
     listener: TcpListener,
+    /// Loopback address of a wildcard bind's port (see [`loopback_guard`]).
+    guard: Option<(TcpListener, Arc<crate::shutdown::ListenerStop>)>,
     slots: Arc<HandlerSlots>,
     state: Arc<ServerState>,
     shutdown: Arc<AtomicBool>,
@@ -667,6 +712,31 @@ fn plaintext_bind_host(host: &str, lan_acknowledged: bool) -> std::io::Result<&s
         std::io::ErrorKind::PermissionDenied,
         "Refusing plaintext LAN access without PORACODE_ALLOW_PLAINTEXT_LAN=1",
     ))
+}
+
+/// Windows and macOS let another process bind `127.0.0.1:P` beside our
+/// `0.0.0.0:P`, and the narrower bind then receives this host's own renderer
+/// traffic, bearer included. Holding the loopback address makes that bind fail.
+/// Best effort: Linux already refuses it, and an earlier holder keeps it.
+fn loopback_guard(bound: SocketAddr) -> Option<TcpListener> {
+    let loopback = match bound.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::from(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::from(Ipv6Addr::LOCALHOST),
+        _ => return None,
+    };
+    TcpListener::bind((loopback, bound.port()))
+        .inspect_err(|error| {
+            if !matches!(
+                error.kind(),
+                std::io::ErrorKind::AddrInUse | std::io::ErrorKind::AddrNotAvailable
+            ) {
+                eprintln!(
+                    "poracode-hostd: could not reserve {loopback}:{}: {error}",
+                    bound.port()
+                );
+            }
+        })
+        .ok()
 }
 
 impl HttpServer {
@@ -719,6 +789,9 @@ impl HttpServer {
         let listener = TcpListener::bind((host, port))?;
         let address = listener.local_addr()?;
         state.listen = Some(address);
+        state.update_trust(|trust| {
+            *trust = RemoteTrust::for_listener(host, address.port(), tls.is_some());
+        });
         if let Some(auth) = &state.auth {
             let registry = crate::forward_registry::ForwardRegistry::new(Arc::clone(auth), address)
                 .map_err(std::io::Error::other)?;
@@ -738,9 +811,17 @@ impl HttpServer {
         if tls.is_some() {
             state.tls_enabled = true;
         }
+        let guard = match loopback_guard(address) {
+            Some(guard) => {
+                let stop = crate::shutdown::ListenerStop::new(&guard)?;
+                Some((guard, stop))
+            }
+            None => None,
+        };
         Ok(HttpServer {
             slots: Arc::new(HandlerSlots::new(&listener)?),
             listener,
+            guard,
             state: Arc::new(state),
             shutdown: Arc::new(AtomicBool::new(false)),
             tls,
@@ -749,6 +830,17 @@ impl HttpServer {
 
     pub fn forwards(&self) -> Option<Arc<crate::forward_registry::ForwardRegistry>> {
         self.state.forwards.clone()
+    }
+
+    /// Proxies whose forwarding headers name the visitor, comma separated.
+    pub fn trust_proxies(&self, list: &str) {
+        self.state.update_trust(|trust| trust.set_proxy_list(list));
+    }
+
+    /// The relay serves this host's web app and forwards its visitors' `Origin`.
+    pub fn trust_relay_origin(&self, public_url: &str) {
+        self.state
+            .update_trust(|trust| trust.set_relay_public_url(public_url));
     }
 
     /// Private marker for the in-process relay adapter.
@@ -797,12 +889,18 @@ impl HttpServer {
                     slots.freed.notify_all();
                 }
                 slots.stop.trigger();
+                if let Some((_, stop)) = &self.guard {
+                    stop.trigger();
+                }
                 crate::ws::wake_all_ws(&ws_wakers);
                 if let Some(registry) = &self.state.forwards {
                     registry.shutdown();
                 }
             });
-            self.accept_loop(shutdown, signal);
+            if let Some((guard, stop)) = &self.guard {
+                scope.spawn(move || self.accept_loop(guard, stop, shutdown, signal));
+            }
+            self.accept_loop(&self.listener, &slots.stop, shutdown, signal);
             // If `accept_loop` returns early on a fatal socket error, ensure the
             // scoped watcher unblocks instead of hanging `thread::scope`.
             signal.trigger();
@@ -810,7 +908,13 @@ impl HttpServer {
         self.state.environments.shutdown();
     }
 
-    fn accept_loop(&self, shutdown: &AtomicBool, signal: &crate::shutdown::ShutdownSignal) {
+    fn accept_loop(
+        &self,
+        listener: &TcpListener,
+        stop: &crate::shutdown::ListenerStop,
+        shutdown: &AtomicBool,
+        signal: &crate::shutdown::ShutdownSignal,
+    ) {
         let slots = &self.slots;
         let mut backoff = crate::shutdown::AcceptBackoff::default();
         loop {
@@ -818,7 +922,7 @@ impl HttpServer {
                 self.shutdown.store(true, Ordering::SeqCst);
                 return;
             }
-            let error = match slots.stop.accept(&self.listener) {
+            let error = match stop.accept(listener) {
                 Ok(None) => return,
                 Ok(Some((stream, peer))) => {
                     let _ = stream.set_nodelay(true);
@@ -953,7 +1057,7 @@ struct Response {
     status: u16,
     content_type: String,
     body: Vec<u8>,
-    file: Option<std::sync::Arc<std::fs::File>>,
+    file: Option<std::sync::Arc<crate::http_v3::ResponseFile>>,
     content_length: Option<usize>,
     cache_control: Option<Box<str>>,
     headers: Vec<(String, String)>,
@@ -1095,36 +1199,42 @@ fn handle_connection(
         if shutdown.load(Ordering::Acquire) {
             return;
         }
-        let (head, body, leftover, reusable) =
-            match read_request_head(&mut stream, REQUEST_READ_DEADLINE, Some(&slots.stop.wake)) {
-                HeadRead::Complete(head, body, leftover, reusable) => {
-                    (head, body, leftover, reusable)
-                }
-                HeadRead::Oversized => {
-                    let response = Response::error(431, "request_head_too_large");
-                    write_response(&mut stream, &response, "GET");
-                    return;
-                }
-                HeadRead::BodyTooLarge => {
-                    let response = Response::error(413, "request_body_too_large");
-                    write_response(&mut stream, &response, "GET");
-                    return;
-                }
-                HeadRead::Malformed => {
-                    let response = Response::error(400, "malformed_request");
-                    write_response(&mut stream, &response, "GET");
-                    return;
-                }
-                HeadRead::TimedOut if shutdown.load(Ordering::Acquire) => return,
-                HeadRead::TimedOut => {
-                    let response = Response::error(408, "request_timeout");
-                    write_response(&mut stream, &response, "GET");
-                    return;
-                }
-                // A truncated head/body never becomes a request: close without a
-                // response rather than dispatch bytes we did not fully receive.
-                HeadRead::Incomplete => return,
-            };
+        let (head, body, leftover, reusable) = match read_request_head(
+            &mut stream,
+            REQUEST_READ_DEADLINE,
+            Some(&slots.stop.wake),
+            &|head| admit_large_body(head, &state),
+        ) {
+            HeadRead::Complete(head, body, leftover, reusable) => (head, body, leftover, reusable),
+            HeadRead::Oversized => {
+                let response = Response::error(431, "request_head_too_large");
+                refuse_unread(&mut stream, &response, "GET", &slots.stop.wake);
+                return;
+            }
+            HeadRead::BodyTooLarge => {
+                let response = Response::error(413, "request_body_too_large");
+                refuse_unread(&mut stream, &response, "GET", &slots.stop.wake);
+                return;
+            }
+            HeadRead::Refused(response) => {
+                refuse_unread(&mut stream, &response, "POST", &slots.stop.wake);
+                return;
+            }
+            HeadRead::Malformed => {
+                let response = Response::error(400, "malformed_request");
+                refuse_unread(&mut stream, &response, "GET", &slots.stop.wake);
+                return;
+            }
+            HeadRead::TimedOut if shutdown.load(Ordering::Acquire) => return,
+            HeadRead::TimedOut => {
+                let response = Response::error(408, "request_timeout");
+                write_response(&mut stream, &response, "GET");
+                return;
+            }
+            // A truncated head/body never becomes a request: close without a
+            // response rather than dispatch bytes we did not fully receive.
+            HeadRead::Incomplete => return,
+        };
         if shutdown.load(Ordering::Acquire) {
             return;
         }
@@ -1210,7 +1320,7 @@ fn handle_connection(
                     return;
                 };
                 let mut cors = Response::json(200, Value::Null);
-                let (_, origin) = evaluate_cors_origin(&request, peer);
+                let (_, origin) = evaluate_cors_origin(&request, peer, &state);
                 apply_cors_headers(&mut cors, origin.as_deref(), false);
                 drop((request.raw_target, request.path, request.query));
                 if let Err(response) = crate::environment_proxy::stream_media_request(
@@ -1448,6 +1558,28 @@ fn write_response(stream: &mut Connection, response: &Response, method: &str) {
     let _ = send_response(stream, response, method, false);
 }
 
+/// Answers a request whose rest was not read. Closing a socket with unread data
+/// resets it, and the peer may lose the answer, so the rest is read and dropped
+/// for up to [`REFUSED_DRAIN_DEADLINE`].
+fn refuse_unread(
+    stream: &mut Connection,
+    response: &Response,
+    method: &str,
+    wake: &crate::ws::WsWake,
+) {
+    write_response(stream, response, method);
+    let _ = stream.close_http();
+    let _ = stream.socket().shutdown(std::net::Shutdown::Write);
+    let deadline = Instant::now() + REFUSED_DRAIN_DEADLINE;
+    let mut rest = [0u8; 8192];
+    while Instant::now() < deadline
+        && matches!(
+            read_step(stream, &mut rest, deadline, Some(wake)),
+            ReadStep::Data(1..)
+        )
+    {}
+}
+
 fn send_response(
     stream: &mut Connection,
     response: &Response,
@@ -1493,8 +1625,13 @@ fn send_response(
         && method != "HEAD"
         && let Some(file) = &response.file
     {
-        let mut reader = file.as_ref().take(content_length as u64);
-        std::io::copy(&mut reader, stream)?;
+        let mut reader = (&file.file).take(content_length as u64);
+        match &file.guard {
+            None => {
+                std::io::copy(&mut reader, stream)?;
+            }
+            Some(guard) => stream_guarded(stream, &mut reader, guard)?,
+        }
     } else if !no_content && method != "HEAD" && !response.body.is_empty() {
         stream.write_all(&response.body)?;
     }
@@ -1502,6 +1639,26 @@ fn send_response(
         stream.flush()
     } else {
         stream.close_http()
+    }
+}
+
+/// Copy until the file ends or its grant does. Revocation shuts the socket
+/// down, which also unblocks a write to a stalled reader.
+fn stream_guarded(
+    stream: &mut Connection,
+    reader: &mut impl Read,
+    guard: &crate::http_v3::MediaStreamGuard,
+) -> std::io::Result<()> {
+    let _socket = guard.lifetime.register_socket(stream.socket())?;
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        if crate::auth::now_ms() >= guard.deadline_ms.load(Ordering::Acquire) {
+            return Err(std::io::Error::other("media grant expired"));
+        }
+        match reader.read(&mut chunk)? {
+            0 => return Ok(()),
+            count => stream.write_all(&chunk[..count])?,
+        }
     }
 }
 
@@ -1540,6 +1697,8 @@ enum HeadRead {
     Oversized,
     /// `Content-Length` exceeded `MAX_BODY_BYTES`; answered with 413.
     BodyTooLarge,
+    /// The caller may not send a body this large; answered before reading it.
+    Refused(Box<Response>),
     /// The terminated head was not a plausible HTTP/1.x request or carried an
     /// unparseable `Content-Length`; answered with 400.
     Malformed,
@@ -1578,14 +1737,18 @@ fn read_step(
 }
 
 /// Read a request head (up to `\r\n\r\n`) plus exactly `Content-Length`
-/// body bytes within a total wall-clock `deadline`. Extra bytes past the body
+/// body bytes within a total wall-clock `deadline`; an upload body instead has
+/// [`UPLOAD_READ_DEADLINE`] and `deadline` as its longest stall. Extra bytes past the body
 /// (pipelined WS frames) are returned as `leftover` for the upgrade handler.
 fn read_request_head(
     stream: &mut Connection,
     deadline: Duration,
     wake: Option<&crate::ws::WsWake>,
+    admit_large_body: &dyn Fn(&[u8]) -> Result<(), Response>,
 ) -> HeadRead {
-    let deadline = Instant::now() + deadline;
+    let stall = deadline;
+    let started = Instant::now();
+    let deadline = started + stall;
     let mut data: Vec<u8> = Vec::new();
     let mut buffer = [0u8; 8192];
     let head_end = loop {
@@ -1609,16 +1772,23 @@ fn read_request_head(
     let Some((content_length, reusable)) = request_framing(&head) else {
         return HeadRead::Malformed;
     };
-    let body_limit = if head_allows_large_body(&head) {
-        crate::attachments::MAX_UPLOAD_BODY_BYTES
-    } else {
-        MAX_BODY_BYTES
-    };
-    if content_length > body_limit {
+    let large = large_body_limit(&head);
+    if content_length > large.unwrap_or(MAX_BODY_BYTES) {
         return HeadRead::BodyTooLarge;
     }
+    // Buffering more than an ordinary body takes a token first.
+    if content_length > MAX_BODY_BYTES
+        && let Err(response) = admit_large_body(&head)
+    {
+        return HeadRead::Refused(Box::new(response));
+    }
     while data.len() < content_length {
-        match read_step(stream, &mut buffer, deadline, wake) {
+        let step_deadline = if large.is_some() {
+            (Instant::now() + stall).min(started + UPLOAD_READ_DEADLINE)
+        } else {
+            deadline
+        };
+        match read_step(stream, &mut buffer, step_deadline, wake) {
             ReadStep::Data(0) => return HeadRead::Incomplete,
             ReadStep::Data(count) => data.extend_from_slice(&buffer[..count]),
             ReadStep::Timeout => return HeadRead::TimedOut,
@@ -1631,26 +1801,35 @@ fn read_request_head(
     HeadRead::Complete(head, body, leftover, reusable)
 }
 
-/// Attachment uploads are the one route allowed a body larger than
-/// [`MAX_BODY_BYTES`]: only an exact `POST /api/v1/attachments` request line
-/// gets the base64-expanded cap, so every other route keeps the small limit.
-fn head_allows_large_body(head: &[u8]) -> bool {
+/// Attachment, transfer and settings writes are the routes allowed a body
+/// larger than [`MAX_BODY_BYTES`]: only their exact `POST` request lines get
+/// the larger cap, so every other route keeps the small limit.
+fn large_body_limit(head: &[u8]) -> Option<usize> {
     let text = String::from_utf8_lossy(head);
-    let Some(request_line) = text.lines().next() else {
-        return false;
-    };
-    let mut parts = request_line.split_whitespace();
-    let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
-        return false;
-    };
+    let mut parts = text.lines().next()?.split_whitespace();
+    let (method, target) = (parts.next()?, parts.next()?);
     if method != "POST" {
-        return false;
+        return None;
     }
     let path = normalized_path(target.split_once('?').map_or(target, |(path, _)| path));
-    path == "/api/v1/attachments"
+    if path == "/api/settings" {
+        return Some(crate::settings_authority::MAX_SETTINGS_TRANSACTION_BYTES);
+    }
+    (path == "/api/v1/attachments"
         || path == "/api/files/attachment"
         || (path.starts_with("/api/files/attachment-uploads/") && path.ends_with("/chunk"))
-        || (path.starts_with("/api/thread-transfers/") && path.ends_with("/package"))
+        || (path.starts_with("/api/thread-transfers/") && path.ends_with("/package")))
+    .then_some(crate::attachments::MAX_UPLOAD_BODY_BYTES)
+}
+
+/// Every route that may take a large body writes, so it needs what its handler
+/// will ask of the same bearer.
+fn admit_large_body(head: &[u8], state: &ServerState) -> Result<(), Response> {
+    require_api_scopes(
+        &parse_request(head, Vec::new()),
+        state,
+        &["session:operate"],
+    )
 }
 
 fn http_token(byte: u8) -> bool {
@@ -1860,20 +2039,28 @@ fn push_header_if_absent(headers: &mut Vec<(String, String)>, name: &str, value:
     }
 }
 
-fn evaluate_cors_origin(request: &Request, peer: SocketAddr) -> (bool, Option<String>) {
+fn evaluate_cors_origin(
+    request: &Request,
+    peer: SocketAddr,
+    state: &ServerState,
+) -> (bool, Option<String>) {
     let raw_origin = request.header("origin").unwrap_or("").trim();
     if raw_origin.is_empty() {
         return (true, None);
     }
-    if is_direct_loopback(request, peer) && raw_origin.eq_ignore_ascii_case("file://") {
+    if is_direct_loopback(request, peer, state) {
         // Packaged Electron renders from file:// against the local loopback listener only.
-        return (true, Some("file://".to_owned()));
+        if raw_origin.eq_ignore_ascii_case("file://") {
+            return (true, Some("file://".to_owned()));
+        }
+        // The companion extension pairs through the local Chrome bridge.
+        if state.trust().is_extension_origin(raw_origin) {
+            return (true, Some(raw_origin.to_owned()));
+        }
     }
     let Some(origin) = crate::managed_routes::normalize_origin(raw_origin) else {
         return (false, None);
     };
-    let chrome_extension =
-        is_direct_loopback(request, peer) && origin.starts_with("chrome-extension://");
     let is_http = origin.starts_with("http://") || origin.starts_with("https://");
     let loopback = is_http
         && crate::managed_routes::origin_host(&origin)
@@ -1882,18 +2069,23 @@ fn evaluate_cors_origin(request: &Request, peer: SocketAddr) -> (bool, Option<St
         origin.as_str(),
         "capacitor://localhost" | "ionic://localhost" | "http://localhost" | "https://localhost"
     );
-    let same_host = is_http
-        && request.header("host").is_some_and(|host| {
-            let host_norm = host.trim().to_ascii_lowercase();
-            !host_norm.is_empty()
-                && (origin == format!("http://{host_norm}")
-                    || origin == format!("https://{host_norm}"))
-        });
-    if chrome_extension || loopback || native_webview || same_host {
+    if loopback || native_webview || state.trust().admits_origin(&origin) {
         (true, Some(origin))
     } else {
         (false, None)
     }
+}
+
+fn endpoint_pending_response() -> Response {
+    let mut response = Response::error_with_message(
+        503,
+        "host_starting",
+        "The remote access endpoint is still starting. Retry shortly.",
+    );
+    response
+        .headers
+        .push(("Retry-After".to_owned(), "1".to_owned()));
+    response
 }
 
 fn apply_cors_headers(
@@ -1949,10 +2141,13 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
         return ws_dispatch(request, peer, state);
     }
 
-    let (origin_allowed, cors_origin) = evaluate_cors_origin(request, peer);
+    let (origin_allowed, cors_origin) = evaluate_cors_origin(request, peer, state);
     if !origin_allowed {
-        let mut response =
-            Response::error_with_message(403, "origin_not_allowed", "Origin is not allowed.");
+        let mut response = if state.trust().endpoint_pending() {
+            endpoint_pending_response()
+        } else {
+            Response::error_with_message(403, "origin_not_allowed", "Origin is not allowed.")
+        };
         apply_cors_headers(&mut response, None, false);
         return Dispatch::Respond(response);
     }
@@ -1967,6 +2162,11 @@ fn dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Dispatc
             headers: Vec::new(),
         };
         apply_cors_headers(&mut response, cors_origin.as_deref(), true);
+        return Dispatch::Respond(response);
+    }
+
+    if let Some(mut response) = state.host_refusal(request, peer) {
+        apply_cors_headers(&mut response, cors_origin.as_deref(), false);
         return Dispatch::Respond(response);
     }
 
@@ -2021,7 +2221,7 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         return Dispatch::Respond(Response::json(200, state.environment_descriptor()));
     }
     if method == "GET" && route_path == "/metrics" {
-        if !is_direct_loopback(request, peer) {
+        if !is_direct_loopback(request, peer, state) {
             return Dispatch::Respond(Response::error(403, "metrics_loopback_only"));
         }
         let schema_version = state.schema_version();
@@ -2087,7 +2287,7 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
             &host_label,
             &http_base_url,
             &ws_base_url,
-            is_direct_loopback(request, peer),
+            is_direct_loopback(request, peer, state),
         );
         let v3_req = crate::http_v3::V3Request {
             method,
@@ -2102,6 +2302,10 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
     }
     if let Some(dispatch) = environment_media_dispatch(request, state) {
         return dispatch;
+    }
+    // Before the web client's fallback, which would answer it with the app.
+    if method == "GET" && path == crate::mcp_app_sandbox::PATH {
+        return Dispatch::Respond(mcp_app_sandbox_response(request));
     }
     if route_path == "/v1/agent-event" {
         return Dispatch::Respond(agent_event_ingress(request, peer, state));
@@ -2121,9 +2325,26 @@ fn dispatch_inner(request: &Request, peer: SocketAddr, state: &ServerState) -> D
         && let Some(web) = &state.web
         && !is_reserved(route_path)
     {
-        return Dispatch::Respond(static_response(web, method, path));
+        return Dispatch::Respond(static_response(web, request));
     }
     Dispatch::Respond(Response::error(404, "not_found"))
+}
+
+fn mcp_app_sandbox_response(request: &Request) -> Response {
+    let policy = request
+        .query
+        .iter()
+        .find(|(name, _)| name == "csp")
+        .map(|(_, value)| value.as_str());
+    Response {
+        status: 200,
+        content_type: "text/html; charset=utf-8".to_owned(),
+        body: crate::mcp_app_sandbox::page().into_bytes(),
+        file: None,
+        content_length: None,
+        cache_control: Some("no-store".into()),
+        headers: crate::mcp_app_sandbox::headers(policy),
+    }
 }
 
 fn parse_thread_item_interests_param(raw: &str) -> Option<Vec<String>> {
@@ -2151,8 +2372,19 @@ fn is_relay_hop(request: &Request, peer: SocketAddr, state: &ServerState) -> boo
             .is_some_and(|marker| secret_matches(marker, &state.relay_hop))
 }
 
-fn is_direct_loopback(request: &Request, peer: SocketAddr) -> bool {
-    peer.ip().is_loopback() && request.header("x-poracode-relay-request").is_none()
+/// A loopback socket with nobody behind it. The relay adapter, a tunnel and a
+/// same-machine reverse proxy all dial from loopback for a remote visitor.
+fn is_direct_loopback(request: &Request, peer: SocketAddr, state: &ServerState) -> bool {
+    peer.ip().is_loopback()
+        && [
+            "x-poracode-relay-request",
+            "x-forwarded-for",
+            "forwarded",
+            "x-real-ip",
+        ]
+        .iter()
+        .all(|name| request.header(name).is_none())
+        && !state.trust().is_trusted_proxy(peer.ip())
 }
 
 fn register_proxy(
@@ -2411,8 +2643,8 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
     if !auth.session_exists(&session_id) {
         crate::ws::revoke_ws_session(&state.ws_revocations, &session_id);
     }
-    let desktop_internal =
-        request.query_param("desktopInternal") == Some("1") && is_direct_loopback(request, peer);
+    let desktop_internal = request.query_param("desktopInternal") == Some("1")
+        && is_direct_loopback(request, peer, state);
     let last_desktop_seq = if desktop_internal {
         parse_cursor("lastDesktopSeq").or_else(|| parse_cursor("desktopSeq"))
     } else {
@@ -2427,7 +2659,7 @@ fn ws_dispatch(request: &Request, peer: SocketAddr, state: &ServerState) -> Disp
     // A bare ticket always resumes the public snapshot sequence, even on
     // loopback. Only a local operator can explicitly request raw mutations.
     let local_admin = request.header("x-poracode-local-events") == Some("v1")
-        && is_direct_loopback(request, peer)
+        && is_direct_loopback(request, peer, state)
         && request.header("origin").is_none()
         && crate::auth::OPERATOR_SCOPES
             .iter()
@@ -2562,10 +2794,14 @@ fn oauth_token(request: &Request, peer: SocketAddr, state: &ServerState) -> Resp
             .header("x-forwarded-for")
             .unwrap_or("relay:legacy")
             .to_owned()
-    } else if peer.ip().is_loopback() {
-        "direct:loopback".to_owned()
     } else {
-        peer.ip().to_string()
+        forwarded_visitor(request, peer, state).unwrap_or_else(|| {
+            if peer.ip().is_loopback() {
+                "direct:loopback".to_owned()
+            } else {
+                peer.ip().to_string()
+            }
+        })
     };
     let admitted = {
         let mut limits = state
@@ -2633,6 +2869,21 @@ fn oauth_token(request: &Request, peer: SocketAddr, state: &ServerState) -> Resp
         }
     }
     Response::json(200, result)
+}
+
+/// The rate-limit identity a trusted proxy vouches for.
+fn forwarded_visitor(request: &Request, peer: SocketAddr, state: &ServerState) -> Option<String> {
+    let trust = state.trust();
+    if !trust.is_trusted_proxy(peer.ip()) {
+        return None;
+    }
+    let hops: Vec<&str> = request
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "x-forwarded-for")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    trust.forwarded_client(&hops.join(","))
 }
 
 /// Validate the optional pairing-exchange `client` field against the
@@ -2712,7 +2963,7 @@ fn agent_event_ingress(request: &Request, peer: SocketAddr, state: &ServerState)
     let Some(secret) = &state.hook_secret else {
         return Response::error(404, "not_found");
     };
-    if !is_direct_loopback(request, peer) {
+    if !is_direct_loopback(request, peer, state) {
         return Response::error(403, "forbidden");
     }
     if request.method != "POST" {
@@ -3044,7 +3295,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
             &host_label,
             &http_base_url,
             &ws_base_url,
-            is_direct_loopback(request, peer),
+            is_direct_loopback(request, peer, state),
         );
         let v3_req = crate::http_v3::V3Request {
             method,
@@ -3273,24 +3524,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
         }
         ("GET", ["api", "settings"]) => {
             crate::settings_authority::read_compat_settings_doc(state.settings.as_deref(), Some(db))
-                .map(|mut doc| {
-                    if let Some(root_settings) = doc.get_mut("settings").filter(|v| v.is_object()) {
-                        *root_settings = crate::app_controls::redact_shared_settings(root_settings);
-                    }
-                    if let Some(shared) = doc
-                        .pointer_mut("/settings/shared-settings")
-                        .filter(|v| v.is_object())
-                    {
-                        *shared = crate::app_controls::redact_shared_settings(shared);
-                    }
-                    if let Some(app_shared) = doc
-                        .pointer_mut("/appState/shared-settings")
-                        .filter(|v| v.is_object())
-                    {
-                        *app_shared = crate::app_controls::redact_shared_settings(app_shared);
-                    }
-                    doc
-                })
+                .map(|doc| crate::settings_authority::remote_settings_document(&doc))
         }
         ("GET", ["api", "schedules"]) => db.schedules(),
         ("GET", ["api", "pr-watches"]) => db.pr_watches(),
@@ -3358,7 +3592,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                 &host_label,
                 &http_base_url,
                 &ws_base_url,
-                is_direct_loopback(request, peer),
+                is_direct_loopback(request, peer, state),
             );
             let v3_req = crate::http_v3::V3Request {
                 method,
@@ -3722,12 +3956,12 @@ fn put_settings(request: &Request, state: &ServerState, db: &EmbeddedDb) -> Resp
         true,
     ) {
         Ok((merged, version)) => {
-            let redacted = crate::app_controls::redact_shared_settings(&merged);
+            let view = crate::settings_authority::remote_settings_view(&merged);
             Response::json(
                 200,
                 json!({
-                    "settings": redacted,
-                    "sharedSettings": redacted,
+                    "settings": view,
+                    "sharedSettings": view,
                     "version": version,
                     "settingsVersion": version,
                 }),
@@ -4279,20 +4513,30 @@ fn now_iso() -> String {
     poracode_hostdb_writer::writer::format_iso8601(i64::try_from(ms).unwrap_or(i64::MAX))
 }
 
-fn static_response(web: &StaticWeb, method: &str, path: &str) -> Response {
-    match web.serve(method, path) {
+fn static_response(web: &StaticWeb, request: &Request) -> Response {
+    let outcome = web.serve(
+        &request.method,
+        &request.path,
+        request.header("range"),
+        request.header("accept-encoding"),
+        request.header("accept"),
+    );
+    match outcome {
         StaticOutcome::Found {
+            status,
             content_type,
+            cache_control,
+            headers,
             body,
             content_length,
         } => Response {
-            status: 200,
+            status,
             content_type,
             body,
             file: None,
             content_length: Some(content_length),
-            cache_control: None,
-            headers: Vec::new(),
+            cache_control: Some(cache_control.into()),
+            headers,
         },
         StaticOutcome::Forbidden => Response::error(403, "forbidden"),
         StaticOutcome::NotFound => Response::error(404, "not_found"),

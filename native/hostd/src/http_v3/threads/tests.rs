@@ -1517,3 +1517,53 @@ fn a_new_thread_is_named_after_its_prompt() {
         assert_eq!(launch["title"], title);
     }
 }
+
+#[test]
+fn only_a_thread_started_without_a_title_gets_one_generated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (svc, _lease, requests) = crate::durable::launching(tmp.path(), |_| Ok(json!({})));
+    let (db, events) = crate::durable::tests::shared_state(&svc);
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let mut ctx = context(&db, &auth, &events);
+    ctx.durable = Some(&svc);
+    let project = json!({
+        "id": "p", "name": "P", "createdAt": "2026-01-01T00:00:00.000Z",
+        "location": { "kind": "posix", "path": "/repo" },
+    });
+    db.upsert_project(&project, 0, &events).unwrap();
+    let mut body = json!({
+        "projectId": "p", "agentKind": "sample", "prompt": "fix it", "title": "Mine",
+    });
+    persist_and_prepare_thread_start(&ctx, &db, "named", &body).unwrap();
+    let quiet = std::time::Duration::from_millis(200);
+    assert!(requests.recv_timeout(quiet).is_err());
+    body.as_object_mut().unwrap().remove("title");
+    persist_and_prepare_thread_start(&ctx, &db, "untitled", &body).unwrap();
+    let (method, _) = requests
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(method, "getAgentStatuses");
+}
+
+#[test]
+fn a_title_drops_the_command_its_agent_declares_wherever_the_agent_runs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let (bridge, _requests) = crate::supervisor_bridge::fake::supervisor(|_, _| {
+        let row = |command: &str| json!([{"kind":"sample", "capabilities":{"threadTitleCommands":[{"command":command}]}}]);
+        Ok(json!({"windows":row("goal"), "wsl":row("plan")}))
+    });
+    let mut ctx = crate::http_v3::tests::test_ctx(&db, &auth, &events);
+    ctx.supervisor_bridge = Some(&bridge);
+    let title = |location: Value, prompt: &str| {
+        super::start::derived_title(&ctx, &json!("sample"), &location, &json!({"prompt":prompt}))
+    };
+    let host = json!({"kind":"posix", "path":"/work"});
+    let wsl = json!({"kind":"wsl", "distro":"Ubuntu", "linuxPath":"/work"});
+    assert_eq!(title(host.clone(), "/goal ship it"), "ship it");
+    assert_eq!(title(host, "/plan ship it"), "/plan ship it");
+    assert_eq!(title(wsl.clone(), "/plan ship it"), "ship it");
+    assert_eq!(title(wsl, "/goal ship it"), "/goal ship it");
+}

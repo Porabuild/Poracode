@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SIDECAR_RUNTIME_PACKAGES } from "./assemble-server-tarball.mjs";
 import { readServerNativeOverlay } from "./server-native-overlay.mjs";
 import { resolveTar, tarCommand } from "./server-host-tools.mjs";
 
@@ -14,6 +15,9 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
   const required = new Set([
     "npm-shrinkwrap.json",
     "lib/sidecarEntry.cjs",
+    ...Object.entries(SIDECAR_RUNTIME_PACKAGES).flatMap(([name, files]) =>
+      files.map((file) => `lib/node_modules/${name}/${file}`),
+    ),
     "renderer/index.html",
     "native-overlay/overlay.json",
     "resources/wsl-helpers/pi-mcp-extension.mjs",

@@ -18,7 +18,6 @@ pub(super) struct AppControlsScope {
     pub(super) revoked: Mutex<Arc<AtomicBool>>,
     pub(super) role: ScopeRole,
     pub(super) grant_id: String,
-    pub(super) can_spawn: bool,
     pub(super) runs: Option<Weak<crate::native_supervisor::subagent_runs::SubagentRuns>>,
 }
 
@@ -88,6 +87,24 @@ impl CrossagentSessionAccess {
         };
         if let Some(runs) = self.0.scope.runs.as_ref().and_then(Weak::upgrade) {
             runs.cancel_grant(&revoked);
+        }
+    }
+
+    /// The owner of the children this grant started.
+    pub(crate) fn runs(
+        &self,
+    ) -> Option<Arc<crate::native_supervisor::subagent_runs::SubagentRuns>> {
+        self.0.scope.runs.as_ref().and_then(Weak::upgrade)
+    }
+
+    /// Stop children of `parent` holding more than `level`.
+    pub(crate) fn cap_children(
+        &self,
+        parent: &str,
+        level: crate::native_supervisor::providers::child_access::Access,
+    ) {
+        if let Some(runs) = self.0.scope.runs.as_ref().and_then(Weak::upgrade) {
+            runs.cap(parent, level);
         }
     }
 
@@ -225,20 +242,13 @@ impl AppControlsMcpServer {
         title: Option<&str>,
         disabled_tools: &[String],
     ) -> Result<AppControlsSessionAccess, String> {
-        self.scoped_access(
-            thread_id,
-            title,
-            disabled_tools,
-            ScopeRole::AppControls,
-            false,
-        )
+        self.scoped_access(thread_id, title, disabled_tools, ScopeRole::AppControls)
     }
 
     pub fn crossagent_session_access(
         self: &Arc<Self>,
         thread_id: &str,
         disabled_tools: &[String],
-        can_spawn: bool,
     ) -> Result<CrossagentSessionAccess, String> {
         if self
             .native_supervisor
@@ -248,14 +258,8 @@ impl AppControlsMcpServer {
         {
             return Err("Crossagent session access is unavailable.".into());
         }
-        self.scoped_access(
-            thread_id,
-            None,
-            disabled_tools,
-            ScopeRole::Crossagents,
-            can_spawn,
-        )
-        .map(CrossagentSessionAccess)
+        self.scoped_access(thread_id, None, disabled_tools, ScopeRole::Crossagents)
+            .map(CrossagentSessionAccess)
     }
 
     /// The loopback address of the listener, started on first use.
@@ -282,7 +286,6 @@ impl AppControlsMcpServer {
         title: Option<&str>,
         disabled_tools: &[String],
         role: ScopeRole,
-        can_spawn: bool,
     ) -> Result<AppControlsSessionAccess, String> {
         if thread_id.is_empty() || self.stop.load(Ordering::SeqCst) {
             return Err("App-controls session access is unavailable.".into());
@@ -324,7 +327,6 @@ impl AppControlsMcpServer {
             revoked: Mutex::new(Arc::new(AtomicBool::new(false))),
             role,
             grant_id: key.iter().map(|byte| format!("{byte:02x}")).collect(),
-            can_spawn,
             runs: if role == ScopeRole::Crossagents {
                 self.native_supervisor
                     .as_ref()

@@ -14,6 +14,7 @@
 //! - `ClaudeStreamJson` -> [`ClaudeStreamClient`] over [`ExecdPipeIo`] (Decision 9 spike)
 //! - `NodeSidecar` -> [`SidecarManager`]
 
+use super::hook_plugins::HookFile;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -27,11 +28,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use poracode_supervisor::acp_client::{
     AcpClient, AcpClientCapabilities, AcpClientError, AcpClientHandler, ClientInfo, ContentBlock,
-    EnvVariable, HttpHeader, InitializeResponse, McpServer, PromptResponse, RpcError,
-    SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
+    DroppedSessionCheck, EnvVariable, Extension, HttpHeader, InitializeResponse, McpServer,
+    PromptResponse, RpcError, SessionOpenOutcome, SessionUpdate, SessionUpdateKind,
+    parse_session_update,
 };
 use poracode_supervisor::acp_manifest::AcpProviderManifest;
-use poracode_supervisor::antigravity_client::{AntigravityClient, AntigravityLaunchConfig};
+use poracode_supervisor::antigravity_client::{
+    AntigravityClient, AntigravityClientError, AntigravityLaunchConfig,
+};
 use poracode_supervisor::claude_stream_client::{
     CLAUDE_STREAM_PROTOCOL_ARGS, ClaudeContentBlock, ClaudeControlHandler,
     ClaudePermissionDecision, ClaudePermissionRequest, ClaudeStreamClient, ClaudeStreamFrame,
@@ -39,14 +43,14 @@ use poracode_supervisor::claude_stream_client::{
 use poracode_supervisor::codex_client::{
     CodexClient, CodexClientCapabilities, CodexClientInfo, CodexInput, CodexNotification,
     CodexServerRequestError, CodexServerRequestHandler, CodexThreadResumeParams,
-    CodexThreadStartParams, CodexTurnStartParams,
+    CodexThreadStartParams, CodexTurnStartParams, server_reply,
 };
 use poracode_supervisor::devin_client::{
-    DevinClient, DevinClientError, DevinEvent, DevinStartSession, DevinToolCallPhase,
-    DevinTurnStatus,
+    DevinClient, DevinClientError, DevinEvent, DevinRequestHandler, DevinStartSession,
+    DevinToolCallPhase, DevinTurnStatus,
 };
 use poracode_supervisor::dispatcher::{ProviderRuntimeDispatcher, RuntimeLane, RuntimeLaunchPlan};
-use poracode_supervisor::grok_client::{GrokClient, GrokLaunchConfig};
+use poracode_supervisor::grok_client::{GrokClient, GrokClientError};
 use poracode_supervisor::muse_client::{
     MUSE_CONTRIBUTOR_MODE_ENV, MuseApprovalMode, MuseClient, MuseClientError, MuseDeltaStream,
     MuseEvent, MuseItemPhase, MuseMode, MuseResumeSession, MuseStartSession, MuseToolStatus,
@@ -71,15 +75,31 @@ mod acp_modes;
 mod acp_profiles;
 mod acp_selection;
 mod antigravity_acp;
+mod antigravity_acp_shape;
+mod antigravity_background;
+mod antigravity_child_rows;
+mod antigravity_dock;
+mod antigravity_reader;
+mod antigravity_subagents;
+mod antigravity_task_reports;
+mod antigravity_transcript;
+mod antigravity_turn_hold;
+mod bypass_relaunch;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
+pub(crate) use codex_bundled_sidecars::browser_skill_args;
 mod codex_usage;
 mod codex_voice_transcript;
 mod commandcode_acp;
 mod cursor_sdk;
 mod factory_acp;
+mod factory_transcripts;
 mod fx_acp;
+mod fx_acp_shape;
+mod gemini_acp;
+mod gemini_acp_shape;
 mod kimi_acp;
+mod kimi_background;
 #[path = "opencode_mcp.rs"]
 mod opencode_mcp;
 mod qoder_acp;
@@ -87,39 +107,89 @@ use codex_voice_transcript::CodexVoiceTranscript;
 
 pub(crate) mod account_support;
 mod acp;
+mod acp_activity;
+mod acp_config_options;
+mod acp_config_sync;
 mod acp_content;
+mod acp_errors;
+mod acp_meta_tools;
+mod acp_paths;
+mod acp_permissions;
+mod acp_questions;
+mod acp_recovery;
 mod acp_steering;
 mod acp_terminals;
+mod acp_tool_calls;
 mod acp_usage;
 mod canonical_mapper;
+pub(crate) mod child_access;
 mod claude_account;
+mod claude_import;
 mod claude_stream;
 mod codex;
 mod codex_account;
+mod codex_import;
+mod codex_items;
+mod codex_launch;
+mod codex_plugins;
+mod codex_requests;
+mod codex_revert;
+mod codex_sub_agents;
+mod codex_terminals;
 mod codex_voice;
 mod deepseek;
+mod deepseek_acp_shape;
 mod deepseek_model_providers;
 mod devin;
+mod devin_acp_shape;
+mod devin_diagnostics;
+mod devin_profile;
 mod devin_steering;
+mod devin_view;
 mod fx_account;
 mod gemini_account;
+mod gemini_import;
+mod gemini_profile;
+mod grok_acp;
+mod grok_acp_shape;
+pub(crate) mod grok_profile;
 mod kimi_account;
+mod kimi_trust;
+mod line_diff;
 mod mcp_config;
 mod mcp_delivery;
 mod muse;
+mod muse_child_rows;
+mod muse_commands;
+mod muse_items;
+mod muse_requests;
+mod muse_subagent_log;
+mod muse_subagent_monitor;
+mod muse_subagents;
+pub(crate) mod one_shot;
 mod opencode;
 mod opencode_account;
 mod opencode_children;
 mod opencode_context;
 mod opencode_goals;
+mod opencode_native_plugins;
 mod opencode_packages;
+mod opencode_profile;
 mod opencode_rows;
 mod opencode_subagents;
+mod opencode_tools;
 mod opencode_usage;
 mod pi;
+mod pi_dialogs;
 mod pi_extensions;
 mod pipe_io;
+pub(crate) mod profile_launch;
+mod qwen_acp_shape;
+mod qwen_acp_tasks;
 mod request_broker;
+mod sdk_runtime;
+mod session_follow;
+pub(crate) mod session_import;
 mod sidecar_bridge;
 mod sidecar_events;
 pub(crate) mod skill_support;
@@ -129,11 +199,21 @@ mod usage;
 mod worker;
 
 use acp::*;
+use acp_paths::*;
 use acp_steering::*;
 use acp_terminals::*;
 use canonical_mapper::*;
 use claude_stream::*;
 pub(crate) use codex::*;
+use codex_items::{
+    CodexItemState, codex_advisory, codex_compaction, codex_image_preview, codex_reply_form,
+    complete_codex_turn,
+};
+pub(crate) use codex_launch::*;
+use codex_requests::CodexRequests;
+use codex_revert::*;
+use codex_sub_agents::CodexSubAgents;
+use codex_terminals::terminate_codex_terminals;
 use codex_voice::*;
 use deepseek::*;
 use devin::*;
@@ -147,13 +227,15 @@ use opencode_context::*;
 use opencode_goals::*;
 use opencode_rows::*;
 use opencode_subagents::*;
+use opencode_tools::*;
 use pi::*;
 pub use pipe_io::*;
 use request_broker::*;
+pub(crate) use sdk_runtime::{sidecar_provider_id, structured_session_plan};
 pub(crate) use sidecar_bridge::*;
 use stdio_handle::*;
-/// How a sidecar SDK signs in with an API key from its environment. Such a
-/// runtime also takes the environment of the selected agent instance.
+pub(crate) use worker::launch_cli_version;
+/// How a sidecar SDK signs in with an API key from its environment.
 pub(super) struct SidecarAccount {
     pub(super) key_env: &'static str,
     pub(super) aliases: &'static [&'static str],
@@ -178,30 +260,19 @@ impl SidecarAccount {
     }
 }
 
-pub(super) use terminal::grok;
+/// The environment that detection reads a profile's own account with, for
+/// agents that keep one per profile.
+pub(super) type ProfileProbeEnv =
+    fn(&std::path::Path, &str) -> Result<BTreeMap<String, String>, String>;
 
-/// An isolated CLI account uses the same home in terminal, chat, and discovery.
-pub(super) type CliProfileEnv =
-    fn(&std::path::Path, &str, Option<&str>, bool) -> Result<BTreeMap<String, String>, String>;
-
-pub(super) fn cli_profile_env(driver: &str) -> Option<CliProfileEnv> {
+pub(super) fn profile_probe_env(driver: &str) -> Option<ProfileProbeEnv> {
     match driver {
-        cursor_sdk::PROVIDER => Some(grok::profile_env),
+        "grok" => Some(grok_profile::probe_env),
         _ => None,
     }
 }
 
-/// A combined provider can route a structured session to a separate SDK driver.
-pub(super) fn structured_target(target: &str, config: &Value, resume: Option<&str>) -> String {
-    let (driver, suffix) = target.split_at(target.find(':').unwrap_or(target.len()));
-    match driver {
-        cursor_sdk::PROVIDER if cursor_sdk::use_sdk(config, resume) => {
-            format!("{}{suffix}", cursor_sdk::DRIVER)
-        }
-        _ => target.to_owned(),
-    }
-}
-
+/// Keeps what the last discovery learned of an SDK installation.
 pub(super) fn restore_sdk_variant(driver: &str, status: &mut Value, previous: &[Value]) {
     if driver == cursor_sdk::PROVIDER {
         cursor_sdk::restore_variant(status, previous);
@@ -229,23 +300,54 @@ pub(super) fn sidecar_account(provider: &str) -> Option<&'static SidecarAccount>
         _ => return None,
     })
 }
+/// Every hooks file in the user's home that this app has written into, by
+/// provider.
+pub(super) fn hook_files() -> impl Iterator<Item = (&'static str, &'static HookFile)> {
+    let cursor = (cursor_sdk::DRIVER, &cursor_sdk::LEFTOVER_HOOKS);
+    terminal::HOOK_FILES.into_iter().chain([cursor])
+}
 pub(super) use terminal::{
-    Composer, HookCommand, OscStatusFn, SessionIds, SessionScope, SessionStore, TerminalAttach,
-    TerminalCompanion, TerminalLaunchRequest, TerminalPreparation, TerminalProvider,
-    TerminalSession, TerminalState, is_session_id, terminal_provider,
+    Composer, Distro, HookCommand, OscStatusFn, ScreenConfigFn, SessionIds, SessionScope,
+    SessionStore, TerminalAttach, TerminalCompanion, TerminalLaunchRequest, TerminalPreparation,
+    TerminalProvider, TerminalSession, TerminalState, TerminalStatus, WslMcp, is_project_directory,
+    is_session_id, terminal_provider,
 };
 use worker::*;
 
 const DEFAULT_PIPE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const PIPE_BACKPRESSURE_WAIT: Duration = Duration::from_millis(250);
 const OPENCODE_READY_TIMEOUT: Duration = Duration::from_secs(15);
-const OPENCODE_PASSWORD_GRACE: Duration = Duration::from_millis(60);
 const OPENCODE_SSE_TIMEOUT: Duration = Duration::from_secs(86_400);
 const DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT: usize = 512 * 1024;
 const MAX_ACP_TERMINALS_PER_SESSION: usize = 32;
-const ACP_TERMINAL_WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 type WaiterMap = HashMap<String, mpsc::Sender<Value>>;
+
+/// Name the executable a structured session runs when neither the request nor
+/// a profile chose one.
+fn resolve_command(
+    config: &mut ProviderSessionConfig,
+    manifest_binary: Option<&str>,
+) -> Result<(), String> {
+    let chosen = config
+        .command_override
+        .as_deref()
+        .or(manifest_binary)
+        .filter(|command| !command.trim().is_empty())
+        .or_else(|| {
+            super::detection_usage::find_detection_spec(&config.provider_id)
+                .and_then(|spec| spec.binaries.first().copied())
+        });
+    if let Some(command) = chosen {
+        let command = super::detection::providers::launch_command(
+            &config.provider_id,
+            command,
+            config.wsl.as_ref(),
+        )?;
+        config.command_override = Some(command);
+    }
+    Ok(())
+}
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -393,6 +495,10 @@ pub struct ProviderSessionConfig {
     pub command_override: Option<String>,
     /// Optional argument vector override replacing default lane/manifest args.
     pub args_override: Option<Vec<String>>,
+    /// Arguments that select the provider profile, ahead of the runtime's own.
+    pub args_prefix: Vec<String>,
+    /// Profile arguments that follow the runtime's own.
+    pub args_suffix: Vec<String>,
     /// Extra environment variables merged into the spawned process environment.
     pub env: BTreeMap<String, String>,
     pub(crate) sidecar_profile_env: Option<BTreeMap<String, String>>,
@@ -433,6 +539,8 @@ impl ProviderSessionConfig {
             resume_session_id: None,
             command_override: None,
             args_override: None,
+            args_prefix: Vec::new(),
+            args_suffix: Vec::new(),
             env: BTreeMap::new(),
             sidecar_profile_env: None,
             restricted_mcp: false,
@@ -522,6 +630,15 @@ pub trait ProviderEventSink: Send + Sync {
     /// Notify host session registry when a resumable provider session id is observed.
     fn on_session_ref(&self, _session_ref: &str) {}
 
+    /// The session controls the live agent advertises.
+    fn on_session_config_options(&self, _options: Value) {}
+
+    /// The slash commands the live agent advertises.
+    fn on_slash_commands(&self, _commands: Value) {}
+
+    /// The agent changed its own settings; `change` edits the thread config.
+    fn update_config(&self, _change: &mut dyn FnMut(&mut serde_json::Map<String, Value>)) {}
+
     /// Notify host session registry of an explicit status/attention change.
     fn on_status_change(&self, _status: ThreadStatus, _attention: ThreadAttention) {}
 
@@ -573,9 +690,22 @@ pub trait ProviderSessionHandle: Send + Sync {
         self.start_turn(turn_id, prompt, config)
     }
 
+    /// Whether these thread settings differ from ones fixed when the agent
+    /// process was launched. A running turn cannot take them; the next turn
+    /// starts the process again and resumes the conversation.
+    fn needs_relaunch(&self, _config: &Value) -> bool {
+        false
+    }
+
     /// Whether [`Self::steer_turn`] can deliver into a running turn. Callers
     /// paint the message before steering, so this must not be optimistic.
     fn supports_native_steer(&self) -> bool {
+        false
+    }
+
+    /// Whether the reply to a steer always opens a message of its own. The one
+    /// being written then goes on above the steer instead of below it.
+    fn steer_keeps_message(&self) -> bool {
         false
     }
 
@@ -671,6 +801,10 @@ pub struct ProviderExecutor {
     sidecar: Arc<SidecarManager>,
     dispatcher: Arc<ProviderRuntimeDispatcher>,
     active_sessions: Mutex<Vec<ActiveProviderSession>>,
+    /// Directory and cancel flag of each utility run in flight.
+    one_shots: Mutex<Vec<(String, Weak<AtomicBool>)>>,
+    /// The editor's diagnostics, for the agents that ask the host for them.
+    diagnostics: Option<super::lsp::diagnostics::Source>,
     disposed: AtomicBool,
 }
 
@@ -686,8 +820,17 @@ impl ProviderExecutor {
             sidecar,
             dispatcher,
             active_sessions: Mutex::new(Vec::new()),
+            one_shots: Mutex::new(Vec::new()),
+            diagnostics: None,
             disposed: AtomicBool::new(false),
         }
+    }
+
+    /// Serve sessions' diagnostics requests from `source`.
+    #[must_use]
+    pub(crate) fn with_diagnostics(mut self, source: super::lsp::diagnostics::Source) -> Self {
+        self.diagnostics = Some(source);
+        self
     }
 
     /// Borrow the underlying [`ExecdClient`].
@@ -728,6 +871,11 @@ impl ProviderExecutor {
             .dispatcher
             .resolve(&config.provider_id)
             .map_err(|err| err.to_string())?;
+        let plan = structured_session_plan(
+            plan,
+            config.extra["config"]["runtimeVariant"].as_str(),
+            config.resume_session_id.as_deref(),
+        );
 
         let host_cwd = config.cwd.clone();
         // The sidecar places its own agent processes.
@@ -742,6 +890,13 @@ impl ProviderExecutor {
             }
         }
 
+        if plan.lane != RuntimeLane::NodeSidecar {
+            resolve_command(
+                &mut config,
+                plan.manifest.as_ref().map(|m| m.binary.as_str()),
+            )?;
+        }
+
         let handle: Arc<dyn ProviderSessionHandle> = match plan.lane {
             RuntimeLane::Acp => {
                 let manifest = plan
@@ -753,7 +908,9 @@ impl ProviderExecutor {
                 open_acp_session(&self.execd, plan.lane, None, &config, sink)?
             }
             RuntimeLane::GrokAcp => open_acp_session(&self.execd, plan.lane, None, &config, sink)?,
-            RuntimeLane::DevinAcp => open_devin_session(&self.execd, &config, sink)?,
+            RuntimeLane::DevinAcp => {
+                open_devin_session(&self.execd, &config, self.diagnostics.clone(), sink)?
+            }
             RuntimeLane::CodexJsonRpc => open_codex_session(&self.execd, &config, sink)?,
             RuntimeLane::OpenCodeHttpSse => open_opencode_session(&self.execd, &config, sink)?,
             RuntimeLane::MuseMsp => open_muse_session(&self.execd, &config, sink)?,
@@ -770,13 +927,10 @@ impl ProviderExecutor {
         Ok(handle)
     }
 
-    /// Run a single prompt to completion, returning the assistant text output.
-    pub fn run_one_shot(
+    /// Run one utility prompt and return the agent's answer.
+    pub(crate) fn run_one_shot(
         &self,
-        provider_id: &str,
-        cwd: &str,
-        selection: (Option<&str>, Option<&str>),
-        prompt: &str,
+        request: &one_shot::OneShotRequest,
         cancel_flag: Arc<AtomicBool>,
         timeout: Duration,
     ) -> Result<String, String> {
@@ -786,72 +940,41 @@ impl ProviderExecutor {
         if cancel_flag.load(Ordering::Acquire) {
             return Err("one-shot prompt cancelled before start".to_owned());
         }
-
-        let mut config =
-            ProviderSessionConfig::new(provider_id, format!("oneshot-{}", Uuid::new_v4()), cwd);
-        if let Some(m) = selection.0 {
-            config = config.with_model(m);
-        }
-        if provider_id.split(':').next() == Some("codex")
-            && let Some(effort) = selection.1
+        let plan = self
+            .dispatcher
+            .resolve(&request.kind)
+            .map_err(|err| err.to_string())?;
+        let binary = plan
+            .manifest
+            .map(|manifest| manifest.binary)
+            .filter(|binary| !binary.is_empty())
+            .or_else(|| {
+                super::detection_usage::find_detection_spec(&request.kind)
+                    .and_then(|spec| spec.binaries.first().copied())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| request.kind.clone());
         {
-            config = config.with_reasoning_effort(effort);
+            let mut runs = lock_unpoisoned(&self.one_shots);
+            runs.retain(|(_, flag)| flag.strong_count() > 0);
+            runs.push((request.cwd.clone(), Arc::downgrade(&cancel_flag)));
         }
+        one_shot::run(&self.execd, request, &binary, &cancel_flag, timeout)
+    }
 
-        let sink = OneShotSink::new();
-        let session = self.open_session(config, sink.clone())?;
-        sink.attach_session(Arc::clone(&session));
-
-        let turn_id = format!("turn-{}", Uuid::new_v4());
-        if let Err(err) = session.send_prompt(&turn_id, prompt) {
-            let _ = session.close();
-            return Err(err);
-        }
-
-        let deadline = Instant::now() + timeout;
-        let mut cancel_sent = false;
-        let outcome = {
-            let mut guard = lock_unpoisoned(&sink.state);
-            loop {
-                if guard.completed_state.is_some() || guard.exited {
-                    break Ok(());
-                }
-                if cancel_flag.load(Ordering::Acquire) && !cancel_sent {
-                    cancel_sent = true;
-                    drop(guard);
-                    let _ = session.cancel();
-                    guard = lock_unpoisoned(&sink.state);
-                    continue;
-                }
-                let now = Instant::now();
-                if now >= deadline {
-                    break Err(format!(
-                        "one-shot prompt timed out after {}ms",
-                        timeout.as_millis()
-                    ));
-                }
-                let wait_dur = deadline
-                    .saturating_duration_since(now)
-                    .min(Duration::from_millis(50));
-                let (next, _) = sink
-                    .cv
-                    .wait_timeout(guard, wait_dur)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard = next;
+    fn cancel_one_shots(&self, matches: impl Fn(&str) -> bool) {
+        for (cwd, flag) in lock_unpoisoned(&self.one_shots).iter() {
+            if matches(cwd)
+                && let Some(flag) = flag.upgrade()
+            {
+                flag.store(true, Ordering::Release);
             }
-        };
-
-        let _ = session.close();
-        outcome?;
-        if cancel_flag.load(Ordering::Acquire) {
-            return Err("one-shot prompt cancelled".to_owned());
         }
-
-        sink.take_result()
     }
 
     // One-shot requests and subagents can outlive their parent thread.
     pub(super) fn close_worktree_providers(&self, path: &str) -> Result<(), String> {
+        self.cancel_one_shots(|cwd| super::git_workspace::worktree_contains(path, cwd));
         let handles: Vec<_> = lock_unpoisoned(&self.active_sessions)
             .iter()
             .filter(|(cwd, _)| super::git_workspace::worktree_contains(path, cwd))
@@ -870,6 +993,7 @@ impl ProviderExecutor {
         if self.disposed.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.cancel_one_shots(|_| true);
         let handles: Vec<Arc<dyn ProviderSessionHandle>> = {
             let mut guard = lock_unpoisoned(&self.active_sessions);
             guard.drain(..).filter_map(|(_, w)| w.upgrade()).collect()
@@ -889,119 +1013,6 @@ impl Drop for ProviderExecutor {
         };
         for handle in handles {
             let _ = handle.close();
-        }
-    }
-}
-
-#[derive(Default)]
-struct OneShotState {
-    text: String,
-    /// Sub-agent items; their text is not part of the answer.
-    child_items: HashSet<String>,
-    completed_state: Option<String>,
-    error: Option<String>,
-    exited: bool,
-}
-
-struct OneShotSink {
-    state: Mutex<OneShotState>,
-    cv: Condvar,
-    session: Mutex<Option<Weak<dyn ProviderSessionHandle>>>,
-}
-
-impl OneShotSink {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(OneShotState::default()),
-            cv: Condvar::new(),
-            session: Mutex::new(None),
-        })
-    }
-
-    fn attach_session(&self, session: Arc<dyn ProviderSessionHandle>) {
-        *lock_unpoisoned(&self.session) = Some(Arc::downgrade(&session));
-    }
-
-    fn take_result(&self) -> Result<String, String> {
-        let mut state = lock_unpoisoned(&self.state);
-        if (state.completed_state.as_deref() == Some("failed") || state.text.is_empty())
-            && let Some(error) = &state.error
-        {
-            return Err(error.clone());
-        }
-        Ok(std::mem::take(&mut state.text))
-    }
-}
-
-impl ProviderEventSink for OneShotSink {
-    fn on_runtime_event(&self, event: Value) {
-        let Some(kind) = event.get("type").and_then(Value::as_str) else {
-            return;
-        };
-        match kind {
-            "item.started" if event.get("parentItemId").is_some() => {
-                if let Some(id) = event.get("itemId").and_then(Value::as_str) {
-                    lock_unpoisoned(&self.state)
-                        .child_items
-                        .insert(id.to_owned());
-                }
-            }
-            "content.delta" => {
-                if event.get("stream").and_then(Value::as_str) == Some("assistant_text")
-                    && let Some(delta) = event.get("delta").and_then(Value::as_str)
-                {
-                    let replace = event
-                        .get("replace")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let mut guard = lock_unpoisoned(&self.state);
-                    if event["itemId"]
-                        .as_str()
-                        .is_some_and(|id| guard.child_items.contains(id))
-                    {
-                        return;
-                    }
-                    if replace {
-                        guard.text.clear();
-                    }
-                    guard.text.push_str(delta);
-                }
-            }
-            "turn.completed" => {
-                let state_str = event
-                    .get("state")
-                    .and_then(Value::as_str)
-                    .unwrap_or("completed")
-                    .to_owned();
-                let mut guard = lock_unpoisoned(&self.state);
-                guard.completed_state = Some(state_str);
-                self.cv.notify_all();
-            }
-            "error" => {
-                if let Some(msg) = event.get("message").and_then(Value::as_str) {
-                    let mut guard = lock_unpoisoned(&self.state);
-                    guard.error = Some(msg.to_owned());
-                    self.cv.notify_all();
-                }
-            }
-            "session.exited" => {
-                let mut guard = lock_unpoisoned(&self.state);
-                guard.exited = true;
-                self.cv.notify_all();
-            }
-            "request.opened" => {
-                if let Some(req_id) = event.get("requestId").and_then(Value::as_str)
-                    && let Some(session) = lock_unpoisoned(&self.session)
-                        .as_ref()
-                        .and_then(Weak::upgrade)
-                {
-                    let _ = session.respond_server_request(
-                        req_id,
-                        json!({ "optionId": "deny", "cancelled": true }),
-                    );
-                }
-            }
-            _ => {}
         }
     }
 }

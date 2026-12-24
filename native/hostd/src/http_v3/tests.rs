@@ -4,7 +4,7 @@ use super::*;
 use crate::auth::OPERATOR_SCOPES;
 use std::collections::HashSet;
 
-fn test_ctx<'a>(
+pub(super) fn test_ctx<'a>(
     db: &'a EmbeddedDb,
     auth: &'a AuthStore,
     events: &'a EventBus,
@@ -85,6 +85,83 @@ fn untrusted_launch_overrides_are_rejected_at_each_launch_boundary() {
         "startThread",
         &json!({"threadId":"t","config":{"env":{"SAFE":"value"}}}),
     ));
+}
+
+#[test]
+fn agents_in_a_projects_distribution_are_listed_with_their_commands_on_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = EventBus::new();
+    for (id, distro, disabled) in [
+        ("a", "Ubuntu", false),
+        ("b", "Ubuntu", false),
+        ("c", "Debian", true),
+    ] {
+        db.upsert_project(
+            &json!({"id":id, "name":id, "disabled":disabled,
+                "location":{"kind":"wsl", "distro":distro, "linuxPath":"/work",
+                    "uncPath":format!(r"\\wsl.localhost\{distro}\work")},
+                "createdAt":"2026-01-01T00:00:00.000Z"}),
+            0,
+            &events,
+        )
+        .expect("project");
+    }
+    let row = |kind: &str, command: &str| json!({"kind":kind, "capabilities":{"fast":true, "slashCommands":[{"name":command}]}});
+    let statuses = json!({"windows":[row("one", "here")], "wsl":[row("two", "there")],
+        "fromCache":true});
+    let (bridge, requests) =
+        crate::supervisor_bridge::fake::supervisor(move |_, _| Ok(statuses.clone()));
+    let mut ctx = test_ctx(&db, &auth, &events);
+    ctx.supervisor_bridge = Some(&bridge);
+    let token = mint_token(&auth, &OPERATOR_SCOPES);
+    let headers = [
+        ("authorization".to_owned(), format!("Bearer {token}")),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    let get = |path: &str, query: &[(String, String)]| {
+        let response = dispatch_v3_api(
+            &V3Request {
+                method: "GET",
+                path,
+                query,
+                headers: &headers,
+                body: &[],
+            },
+            &ctx,
+        )
+        .expect("route");
+        let body: Value = serde_json::from_slice(&response.body).expect("json");
+        (response.status, body)
+    };
+
+    let (status, all) = get("/api/agent-statuses", &[]);
+    assert_eq!(status, 200);
+    let command = &all["wsl"][0]["capabilities"]["slashCommands"][0];
+    assert_eq!(command["name"], "there");
+    let omit = [("slashCommands".to_owned(), "0".to_owned())];
+    let (_, slim) = get("/api/agent-statuses", &omit);
+    for environment in ["windows", "wsl"] {
+        let capabilities = &slim[environment][0]["capabilities"];
+        assert_eq!(*capabilities, json!({"fast":true}), "{environment}");
+    }
+    assert_eq!(
+        get("/api/agents/two/slash-commands", &[]),
+        (200, json!({"kind":"two", "commands":[{"name":"there"}]}))
+    );
+    let (status, missing) = get("/api/agents/three/slash-commands", &[]);
+    assert_eq!(status, 404, "{missing}");
+    // Detection looks only into the distributions it is given.
+    let asked: Vec<_> = requests.try_iter().collect();
+    assert_eq!(asked.len(), 4);
+    for (method, payload) in asked {
+        assert_eq!(method, "getAgentStatuses");
+        assert_eq!(payload, json!({"wslDistros":["Ubuntu"]}));
+    }
 }
 
 #[test]
@@ -450,6 +527,108 @@ fn runtime_routes_admit_only_explicit_launches_and_reopen_the_saved_owner() {
         );
     }
     assert!(db.thread_exists("t"));
+}
+
+#[test]
+fn every_start_route_answers_a_launch_that_never_ran_as_a_definite_refusal() {
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap());
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = Arc::new(EventBus::new());
+    let supervisor = crate::native_supervisor::NativeSupervisor::new_direct(
+        dir.path().join("home"),
+        db.clone(),
+        events.clone(),
+        Arc::new(crate::scrollback::TerminalScrollbackPersistence::with_defaults(db.clone())),
+        Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+    );
+    let token = mint_token(&auth, &OPERATOR_SCOPES);
+    let post = |path: &str, body: Value, id: &str| {
+        let mut ctx = test_ctx(&db, &auth, &events);
+        ctx.native_supervisor = Some(&supervisor);
+        let request = V3Request {
+            method: "POST",
+            path,
+            query: &[],
+            headers: &[
+                ("authorization".to_owned(), format!("Bearer {token}")),
+                (
+                    REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                    crate::REMOTE_PROTOCOL_VERSION.to_string(),
+                ),
+                (REMOTE_COMMAND_ID_HEADER.to_owned(), id.to_owned()),
+            ],
+            body: &serde_json::to_vec(&body).unwrap(),
+        };
+        let response = dispatch_v3_api(&request, &ctx).unwrap();
+        (
+            response.status,
+            serde_json::from_slice::<Value>(&response.body).unwrap(),
+        )
+    };
+    let location = json!({"kind":"posix","path":dir.path()});
+    db.upsert_project(
+        &json!({"id":"p","name":"Repo","location":location,"createdAt":"2026-01-01T00:00:00.000Z"}),
+        0,
+        &events,
+    )
+    .unwrap();
+    let create = json!({"kind":"create","projectId":"p","title":"Draft",
+        "agentKind":"missing-provider","config":{"model":"default"},"presentationMode":"terminal"});
+    let (status, created) = post("/api/threads/t/command", create, "draft");
+    assert_eq!(status, 200, "{created}");
+    let launch = json!({"threadId":"t","projectLocation":location,"agentKind":"missing-provider",
+        "config":{"model":"default"},"presentationMode":"terminal","prompt":"hello"});
+
+    let mut new_thread = launch.clone();
+    new_thread["kind"] = json!("start");
+    new_thread["projectId"] = json!("p");
+    let procedure = json!({"procedure":"startThread","payload":launch});
+    let reopen = json!({"threadId":"t","ensureRunning":true});
+    for (path, body, id) in [
+        ("/api/threads/start", launch.clone(), "a"),
+        ("/api/threads/t/command", new_thread, "b"),
+        ("/api/git/call", procedure, "c"),
+        ("/api/threads/start", reopen, "d"),
+    ] {
+        let (status, error) = post(path, body.clone(), id);
+        assert_eq!(status, 422, "{path} {error}");
+        assert_eq!(error["error"]["code"], "thread_launch_failed", "{path}");
+        let saved = db.execute_op("read_thread", &json!({"id":"t"})).unwrap();
+        assert_eq!(saved["status"], "error", "{path}");
+        assert_eq!(saved["errorMessage"], error["error"]["message"], "{path}");
+    }
+
+    db.update_shared_settings(
+        &json!({"hostResourceAdmission": {"maxActiveAgentSessions": 1}}),
+        None,
+        &events,
+    )
+    .unwrap();
+    // One agent already running fills the limit.
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    let mut running = launch.clone();
+    running["threadId"] = json!("other");
+    running["commandOverride"] = json!(shell);
+    running["prompt"] = json!("");
+    supervisor
+        .dispatch_thread_command("startThread", &running)
+        .map_err(crate::native_supervisor::sessions::ThreadCommandError::into_message)
+        .unwrap();
+    for (path, id) in [("/api/threads/start", "e"), ("/api/git/call", "f")] {
+        let body = if path == "/api/git/call" {
+            json!({"procedure":"startThread","payload":launch})
+        } else {
+            launch.clone()
+        };
+        let (status, error) = post(path, body.clone(), id);
+        assert_eq!(status, 429, "{path} {error}");
+        assert_eq!(error["error"]["code"], "host_resource_busy");
+        let (_, replay) = post(path, body, id);
+        assert_eq!(replay["error"]["code"], "command_failed", "{path}");
+    }
 }
 
 #[test]
@@ -889,4 +1068,90 @@ fn error_message_extracts_nested_and_top_level_messages() {
 
     let missing = V3Response::json(500, json!({ "ok": false }));
     assert_eq!(missing.error_message(), None);
+}
+
+/// App controls and scheduled runs send through the host's own dispatch.
+#[test]
+fn host_sends_wait_for_the_thread_that_is_being_reverted() {
+    use crate::desktop_ipc::supervisor_launcher::ThreadProcedureLock;
+    let held = ThreadProcedureLock::new(
+        "rollbackThreadConversation",
+        &json!({ "threadId": "reverting-from-host" }),
+    )
+    .expect("exclusive");
+    let guard = held.guard();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for thread in ["another-host-thread", "reverting-from-host"] {
+                let payload = json!({ "threadId": thread, "prompt": "hi" });
+                let _ = crate::native_supervisor::dispatch_native_or_bridge(
+                    None,
+                    None,
+                    "sendThreadInput",
+                    payload,
+                );
+                done.send(thread).expect("report");
+            }
+        });
+        let wait = std::time::Duration::from_secs(5);
+        assert_eq!(
+            finished.recv_timeout(wait).expect("other"),
+            "another-host-thread"
+        );
+        assert!(
+            finished
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err()
+        );
+        drop(guard);
+        assert_eq!(
+            finished.recv_timeout(wait).expect("sent"),
+            "reverting-from-host"
+        );
+    });
+}
+
+#[test]
+fn remote_sends_wait_for_the_thread_that_is_being_reverted() {
+    use crate::desktop_ipc::supervisor_launcher::ThreadProcedureLock;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = EventBus::new();
+    // What a checkpoint revert holds while it rewinds the conversation.
+    let held = ThreadProcedureLock::new(
+        "rollbackThreadConversation",
+        &json!({ "threadId": "reverting-thread" }),
+    )
+    .expect("exclusive");
+    let guard = held.guard();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let ctx = test_ctx(&db, &auth, &events);
+            let send = |thread: &str| {
+                let payload = json!({ "threadId": thread, "prompt": "hi" });
+                let _ = ctx.call_supervisor("sendThreadInput", payload);
+                done.send(thread.to_owned()).expect("report");
+            };
+            send("another-thread");
+            send("reverting-thread");
+        });
+        let wait = std::time::Duration::from_secs(5);
+        assert_eq!(
+            finished.recv_timeout(wait).expect("other"),
+            "another-thread"
+        );
+        assert!(
+            finished
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err()
+        );
+        drop(guard);
+        assert_eq!(
+            finished.recv_timeout(wait).expect("sent"),
+            "reverting-thread"
+        );
+    });
 }

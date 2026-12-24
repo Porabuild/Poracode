@@ -69,6 +69,14 @@ pub const MSP_SCHEMA_FINGERPRINT: &str =
 /// Per-process contributor-mode variable read by `muse serve`.
 pub const MUSE_CONTRIBUTOR_MODE_ENV: &str = "MUSE_CONTRIBUTOR_MODE";
 
+/// Official models with a verified contributor (training-data) variant.
+pub const MUSE_CONTRIBUTOR_MODELS: [&str; 4] = [
+    "muse-spark-1.3",
+    "muse-spark-1.2",
+    "muse-wonder-1.0",
+    "muse-wonder-full-1.0",
+];
+
 /// Contributor posture a Muse host process was launched with.
 ///
 /// Muse fixes the posture per process, so a client never switches modes on a
@@ -82,6 +90,17 @@ pub enum MuseMode {
 }
 
 impl MuseMode {
+    /// The mode for a model under the user's training consent. A model without
+    /// a verified contributor variant stays Standard.
+    pub fn for_model(model: &str, opted_in: bool) -> Self {
+        let base = muse_standard_base_model_id(model);
+        if opted_in && MUSE_CONTRIBUTOR_MODELS.contains(&base.as_str()) {
+            Self::Contributor
+        } else {
+            Self::Standard
+        }
+    }
+
     /// Value the host reads from [`MUSE_CONTRIBUTOR_MODE_ENV`].
     pub const fn env_value(self) -> &'static str {
         match self {
@@ -288,6 +307,10 @@ pub struct MuseSession {
     pub raw: Value,
     /// Goal from the session or its resume snapshot.
     pub goal: Option<Value>,
+    /// Todo list from the resume snapshot or the session.
+    pub todo_list: Option<Value>,
+    /// Transcript items of the resume snapshot, oldest first.
+    pub history_items: Vec<Value>,
 }
 
 /// Phase of an MSP item lifecycle notification.
@@ -310,6 +333,8 @@ pub struct MuseItem {
     pub kind: String,
     /// Provider status word, verbatim.
     pub status: Option<String>,
+    /// Lifecycle phase of the notification that carried the item.
+    pub phase: MuseItemPhase,
     /// Visible text for message and reasoning items.
     pub text: Option<String>,
     /// Raw item object.
@@ -857,6 +882,10 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         let mut acknowledged = false;
         let mut started_emitted = false;
         let mut early_completion: Option<MuseTurnCompletion> = None;
+        // Requests that arrived while a command awaited its reply.
+        while let Some(event) = self.deferred_events.pop_front() {
+            on_event(&event);
+        }
         // An accepted steer can be injected inline, or start a new native
         // turn after the current model call. Both belong to this submission.
         let mut steers = HashSet::new();
@@ -881,7 +910,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                             steers.insert(command.to_owned());
                         }
                         let oob_outcome = match error {
-                            Some(err) => Err(parse_rpc_error("turn/steer", err).to_string()),
+                            Some(err) => Err(oob_error(id, "turn/steer", err)),
                             None => Ok(result.cloned().unwrap_or(Value::Null)),
                         };
                         if crate::json_lines::try_deliver_oob_response(
@@ -1070,7 +1099,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 MuseFrame::Response { id, result, error } => {
                     self.record_goal_turn(id, result)?;
                     let outcome = match error {
-                        Some(error) => Err(parse_rpc_error("goal", error).to_string()),
+                        Some(error) => Err(oob_error(id, "request", error)),
                         None => Ok(result.cloned().unwrap_or(Value::Null)),
                     };
                     if crate::json_lines::try_deliver_oob_response(&self.oob_waiters, id, outcome) {
@@ -1145,14 +1174,20 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 }
             }
             MuseFrame::ServerRequest { id, method, params } => {
-                self.answer_server_request(id, method, &params)?
+                self.answer_server_request(id, method, &params)?;
+                on_event(&MuseEvent::Request(MuseServerRequest {
+                    id: Some(id.clone()),
+                    method: method.to_owned(),
+                    params,
+                    raw: raw.clone(),
+                }));
             }
             MuseFrame::Response { id, result, error } => {
                 let goal = id
                     .as_str()
                     .is_some_and(|id| id.starts_with("poracode-goal-"));
                 let outcome = match error {
-                    Some(error) => Err(parse_rpc_error("goal", error).to_string()),
+                    Some(error) => Err(oob_error(id, "request", error)),
                     None => Ok(result.cloned().unwrap_or(Value::Null)),
                 };
                 let value = goal.then(|| outcome.as_ref().ok().cloned()).flatten();
@@ -1164,6 +1199,23 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             MuseFrame::Unknown => {}
         }
         Ok(None)
+    }
+
+    /// Run one session command such as `session/compact`. A reply that misses
+    /// the reader deadline is discarded when it arrives.
+    pub fn session_command(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, MuseClientError> {
+        let id = self.next_id;
+        let result = self.request(method, params);
+        if let Err(MuseClientError::Io(error)) = &result
+            && error.kind() == io::ErrorKind::TimedOut
+        {
+            self.abandoned_requests.insert(id);
+        }
+        result
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, MuseClientError> {
@@ -1183,6 +1235,19 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                     error,
                 } => {
                     if !response_matches(response_id, id) {
+                        // An answer or a steer sent beside this command.
+                        self.record_goal_turn(response_id, result)?;
+                        let outcome = match error {
+                            Some(error) => Err(oob_error(response_id, method, error)),
+                            None => Ok(result.cloned().unwrap_or(Value::Null)),
+                        };
+                        if crate::json_lines::try_deliver_oob_response(
+                            &self.oob_waiters,
+                            response_id,
+                            outcome,
+                        ) {
+                            continue;
+                        }
                         return Err(invalid(format!(
                             "unexpected Muse response id {response_id}, expected {id}"
                         )));
@@ -1261,7 +1326,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 let raw_item = params
                     .get("item")
                     .ok_or_else(|| invalid(format!("{method} is missing the item object")))?;
-                let (item, tool_call) = self.parse_item(raw_item, phase)?;
+                let (item, tool_call) = parse_item(raw_item, phase)?;
                 self.item_kinds
                     .insert(item.item_id.clone(), item.kind.clone());
                 events.push(MuseEvent::Item(Box::new(item)));
@@ -1288,33 +1353,6 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             }),
         }
         Ok(events)
-    }
-
-    fn parse_item(
-        &mut self,
-        raw_item: &Value,
-        phase: MuseItemPhase,
-    ) -> Result<(MuseItem, Option<MuseToolCallUpdate>), MuseClientError> {
-        let item_id = required_string(raw_item, "itemId")?;
-        let kind = required_string(raw_item, "kind")?;
-        let status = raw_item
-            .get("status")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let text = item_text(raw_item, &kind);
-        let tool_call = (kind == "toolCall")
-            .then(|| parse_tool_call(raw_item, &item_id, phase))
-            .transpose()?;
-        Ok((
-            MuseItem {
-                item_id,
-                kind,
-                status,
-                text,
-                raw: raw_item.clone(),
-            },
-            tool_call,
-        ))
     }
 
     fn parse_delta(&mut self, params: &Value) -> Option<MuseContentDelta> {
@@ -1583,7 +1621,52 @@ fn parse_session_result(result: &Value) -> Result<MuseSession, MuseClientError> 
                     .filter(|goal| !goal.is_null())
                     .cloned()
             }),
+        todo_list: result
+            .pointer("/history/snapshot/state/todoList")
+            .filter(|todos| !todos.is_null())
+            .or_else(|| session.get("todoList").filter(|todos| !todos.is_null()))
+            .cloned(),
+        history_items: history_items(result),
     })
+}
+
+/// The transcript items of a `session/resume` or `session/read` result.
+pub fn history_items(result: &Value) -> Vec<Value> {
+    result
+        .pointer("/history/items")
+        .filter(|items| !items.is_null())
+        .or_else(|| result.pointer("/history/snapshot/state/items"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// One transcript item, plus its tool-call view when it is a tool call.
+pub fn parse_item(
+    raw_item: &Value,
+    phase: MuseItemPhase,
+) -> Result<(MuseItem, Option<MuseToolCallUpdate>), MuseClientError> {
+    let item_id = required_string(raw_item, "itemId")?;
+    let kind = required_string(raw_item, "kind")?;
+    let status = raw_item
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let text = item_text(raw_item, &kind);
+    let tool_call = (kind == "toolCall")
+        .then(|| parse_tool_call(raw_item, &item_id, phase))
+        .transpose()?;
+    Ok((
+        MuseItem {
+            item_id,
+            kind,
+            status,
+            phase,
+            text,
+            raw: raw_item.clone(),
+        },
+        tool_call,
+    ))
 }
 
 fn parse_tool_call(
@@ -1868,6 +1951,25 @@ fn response_matches(frame_id: &Value, expected: u64) -> bool {
         Value::String(text) => text == &expected.to_string(),
         _ => false,
     }
+}
+
+/// Id prefix of a child transcript read written beside the client's own
+/// requests. Its reply may arrive after the reader stopped waiting.
+pub const MUSE_CHILD_READ_PREFIX: &str = "poracode-child-read-";
+
+/// The text handed to an out-of-band waiter. A child read is told the error
+/// kind, which it has to branch on.
+fn oob_error(id: &Value, method: &str, error: &Value) -> String {
+    let parsed = parse_rpc_error(method, error);
+    if let MuseClientError::Rpc(error) = &parsed
+        && id
+            .as_str()
+            .is_some_and(|id| id.starts_with(MUSE_CHILD_READ_PREFIX))
+        && let Some(kind) = &error.kind
+    {
+        return kind.clone();
+    }
+    parsed.to_string()
 }
 
 fn parse_rpc_error(method: &str, error: &Value) -> MuseClientError {

@@ -139,6 +139,9 @@ struct UserSave {
     scope: String,
     project_id: Option<String>,
     repo_key: Option<String>,
+    /// The project's repository, for a note that has no binding yet.
+    #[serde(default)]
+    host_repo_key: Option<String>,
     category: String,
     summary: String,
     body: String,
@@ -251,6 +254,7 @@ pub(super) fn save_user(db: &Connection, input: &Value) -> OpResult<Value> {
             {
                 return Err(failed("Pick a project for a project memory."));
             }
+            user.repo_key = user.repo_key.take().or(user.host_repo_key.take());
         }
         _ => return Err(failed("Invalid memory scope")),
     }

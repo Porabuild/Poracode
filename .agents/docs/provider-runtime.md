@@ -83,8 +83,30 @@ a stdio `cwd` the client ignores, or SSE for a client that cannot speak it
 relay fails closed on an unknown version. A server already wrapped is never
 wrapped again. MCP probing, OAuth and apps live in `native_supervisor/mcp.rs`.
 
-A proxy in the agent's environment must not catch loopback MCP routes. Gap: only
-the Devin module adds loopback hosts to `NO_PROXY`.
+The host serves the sandbox page for app views and authored HTML at
+`/mcp-apps/sandbox/v1` (`mcp_app_sandbox.rs`, held to `src/shared/mcpAppSandbox.ts`
+by its tests).
+
+A GUI chat reaches each saved and plugin server through its own loopback route
+(`mcp/apps/routes.rs`), and so does every thread of an OpenCode server, which
+shares one connection per server. Built-in servers are not routed. The route
+advertises the apps extension, hides app-only and disabled tools from the
+model, attaches the declared `ui://` resource and `com.poracode/mcp-app` to UI
+tool results, and registers them in the session, so an inline app's actions run
+on the upstream connection that produced it. It reaches stdio, Streamable HTTP
+and SSE upstreams; an agent with its own connections gets the route as the
+stdio relay. Each route has its own bearer token, held only in the session's
+server configuration, and is refused to any other `Host` or `Origin` than this
+machine. Routes end when the session that holds them is closed or replaced and
+at host shutdown. A delegated child of a routed chat shows its apps in that
+chat. The app's latest model context is added to each prompt and steer that
+does not invoke a command.
+
+Gap: WSL chats whose lane does not take stdio servers at open (Codex JSON-RPC
+and the Node sidecar) are not routed, so their apps do not render.
+
+A proxy in the agent's environment must not catch loopback MCP routes: each
+launch adds the loopback hosts to `NO_PROXY` (`bypass_proxy_for_loopback`).
 
 Command Code mods and Pi extensions share the SDK connection implementation;
 each provider maps schemas/results and owns its extension lifecycle. Pi closes
@@ -108,6 +130,19 @@ verified.
 
 The `native-mcp-owned-<kind>.json` record lists the entries the host installed.
 
+### Terminals in WSL
+
+A terminal CLI that runs in a distribution gets the built-in and saved servers
+through the same Windows relay as a chat. Each terminal provider declares
+`wsl_mcp` (`providers/terminal/<kind>.rs`): `Relayed` keeps plain stdio servers
+for the CLI to start in the distribution, `AllRelayed` puts every server in a
+private launch file, for a CLI whose configuration goes on its command line.
+Secrets travel in launch files or in the environment block, never on the
+`wsl.exe` command line. When the relay cannot be prepared, the terminal starts
+without the servers and names them in a notice. A CLI in the distribution reads
+its staged configuration files through `/mnt`, which has not been verified
+against a live distribution.
+
 ## Hook Runtime Resolution
 
 Terminal CLIs that accept hooks for one launch (`takes_hooks` in
@@ -119,8 +154,28 @@ command override get no hooks. When the binary or the spec is missing, the
 launch goes ahead without them. No Node probe, runtime download or Electron
 wrapper is needed.
 
-Gap: the host cannot install CLI hook plugins, so `installAgentHookPlugin` and
-`uninstallAgentHookPlugin` refuse.
+A CLI that reads hooks only from a file in the user's home declares `UserHooks`
+in its `providers/terminal/<kind>.rs`. `installAgentHookPlugin` copies the
+forwarder, spec and manifest to `agent-plugins/<kind>/` under the data root and
+adds one entry per event to that file (`native_supervisor/hook_plugins.rs`).
+Everything else in the file keeps its text, the file is replaced atomically, and
+a file that is not plain JSON of the expected shape is left alone. A launch gets
+the ingress environment only while the file runs the staged forwarder; without
+that environment the forwarder posts nothing. The managed entries are recognized
+by their `agent-plugins/<kind>/` command path, which also covers installs written
+by the Node host, so keep that path shape.
+
+At each start the host also clears, in the background, entries whose forwarder
+no longer exists: a CLI may treat a failing hook as a refusal and block every
+tool call. An entry goes only when its whole command is one the app writes, the
+script path in it is absolute and the file is definitely not there. This covers
+the current and legacy files of the `UserHooks` providers and the files earlier
+hosts merged into (`providers::hook_files`, which includes Cursor's and Codex's
+`hooks.json`). Only a host whose data root is a `.poracode*` folder directly in
+the user's home does it, so test and smoke hosts never touch those files. WSL
+files are not repaired.
+
+Gaps: Codex (needs a private `CODEX_HOME`) and WSL have no hooks to install.
 
 The Node sidecar uses `PORACODE_NODE_PATH` or `node` on `PATH`. Gap: the host no
 longer downloads a pinned Node runtime into a WSL distro.

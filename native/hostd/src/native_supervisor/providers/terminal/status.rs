@@ -1,6 +1,8 @@
 //! How a terminal reports what its CLI is doing: screen patterns the PTY owner
 //! evaluates, and the terminal notifications CLIs emit.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use poracode_supervisor::{ThreadAttention, ThreadStatus};
@@ -26,13 +28,23 @@ pub(crate) type TerminalState = (ThreadStatus, ThreadAttention);
 /// Reads one terminal notification or title event.
 pub(crate) type OscStatusFn = fn(&Value) -> Option<TerminalState>;
 
+/// Reads a chunk of stripped output for a setting the user changed inside the
+/// CLI: the thread's next config, or `None` when it stands. `capabilities` are
+/// the agent's detected ones.
+pub(crate) type ScreenConfigFn =
+    fn(screen: &str, capabilities: &Value, config: &Value) -> Option<Value>;
+
 pub(crate) struct TerminalStatus {
     pub(crate) rules: &'static [StatusRule],
     pub(crate) auto_response: Option<AutoResponse>,
     pub(crate) osc: Option<OscStatusFn>,
+    pub(crate) screen_config: Option<ScreenConfigFn>,
     /// The CLI only reports progress to a terminal it knows, so it is told it
     /// runs in iTerm2.
     pub(crate) announce_iterm2: bool,
+    /// A `working` screen that then prints nothing for this long has ended its
+    /// turn. `None` for CLIs that stay quiet while they work.
+    pub(crate) working_silence: Option<Duration>,
 }
 
 impl TerminalStatus {
@@ -41,7 +53,9 @@ impl TerminalStatus {
         rules: &[],
         auto_response: None,
         osc: None,
+        screen_config: None,
         announce_iterm2: false,
+        working_silence: Some(Duration::from_secs(2)),
     };
 
     pub(crate) fn rule_specs(&self) -> Option<Vec<Value>> {
@@ -113,6 +127,22 @@ pub(super) fn iterm2_progress(event: &Value) -> Option<TerminalState> {
     match state.split(';').next()? {
         "0" => Some(IDLE),
         "1" | "3" => Some(WORKING),
+        _ => None,
+    }
+}
+
+/// Program status, `OSC 7501`: the CLI says what it is doing.
+pub(super) fn program_status(event: &Value) -> Option<TerminalState> {
+    if event["kind"] != "program-status" {
+        return None;
+    }
+    match event["state"].as_str()? {
+        "working" => Some(WORKING),
+        "blocked" if event["reason"] == "permission" => Some(NEEDS_APPROVAL),
+        "blocked" => Some(NEEDS_REPLY),
+        // A failed turn leaves the CLI waiting for input.
+        "idle" | "done" | "error" => Some(IDLE),
+        // Sent on exit, which the process reports itself.
         _ => None,
     }
 }

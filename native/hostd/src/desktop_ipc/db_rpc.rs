@@ -114,6 +114,9 @@ pub trait MemoryCommandHook: Send + Sync {
         action: &str,
         payload: &Value,
     ) -> Option<Result<Value, DbRpcError>>;
+
+    /// Give up on the work in progress, before the connection's workers are joined.
+    fn cancel(&self) {}
 }
 
 /// Configuration for [`dispatch_db_rpc`].
@@ -561,13 +564,16 @@ fn dispatch_memory_command(
     }
     let now = now_iso_utc();
     match action {
-        "status" => {
-            let result = db.execute_op("read_memory_status", payload)?;
-            Ok(ok(result))
-        }
-        "list" => {
-            let result = db.execute_op("read_memory_entries", payload)?;
-            Ok(ok(result))
+        "status" | "list" => {
+            let mut request = payload.clone();
+            request["repoKey"] = json!(host_memory::repo_key_of(db, payload));
+            if action == "list" {
+                return Ok(ok(db.execute_op("read_memory_entries", &request)?));
+            }
+            db.memory_settings()
+                .and_then(|settings| host_memory::status(db, &settings, &request))
+                .map(ok)
+                .map_err(DbRpcError::InvalidPayload)
         }
         "save" => {
             let entry = payload
@@ -580,7 +586,9 @@ fn dispatch_memory_command(
             params
                 .entry("now".to_owned())
                 .or_insert_with(|| Value::String(now));
-            let saved = db.execute_op("save_user_memory", &Value::Object(params))?;
+            let mut params = Value::Object(params);
+            params["hostRepoKey"] = json!(host_memory::repo_key_of(db, &params));
+            let saved = db.execute_op("save_user_memory", &params)?;
             events.publish(json!({
                 "type": "memory-entry-upserted",
                 "kind": "memory-entry-upserted",
@@ -1208,5 +1216,78 @@ mod tests {
             )
             .expect("row");
         assert_eq!(status, "dismissed");
+    }
+
+    #[test]
+    fn memory_commands_bind_and_list_project_notes_by_repository() {
+        let (dir, db, events) = test_db();
+        crate::host_memory::bind_test_repository(dir.path());
+        let opts = DbRpcOptions::default();
+        let call = |method: &str, payload: Value| {
+            dispatch_db_rpc(&db, &events, method, &payload, &opts, None)
+                .expect(method)
+                .result
+        };
+        let kind = if cfg!(windows) { "windows" } else { "posix" };
+        call(
+            "dbUpsertProject",
+            json!({"id": "p1", "name": "P", "createdAt": "2026-01-01T00:00:00.000Z",
+                "location": {"kind": kind, "path": dir.path().to_string_lossy()}}),
+        );
+        let bound = host_memory::repo_key(&db, "p1")
+            .expect("key")
+            .expect("bound");
+        let saved = call(
+            "memoryCommand",
+            json!({"action": "save", "entry": {"scope": "project", "projectId": "p1",
+                "category": "project", "summary": "Use the ledger", "body": "Use the ledger",
+                "polarity": "fact", "pinned": false}}),
+        );
+        assert_eq!(saved["repoKey"], json!(bound));
+        // The same repository's note, synced from a clone with another project id.
+        let mut synced = saved.clone();
+        synced["id"] = json!("synced");
+        synced["projectId"] = json!("elsewhere");
+        db.execute_op("upsert_memory_entry", &json!({ "entry": synced }))
+            .expect("synced");
+
+        let listed = call(
+            "memoryCommand",
+            json!({"action": "list", "projectId": "p1"}),
+        );
+        assert_eq!(listed.as_array().expect("entries").len(), 2);
+        let status = call(
+            "memoryCommand",
+            json!({"action": "status", "projectId": "p1"}),
+        );
+        assert_eq!(status["entryCount"], 2);
+    }
+
+    #[test]
+    fn memory_status_reports_the_settings_and_the_last_dream_counts() {
+        let (_dir, db, events) = test_db();
+        let opts = DbRpcOptions::default();
+        let status = || {
+            let payload = json!({"action": "status"});
+            dispatch_db_rpc(&db, &events, "memoryCommand", &payload, &opts, None)
+                .expect("status")
+                .result
+        };
+        let before = status();
+        assert_eq!(before["enabled"], false);
+        assert_eq!(before["learning"], true);
+        assert_eq!(before["syncEnabled"], true);
+        assert_eq!(before["captureTiming"], "settle-2m");
+        assert_eq!(before["lastDreamCounts"], Value::Null);
+
+        let run = json!({"id": "r", "startedAt": "2026-01-01T00:00:00.000Z",
+            "finishedAt": "2026-01-01T00:00:00.000Z", "undo": "{}", "undone": false,
+            "report": "Promoted 2. Suggested 1 skill. Retired 3."});
+        db.execute_op("insert_memory_dream_run", &json!({ "run": run }))
+            .expect("run");
+        assert_eq!(
+            status()["lastDreamCounts"],
+            json!({"promoted": 2, "suggested": 1, "retired": 3})
+        );
     }
 }

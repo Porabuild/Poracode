@@ -38,7 +38,7 @@ pub(super) fn prepare(
     segments: Option<&Value>,
     client_context: Option<&Value>,
 ) -> ProviderInput {
-    let mut input = match segments.and_then(with_mention_instructions) {
+    let mut input = match mention_segments(segments, true) {
         Some(resolved) => ProviderInput::new(
             &format_prompt_from_segments(Some(&resolved), prompt),
             Some(&resolved),
@@ -51,14 +51,32 @@ pub(super) fn prepare(
     input
 }
 
-/// An agent cannot follow `@thread:<id>`; it needs to be told how to read it.
-fn with_mention_instructions(segments: &Value) -> Option<Value> {
-    let segments = segments.as_array()?;
-    if !segments.iter().any(|segment| segment["kind"] == "thread") {
+pub(super) const MENTION_TOOLS_UNAVAILABLE: &str = "Thread mentions require the Poracode read_thread tool, but it is unavailable for this session.";
+
+pub(super) fn has_thread_mention(segments: Option<&Value>) -> bool {
+    segments
+        .and_then(Value::as_array)
+        .is_some_and(|segments| segments.iter().any(|segment| segment["kind"] == "thread"))
+}
+
+impl LiveThreadSession {
+    pub(super) fn require_mention_tools(&self, segments: Option<&Value>) -> Result<(), String> {
+        if has_thread_mention(segments) && !self.thread_mention_tools_available {
+            return Err(MENTION_TOOLS_UNAVAILABLE.to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// An agent cannot follow `@thread:<id>`; it needs to be told how to read it,
+/// and is told nothing when it has no way to. `None` without a mention.
+pub(super) fn mention_segments(segments: Option<&Value>, readable: bool) -> Option<Value> {
+    if !has_thread_mention(segments) {
         return None;
     }
-    let resolved = segments.iter().map(|segment| {
-        match (segment["kind"].as_str(), segment["threadId"].as_str()) {
+    let resolved = segments?.as_array()?.iter().filter_map(|segment| {
+        Some(match (segment["kind"].as_str(), segment["threadId"].as_str()) {
+            (Some("thread"), _) if !readable => return None,
             (Some("thread"), Some(thread_id)) => json!({
                 "kind": "text",
                 "content": format!(
@@ -67,9 +85,15 @@ fn with_mention_instructions(segments: &Value) -> Option<Value> {
                 ),
             }),
             _ => segment.clone(),
-        }
+        })
     });
     Some(Value::Array(resolved.collect()))
+}
+
+/// The text a terminal CLI is given.
+pub(super) fn terminal_prompt(prompt: &str, segments: Option<&Value>, readable: bool) -> String {
+    let resolved = mention_segments(segments, readable);
+    format_prompt_from_segments(resolved.as_ref().or(segments), prompt)
 }
 
 /// What a provider taking over a thread in place is told.

@@ -168,8 +168,8 @@ wire representation.
 Project icons are cached as portable `data:image/...;base64,...` URLs
 (<= 64 KiB) in `app_state` under `project-icon-cache:v1`
 (`PROJECT_ICON_CACHE_KEY` in `native/hostdb-writer/src/reader.rs`). The cache is
-derived and disposable. Gap: nothing in the Rust host discovers icons or writes
-this cache. Projects carry the resolved value on the additive optional wire
+derived and disposable: the host (`native/hostd/src/project_icons.rs`) fills it
+at startup and after catalog changes. Projects carry the resolved value on the additive optional wire
 field `Project.iconDataUrl`; older clients ignore it and newer clients fall
 back to local probes or deterministic tinted monograms when absent.
 
@@ -210,13 +210,13 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: `native/hostdb-writer/src/reader/inline_images.rs`, `export_session.rs`, `transfer_import.rs`, `migrations/transforms.rs`; wire `RemoteImageRef`
   - Old artifacts: Canonical >= 8 KiB inline images are externalized losslessly and tracked in `thread_runtime_item_image_refs`; smaller or non-canonical strings remain inline, and untrusted stubs without a ref row stay inert JSON. The native remote server produces `RemoteImageRef` on bounded history pages and item reads (`native/hostdb-writer/src/reader/inline_images.rs`) and serves the bytes from `http_v3/workspace.rs`; live runtime events carry images inline.
 - **Provider revert anchor**
-  - Version constant: envelope `version` (1): `providerRevertAnchorSchema` in `src/shared/contracts/thread.ts`, `native/hostd/src/native_supervisor/providers/codex.rs` (the only writer), `native/hostdb-writer/src/writer/checkpoint.rs`; stored in `checkpoint_revert_operations.provider_anchor_json` (schema 46)
+  - Version constant: envelope `version` (1): `providerRevertAnchorSchema` in `src/shared/contracts/thread.ts`, `native/hostd/src/native_supervisor/providers/codex.rs` with `codex_revert.rs` (the only writer), `native/hostdb-writer/src/writer/checkpoint.rs`; stored in `checkpoint_revert_operations.provider_anchor_json` (schema 46)
   - Mirrored copies / consumers: `native/hostd/src/desktop_ipc/supervisor_launcher.rs` (restore step)
-  - Old artifacts: Codex v1 `data` is `variant: "rollback"` with `anchorId`, `sourceThreadId` and `numTurns`. The Node host wrote `variant: "fork"` (with `lastTurnId`) or `"rollback"` (with `reason`), neither with an `anchorId`. All restore from `numTurns`, and a different `sourceThreadId` or envelope version refuses. Gap: a Node `fork` anchor is restored as a relative rollback, and repeat restores are only detected by `anchorId` within one session.
+  - Old artifacts: Codex v1 `data` is `variant: "fork"` (with `sourceThreadId`, `lastTurnId`, `numTurns`, the Node host's shape) or `variant: "empty"` (every turn dropped). Both are absolute and can be restored repeatedly. Earlier Rust builds wrote `variant: "rollback"` with `anchorId`, and the Node host wrote it with `reason`; these restore from `numTurns` against the current thread, refuse another `sourceThreadId`, and repeats are only detected by `anchorId` within one session. Another envelope version refuses. An earlier Rust build restores the new variants from `numTurns`.
 - **Crossagents provider marker**
   - Version constant: `src/shared/contracts/runtimeEvent.ts` `toolCallPayloadSchema.crossagentProvider` (optional `z.string().min(1)`)
   - Mirrored copies / consumers: Persisted runtime items; remote runtime-event stream; renderer sub-agent tiles
-  - Old artifacts: Additive optional inside the existing payload: no remote protocol or storage bump. Older writers omit the key. Gap: Rust subagent runs emit no synthetic parent tiles, so nothing writes it now. A reader that re-validates the payload against a pre-upgrade schema strips or ignores the unknown key, while opaque runtime payload storage may carry it harmlessly. Rows written before the field omit it and render the legacy loader/check fallback (`runtimeEvent.test.ts` pre-upgrade case).
+  - Old artifacts: Additive optional inside the existing payload: no remote protocol or storage bump. Older writers omit the key. Rust subagent runs write it on the parent's run row. A reader that re-validates the payload against a pre-upgrade schema strips or ignores the unknown key, while opaque runtime payload storage may carry it harmlessly. Rows written before the field omit it and render the legacy loader/check fallback (`runtimeEvent.test.ts` pre-upgrade case).
 - **Thread crew binding**
   - Version constant: `src/shared/crew.ts` `CREW_BINDING_VERSION` (3), `CREW_BINDING_RUNTIME_VERSION` (2), `CREW_BINDING_V2_MAX_ROLES` (6) / `CREW_BINDING_V2_MAX_PARALLEL` (4); mirrored in `native/hostd/src/settings_authority.rs`
   - Mirrored copies / consumers: Thread config, project draft config, remote thread contract
@@ -239,7 +239,7 @@ back to local probes or deterministic tinted monograms when absent.
   - Old artifacts: Unversioned. Limits are 500 saved crews per list, 64 roles per crew and 64 parallel per role; crews written under the old limits (24, 6, 4) stay valid. Settings holding crews over the old limits are stamped document V4, which older apps refuse without rewriting it; otherwise the document stays V3 and downgrades normally. A thread binding is stamped separately (see Crew bindings).
 - **Sentry event admission ledgers**
   - Version constant: `src/shared/host/diagnostics/sentryEventLedger.ts` `SENTRY_EVENT_LEDGER_VERSION` (1)
-  - Mirrored copies / consumers: Electron main. Gap: the Rust host sends no Sentry events and keeps no ledger
+  - Mirrored copies / consumers: Electron main and the provider sidecar (`src/supervisor/diagnostics/sentry.ts`, `<root>/cache/sentry/event-budget.json`). Gap: the Rust host itself sends no Sentry events
   - Old artifacts: Prior releases have no ledger and start empty. Valid v1 preserves hashed signatures and rolling budgets across restarts. Unknown, malformed or unavailable storage is preserved and uses bounded process memory, weakening the restart bound. Unacquired locks, including Windows delete-pending lock EPERM, refuse without fallback. No organization-wide or wire-replay cap; atomic publication does not guarantee power-loss durability.
 - **Other unversioned JSON stores**
   - Version constant: None: `native/hostd/src/managed_auth.rs` identity stores, `native_supervisor/usage/secrets.rs`
@@ -308,7 +308,7 @@ back to local probes or deterministic tinted monograms when absent.
 - **Devin profile config**
   - Version constant: `src/shared/agents/devin/profileConfig.ts` `DEVIN_PROFILE_CONFIG_FORMAT` (2), `DEVIN_ACCOUNT_ROOT_FORMAT` (1)
   - Mirrored copies / consumers: Renderer settings and the profile validator
-  - Old artifacts: Older formats upgrade on save; future formats are preserved but disabled. Gap: the Rust supervisor does not read these formats when it launches Devin.
+  - Old artifacts: Older formats upgrade on save; future formats are preserved but disabled, and the Rust supervisor refuses to launch them. Gap: the Rust supervisor also refuses cloud-target and organization-selecting profiles, and isolated accounts in WSL.
 - **Side-chat ownership**
   - Version constant: `src/main/window/sideChatOwnershipStorage.ts` (`version` literal, `side-chat-ownership.json`)
   - Mirrored copies / consumers: Managed host root and standalone attach profile
@@ -371,8 +371,8 @@ back to local probes or deterministic tinted monograms when absent.
   - Old artifacts: The `{version: 1, reviews}` document that earlier releases wrote, holding path/fingerprint pairs per review. A file without `version`, written by early native hosts, reads as empty. A damaged or other-version file is refused and not written over.
 - **Host review guides**
   - Version constant: `native/hostd/src/native_supervisor/forges/review_store.rs` `DOCUMENT_VERSION` (1), `review-guides.json`; `src/shared/contracts/forge.ts` `forgeReviewGuideSchema.version` (1)
-  - Mirrored copies / consumers: Authorized clients of the same host/repository; generated remote-v3 bindings
-  - Old artifacts: The Rust host returns a stored `{version: 1, guides}` entry, always marked stale. A file without `version` reads as empty; a damaged or other-version file is refused. Gap: it never generates a guide.
+  - Mirrored copies / consumers: Authorized clients of the same host/repository; generated remote-v3 bindings. `forges/review_guide.rs` mirrors the limits of `forgeReviewGuideContentSchema`
+  - Old artifacts: `{version: 1, guides}` entries of earlier releases are returned as stored. A guide is stale when its fingerprint differs from the current head, base, description, files, diff and open threads; the fingerprint hashes this host's JSON, so guides written by the Node host read as stale until rewritten. A file without `version` reads as empty; a damaged or other-version file is refused and not written over.
 - **Offline review snapshots**
   - Version constant: iOS/Android `ForgeReviewDiskCache` version 1; PWA `src/renderer/browser/offlineReviewCache.ts` database/row version 1
   - Mirrored copies / consumers: Native disk caches and browser IndexedDB
@@ -437,8 +437,8 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Host-owned FTS; renderer, app controls and optional remote capability use `src/shared/conversationSearch.ts` `CONVERSATION_SEARCH_VERSION` (1)
   - Old artifacts: Policy4 rebuilds at owning startup; readonly/validate require readiness. Preflight future generations before writes; reject old cursors.
 - **Agent-status cache**
-  - Version constant: `src/shared/agentStatusCache.ts` `STATUS_CACHE_VERSION` (94); `native/hostd/src/native_supervisor/detection/status_cache.rs` (94, oldest compatible 67)
-  - Mirrored copies / consumers: Renderer persisted copy `src/renderer/state/agentStatusesStore.ts` (`version` 89); `native/hostd/src/host_admin/providers.rs` reads the same range
+  - Version constant: `src/shared/agentStatusCache.ts` `STATUS_CACHE_VERSION` (98); `native/hostd/src/native_supervisor/detection/status_cache.rs` (98, oldest compatible 67)
+  - Mirrored copies / consumers: Renderer persisted copy `src/renderer/state/agentStatusesStore.ts` (`version` 93); `native/hostd/src/host_admin/providers.rs` reads the same range
   - Old artifacts: Provider policies retain compatible rows; raise the minimum for shared changes. Bump both writers; test previous fixtures.
 - **Provider usage cache**
   - Version constant: `native/hostd/src/native_supervisor/usage/mod.rs` `USAGE_CACHE_VERSION` (21)
@@ -458,7 +458,7 @@ back to local probes or deterministic tinted monograms when absent.
   - Old artifacts: Gap: the Rust host has no repair for older layouts.
 - **Managed skill manifest**
   - Version constant: `native/hostd/src/native_supervisor/skills_plugins/manifest.rs` `VERSION` (1), `.poracode-skill.json`
-  - Mirrored copies / consumers: `skills_plugins/projection.rs` and `marketplace.rs` write it; `skills_plugins.rs` excludes it from package digests
+  - Mirrored copies / consumers: `skills_plugins/projection.rs` (only when the provider cannot follow a link) and `marketplace.rs` write it; `skills_plugins.rs` excludes it from package digests
   - Old artifacts: The same file and version the Node host wrote, so its folders stay owned. A folder without a readable version-1 manifest is left as it is.
 - **Renderer gallery cache**
   - Version constant: `src/renderer/state/galleryCacheAdmission.ts` `GALLERY_CACHE_FORMAT_VERSION` (3)
@@ -471,7 +471,7 @@ back to local probes or deterministic tinted monograms when absent.
 - **Host image card-variant store**
   - Version constant: `PCV1` binary envelope in `image-card-variants-v1` (`native/hostd/src/image_store.rs`)
   - Mirrored copies / consumers: `image_store.rs`, legacy `host.imageVariant` operation
-  - Old artifacts: Derived and disposable: unknown/corrupt envelopes are deleted and regenerated on demand; a format change bumps the header magic and directory name. Gap: no native `?variant=card` route serves it.
+  - Old artifacts: Derived and disposable: unknown/corrupt envelopes are deleted and regenerated on demand; a format change bumps the header magic and directory name. Gap: the native `?variant=card` routes re-encode per request and do not read or write it.
 - **TUI binary download cache**
   - Version constant: `src/shared/tuiManifest.ts` `TUI_CACHE_MARKER_VERSION` (1; `.poracode-tui.json` under `<user cache>/poracode/tui/<appVersion>/<target>/`)
   - Mirrored copies / consumers: `src/server/cliTuiDownload.ts` reads/writes the marker after sha256-verified install
@@ -598,7 +598,11 @@ The PWA's separate localStorage cache and the publisher's feed shape are unchang
 - **Preassembled SSH runtime archive**
   - Version constant: `native/hostd/src/managed_ssh/bundle.rs` (`ArchiveManifest.format_version`) and `scripts/build-ssh-runtime-archive.mjs` `SSH_RUNTIME_ARCHIVE_FORMAT_VERSION` (1)
   - Mirrored copies / consumers: `native/hostd/src/managed_ssh/bundle.rs`, `scripts/build-ssh-runtime-archive.mjs`
-  - Old artifacts: Unknown generations fail loudly; a stale `sourceHash` falls back to staging.
+  - Old artifacts: Unknown generations fail loudly; a stale `sourceHash` falls back to staging. Desktop packages no longer ship this archive.
+- **SSH machine release identity**
+  - Version constant: `native/hostd/src/managed_ssh/release.rs` `poracode-ssh-release-v1` (hashed with the release version)
+  - Mirrored copies / consumers: The runtime folder name on SSH machines and the `runtime` pin in host environment records
+  - Old artifacts: A record pinned to a release keeps running that release after the app updates, until the environment is upgraded. Records pinned to a sent runtime (older apps, development builds) ask for an upgrade first. Machines keep older runtime folders. Change the prefix only when the installed layout changes for the same release version.
 - **Server native overlay**
   - Version constant: `scripts/prepare-server-native.mjs` `overlay.json` `formatVersion` (1)
   - Mirrored copies / consumers: Reader `scripts/server-native-overlay.mjs`, used by `src/server/serverNativeOverlay.ts`
@@ -887,7 +891,7 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Mirrored copies / consumers: Staged WSL helper copy
   - Old artifacts: A stale staged copy must fail the handshake.
 - **Node sidecar**
-  - Version constant: `src/supervisor/sidecar/sidecarEntry.ts` and `native/crates/poracode-supervisor/src/sidecar.rs` `SIDECAR_PROTOCOL_VERSION` (5)
+  - Version constant: `src/supervisor/sidecar/sidecarEntry.ts` and `native/crates/poracode-supervisor/src/sidecar.rs` `SIDECAR_PROTOCOL_VERSION` (6)
   - Mirrored copies / consumers: `native/hostd/src/native_supervisor/sidecar_host.rs`, `sidecarEntry.cjs`
   - Old artifacts: Exact-match handshake; the host and the bundled sidecar ship together.
 - **MCP launch helpers**

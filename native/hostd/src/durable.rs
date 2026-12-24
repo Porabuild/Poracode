@@ -12,11 +12,11 @@
 //! - `HostControlServer` local loopback admin/control HTTP endpoint writing
 //!   `host-control.json` with 0o600 permissions and HMAC proof verification.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -36,9 +36,11 @@ use crate::shutdown::ShutdownSignal;
 use crate::supervisor_bridge::SupervisorBridgeClient;
 
 mod control;
-mod git_state;
+mod forge_activity;
+mod git_read;
 mod housekeeping;
 mod memory_capture;
+mod memory_model;
 mod pr_watch;
 mod recurrence;
 mod schedule_completion;
@@ -54,11 +56,12 @@ mod schedule_settlement;
 mod schedule_timers;
 mod schedule_turn;
 mod schedules;
+pub(crate) mod thread_titles;
 pub(crate) use schedule_permissions::{agent_status, unrestricted_from};
 pub(crate) use schedule_service::ScheduleError;
 
 pub use control::*;
-pub use git_state::*;
+use forge_activity::spawn_forge_activity_observer;
 use housekeeping::*;
 use memory_capture::*;
 use pr_watch::*;
@@ -69,10 +72,6 @@ use schedules::*;
 pub const MEMORY_CAPTURE_MAX_ROWS_PER_PASS: u32 = 500;
 /// B4 bound: maximum byte budget per memory capture pass (2 MiB).
 pub const MEMORY_CAPTURE_MAX_BYTES_PER_PASS: usize = 2 * 1024 * 1024;
-/// Maximum projects retained in the bounded git-state LRU cache.
-pub const MAX_GIT_CACHE_PROJECTS: usize = 128;
-/// Maximum threads retained in the git-summaries projection cache.
-pub const MAX_GIT_SUMMARY_THREADS: usize = 2048;
 
 /// Discovery filename written under the host data root (`host-control.json`).
 pub const HOST_CONTROL_DISCOVERY_FILE: &str = "host-control.json";
@@ -103,7 +102,6 @@ const SCHEDULE_RETRY_MS: u64 = 15_000;
 const MAX_UNSAVED_SCHEDULE_RUNS: usize = 256;
 const PR_WATCH_TICK_INTERVAL: Duration = Duration::from_secs(60);
 const MEMORY_TICK_INTERVAL: Duration = Duration::from_secs(20);
-const DEFAULT_MEMORY_SETTLE_MS: i64 = 60_000;
 const MEMORY_RETRY_BACKOFF_MS: u64 = 10 * 60_000;
 
 /// Authenticated build identity advertised by `HostControlServer` `status`
@@ -199,6 +197,7 @@ pub struct ControlRuntimeState {
     pub state: String,
     pub admission: String,
     pub endpoint: Option<String>,
+    pairing_links: Option<crate::desktop_remote_access::PairingLinks>,
 }
 
 /// Native durable services orchestrator replacing TypeScript `BackendDurableServices`.
@@ -211,14 +210,18 @@ pub struct DurableServices {
     events: Arc<EventBus>,
     native_supervisor: Option<Arc<crate::native_supervisor::NativeSupervisor>>,
     supervisor_bridge: Option<Arc<SupervisorBridgeClient>>,
-    git_cache: Mutex<GitStateCache>,
+    git_read: git_read::GitRead,
     memory_state: Mutex<MemoryLoopState>,
     memory_wakeup: Arc<(Mutex<u64>, Condvar)>,
+    memory_dream: memory_model::DreamFlight,
+    /// Bumped to give up on the Memory model runs in progress.
+    memory_cancel_epoch: AtomicU64,
     schedule_state: Mutex<ScheduleLoopState>,
     schedule_tick: Mutex<()>,
     /// Held while a run's state changes; taken after `schedule_tick`.
     schedule_settle: Mutex<()>,
     schedule_observer_subscription: Mutex<Option<String>>,
+    forge_activity_subscription: Mutex<Option<String>>,
     pr_watch_state: Mutex<PrWatchState>,
     shutdown: Arc<ShutdownSignal>,
     workers: Mutex<Vec<JoinHandle<()>>>,
@@ -256,16 +259,16 @@ impl DurableServices {
             events,
             native_supervisor: None,
             supervisor_bridge: None,
-            git_cache: Mutex::new(GitStateCache::with_capacity(
-                MAX_GIT_CACHE_PROJECTS,
-                MAX_GIT_SUMMARY_THREADS,
-            )),
+            git_read: git_read::GitRead::default(),
             memory_state: Mutex::new(MemoryLoopState::default()),
             memory_wakeup: Arc::new((Mutex::new(0), Condvar::new())),
+            memory_dream: memory_model::DreamFlight::default(),
+            memory_cancel_epoch: AtomicU64::new(0),
             schedule_state: Mutex::new(ScheduleLoopState::default()),
             schedule_tick: Mutex::new(()),
             schedule_settle: Mutex::new(()),
             schedule_observer_subscription: Mutex::new(None),
+            forge_activity_subscription: Mutex::new(None),
             pr_watch_state: Mutex::new(PrWatchState::default()),
             shutdown: Arc::new(ShutdownSignal::new()),
             workers: Mutex::new(Vec::new()),
@@ -276,6 +279,7 @@ impl DurableServices {
                 state: initial_state.to_owned(),
                 admission: initial_admission.to_owned(),
                 endpoint: initial_endpoint,
+                pairing_links: None,
             })),
             admin_service: Mutex::new(None),
         }
@@ -327,31 +331,6 @@ impl DurableServices {
         self.custody
     }
 
-    /// Apply a git-state patch into the bounded LRU cache and broadcast to `EventBus`.
-    pub fn apply_git_patch(&self, patch: &Value) {
-        let mut cache = lock_unpoisoned(&self.git_cache);
-        cache.apply_patch(patch, &self.events);
-    }
-
-    /// Read git summaries for a list of thread ids from the bounded cache.
-    pub fn git_summaries_for(&self, thread_ids: &[&str]) -> Value {
-        let cache = lock_unpoisoned(&self.git_cache);
-        cache.summaries_for_threads(thread_ids)
-    }
-
-    pub fn git_summaries_in_order(&self, thread_ids: &[&str]) -> Value {
-        let ids: std::collections::HashSet<&str> = thread_ids.iter().copied().collect();
-        let cache = lock_unpoisoned(&self.git_cache);
-        Value::Object(
-            cache
-                .thread_summaries
-                .iter()
-                .filter(|(id, _)| ids.contains(id.as_str()))
-                .map(|(id, summary)| (id.clone(), summary.clone()))
-                .collect(),
-        )
-    }
-
     pub fn set_upgrade_configuration(&self, digest: Option<String>) {
         lock_unpoisoned(&self.control_runtime).upgrade_configuration = digest;
     }
@@ -368,6 +347,14 @@ impl DurableServices {
         }
         if let Some(admin) = lock_unpoisoned(&self.admin_service).as_ref() {
             admin.set_http_endpoint(http_base_url);
+        }
+    }
+
+    /// Word the pairing links of a standalone listener.
+    pub fn set_pairing_links(&self, links: crate::desktop_remote_access::PairingLinks) {
+        lock_unpoisoned(&self.control_runtime).pairing_links = Some(links.clone());
+        if let Some(admin) = lock_unpoisoned(&self.admin_service).as_ref() {
+            admin.set_pairing_links(links);
         }
     }
 
@@ -414,6 +401,9 @@ impl DurableServices {
             admin_val = admin_val.with_native_supervisor(Arc::clone(native));
         }
         let admin = Arc::new(admin_val);
+        if let Some(links) = lock_unpoisoned(&self.control_runtime).pairing_links.clone() {
+            admin.set_pairing_links(links);
+        }
         *lock_unpoisoned(&self.admin_service) = Some(Arc::clone(&admin));
 
         let server = HostControlServer::start(
@@ -429,7 +419,8 @@ impl DurableServices {
         Ok(addr)
     }
 
-    /// Start background loops (schedule timer, PR watch reconcile, bounded memory capture).
+    /// Start background loops (schedule timer, PR watch reconcile, git read model,
+    /// bounded memory capture).
     pub fn start_background_loops(self: &Arc<Self>) -> Result<(), String> {
         if self.shutdown.is_triggered() {
             return Err("durable services are shutting down".to_owned());
@@ -447,21 +438,33 @@ impl DurableServices {
         workers.push(spawn_schedule_observer(Arc::clone(self))?);
         workers.push(spawn_schedule_timer(Arc::clone(self))?);
         workers.push(spawn_pr_watch_loop(Arc::clone(self))?);
+        workers.push(spawn_forge_activity_observer(Arc::clone(self))?);
+        git_read::spawn_git_read(self)?;
         workers.push(spawn_memory_capture_loop(Arc::clone(self))?);
         workers.push(spawn_housekeeping(Arc::clone(self))?);
+        workers.push(spawn_project_icons(Arc::clone(self))?);
         Ok(())
     }
 
     /// Stop background loops and shut down `HostControlServer`, removing `host-control.json`.
     pub fn shutdown(&self) {
         self.shutdown.trigger();
+        self.cancel_memory_models();
         {
             let _revision = lock_unpoisoned(&self.memory_wakeup.0);
             self.memory_wakeup.1.notify_all();
         }
         self.db.wake_schedules();
         self.db.wake_pr_watches();
+        self.db.wake_projects();
+        self.git_read.stop(&self.events);
+        if let Some(native) = &self.native_supervisor {
+            native.git_workspace().stop_background();
+        }
         if let Some(id) = lock_unpoisoned(&self.schedule_observer_subscription).take() {
+            self.events.unsubscribe(&id);
+        }
+        if let Some(id) = lock_unpoisoned(&self.forge_activity_subscription).take() {
             self.events.unsubscribe(&id);
         }
         {
@@ -479,6 +482,7 @@ impl DurableServices {
         for handle in handles {
             let _ = handle.join();
         }
+        self.git_read.wait_stopped();
         self.interrupt_active_schedule_runs();
         self.retry_unsaved_schedule_runs();
         if let Some(mut control) = lock_unpoisoned(&self.control).take() {
@@ -491,6 +495,15 @@ impl Drop for DurableServices {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn spawn_project_icons(svc: Arc<DurableServices>) -> Result<JoinHandle<()>, String> {
+    std::thread::Builder::new()
+        .name("project-icons".to_owned())
+        .spawn(move || {
+            crate::project_icons::watch(&svc.db, &svc.events, &|| svc.shutdown.is_triggered());
+        })
+        .map_err(|error| format!("could not start project icon discovery: {error}"))
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

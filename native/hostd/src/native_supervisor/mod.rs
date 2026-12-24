@@ -22,7 +22,16 @@ pub mod binary_exec;
 mod browser_mcp;
 mod claude_mcp;
 mod claude_profile;
+pub(crate) mod crossagent_compact;
+pub(crate) mod crossagent_continue;
+pub(crate) mod crossagent_crew;
+pub(crate) mod crossagent_instructions;
 pub(crate) mod crossagent_mcp;
+pub(crate) mod crossagent_preferences;
+pub(crate) mod crossagent_ranking;
+pub(crate) mod crossagent_report;
+pub(crate) mod crossagent_spawn;
+pub(crate) mod crossagent_workflow;
 pub mod detection;
 pub mod detection_usage;
 pub mod execd_client;
@@ -32,16 +41,21 @@ pub mod generation;
 pub mod git_admission;
 pub mod git_workspace;
 mod hex_voice;
+pub(crate) mod hook_plugins;
+mod link_metadata;
+mod lsp;
 pub mod mcp;
 mod pi_mcp;
 mod plugin_mcp;
 mod private_mcp;
 pub mod providers;
+mod session_import;
 pub mod sessions;
 pub mod sidecar_host;
 mod skill_entries;
 pub mod skills_plugins;
 pub(crate) mod subagent_runs;
+mod subagent_tile;
 pub mod terminal;
 mod terminal_buffer;
 mod terminal_mcp;
@@ -112,11 +126,15 @@ fn remove_host_only_env(
 /// Embedded native Rust supervisor runtime hosted inside `poracode-hostd`.
 pub struct NativeSupervisor {
     db: Arc<EmbeddedDb>,
+    attachments_dir: PathBuf,
     execd: Arc<ExecdClient>,
     sidecar: Arc<SidecarManager>,
     executor: Arc<ProviderExecutor>,
     terminal: Arc<TerminalAndCoreService>,
     subagent_runs: Arc<subagent_runs::SubagentRuns>,
+    workflows: Arc<crossagent_workflow::Workflows>,
+    events: Arc<EventBus>,
+    settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     git_workspace: Arc<GitWorkspaceService>,
     forges: Arc<ForgeService>,
     mcp: Arc<McpService>,
@@ -124,7 +142,7 @@ pub struct NativeSupervisor {
     skills_plugins: Arc<SkillsPluginsService>,
     detection_usage: DetectionUsageService,
     sessions_service: Arc<ThreadSessionService>,
-    generation_service: GenerationService,
+    generation_service: Arc<GenerationService>,
     sessions: Arc<SupervisorSessionRegistry>,
     event_buffer: Mutex<RuntimeEventBuffer>,
     hook_coordinator: Arc<HookCoordinator>,
@@ -164,6 +182,19 @@ impl NativeSupervisor {
         Self::build(
             base_dir, db, events, scrollback, sessions, execd, dispatcher, None, None,
         )
+    }
+
+    /// New worktrees go to the user's `~/.poracode/worktrees`. Only the host
+    /// process asks for this; tests keep them in their own data root.
+    pub fn use_user_worktree_folder(&self) {
+        self.git_workspace.use_user_worktree_home();
+    }
+
+    /// Clears status hooks whose forwarder is gone from the user's own hook
+    /// files, in the background. Only a host serving one of the app's data
+    /// roots in the user's home does.
+    pub fn repair_user_hooks(&self, data_root: &std::path::Path) {
+        hook_plugins::HookPlugins::new(data_root.to_path_buf(), None).repair_dead_in_background();
     }
 
     /// Keeps skill folders under `home`. Tests use it so that launching a
@@ -239,6 +270,8 @@ impl NativeSupervisor {
         settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     ) -> Self {
         let hook_coordinator = Arc::new(HookCoordinator::new());
+        let host_events = Arc::clone(&events);
+        let host_settings = settings.clone();
         let subagent_registry = Arc::new(poracode_supervisor::SubagentRegistry::default());
         let mut terminal = TerminalAndCoreService::with_shared_registries(
             Arc::clone(&execd),
@@ -251,7 +284,7 @@ impl NativeSupervisor {
         if let Some(auth) = &settings {
             terminal = terminal.with_settings(Arc::clone(auth));
         }
-        let forges = Arc::new(ForgeService::new(base_dir.clone(), Arc::clone(&events)));
+        let forges = Arc::new(ForgeService::new(base_dir.clone()));
         let mut mcp = McpService::new(base_dir.clone(), Arc::clone(&db), Arc::clone(&events));
         if let Some(auth) = &settings {
             mcp = mcp.with_settings(Arc::clone(auth));
@@ -265,24 +298,18 @@ impl NativeSupervisor {
         let skills_plugins = Arc::new(
             SkillsPluginsService::new(base_dir.clone(), Arc::clone(&events))
                 .with_mcp(Arc::clone(&mcp))
+                .with_agent_versions({
+                    let statuses = detection_usage.routing_statuses();
+                    move |agent_kind| detection_usage::accepted_version(&statuses, agent_kind)
+                })
                 .with_disabled_skill_names({
                     let statuses = detection_usage.routing_statuses();
                     move |agent_kind, distro| {
                         detection_usage::disabled_skill_names(&statuses, agent_kind, distro)
                     }
                 })
-                .with_installed_plugins({
-                    let (settings, db) = (settings.clone(), Arc::clone(&db));
-                    move || {
-                        crate::settings_authority::read_compat_shared_object(
-                            settings.as_deref(),
-                            Some(&db),
-                        )
-                        .map_or(serde_json::Value::Null, |(mut settings, _)| {
-                            settings["installedPlugins"].take()
-                        })
-                    }
-                }),
+                .with_installed_plugins(shared_setting(&settings, &db, "installedPlugins"))
+                .with_agent_instances(shared_setting(&settings, &db, "agentInstances")),
         );
         let terminal = Arc::new(terminal.with_routing_statuses(detection_usage.routing_statuses()));
 
@@ -296,27 +323,35 @@ impl NativeSupervisor {
                 .with_claude_rust_spike(claude_spike);
             Arc::new(built)
         });
-        let sidecar_cfg = sidecar_config.unwrap_or_else(|| {
+        let mut sidecar_cfg = sidecar_config.unwrap_or_else(|| {
             let mut cfg = SidecarHostConfig::new();
             if let Some(script) = SidecarManager::resolve_sidecar_script(None) {
                 cfg = cfg.with_script_path(script);
             }
             cfg
         });
+        sidecar_cfg.data_dir = Some(base_dir.clone());
         detection_usage.sidecar_config = Some(sidecar_cfg.clone());
         let sidecar = Arc::new(SidecarManager::new(sidecar_cfg));
-        let executor = Arc::new(ProviderExecutor::new(
-            Arc::clone(&execd),
-            Arc::clone(&sidecar),
-            Arc::clone(&dispatcher),
-        ));
+        let executor = Arc::new(
+            ProviderExecutor::new(
+                Arc::clone(&execd),
+                Arc::clone(&sidecar),
+                Arc::clone(&dispatcher),
+            )
+            .with_diagnostics(detection_usage.diagnostics_source()),
+        );
         let subagent_runs = Arc::new(subagent_runs::SubagentRuns::new(
             Arc::clone(terminal.subagent_registry()),
             Arc::clone(&executor),
         ));
+        let workflows = Arc::new(crossagent_workflow::Workflows::new(Arc::clone(
+            &subagent_runs,
+        )));
         let generation_db = Arc::clone(&db);
         let generation_settings = settings.clone();
         let generation_events = Arc::clone(&events);
+        let attachments_dir = base_dir.join("attachments");
         let sessions_service = Arc::new(ThreadSessionService::with_settings(
             base_dir.clone(),
             db,
@@ -351,15 +386,23 @@ impl NativeSupervisor {
         sessions_service.set_plugins(Arc::clone(&skills_plugins));
         let generation_service = GenerationService::new(Arc::clone(&executor), scrollback)
             .with_db(Arc::clone(&generation_db))
+            .with_profiles(Arc::clone(&sessions_service) as _)
             .with_settings(generation_settings)
-            .with_settings_events(generation_events);
+            .with_settings_events(generation_events)
+            .with_experiments(Arc::clone(&git_workspace));
+        let generation_service = Arc::new(generation_service);
+        forges.set_review_guide_writer(Arc::clone(&generation_service) as _);
 
         Self {
             db: Arc::clone(&generation_db),
+            attachments_dir,
             execd,
             sidecar,
             executor,
             subagent_runs,
+            workflows,
+            events: host_events,
+            settings: host_settings,
             terminal,
             git_workspace,
             forges,
@@ -377,6 +420,11 @@ impl NativeSupervisor {
         }
     }
 
+    /// Where this host keeps each chat's attachments.
+    pub(crate) fn attachments_dir(&self) -> &std::path::Path {
+        &self.attachments_dir
+    }
+
     /// Register the loopback app-controls ingress for session-scoped grants.
     pub fn set_app_controls(&self, server: Arc<crate::app_controls::AppControlsMcpServer>) {
         self.sessions_service.set_app_controls(Arc::clone(&server));
@@ -386,6 +434,7 @@ impl NativeSupervisor {
     /// Whether any embedded Rust supervisor subsystem owns `method`.
     pub fn handles_method(&self, method: &str) -> bool {
         method == "cancelCrossagentRun"
+            || method == "resolveLinkMetadata"
             || self.sessions_service.handles_method(method)
             || self.generation_service.handles_method(method)
             || self.terminal.handles_method(method)
@@ -499,6 +548,9 @@ impl NativeSupervisor {
         if self.terminal.handles_method(method) {
             return Some(self.terminal.dispatch(method, payload));
         }
+        if method == "resolveLinkMetadata" {
+            return Some(self.resolve_link_metadata(payload));
+        }
         // Held until the worktrees exist, so a project removal takes them too.
         let _preparing = if method == "createExperimentWorktrees" {
             match crate::experiment_guard::check_preparation(&self.db, payload) {
@@ -510,6 +562,20 @@ impl NativeSupervisor {
         };
         if method == "cloneRepo" {
             return Some(self.git_workspace.clone_repo(payload, Some(&self.forges)));
+        }
+        if method == "gitProjectSnapshot" {
+            let forges = Some(self.forges.as_ref());
+            return Some(
+                self.git_workspace
+                    .handle_git_project_snapshot(payload, forges),
+            );
+        }
+        if method == "gitReconcileTrackingRef" {
+            let forges = Some(self.forges.as_ref());
+            return Some(
+                self.git_workspace
+                    .handle_git_reconcile_tracking_ref(payload, forges),
+            );
         }
         if self.git_workspace.handles_method(method) {
             return Some(self.git_workspace.dispatch(method, payload));
@@ -552,6 +618,11 @@ impl NativeSupervisor {
         self.try_dispatch(method, payload)
     }
 
+    /// Stop the memory runs in progress, ahead of a host shutdown.
+    pub(crate) fn cancel_memory_text(&self) {
+        self.generation_service.cancel_memory_text();
+    }
+
     /// Forward a pre-validated CLI hook envelope to the live thread session
     /// coordinator (updates [`SupervisorSessionRegistry`] + emits `thread-state`).
     pub fn observe_hook_acceptance(&self, acceptance: &AgentEventAcceptance) {
@@ -583,20 +654,178 @@ impl NativeSupervisor {
         &self.subagent_runs
     }
 
+    pub(crate) fn workflows(&self) -> &Arc<crossagent_workflow::Workflows> {
+        &self.workflows
+    }
+
+    /// Saved routes and remembered choices of delegation.
+    pub(crate) fn crossagent_preferences(&self) -> crossagent_preferences::Preferences<'_> {
+        crossagent_preferences::Preferences {
+            settings: self.settings.as_deref(),
+            events: &self.events,
+        }
+    }
+
     pub(crate) fn crossagent_parent(
         &self,
         thread_id: &str,
         grant_id: &str,
-    ) -> Option<(Option<subagent_runs::SubagentParentPolicy>, String)> {
+    ) -> Option<sessions::child_launch::ParentThread> {
         self.sessions_service.crossagent_parent(thread_id, grant_id)
+    }
+
+    /// The `initialize` instructions for a delegation grant.
+    pub(crate) fn crossagent_instructions(
+        &self,
+        thread_id: &str,
+        grant_id: &str,
+        crew_tool: bool,
+    ) -> String {
+        let (config, guide) = self
+            .sessions_service
+            .crossagent_briefing(thread_id, grant_id);
+        crossagent_instructions::instructions(
+            crossagent_crew::Crew::parse(&config).as_ref(),
+            crew_tool,
+            guide.as_deref(),
+        )
+    }
+
+    /// Open a child of `parent` for each request. Every launch is prepared
+    /// first, so one that cannot be starts none.
+    pub(crate) fn delegate(
+        &self,
+        parent: &sessions::child_launch::ParentThread,
+        grant_id: &str,
+        requests: &[crossagent_spawn::Delegation],
+    ) -> Result<Vec<String>, String> {
+        let registry = self.crossagent_registry();
+        let max = registry.limits().max_active_per_parent;
+        if registry.active_count_for_parent(&parent.thread_id) + requests.len() > max {
+            return Err(format!(
+                "At most {max} delegated runs may be active at once."
+            ));
+        }
+        let mut prepared = Vec::with_capacity(requests.len());
+        for request in requests {
+            let mut attempts = Vec::with_capacity(request.targets.len());
+            for agent in &request.targets {
+                let launch = self.sessions_service.child_launch(
+                    parent,
+                    &uuid::Uuid::new_v4().to_string(),
+                    &sessions::child_launch::ChildRequest {
+                        provider: &agent.provider,
+                        model: &agent.model,
+                        effort: agent.effort.as_deref(),
+                        fast: agent.fast,
+                        context_size: agent.context_size.as_deref(),
+                        runtime_variant: agent.runtime_variant.as_deref(),
+                        title: Some(&request.label),
+                        resume: request.resume.as_deref(),
+                    },
+                )?;
+                attempts.push(subagent_runs::Attempt {
+                    launch,
+                    prompt: request.prompt(&agent.model),
+                    agent: agent.clone(),
+                });
+            }
+            prepared.push(attempts);
+        }
+        let mut run_ids = Vec::with_capacity(requests.len());
+        for (request, attempts) in requests.iter().zip(prepared) {
+            let sessions = Arc::downgrade(&self.sessions_service);
+            let thread_id = parent.thread_id.clone();
+            let spawned = self.subagent_runs.spawn(
+                &parent.thread_id,
+                Arc::clone(&parent.revoked),
+                subagent_runs::RunRequest {
+                    label: request.label.clone(),
+                    attempts,
+                    retry_any: request.retry_any,
+                    resumed: request.resume.is_some(),
+                    spec: request.spec.clone(),
+                    emit: Box::new(move |event| {
+                        if let Some(sessions) = sessions.upgrade() {
+                            sessions.emit_delegated(&thread_id, event);
+                        }
+                    }),
+                },
+            );
+            match spawned {
+                Ok(run_id) => run_ids.push(run_id),
+                Err(message) => {
+                    for run_id in &run_ids {
+                        self.subagent_runs.cancel(&parent.thread_id, run_id)?;
+                    }
+                    return Err(message);
+                }
+            }
+        }
+        // The parent may have narrowed while the children were being prepared.
+        match self.crossagent_parent(&parent.thread_id, grant_id) {
+            Some(now) => self.subagent_runs.cap(&parent.thread_id, now.access()),
+            None => {
+                for run_id in &run_ids {
+                    self.subagent_runs.cancel(&parent.thread_id, run_id)?;
+                }
+            }
+        }
+        Ok(run_ids)
+    }
+
+    /// Correct a working run, or continue a completed one in its session.
+    /// Returns the run to wait for and, for a continuation, the run it
+    /// follows.
+    pub(crate) fn steer_delegated(
+        &self,
+        parent: &sessions::child_launch::ParentThread,
+        grant_id: &str,
+        run_id: &str,
+        prompt: &str,
+        name: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
+        if self.subagent_runs.is_working(&parent.thread_id, run_id) {
+            self.subagent_runs
+                .steer(&parent.thread_id, run_id, prompt)?;
+            return Ok((run_id.to_owned(), None));
+        }
+        let finished = self
+            .subagent_runs
+            .take_finished(&parent.thread_id, run_id)
+            .ok_or(
+                "Only your working runs, or completed ones not yet continued, can be steered.",
+            )?;
+        let label = match (name, finished.label.split_once(" — ")) {
+            (Some(name), Some((_, agent))) => format!("{name} — {agent}"),
+            _ => finished.label.clone(),
+        };
+        let request = crossagent_spawn::Delegation::continuation(
+            finished.agent.clone(),
+            label,
+            finished.session.clone(),
+            prompt,
+            finished.spec.clone(),
+        );
+        match self.delegate(parent, grant_id, std::slice::from_ref(&request)) {
+            Ok(mut ids) => {
+                let next = ids.pop().ok_or("The continuation did not start.")?;
+                Ok((next, Some(run_id.to_owned())))
+            }
+            Err(message) => {
+                self.subagent_runs.restore_finished(run_id, finished);
+                Err(message)
+            }
+        }
     }
 
     pub(crate) fn crossagent_registry(&self) -> Arc<poracode_supervisor::SubagentRegistry> {
         Arc::clone(self.terminal.subagent_registry())
     }
 
-    pub(crate) fn crossagent_snapshot(&self) -> Value {
-        self.terminal.get_crossagent_routing()
+    /// The ranked roster for a task with these tags.
+    pub(crate) fn crossagent_catalog(&self, tags: &[String]) -> Value {
+        self.terminal.crossagent_catalog(tags)
     }
 
     /// Borrow the thread session coordinator.
@@ -632,6 +861,14 @@ impl NativeSupervisor {
     /// Borrow the terminal & core service.
     pub fn terminal(&self) -> &TerminalAndCoreService {
         &self.terminal
+    }
+
+    /// The runtime events that replay one saved CLI conversation.
+    pub(crate) fn session_import_events(
+        &self,
+        params: &Value,
+    ) -> Result<(usize, Vec<Value>), String> {
+        self.detection_usage.session_import_events(params)
     }
 
     /// Borrow the shared session registry.
@@ -674,6 +911,11 @@ impl NativeSupervisor {
             return;
         }
         self.generation_service.clean_shutdown();
+        self.workflows.dispose();
+        // While parent threads can still record how their children ended.
+        if !self.subagent_runs.shutdown() {
+            eprintln!("Subagent providers are still retiring after shutdown timeout");
+        }
         self.sessions_service.clean_shutdown();
         if let Some(server) = self
             .app_controls
@@ -682,9 +924,6 @@ impl NativeSupervisor {
             .take()
         {
             server.stop();
-        }
-        if !self.subagent_runs.shutdown() {
-            eprintln!("Subagent providers are still retiring after shutdown timeout");
         }
         self.executor.clean_shutdown();
         self.terminal.clean_shutdown();
@@ -711,12 +950,21 @@ fn unreachable_empty_dispatcher() -> ProviderRuntimeDispatcher {
 
 /// Dispatch `method` against `native` first when supported; fall back to
 /// `bridge` for unmigrated Phase 6b procedures.
+///
+/// The host's own callers (app controls, schedules, housekeeping) send through
+/// here, so a send or start of theirs waits out a checkpoint revert like a
+/// client's does.
 pub fn dispatch_native_or_bridge(
     native: Option<&NativeSupervisor>,
     bridge: Option<&crate::supervisor_bridge::SupervisorBridgeClient>,
     method: &str,
     payload: Value,
 ) -> Result<Value, crate::supervisor_bridge::SupervisorBridgeError> {
+    let thread_lock =
+        crate::desktop_ipc::supervisor_launcher::ThreadProcedureLock::new(method, &payload);
+    let _thread_guard = thread_lock
+        .as_ref()
+        .map(crate::desktop_ipc::supervisor_launcher::ThreadProcedureLock::guard);
     if let Some(sup) = native
         && let Some(outcome) = sup.try_dispatch(method, &payload)
     {
@@ -727,5 +975,20 @@ pub fn dispatch_native_or_bridge(
         None => Err(crate::supervisor_bridge::SupervisorBridgeError::Closed(
             "supervisor bridge is not configured".to_owned(),
         )),
+    }
+}
+
+/// Reads one shared setting on demand; null when settings cannot be read.
+fn shared_setting(
+    settings: &Option<Arc<crate::settings_authority::SettingsAuthority>>,
+    db: &Arc<crate::db::EmbeddedDb>,
+    key: &'static str,
+) -> impl Fn() -> serde_json::Value + Send + Sync + 'static {
+    let (settings, db) = (settings.clone(), Arc::clone(db));
+    move || {
+        crate::settings_authority::read_compat_shared_object(settings.as_deref(), Some(&db))
+            .map_or(serde_json::Value::Null, |(mut settings, _)| {
+                settings[key].take()
+            })
     }
 }

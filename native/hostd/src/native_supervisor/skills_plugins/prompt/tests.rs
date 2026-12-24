@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use super::super::super::providers::skill_support::NativePlugin;
 use super::*;
 use crate::events::EventBus;
 
@@ -147,4 +148,70 @@ fn a_skill_that_is_not_user_invocable_becomes_a_plain_request() {
     };
     assert_eq!(adapted("claude:work"), "Use the hidden skill.");
     assert_eq!(adapted("copilot"), "/hidden");
+}
+
+#[test]
+fn a_distro_agent_is_pointed_at_a_host_skill_through_the_drive_mount() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let mut service = SkillsPluginsService::new(data, Arc::new(EventBus::new()));
+    let home = dir.path().join("home/dev");
+    service.hosts.wsl_home = Arc::new(move |_| Some((home.clone(), "/home/dev".to_owned())));
+    let location = json!({"kind": "wsl", "distro": "Ubuntu", "linuxPath": "/home/dev/app",
+        "uncPath": dir.path().join("app")});
+    let segments = json!([{"kind": "skill", "name": "shipped",
+        "path": r"C:\Program Files\App\skills\shipped\SKILL.md"}]);
+
+    let sent = service.prompt_segments("codex", &location, true, &segments);
+
+    let content = sent[0]["content"].as_str().unwrap();
+    assert!(
+        content.contains("/mnt/c/Program Files/App/skills/shipped/SKILL.md"),
+        "{content}"
+    );
+}
+
+#[test]
+fn a_providers_own_plugin_takes_over_the_matching_skill() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let mut service = SkillsPluginsService::new(data.clone(), Arc::new(EventBus::new()));
+    let plugin = data.join("plugins/browsing");
+    fs::create_dir_all(plugin.join("skills/browse")).unwrap();
+    let manifest = json!({"name": "browsing", "version": "1.0.0", "extensions":
+        {"com.poracode.client": {"nativePluginNames": ["browser"], "nativeCoreSkill": "control"}}});
+    fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
+    let file = plugin.join("skills/browse/SKILL.md");
+    fs::write(&file, "---\nname: browse\ndescription: Browse\n---\nOurs\n").unwrap();
+    let native = dir
+        .path()
+        .join("native/browser")
+        .to_string_lossy()
+        .into_owned();
+    let installed = native.clone();
+    service.native_plugins.list = Box::new(move |_, _, _| {
+        vec![NativePlugin {
+            name: "browser".to_owned(),
+            root: installed.clone(),
+        }]
+    });
+    let location = json!({"kind": "posix", "path": dir.path().join("project")});
+    let mut invoked = segment("browse", &file);
+    invoked["pluginId"] = json!("browsing");
+    invoked["invocation"] = json!("$browse");
+
+    let sent = service.prompt_segments("codex", &location, true, &json!([invoked]));
+
+    assert_eq!(sent[0]["kind"], "skill");
+    assert_eq!(sent[0]["name"], "control");
+    assert_eq!(sent[0]["invocation"], "$control");
+    let path = sent[0]["path"].as_str().unwrap().replace('\\', "/");
+    assert_eq!(
+        path,
+        format!("{}/skills/control/SKILL.md", native.replace('\\', "/"))
+    );
+    assert_eq!(service.inline_skills("codex", &location, &sent), None);
+    // Another provider has no such plugin and keeps the Poracode skill.
+    let kept = service.prompt_segments("claude", &location, false, &json!([invoked]));
+    assert_eq!(kept[0]["name"], "browse");
 }

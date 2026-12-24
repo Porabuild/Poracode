@@ -1,7 +1,17 @@
 //! MCP servers for one launch.
 
-use super::super::providers::{HookCommand, TerminalAttach, terminal_provider};
+use super::super::mcp::{AppRouteLease, RouteClient, RoutePlace};
+use super::super::providers::{HookCommand, TerminalAttach, WslMcp, terminal_provider};
+use super::super::wsl_launch::WslTarget;
 use super::*;
+
+/// Who the servers are resolved for.
+#[derive(Clone, Copy)]
+pub(super) struct McpAgent<'a> {
+    pub(super) provider_id: &'a str,
+    /// Set when the agent runs inside this distribution.
+    pub(super) wsl_distro: Option<&'a str>,
+}
 
 /// Whether a structured launch in a distribution can be given MCP servers
 /// through the Windows relay.
@@ -10,6 +20,42 @@ pub(super) fn supports_wsl_relay(lane: RuntimeLane, provider: &str) -> bool {
         RuntimeLane::CodexJsonRpc => true,
         RuntimeLane::NodeSidecar => super::super::providers::sidecar_reaches_wsl_mcp(provider),
         lane => takes_stdio_at_open(lane),
+    }
+}
+
+/// Where a launch's MCP servers run. `lane` and `provider` describe a chat;
+/// `terminal` is how the provider's CLI takes them, for a terminal.
+pub(super) fn launch_scope(
+    wsl: bool,
+    in_distro: bool,
+    terminal: Option<WslMcp>,
+    lane: RuntimeLane,
+    provider: &str,
+) -> McpScope {
+    let relayed = match terminal {
+        Some(takes) => takes != WslMcp::None,
+        None => supports_wsl_relay(lane, provider),
+    };
+    if !wsl {
+        McpScope::Local
+    } else if cfg!(windows) && relayed && in_distro {
+        McpScope::WslRelay
+    } else {
+        McpScope::WslUnsupported
+    }
+}
+
+/// A relay of `builtins` followed by the saved servers keeps the built-in ones
+/// that run without asking.
+pub(super) fn keep_builtins_approved(
+    relayed: &mut [super::super::user_mcp::UserMcpServer],
+    builtins: &[McpServer],
+) {
+    for (server, builtin) in relayed.iter_mut().zip(builtins) {
+        let name = super::super::user_mcp::UserMcpServer::from_builtin(builtin).name;
+        if super::super::providers::builtin_mcp_is_approved(&name) {
+            server.approval_mode = Some(super::super::user_mcp::McpApprovalMode::Approve);
+        }
     }
 }
 
@@ -28,6 +74,25 @@ pub(super) fn takes_stdio_at_open(lane: RuntimeLane) -> bool {
     )
 }
 
+/// Protocols whose agent keeps one connection per server for every thread of a
+/// folder, in a terminal too, so those threads share its MCP routes.
+pub(super) fn shares_mcp_connections(lane: RuntimeLane) -> bool {
+    lane == RuntimeLane::OpenCodeHttpSse
+}
+
+/// How an agent of `lane` takes a route. One with its own connections gets a
+/// stdio relay, which every agent accepts; inside a distribution
+/// `relay_into_wsl` provides it. `None` when the relay it needs is missing.
+pub(super) fn route_client(lane: RuntimeLane, in_distro: bool) -> Option<RouteClient> {
+    let shared = shares_mcp_connections(lane);
+    let relay = if shared || in_distro {
+        None
+    } else {
+        Some(super::super::mcp::launch_relay_path().ok()?)
+    };
+    Some(RouteClient { shared, relay })
+}
+
 #[derive(Default)]
 pub(super) struct LaunchMcp {
     pub(super) access: Option<ComputerUseSessionAccess>,
@@ -36,21 +101,39 @@ pub(super) struct LaunchMcp {
     pub(super) browser_access: Vec<(&'static str, super::super::browser_mcp::BrowserAccess)>,
     pub(super) builtins: Vec<McpServer>,
     pub(super) users: Vec<super::super::user_mcp::UserMcpServer>,
+    /// The loopback routes of the saved servers, held while the session lives.
+    pub(super) app_routes: Option<AppRouteLease>,
     /// Relay configurations, which live as long as the session.
     pub(super) files: Vec<super::super::private_mcp::PrivateMcpFile>,
     /// Why the session starts without servers it asked for.
     pub(super) warning: Option<String>,
     /// Saved servers the session cannot be given, already reported.
     pub(super) omitted: Vec<String>,
+    /// The distribution the servers were relayed into, for a terminal.
+    pub(super) wsl: Option<WslTarget>,
 }
 
 impl LaunchMcp {
-    /// Replace every server with a relay the agent in `distro` can start. Where
-    /// that fails the chat starts without them and says so.
-    pub(super) fn relay_into_wsl(&mut self, distro: &str, linux_cwd: &str, agent: &str) {
-        match super::super::wsl_mcp::relay_as_stdio(distro, &self.builtins, &self.users, linux_cwd)
-        {
-            Ok((users, files)) => {
+    /// Replace every server with one the agent in `distro` can start: a relay
+    /// for those on the host's side, and for `every` server when asked. Where
+    /// that fails the session starts without them and says so.
+    pub(super) fn relay_into_wsl(
+        &mut self,
+        distro: &str,
+        linux_cwd: &str,
+        every: bool,
+        agent: &str,
+        surface: &str,
+    ) {
+        match super::super::wsl_mcp::relay_as_stdio(
+            distro,
+            &self.builtins,
+            &self.users,
+            linux_cwd,
+            every,
+        ) {
+            Ok((mut users, files)) => {
+                keep_builtins_approved(&mut users, &self.builtins);
                 self.users = users;
                 self.files = files;
             }
@@ -62,7 +145,7 @@ impl LaunchMcp {
                     .chain(self.users.iter().map(|server| server.name.clone()))
                     .collect();
                 let unreachable =
-                    super::super::providers::unreachable_in_wsl(agent, &names, &error);
+                    super::super::providers::unreachable_in_wsl(agent, surface, &names, &error);
                 self.warning = Some(match self.warning.take() {
                     Some(first) => format!("{first} {unreachable}"),
                     None => unreachable,
@@ -83,15 +166,21 @@ pub(super) struct TerminalMcpLaunch {
     pub(super) args: Vec<String>,
     pub(super) env: BTreeMap<String, String>,
     pub(super) files: Vec<super::super::private_mcp::PrivateMcpFile>,
+    /// The servers, for a provider whose `prepare` registers them itself.
+    pub(super) builtins: Vec<McpServer>,
+    pub(super) users: Vec<super::super::user_mcp::UserMcpServer>,
+    pub(super) app_routes: Option<AppRouteLease>,
     /// Status hooks are part of this launch.
     pub(super) hooked: bool,
 }
 
 impl TerminalMcpLaunch {
-    /// `command` is the CLI about to be launched.
+    /// `command` is the CLI about to be launched, in the folder and with the
+    /// variables that follow it.
     pub(super) fn prepare(
         provider: &str,
         command: &str,
+        (cwd, env): (&str, &BTreeMap<String, String>),
         config: &Value,
         hooks: Option<(HookCommand, BTreeMap<String, String>)>,
         mut mcp: LaunchMcp,
@@ -101,6 +190,9 @@ impl TerminalMcpLaunch {
             app_controls_access: mcp.app_controls_access,
             crossagent_access: mcp.crossagent_access,
             browser_access: mcp.browser_access,
+            // A prepared session's relay configurations, too.
+            files: mcp.files,
+            app_routes: mcp.app_routes,
             ..Self::default()
         };
         if let Some(connect) = terminal_provider(provider).and_then(|terminal| terminal.attach) {
@@ -109,10 +201,15 @@ impl TerminalMcpLaunch {
                 users: &mut mcp.users,
                 files: &mut launch.files,
                 command,
+                cwd,
+                env,
                 config,
                 hooks: hooks.as_ref().map(|(command, _)| command),
+                wsl: mcp.wsl.as_ref(),
             })?;
         }
+        launch.builtins = mcp.builtins;
+        launch.users = mcp.users;
         if let Some((_, env)) = hooks {
             launch.env.extend(env);
             launch.hooked = true;
@@ -136,6 +233,33 @@ pub(super) fn locked_secret_warning(surface: &str, servers: &[String]) -> String
 }
 
 impl ThreadSessionInner {
+    /// Puts the launch's saved servers behind the host's loopback routes, so a
+    /// tool result can show an app.
+    pub(super) fn route_apps(
+        &self,
+        mcp: &mut LaunchMcp,
+        thread_id: &str,
+        lane: RuntimeLane,
+        place: RoutePlace,
+    ) {
+        let Some(service) = lock_unpoisoned(&self.mcp).clone() else {
+            return;
+        };
+        let Some(client) = route_client(lane, place.wsl_distro.is_some()) else {
+            return;
+        };
+        let lease = service.app_routes().lease(thread_id, place, client);
+        lease.share().sync(&mut mcp.users);
+        mcp.app_routes = Some(lease);
+    }
+
+    /// The state the thread's MCP apps last asked the model to know.
+    pub(super) fn app_model_context(&self, thread_id: &str) -> Option<String> {
+        lock_unpoisoned(&self.mcp)
+            .clone()?
+            .app_model_context(thread_id)
+    }
+
     /// The thread's saved servers by name, for a session that can be given none.
     pub(super) fn saved_mcp_names(
         &self,
@@ -158,6 +282,7 @@ impl ThreadSessionInner {
         thread_id: &str,
         config: &Value,
         scope: McpScope,
+        agent: McpAgent<'_>,
         // Receives the servers left out because a secret could not be opened.
         locked: &mut Vec<String>,
     ) -> Result<Vec<super::super::user_mcp::UserMcpServer>, String> {
@@ -179,6 +304,12 @@ impl ThreadSessionInner {
         *locked = super::super::user_mcp::open_secrets(&self.secrets, &mut servers);
         let mcp = lock_unpoisoned(&self.mcp).clone();
         if let Some(mcp) = mcp {
+            let in_distro = scope == McpScope::WslRelay;
+            if super::super::providers::relays_mcp_oauth(agent.provider_id)
+                && in_distro == agent.wsl_distro.is_some()
+            {
+                mcp.relay_authorization(&mut servers, agent.wsl_distro);
+            }
             super::super::user_mcp::apply_cached_tokens(&mcp, &mut servers);
         }
         if let Some(plugins) = self.plugins.get()
@@ -252,7 +383,6 @@ impl ThreadSessionInner {
                     .get("crossagents")
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
-                super::super::subagent_runs::SubagentParentPolicy::allows_spawn(config),
             )?;
             mcp.builtins.push(access.server());
             mcp.crossagent_access = Some(access);

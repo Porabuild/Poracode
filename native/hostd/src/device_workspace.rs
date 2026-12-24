@@ -30,6 +30,7 @@ use crate::http::Connection;
 use crate::http_v3::{V3DispatchContext, V3Request, V3Response};
 use crate::ws::WsReservation;
 
+mod agent;
 mod android_controls;
 #[cfg(any(windows, test))]
 mod artifact;
@@ -78,6 +79,8 @@ fn workspace_shutdown() -> &'static watch::Sender<bool> {
     static STOP: OnceLock<watch::Sender<bool>> = OnceLock::new();
     STOP.get_or_init(|| watch::channel(false).0)
 }
+
+pub(crate) use agent::{DeviceAgent, ThreadExists};
 
 pub fn shutdown() {
     workspace_shutdown().send_replace(true);
@@ -305,6 +308,8 @@ struct WorkspaceState {
     android_starting: HashMap<String, Uuid>,
     android_start_failures: HashMap<String, String>,
     lanes: HashMap<String, Weak<Mutex<()>>>,
+    /// Whether a thread is releasing lapsed agent leases.
+    sweeping: bool,
 }
 
 impl WorkspaceState {
@@ -341,12 +346,24 @@ impl WorkspaceState {
             .retain(|_, t| t.expires_at_ms > now && self.previews.contains_key(&t.preview_id));
     }
 
+    /// A client's own request, which keeps its lease alive.
     fn require_lease(
         &mut self,
         thread_id: &str,
         session_id: &str,
         principal: &str,
         require_control: bool,
+    ) -> Result<&mut DeviceLease, V3Response> {
+        self.checked_lease(thread_id, session_id, principal, require_control, true)
+    }
+
+    fn checked_lease(
+        &mut self,
+        thread_id: &str,
+        session_id: &str,
+        principal: &str,
+        require_control: bool,
+        renew: bool,
     ) -> Result<&mut DeviceLease, V3Response> {
         self.ensure_init();
         let Some(lease) = self.leases.get_mut(session_id) else {
@@ -371,7 +388,7 @@ impl WorkspaceState {
                 "Device session was attached read-only.",
             ));
         }
-        if !lease.agent_owned {
+        if renew {
             lease.expires_at_ms = now_ms() + DEVICE_LEASE_TTL_MS;
             lease.session["expiresAt"] = json!(lease.expires_at_ms as u64);
         }
@@ -465,13 +482,44 @@ pub fn handle_device_route(
     session: Option<&AuthenticatedSession>,
     strip_fold: impl Fn(&V3Request<'_>, &mut Value),
 ) -> V3Response {
-    let Some(principal) = session
-        .map(|s| s.session_id.as_str())
-        .filter(|s| !s.is_empty())
-    else {
+    let Some(session) = session.filter(|session| !session.session_id.is_empty()) else {
         return V3Response::error(401, "unauthorized", "Authentication is required.");
     };
-    let st_arc = state_for(ctx.base_dir);
+    let authorize = |control| authorize_device(ctx, &session.session_id, control);
+    let caller = Caller {
+        principal: &session.session_id,
+        base_dir: ctx.base_dir,
+        authorize: &authorize,
+        can_operate: session
+            .scopes
+            .iter()
+            .any(|scope| scope == "session:operate"),
+        renews: true,
+    };
+    device_route(route_id, req, &caller, params, strip_fold)
+}
+
+/// Who asks, and how their right to ask is checked again before each effect.
+struct Caller<'a> {
+    principal: &'a str,
+    base_dir: Option<&'a Path>,
+    /// `true` asks for control.
+    authorize: &'a dyn Fn(bool) -> Result<(), V3Response>,
+    can_operate: bool,
+    /// Whether using a lease extends it.
+    renews: bool,
+}
+
+/// The device requests of a client, and of a thread's agent.
+fn device_route(
+    route_id: &str,
+    req: &V3Request<'_>,
+    caller: &Caller<'_>,
+    params: &BTreeMap<String, String>,
+    strip_fold: impl Fn(&V3Request<'_>, &mut Value),
+) -> V3Response {
+    let principal = caller.principal;
+    let st_arc = state_for(caller.base_dir);
     let lock = || st_arc.lock().unwrap_or_else(|p| p.into_inner());
     {
         let mut st = lock();
@@ -480,7 +528,7 @@ pub fn handle_device_route(
     match route_id {
         "device-inventory" | "device-create-duo" => {
             if route_id == "device-create-duo" {
-                if let Err(r) = authorize_device(ctx, principal, true) {
+                if let Err(r) = (caller.authorize)(true) {
                     return r;
                 }
                 if !cfg!(target_os = "macos") || !lock().injected_devices.is_empty() {
@@ -495,10 +543,9 @@ pub fn handle_device_route(
                 let _guard = CREATE.lock().unwrap_or_else(|p| p.into_inner());
                 let cancel = workspace_shutdown().subscribe();
                 let result = ios::create_duo(&cancel, || {
-                    authorize_device(ctx, principal, true)
-                        .map_err(|_| "Device access revoked".to_owned())
+                    (caller.authorize)(true).map_err(|_| "Device access revoked".to_owned())
                 });
-                if let Err(r) = authorize_device(ctx, principal, true) {
+                if let Err(r) = (caller.authorize)(true) {
                     return r;
                 }
                 if let Err(msg) = result {
@@ -647,7 +694,7 @@ pub fn handle_device_route(
                 None
             };
             if android_target.is_some()
-                && let Err(response) = authorize_device(ctx, principal, access == "control")
+                && let Err(response) = (caller.authorize)(access == "control")
             {
                 return response;
             }
@@ -757,7 +804,7 @@ pub fn handle_device_route(
             if found
                 .as_ref()
                 .is_some_and(|lease| lease.session["access"] == "control")
-                && !session.is_some_and(|s| s.scopes.iter().any(|scope| scope == "session:operate"))
+                && !caller.can_operate
             {
                 return V3Response::error(
                     403,
@@ -766,8 +813,8 @@ pub fn handle_device_route(
                 );
             }
             let found = found.map(|l| {
+                // Still the agent's: its tools keep using and renewing it.
                 l.principal = principal.to_owned();
-                l.agent_owned = false;
                 l.expires_at_ms = now_ms() + DEVICE_LEASE_TTL_MS;
                 l.session["expiresAt"] = json!(l.expires_at_ms as u64);
                 public_session(&l.session)
@@ -792,11 +839,12 @@ pub fn handle_device_route(
                 Value::Null
             };
             let mut st = lock();
-            let lease = match st.require_lease(
+            let lease = match st.checked_lease(
                 thread_id,
                 session_id,
                 principal,
                 route_id == "device-action",
+                caller.renews,
             ) {
                 Ok(l) => l,
                 Err(r) => return r,
@@ -821,16 +869,17 @@ pub fn handle_device_route(
                 drop(st);
                 let _guard = lane.lock().unwrap_or_else(|p| p.into_inner());
                 let mut st = lock();
-                let lease = match st.require_lease(
+                let lease = match st.checked_lease(
                     thread_id,
                     session_id,
                     principal,
                     route_id == "device-action",
+                    caller.renews,
                 ) {
                     Ok(l) => l,
                     Err(r) => return r,
                 };
-                if let Err(r) = authorize_device(ctx, principal, route_id == "device-action") {
+                if let Err(r) = (caller.authorize)(route_id == "device-action") {
                     return r;
                 }
                 let cancel = lease.cancel.subscribe();
@@ -882,11 +931,12 @@ pub fn handle_device_route(
                             "Refresh the device inventory.",
                         );
                     }
-                    let lease = match st.require_lease(
+                    let lease = match st.checked_lease(
                         thread_id,
                         session_id,
                         principal,
                         route_id == "device-action",
+                        caller.renews,
                     ) {
                         Ok(lease) => lease,
                         Err(r) => return r,
@@ -895,11 +945,12 @@ pub fn handle_device_route(
                     target.advertise_controls(&mut lease.session["device"]);
                     lease.android_target = Some(target);
                 }
-                let lease = match st.require_lease(
+                let lease = match st.checked_lease(
                     thread_id,
                     session_id,
                     principal,
                     route_id == "device-action",
+                    caller.renews,
                 ) {
                     Ok(lease) => lease,
                     Err(r) => return r,
@@ -969,11 +1020,17 @@ pub fn handle_device_route(
                         (None, None) => (source_width, source_height),
                     };
                     let mut st = lock();
-                    let lease = match st.require_lease(thread_id, session_id, principal, false) {
+                    let lease = match st.checked_lease(
+                        thread_id,
+                        session_id,
+                        principal,
+                        false,
+                        caller.renews,
+                    ) {
                         Ok(l) => l,
                         Err(r) => return r,
                     };
-                    if let Err(r) = authorize_device(ctx, principal, false) {
+                    if let Err(r) = (caller.authorize)(false) {
                         return r;
                     }
                     let id = Uuid::new_v4().to_string();
@@ -1020,10 +1077,12 @@ pub fn handle_device_route(
                         ),
                     };
                     let mut st = lock();
-                    if let Err(r) = st.require_lease(thread_id, session_id, principal, false) {
+                    if let Err(r) =
+                        st.checked_lease(thread_id, session_id, principal, false, caller.renews)
+                    {
                         return r;
                     }
-                    if let Err(r) = authorize_device(ctx, principal, false) {
+                    if let Err(r) = (caller.authorize)(false) {
                         return r;
                     }
                     return match inspection {
@@ -1069,10 +1128,9 @@ pub fn handle_device_route(
                         target
                             .verify_boot(android_boot_id(&target.transport_id, Some(&cancel))?)?;
                         lock()
-                            .require_lease(thread_id, session_id, principal, true)
+                            .checked_lease(thread_id, session_id, principal, true, caller.renews)
                             .map_err(|_| "Device lease expired".to_owned())?;
-                        authorize_device(ctx, principal, true)
-                            .map_err(|_| "Device access revoked".to_owned())?;
+                        (caller.authorize)(true).map_err(|_| "Device access revoked".to_owned())?;
                         let mut command = android_command(&target.transport_id);
                         command.args(args);
                         run_device_command_cancellable(command, 1024 * 1024, Some(&cancel))
@@ -1114,11 +1172,13 @@ pub fn handle_device_route(
                     }
                     if platform == "android" {
                         drop(st);
-                        if let Err(r) = authorize_device(ctx, principal, true) {
+                        if let Err(r) = (caller.authorize)(true) {
                             return r;
                         }
                         let mut st = lock();
-                        if let Err(r) = st.require_lease(thread_id, session_id, principal, true) {
+                        if let Err(r) =
+                            st.checked_lease(thread_id, session_id, principal, true, caller.renews)
+                        {
                             return r;
                         }
                         if !st.injected_devices.is_empty() {
@@ -1150,11 +1210,13 @@ pub fn handle_device_route(
                         }
                     };
                     let mut st = lock();
-                    if let Err(r) = st.require_lease(thread_id, session_id, principal, true) {
+                    if let Err(r) =
+                        st.checked_lease(thread_id, session_id, principal, true, caller.renews)
+                    {
                         return r;
                     }
                     drop(st);
-                    if let Err(r) = authorize_device(ctx, principal, true) {
+                    if let Err(r) = (caller.authorize)(true) {
                         return r;
                     }
                     let state = if mock {
@@ -1168,12 +1230,17 @@ pub fn handle_device_route(
                         };
                         if current == "stopped" {
                             let mut st = lock();
-                            if let Err(r) = st.require_lease(thread_id, session_id, principal, true)
-                            {
+                            if let Err(r) = st.checked_lease(
+                                thread_id,
+                                session_id,
+                                principal,
+                                true,
+                                caller.renews,
+                            ) {
                                 return r;
                             }
                             drop(st);
-                            if let Err(r) = authorize_device(ctx, principal, true) {
+                            if let Err(r) = (caller.authorize)(true) {
                                 return r;
                             }
                             if let Err(error) = start_ios_simulator(args, &cancel) {
@@ -1190,10 +1257,12 @@ pub fn handle_device_route(
                         }
                     };
                     let mut st = lock();
-                    if let Err(r) = st.require_lease(thread_id, session_id, principal, true) {
+                    if let Err(r) =
+                        st.checked_lease(thread_id, session_id, principal, true, caller.renews)
+                    {
                         return r;
                     }
-                    if let Err(r) = authorize_device(ctx, principal, true) {
+                    if let Err(r) = (caller.authorize)(true) {
                         return r;
                     }
                     if let Some(lease) = st.leases.get_mut(session_id) {
@@ -1236,10 +1305,15 @@ pub fn handle_device_route(
                         Some(&cancel),
                         || {
                             lock()
-                                .require_lease(thread_id, session_id, principal, true)
+                                .checked_lease(
+                                    thread_id,
+                                    session_id,
+                                    principal,
+                                    true,
+                                    caller.renews,
+                                )
                                 .map_err(|_| "Device lease expired".to_owned())?;
-                            authorize_device(ctx, principal, true)
-                                .map_err(|_| "Device access revoked".to_owned())
+                            (caller.authorize)(true).map_err(|_| "Device access revoked".to_owned())
                         },
                     ) {
                         Ok(()) => V3Response::json(200, json!({"version": 1, "delivered": true})),
@@ -1278,11 +1352,13 @@ pub fn handle_device_route(
                     }
                 }
                 let mut st = lock();
-                if let Err(r) = st.require_lease(thread_id, session_id, principal, true) {
+                if let Err(r) =
+                    st.checked_lease(thread_id, session_id, principal, true, caller.renews)
+                {
                     return r;
                 }
                 drop(st);
-                if let Err(r) = authorize_device(ctx, principal, true) {
+                if let Err(r) = (caller.authorize)(true) {
                     return r;
                 }
                 return match execute_device_action(
@@ -1292,10 +1368,7 @@ pub fn handle_device_route(
                     &body,
                     geometry,
                     Some(&cancel),
-                    || {
-                        authorize_device(ctx, principal, true)
-                            .map_err(|_| "Device access revoked".to_owned())
-                    },
+                    || (caller.authorize)(true).map_err(|_| "Device access revoked".to_owned()),
                 ) {
                     Ok(()) => V3Response::json(200, json!({"version": 1, "delivered": true})),
                     Err(msg) => V3Response::error(502, "device_action_failed", &msg),
@@ -3035,6 +3108,11 @@ fn now_ms() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis())
 }
+
+/// Frame captures share two process-wide slots, so a test that captures holds
+/// this to keep parallel tests from being told the host is busy.
+#[cfg(test)]
+pub(crate) static FRAME_TESTS: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]

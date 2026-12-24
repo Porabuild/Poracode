@@ -63,6 +63,10 @@ pub struct SidecarHostConfig {
     pub electron_run_as_node: bool,
     /// Host application version sent in the `hello` handshake.
     pub client_version: String,
+    /// Data root whose settings say whether the sidecar may report crashes.
+    pub data_dir: Option<PathBuf>,
+    /// Release named in those reports.
+    pub app_version: Option<String>,
     /// Residency and concurrency limits enforced by [`SidecarLifecycle`].
     pub policy: SidecarPolicy,
 }
@@ -74,6 +78,8 @@ impl Default for SidecarHostConfig {
             node_executable: None,
             electron_run_as_node: false,
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
+            data_dir: None,
+            app_version: None,
             policy: SidecarPolicy::default(),
         }
     }
@@ -132,6 +138,9 @@ pub trait SidecarSessionSink: Send + Sync {
 
     /// A turn completed and the session is idle again.
     fn on_turn_completed(&self, session_id: &str, turn_id: &str, stop_reason: Option<&str>);
+
+    /// The session's own slash command inventory changed.
+    fn on_slash_commands(&self, _session_id: &str, _commands: &Value) {}
 
     /// Session status, attention, or vendor resume reference updated.
     fn on_session_status(
@@ -335,6 +344,7 @@ impl SidecarManager {
             None,
             None,
             None,
+            None,
             sink,
         )
     }
@@ -353,6 +363,7 @@ impl SidecarManager {
         profile_env: Option<&BTreeMap<String, String>>,
         context_size: Option<&str>,
         wsl_location: Option<&SidecarWslLocation>,
+        agent_settings: Option<&Value>,
         sink: Arc<dyn SidecarSessionSink>,
     ) -> Result<(), String> {
         if session_id.trim().is_empty() {
@@ -411,6 +422,7 @@ impl SidecarManager {
             mcp_servers: mcp_servers.to_vec(),
             profile_env: profile_env.cloned(),
             context_size: context_size.map(str::to_owned),
+            agent_settings: agent_settings.cloned(),
         };
         if let Err(err) = send_request(&self.inner.stdin, &request) {
             self.rollback_failed_start(session_id);
@@ -667,6 +679,21 @@ impl SidecarManager {
         })
     }
 
+    /// Run a provider session action on a live sidecar session.
+    pub fn invoke_session_action(
+        &self,
+        session_id: &str,
+        action_id: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        self.call_session_rpc(session_id, |rpc_id| SidecarRequest::InvokeSessionAction {
+            rpc_id,
+            session_id: session_id.to_owned(),
+            action_id: action_id.to_owned(),
+            payload,
+        })
+    }
+
     /// End a registered session and start the idle timeout countdown if it was
     /// the last live session.
     pub fn end_session(&self, session_id: &str) -> Result<(), String> {
@@ -813,8 +840,7 @@ impl SidecarManager {
         }
         .to_line()
         .map_err(|err| err.to_string())?;
-        let mut owned = SidecarChild::spawn(&mut command)
-            .map_err(|err| format!("failed to spawn Node sidecar: {err}"))?;
+        let mut owned = SidecarChild::spawn(&mut command).map_err(|err| spawn_failure(&err))?;
         let (Some(mut stdin), Some(stdout)) =
             (owned.process.stdin.take(), owned.process.stdout.take())
         else {
@@ -926,10 +952,24 @@ fn electron_asar_path(path: &Path) -> PathBuf {
     }
 }
 
+fn spawn_failure(error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        // The desktop app brings Node along. A standalone server uses the machine's.
+        return "This agent needs Node.js 24.10 or later, which was not found on the machine that runs Poracode. Install Node.js there, then restart Poracode.".to_owned();
+    }
+    format!("failed to spawn Node sidecar: {error}")
+}
+
 pub(super) fn build_sidecar_command(config: &SidecarHostConfig) -> Result<Command, String> {
     let mut command = sidecar_command(config)?;
     bypass_loopback_proxy(&mut command, std::env::vars_os());
     super::remove_host_only_env(&mut command, std::env::vars_os().map(|(key, _)| key));
+    if let Some(data_dir) = &config.data_dir {
+        command.env("PORACODE_SIDECAR_DATA_DIR", data_dir);
+    }
+    if let Some(version) = &config.app_version {
+        command.env("PORACODE_SIDECAR_APP_VERSION", version);
+    }
     Ok(command)
 }
 
@@ -1225,6 +1265,7 @@ fn dispatch_sidecar_event(inner: &SidecarInner, generation: u64, event: SidecarE
             status,
             attention,
             provider_session_id,
+            slash_commands,
         } => {
             let Some(state) = event_state(inner, generation) else {
                 return;
@@ -1232,6 +1273,9 @@ fn dispatch_sidecar_event(inner: &SidecarInner, generation: u64, event: SidecarE
             let sink = state.sessions.get(&session_id).cloned();
             drop(state);
             if let Some(sink) = sink {
+                if let Some(commands) = &slash_commands {
+                    sink.on_slash_commands(&session_id, commands);
+                }
                 sink.on_session_status(
                     &session_id,
                     &status,
@@ -1485,7 +1529,7 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> "{log}"
   case "$line" in
     *'"type":"hello"'*)
-      printf '%s\n' '{{"type":"hello","protocolVersion":5,"sidecarVersion":"test-1.0"}}'
+      printf '%s\n' '{{"type":"hello","protocolVersion":6,"sidecarVersion":"test-1.0"}}'
       ;;
     *'"type":"start_session"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
@@ -1545,7 +1589,7 @@ process.stdin.resume();"#,
             )
             .expect_err("older sidecar");
         assert!(
-            error.contains("sidecar protocol version mismatch: expected 5, got 4"),
+            error.contains("sidecar protocol version mismatch: expected 6, got 4"),
             "{error}"
         );
         assert_eq!(manager.active_session_count(), 0);
@@ -1616,6 +1660,7 @@ process.stdin.resume();"#,
                         Some(&env),
                         None,
                         None,
+                        None,
                         RecordingSink::new(),
                     )
                     .expect_err("reserved profile key"),
@@ -1643,6 +1688,32 @@ process.stdin.resume();"#,
         assert_eq!(
             SidecarManager::resolve_sidecar_script(Some(&present)),
             Some(present)
+        );
+    }
+
+    #[test]
+    fn the_sidecar_is_told_whose_consent_to_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("sidecarEntry.cjs");
+        fs::write(&script, "").expect("write script");
+        let mut cfg = SidecarHostConfig::new()
+            .with_script_path(&script)
+            .with_node_executable("node");
+        cfg.data_dir = Some(PathBuf::from("data-root"));
+        cfg.app_version = Some("1.2.3".to_owned());
+        let cmd = build_sidecar_command(&cfg).expect("build cmd");
+        let env = |name: &str| {
+            cmd.get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value)
+        };
+        assert_eq!(
+            env("PORACODE_SIDECAR_DATA_DIR"),
+            Some(std::ffi::OsStr::new("data-root"))
+        );
+        assert_eq!(
+            env("PORACODE_SIDECAR_APP_VERSION"),
+            Some(std::ffi::OsStr::new("1.2.3"))
         );
     }
 
@@ -1843,6 +1914,7 @@ process.stdin.resume();"#,
                 Some(&env),
                 Some("large"),
                 None,
+                Some(&serde_json::json!({"chromeIntegration": false})),
                 RecordingSink::new(),
             )
             .expect("start profile session");
@@ -1870,6 +1942,7 @@ process.stdin.resume();"#,
             .expect("start frame");
         assert_eq!(start["profileEnv"]["PROFILE_KEY"], "fixture-value");
         assert_eq!(start["contextSize"], "large");
+        assert_eq!(start["agentSettings"]["chromeIntegration"], false);
         let prompt = requests
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).expect("request JSON"))
@@ -2232,6 +2305,7 @@ process.stdin.resume();"#,
                 status: "working".to_owned(),
                 attention: Some("needs-input".to_owned()),
                 provider_session_id: Some("vendor-123".to_owned()),
+                slash_commands: None,
             },
         );
         dispatch_sidecar_event(

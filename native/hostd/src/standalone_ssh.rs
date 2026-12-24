@@ -18,6 +18,14 @@ fn installed_file(path: PathBuf, root: &Path) -> bool {
         .is_ok_and(|path| path.starts_with(root) && path.is_file())
 }
 
+/// The release this installation came from. Only published archives carry the
+/// `standalone.json` marker.
+fn published_version(root: &Path) -> Option<String> {
+    let bytes = std::fs::read(root.join("standalone.json")).ok()?;
+    let marker: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    marker["version"].as_str().map(str::to_owned)
+}
+
 fn configure_at(
     service: &ManagedSshService,
     base_dir: &Path,
@@ -49,8 +57,6 @@ fn configure_at(
     let agents = installed_dir(resources.join("agent-plugins"), root)?;
     let skills = installed_dir(resources.join("skills"), root);
     let plugins = installed_dir(resources.join("plugins"), root);
-    let archive = installed_dir(resources.join("ssh-runtime-archive"), root)
-        .filter(|dir| installed_file(dir.join("manifest.json"), root));
     Some(service.configure_from_assets(
         base_dir,
         &bundle.join("sidecarEntry.cjs"),
@@ -60,10 +66,11 @@ fn configure_at(
         &json!({
             "agentPluginsDir": agents,
             "mainBundleDir": bundle,
-            "preassembledArchiveDir": archive,
+            "releaseVersion": published_version(root),
             "scripts": {
                 "probeScript": scripts::PROBE_REMOTE_RUNTIME_SCRIPT,
                 "prepareScript": scripts::PREPARE_REMOTE_UPLOAD_SCRIPT,
+                "releaseScript": scripts::RELEASE_REMOTE_RUNTIME_SCRIPT,
                 "installScript": scripts::INSTALL_REMOTE_RUNTIME_SCRIPT,
                 "launchScript": scripts::LAUNCH_REMOTE_SERVER_SCRIPT,
                 "pairScript": scripts::PAIR_REMOTE_SERVER_SCRIPT,
@@ -142,11 +149,28 @@ mod tests {
     }
 
     #[test]
+    fn published_installs_use_their_own_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert_eq!(published_version(root), None);
+        fs::write(
+            root.join("standalone.json"),
+            r#"{"formatVersion":2,"version":"2.0.0-nightly.202612221026"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            published_version(root).as_deref(),
+            Some("2.0.0-nightly.202612221026")
+        );
+    }
+
+    #[test]
     fn generated_scripts_include_expanded_shell_libraries() {
         assert!(scripts::PROBE_REMOTE_RUNTIME_SCRIPT.contains("poracode_resolve_native_hostd()"));
         assert!(scripts::LAUNCH_REMOTE_SERVER_SCRIPT.contains("poracode_identity_write"));
         assert!(scripts::INSTALL_REMOTE_RUNTIME_SCRIPT.contains("poracode_node_is_compatible"));
         assert!(scripts::PAIR_REMOTE_SERVER_SCRIPT.contains("poracode_resolve_native_hostd()"));
         assert!(scripts::PREPARE_REMOTE_UPLOAD_SCRIPT.starts_with("set -eu\n"));
+        assert!(scripts::RELEASE_REMOTE_RUNTIME_SCRIPT.contains("poracode_release_target()"));
     }
 }

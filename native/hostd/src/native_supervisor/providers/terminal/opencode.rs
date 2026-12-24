@@ -2,15 +2,16 @@ use poracode_supervisor::opencode_client::{OpenCodeClient, OpenCodeCreateSession
 use serde_json::Value;
 
 use super::{
-    Composer, LaunchPrompt, Paste, PreparedTerminal, SessionIds, TerminalArgv, TerminalCompanion,
-    TerminalLaunchRequest, TerminalPreparation, TerminalProvider, TerminalSession, TerminalState,
-    TerminalStatus, status::NEEDS_APPROVAL, status::StatusRule, status::approval, status::idle,
-    status::iterm2_progress, status::spinner_title, status::working,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, Paste, PreparedTerminal, SessionIds, TerminalArgv,
+    TerminalCompanion, TerminalLaunchRequest, TerminalPreparation, TerminalProvider,
+    TerminalSession, TerminalState, TerminalStatus, WslMcp, status::NEEDS_APPROVAL,
+    status::StatusRule, status::approval, status::idle, status::iterm2_progress,
+    status::spinner_title, status::working,
 };
 use crate::native_supervisor::detection::providers::opencode::OpenCodeApi;
 use crate::native_supervisor::providers::{
     ProviderSessionConfig, opencode::opencode_agent, opencode::opencode_client,
-    opencode::opencode_serve_args, opencode::spawn_opencode_server, opencode_mcp::approval_rules,
+    opencode::opencode_serve_args, opencode::spawn_opencode_server, opencode_mcp::OpenCodeMcp,
 };
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -24,12 +25,16 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: Some(prepare),
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         rules: STATUS,
         osc: Some(osc_status),
+        working_silence: None,
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Typed,
     composer: Composer {
         ready: Some(ready),
@@ -73,10 +78,8 @@ fn prepare(launch: TerminalPreparation<'_>) -> Result<PreparedTerminal, String> 
     OpenCodeApi::new(&server.url, &password)
         .ok_or("The OpenCode server is not on this machine.")?
         .await_activation();
-    let client = opencode_client(
-        server.address,
-        Some(password.as_str()).filter(|p| !p.is_empty()),
-    );
+    let secret = Some(password.as_str()).filter(|p| !p.is_empty());
+    let client = opencode_client(server.address, secret);
     let session_id = open_session(
         &client,
         launch.session_id,
@@ -84,6 +87,17 @@ fn prepare(launch: TerminalPreparation<'_>) -> Result<PreparedTerminal, String> 
         &cwd,
         launch.config,
     )?;
+    // The TUI has no MCP flags: its server holds them, with the session's
+    // permissions, which also hide the tools switched off.
+    OpenCodeMcp::new(server.address, secret, &cwd, &session_id)?
+        .sync(
+            launch.mcp_users,
+            launch.mcp_builtins,
+            launch.config["approvalPolicy"].as_str(),
+        )
+        .map_err(|error| {
+            format!("Could not set the saved permission mode and MCP servers in OpenCode: {error}")
+        })?;
     Ok(PreparedTerminal {
         session_id,
         args: vec!["--server".to_owned(), server.url],
@@ -92,7 +106,7 @@ fn prepare(launch: TerminalPreparation<'_>) -> Result<PreparedTerminal, String> 
     })
 }
 
-/// Create or find the session, then set its permissions, model and agent.
+/// Create or find the session, then set its model and agent.
 fn open_session(
     client: &OpenCodeClient,
     saved: Option<&str>,
@@ -119,12 +133,6 @@ fn open_session(
     };
     let refused =
         |what: &str, error| format!("Could not set the saved {what} in OpenCode: {error}");
-    client
-        .set_permissions(
-            &session.id,
-            &approval_rules(config["approvalPolicy"].as_str()),
-        )
-        .map_err(|error| refused("permission mode", error))?;
     if let Some((provider, model)) = config["model"].as_str().and_then(|m| m.split_once('/'))
         && !provider.is_empty()
         && !model.is_empty()

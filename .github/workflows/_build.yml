@@ -469,17 +469,11 @@ jobs:
           node scripts/prepare-usage-scanner.mjs --platform win --require
         shell: bash
 
-      - name: Build the immutable SSH runtime archive
-        # C3/S3: release-time preassembled SSH runtime from the same frozen
-        # closure helpers as the standalone server tarball (pinned installed
-        # versions + generated npm-shrinkwrap). Packaged as a resource so the
-        # utility prefers it instead of staging a semver-range bundle.
+      - name: Prepare package assets
         env:
           PORACODE_CHANNEL: ${{ inputs.channel }}
           PORACODE_RELEASE_CHANNEL: ${{ inputs.channel }}
-        run: |
-          bun run prepare:package-assets
-          node scripts/build-ssh-runtime-archive.mjs
+        run: bun run prepare:package-assets
         shell: bash
 
       - name: Upload Sentry source maps
@@ -762,10 +756,8 @@ jobs:
         env:
           PORACODE_LCU_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
-      - name: Build the immutable SSH runtime archive
-        run: |
-          bun run prepare:package-assets
-          node scripts/build-ssh-runtime-archive.mjs
+      - name: Prepare package assets
+        run: bun run prepare:package-assets
         shell: bash
 
       - name: Remove packaged source maps

@@ -36,6 +36,16 @@ impl GitWorkspaceService {
         remote: &str,
         prune: bool,
     ) -> Result<(), String> {
+        self.fetch_with(location, remote, prune, &GitExecOptions::default())
+    }
+
+    fn fetch_with(
+        &self,
+        location: &ProjectLocation,
+        remote: &str,
+        prune: bool,
+        opts: &GitExecOptions<'_>,
+    ) -> Result<(), String> {
         let remotes_out = match exec_git_detailed(
             location,
             &["remote"],
@@ -46,12 +56,11 @@ impl GitWorkspaceService {
         ) {
             Ok(out) => out,
             Err(err) if is_non_repo_error(location, &err) => return Ok(()),
-            Err(err) => {
-                self.record_fetch_problem(location, remote, &err.message);
-                return Err(err.message);
-            }
+            // Git did not get to the remote, so this says nothing about it.
+            Err(err) => return Err(err.message),
         };
         if !remotes_out.lines().any(|l| l.trim() == remote) {
+            self.clear_fetch_problem(location);
             return Ok(());
         }
         let mut args = vec!["fetch", "--no-auto-gc", remote];
@@ -60,7 +69,7 @@ impl GitWorkspaceService {
         }
         let opts = GitExecOptions {
             timeout: GIT_NETWORK_TIMEOUT,
-            ..GitExecOptions::default()
+            ..*opts
         };
         if let Err(err) = exec_git_opts(location, &args, &opts) {
             self.record_fetch_problem(location, remote, &err);
@@ -80,119 +89,21 @@ impl GitWorkspaceService {
             .get("prune")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        self.fetch_internal(&location, remote, prune)?;
+        // Nobody waits on a background fetch, so it must not ask for anything
+        // or outlive the host.
+        let background = payload.get("background").and_then(Value::as_bool) == Some(true);
+        let env = if background {
+            unattended_env(&location)
+        } else {
+            Vec::new()
+        };
+        let opts = GitExecOptions {
+            env: &env,
+            stop: background.then_some(&self.background_stopped),
+            ..GitExecOptions::default()
+        };
+        self.fetch_with(&location, remote, prune, &opts)?;
         Ok(Value::Null)
-    }
-
-    pub(super) fn handle_git_reconcile_tracking_ref(
-        &self,
-        payload: &Value,
-    ) -> Result<Value, String> {
-        let location: ProjectLocation = parse_field(payload, "projectLocation")?;
-        let mode = required_str(payload, "mode")?;
-        let branch = required_str(payload, "branch")?;
-        let remote = required_str(payload, "remote")?;
-
-        if mode == "pull-request" {
-            let is_cross = payload
-                .get("pr")
-                .and_then(|pr| pr.get("isCrossRepository"))
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            if is_cross {
-                return Ok(json!({ "changed": false, "reason": "cross-repository" }));
-            }
-            let head_sha = payload
-                .get("pr")
-                .and_then(|pr| pr.get("headSha"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_lowercase();
-            let pr_state = payload
-                .get("pr")
-                .and_then(|pr| pr.get("state"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if !is_valid_git_branch_name(branch)
-                || !is_valid_git_branch_name(remote)
-                || !is_full_commit_oid(&head_sha)
-            {
-                return Ok(json!({ "changed": false, "reason": "error" }));
-            }
-            if !self.upstream_matches(&location, branch, remote) {
-                return Ok(json!({ "changed": false, "reason": "upstream-mismatch" }));
-            }
-            let expected_host = payload
-                .get("repository")
-                .and_then(|r| r.get("host"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let expected_repo = payload
-                .get("repository")
-                .and_then(|r| r.get("repository"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let Ok(remote_url) = exec_git(&location, &["remote", "get-url", remote]) else {
-                return Ok(json!({ "changed": false, "reason": "repository-mismatch" }));
-            };
-            let Some(remote_info) = parse_remote_url(remote_url.trim()) else {
-                return Ok(json!({ "changed": false, "reason": "repository-mismatch" }));
-            };
-            if !remote_info.url.starts_with("http://") && !remote_info.url.starts_with("https://") {
-                return Ok(json!({ "changed": false, "reason": "repository-mismatch" }));
-            }
-            let actual_repo = format!("{}/{}", remote_info.owner, remote_info.repo);
-            let actual_host = parse_forge_remote(&remote_info.url)
-                .map(|f| f.host)
-                .unwrap_or_default();
-            if !same_repository_identity(&actual_host, &actual_repo, expected_host, expected_repo) {
-                return Ok(json!({ "changed": false, "reason": "repository-mismatch" }));
-            }
-
-            if pr_state != "open" && pr_state != "draft" {
-                return Ok(json!({ "changed": false, "reason": "head-unknown" }));
-            }
-            let tracking_ref = format!("refs/remotes/{remote}/{branch}");
-            let tracking_sha = self.read_ref(&location, &tracking_ref);
-            return Ok(self.reconcile_fast_forward(
-                &location,
-                &tracking_ref,
-                tracking_sha.as_deref(),
-                &head_sha,
-                "poracode: reconcile tracking ref from PR",
-            ));
-        }
-
-        if mode == "branch-head" {
-            if !is_valid_git_branch_name(branch) || !is_valid_git_branch_name(remote) {
-                return Ok(json!({ "changed": false, "reason": "error" }));
-            }
-            if !self.upstream_matches(&location, branch, remote) {
-                return Ok(json!({ "changed": false, "reason": "upstream-mismatch" }));
-            }
-            return Ok(json!({ "changed": false, "reason": "head-unknown" }));
-        }
-
-        Err(format!("Unsupported reconcile mode: {mode}"))
-    }
-
-    pub(super) fn upstream_matches(
-        &self,
-        location: &ProjectLocation,
-        branch: &str,
-        remote: &str,
-    ) -> bool {
-        let r_key = format!("branch.{branch}.remote");
-        let m_key = format!("branch.{branch}.merge");
-        let cfg_remote = exec_git_accepted(location, &["config", "--get", &r_key], &[1])
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        let cfg_merge = exec_git_accepted(location, &["config", "--get", &m_key], &[1])
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        cfg_remote == remote && cfg_merge == format!("refs/heads/{branch}")
     }
 
     pub(super) fn read_ref(&self, location: &ProjectLocation, rev: &str) -> Option<String> {
@@ -200,49 +111,6 @@ impl GitWorkspaceService {
             exec_git_accepted(location, &["rev-parse", "--verify", "--quiet", rev], &[1]).ok()?;
         let trimmed = out.trim().to_lowercase();
         (!trimmed.is_empty()).then_some(trimmed)
-    }
-
-    pub(super) fn reconcile_fast_forward(
-        &self,
-        location: &ProjectLocation,
-        tracking_ref: &str,
-        tracking_sha: Option<&str>,
-        sha: &str,
-        reflog_msg: &str,
-    ) -> Value {
-        if tracking_sha == Some(sha) {
-            return json!({ "changed": false, "reason": "up-to-date" });
-        }
-        let commit_rev = format!("{sha}^{{commit}}");
-        if self.read_ref(location, &commit_rev).is_none() {
-            return json!({ "changed": false, "reason": "commit-missing" });
-        }
-        if let Some(prev) = tracking_sha {
-            let is_anc = prev == sha
-                || exec_git_accepted(location, &["merge-base", prev, sha], &[1])
-                    .map(|out| out.trim().eq_ignore_ascii_case(prev))
-                    .unwrap_or(false);
-            if !is_anc {
-                return json!({ "changed": false, "reason": "not-fast-forward" });
-            }
-        }
-        let zero = "0".repeat(sha.len());
-        let old_val = tracking_sha.unwrap_or(&zero);
-        if exec_git(
-            location,
-            &["update-ref", "-m", reflog_msg, tracking_ref, sha, old_val],
-        )
-        .is_err()
-        {
-            return json!({ "changed": false, "reason": "error" });
-        }
-        json!({
-            "changed": true,
-            "action": "fast-forwarded",
-            "trackingRef": tracking_ref,
-            "from": tracking_sha,
-            "to": sha,
-        })
     }
 
     pub(super) fn handle_git_delete_branch(&self, payload: &Value) -> Result<Value, String> {
@@ -540,8 +408,13 @@ impl GitWorkspaceService {
                 .map(|d| d.as_millis())
                 .unwrap_or(0)
         );
-        let temp_path =
-            compute_default_worktree_path(&self.base_dir, &repo_location, &temp_name, None, false)?;
+        let temp_path = compute_default_worktree_path(
+            self.worktree_home(),
+            &repo_location,
+            &temp_name,
+            None,
+            false,
+        )?;
         ensure_worktree_parent_exists(&repo_location, &temp_path)?;
         let outcome = match exec_git(
             &repo_location,
@@ -907,4 +780,27 @@ pub(super) fn same_repository_identity(
         (Some(a), Some(b)) => a == b && norm_repo(repo_a) == norm_repo(repo_b),
         _ => false,
     }
+}
+
+/// Git, Git Credential Manager and SSH fail instead of opening a dialog or
+/// reading a terminal. An SSH command the user chose is left as it is.
+fn unattended_env(location: &ProjectLocation) -> Vec<(&'static str, &'static str)> {
+    let mut env = vec![
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GCM_INTERACTIVE", "never"),
+        // An empty askpass also stops `core.askPass` and `SSH_ASKPASS`.
+        ("GIT_ASKPASS", ""),
+        ("SSH_ASKPASS_REQUIRE", "never"),
+    ];
+    let chosen = ["GIT_SSH_COMMAND", "GIT_SSH"];
+    let in_env = chosen.iter().any(|key| {
+        std::env::var_os(key).is_some()
+            || shell_env::for_command(location, &["fetch"])
+                .is_some_and(|env| env.contains_key(*key))
+    });
+    let configured = exec_git(location, &["config", "--get", "core.sshCommand"]).is_ok();
+    if !in_env && !configured {
+        env.push(("GIT_SSH_COMMAND", "ssh -oBatchMode=yes"));
+    }
+    env
 }

@@ -46,6 +46,12 @@ pub(super) struct CodexGoalIdentity {
     pub(super) objective: Option<String>,
 }
 
+/// What `open_tools` and `acp_tools` hold for one call.
+pub(super) type DetachedCall = (
+    (String, String),
+    Option<(&'static str, serde_json::Map<String, Value>)>,
+);
+
 pub(super) struct CanonicalTurnMapper {
     pub(super) thread_id: String,
     pub(super) codex_usage: Option<codex_usage::CodexUsage>,
@@ -57,7 +63,23 @@ pub(super) struct CanonicalTurnMapper {
     pub(super) goal_seen: bool,
     pub(super) open_tools: HashMap<String, (String, String)>, // provider_tool_id -> (canonical_item_id, name)
     pub(super) acp_tool_terminals: HashMap<String, String>,
+    /// Item type and merged payload of the ACP calls in `open_tools`.
+    pub(super) acp_tools: HashMap<String, (&'static str, serde_json::Map<String, Value>)>,
+    /// ACP calls that are shown some other way, so they get no tool row.
+    pub(super) acp_hidden_tools: HashSet<String>,
+    /// Read by approval cards for the same calls.
+    pub(super) acp_call_args: acp_permissions::ReportedArgs,
+    /// Steps last shown for each running todo-list call.
+    pub(super) acp_todo_calls: HashMap<String, Vec<Value>>,
+    pub(super) acp_goal: acp_meta_tools::AcpGoal,
+    /// Calls whose row outlives the turn that opened it.
+    pub(super) acp_background: HashSet<String>,
+    /// Commands still running when their turn ended: their item and payload.
+    pub(super) acp_detached: HashMap<String, DetachedCall>,
+    /// Open items of each running sub-agent, by the call that runs it.
+    pub(super) acp_children: HashMap<String, CanonicalTurnMapper>,
     pub(super) codex_typed_items: HashMap<String, (String, &'static str, bool)>,
+    pub(super) codex_items: CodexItemState,
 }
 
 impl CanonicalTurnMapper {
@@ -73,8 +95,31 @@ impl CanonicalTurnMapper {
             goal_seen: false,
             open_tools: HashMap::new(),
             acp_tool_terminals: HashMap::new(),
+            acp_tools: HashMap::new(),
+            acp_hidden_tools: HashSet::new(),
+            acp_call_args: Default::default(),
+            acp_todo_calls: HashMap::new(),
+            acp_goal: Default::default(),
+            acp_background: HashSet::new(),
+            acp_detached: HashMap::new(),
+            acp_children: HashMap::new(),
             codex_typed_items: HashMap::new(),
+            codex_items: CodexItemState::default(),
         }
+    }
+
+    fn holds_call(&self, call_id: &str) -> bool {
+        self.open_tools.contains_key(call_id)
+            || self.acp_detached.contains_key(call_id)
+            || self.child_holding(call_id).is_some()
+    }
+
+    /// The sub-agent whose own work holds the row of `call_id`.
+    pub(super) fn child_holding(&self, call_id: &str) -> Option<String> {
+        self.acp_children
+            .iter()
+            .find(|(_, child)| child.holds_call(call_id))
+            .map(|(owner, _)| owner.clone())
     }
 
     pub(super) fn emit_session_started(&self, sink: &dyn ProviderEventSink) {
@@ -300,6 +345,133 @@ impl CanonicalTurnMapper {
         }
     }
 
+    /// A row whose type and payload the provider built. It joins the open tool
+    /// rows until `done`. `row_id` names a new row when the provider may report
+    /// it again in a later process, so that it stays one row.
+    pub(super) fn emit_item(
+        &mut self,
+        sink: &dyn ProviderEventSink,
+        provider_id: &str,
+        row_id: Option<String>,
+        item_type: &str,
+        payload: Value,
+        done: bool,
+    ) {
+        self.close_assistant(sink);
+        self.close_reasoning(sink);
+        self.close_plan(sink);
+        let name = payload["name"].as_str().unwrap_or(item_type).to_owned();
+        let (item_id, event) = match self.open_tools.remove(provider_id) {
+            Some((item_id, _)) => (
+                item_id,
+                if done {
+                    "item.completed"
+                } else {
+                    "item.updated"
+                },
+            ),
+            None => (
+                row_id.unwrap_or_else(|| format!("tool-{}", Uuid::new_v4())),
+                "item.started",
+            ),
+        };
+        sink.on_runtime_event(json!({
+            "type": event,
+            "threadId": self.thread_id,
+            "itemId": item_id,
+            "itemType": item_type,
+            "payload": payload,
+        }));
+        if !done {
+            self.open_tools
+                .insert(provider_id.to_owned(), (item_id, name));
+        } else if event == "item.started" {
+            // A start is ignored for a row that already exists.
+            sink.on_runtime_event(json!({
+                "type": "item.completed",
+                "threadId": self.thread_id,
+                "itemId": item_id,
+                "payload": payload,
+            }));
+        }
+    }
+
+    /// A finished step shown inside the open tool row `parent`.
+    pub(super) fn emit_child_tool(&self, sink: &dyn ProviderEventSink, parent: &str, name: &str) {
+        let Some((parent_item_id, _)) = self.open_tools.get(parent) else {
+            return;
+        };
+        let item_id = format!("tool-{}", Uuid::new_v4());
+        sink.on_runtime_event(json!({
+            "type": "item.started",
+            "threadId": self.thread_id,
+            "itemId": item_id,
+            "itemType": "tool_call",
+            "parentItemId": parent_item_id,
+            "payload": { "name": name, "kind": "other", "status": "success" },
+        }));
+        sink.on_runtime_event(json!({
+            "type": "item.completed",
+            "threadId": self.thread_id,
+            "itemId": item_id,
+        }));
+    }
+
+    /// Closes one running call as succeeded. Returns whether it was running.
+    pub(super) fn finish_call(&mut self, call_id: &str, sink: &dyn ProviderEventSink) -> bool {
+        let Some((item_id, name)) = self.open_tools.remove(call_id) else {
+            return false;
+        };
+        let mut payload = self
+            .acp_tools
+            .remove(call_id)
+            .map(|(_, payload)| payload)
+            .unwrap_or_default();
+        payload.insert("status".to_owned(), json!("success"));
+        payload.insert("name".to_owned(), json!(name));
+        sink.on_runtime_event(json!({
+            "type": "item.completed",
+            "threadId": self.thread_id,
+            "itemId": item_id,
+            "payload": payload,
+        }));
+        lock_unpoisoned(&self.acp_call_args).remove(call_id);
+        true
+    }
+
+    /// Keeps every running command's row open past the end of the turn.
+    pub(super) fn detach_commands(&mut self) {
+        let running: Vec<String> = self
+            .acp_tools
+            .iter()
+            .filter(|(_, (item_type, _))| *item_type == "command_execution")
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in running {
+            self.detach_call(&id);
+        }
+    }
+
+    pub(super) fn detach_call(&mut self, call_id: &str) {
+        if let Some(open) = self.open_tools.remove(call_id) {
+            let payload = self.acp_tools.remove(call_id);
+            self.acp_detached
+                .insert(call_id.to_owned(), (open, payload));
+        }
+    }
+
+    /// Opens a detached call again for an update about it.
+    pub(super) fn attach_call(&mut self, call_id: &str) -> bool {
+        let Some((open, payload)) = self.acp_detached.remove(call_id) else {
+            return false;
+        };
+        self.open_tools.insert(call_id.to_owned(), open);
+        if let Some(payload) = payload {
+            self.acp_tools.insert(call_id.to_owned(), payload);
+        }
+        true
+    }
+
     pub(super) fn close_assistant(&mut self, sink: &dyn ProviderEventSink) {
         if let Some(item_id) = self.open_assistant_item_id.take() {
             sink.on_runtime_event(json!({
@@ -356,8 +528,37 @@ impl CanonicalTurnMapper {
         }
     }
 
+    /// Settle what a sub-agent left open, before its own row ends.
+    pub(super) fn close_child(
+        &mut self,
+        call_id: &str,
+        sink: &dyn ProviderEventSink,
+        failed: bool,
+    ) {
+        if let Some(mut child) = self.acp_children.remove(call_id)
+            && let Some((parent, _)) = self.open_tools.get(call_id)
+        {
+            let nested = acp_meta_tools::NestedSink { sink, parent };
+            child.close_open_items(&nested, failed);
+        }
+    }
+
     pub(super) fn close_open_items(&mut self, sink: &dyn ProviderEventSink, failed: bool) {
+        // A sub-agent whose row outlives the turn keeps what it has open.
+        let running: Vec<String> = self
+            .acp_children
+            .keys()
+            .filter(|call_id| !self.acp_detached.contains_key(*call_id))
+            .cloned()
+            .collect();
+        for call_id in running {
+            self.close_child(&call_id, sink, failed);
+        }
         self.acp_tool_terminals.clear();
+        self.acp_hidden_tools.clear();
+        self.acp_todo_calls.clear();
+        self.acp_tools.clear();
+        lock_unpoisoned(&self.acp_call_args).clear();
         self.close_assistant(sink);
         self.close_reasoning(sink);
         self.close_plan(sink);
@@ -400,6 +601,11 @@ impl CanonicalTurnMapper {
         state: &str,
     ) {
         let failed = matches!(state, "failed" | "interrupted" | "cancelled");
+        if state == "completed" {
+            for id in self.acp_background.clone() {
+                self.detach_call(&id);
+            }
+        }
         self.close_open_items(sink, failed);
         sink.on_runtime_event(json!({
             "type": "turn.completed",

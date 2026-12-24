@@ -13,13 +13,14 @@
 //! [`CodexClient::turn_start`] delegates to a noop handler that answers
 //! `method not found`, and [`CodexClient::turn_start_with_handler`] serves it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 
 /// Maximum size of a JSONL frame on the provider transport.
 pub const MAX_IDLE_JSON_LINE_BYTES: usize = crate::json_lines::MAX_JSON_LINE_BYTES;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -464,6 +465,8 @@ pub enum CodexNotification {
     ThreadStarted {
         /// App-server thread id.
         thread_id: String,
+        /// The raw thread object, which names a sub-agent's parent.
+        thread: Value,
     },
     /// `turn/started`.
     TurnStarted {
@@ -576,6 +579,21 @@ pub enum CodexClientError {
     },
     /// The stream ended before the response arrived.
     Closed,
+    /// The app-server did not answer this method in time.
+    TimedOut(String),
+}
+
+impl CodexClientError {
+    /// Whether the server does not know the method or one of its fields.
+    pub fn is_unsupported_request(&self) -> bool {
+        let Self::Rpc { code, message, .. } = self else {
+            return false;
+        };
+        let message = message.to_ascii_lowercase();
+        *code == METHOD_NOT_FOUND
+            || *code == -32602
+                && (message.contains("unknown field") || message.contains("unknown parameter"))
+    }
 }
 
 impl fmt::Display for CodexClientError {
@@ -592,6 +610,12 @@ impl fmt::Display for CodexClientError {
                 write!(f, "app-server JSON-RPC error {code}: {message}")
             }
             Self::Closed => write!(f, "app-server closed the Codex stream"),
+            Self::TimedOut(method) => {
+                write!(
+                    f,
+                    "Timed out waiting for Codex app-server response to {method}."
+                )
+            }
         }
     }
 }
@@ -669,6 +693,32 @@ pub trait CodexServerRequestHandler {
     ) -> Result<Value, CodexServerRequestError> {
         Err(CodexServerRequestError::method_not_found(method))
     }
+
+    /// Answer now, or return `None` to take over request `id` and write its
+    /// [`server_reply`] later. A request that waits for a person must be
+    /// deferred, because the client cannot read anything while this runs.
+    fn handle_or_defer(
+        &mut self,
+        _id: &Value,
+        method: &str,
+        params: Value,
+    ) -> Option<Result<Value, CodexServerRequestError>> {
+        Some(self.handle_request(method, params))
+    }
+}
+
+/// The JSON-RPC reply to the server request `id`.
+pub fn server_reply(id: Value, outcome: Result<Value, CodexServerRequestError>) -> Value {
+    match outcome {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(error) => {
+            let mut payload = json!({"code": error.code, "message": error.message});
+            if let Some(data) = error.data {
+                payload["data"] = data;
+            }
+            json!({"jsonrpc": "2.0", "id": id, "error": payload})
+        }
+    }
 }
 
 /// A [`CodexServerRequestHandler`] that reports every request as not found.
@@ -691,6 +741,26 @@ pub struct CodexClient<R, W> {
     next_id: u64,
     pending_notifications: VecDeque<CodexNotification>,
     oob_waiters: crate::json_lines::OobResponseWaiters,
+    read_deadline: Option<ReadDeadline<R>>,
+    /// While a request is deadlined, the deadline to put back afterwards.
+    armed: Option<Option<Instant>>,
+    /// Requests given up on, whose replies may still arrive.
+    abandoned: HashSet<u64>,
+}
+
+/// Sets the reader's deadline and returns the one it replaced.
+pub type ReadDeadline<R> = fn(&mut R, Option<Instant>) -> Option<Instant>;
+
+/// How long the app-server may take to answer a request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// A cold resume restores model context and starts MCP servers.
+const RESUME_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn request_timeout(method: &str) -> Duration {
+    match method {
+        "thread/resume" => RESUME_TIMEOUT,
+        _ => REQUEST_TIMEOUT,
+    }
 }
 
 impl<R: Read, W: Write> CodexClient<R, W> {
@@ -702,7 +772,55 @@ impl<R: Read, W: Write> CodexClient<R, W> {
             next_id: 1,
             pending_notifications: VecDeque::new(),
             oob_waiters: Arc::new(Mutex::new(HashMap::new())),
+            read_deadline: None,
+            armed: None,
+            abandoned: HashSet::new(),
         }
+    }
+
+    /// Stop waiting for a request the app-server does not answer. Turns and
+    /// idle reads stay unbounded.
+    pub fn bound_requests(&mut self, set: ReadDeadline<R>) {
+        self.read_deadline = Some(set);
+    }
+
+    /// An earlier deadline the caller holds stays in force.
+    fn arm(&mut self, method: &str) {
+        let Some(set) = self.read_deadline else {
+            return;
+        };
+        let deadline = Instant::now() + request_timeout(method);
+        let previous = set(self.reader.get_mut(), Some(deadline));
+        if let Some(earlier) = previous.filter(|earlier| *earlier < deadline) {
+            set(self.reader.get_mut(), Some(earlier));
+        }
+        self.armed = Some(previous);
+    }
+
+    fn disarm(&mut self) {
+        if let (Some(set), Some(previous)) = (self.read_deadline, self.armed.take()) {
+            set(self.reader.get_mut(), previous);
+        }
+    }
+
+    /// Name the request a deadline cut short, and remember to drop its reply.
+    fn settle<T>(
+        &mut self,
+        id: u64,
+        method: &str,
+        result: Result<T, CodexClientError>,
+    ) -> Result<T, CodexClientError> {
+        match result {
+            Err(CodexClientError::Io(error)) if error.kind() == io::ErrorKind::TimedOut => {
+                self.abandoned.insert(id);
+                Err(CodexClientError::TimedOut(method.to_owned()))
+            }
+            other => other,
+        }
+    }
+
+    fn is_abandoned_reply(&mut self, id: &Value) -> bool {
+        id.as_u64().is_some_and(|id| self.abandoned.remove(&id))
     }
 
     /// Borrow the out-of-band response waiter map for async `turn/steer` delivery.
@@ -760,24 +878,107 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         &mut self,
         params: &CodexThreadResumeParams,
     ) -> Result<CodexThreadStartOutcome, CodexClientError> {
-        let request_params = params.to_params(true)?;
-        let result = match self.request("thread/resume", request_params) {
+        let outcome = self.open_without_turns("thread/resume", params, None)?;
+        if outcome.thread_id != params.thread_id {
+            return Err(invalid("thread/resume returned a different thread id"));
+        }
+        Ok(outcome)
+    }
+
+    /// Fork a thread (`thread/fork`) so the copy ends with `last_turn_id`.
+    pub fn thread_fork(
+        &mut self,
+        params: &CodexThreadResumeParams,
+        last_turn_id: &str,
+    ) -> Result<CodexThreadStartOutcome, CodexClientError> {
+        ensure_non_empty(last_turn_id, "last turn id")?;
+        self.open_without_turns("thread/fork", params, Some(last_turn_id))
+    }
+
+    fn open_without_turns(
+        &mut self,
+        method: &str,
+        params: &CodexThreadResumeParams,
+        last_turn_id: Option<&str>,
+    ) -> Result<CodexThreadStartOutcome, CodexClientError> {
+        let with_turn = |mut request: Value| {
+            if let Some(turn) = last_turn_id {
+                request["lastTurnId"] = json!(turn);
+            }
+            request
+        };
+        let result = match self.request(method, with_turn(params.to_params(true)?)) {
             Ok(result) => result,
             Err(CodexClientError::Rpc {
                 code: -32602,
                 ref message,
                 ..
             }) if params.exclude_turns && is_unknown_exclude_turns_error(message) => {
-                let legacy_params = params.to_params(false)?;
-                self.request("thread/resume", legacy_params)?
+                self.request(method, with_turn(params.to_params(false)?))?
             }
             Err(error) => return Err(error),
         };
-        let outcome = parse_thread_start_result(result)?;
-        if outcome.thread_id != params.thread_id {
-            return Err(invalid("thread/resume returned a different thread id"));
+        parse_thread_start_result(result)
+    }
+
+    /// Ids of the newest `count` turns, newest first, without their items.
+    pub fn recent_turn_ids(
+        &mut self,
+        thread_id: &str,
+        count: u64,
+    ) -> Result<Vec<String>, CodexClientError> {
+        ensure_non_empty(thread_id, "thread id")?;
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        let mut ids = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cursor = Value::Null;
+        while ids.len() < count {
+            let page = match self.request(
+                "thread/turns/list",
+                json!({
+                    "threadId": thread_id,
+                    "cursor": cursor,
+                    "limit": (count - ids.len()).min(100),
+                    "sortDirection": "desc",
+                    "itemsView": "notLoaded",
+                }),
+            ) {
+                Ok(page) => page,
+                // Servers older than pagination only read whole threads.
+                Err(CodexClientError::Rpc { code, .. })
+                    if code == METHOD_NOT_FOUND && cursor.is_null() =>
+                {
+                    let read = self.request(
+                        "thread/read",
+                        json!({"threadId": thread_id, "includeTurns": true}),
+                    )?;
+                    let turns = read["thread"]["turns"].as_array();
+                    for turn in turns.into_iter().flatten().rev().take(count) {
+                        ids.push(required_string_field(turn, "id", "thread/read turn")?);
+                    }
+                    return Ok(ids);
+                }
+                Err(error) => return Err(error),
+            };
+            let turns = page["data"]
+                .as_array()
+                .ok_or_else(|| invalid("thread/turns/list omitted the turn page"))?;
+            for turn in turns {
+                ids.push(required_string_field(turn, "id", "thread/turns/list turn")?);
+            }
+            match &page["nextCursor"] {
+                Value::Null => break,
+                Value::String(next) if seen.insert(next.clone()) => cursor = json!(next),
+                _ => return Err(invalid("thread/turns/list returned an invalid cursor")),
+            }
         }
-        Ok(outcome)
+        Ok(ids)
+    }
+
+    /// Stop receiving a thread's notifications (`thread/unsubscribe`).
+    pub fn thread_unsubscribe(&mut self, thread_id: &str) -> Result<(), CodexClientError> {
+        self.request("thread/unsubscribe", json!({"threadId": thread_id}))?;
+        Ok(())
     }
 
     /// Reload an idle thread with a new context window, restoring the previous
@@ -814,7 +1015,7 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         self.pending_notifications
             .extend(replay.into_iter().filter(|notification| {
                 let thread = match notification {
-                    CodexNotification::ThreadStarted { thread_id }
+                    CodexNotification::ThreadStarted { thread_id, .. }
                     | CodexNotification::TurnStarted { thread_id, .. }
                     | CodexNotification::AgentMessageDelta { thread_id, .. }
                     | CodexNotification::ItemStarted { thread_id, .. }
@@ -895,6 +1096,29 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         let request_params = params.to_params()?;
         let request_id = self.reserve_id()?;
         self.send_request(request_id, "turn/start", request_params)?;
+        self.arm("turn/start");
+        let outcome = self.follow_turn(
+            params,
+            request_id,
+            on_notification,
+            handler,
+            on_started,
+            can_retarget,
+        );
+        self.disarm();
+        self.settle(request_id, "turn/start", outcome)
+    }
+
+    /// Read until the turn `request_id` asked for completes.
+    fn follow_turn(
+        &mut self,
+        params: &CodexTurnStartParams,
+        request_id: u64,
+        on_notification: &mut dyn FnMut(&CodexNotification),
+        handler: &mut dyn CodexServerRequestHandler,
+        on_started: &mut dyn FnMut(&str),
+        can_retarget: &mut dyn FnMut(&str, &str) -> bool,
+    ) -> Result<CodexTurnOutcome, CodexClientError> {
         let mut expected_turn_id: Option<String> = None;
         let mut completion: Option<CodexTurn> = None;
         let mut notified_turn_id = None;
@@ -956,6 +1180,9 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                     {
                         continue;
                     } else if id.as_u64() != Some(request_id) {
+                        if self.is_abandoned_reply(&id) {
+                            continue;
+                        }
                         let oob_outcome = outcome.map_err(|e| e.to_string());
                         if crate::json_lines::try_deliver_oob_response(
                             &self.oob_waiters,
@@ -968,6 +1195,8 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                             "unexpected JSON-RPC response id {id}, expected {request_id}"
                         )));
                     } else {
+                        // The turn itself may run for as long as it needs.
+                        self.disarm();
                         let started = parse_turn_start_result(&outcome?)?;
                         if completion
                             .as_ref()
@@ -1095,11 +1324,13 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                     return parse_notification(&method, &params).map(Some);
                 }
                 CodexMessage::Response { id, outcome } => {
-                    if crate::json_lines::try_deliver_oob_response(
-                        &self.oob_waiters,
-                        &id,
-                        outcome.map_err(|error| error.to_string()),
-                    ) {
+                    if self.is_abandoned_reply(&id)
+                        || crate::json_lines::try_deliver_oob_response(
+                            &self.oob_waiters,
+                            &id,
+                            outcome.map_err(|error| error.to_string()),
+                        )
+                    {
                         continue;
                     }
                     return Err(invalid(format!(
@@ -1144,11 +1375,13 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                 on_notification(&parse_notification(&method, &params)?);
             }
             CodexMessage::Response { id, outcome } => {
-                if !crate::json_lines::try_deliver_oob_response(
-                    &self.oob_waiters,
-                    &id,
-                    outcome.map_err(|error| error.to_string()),
-                ) {
+                if !self.is_abandoned_reply(&id)
+                    && !crate::json_lines::try_deliver_oob_response(
+                        &self.oob_waiters,
+                        &id,
+                        outcome.map_err(|error| error.to_string()),
+                    )
+                {
                     return Err(invalid(format!("unexpected JSON-RPC response id {id}")));
                 }
             }
@@ -1159,6 +1392,13 @@ impl<R: Read, W: Write> CodexClient<R, W> {
     fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexClientError> {
         let id = self.reserve_id()?;
         self.send_request(id, method, params)?;
+        self.arm(method);
+        let response = self.await_response(id, method);
+        self.disarm();
+        self.settle(id, method, response)
+    }
+
+    fn await_response(&mut self, id: u64, method: &str) -> Result<Value, CodexClientError> {
         let mut handler = NoopServerRequestHandler;
         loop {
             let message = self.read_message()?;
@@ -1189,6 +1429,9 @@ impl<R: Read, W: Write> CodexClient<R, W> {
                     outcome,
                 } => {
                     if response_id.as_u64() != Some(id) {
+                        if self.is_abandoned_reply(&response_id) {
+                            continue;
+                        }
                         if crate::json_lines::try_deliver_oob_response(
                             &self.oob_waiters,
                             &response_id,
@@ -1273,26 +1516,9 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         params: Value,
         handler: &mut dyn CodexServerRequestHandler,
     ) -> Result<(), CodexClientError> {
-        match handler.handle_request(method, params) {
-            Ok(result) => self.send_message(&json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": result
-            })),
-            Err(error) => {
-                let mut payload = json!({
-                    "code": error.code,
-                    "message": error.message,
-                });
-                if let Some(data) = error.data {
-                    payload["data"] = data;
-                }
-                self.send_message(&json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": payload
-                }))
-            }
+        match handler.handle_or_defer(&id, method, params) {
+            Some(outcome) => self.send_message(&server_reply(id, outcome)),
+            None => Ok(()),
         }
     }
 }
@@ -1499,6 +1725,7 @@ fn parse_notification(method: &str, params: &Value) -> Result<CodexNotification,
             let thread = required_object(params, "thread", method)?;
             Ok(CodexNotification::ThreadStarted {
                 thread_id: required_string_field(thread, "id", "thread/started thread")?,
+                thread: thread.clone(),
             })
         }
         "turn/started" => {
@@ -1681,6 +1908,87 @@ pub fn serve_codex_transport() -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    /// An app-server that says nothing more once its script runs out: a read
+    /// under a deadline times out, as the host's pipe does.
+    #[derive(Default)]
+    struct Stalling {
+        /// `None` is a wait that outlives the deadline.
+        script: VecDeque<Option<Value>>,
+        deadline: Option<Instant>,
+        /// The deadline in force at each message handed out, in seconds.
+        allowed: Vec<Option<u64>>,
+    }
+
+    impl Read for Stalling {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            match self.script.pop_front() {
+                Some(Some(message)) => {
+                    let line = format!("{message}\n");
+                    assert!(line.len() <= out.len());
+                    out[..line.len()].copy_from_slice(line.as_bytes());
+                    self.allowed.push(self.deadline.map(|deadline| {
+                        deadline
+                            .duration_since(Instant::now())
+                            .as_secs_f64()
+                            .round() as u64
+                    }));
+                    Ok(line.len())
+                }
+                _ if self.deadline.is_some() => Err(io::ErrorKind::TimedOut.into()),
+                _ => Ok(0),
+            }
+        }
+    }
+
+    fn stalling(script: Vec<Option<Value>>) -> CodexClient<Stalling, Vec<u8>> {
+        let server = Stalling {
+            script: script.into(),
+            ..Stalling::default()
+        };
+        let mut client = CodexClient::new(server, Vec::new());
+        client.bound_requests(|server, deadline| std::mem::replace(&mut server.deadline, deadline));
+        client
+    }
+
+    #[test]
+    fn a_request_left_unanswered_times_out_and_its_late_reply_is_dropped() {
+        let mut client = stalling(vec![
+            None,
+            Some(json!({"id":1, "result":{}})),
+            Some(json!({"id":2, "result":{}})),
+        ]);
+        let error = client.thread_unsubscribe("t1").expect_err("no reply");
+        assert_eq!(
+            error.to_string(),
+            "Timed out waiting for Codex app-server response to thread/unsubscribe."
+        );
+        assert_eq!(client.reader_mut().deadline, None);
+        client.thread_unsubscribe("t1").expect("the next request");
+    }
+
+    #[test]
+    fn a_resume_is_given_longer_and_a_started_turn_has_no_limit() {
+        let mut client = stalling(vec![Some(json!({"id":1, "result":{}}))]);
+        client.request("thread/resume", json!({})).expect("resumed");
+        assert_eq!(client.reader_mut().allowed, [Some(120)]);
+
+        let turn = |status| json!({"threadId":"t1", "turn":{"id":"u1", "status":status}});
+        let mut client = stalling(vec![
+            Some(json!({"id":1, "result":{"turn":{"id":"u1", "status":"inProgress"}}})),
+            Some(json!({"method":"turn/completed", "params":turn("completed")})),
+        ]);
+        client
+            .turn_start(&CodexTurnStartParams::text("t1", "hello"), &mut |_| {})
+            .expect("completed");
+        assert_eq!(client.reader_mut().allowed, [Some(30), None]);
+
+        let mut client = stalling(vec![None]);
+        let error = client
+            .turn_start(&CodexTurnStartParams::text("t1", "hello"), &mut |_| {})
+            .expect_err("never started");
+        assert!(matches!(error, CodexClientError::TimedOut(method) if method == "turn/start"));
+    }
 
     fn scripted(lines: &[Value]) -> CodexClient<Cursor<Vec<u8>>, Vec<u8>> {
         let mut input = Vec::new();
@@ -2055,7 +2363,8 @@ mod tests {
         assert_eq!(
             seen[0],
             CodexNotification::ThreadStarted {
-                thread_id: "thread-1".to_owned()
+                thread_id: "thread-1".to_owned(),
+                thread: json!({"id":"thread-1"}),
             }
         );
         assert!(matches!(seen[1], CodexNotification::TurnCompleted { .. }));
@@ -2906,6 +3215,7 @@ mod tests {
             .pending_notifications
             .push_back(CodexNotification::ThreadStarted {
                 thread_id: "target".into(),
+                thread: json!({"id":"target"}),
             });
         let current = CodexThreadResumeParams::new("target");
         assert!(
@@ -2917,13 +3227,15 @@ mod tests {
         assert_eq!(
             client.next_notification().expect("existing"),
             Some(CodexNotification::ThreadStarted {
-                thread_id: "target".into()
+                thread_id: "target".into(),
+                thread: json!({"id":"target"}),
             })
         );
         assert_eq!(
             client.next_notification().expect("other"),
             Some(CodexNotification::ThreadStarted {
-                thread_id: "other".into()
+                thread_id: "other".into(),
+                thread: json!({"id":"other"}),
             })
         );
         let messages = written_messages(client.writer());

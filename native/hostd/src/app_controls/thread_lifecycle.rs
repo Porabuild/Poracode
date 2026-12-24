@@ -279,12 +279,14 @@ impl AppControlsMcpServer {
         {
             return Ok(json!({ "threadId": existing, "alreadyImported": true }));
         }
-        crate::http_v3::threads::import_session(&self.db, &request).map_err(|response| {
-            serde_json::from_slice::<Value>(&response.body)
-                .ok()
-                .and_then(|body| body["error"]["message"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| "The session could not be imported.".to_owned())
-        })?;
+        let supervisor = self.native_supervisor.as_ref().and_then(Weak::upgrade);
+        crate::http_v3::threads::import_session(&self.db, supervisor.as_deref(), &request)
+            .map_err(|response| {
+                serde_json::from_slice::<Value>(&response.body)
+                    .ok()
+                    .and_then(|body| body["error"]["message"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "The session could not be imported.".to_owned())
+            })?;
         self.publish_threads_changed(&[&id]);
         Ok(json!({ "threadId": id, "alreadyImported": false }))
     }

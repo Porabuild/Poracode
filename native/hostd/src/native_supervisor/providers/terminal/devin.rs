@@ -1,7 +1,7 @@
 use super::{
-    Composer, LaunchPrompt, Paste, SessionIds, SessionScope, SessionStore, StoredSession,
-    TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
-    status::StatusRule, status::approval, status::idle, status::working,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, Paste, SessionIds, SessionScope, SessionStore,
+    StoredSession, TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession,
+    TerminalStatus, WslMcp, status::StatusRule, status::approval, status::idle, status::working,
 };
 use regex::Regex;
 use serde_json::Value;
@@ -15,11 +15,14 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::None,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Argument(&["--"]),
     composer: Composer {
         ready: Some(ready),
@@ -70,7 +73,7 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
 }
 
 fn list(scope: &SessionScope) -> Result<Vec<StoredSession>, String> {
-    let data = if cfg!(windows) {
+    let data = if cfg!(windows) && !scope.wsl {
         scope.dir("APPDATA", "AppData/Roaming")
     } else {
         scope.dir("XDG_DATA_HOME", ".local/share")

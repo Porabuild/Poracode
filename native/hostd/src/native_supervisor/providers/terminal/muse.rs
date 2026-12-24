@@ -9,10 +9,10 @@ use serde_json::json;
 
 use super::attach::env_references;
 use super::{
-    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
-    TerminalAttach, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalStatus,
-    attach::TerminalAttachment, status::StatusRule, status::approval, status::idle, status::reply,
-    status::working,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, SessionScope, SessionStore,
+    StoredSession, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
+    TerminalSession, TerminalStatus, WslMcp, attach::TerminalAttachment, distro_command,
+    status::StatusRule, status::approval, status::idle, status::reply, status::working,
 };
 use crate::native_supervisor::binary_exec::{
     command_for_binary, resolve_binary, run_command_with_timeout,
@@ -28,11 +28,14 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: Some(executable),
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         rules: STATUS,
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Typed,
     composer: Composer {
         ready: Some(ready),
@@ -51,15 +54,6 @@ fn ready(output: &str) -> bool {
 /// Outside Windows the composer only submits the Kitty-protocol Enter.
 const ENTER: &str = if cfg!(windows) { "\r" } else { "\x1b[13;1u" };
 
-/// Models with a verified contributor (training-data) variant. The TUI cannot
-/// retry a rejected turn, so any other model stays Standard.
-const CONTRIBUTOR_MODELS: [&str; 4] = [
-    "muse-spark-1.3",
-    "muse-spark-1.2",
-    "muse-wonder-1.0",
-    "muse-wonder-full-1.0",
-];
-
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
     let opted_in = request.agent_settings["allowModelTraining"] == true;
@@ -68,7 +62,8 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
         .strip_suffix("-contributor")
         .filter(|_| model.starts_with("muse-"))
         .unwrap_or(model);
-    let contributor = opted_in && CONTRIBUTOR_MODELS.contains(&standard);
+    let contributor =
+        opted_in && poracode_supervisor::muse_client::MUSE_CONTRIBUTOR_MODELS.contains(&standard);
     // Without consent a saved contributor alias is downgraded.
     let model = if contributor { model } else { standard };
     if let TerminalSession::Resume(id) = request.session {
@@ -156,15 +151,27 @@ fn attach(launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
     if servers.is_empty() {
         return Ok(Default::default());
     }
-    let binary =
-        executable(resolve_binary(launch.command).unwrap_or_else(|| PathBuf::from(launch.command)));
-    let help = run_command_with_timeout(
-        command_for_binary(&binary, &["--help".to_owned()]),
-        Duration::from_secs(8),
-    )?;
-    let help = strip_ansi(&String::from_utf8_lossy(
-        &[help.stdout, help.stderr].concat(),
-    ));
+    let help = match launch.wsl {
+        // A distribution that cannot be asked must not stop the terminal.
+        Some(wsl) => distro_command(wsl, launch.command, &["--help"], &BTreeMap::new())
+            .and_then(|command| run_command_with_timeout(command, Duration::from_secs(10)))
+            .inspect_err(|error| eprintln!("Muse in WSL could not be asked for its help: {error}"))
+            .ok(),
+        None => {
+            let binary = executable(
+                resolve_binary(launch.command).unwrap_or_else(|| PathBuf::from(launch.command)),
+            );
+            Some(run_command_with_timeout(
+                command_for_binary(&binary, &["--help".to_owned()]),
+                Duration::from_secs(8),
+            )?)
+        }
+    };
+    let help = help.map_or_else(String::new, |help| {
+        strip_ansi(&String::from_utf8_lossy(
+            &[help.stdout, help.stderr].concat(),
+        ))
+    });
     if !help.contains("--config <KEY=VALUE>") {
         eprintln!("This Muse version takes no MCP servers at launch.");
         return Ok(Default::default());
@@ -300,8 +307,11 @@ mod tests {
                 users: &mut Vec::new(),
                 files: &mut Vec::new(),
                 command: cli.to_str().expect("path"),
+                cwd: ".",
+                env: &BTreeMap::new(),
                 config: &Value::Null,
                 hooks: None,
+                wsl: None,
             })
             .expect("MCP launch");
             assert_eq!(args.len(), expected, "{help}: {args:?}");

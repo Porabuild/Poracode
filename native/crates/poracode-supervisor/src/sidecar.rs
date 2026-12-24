@@ -29,10 +29,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Version of the request/event contract in this module; keep equal to the
-/// TypeScript `SIDECAR_PROTOCOL_VERSION`. Version 5 replaces the narrowed text,
-/// tool, request and warning events with `runtime_event` carrying any canonical
-/// `RuntimeEvent`, so neither side can read the other's version 4 stream.
-pub const SIDECAR_PROTOCOL_VERSION: u32 = 5;
+/// TypeScript `SIDECAR_PROTOCOL_VERSION`. Version 6 adds the provider's saved
+/// agent settings to `start_session`, `invoke_session_action`, the `thinking`
+/// and `workflows` prompt settings, and `session_status.slashCommands`; a
+/// version 5 sidecar would start the session with defaults and refuse or omit
+/// the rest.
+pub const SIDECAR_PROTOCOL_VERSION: u32 = 6;
 
 /// A validated WSL location for a provider launched inside a distribution.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -47,8 +49,10 @@ pub struct SidecarWslLocation {
 /// How long a running sidecar with no sessions may stay resident by default.
 pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 60_000;
 
-/// How many sessions one sidecar process serves by default.
-pub const DEFAULT_MAX_CONCURRENT_SESSIONS: usize = 8;
+/// How many sessions one sidecar process serves by default. Every open chat
+/// thread holds one, idle or not, so this only guards against a runaway and
+/// sits far above realistic use.
+pub const DEFAULT_MAX_CONCURRENT_SESSIONS: usize = 256;
 
 /// Residency limits for the on-demand Node sidecar.
 ///
@@ -134,6 +138,9 @@ pub enum SidecarRequest {
         /// Provider context size override for this session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_size: Option<String>,
+        /// The provider's saved settings as they apply to this machine.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_settings: Option<Value>,
     },
     /// Send a user prompt to an existing session.
     SendPrompt {
@@ -224,6 +231,17 @@ pub enum SidecarRequest {
         /// Previously captured provider revert anchor.
         anchor: Value,
     },
+    /// Run one of the provider's session actions.
+    InvokeSessionAction {
+        /// Host-assigned RPC correlation id echoed in `rpc_result`.
+        rpc_id: String,
+        /// Session that owns the action.
+        session_id: String,
+        /// Provider action id, as the provider advertised it.
+        action_id: String,
+        /// The advertised action's payload.
+        payload: Value,
+    },
     /// Ask the sidecar to exit after it settles its sessions.
     Shutdown,
 }
@@ -241,6 +259,7 @@ impl fmt::Debug for SidecarRequest {
             Self::Rollback { .. } => "Rollback",
             Self::CreateRevertAnchor { .. } => "CreateRevertAnchor",
             Self::RestoreRevertAnchor { .. } => "RestoreRevertAnchor",
+            Self::InvokeSessionAction { .. } => "InvokeSessionAction",
             Self::Shutdown => "Shutdown",
         };
         formatter.debug_tuple(kind).field(&"[redacted]").finish()
@@ -310,6 +329,9 @@ pub enum SidecarEvent {
         /// Vendor session id when discovered or refreshed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_session_id: Option<String>,
+        /// The session's own command inventory, present when it changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slash_commands: Option<Value>,
     },
     /// Correlated reply to an interactive or control RPC (`resolve_server_request`,
     /// `steer_turn`, `rollback`, `create_revert_anchor`, `restore_revert_anchor`).
@@ -820,6 +842,17 @@ mod tests {
             mcp_servers: Vec::new(),
             profile_env: None,
             context_size: None,
+            agent_settings: None,
+        }
+    }
+
+    #[test]
+    fn the_default_policy_leaves_room_for_many_chat_threads() {
+        let mut lifecycle = SidecarLifecycle::new(SidecarPolicy::default());
+        lifecycle.begin_start().expect("start");
+        lifecycle.mark_ready(0).expect("ready");
+        for _ in 0..64 {
+            lifecycle.begin_session().expect("session");
         }
     }
 
@@ -1543,6 +1576,7 @@ mod tests {
                 status: "working".into(),
                 attention: Some("needs-input".into()),
                 provider_session_id: Some("sdk-1".into()),
+                slash_commands: Some(json!([{ "id": "ship", "label": "ship" }])),
             },
             SidecarEvent::RpcResult {
                 rpc_id: "rpc-4".into(),

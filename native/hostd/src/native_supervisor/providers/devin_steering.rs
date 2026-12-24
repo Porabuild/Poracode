@@ -10,6 +10,7 @@ pub(super) const STEERING: SteeringProfile = SteeringProfile {
     },
     wire: SteeringWire::Prompt(|| json!({})),
     accepts_non_text: false,
+    replies_in_new_message: true,
 };
 
 /// The steering profile, when the agent's `initialize` result offers it.

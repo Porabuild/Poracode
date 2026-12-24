@@ -1,6 +1,13 @@
 //! Each provider's skill folders and how its prompt names a skill. Shared skill
 //! code asks this table and names no provider itself.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::native_supervisor::agent_cli::AgentTarget;
+
 /// How a skill is named in a prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Invocation {
@@ -42,6 +49,9 @@ pub(crate) struct SkillRoot {
     pub(crate) global_env: Option<(&'static str, &'static str)>,
     /// Where the provider installs skills of its own inside this folder.
     pub(crate) built_in: Option<BuiltInSkills>,
+    /// First provider version that follows a linked skill in this folder. An
+    /// older or unknown version receives copies.
+    pub(crate) links_from: Option<(u32, u32, u32)>,
 }
 
 pub(crate) struct BuiltInSkills {
@@ -60,9 +70,38 @@ pub(crate) struct SkillSupport {
     pub(crate) user_skills_first: bool,
     /// Folders the provider reads itself, in precedence order.
     pub(crate) roots: &'static [SkillRoot],
-    /// Folders Poracode copies its shared skills into, because the provider does
-    /// not read `.agents/skills`.
+    /// Folders Poracode links or copies its shared skills into, because the
+    /// provider does not read `.agents/skills`.
     pub(crate) projection_roots: &'static [SkillRoot],
+    /// The variable a `kind:profile` launch points at the profile's own home,
+    /// and that home. `None` when profiles share the provider's folders.
+    pub(crate) profile_home: Option<ProfileHomeVariable>,
+    /// Folders a profile does not read, by root id.
+    pub(crate) profile_excluded_roots: &'static [&'static str],
+    /// Lists the plugins the provider has enabled itself, whose skills stand in
+    /// for Poracode's. `None` when it has none that can.
+    pub(crate) native_plugins: Option<NativePluginSource>,
+}
+
+pub(crate) struct NativePluginSource {
+    /// Variables naming the account whose plugins to list; each holds a folder.
+    pub(crate) homes: &'static [&'static str],
+    pub(crate) list: fn(&AgentTarget, &BTreeMap<String, String>) -> Vec<NativePlugin>,
+}
+
+pub(crate) struct NativePlugin {
+    pub(crate) name: String,
+    /// The plugin's folder, as the provider's machine names it.
+    pub(crate) root: String,
+}
+
+pub(crate) type ProfileHomeVariable = fn(&ProfileHome<'_>) -> Option<(&'static str, String)>;
+
+/// A saved profile, as far as finding its home goes.
+pub(crate) struct ProfileHome<'a> {
+    pub(crate) data_root: &'a Path,
+    pub(crate) id: &'a str,
+    pub(crate) config: &'a Value,
 }
 
 impl SkillSupport {
@@ -74,6 +113,25 @@ impl SkillSupport {
             .map_or(self.kind, |root| root.label)
     }
 }
+
+const OPENCODE_ROOTS: &[SkillRoot] = &[
+    root(
+        "opencode",
+        "OpenCode",
+        Some(".config/opencode/skills"),
+        Some(".opencode/skills"),
+        Some(("OPENCODE_CONFIG_DIR", "skills")),
+    ),
+    root(
+        "opencode-skill",
+        "OpenCode",
+        Some(".config/opencode/skill"),
+        Some(".opencode/skill"),
+        Some(("OPENCODE_CONFIG_DIR", "skill")),
+    ),
+    AGENTS,
+    CLAUDE,
+];
 
 /// The support of a provider or provider profile (`name:profile`).
 pub(crate) fn skill_support(agent_kind: &str) -> Option<&'static SkillSupport> {
@@ -97,6 +155,7 @@ const fn root(
         project,
         global_env,
         built_in: None,
+        links_from: None,
     }
 }
 
@@ -112,6 +171,9 @@ const fn support(
         user_skills_first: false,
         roots,
         projection_roots: &[],
+        profile_home: None,
+        profile_excluded_roots: &[],
+        native_plugins: None,
     }
 }
 
@@ -122,13 +184,16 @@ const AGENTS: SkillRoot = root(
     Some(".agents/skills"),
     None,
 );
-const CLAUDE: SkillRoot = root(
-    "claude",
-    "Claude",
-    Some(".claude/skills"),
-    Some(".claude/skills"),
-    Some(("CLAUDE_CONFIG_DIR", "skills")),
-);
+const CLAUDE: SkillRoot = SkillRoot {
+    links_from: Some((2, 1, 203)),
+    ..root(
+        "claude",
+        "Claude",
+        Some(".claude/skills"),
+        Some(".claude/skills"),
+        Some(("CLAUDE_CONFIG_DIR", "skills")),
+    )
+};
 const CODEX: SkillRoot = SkillRoot {
     built_in: Some(BuiltInSkills {
         path: ".system",
@@ -150,14 +215,21 @@ const ANTIGRAVITY_GLOBAL: SkillRoot = root(
     None,
     None,
 );
-const FACTORY: SkillRoot = root(
-    "factory",
-    "Factory",
-    Some(".factory/skills"),
-    Some(".factory/skills"),
-    None,
-);
+const FACTORY: SkillRoot = SkillRoot {
+    links_from: Some((0, 56, 0)),
+    ..root(
+        "factory",
+        "Factory",
+        Some(".factory/skills"),
+        Some(".factory/skills"),
+        None,
+    )
+};
 
+use super::{
+    claude_account, codex_account, codex_plugins, devin_profile, gemini_account, grok_profile,
+    opencode_native_plugins,
+};
 use Invocation::{Dollar, Prompt, Skill, Slash};
 
 pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
@@ -183,9 +255,17 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
         plain_request_key: Some("user-invocable"),
         user_skills_first: true,
         projection_roots: &[CLAUDE],
+        profile_home: Some(claude_account::skill_home),
         ..support("claude", Slash, &[CLAUDE])
     },
-    support("codex", Dollar, &[AGENTS, CODEX]),
+    SkillSupport {
+        profile_home: Some(codex_account::skill_home),
+        native_plugins: Some(NativePluginSource {
+            homes: &["CODEX_HOME"],
+            list: codex_plugins::list,
+        }),
+        ..support("codex", Dollar, &[AGENTS, CODEX])
+    },
     support(
         "commandcode",
         Slash,
@@ -246,27 +326,30 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
             ),
         ],
     ),
-    support(
-        "devin",
-        Slash,
-        &[
-            root(
-                "devin",
-                "Devin",
-                Some(".config/devin/skills"),
-                Some(".devin/skills"),
-                Some(("XDG_CONFIG_HOME", "devin/skills")),
-            ),
-            root(
-                "cognition",
-                "Cognition",
-                Some(".config/cognition/skills"),
-                Some(".cognition/skills"),
-                Some(("XDG_CONFIG_HOME", "cognition/skills")),
-            ),
-            AGENTS,
-        ],
-    ),
+    SkillSupport {
+        profile_home: Some(devin_profile::skill_home),
+        ..support(
+            "devin",
+            Slash,
+            &[
+                root(
+                    "devin",
+                    "Devin",
+                    Some(".config/devin/skills"),
+                    Some(".devin/skills"),
+                    Some(("XDG_CONFIG_HOME", "devin/skills")),
+                ),
+                root(
+                    "cognition",
+                    "Cognition",
+                    Some(".config/cognition/skills"),
+                    Some(".cognition/skills"),
+                    Some(("XDG_CONFIG_HOME", "cognition/skills")),
+                ),
+                AGENTS,
+            ],
+        )
+    },
     SkillSupport {
         projection_roots: &[FACTORY],
         ..support(
@@ -292,35 +375,43 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
             AGENTS,
         ],
     ),
-    support(
-        "gemini",
-        Prompt,
-        &[
-            AGENTS,
-            root(
-                "gemini",
-                "Gemini",
-                Some(".gemini/skills"),
-                Some(".gemini/skills"),
-                Some(("GEMINI_CLI_HOME", ".gemini/skills")),
-            ),
-        ],
-    ),
-    support(
-        "grok",
-        Slash,
-        &[
-            root(
-                "grok",
-                "Grok",
-                Some(".grok/skills"),
-                Some(".grok/skills"),
-                Some(("GROK_HOME", "skills")),
-            ),
-            AGENTS,
-            CLAUDE,
-        ],
-    ),
+    SkillSupport {
+        profile_home: Some(gemini_account::skill_home),
+        ..support(
+            "gemini",
+            Prompt,
+            &[
+                AGENTS,
+                root(
+                    "gemini",
+                    "Gemini",
+                    Some(".gemini/skills"),
+                    Some(".gemini/skills"),
+                    Some(("GEMINI_CLI_HOME", ".gemini/skills")),
+                ),
+            ],
+        )
+    },
+    SkillSupport {
+        profile_home: Some(grok_profile::skill_home),
+        // A profile's launch switches the compatible folders off.
+        profile_excluded_roots: &["claude"],
+        ..support(
+            "grok",
+            Slash,
+            &[
+                root(
+                    "grok",
+                    "Grok",
+                    Some(".grok/skills"),
+                    Some(".grok/skills"),
+                    Some(("GROK_HOME", "skills")),
+                ),
+                AGENTS,
+                CLAUDE,
+            ],
+        )
+    },
     support(
         "kimi",
         Slash,
@@ -350,28 +441,13 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
             CODEX,
         ],
     ),
-    support(
-        "opencode",
-        Prompt,
-        &[
-            root(
-                "opencode",
-                "OpenCode",
-                Some(".config/opencode/skills"),
-                Some(".opencode/skills"),
-                Some(("OPENCODE_CONFIG_DIR", "skills")),
-            ),
-            root(
-                "opencode-skill",
-                "OpenCode",
-                Some(".config/opencode/skill"),
-                Some(".opencode/skill"),
-                Some(("OPENCODE_CONFIG_DIR", "skill")),
-            ),
-            AGENTS,
-            CLAUDE,
-        ],
-    ),
+    SkillSupport {
+        native_plugins: Some(NativePluginSource {
+            homes: &[],
+            list: opencode_native_plugins::list,
+        }),
+        ..support("opencode", Prompt, OPENCODE_ROOTS)
+    },
     support(
         "pi",
         Skill,

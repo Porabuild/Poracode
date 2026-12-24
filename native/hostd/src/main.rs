@@ -9,13 +9,20 @@
 //! is released last. The same value bounds the whole shutdown: past it,
 //! queued writes are saved and the process exits with status 1.
 
+/// Standard error plus the host's log file, as in the library crate.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        poracode_hostd::diagnostics::report(format_args!($($arg)*))
+    };
+}
+
 mod execd_recovery;
 
 use poracode_hostd::socket::PrivateClone as _;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
@@ -39,8 +46,9 @@ use poracode_hostd::desktop_ipc::{
     BrowserEventSink, DesktopHostRouter, DesktopRouterOptions, bind_desktop_tcp_listener,
 };
 use poracode_hostd::desktop_remote_access::{
-    DesktopHttpRuntimeDeps, DesktopRemoteAccessController,
+    DesktopHttpRuntimeDeps, DesktopRemoteAccessController, PairingLinks,
 };
+use poracode_hostd::diagnostics::{self, LOG_LEVEL_ENV, Level, LogSettings};
 use poracode_hostd::durable::{DurableConfig, DurableServices, HostBuildIdentity};
 use poracode_hostd::events::EventBus;
 use poracode_hostd::framed_ipc::{
@@ -68,6 +76,7 @@ use poracode_hostd::shutdown::{ShutdownSignal, enforce_exit_deadline};
 use poracode_hostd::static_web::StaticWeb;
 use poracode_hostd::supervisor_bridge::{SupervisorBridgeAddress, SupervisorBridgeClient};
 use poracode_hostd::supervisor_core::{ProviderRuntimeDispatcher, SupervisorSessionRegistry};
+use poracode_hostd::web_app_launch;
 use serde_json::{Value, json};
 
 /// Environment fallback for the framed IPC shared session token.
@@ -172,196 +181,20 @@ fn install_signal_handlers() -> Result<(), String> {
     Ok(())
 }
 
-/// `<root>/logs/host.log`, the line-oriented owner diagnostics file
-/// `poracode-cli logs` tails.
-const HOST_LOG_RELATIVE_PATH: &str = "logs/host.log";
-/// Cap on `host.log`; an oversized file is truncated before the next append
-/// so a long-lived owner cannot grow it without bound.
-const HOST_LOG_MAX_BYTES: u64 = 1024 * 1024;
 /// Cap on the `--acp-manifests` document read; provider manifests are small
 /// arrays, so anything past this is refused instead of buffered.
 const ACP_MANIFESTS_MAX_BYTES: u64 = 1024 * 1024;
 
-/// Best-effort append-only writer for `<root>/logs/host.log`.
-///
-/// Logging is diagnostic, never load-bearing: a root that cannot be written
-/// (read-only fixtures, a permission-restricted profile) leaves the owner
-/// serving with logging disabled instead of failing startup.
-struct HostLog {
-    file: Option<std::fs::File>,
-}
-
-impl HostLog {
-    /// Create `<root>/logs/` and open `host.log` for append.
-    fn open(root: &std::path::Path) -> Self {
-        HostLog {
-            file: Self::open_file(&root.join(HOST_LOG_RELATIVE_PATH)).ok(),
-        }
+/// The log settings for this launch: the flag, else the environment.
+fn log_settings(level: Option<Level>, mut settings: LogSettings) -> LogSettings {
+    if let Some(level) = level.or_else(|| {
+        std::env::var(LOG_LEVEL_ENV)
+            .ok()
+            .and_then(|raw| raw.parse().ok())
+    }) {
+        settings.level = level;
     }
-
-    fn open_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-        use std::io::{Error, ErrorKind, Seek, SeekFrom};
-
-        let parent = path
-            .parent()
-            .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
-        match std::fs::create_dir(parent) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        #[cfg(unix)]
-        let file = {
-            use std::ffi::CString;
-            use std::os::unix::{
-                ffi::OsStrExt,
-                fs::OpenOptionsExt,
-                io::{AsRawFd, FromRawFd},
-            };
-
-            let directory = std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-                .open(parent)?;
-            let name = path
-                .file_name()
-                .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
-            let name =
-                CString::new(name.as_bytes()).map_err(|_| Error::from(ErrorKind::InvalidInput))?;
-            // SAFETY: the directory and NUL-terminated name remain live during openat.
-            let fd = unsafe {
-                libc::openat(
-                    directory.as_raw_fd(),
-                    name.as_ptr(),
-                    libc::O_WRONLY
-                        | libc::O_APPEND
-                        | libc::O_CREAT
-                        | libc::O_NOFOLLOW
-                        | libc::O_NONBLOCK
-                        | libc::O_CLOEXEC,
-                    0o600,
-                )
-            };
-            if fd < 0 {
-                return Err(Error::last_os_error());
-            }
-            // SAFETY: openat returned a new owned descriptor.
-            unsafe { std::fs::File::from_raw_fd(fd) }
-        };
-        #[cfg(windows)]
-        let file = {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows::Win32::Storage::FileSystem::{
-                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-                FILE_SHARE_WRITE,
-            };
-
-            let directory = std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
-                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
-                .open(parent)?;
-            let metadata = directory.metadata()?;
-            use std::os::windows::fs::MetadataExt;
-            use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-            if !metadata.is_dir()
-                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-            {
-                return Err(Error::from(ErrorKind::PermissionDenied));
-            }
-            std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-                .open(path)?
-        };
-        #[cfg(not(any(unix, windows)))]
-        let file: std::fs::File = return Err(Error::from(ErrorKind::Unsupported));
-        let metadata = file.metadata()?;
-        if !metadata.is_file() {
-            return Err(Error::from(ErrorKind::PermissionDenied));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if metadata.nlink() != 1 {
-                return Err(Error::from(ErrorKind::PermissionDenied));
-            }
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            use windows::Win32::{
-                Foundation::HANDLE,
-                Storage::FileSystem::{
-                    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
-                    GetFileInformationByHandle,
-                },
-            };
-            let mut info = BY_HANDLE_FILE_INFORMATION::default();
-            // SAFETY: file owns the live handle and info is writable.
-            unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
-                .map_err(Error::other)?;
-            if info.nNumberOfLinks != 1
-                || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-            {
-                return Err(Error::from(ErrorKind::PermissionDenied));
-            }
-        }
-        let mut file = file;
-        if metadata.len() > HOST_LOG_MAX_BYTES {
-            file.set_len(0)?;
-        }
-        file.seek(SeekFrom::End(0))?;
-        Ok(file)
-    }
-
-    /// Append one timestamped line and flush it. A failed write disables
-    /// logging for the rest of the process.
-    fn write(&mut self, message: &str) {
-        let Some(file) = self.file.as_mut() else {
-            return;
-        };
-        let line = format!("{} [poracode-hostd] {message}\n", utc_timestamp_now());
-        if file.write_all(line.as_bytes()).is_err() || file.flush().is_err() {
-            self.file = None;
-        }
-    }
-}
-
-/// ISO-8601 UTC log timestamp with millisecond precision.
-fn utc_timestamp_now() -> String {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0);
-    let seconds = millis / 1000;
-    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);
-    let seconds_of_day = seconds % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        seconds_of_day / 3600,
-        (seconds_of_day % 3600) / 60,
-        seconds_of_day % 60,
-        millis % 1000
-    )
-}
-
-/// Civil `(year, month, day)` for a day count since 1970-01-01 (Howard
-/// Hinnant's `civil_from_days`).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if month <= 2 { year + 1 } else { year }, month, day)
+    settings
 }
 
 struct ServeOptions {
@@ -392,6 +225,9 @@ struct ServeOptions {
     relay_server_id: Option<String>,
     relay_secret: Option<String>,
     relay_origin_secret: Option<String>,
+    trusted_proxies: Option<String>,
+    log_level: Option<Level>,
+    log: LogSettings,
     desktop_ipc: bool,
     desktop_fd3: bool,
     delegated_owner: bool,
@@ -464,6 +300,9 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
         relay_server_id: None,
         relay_secret: None,
         relay_origin_secret: None,
+        trusted_proxies: None,
+        log_level: None,
+        log: LogSettings::default(),
         desktop_ipc: false,
         desktop_fd3: false,
         delegated_owner: false,
@@ -590,6 +429,28 @@ fn parse_serve_args(args: &[String]) -> Result<ServeOptions, String> {
                     .parse()
                     .map_err(|_| format!("--port must be a port number, got {value}"))?;
                 options.port_explicit = true;
+            }
+            "--log-level" => {
+                let value = flag_value(args, &mut index, inline, "--log-level")?;
+                options.log_level = Some(value.parse().map_err(|()| {
+                    format!("--log-level must be debug, info, warn or error, got {value}")
+                })?);
+            }
+            "--log-max-bytes" => {
+                let value = flag_value(args, &mut index, inline, "--log-max-bytes")?;
+                options.log.max_bytes = value
+                    .parse()
+                    .map_err(|_| format!("--log-max-bytes must be bytes, got {value}"))?;
+            }
+            "--log-max-files" => {
+                let value = flag_value(args, &mut index, inline, "--log-max-files")?;
+                options.log.max_files = value
+                    .parse()
+                    .map_err(|_| format!("--log-max-files must be a count, got {value}"))?;
+            }
+            "--trusted-proxies" => {
+                options.trusted_proxies =
+                    Some(flag_value(args, &mut index, inline, "--trusted-proxies")?);
             }
             "--shutdown-drain-ms" => {
                 let value = flag_value(args, &mut index, inline, "--shutdown-drain-ms")?;
@@ -1089,7 +950,10 @@ impl Drop for RelayAttachment {
 /// Timeouts for the loopback hop; they also bound relay shutdown while the
 /// pump is inside a handler.
 const RELAY_FORWARD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const RELAY_FORWARD_IO_TIMEOUT: Duration = Duration::from_secs(30);
+const RELAY_FORWARD_IO_TIMEOUT: Duration = Duration::from_secs(60);
+/// Removing threads stops their providers and can delete worktrees. Mirrored by
+/// the relay server.
+const RELAY_THREAD_REMOVAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Upper bound for one proxied response body. The relay control frame budget
 /// is 128 MiB; staying below it keeps a single response from exhausting the
 /// host while the relay could not carry it anyway.
@@ -1241,7 +1105,7 @@ fn forward_http_request(
     let target = relay_forward_target(local_addr);
     let mut stream = TcpStream::connect_timeout(&target, RELAY_FORWARD_CONNECT_TIMEOUT)?;
     stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+    stream.set_read_timeout(Some(relay_forward_timeout(&request)))?;
     stream.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     if let Some(control) = control {
         control.register_socket(stream.try_clone_private()?)?;
@@ -1251,6 +1115,34 @@ fn forward_http_request(
         return exchange_relay_request(&mut secure, target, &mut request, hop);
     }
     exchange_relay_request(&mut stream, target, &mut request, hop)
+}
+
+/// How long the loopback hop may wait on the host for a relayed request.
+fn relay_forward_timeout(request: &RelayRequest) -> Duration {
+    let target = request.path.split('?').next().unwrap_or_default();
+    let path = match poracode_hostd::environment_proxy::parse_proxy_target(target) {
+        Ok(Some(proxied)) => proxied.raw_child_path,
+        Ok(None) => target.to_owned(),
+        Err(_) => return RELAY_FORWARD_IO_TIMEOUT,
+    };
+    let removes = request.forward.is_none()
+        && request.method == "POST"
+        && request.body.len() <= 1024 * 1024
+        && path
+            .strip_prefix("/api/threads/")
+            .and_then(|rest| rest.strip_suffix("/command"))
+            .is_some_and(|thread| !thread.is_empty() && !thread.contains('/'))
+        && serde_json::from_slice::<Value>(&request.body).is_ok_and(|command| {
+            matches!(
+                command["kind"].as_str(),
+                Some("archive" | "delete" | "delete-worktree-group" | "remove-threads")
+            )
+        });
+    if removes {
+        RELAY_THREAD_REMOVAL_TIMEOUT
+    } else {
+        RELAY_FORWARD_IO_TIMEOUT
+    }
 }
 
 fn relay_visitor(client: Option<&str>) -> &str {
@@ -1360,7 +1252,7 @@ fn forward_http_stream_request(
     let target = relay_forward_target(local_addr);
     let socket = TcpStream::connect_timeout(&target, RELAY_FORWARD_CONNECT_TIMEOUT)?;
     socket.set_nodelay(true)?;
-    socket.set_read_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
+    socket.set_read_timeout(Some(relay_forward_timeout(&request)))?;
     socket.set_write_timeout(Some(RELAY_FORWARD_IO_TIMEOUT))?;
     output.register_socket(socket.try_clone_private()?)?;
     if let Some(pin) = local_tls {
@@ -2069,6 +1961,17 @@ fn build_scrollback_with_execd_acks(
     }
 }
 
+/// What the host around the app tools has: the data root its device leases and
+/// identity are kept in, its client sessions, and the desktop, if any.
+struct AppControlsHost<'a> {
+    root: &'a Path,
+    auth: &'a Arc<AuthStore>,
+    desktop: Option<(
+        &'a Arc<NativeRequestManager>,
+        &'a Arc<EmbeddedServiceSupport>,
+    )>,
+}
+
 fn build_app_controls(
     native: &Arc<NativeSupervisor>,
     db: &Arc<EmbeddedDb>,
@@ -2076,7 +1979,7 @@ fn build_app_controls(
     settings: &Arc<SettingsAuthority>,
     app_version: &str,
     durable: &Arc<DurableServices>,
-    desktop: Option<(&Arc<NativeRequestManager>, &Arc<EmbeddedServiceSupport>)>,
+    host: AppControlsHost<'_>,
 ) -> Arc<poracode_hostd::app_controls::AppControlsMcpServer> {
     let token = format!(
         "{}{}",
@@ -2092,8 +1995,9 @@ fn build_app_controls(
         None,
     )
     .with_native_supervisor(Arc::clone(native))
-    .with_durable(durable);
-    Arc::new(match desktop {
+    .with_durable(durable)
+    .with_host_root(host.root.to_path_buf(), Arc::clone(host.auth));
+    Arc::new(match host.desktop {
         Some((requests, support)) => server.with_desktop(requests, support),
         None => server,
     })
@@ -2113,6 +2017,7 @@ fn build_native_supervisor(
 ) -> Arc<NativeSupervisor> {
     let mut sidecar_cfg =
         SidecarHostConfig::new().with_electron_run_as_node(options.electron_run_as_node);
+    sidecar_cfg.app_version.clone_from(&options.build_version);
     if let Some(exec) = &options.supervisor_executable {
         sidecar_cfg = sidecar_cfg.with_node_executable(exec);
     }
@@ -2123,7 +2028,7 @@ fn build_native_supervisor(
     } else if let Some(entry) = &options.supervisor_entry {
         sidecar_cfg = sidecar_cfg.with_script_path(entry);
     }
-    Arc::new(NativeSupervisor::with_components_full(
+    let supervisor = Arc::new(NativeSupervisor::with_components_full(
         root.to_path_buf(),
         Arc::clone(db),
         Arc::clone(events),
@@ -2133,7 +2038,10 @@ fn build_native_supervisor(
         dispatcher.map(Arc::clone),
         Some(sidecar_cfg),
         Some(Arc::clone(settings)),
-    ))
+    ));
+    supervisor.use_user_worktree_folder();
+    supervisor.repair_user_hooks(root);
+    supervisor
 }
 
 fn resolve_serve_tls_config(
@@ -2229,23 +2137,6 @@ fn bind_serve_listener(
         .map_err(|e| e.to_string())
 }
 
-fn open_url_in_browser(url: &str) {
-    #[cfg(windows)]
-    {
-        let _ = poracode_hostd::native_supervisor::binary_exec::hidden_command("cmd")
-            .args(["/c", "start", "", url])
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-    }
-}
-
 fn parse_ssh_pair_args(rest: &[String]) -> Option<(String, Option<String>)> {
     let mut root: Option<String> = None;
     let mut scope: Option<String> = None;
@@ -2336,6 +2227,13 @@ fn upgrade_configuration(options: &ServeOptions) -> Option<String> {
     )
 }
 
+/// A database from elsewhere cannot say which of this root's folders are in use.
+fn manage_attachments(db: &EmbeddedDb, root: &Path, database: &Path) {
+    if database == root.join("state.sqlite") {
+        db.manage_attachments(root.join("attachments"));
+    }
+}
+
 fn run_serve(options: ServeOptions) -> Result<(), String> {
     let root = options
         .root
@@ -2382,8 +2280,8 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
 
     // Only the admitted owner may write diagnostics in this root.
-    let mut host_log = HostLog::open(&root);
-    host_log.write(&format!(
+    diagnostics::install(&root, log_settings(options.log_level, options.log));
+    diagnostics::info(&format!(
         "starting root={} host={} port={}",
         root.display(),
         options.host,
@@ -2459,6 +2357,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         }
     };
     db.use_settings(Arc::clone(&settings));
+    manage_attachments(&db, &root, &database_path);
     let tls = match resolve_serve_tls_config(&root, &settings, &options) {
         Ok(tls) => tls,
         Err(error) => {
@@ -2545,7 +2444,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
 
     let managed_ssh = Arc::new(poracode_hostd::managed_ssh::ManagedSshService::new());
     if let Err(error) = poracode_hostd::standalone_ssh::configure(&managed_ssh, &root) {
-        host_log.write(&format!("SSH environment configuration failed: {error}"));
+        eprintln!("SSH environment configuration failed: {error}");
     }
     let mut state = ServerState::new(lease.generation().to_owned(), supervisor.infos_json())
         .with_relay_binding(relay_binding)
@@ -2631,7 +2530,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             if let Err(err) =
                 computer_use.configure_and_start(cu_config, locked_enabled, dim_display)
             {
-                host_log.write(&format!("computer-use start failed: {err}"));
+                eprintln!("computer-use start failed: {err}");
             }
         }
         Some(native)
@@ -2711,7 +2610,11 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             &settings,
             &app_controls_version,
             &durable,
-            None,
+            AppControlsHost {
+                root: &root,
+                auth: &auth,
+                desktop: None,
+            },
         ));
     }
     let has_supervisor_bridge = supervisor_attachment.is_some();
@@ -2789,6 +2692,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         lease.release();
         return Err(format!("failed to start background services: {error}"));
     }
+    durable.prewarm_git_read();
     let server = match bind_serve_listener(&root, &options, state, tls_config) {
         Ok(server) => server,
         Err(error) => {
@@ -2810,12 +2714,18 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             return Err(format!("failed to read bound address: {error}"));
         }
     };
+    if let Some(proxies) = &options.trusted_proxies {
+        server.trust_proxies(proxies);
+    }
     if options.server_banner {
         let _ = poracode_hostd::remote_profile::remember_port(&root, &options.host, addr.port());
     }
     let http_scheme = if tls_enabled { "https" } else { "http" };
     let ws_scheme = if tls_enabled { "wss" } else { "ws" };
     durable.set_control_ready(Some(format!("{http_scheme}://{addr}")));
+    let pairing_links =
+        PairingLinks::for_listener(&options.host, addr, tls.as_ref().map(|tls| tls.1.as_str()));
+    durable.set_pairing_links(pairing_links.clone());
 
     let custody = lease.custody();
     let mut framed_ipc = None;
@@ -2887,7 +2797,12 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             server.relay_hop().to_owned(),
             server.forwards(),
         ) {
-            Ok(attachment) => Some(attachment),
+            Ok(attachment) => {
+                if let Some(public_url) = attachment.ready["publicUrl"].as_str() {
+                    server.trust_relay_origin(public_url);
+                }
+                Some(attachment)
+            }
             Err(error) => {
                 if let Some(listener) = framed_ipc.as_mut() {
                     listener.shutdown();
@@ -2994,7 +2909,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         Arc::clone(&events),
     )?;
     // Consumers may tail the log as soon as stdout announces readiness.
-    host_log.write(&format!(
+    diagnostics::info(&format!(
         "ready {http_scheme}://{addr} ownerGeneration={} schemaVersion={}",
         lease.generation(),
         db.schema_version()
@@ -3006,15 +2921,9 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     }
     let _ = std::io::stdout().flush();
     if options.open {
-        let mut open_addr = addr;
-        if addr.ip().is_unspecified() {
-            open_addr.set_ip(if addr.is_ipv6() {
-                std::net::Ipv6Addr::LOCALHOST.into()
-            } else {
-                std::net::Ipv4Addr::LOCALHOST.into()
-            });
-        }
-        open_url_in_browser(&format!("{http_scheme}://{open_addr}"));
+        // Off this thread: the opener is only confirmed once requests are served.
+        let auth = Arc::clone(&auth);
+        std::thread::spawn(move || web_app_launch::open_signed_in(&auth, &pairing_links));
     }
 
     server.serve_with_signal(SHUTDOWN_SIGNAL.flag(), &SHUTDOWN_SIGNAL);
@@ -3036,7 +2945,7 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     // The owner lease is released last: after the fence, no new owner can
     // take the root while data access was still being torn down.
     lease.release();
-    host_log.write("shutdown");
+    diagnostics::info("shutdown");
     drained
 }
 
@@ -3713,8 +3622,8 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         custody_holder.release();
         return Err(format!("host root manifest refused: {error}"));
     }
-    let mut host_log = HostLog::open(&root);
-    host_log.write(&format!(
+    diagnostics::install(&root, log_settings(None, LogSettings::default()));
+    diagnostics::info(&format!(
         "starting desktop-ipc root={} delegated={}",
         root.display(),
         options.delegated_owner
@@ -3745,6 +3654,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         }
     };
     db.use_settings(Arc::clone(&settings));
+    manage_attachments(&db, &root, &database_path);
     let events = Arc::new(EventBus::new());
     if let Err(error) = db.ensure_home_project(&events) {
         eprintln!("poracode-hostd: could not create the Home project: {error}");
@@ -3863,7 +3773,11 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &settings,
         &app_version,
         &durable,
-        Some((&native_requests, &support)),
+        AppControlsHost {
+            root: &root,
+            auth: &auth,
+            desktop: Some((&native_requests, &support)),
+        },
     );
     native_supervisor.set_app_controls(build_app_controls(
         &native_supervisor,
@@ -3872,7 +3786,11 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         &settings,
         &app_version,
         &durable,
-        Some((&native_requests, &support)),
+        AppControlsHost {
+            root: &root,
+            auth: &auth,
+            desktop: Some((&native_requests, &support)),
+        },
     ));
     let hook_secret_env = non_empty_env(HOOK_SECRET_ENV);
     let (hook_secret, _) = resolve_hook_secret(
@@ -3913,6 +3831,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         computer_use: Some(Arc::clone(&computer_use)),
     }));
 
+    remote_access.watch_pairing();
     let http_addr = match remote_access.start_initial() {
         Ok(addr) => addr,
         Err(err) => {
@@ -3983,6 +3902,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         )
         .with_managed_ssh(Arc::clone(&managed_ssh))
         .with_computer_use(Arc::clone(&computer_use))
+        .with_memory_hook(Arc::clone(&durable) as _)
         .with_event_bridge()
         .with_browser_sink(Arc::new(EventBusBrowserSink(Arc::clone(&events))))
         .with_on_initialize(Arc::new(move |init| {
@@ -4037,7 +3957,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         SHUTDOWN_SIGNAL.wait();
         shutdown_bridge.store(true, Ordering::SeqCst);
     });
-    let mut push_coordinator = poracode_hostd::push_coordinator::PushCoordinator::new(
+    let mut push_coordinator = poracode_hostd::push_coordinator::PushCoordinator::for_desktop(
         root.clone(),
         Arc::clone(&db),
         Some(Arc::clone(&settings)),
@@ -4118,7 +4038,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
     auth.flush_audit();
     db.clean_shutdown();
     custody_holder.release();
-    host_log.write("desktop-ipc shutdown");
+    diagnostics::info("desktop-ipc shutdown");
     result.and(drained)
 }
 

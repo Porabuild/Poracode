@@ -1,4 +1,10 @@
+use super::super::detection::status_cache::write_status_cache_atomic;
 use super::super::providers::account_support::credential_support;
+#[cfg(windows)]
+use super::wsl_detection::is_wsl_provider_path;
+use super::wsl_detection::{
+    WslAgent, needs_probe, probe_distro, probe_installed_with, probe_wsl_distro_batch, wsl_agents,
+};
 use super::*;
 
 #[test]
@@ -87,7 +93,7 @@ fn grok_startup_does_not_authenticate_but_refresh_can() {
         ]),
         ..ConfiguredAgentInstance::default()
     };
-    let env = super::super::providers::grok::profile_env(dir.path(), &instance.id, None, false)
+    let env = super::super::providers::grok_profile::probe_env(dir.path(), &instance.id)
         .expect("profile");
     let home = Path::new(&env["GROK_HOME"]);
     assert!(home.starts_with(&root));
@@ -320,7 +326,8 @@ fn disabled_status_uses_static_model_catalogs() {
 }
 use crate::native_supervisor::usage::USAGE_CACHE_VERSION;
 use base64::Engine as _;
-use std::io::Cursor;
+use std::io::Write;
+use std::sync::mpsc;
 
 fn test_service() -> (tempfile::TempDir, DetectionUsageService) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -332,6 +339,21 @@ fn test_service_in(path: &Path) -> DetectionUsageService {
     let db = Arc::new(EmbeddedDb::open(&path.join("state.sqlite")).expect("open db"));
     let events = Arc::new(EventBus::new());
     DetectionUsageService::new(path.to_path_buf(), db, events).with_search_path_override(Vec::new())
+}
+
+/// Keeps `getAgentStatuses` from starting a sweep under the test.
+fn mark_discovery_started(svc: &DetectionUsageService, distros: &[&str]) {
+    let mut startup = svc.startup_state.lock().unwrap();
+    startup.native_started = true;
+    startup
+        .wsl_distros
+        .extend(distros.iter().map(|distro| (*distro).to_owned()));
+}
+
+/// Recording is only accepted with a helper that has the model.
+fn use_mock_hex(svc: &DetectionUsageService) {
+    let (url, _) = crate::native_supervisor::hex_voice::lifecycle::tests::mock_hex(None);
+    svc.hex_voice.use_mock_daemon(&url);
 }
 
 #[test]
@@ -428,28 +450,6 @@ fn usage_scanner_reads_cached_snapshots() {
 }
 
 #[test]
-fn lsp_content_length_json_rpc_framing_roundtrip() {
-    let msg1 = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
-    let msg2 = json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "uri": "file:///a.rs" } });
-
-    let mut wire = encode_lsp_frame(&msg1).expect("encode 1");
-    wire.extend_from_slice(&encode_lsp_frame(&msg2).expect("encode 2"));
-
-    let mut reader = BufReader::new(Cursor::new(wire));
-    let decoded1 = read_lsp_frame(&mut reader)
-        .expect("read 1")
-        .expect("some 1");
-    let decoded2 = read_lsp_frame(&mut reader)
-        .expect("read 2")
-        .expect("some 2");
-    let eof = read_lsp_frame(&mut reader).expect("read eof");
-
-    assert_eq!(decoded1, msg1);
-    assert_eq!(decoded2, msg2);
-    assert!(eof.is_none());
-}
-
-#[test]
 fn acp_registry_reads_cached_manifest_when_offline() {
     let (dir, mut svc) = test_service();
     svc.acp_registry_url = "http://127.0.0.1:1/offline-registry.json".to_owned();
@@ -494,6 +494,46 @@ fn acp_registry_reads_cached_manifest_when_offline() {
 }
 
 #[test]
+fn listing_the_registry_brings_installed_agents_up_to_its_version() {
+    let newer = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let serve_newer = Arc::clone(&newer);
+    let (url, _) = crate::native_supervisor::usage::collectors::test_server::server(move |_| {
+        if serve_newer.load(std::sync::atomic::Ordering::Acquire) {
+            (
+                200,
+                r#"{"agents":[{"id":"demo-acp","name":"Demo ACP","version":"0.6.0",
+                    "distribution":{"npx":{"package":"@demo/acp@0.6.0"}}}]}"#,
+            )
+        } else {
+            (
+                200,
+                r#"{"agents":[{"id":"demo-acp","name":"Demo ACP","version":"0.5.0",
+                    "distribution":{"npx":{"package":"@demo/acp@0.5.0"}}}]}"#,
+            )
+        }
+    });
+    let (_dir, mut svc) = test_service();
+    svc.acp_registry_url = url;
+    svc.acp_skip_warm_probe = true;
+    svc.dispatch("installAcpRegistryAgent", &json!({ "agentId": "demo-acp" }))
+        .expect("install");
+
+    newer.store(true, std::sync::atomic::Ordering::Release);
+    svc.dispatch("listAcpRegistry", &json!({})).expect("list");
+
+    let (settings, _) = crate::settings_authority::read_compat_shared_object(None, Some(&svc.db))
+        .expect("settings");
+    assert_eq!(
+        settings["acpRegistryInstalledAgents"]["demo-acp"]["installations"]["native"]["version"],
+        "0.6.0"
+    );
+    assert_eq!(
+        settings["agentInstances"]["demo-acp"]["config"]["args"],
+        json!(["-y", "@demo/acp@0.6.0"])
+    );
+}
+
+#[test]
 fn hook_plugins_are_not_offered_and_never_claim_an_installation() {
     let (dir, svc) = test_service();
     let params = json!({ "agentKind": "codex", "env": { "kind": "native" } });
@@ -507,6 +547,57 @@ fn hook_plugins_are_not_offered_and_never_claim_an_installation() {
         .expect("statuses");
     assert_eq!(statuses[0]["supported"], json!(false));
     assert_eq!(statuses[0]["installed"], json!(false));
+}
+
+#[test]
+fn hook_plugin_commands_edit_the_home_and_answer_with_the_status() {
+    let (dir, mut svc) = test_service();
+    let resources = dir.path().join("resources");
+    let helpers = resources.join("wsl-helpers");
+    let binary = helpers
+        .join("hook")
+        .join(crate::native_supervisor::mcp::mcp_relay_target_triple())
+        .join(if cfg!(windows) {
+            "poracode-hook.exe"
+        } else {
+            "poracode-hook"
+        });
+    for (path, text) in [
+        (binary, "forwarder"),
+        (resources.join("agent-plugins/grok/hook-spec.json"), "{}"),
+        (
+            resources.join("agent-plugins/grok/plugin.json"),
+            r#"{"version":"9.0.0"}"#,
+        ),
+    ] {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("layout");
+        std::fs::write(path, text).expect("packaged file");
+    }
+    let home = dir.path().join("home");
+    svc.helpers_dir = Some(helpers);
+    svc.hook_home = Some(home.clone());
+    let params = json!({ "agentKind": "grok", "env": { "kind": "native" } });
+    let file = home.join(".grok/hooks/poracode-status.json");
+
+    let installed = svc
+        .dispatch("installAgentHookPlugin", &params)
+        .expect("install");
+    assert_eq!(installed["status"]["installed"], json!(true), "{installed}");
+    assert_eq!(installed["status"]["version"], json!("9.0.0"));
+    assert!(file.is_file());
+    let statuses = svc
+        .dispatch(
+            "getAgentHookPluginStatuses",
+            &json!({ "agentKind": "grok", "envs": [{ "kind": "native" }] }),
+        )
+        .expect("statuses");
+    assert_eq!(statuses[0], installed["status"]);
+
+    let removed = svc
+        .dispatch("uninstallAgentHookPlugin", &params)
+        .expect("uninstall");
+    assert_eq!(removed["status"]["installed"], json!(false), "{removed}");
+    assert!(!file.exists());
 }
 
 #[test]
@@ -1002,6 +1093,26 @@ fn resolve_update_command_respects_windows_pm_precedence_winget_pnpm_bun_and_ins
 }
 
 #[test]
+fn an_update_installs_into_the_npm_prefix_the_launcher_came_from() {
+    let spec = find_detection_spec("commandcode").expect("commandcode");
+    let update = |env_kind| {
+        resolve_update_command_with_install_path(
+            spec,
+            Some("/usr/local/bin/command-code"),
+            Some("/opt/node-18/lib/node_modules/command-code/dist/index.mjs"),
+            env_kind,
+            false,
+        )
+        .expect("update")
+    };
+    assert_eq!(
+        update("posix").command_line(),
+        "npm install -g command-code@latest --prefix /opt/node-18"
+    );
+    assert_eq!(update("wsl").strategy, "built-in");
+}
+
+#[test]
 fn preview_upgrades_use_the_installer_instead_of_the_legacy_update_channel() {
     use crate::native_supervisor::detection::providers::requires_channel_install;
     let spec = find_detection_spec("qwen").unwrap();
@@ -1175,6 +1286,7 @@ fn get_latest_agent_version_supports_url_and_npm_window_over_local_http() {
 #[test]
 fn hex_voice_releases_audio_bytes_on_completion_failure_and_cancellation() {
     let (_dir, svc) = test_service();
+    use_mock_hex(&svc);
     let mut wav = Vec::with_capacity(44 + 4096);
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&((36 + 4096) as u32).to_le_bytes());
@@ -1208,6 +1320,13 @@ fn hex_voice_releases_audio_bytes_on_completion_failure_and_cancellation() {
     );
     svc.dispatch("hexVoice", &json!({ "action": "finish", "id": "job-fin" }))
         .unwrap();
+    for _ in 0..30 {
+        if svc.hex_jobs.lock().unwrap()["job-fin"].is_terminal() {
+            break;
+        }
+        svc.dispatch("hexVoice", &json!({ "action": "wait", "id": "job-fin" }))
+            .unwrap();
+    }
     {
         let jobs = svc.hex_jobs.lock().unwrap();
         let job = &jobs["job-fin"];
@@ -1259,6 +1378,7 @@ fn hex_voice_releases_audio_bytes_on_completion_failure_and_cancellation() {
 #[test]
 fn hex_jobs_account_cache_and_acp_auth_ops_are_bounded() {
     let (_dir, svc) = test_service();
+    use_mock_hex(&svc);
 
     // Bound hex_jobs via dispatch and verify TTL pruning
     for i in 0..(HEX_JOBS_MAX_ENTRIES + 8) {
@@ -1378,7 +1498,7 @@ fn get_agent_statuses_filters_cached_wsl_distros_and_normalizes_legacy_field() {
     });
     write_status_cache_atomic(dir.path(), &[], &[ubuntu_status, legacy_debian_status]);
     svc.preload_caches();
-    svc.discovery_cancelled.store(true, Ordering::Release);
+    mark_discovery_started(&svc, &["Ubuntu", "Debian"]);
 
     let ubuntu_only = svc
         .dispatch("getAgentStatuses", &json!({ "wslDistros": ["Ubuntu"] }))
@@ -1396,6 +1516,62 @@ fn get_agent_statuses_filters_cached_wsl_distros_and_normalizes_legacy_field() {
         .find_cached_status("codex", "wsl", Some("Debian"))
         .expect("legacy normalized debian entry");
     assert_eq!(cached_debian["envDistro"], json!("Debian"));
+}
+
+#[test]
+fn cancelling_discovery_leaves_later_discovery_and_refreshes_running() {
+    let (_dir, svc) = test_service();
+    let svc = Arc::new(svc);
+    let held: Vec<_> = (0..SWEEP_MAX_CONCURRENCY)
+        .map(|_| {
+            svc.probe_slots
+                .acquire(&svc.discovery_cancelled, &svc.discovery_epoch, 0)
+                .expect("probe slot")
+        })
+        .collect();
+    let refreshing = Arc::clone(&svc);
+    let refresh = std::thread::spawn(move || {
+        refreshing.refresh_agent_statuses(&json!({
+            "wslDistros": [],
+            "scope": {"agentKinds": ["claude"], "envs": [{"kind": "native"}]}
+        }))
+    });
+    std::thread::sleep(Duration::from_millis(200));
+
+    svc.cancel_agent_discovery().expect("cancel");
+    drop(held);
+    let refreshed = refresh.join().expect("join").expect("refresh");
+    assert!(
+        refreshed["windows"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["kind"] == "claude")),
+        "{refreshed}"
+    );
+
+    svc.get_agent_statuses(&json!({ "wslDistros": [] }))
+        .expect("statuses");
+    assert!(svc.startup_state.lock().unwrap().native_started);
+}
+
+#[test]
+fn an_account_without_a_file_comes_from_the_detected_status() {
+    let (_dir, svc) = test_service();
+    let account = |svc: &DetectionUsageService| {
+        svc.dispatch("resolveAgentAccount", &json!({ "agentKind": "copilot" }))
+            .expect("account")
+    };
+    assert_eq!(account(&svc), json!({}));
+
+    svc.accepted_statuses.lock().unwrap().0 = vec![json!({
+        "kind": "copilot",
+        "installed": true,
+        "providerMetadata": { "authenticatedAs": "dev@example.test" }
+    })];
+
+    assert_eq!(
+        account(&svc),
+        json!({ "account": { "authenticatedAs": "dev@example.test" } })
+    );
 }
 
 #[test]
@@ -1421,7 +1597,7 @@ fn get_agent_statuses_preserves_live_status_over_disk_snapshot() {
     let cached = json!({"kind": "claude", "authState": "unknown"});
     write_status_cache_atomic(dir.path(), std::slice::from_ref(&cached), &[]);
     svc.preload_caches();
-    svc.discovery_cancelled.store(true, Ordering::Release);
+    mark_discovery_started(&svc, &["Ubuntu", "Debian"]);
     let live = json!({"kind": "claude", "authState": "authenticated"});
     svc.accepted_statuses.lock().unwrap().0 = vec![live.clone()];
     let response = svc.get_agent_statuses(&json!({"wslDistros": []})).unwrap();
@@ -1551,17 +1727,26 @@ fn wsl_provider_paths_reject_interop_and_shell_results() {
 #[cfg(windows)]
 #[test]
 fn probe_wsl_distro_batch_emits_env_distro_and_rejects_invalid_distro() {
-    let claude = find_detection_spec("claude").expect("claude spec");
+    let claude = [WslAgent::builtin(
+        find_detection_spec("claude").expect("claude spec"),
+    )];
     let disabled: BTreeSet<String> = ["claude".to_owned()].into_iter().collect();
+    let searched = std::cell::Cell::new(false);
+    let no_wsl = |_: &str, _: &str| {
+        searched.set(true);
+        None
+    };
 
-    let invalid = probe_wsl_distro_batch("-invalid", &[claude], &disabled);
+    let env = BTreeMap::new();
+    let invalid = probe_wsl_distro_batch("-invalid", &claude, &disabled, &env, &no_wsl);
     assert!(invalid.is_empty());
 
-    let valid = probe_wsl_distro_batch("Ubuntu", &[claude], &disabled);
+    let valid = probe_wsl_distro_batch("Ubuntu", &claude, &disabled, &env, &no_wsl);
     assert_eq!(valid.len(), 1);
     assert_eq!(valid[0]["envKind"], json!("wsl"));
     assert_eq!(valid[0]["envDistro"], json!("Ubuntu"));
     assert!(valid[0].get("wslDistro").is_none());
+    assert!(!searched.get(), "a disabled agent is not looked for");
 }
 
 #[test]
@@ -1661,4 +1846,261 @@ fn credential_management_is_limited_to_providers_with_keyed_stores() {
         .manage_agent_credentials(&json!({ "agentKind": "opencode", "action": "remove" }))
         .expect_err("removal needs a credential");
     assert_eq!(error, "A credential is required.");
+}
+
+#[test]
+fn a_slow_version_probe_still_reports_the_version() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bin_dir = dir.path().join("npm");
+    fs::create_dir_all(&bin_dir).unwrap();
+    // A busy machine can take several seconds to start a CLI.
+    #[cfg(windows)]
+    fs::write(
+        bin_dir.join("codex.cmd"),
+        "@echo off\r\nping -n 5 127.0.0.1 >nul\r\necho codex-cli 0.99.4\r\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    crate::test_script::write_executable(
+        &bin_dir.join("codex"),
+        "#!/bin/sh\nsleep 4\necho codex-cli 0.99.4\n",
+    );
+    let spec = find_detection_spec("codex").expect("codex");
+    let status = probe_spec_native(spec, Some(&[bin_dir]));
+    assert_eq!(status["version"], json!("0.99.4"));
+}
+
+#[test]
+fn wsl_detection_covers_profiles_and_custom_agents_as_the_distro_runs_them() {
+    let dir = tempfile::tempdir().expect("root");
+    let settings = json!({"agentInstances": {
+        "work": {"id": "work", "driver": "codex", "displayName": "Work", "config": {"homeDir": "~/.codex-work"}},
+        "custom": {"id": "custom", "driver": "acp-generic", "config": {"environmentCommands": {
+            "native": {"binary": "C:/agents/custom.exe"},
+            "wsl": {"Ubuntu": {"binary": "/opt/custom/agent", "version": "2.1.0"}}
+        }}},
+        "private": {"id": "private", "driver": "claude", "config": {"configDir": "~/.claude-private"}}
+    }});
+    let instances = configured_agent_instances_in(dir.path(), &settings, Some("Ubuntu"));
+    let scope: BTreeSet<String> = ["codex:work", "acp-generic:custom", "claude:private"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let agents = wsl_agents(&[], instances, Some(&scope));
+    let script = std::cell::RefCell::new(String::new());
+    let run = |distro: &str, text: &str| {
+        assert_eq!(distro, "Ubuntu");
+        text.clone_into(&mut script.borrow_mut());
+        // Blocks answer in the order they finish.
+        let index = |needle: &str| {
+            let block = text
+                .split("\n( ")
+                .find(|b| b.contains(needle))
+                .expect("block");
+            let start = block.find("__PORA_").expect("marker") + "__PORA_".len();
+            block[start..].split('|').next().expect("index").to_owned()
+        };
+        Some(format!(
+            "__PORA_{}|1|/opt/custom/agent||unknown\n__PORA_{}|1|/usr/bin/codex|codex-cli 0.150.0|unknown\n",
+            index("'/opt/custom/agent'"),
+            index("command -v 'codex'"),
+        ))
+    };
+
+    let rows = probe_wsl_distro_batch("Ubuntu", &agents, &BTreeSet::new(), &BTreeMap::new(), &run);
+
+    let row = |kind: &str| rows.iter().find(|row| row["kind"] == kind);
+    let work = row("codex:work").expect("codex profile row");
+    assert_eq!(work["label"], "Work");
+    assert_eq!(work["installed"], true);
+    assert_eq!(work["version"], "0.150.0");
+    assert_eq!(work["executablePath"], "/usr/bin/codex");
+    assert_eq!(work["envKind"], "wsl");
+    assert_eq!(work["envDistro"], "Ubuntu");
+    let custom = row("acp-generic:custom").expect("custom agent row");
+    assert_eq!(custom["installed"], true);
+    assert_eq!(custom["version"], "2.1.0");
+    assert_eq!(custom["executablePath"], "/opt/custom/agent");
+    assert_eq!(custom["capabilities"]["presentationModes"], json!(["gui"]));
+    // This provider's profiles cannot launch in a distribution.
+    assert!(row("claude:private").is_none());
+    let script = script.into_inner();
+    assert!(!script.contains("C:/agents"), "{script}");
+    assert!(!script.contains("auth.json"), "{script}");
+}
+
+#[test]
+fn wsl_detection_searches_the_login_shell_path_and_sees_its_keys() {
+    let spec = find_detection_spec("codex").expect("codex spec");
+    let agents = [WslAgent::builtin(spec)];
+    let login_env = BTreeMap::from([
+        (
+            "PATH".to_owned(),
+            "/home/u/.linuxbrew/bin:/mnt/c/npm:/home/u/.local/share/pnpm".to_owned(),
+        ),
+        (spec.auth_env_vars[0].to_owned(), "secret-key".to_owned()),
+    ]);
+    let script = std::cell::RefCell::new(String::new());
+    let run = |_: &str, text: &str| {
+        text.clone_into(&mut script.borrow_mut());
+        Some("__PORA_0|1|/home/u/.linuxbrew/bin/codex|0.150.0|unknown\n".to_owned())
+    };
+
+    let rows = probe_wsl_distro_batch("Ubuntu", &agents, &BTreeSet::new(), &login_env, &run);
+
+    let script = script.into_inner();
+    assert!(
+        script.contains("PATH='/home/u/.linuxbrew/bin:/home/u/.local/share/pnpm':\"$PATH\""),
+        "{script}"
+    );
+    assert!(!script.contains("secret-key"), "{script}");
+    assert_eq!(rows[0]["authState"], "authenticated");
+}
+
+#[test]
+fn an_installed_wsl_agent_is_probed_inside_its_distribution() {
+    let spec = find_detection_spec("claude").expect("claude spec");
+    let agents = [WslAgent::builtin(spec)];
+    let login_env = BTreeMap::from([("HOME".to_owned(), "/home/u".to_owned())]);
+    let distro = probe_distro("Ubuntu", login_env).expect("probe distro");
+    let base = tempfile::tempdir().expect("root");
+    let mut row = json!({
+        "kind": "claude",
+        "installed": true,
+        "executablePath": "/home/u/.local/bin/claude",
+        "envKind": "wsl",
+        "envDistro": "Ubuntu",
+    });
+    assert!(needs_probe(&agents[0], &row, &BTreeSet::new()));
+    assert!(!needs_probe(
+        &agents[0],
+        &row,
+        &BTreeSet::from(["claude".to_owned()])
+    ));
+
+    probe_installed_with(
+        &agents[0],
+        &mut row,
+        &distro,
+        base.path(),
+        |_, bin, _, _, _| {
+            assert_eq!(bin, Some(Path::new("/home/u/.local/bin/claude")));
+            assert_eq!(
+                crate::native_supervisor::detection::binary::user_home_dir(),
+                Some(PathBuf::from(r"\\wsl.localhost\Ubuntu\home\u"))
+            );
+            Some(ProviderStatusOverlay {
+                auth_state: Some("authenticated".to_owned()),
+                ..ProviderStatusOverlay::default()
+            })
+        },
+    );
+
+    assert_eq!(row["authState"], "authenticated");
+    assert_eq!(row["envDistro"], "Ubuntu");
+    assert!(crate::native_supervisor::detection::probe_scope::current().is_none());
+}
+
+#[test]
+fn codex_config_defaults_come_from_the_profile_config_toml() {
+    let (_root, service) = test_service();
+    let home = tempfile::tempdir().expect("codex home");
+    fs::write(
+        home.path().join("config.toml"),
+        "model = \"gpt-5.5\"\nmodel_reasoning_effort = \"high\"\n\
+         plan_mode_reasoning_effort = \"medium\"\n\
+         [agents]\ndefault_subagent_model = \"mini\"\n\
+         default_subagent_reasoning_effort = \"low\"\nmax_threads = 4\n",
+    )
+    .expect("config");
+    service
+        .db
+        .update_shared_settings(
+            &json!({"agentInstances": {"work": {
+                "id": "work",
+                "driver": "codex",
+                "config": {"homeDir": home.path()},
+            }}}),
+            None,
+            &service.events,
+        )
+        .expect("settings");
+
+    let result = service
+        .get_agent_config_defaults(&json!({"agentKind": "codex:work"}))
+        .expect("defaults");
+
+    assert_eq!(
+        result["defaults"],
+        json!({
+            "subagentModel": "mini",
+            "subagentReasoningEffort": "low",
+            "maxSubagents": "4",
+            "planModeReasoningEffort": "medium",
+            "parentModel": "gpt-5.5",
+            "parentReasoningEffort": "high",
+        })
+    );
+}
+
+#[test]
+fn an_update_detects_every_agent_on_the_same_executable_again() {
+    let (_root, service) = test_service();
+    service
+        .db
+        .update_shared_settings(
+            &json!({"agentInstances": {"work": {"id": "work", "driver": "codex"}}}),
+            None,
+            &service.events,
+        )
+        .expect("settings");
+    let row = |kind: &str, path: &str| json!({"kind": kind, "installed": true, "executablePath": path, "version": "1.0.0"});
+    service.accepted_statuses.lock().expect("statuses").0 = vec![
+        row("codex", "/bin/codex"),
+        row("codex:work", "/bin/codex"),
+        row("claude", "/bin/claude"),
+    ];
+
+    service.reprobe_installation("codex:work", "posix", None);
+
+    let rows = service
+        .accepted_statuses
+        .lock()
+        .expect("statuses")
+        .0
+        .clone();
+    let of = |kind: &str| {
+        rows.iter()
+            .find(|row| row["kind"] == kind)
+            .expect("row")
+            .clone()
+    };
+    // Nothing is on the test's empty search path, so a fresh probe says so.
+    assert_eq!(of("codex")["installed"], false);
+    assert_eq!(of("codex:work")["installed"], false);
+    assert_eq!(of("claude"), row("claude", "/bin/claude"));
+    assert_eq!(
+        base_detection_spec("codex:work").map(|spec| spec.kind),
+        Some("codex")
+    );
+}
+
+#[test]
+fn only_an_agent_held_to_reading_offers_a_read_only_workspace() {
+    let offering: Vec<_> = AGENT_DETECTION_SPECS
+        .iter()
+        .filter(|spec| {
+            build_spec_capabilities(spec)["supportsReadOnlyOneShotWorkspace"] == json!(true)
+        })
+        .map(|spec| spec.kind)
+        .collect();
+    assert_eq!(offering, ["claude"]);
+    // Rows cached without the flag are probed again, for profiles too.
+    for kind in ["claude", "claude:work"] {
+        assert!(
+            !crate::native_supervisor::detection::status_cache::is_status_cache_entry_compatible(
+                kind, 96
+            )
+        );
+    }
 }

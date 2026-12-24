@@ -11,6 +11,8 @@ type Reply = dyn Fn(&Place, &Invocation) -> Result<ToolOutput, RunError> + Send 
 struct FakeRuntime {
     calls: Mutex<Vec<(Place, Invocation)>>,
     reply: Box<Reply>,
+    env: BTreeMap<String, String>,
+    files: BTreeMap<String, String>,
 }
 
 impl ForgeRuntime for FakeRuntime {
@@ -23,11 +25,11 @@ impl ForgeRuntime for FakeRuntime {
     }
 
     fn environment(&self, _place: &Place) -> BTreeMap<String, String> {
-        BTreeMap::new()
+        self.env.clone()
     }
 
-    fn read_file(&self, _place: &Place, _path: &str) -> Result<Option<String>, String> {
-        Ok(None)
+    fn read_file(&self, _place: &Place, path: &str) -> Result<Option<String>, String> {
+        Ok(self.files.get(path).cloned())
     }
 }
 
@@ -50,16 +52,28 @@ fn fail(code: i32, stderr: &str) -> Result<ToolOutput, RunError> {
 fn fake(
     reply: impl Fn(&Place, &Invocation) -> Result<ToolOutput, RunError> + Send + Sync + 'static,
 ) -> (ForgeService, Arc<FakeRuntime>, tempfile::TempDir) {
+    fake_machine(&[], &[], reply)
+}
+
+/// A machine with these environment variables and files.
+fn fake_machine(
+    env: &[(&str, &str)],
+    files: &[(&str, &str)],
+    reply: impl Fn(&Place, &Invocation) -> Result<ToolOutput, RunError> + Send + Sync + 'static,
+) -> (ForgeService, Arc<FakeRuntime>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
+    let pairs = |list: &[(&str, &str)]| {
+        list.iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    };
     let runtime = Arc::new(FakeRuntime {
         calls: Mutex::new(Vec::new()),
         reply: Box::new(reply),
+        env: pairs(env),
+        files: pairs(files),
     });
-    let service = ForgeService::with_runtime(
-        dir.path().to_path_buf(),
-        Arc::new(EventBus::new()),
-        runtime.clone(),
-    );
+    let service = ForgeService::with_runtime(dir.path().to_path_buf(), runtime.clone());
     (service, runtime, dir)
 }
 
@@ -225,7 +239,6 @@ fn forge_get_repository_on_temp_git_repo() {
     std::thread::spawn(move || host.incoming().for_each(drop));
     let svc = ForgeService::new_with_api_override(
         dir.path().to_path_buf(),
-        Arc::new(EventBus::new()),
         format!("http://{address}"),
         "Bearer test".to_owned(),
     );
@@ -835,7 +848,7 @@ fn gitlab(invocation: &Invocation) -> Result<ToolOutput, RunError> {
             "ok": true,
             "status": 200,
             "headers": {},
-            "bodyBase64": base64::engine::general_purpose::STANDARD.encode(r#"{"username":"me"}"#),
+            "bodyBase64": base64::engine::general_purpose::STANDARD.encode(r#"{"username":"me","sha":"abc123"}"#),
         })
         .to_string()),
         _ => ok("stored-token"),
@@ -855,21 +868,20 @@ fn sent(runtime: &FakeRuntime) -> Vec<Value> {
 fn what_a_host_cannot_do_is_refused_and_not_reported_as_done() {
     let (service, runtime, _dir) = fake(|_, invocation| gitlab(invocation));
     for (method, payload) in [
-        (
-            "forgeSetPrLabels",
-            json!({ "prNumber": 2, "add": ["bug"], "remove": [] }),
-        ),
+        // GitLab has no group reviewers and no such reaction.
         (
             "forgeRequestPrReviewers",
-            json!({ "prNumber": 2, "add": [{ "id": "a" }], "remove": [] }),
+            json!({ "prNumber": 2, "add": [{ "id": "1", "team": true }], "remove": [] }),
         ),
         (
             "forgeSetPrReaction",
-            json!({ "prNumber": 2, "content": "+1", "reacted": true }),
+            json!({ "prNumber": 2, "content": "+100", "reacted": true }),
         ),
-        ("forgeConvertPrToDraft", json!({ "prNumber": 2 })),
-        ("forgeGetPrReviewComments", json!({ "prNumber": 2 })),
-        ("forgeGetPrDiff", json!({ "prNumber": 2 })),
+        ("forgeUpdatePrBranch", json!({ "prNumber": 2 })),
+        (
+            "forgeSetPrAutoMerge",
+            json!({ "prNumber": 2, "enabled": true }),
+        ),
         (
             "forgeMergePr",
             json!({ "prNumber": 2, "method": "merge", "admin": true }),
@@ -1351,4 +1363,145 @@ fn restack_rejects_cross_repository_pr() {
         )
         .unwrap_err();
     assert!(err.contains("fork"), "{err}");
+}
+
+/// GitHub Actions through `gh`.
+mod actions;
+/// Azure DevOps merge readiness against a local server.
+mod azure_readiness;
+/// GitHub's label and reviewer lists through `gh`.
+mod candidates;
+/// The GitCafe adapter against a local server.
+mod gitcafe_api;
+/// The Forgejo and Gitea adapter against a local server.
+mod gitea_api;
+/// The GitLab adapter against a local server.
+mod gitlab_api;
+/// Which forge a self-hosted remote is.
+mod logins;
+/// Self-contained REST forges against a local server.
+mod rest;
+mod review_guide;
+/// Tracking-ref repair from what a forge reports.
+mod tracking_refs;
+/// Replies as clients receive them, checked against the wire schemas.
+mod wire;
+
+#[test]
+fn review_availability_follows_the_forge_of_the_remote() {
+    // `gh` works, but one of its accounts has expired.
+    let available = |remote: &'static str, gh: bool| {
+        let (service, _runtime, _dir) = fake(move |_, invocation| {
+            let args = invocation.args.join(" ");
+            match invocation.program.as_str() {
+                "git" if args == "remote -v" => ok(remote),
+                "git" => fail(128, "fatal: no upstream configured"),
+                "gh" if args == "--version" && gh => ok("gh version 2.0.0"),
+                "gh" if args == "auth status" => fail(1, "token expired"),
+                _ => Err(RunError::Missing),
+            }
+        });
+        service
+            .dispatch(
+                "ghCheckAvailable",
+                &json!({ "projectLocation": wsl_project() }),
+            )
+            .unwrap()["available"]
+            == true
+    };
+    assert!(available(
+        "origin\tgit@github.com:acme/app.git (fetch)\n",
+        true
+    ));
+    assert!(!available(
+        "origin\tgit@github.com:acme/app.git (fetch)\n",
+        false
+    ));
+    assert!(available(
+        "origin\tgit@gitlab.com:acme/app.git (fetch)\n",
+        false
+    ));
+    assert!(!available("", true));
+}
+
+#[test]
+fn every_source_host_offers_review_guides() {
+    for forge in [
+        ForgeKind::GitHub,
+        ForgeKind::GitLab,
+        ForgeKind::Forgejo,
+        ForgeKind::Gitea,
+        ForgeKind::Bitbucket,
+        ForgeKind::AzureDevOps,
+        ForgeKind::GitCafe,
+    ] {
+        assert_eq!(
+            forge.capabilities_json(false)["reviewGuides"],
+            true,
+            "{}",
+            forge.as_str()
+        );
+    }
+}
+
+fn changed_files(pages: Result<ToolOutput, RunError>) -> (Result<Value, String>, Arc<FakeRuntime>) {
+    let pages = Mutex::new(Some(pages));
+    let (service, runtime, _dir) = fake(move |_, invocation| match invocation.program.as_str() {
+        "git" => github_git(invocation),
+        _ if invocation.args.iter().any(|arg| arg == "--paginate") => {
+            pages.lock().unwrap().take().unwrap()
+        }
+        // What `gh pr view --json files` knows: the first page only.
+        _ => ok(&json!({ "files": file_rows(0..100) }).to_string()),
+    });
+    let listed = service.dispatch(
+        "forgeGetPrFiles",
+        &json!({ "projectLocation": wsl_project(), "prNumber": 7 }),
+    );
+    (listed, runtime)
+}
+
+fn file_rows(numbers: std::ops::Range<usize>) -> Vec<Value> {
+    numbers
+        .map(|number| json!({ "path": format!("f{number}.rs"), "additions": 2, "deletions": 1 }))
+        .collect()
+}
+
+#[test]
+fn every_changed_file_of_a_large_pull_request_is_listed() {
+    // `gh api graphql --paginate` writes one filtered document per page.
+    let pages = format!(
+        "{}\n{}\n",
+        json!(file_rows(0..100)),
+        json!(file_rows(100..101))
+    );
+    let (listed, runtime) = changed_files(ok(&pages));
+
+    assert_eq!(listed, Ok(json!({ "files": file_rows(0..101) })));
+    let calls = runtime.calls.lock().unwrap();
+    let query = calls
+        .iter()
+        .flat_map(|(_, call)| &call.args)
+        .find(|arg| arg.starts_with("query="))
+        .unwrap();
+    assert!(query.contains("after: $endCursor"), "{query}");
+}
+
+#[test]
+fn a_file_list_that_cannot_be_read_is_an_error_and_not_an_empty_list() {
+    let first = json!(file_rows(0..100)).to_string();
+    for pages in [
+        ok("<html>Bad gateway</html>"),
+        ok(&format!("{first}\n{{")),
+        // No such pull request.
+        ok("null\n"),
+        ok(""),
+        fail(
+            1,
+            "GraphQL: Could not resolve to a PullRequest with the number of 7.",
+        ),
+    ] {
+        let (listed, _) = changed_files(pages);
+        assert!(listed.is_err(), "{listed:?}");
+    }
 }

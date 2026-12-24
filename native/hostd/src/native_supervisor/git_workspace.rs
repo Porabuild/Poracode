@@ -35,6 +35,8 @@ use crate::upgrade_backup::directory_identity;
 const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const GIT_DIFF_TIMEOUT: Duration = Duration::from_secs(15);
 const GIT_NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
+/// Lets a command that is almost done finish when the host stops.
+const STOPPED_COMMAND_GRACE: Duration = Duration::from_millis(500);
 const GIT_DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(600);
 const GIT_HOOK_TIMEOUT: Duration = Duration::from_secs(300);
@@ -200,6 +202,8 @@ enum ProjectLocation {
 #[derive(Debug, Clone)]
 struct GitExecOptions<'a> {
     timeout: Duration,
+    /// Ends the command soon after this is set.
+    stop: Option<&'a AtomicBool>,
     max_buffer: usize,
     accepted_exit_codes: &'a [i32],
     allow_non_zero_with_stdout: bool,
@@ -211,6 +215,7 @@ impl Default for GitExecOptions<'_> {
     fn default() -> Self {
         Self {
             timeout: GIT_DEFAULT_TIMEOUT,
+            stop: None,
             max_buffer: MAX_GIT_STDOUT_BYTES,
             accepted_exit_codes: &[],
             allow_non_zero_with_stdout: false,
@@ -394,6 +399,8 @@ mod experiments;
 mod files;
 mod location;
 mod parse;
+mod reconcile;
+mod remote_identity;
 mod search;
 mod shell_env;
 pub(crate) use shell_env::wsl_full_login_env;
@@ -405,12 +412,14 @@ mod transfer;
 mod watcher;
 pub(crate) use watcher::strip_windows_verbatim;
 mod worktrees;
+mod wsl_commands;
 
 use super::wsl::{location_unc_path, wsl_drvf_to_windows_path};
 use exec::*;
 pub(crate) use files::*;
 use location::*;
 use parse::*;
+use remote_identity::RemoteIdentity;
 use search::*;
 use status::*;
 use sync::*;
@@ -418,7 +427,22 @@ pub(crate) use transfer::*;
 use watcher::*;
 pub(crate) use worktrees::*;
 
+/// A folder under the data root's worktree directory for a checkout the host
+/// removes itself, as the project's own system names it.
+pub(in crate::native_supervisor) fn scratch_worktree_path(
+    base_dir: &Path,
+    location: &Value,
+    name: &str,
+) -> Result<String, String> {
+    let location = ProjectLocation::deserialize(location)
+        .map_err(|_| "projectLocation is invalid".to_owned())?;
+    location::compute_default_worktree_path(base_dir, &location, name, None, false)
+}
+
 pub struct GitWorkspaceService {
+    // The folder holding the built-in `worktrees` directory, when it is not
+    // `base_dir`.
+    worktree_home: OnceLock<PathBuf>,
     live: OnceLock<Arc<live::LiveGit>>,
     watches: Mutex<live::Watches>,
     base_dir: PathBuf,
@@ -430,7 +454,9 @@ pub struct GitWorkspaceService {
     repo_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     fetch_problems: Mutex<HashMap<String, GitRemoteFetchProblem>>,
     untracked_stats_cache: Mutex<HashMap<String, (String, usize)>>,
+    remote_identity: RemoteIdentity,
     watcher: Arc<WatcherCoordinator>,
+    background_stopped: AtomicBool,
     shutdown: AtomicBool,
 }
 
@@ -442,6 +468,7 @@ impl GitWorkspaceService {
     ) -> Self {
         let service = Self {
             base_dir,
+            worktree_home: OnceLock::new(),
             before_worktree_remove: Box::new(before_worktree_remove),
             #[cfg(windows)]
             removal_worker: Mutex::new(None),
@@ -452,7 +479,9 @@ impl GitWorkspaceService {
             repo_locks: Mutex::new(HashMap::new()),
             fetch_problems: Mutex::new(HashMap::new()),
             untracked_stats_cache: Mutex::new(HashMap::new()),
+            remote_identity: RemoteIdentity::default(),
             watcher: WatcherCoordinator::new(events),
+            background_stopped: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         };
         #[cfg(windows)]
@@ -468,10 +497,31 @@ impl GitWorkspaceService {
         HANDLED_METHODS.contains(&method)
     }
 
+    /// Set where built-in worktrees go. Without this they stay inside the data
+    /// root, so a test never writes into a real home folder.
+    pub(crate) fn set_worktree_home(&self, home: PathBuf) {
+        let _ = self.worktree_home.set(home);
+    }
+
+    /// `~/.poracode`, shared by every channel and data root.
+    pub(crate) fn use_user_worktree_home(&self) {
+        self.set_worktree_home(location::home_directory().join(".poracode"));
+    }
+
+    fn worktree_home(&self) -> &Path {
+        self.worktree_home.get().unwrap_or(&self.base_dir)
+    }
+
+    /// End the fetches nobody waits for. Whoever stops first calls this.
+    pub(crate) fn stop_background(&self) {
+        self.background_stopped.store(true, Ordering::Release);
+    }
+
     pub fn clean_shutdown(&self) {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.stop_background();
         #[cfg(windows)]
         self.removal_worker
             .lock()
@@ -522,7 +572,7 @@ impl GitWorkspaceService {
             "gitGetLog" => self.handle_git_get_log(payload),
             "gitListBranches" => self.handle_git_list_branches(payload),
             "gitFetch" => self.handle_git_fetch(payload),
-            "gitReconcileTrackingRef" => self.handle_git_reconcile_tracking_ref(payload),
+            "gitReconcileTrackingRef" => self.handle_git_reconcile_tracking_ref(payload, None),
             "gitDeleteBranch" => self.handle_git_delete_branch(payload),
             "gitSwitchBranch" => self.handle_git_switch_branch(payload),
             "gitPull" => self.handle_git_pull(payload, false),
@@ -542,7 +592,7 @@ impl GitWorkspaceService {
             "gitGetWorktreeSourceBranch" => self.handle_git_get_worktree_source_branch(payload),
             "gitWorktreeSourceBranchBatch" => self.handle_git_worktree_source_branch_batch(payload),
             "gitGetWorktreeOwner" => self.handle_git_get_worktree_owner(payload),
-            "gitProjectSnapshot" => self.handle_git_project_snapshot(payload),
+            "gitProjectSnapshot" => self.handle_git_project_snapshot(payload, None),
             "gitWorktreeStatusBatch" => self.handle_git_worktree_status_batch(payload),
             "createExperimentWorktrees" => self.handle_create_experiment_worktrees(payload),
             "removeExperimentWorktrees" => self.handle_remove_experiment_worktrees(payload),
@@ -812,42 +862,6 @@ struct WorktreeSourceBranchResult {
 }
 
 impl GitWorkspaceService {
-    fn check_gh_available(&self, location: &ProjectLocation) -> bool {
-        if location.is_wsl() {
-            #[cfg(windows)]
-            {
-                if let ProjectLocation::Wsl {
-                    distro, linux_path, ..
-                } = location
-                {
-                    return run_command_bounded(
-                        super::binary_exec::hidden_command("wsl.exe"),
-                        &super::wsl::exec_args(distro, Some(linux_path), ["gh", "--version"]),
-                        Path::new("."),
-                        &[],
-                        None,
-                        GIT_STATUS_TIMEOUT,
-                        64 * 1024,
-                    )
-                    .is_ok_and(|(st, _, _)| st.success());
-                }
-            }
-            return false;
-        }
-        let cwd = Path::new(location.posix_path());
-        let dir = if cwd.is_dir() { cwd } else { Path::new(".") };
-        run_command_bounded(
-            super::binary_exec::hidden_command("gh"),
-            &["--version".to_owned()],
-            dir,
-            &[],
-            None,
-            GIT_STATUS_TIMEOUT,
-            64 * 1024,
-        )
-        .is_ok_and(|(st, _, _)| st.success())
-    }
-
     /// `cloneRepo`. A GitHub source is cloned through the account that listed it.
     pub(super) fn clone_repo(
         &self,

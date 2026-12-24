@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::native_supervisor::detection::providers::PROVIDER_STATUS_CACHE_POLICIES;
 
-pub const STATUS_CACHE_VERSION: u32 = 97;
+pub const STATUS_CACHE_VERSION: u32 = 98;
 pub const MIN_COMPAT_STATUS_CACHE_VERSION: u32 = 67;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,15 +65,25 @@ struct VersionProbe {
     checked_ms: u128,
 }
 
-/// One full native sweep, with at most one result per built-in provider.
+/// The versions one native sweep measured, with at most one result per agent kind.
 #[derive(Default)]
 pub(crate) struct StartupVersions {
     previous: Vec<VersionProbe>,
+    /// Startup trusts a recent result without running the executable again.
+    reuse_recent: bool,
     measured: Mutex<Vec<VersionProbe>>,
 }
 
 impl StartupVersions {
     pub(crate) fn load(base_dir: &Path) -> Self {
+        Self {
+            reuse_recent: true,
+            ..Self::remembered(base_dir)
+        }
+    }
+
+    /// Every probe runs; an earlier result only stands in for one that fails.
+    pub(crate) fn remembered(base_dir: &Path) -> Self {
         let previous = read_status_cache_at(base_dir)
             .filter(|cache| cache.from_cache)
             .map(|cache| cache.versions)
@@ -94,26 +104,31 @@ impl StartupVersions {
         let Some(binary) = BinaryStamp::read(path) else {
             return run();
         };
-        let result = if let Some(hit) = self.previous.iter().find(|p| {
-            p.kind == kind
-                && p.binary == binary
+        let known = self.previous.iter().find(|p| {
+            p.kind == kind && p.binary == binary && p.version.len() <= 128 && !p.version.is_empty()
+        });
+        let recent = known.filter(|p| {
+            self.reuse_recent
                 && now
                     .checked_sub(p.checked_ms)
                     .is_some_and(|age| age < 15 * 60 * 1000)
-                && p.version.len() <= 128
-                && !p.version.is_empty()
-        }) {
+        });
+        let result = if let Some(hit) = recent {
             hit.clone()
         } else {
-            let version = run()?;
-            if version.len() > 128 || BinaryStamp::read(path).as_ref() != Some(&binary) {
-                return Some(version);
-            }
-            VersionProbe {
-                kind: kind.to_owned(),
-                binary,
-                version,
-                checked_ms: now,
+            let fresh = run();
+            let unchanged = BinaryStamp::read(path).as_ref() == Some(&binary);
+            match fresh {
+                Some(version) if version.len() <= 128 && unchanged => VersionProbe {
+                    kind: kind.to_owned(),
+                    binary,
+                    version,
+                    checked_ms: now,
+                },
+                Some(version) => return Some(version),
+                // A busy machine can miss the probe's deadline; the same file
+                // still has the version it last reported.
+                None => known.filter(|_| unchanged)?.clone(),
             }
         };
         let version = result.version.clone();
@@ -241,19 +256,31 @@ pub(crate) fn write_status_cache_with_versions(
     if version > Some(u64::from(STATUS_CACHE_VERSION)) {
         return false;
     }
-    // A WSL-only sweep must preserve the latest native sweep, including its original timestamps.
+    let mut kept: Vec<VersionProbe> = existing
+        .filter(|_| version == Some(u64::from(STATUS_CACHE_VERSION)))
+        .and_then(|mut cache| {
+            serde_json::from_value(cache.get_mut("nativeVersionProbesV1")?.take()).ok()
+        })
+        .unwrap_or_default();
+    // A WSL-only sweep must preserve the latest native sweep, including its original
+    // timestamps. A scoped or partly failed sweep keeps what it did not measure.
     let versions = match versions {
-        Some(sweep) => sweep
-            .measured
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone(),
-        None if version == Some(u64::from(STATUS_CACHE_VERSION)) => existing
-            .and_then(|mut cache| {
-                serde_json::from_value(cache.get_mut("nativeVersionProbesV1")?.take()).ok()
-            })
-            .unwrap_or_default(),
-        None => Vec::new(),
+        Some(sweep) => {
+            let mut measured = sweep
+                .measured
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            kept.retain(|old| {
+                !measured.iter().any(|new| new.kind == old.kind)
+                    && windows
+                        .iter()
+                        .any(|row| row["kind"].as_str() == Some(old.kind.as_str()))
+            });
+            measured.append(&mut kept);
+            measured
+        }
+        None => kept,
     };
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -306,7 +333,7 @@ mod tests {
             assert!(!is_status_cache_entry_compatible(kind, 95));
             assert!(is_status_cache_entry_compatible(kind, STATUS_CACHE_VERSION));
         }
-        assert!(is_status_cache_entry_compatible("claude", 94));
+        assert!(is_status_cache_entry_compatible("opencode", 94));
         assert!(is_status_cache_entry_compatible("antigravity", 95));
         assert!(is_status_cache_entry_compatible("copilot", 95));
     }
@@ -339,7 +366,7 @@ mod tests {
             ));
             assert!(is_status_cache_entry_compatible(kind, STATUS_CACHE_VERSION));
         }
-        assert!(is_status_cache_entry_compatible("claude", 93));
+        assert!(is_status_cache_entry_compatible("opencode", 93));
     }
 
     #[test]
@@ -473,8 +500,16 @@ mod tests {
             Some(&warm)
         ));
         let again = StartupVersions::load(root);
-        assert_eq!(again.probe("fixture", &bin, 900_100, || None), None);
-        assert_eq!(again.probe("fixture", &bin, 99, || None), None);
+        for now in [900_100, 99] {
+            let mut ran = false;
+            let version = again.probe("fixture", &bin, now, || {
+                ran = true;
+                None
+            });
+            assert!(ran, "a stale result must be probed again");
+            assert_eq!(version.as_deref(), Some("1.0"));
+        }
+        again.measured.lock().unwrap().clear();
         assert_eq!(again.probe("different", &bin, 300, || None), None);
         fs::write(&bin, b"\x7fELFupgraded").unwrap();
         assert_eq!(again.probe("fixture", &bin, 300, || None), None);
@@ -486,5 +521,54 @@ mod tests {
             Some("2.0")
         );
         assert!(again.measured.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn keeps_the_last_version_of_an_unchanged_binary_when_a_probe_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let bin = root.join("agent");
+        let other = root.join("other");
+        fs::write(&bin, b"\x7fELFv1").unwrap();
+        fs::write(&other, b"\x7fELFv1").unwrap();
+        let rows = [json!({"kind":"fixture"}), json!({"kind":"second"})];
+        let first = StartupVersions::load(root);
+        first.probe("fixture", &bin, 100, || Some("1.0".into()));
+        assert!(write_status_cache_with_versions(
+            root,
+            &rows,
+            &[],
+            Some(&first)
+        ));
+
+        // A sweep that only measured another executable keeps this one.
+        let scoped = StartupVersions::load(root);
+        scoped.probe("second", &other, 200, || Some("2.0".into()));
+        assert!(write_status_cache_with_versions(
+            root,
+            &rows,
+            &[],
+            Some(&scoped)
+        ));
+
+        let late = 100 + 24 * 60 * 60 * 1000;
+        let busy = StartupVersions::load(root);
+        assert_eq!(
+            busy.probe("fixture", &bin, late, || None).as_deref(),
+            Some("1.0")
+        );
+        assert!(write_status_cache_with_versions(
+            root,
+            &rows,
+            &[],
+            Some(&busy)
+        ));
+        let after = StartupVersions::load(root);
+        assert_eq!(
+            after.probe("fixture", &bin, late + 1, || None).as_deref(),
+            Some("1.0")
+        );
+        fs::write(&bin, b"\x7fELFupgraded").unwrap();
+        assert_eq!(after.probe("fixture", &bin, late + 2, || None), None);
     }
 }

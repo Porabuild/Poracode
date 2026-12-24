@@ -235,3 +235,79 @@ fn a_profile_launch_copies_into_its_configured_folder() {
     assert_eq!(body(&config.join("skills/review")), "shared");
     assert!(!host.home(".claude").exists());
 }
+
+#[test]
+fn a_provider_that_follows_links_is_linked_instead() {
+    let mut host = Host::new();
+    let source = host.project(".agents/skills/review");
+    let global = host.home(".agents/skills/deploy");
+    skill(&source, "one");
+    skill(&global, "two");
+    let linked = host.project(".claude/skills/review");
+    host.launch("claude");
+    assert!(manifest::read(&linked).is_some());
+
+    // The copy an unknown version received becomes a link, for a profile too.
+    host.service = host
+        .service
+        .with_agent_versions(|kind| (kind == "claude:work").then(|| "2.1.355".to_owned()));
+    host.launch("claude:work");
+    assert!(is_link(&linked) && is_link(&host.home(".claude/skills/deploy")));
+    assert!(manifest::read(&source).is_none());
+    skill(&source, "changed");
+    assert_eq!(body(&linked), "changed");
+
+    let scan = host
+        .service
+        .dispatch(
+            "scanSkills",
+            &json!({"agentKind": "claude", "projectLocation": host.location()}),
+        )
+        .unwrap();
+    assert_eq!(scan["skills"].as_array().unwrap().len(), 2, "{scan}");
+    // A version read later as unknown keeps a link that works.
+    host.launch("claude");
+    assert!(is_link(&linked));
+
+    host.mutate(
+        "setSkillEnabled",
+        json!({"absolutePath": source.to_string_lossy(), "enabled": false}),
+    );
+    assert!(fs::symlink_metadata(&linked).is_err());
+    host.mutate(
+        "deleteSkill",
+        json!({"absolutePath": global.to_string_lossy()}),
+    );
+    assert!(fs::symlink_metadata(host.home(".claude/skills/deploy")).is_err());
+    assert_eq!(
+        body(&host.project(".agents/skills/.disabled/review")),
+        "changed"
+    );
+}
+
+#[test]
+fn an_older_provider_receives_copies() {
+    let mut host = Host::new();
+    skill(&host.project(".agents/skills/review"), "shared");
+    host.service = host
+        .service
+        .with_agent_versions(|_| Some("0.55.9".to_owned()));
+    host.launch("factory");
+    let copy = host.project(".factory/skills/review");
+    assert!(!is_link(&copy) && manifest::read(&copy).is_some());
+}
+
+/// A project may track relative links to its shared skills.
+#[cfg(unix)]
+#[test]
+fn a_relative_link_to_a_removed_skill_is_left_alone() {
+    let mut host = Host::new();
+    host.service = host
+        .service
+        .with_agent_versions(|_| Some("2.1.355".to_owned()));
+    skill(&host.project(".agents/skills/other"), "shared");
+    let tracked = host.project(".claude/skills/review");
+    link(Path::new("../../.agents/skills/review"), &tracked);
+    host.launch("claude");
+    assert!(is_link(&tracked) && is_link(&host.project(".claude/skills/other")));
+}

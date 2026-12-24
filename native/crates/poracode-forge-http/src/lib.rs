@@ -339,7 +339,10 @@ fn fetch(request: Request) -> Result<Reply, String> {
     if request_header_bytes > MAX_HEADER_BYTES {
         return Err("request headers too large".into());
     }
-    if request.body.is_some() && !matches!(request.method.as_str(), "POST" | "PUT" | "PATCH") {
+    // Some forge APIs name what a DELETE removes in its body.
+    if request.body.is_some()
+        && !matches!(request.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE")
+    {
         return Err("request body is not supported for this method".into());
     }
 
@@ -443,6 +446,27 @@ mod tests {
             };
             assert!(fetch(request).is_err());
         }
+    }
+
+    #[test]
+    fn a_delete_may_carry_a_body_and_a_read_may_not() {
+        let send = |method: &str| {
+            fetch(Request {
+                url: "https://127.0.0.1:1/api".into(),
+                method: method.into(),
+                headers: Default::default(),
+                body: Some("{}".into()),
+                proxy_url: None,
+                no_proxy: None,
+            })
+            .err()
+        };
+        assert_eq!(
+            send("GET").as_deref(),
+            Some("request body is not supported for this method")
+        );
+        // Nothing listens there, so the request got as far as being sent.
+        assert_eq!(send("DELETE").as_deref(), Some("request failed"));
     }
 
     #[test]

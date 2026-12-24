@@ -590,7 +590,8 @@ fn wsl_drvfs_to_windows_path(linux_path: &str) -> Option<String> {
     ))
 }
 
-fn project_icon_cache_key(
+/// What a cached icon was resolved for: `{folder}|auto` or `{folder}|file:{path}`.
+pub fn project_icon_cache_key(
     id: &str,
     icon: Option<&str>,
     location_kind: &str,
@@ -1890,6 +1891,17 @@ pub fn stage_thread_transfer(database: &std::path::Path, params: &Value) -> OpRe
 
 #[path = "reader/inline_images.rs"]
 pub(crate) mod inline_images;
+
+/// The history reference projection, for a payload already persisted but still
+/// travelling inline on a live event.
+pub fn reference_inline_images(thread_id: &str, item_id: &str, payload: &mut Value) {
+    inline_images::reference_inline_images(
+        thread_id,
+        item_id,
+        payload,
+        &mut inline_images::Previews::default(),
+    );
+}
 
 /// Map rows to the persisted wire shape in one database snapshot.
 fn materialize_runtime_items(

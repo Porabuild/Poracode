@@ -2,7 +2,7 @@
 //! copy or by link. An import replaces its destination, so every rule is
 //! checked before anything on disk moves.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use poracode_supervisor::skills_scanner::SKILL_FILE_NAME;
 use serde_json::{Value, json};
 
-use super::super::skill_entries::{DISABLED_DIR, SkillEntry, install};
+use super::super::skill_entries::{DISABLED_DIR, Installed, SkillEntry, stage};
 use super::roots::Origin;
 use super::{
     Environment, SkillsPluginsService, copy_dir_safely, plugin_link_or_reparse,
@@ -34,18 +34,58 @@ impl SkillsPluginsService {
         let items = params["skills"]
             .as_array()
             .ok_or_else(|| "skills array is required".to_owned())?;
-        let mut imported = Vec::new();
+        // Every skill is checked and built before the first one is replaced, so
+        // that a batch lands whole or not at all.
+        let mut imports = Vec::new();
+        let mut destinations = BTreeSet::new();
         for item in items {
             let import = self.prepare_import(item)?;
-            let destination = install(&import.root, &import.name, import.replace, |staged| {
-                if !import.link {
-                    return copy_dir_safely(&import.source, staged);
+            let destination = import.root.join(&import.name);
+            let mut key = resolve_existing(&destination)
+                .to_string_lossy()
+                .into_owned();
+            if cfg!(windows) {
+                key = key.to_lowercase();
+            }
+            if !destinations.insert(key) {
+                return Err(format!(
+                    "More than one selected skill would import to {}.",
+                    destination.display()
+                ));
+            }
+            imports.push(import);
+        }
+        let staged = imports
+            .iter()
+            .map(|import| {
+                stage(&import.root, &import.name, import.replace, |staged| {
+                    if !import.link {
+                        return copy_dir_safely(&import.source, staged);
+                    }
+                    let target = strip_windows_verbatim(&import.source);
+                    link_dir(&target, staged).map_err(|e| format!("Failed linking skill: {e}"))
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut installed = Vec::new();
+        for skill in staged {
+            match skill.commit() {
+                Ok(skill) => installed.push(skill),
+                Err(error) => {
+                    installed.into_iter().rev().for_each(Installed::rollback);
+                    return Err(error);
                 }
-                let target = strip_windows_verbatim(&import.source);
-                link_dir(&target, staged).map_err(|e| format!("Failed linking skill: {e}"))
-            })?;
-            imported.push(destination.to_string_lossy().into_owned());
-            self.sync_copies(&import.environment, None, &BTreeMap::new());
+            }
+        }
+        let imported: Vec<String> = installed
+            .into_iter()
+            .map(|skill| skill.keep().to_string_lossy().into_owned())
+            .collect();
+        let mut synced = BTreeSet::new();
+        for import in &imports {
+            if synced.insert(import.root.clone()) {
+                self.sync_copies(&import.environment, None, &BTreeMap::new());
+            }
         }
         Ok(json!({ "imported": imported }))
     }
@@ -67,7 +107,7 @@ impl SkillsPluginsService {
         let external = elsewhere
             .as_ref()
             .unwrap_or(&environment)
-            .roots(None, self.hosts.variable.as_ref())
+            .roots(None, self.hosts.variable.as_ref(), &self.skill_profiles())
             .iter()
             .find(|root| SkillEntry::find(&source, &root.folder.path).is_some())
             .is_some_and(|root| root.origin == Origin::External);

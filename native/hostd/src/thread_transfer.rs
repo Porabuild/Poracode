@@ -47,9 +47,63 @@ fn manager_for(base_dir: &Path) -> Arc<Mutex<TransferState>> {
     let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
     Arc::clone(guard.entry(key).or_insert_with(|| {
         let root_parent = base_dir.join("cache").join("thread-transfers");
+        remove_orphaned_staging(&root_parent);
         let root = root_parent.join(format!("{}-{}", std::process::id(), Uuid::new_v4()));
         Arc::new(Mutex::new(TransferState::new(root)))
     }))
+}
+
+/// Each process stages under its own `<pid>-<id>` folder, so those of exited
+/// processes hold packages nothing can finish or expire.
+fn remove_orphaned_staging(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let owner = name
+            .to_str()
+            .and_then(|name| name.split('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .filter(|pid| *pid > 0);
+        if owner.is_some_and(process_alive) {
+            continue;
+        }
+        let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => fs::remove_dir_all(entry.path()),
+            _ => fs::remove_file(entry.path()),
+        };
+        if let Err(error) = removed {
+            eprintln!("poracode-hostd: could not remove a stale transfer: {error}");
+        }
+    }
+}
+
+/// A process this one may not inspect still counts as running.
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 only probes existence and permission.
+    let reachable = unsafe { libc::kill(pid, 0) } == 0;
+    reachable || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: a successful handle is closed right here and never shared.
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(handle) => {
+            // SAFETY: `handle` was just opened and is closed exactly once.
+            let _ = unsafe { CloseHandle(handle) };
+            true
+        }
+        Err(error) => error.code() == E_ACCESSDENIED,
+    }
 }
 
 #[derive(Clone)]
@@ -1641,8 +1695,13 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
                 let data = pkg
                     .read_part(part_name, MAX_ATTACHMENT_BYTES)
                     .map_err(|e| V3Response::error(400, "thread_transfer_invalid_package", &e))?;
-                let saved = save_transferred_attachment(base_dir, thread_id, file_name, &data)
-                    .map_err(|e| V3Response::error(500, "transfer_failed", &e))?;
+                let saved = crate::managed_upload::save_attachment(
+                    &base_dir.join("attachments"),
+                    thread_id,
+                    file_name,
+                    &data,
+                )
+                .map_err(|e| V3Response::error(500, "transfer_failed", &e.to_string()))?;
                 moved_paths.insert(source_path.to_owned(), saved.to_string_lossy().into_owned());
                 saved_attachments.push(saved);
             }
@@ -1666,8 +1725,9 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
                     json!(bundle_path.to_string_lossy()),
                 );
             }
-            let git_res =
-                ctx.call_supervisor("threadTransferImportGit", Value::Object(import_payload))?;
+            let mut import_payload = Value::Object(import_payload);
+            crate::http_v3::workspace::place_new_worktree(ctx, &mut import_payload);
+            let git_res = ctx.call_supervisor("threadTransferImportGit", import_payload)?;
             imported_git = Some(git_res);
         }
 
@@ -1865,6 +1925,8 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
                 "kind": "remote-threads-changed",
                 "threadIds": [thread_id],
             }));
+            drop(mgr);
+            prepare_moved_worktree(ctx, project_id, &result);
             V3Response::json(200, result)
         }
         Err(err_resp) => {
@@ -1889,6 +1951,20 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
             }
             err_resp
         }
+    }
+}
+
+/// The move is committed, so a failed preparation is only reported.
+fn prepare_moved_worktree(ctx: &V3DispatchContext<'_>, project_id: &str, result: &Value) {
+    let Some(path) = result["worktreePath"].as_str() else {
+        return;
+    };
+    let body = json!({ "projectId": project_id, "worktreePath": path });
+    if let Err(response) = crate::http_v3::threads::prepare_worktree(ctx, &body) {
+        eprintln!(
+            "poracode-hostd: could not prepare a moved worktree: {}",
+            String::from_utf8_lossy(&response.body)
+        );
     }
 }
 
@@ -2023,52 +2099,6 @@ fn collect_owned_attachments(
         out.push((raw.clone(), fname, real_file));
     }
     Ok(out)
-}
-
-fn save_transferred_attachment(
-    base_dir: &Path,
-    thread_id: &str,
-    file_name: &str,
-    data: &[u8],
-) -> Result<PathBuf, String> {
-    let safe_thread: String = thread_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let safe_name: String = Path::new(file_name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("attachment")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(120)
-        .collect();
-    let dir = base_dir.join("attachments").join(safe_thread);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let dest = dir.join(format!("{}-{safe_name}", Uuid::new_v4()));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&dest)
-        .map_err(|e| e.to_string())?;
-    if let Err(error) = f.write_all(data).and_then(|_| f.flush()) {
-        drop(f);
-        let _ = fs::remove_file(&dest);
-        return Err(error.to_string());
-    }
-    Ok(dest)
 }
 
 fn now_ms() -> u128 {

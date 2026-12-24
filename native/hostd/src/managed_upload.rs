@@ -974,7 +974,7 @@ fn create_part_file(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-fn thread_dir_name(thread_id: &str) -> String {
+pub(crate) fn thread_dir_name(thread_id: &str) -> String {
     let sanitized = thread_id
         .chars()
         .map(|c| if "<>:\"/\\|?*".contains(c) { '-' } else { c })

@@ -163,6 +163,47 @@ impl Drop for DeliveryMessage {
     }
 }
 
+/// Waits for the client to take what is already queued.
+struct ReplayDrain<'a> {
+    outbound: &'a Mutex<WsOutbound>,
+    wake: Option<&'a WsWake>,
+    shutdown: &'a AtomicBool,
+    /// Longest wait without a single byte leaving.
+    stall: Duration,
+}
+
+impl ReplayDrain<'_> {
+    /// False when the connection is over. The lock is only held to flush.
+    fn wait(&self, socket: &TcpStream) -> bool {
+        let mut progress = (None, Instant::now());
+        loop {
+            let flushed = {
+                let mut out = lock_outbound(self.outbound);
+                if out.closed || out.revoked.load(Ordering::SeqCst) || !out.flush_outbound() {
+                    return false;
+                }
+                if out.pending_outbound_bytes() == 0 {
+                    return true;
+                }
+                out.flushed_bytes
+            };
+            if progress.0 != Some(flushed) {
+                progress = (Some(flushed), Instant::now());
+            }
+            if self.shutdown.load(Ordering::SeqCst) || progress.1.elapsed() >= self.stall {
+                return false;
+            }
+            match self.wake {
+                Some(wake) => {
+                    wake.wait_writable(socket, IDLE_POLL_MS as i32);
+                    wake.drain();
+                }
+                None => std::thread::sleep(Duration::from_millis(FLUSH_POLL_MS)),
+            }
+        }
+    }
+}
+
 fn reserve_delivery_bytes(counter: &AtomicUsize, bytes: usize, limit: usize) -> bool {
     counter
         .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
@@ -712,10 +753,19 @@ pub(crate) fn serve_connection_v3(
     let delivery_stop = delivery_tx.clone();
     let delivery_bytes = Arc::new(AtomicUsize::new(0));
 
+    // A replay may exceed the whole outbound budget, so each frame waits for
+    // the client to take the previous one.
+    let drain = ReplayDrain {
+        outbound: &outbound,
+        wake: wake.as_ref(),
+        shutdown,
+        stall: options.heartbeat_interval.unwrap_or(HEARTBEAT_INTERVAL),
+    };
+
     let connection_id = {
-        // Hold `outbound` across sink registration + `ready` + replay so any
-        // concurrent `EventBus::publish` delivers strictly after `ready` and
-        // missed replay frames in sequential order.
+        // Hold `outbound` across sink registration + `ready` so any concurrent
+        // direct sender queues behind `ready`. Live events wait in the delivery
+        // channel until the replay is queued.
         let mut out = lock_outbound(&outbound);
         let closed_for_sink = Arc::clone(&closed_flag);
         let watched_for_sink = Arc::clone(&watched_threads);
@@ -811,9 +861,10 @@ pub(crate) fn serve_connection_v3(
         match sub.replay_plan {
             ReplayPlan::Replay(missed) => {
                 for (seq, event) in &missed {
-                    if let Some((filtered, omitted)) = out.filter_outbound_event(event)
-                        && !out.enqueue_shared_event(*seq, filtered, omitted)
-                    {
+                    drop(out);
+                    let drained = drain.wait(stream.socket());
+                    out = lock_outbound(&outbound);
+                    if !drained || !out.enqueue_bus_event(*seq, event) {
                         out.close_abort();
                         drop(out);
                         bus.unsubscribe(&connection_id);
@@ -846,7 +897,10 @@ pub(crate) fn serve_connection_v3(
                             "space": "ipc",
                             "event": event.as_ref(),
                         });
-                        if !out.enqueue_text(&frame.to_string()) {
+                        drop(out);
+                        let drained = drain.wait(stream.socket());
+                        out = lock_outbound(&outbound);
+                        if !drained || !out.enqueue_text(&frame.to_string()) {
                             out.close_abort();
                             drop(out);
                             bus.unsubscribe(&connection_id);
@@ -1323,6 +1377,22 @@ impl WsOutbound {
         self.enqueue_frame(OP_TEXT, text.as_bytes())
     }
 
+    /// Queue one shared event as this client may see it.
+    fn enqueue_bus_event(&mut self, seq: u64, event: &Value) -> bool {
+        if event["type"] == crate::events::OVERSIZED_EVENT {
+            let frame = json!({
+                "type": "resync-required",
+                "seq": seq,
+                "reason": "Event too large for the live stream; request a fresh snapshot.",
+            });
+            return self.enqueue_text(&frame.to_string());
+        }
+        match self.filter_outbound_event(event) {
+            Some((filtered, omitted)) => self.enqueue_shared_event(seq, filtered, omitted),
+            None => true,
+        }
+    }
+
     fn enqueue_shared_event(&mut self, seq: u64, event: Value, omitted: Vec<String>) -> bool {
         let mut frame = json!({"type":"event", "seq":seq, "space":"loopback"});
         frame["event"] = event;
@@ -1366,7 +1436,11 @@ impl WsOutbound {
         if matches!(event_type, Some("settings-changed" | "settings-updated")) {
             let mut projected = event.clone();
             if let Some(settings) = projected.get_mut("settings") {
-                *settings = crate::app_controls::redact_shared_settings(settings);
+                *settings = if self.desktop_internal {
+                    crate::app_controls::redact_shared_settings(settings)
+                } else {
+                    crate::settings_authority::remote_settings_view(settings)
+                };
             }
             return Some((projected, Vec::new()));
         }
@@ -1450,10 +1524,7 @@ impl WsOutbound {
                     };
                     let next_seq = self.events_sent_seq + 1;
                     self.events_sent_seq = next_seq;
-                    let Some((filtered, omitted)) = self.filter_outbound_event(next_event) else {
-                        continue;
-                    };
-                    if !self.enqueue_shared_event(next_seq, filtered, omitted) {
+                    if !self.enqueue_bus_event(next_seq, next_event) {
                         return false;
                     }
                 }

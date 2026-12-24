@@ -290,7 +290,6 @@ fn run(
     let (pending, wake) = queue;
     let mut targets = Targets::new();
     let mut registrations = Targets::new();
-    let mut revision = 0u64;
     let host_id = service
         .upgrade()
         .and_then(|svc| crate::remote_profile::identity(&svc.base_dir, "Poracode").ok())
@@ -380,6 +379,7 @@ fn run(
                 return;
             }
             let tree = trees.contains(&key);
+            let read = events.begin_git_read();
             let status = dirty
                 .contains(&key)
                 .then(|| service.get_status_internal(location, "full"));
@@ -426,28 +426,27 @@ fn run(
             if status.is_none() && !tree {
                 continue;
             }
-            revision += 1;
             let (id, path) = key;
             let mut reference = json!({"hostId":host_id,"projectId":id});
             if let Some(path) = &path {
                 reference["worktreePath"] = json!(path);
             }
-            let mut patch = json!({"revision":revision});
-            if tree {
-                patch["treeChanged"] = reference.clone();
-            }
-            if let Some(status) = status {
-                // gitTargetKey counts UTF-16 code units, including for non-ASCII paths.
-                let path = path.as_deref().unwrap_or_default();
-                let key = format!(
-                    "target\0{}:{host_id}\0{}:{id}\0{}:{path}",
-                    host_id.encode_utf16().count(),
-                    id.encode_utf16().count(),
-                    path.encode_utf16().count()
-                );
-                patch["targets"] = json!({(key):{"ref":reference,"status":status,"refreshedAt":crate::auth::iso(crate::auth::now_ms())}});
-            }
-            events.publish(json!({"type":"remote-git-state","patch":patch}));
+            let tree = tree.then(|| reference.clone());
+            events.update_git(|model| {
+                let at = crate::auth::iso(crate::auth::now_ms());
+                let patch = status.and_then(|status| {
+                    let status = serde_json::to_value(status).ok()?;
+                    model.status_patch(&reference, &status, read, &at)
+                });
+                match tree {
+                    Some(tree) => {
+                        let mut patch = patch.unwrap_or_else(|| json!({}));
+                        patch["treeChanged"] = tree;
+                        Some(patch)
+                    }
+                    None => patch,
+                }
+            });
         }
     }
 }

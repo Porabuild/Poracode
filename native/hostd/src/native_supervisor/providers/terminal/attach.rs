@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::private_mcp::PrivateMcpFile;
 use crate::native_supervisor::user_mcp::{UserMcpServer, UserMcpTransport};
+use crate::native_supervisor::wsl_launch::WslTarget;
 
 /// What one launch has to connect its CLI to.
 pub(crate) struct TerminalAttach<'a> {
@@ -17,10 +18,17 @@ pub(crate) struct TerminalAttach<'a> {
     pub(crate) files: &'a mut Vec<PrivateMcpFile>,
     /// The CLI about to be launched.
     pub(crate) command: &'a str,
+    /// Where it runs, and what the launch adds to its environment.
+    pub(crate) cwd: &'a str,
+    pub(crate) env: &'a BTreeMap<String, String>,
     /// The thread's saved composer config.
     pub(crate) config: &'a Value,
     /// Set when the CLI can report its state to this host.
     pub(crate) hooks: Option<&'a HookCommand>,
+    /// Set when the CLI runs in a distribution and takes servers there. They
+    /// are then stdio servers it can start as they are, built-in ones among
+    /// the users'.
+    pub(crate) wsl: Option<&'a WslTarget>,
 }
 
 /// The packaged forwarder that reports one hook event to the host.

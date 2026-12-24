@@ -43,15 +43,8 @@ impl Rig {
             data: &data,
         };
         match kind {
-            "session.tool.input.started"
-            | "session.tool.called"
-            | "session.tool.success"
-            | "session.tool.failed" => {
-                self.transcript
-                    .subagents
-                    .tool_event("parent", event, &mut self.mapper, &self.sink);
-            }
             "session.step.failed" => {
+                self.transcript.end_step(&data, "thread", &self.sink);
                 self.transcript
                     .errors
                     .step_failed(&data, &mut self.mapper, &self.sink);
@@ -680,4 +673,263 @@ fn a_failed_catalog_read_falls_back_to_the_configured_size() {
     server.join().expect("server");
     context.close();
     assert_eq!(sink.take()[0]["usage"], json!({"maxTokens":200_000}));
+}
+
+/// One call of the thread's own session, with `extra` merged into the event.
+fn call(tool: &str, extra: Value) -> Value {
+    let mut data = json!({"sessionID":"parent","assistantMessageID":"message","id":tool});
+    for (key, value) in extra.as_object().expect("fields") {
+        data[key] = value.clone();
+    }
+    data
+}
+
+#[test]
+fn a_read_row_is_titled_by_its_path_and_keeps_plain_text() {
+    let mut rig = Rig::new();
+    let opened = rig.root(
+        "session.tool.input.started",
+        call("t", json!({"name":"read"})),
+    );
+    assert_eq!(opened[0]["itemType"], "tool_call");
+    assert_eq!(
+        opened[0]["payload"],
+        json!({"name":"Read","title":"Read","kind":"read","status":"running"})
+    );
+    let updated = rig.root(
+        "session.tool.input.ended",
+        call("t", json!({"text":"{\"filePath\":\"src/a.rs\"}"})),
+    );
+    assert_eq!(updated[0]["type"], "item.updated");
+    assert_eq!(updated[0]["payload"]["title"], "src/a.rs");
+    assert_eq!(
+        updated[0]["payload"]["locations"],
+        json!([{"path":"src/a.rs"}])
+    );
+    let done = rig.root(
+        "session.tool.success",
+        call(
+            "t",
+            json!({"content":[{"type":"text","text":"one"},{"type":"text","text":"two"}]}),
+        ),
+    );
+    assert_eq!(done[0]["type"], "item.completed");
+    assert_eq!(done[0]["itemId"], opened[0]["itemId"]);
+    assert_eq!(
+        done[0]["payload"],
+        json!({"name":"src/a.rs","title":"src/a.rs","kind":"read","status":"success",
+            "locations":[{"path":"src/a.rs"}],"args":{"filePath":"src/a.rs"},
+            "result":"one\ntwo"})
+    );
+}
+
+#[test]
+fn native_tools_get_their_own_row_types_and_fields() {
+    let mut rig = Rig::new();
+    for (tool, name, input, item_type, expected) in [
+        (
+            "a",
+            "shell",
+            json!({"command":"ls","cwd":"/repo"}),
+            "command_execution",
+            json!({"name":"shell","command":"ls","cwd":"/repo"}),
+        ),
+        (
+            "b",
+            "edit",
+            json!({"filePath":"a.ts","oldString":"old\n","newString":"new\nmore\n"}),
+            "file_change",
+            json!({"name":"edit","path":"a.ts","diffSummary":{"added":2,"removed":1}}),
+        ),
+        (
+            "c",
+            "websearch",
+            json!({"query":"rust"}),
+            "web_search",
+            json!({"name":"websearch","kind":"fetch","query":"rust"}),
+        ),
+        (
+            "d",
+            "grep",
+            json!({"pattern":"fn main","path":"src"}),
+            "tool_call",
+            json!({"name":"fn main","kind":"search","locations":[{"path":"src"}]}),
+        ),
+        (
+            "e",
+            "todowrite",
+            json!({}),
+            "tool_call",
+            json!({"name":"Update todo list"}),
+        ),
+        (
+            "f",
+            "skill",
+            json!({"id":"review"}),
+            "tool_call",
+            json!({"name":"Skill","title":"Skill: review","args":{"skill":"review","id":"review"}}),
+        ),
+    ] {
+        let opened = rig.root(
+            "session.tool.input.started",
+            call(tool, json!({"name":name})),
+        );
+        assert_eq!(opened[0]["itemType"], item_type, "{name}");
+        let updated = rig.root("session.tool.called", call(tool, json!({"input":input})));
+        for (key, value) in expected.as_object().expect("fields") {
+            assert_eq!(&updated[0]["payload"][key], value, "{name} {key}");
+        }
+    }
+}
+
+#[test]
+fn a_running_tool_shows_progress_and_a_script_names_its_calls() {
+    let mut rig = Rig::new();
+    rig.root(
+        "session.tool.input.started",
+        call("t", json!({"name":"execute"})),
+    );
+    let live = rig.root(
+        "session.tool.progress",
+        call(
+            "t",
+            json!({"metadata":{"title":"Indexing","tool":"grep","toolUses":2,"other":"x"}}),
+        ),
+    );
+    assert_eq!(
+        live[0]["payload"]["progress"],
+        json!({"description":"Indexing","lastToolName":"grep","toolUses":2})
+    );
+    assert!(
+        rig.root("session.tool.progress", call("t", json!({"metadata":{}})))
+            .is_empty()
+    );
+    let done = rig.root(
+        "session.tool.success",
+        call(
+            "t",
+            json!({"metadata":{"toolCalls":[{"tool":"a"},{"tool":"a"},{"tool":"b"},
+                {"name":"c"},{"tool":"d"}]}}),
+        ),
+    );
+    assert_eq!(done[0]["payload"]["name"], "Execute: a, b, c +1");
+}
+
+#[test]
+fn files_of_a_result_stay_blocks_and_inline_images_show() {
+    let mut rig = Rig::new();
+    let image = "data:image/png;base64,iVBORw0KGgo=";
+    let content = json!([
+        {"type":"text","text":"Recorded"},
+        {"type":"file","uri":image,"mime":"image/png"},
+        {"type":"file","uri":"file:///tmp/demo.mp4","mime":"video/mp4","name":"Demo"},
+    ]);
+    let mut run = |tool: &str, path: &str| {
+        rig.root(
+            "session.tool.input.started",
+            call(tool, json!({"name":"read"})),
+        );
+        rig.root(
+            "session.tool.called",
+            call(tool, json!({"input":{"filePath":path}})),
+        );
+        rig.root(
+            "session.tool.success",
+            call(tool, json!({"content":content.clone()})),
+        )[0]["payload"]
+            .clone()
+    };
+    let shown = run("a", "/tmp/shot.png");
+    assert_eq!(shown["images"], json!([image]));
+    assert_eq!(
+        shown["result"],
+        json!([
+            {"type":"text","text":"Recorded"},
+            {"type":"file","uri":image,"mime":"image/png"},
+            {"type":"resource_link","uri":"file:///tmp/demo.mp4","mimeType":"video/mp4",
+                "name":"Demo"},
+        ])
+    );
+    // The user's own attachment is not echoed back to them.
+    let echoed = run("b", "/home/me/.poracode-nightly/attachments/d/1.png");
+    assert!(echoed.get("images").is_none());
+}
+
+#[test]
+fn a_failed_or_abandoned_tool_row_says_why() {
+    let mut rig = Rig::new();
+    rig.root(
+        "session.tool.input.started",
+        call("t", json!({"name":"shell"})),
+    );
+    let failed = rig.root(
+        "session.tool.failed",
+        call("t", json!({"error":{"type":"x","message":"not found"}})),
+    );
+    assert_eq!(failed[0]["payload"]["status"], "error");
+    assert_eq!(failed[0]["payload"]["errorMessage"], "not found");
+    assert_eq!(failed[0]["payload"]["result"], "not found");
+
+    // What the tool printed before failing stays the result.
+    rig.root(
+        "session.tool.input.started",
+        call("u", json!({"name":"shell"})),
+    );
+    let failed = rig.root(
+        "session.tool.failed",
+        call(
+            "u",
+            json!({"error":{"message":"exit 1"},"content":[{"type":"text","text":"log"}]}),
+        ),
+    );
+    assert_eq!(failed[0]["payload"]["result"], "log");
+
+    for end in ["turn", "step", "session"] {
+        let opened = rig.root(
+            "session.tool.input.started",
+            call(end, json!({"name":"read"})),
+        );
+        let closed = match end {
+            "turn" => {
+                rig.transcript.end_turn(&rig.mapper, &rig.sink);
+                rig.sink.take()
+            }
+            "step" => rig.root(
+                "session.step.failed",
+                json!({"assistantMessageID":"message","error":{"type":"aborted"}}),
+            ),
+            _ => {
+                rig.transcript.close(&rig.mapper, &rig.sink);
+                rig.sink.take()
+            }
+        };
+        let done = row(&closed, "item.completed", &item_id(&opened[0]));
+        assert_eq!(done["payload"]["status"], "error", "{end}");
+        assert_eq!(
+            done["payload"]["errorMessage"],
+            "Tool execution ended without a result."
+        );
+        // A late result of a settled call draws no second row.
+        assert!(
+            rig.root("session.tool.success", call(end, json!({})))
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn a_child_tool_row_is_mapped_like_the_thread_s_own() {
+    let mut rig = Rig::new();
+    rig.launch("tool", "child");
+    rig.link("tool", "child");
+    let mut data = child_read("child");
+    let opened = rig.child("child", "session.tool.input.started", data.clone());
+    data["input"] = json!({"filePath":"a.rs"});
+    rig.child("child", "session.tool.called", data.clone());
+    data["content"] = json!([{"type":"text","text":"body"}]);
+    let done = rig.child("child", "session.tool.success", data);
+    let done = row(&done, "item.completed", &item_id(&opened[0]));
+    assert_eq!(done["payload"]["title"], "a.rs");
+    assert_eq!(done["payload"]["kind"], "read");
+    assert_eq!(done["payload"]["result"], "body");
 }

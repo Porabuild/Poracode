@@ -1,14 +1,35 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::Duration;
+
 use super::session::{entries_at_depth, name, read_text_prefix};
 use serde_json::Value;
 
 use super::{
-    Composer, LaunchPrompt, SessionIds, SessionScope, SessionStore, StoredSession, TerminalArgv,
-    TerminalAttach, TerminalLaunchRequest, TerminalProvider, TerminalSession, TerminalState,
-    TerminalStatus, attach::TerminalAttachment, status::AutoResponse, status::IDLE,
-    status::NEEDS_APPROVAL, status::spinner_title,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, SessionScope, SessionStore,
+    StoredSession, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
+    TerminalSession, TerminalState, TerminalStatus, WslMcp, attach::TerminalAttachment,
+    distro_command, status::AutoResponse, status::IDLE, status::NEEDS_APPROVAL,
+    status::spinner_title,
 };
-use crate::native_supervisor::providers::codex_context_tokens;
+use crate::native_supervisor::binary_exec;
+use crate::native_supervisor::hook_plugins::HookFile;
+use crate::native_supervisor::providers::{
+    browser_skill_args, codex_agent_setting_args, codex_context_tokens, codex_supports_goals,
+    codex_wsl_env,
+};
 use crate::native_supervisor::terminal_mcp;
+use crate::native_supervisor::wsl_launch::WslTarget;
+
+/// An earlier host merged its hooks into the user's own file. Nothing installs
+/// them now; the entry is here so that dead ones are cleared.
+pub(super) const LEFTOVER_HOOKS: HookFile = HookFile {
+    path: |home, _| home.join(".codex").join("hooks.json"),
+    legacy_file: None,
+    required: &[],
+    own_file: false,
+    keep_empty_hooks: true,
+};
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
@@ -18,6 +39,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: Some(crate::native_supervisor::providers::codex_wsl_env),
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::AllRelayed,
     status: TerminalStatus {
         osc: Some(osc_status),
         auto_response: Some(AutoResponse {
@@ -28,6 +51,7 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
         ..TerminalStatus::NONE
     },
     takes_hooks: false,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Argument(&[]),
     composer: Composer {
         pause_ms: 160,
@@ -39,6 +63,9 @@ const DEFAULT_CONTEXT_WINDOW: u32 = 400_000;
 
 fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     let mut launch = TerminalArgv::default();
+    if codex_supports_goals((request.cli_version)().as_deref(), request.scope.wsl) {
+        launch.push(&["--enable", "goals"]);
+    }
     if let TerminalSession::Resume(id) = request.session {
         launch.push(&["resume"]);
         launch.trailing = vec![id.to_owned()];
@@ -70,9 +97,21 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
         launch.push(&["-c", &format!("approvals_reviewer=\"{reviewer}\"")]);
     }
     launch.flag("-s", request.text("sandboxMode"));
-    // Turn-end and approval notifications are what report its status.
+    // Turn-end and approval notifications are what report its status. By default
+    // they are sent only while the terminal is unfocused.
     launch.push(&["-c", "tui.notifications=true"]);
+    launch.push(&["-c", "tui.notification_condition=\"always\""]);
     launch.push(&["-c", "tui.notification_method=\"osc9\""]);
+    launch.options.extend(codex_agent_setting_args(
+        request.agent_settings,
+        request.cli_version,
+    ));
+    if request.browser_tools && !request.scope.wsl {
+        launch.options.extend(browser_skill_args(
+            &request.scope.env,
+            Path::new(&request.scope.cwd),
+        ));
+    }
     launch
 }
 
@@ -106,7 +145,45 @@ fn claim(scope: &SessionScope, session: &StoredSession) -> Option<String> {
 }
 
 fn attach(launch: TerminalAttach<'_>) -> Result<TerminalAttachment, String> {
-    terminal_mcp::prepare(launch.users, launch.builtins, launch.files)
+    let own = (!launch.users.is_empty() || !launch.builtins.is_empty())
+        .then(|| own_servers(launch.command, launch.cwd, launch.env, launch.wsl))
+        .flatten();
+    match launch.wsl {
+        Some(_) => terminal_mcp::prepare_relayed(launch.users, own.as_ref()),
+        None => terminal_mcp::prepare(launch.users, launch.builtins, launch.files, own.as_ref()),
+    }
+}
+
+/// The servers Codex would start by itself, by its own account: it knows the
+/// managed and project layers and which projects are trusted. The list can hold
+/// credentials, so it is never logged.
+fn own_servers(
+    command: &str,
+    cwd: &str,
+    env: &BTreeMap<String, String>,
+    wsl: Option<&WslTarget>,
+) -> Option<BTreeSet<String>> {
+    let args = ["mcp", "list", "--json"];
+    let list = match wsl {
+        // Host credentials stay out of the distribution here too.
+        Some(wsl) => distro_command(wsl, command, &args, &codex_wsl_env(env).ok()?).ok()?,
+        None => {
+            let (program, args) =
+                binary_exec::resolve_launch_command(command, &args.map(str::to_owned));
+            let mut list = binary_exec::hidden_command(program);
+            list.args(args).envs(env).current_dir(cwd);
+            list
+        }
+    };
+    let output = binary_exec::run_command_with_timeout(list, Duration::from_secs(10)).ok()?;
+    let servers: Vec<Value> = output
+        .status
+        .success()
+        .then(|| serde_json::from_slice(&output.stdout).ok())??;
+    servers
+        .iter()
+        .map(|server| server["name"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// Codex notifies when a turn ends or waits for approval; its title spins

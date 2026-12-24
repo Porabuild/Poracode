@@ -17,10 +17,18 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
+use crate::event_size::ClientEvent;
+
+mod git_model;
+pub(crate) use git_model::{GitModel, HEAVY_PR_FIELDS, git_key};
+
+/// Stands in, on the client feed, for an event no bounding can deliver.
+pub(crate) const OVERSIZED_EVENT: &str = "$oversized";
+
 /// Maximum retained events in the replay ring buffer.
-pub const EVENT_LOG_CAPACITY: usize = 256;
-/// Maximum retained serialized bytes in the replay ring buffer (4 MiB).
-pub const EVENT_LOG_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const EVENT_LOG_CAPACITY: usize = crate::ws_scoping::DEFAULT_REPLAY_EVENT_LIMIT;
+/// Maximum retained serialized bytes in the replay ring buffer (8 MiB).
+pub const EVENT_LOG_MAX_BYTES: usize = crate::ws_scoping::DEFAULT_REPLAY_BUFFER_MAX_BYTES;
 /// Per-subscriber bounded channel capacity before evicting stalled readers.
 pub const SUBSCRIBER_CHANNEL_CAPACITY: usize = 1024;
 /// Maximum observed WebSocket session IDs retained for same-process epoch inference.
@@ -238,6 +246,8 @@ fn git_target(item: &Value) -> Option<(String, Option<String>)> {
     ))
 }
 
+pub(crate) type GitInterestHook = Box<dyn Fn(Vec<Value>) + Send + Sync>;
+
 pub(crate) trait GitObserver: Send + Sync {
     fn reconcile(&self, added: HashSet<(String, Option<String>)>);
     fn changed(&self, event: &Value);
@@ -245,6 +255,9 @@ pub(crate) trait GitObserver: Send + Sync {
 
 pub struct EventBus {
     git: std::sync::OnceLock<std::sync::Weak<dyn GitObserver>>,
+    git_model: git_model::SharedGitModel,
+    git_interest_hook: std::sync::OnceLock<GitInterestHook>,
+    git_change_hook: std::sync::OnceLock<Box<dyn Fn(bool) + Send + Sync>>,
     inner: Mutex<Inner>,
     pub(crate) browser: crate::ws::BrowserWatches,
     pub(crate) relay: crate::cross_host::ReadRelay,
@@ -265,6 +278,9 @@ impl EventBus {
             relay: Default::default(),
             terminals: Default::default(),
             git: Default::default(),
+            git_model: Default::default(),
+            git_interest_hook: Default::default(),
+            git_change_hook: Default::default(),
             inner: Mutex::new(Inner {
                 epoch: uuid::Uuid::new_v4().to_string(),
                 seq: 0,
@@ -480,7 +496,22 @@ impl EventBus {
         let event = Arc::new(event);
         inner.seq += 1;
         let seq = inner.seq;
-        let bytes = inner.log.push(seq, Arc::clone(&event));
+        // WebSocket clients and the replay log get a bounded copy of a large
+        // runtime event; in-process subscribers keep the original.
+        let full_bytes = serialized_json_len(event.as_ref());
+        let (client, bytes, omitted) =
+            match crate::event_size::for_clients(event.as_ref(), full_bytes) {
+                None => (Arc::clone(&event), full_bytes, false),
+                Some(ClientEvent::Projected {
+                    event,
+                    bytes,
+                    omitted,
+                }) => (Arc::new(event), bytes, omitted),
+                Some(ClientEvent::Undeliverable) => {
+                    (Arc::new(json!({ "type": OVERSIZED_EVENT })), 0, true)
+                }
+            };
+        inner.log.push_measured(seq, Arc::clone(&client), bytes);
         // The local administration feed also carries settings, notes and
         // database writes. Those must never consume a remote sequence number.
         let remote = crate::ws_scoping::is_remotely_consumed_event(&event).then(|| {
@@ -488,9 +519,15 @@ impl EventBus {
             let remote_seq = inner.remote_seq;
             inner
                 .remote_log
-                .push_measured(remote_seq, Arc::clone(&event), bytes);
-            observe_thread_history(&mut inner, &event, remote_seq, bytes);
-            BusMessage::Shared(remote_seq, Arc::clone(&event))
+                .push_measured(remote_seq, Arc::clone(&client), bytes);
+            // Withheld fields must not replay as the item's content: observe
+            // the original, which is too large to be retained.
+            if omitted {
+                observe_thread_history(&mut inner, &event, remote_seq, full_bytes);
+            } else {
+                observe_thread_history(&mut inner, &client, remote_seq, bytes);
+            }
+            BusMessage::Shared(remote_seq, Arc::clone(&client))
         });
         let Inner {
             subscribers,
@@ -529,6 +566,7 @@ impl EventBus {
         });
         let sinks = Arc::clone(v3_sinks);
         drop(inner);
+        let msg = BusMessage::Shared(seq, client);
         let bytes = OnceCell::from(bytes);
         for (_, paired, sink) in sinks.values() {
             if !paired {
@@ -780,20 +818,40 @@ impl EventBus {
     pub fn record_git_interests(&self, connection_id: &str, interests: Vec<Value>) {
         let mut inner = self.lock();
         let mut added: HashSet<_> = interests.iter().filter_map(git_target).collect();
-        if let Some(old) = inner
+        let old = inner
             .git_interests
-            .insert(connection_id.to_owned(), interests)
-        {
+            .insert(connection_id.to_owned(), interests.clone());
+        if old.as_ref() == Some(&interests) {
+            return;
+        }
+        let mut same_targets = false;
+        if let Some(old) = old {
             let previous: HashSet<_> = old.iter().filter_map(git_target).collect();
-            if previous == added {
-                return;
-            }
+            same_targets = previous == added;
             added.retain(|key| !previous.contains(key));
         }
         drop(inner);
-        if let Some(observer) = self.git.get().and_then(std::sync::Weak::upgrade) {
+        if let Some(hook) = self.git_interest_hook.get() {
+            hook(interests);
+        }
+        if !same_targets && let Some(observer) = self.git.get().and_then(std::sync::Weak::upgrade) {
             observer.reconcile(added);
         }
+    }
+
+    /// Called with a connection's interests each time they change.
+    pub(crate) fn on_git_interests(&self, hook: GitInterestHook) {
+        let _ = self.git_interest_hook.set(hook);
+    }
+
+    /// The interests of every connection.
+    pub(crate) fn all_git_interests(&self) -> Vec<Value> {
+        self.lock()
+            .git_interests
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn watch_git(&self, observer: std::sync::Weak<dyn GitObserver>) {
@@ -1550,16 +1608,16 @@ mod tests {
     }
 
     #[test]
-    fn event_log_enforces_4_mib_byte_cap_below_entry_capacity() {
+    fn event_log_enforces_its_byte_cap_below_entry_capacity() {
         let bus = EventBus::new();
         let epoch = bus.epoch();
-        // ~1.1 MiB each; 4 events exceed 4 MiB even though 4 < EVENT_LOG_CAPACITY (256).
+        // ~1.1 MiB each; 8 events exceed 8 MiB far below the entry capacity.
         let big_text = "x".repeat(1_100_000);
-        for i in 0..4 {
+        for i in 0..8 {
             bus.publish(json!({ "type": "big-event", "idx": i, "blob": &big_text }));
         }
         assert!(bus.retained_bytes() <= EVENT_LOG_MAX_BYTES);
-        assert_eq!(bus.retained(), 3);
+        assert_eq!(bus.retained(), 7);
         assert_eq!(bus.oldest_seq(), 2);
         assert!(matches!(
             bus.replay_plan(Some(0), Some(&epoch)),
@@ -1615,5 +1673,53 @@ mod tests {
             v3_received += 1;
         }
         assert_eq!(v3_received, SUBSCRIBER_CHANNEL_CAPACITY);
+    }
+
+    #[test]
+    fn oversized_runtime_events_reach_clients_and_replay_within_budget() {
+        let bus = EventBus::new();
+        let seen: Arc<Mutex<Vec<Arc<Value>>>> = Arc::default();
+        let sink = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |message: &BusMessage, _: &OnceCell<usize>| {
+                let (BusMessage::Shared(_, event)
+                | BusMessage::Desktop(_, event)
+                | BusMessage::TerminalOutput(event)) = message;
+                seen.lock().expect("seen").push(Arc::clone(event));
+            })
+        };
+        bus.subscribe_v3_sink_and_plan(false, None, None, None, sink);
+        let (_, internal) = bus.subscribe_v3(true);
+
+        let image = format!("iVBORw0KGgo{}", "A".repeat(3 * 1024 * 1024));
+        let log = "y".repeat(3 * 1024 * 1024);
+        bus.publish(
+            json!({"type":"thread-runtime-events","threadId":"t","events":[
+                {"type":"item.completed","itemId":"i",
+                 "payload":{"images":[image], "output":log, "name":"shot"}}
+            ]}),
+        );
+
+        let client = Arc::clone(&seen.lock().expect("seen")[0]);
+        let payload = &client["events"][0]["payload"];
+        assert_eq!(payload["name"], "shot");
+        assert_eq!(
+            payload["images"][0]["__poracodeImageRef"],
+            json!({"threadId":"t","itemId":"i","path":["images",0],
+                   "mime":"image/png","bytes":image.len()})
+        );
+        assert_eq!(
+            payload["output"],
+            json!({"__poracodeOmitted":{"bytes":log.len() + 2}})
+        );
+        let ReplayPlan::Replay(missed) = bus.replay_plan(Some(0), Some(&bus.epoch())) else {
+            panic!("capped event must stay replayable");
+        };
+        assert_eq!(missed[0].1, client);
+        // In-process consumers keep the full payload.
+        let BusMessage::Shared(_, full) = internal.recv().expect("internal") else {
+            panic!("shared event");
+        };
+        assert_eq!(full["events"][0]["payload"]["output"], log.as_str());
     }
 }

@@ -84,11 +84,17 @@ pub(super) fn watch_for_session_id(
     store: &'static SessionStore,
     scope: SessionScope,
 ) -> Option<SyncSender<()>> {
-    if scope.wsl {
+    if scope.wsl && scope.distro.is_none() {
+        eprintln!("Cannot identify the session of {thread_id}: its distribution is unreachable");
         return None;
     }
-    // Filesystem timestamps are coarser than the clock.
-    let since = SystemTime::now() - Duration::from_secs(2);
+    // Filesystem timestamps are coarser than the clock. A distribution's clock
+    // can drift from the host's, so there only the listing tells old from new.
+    let since = if scope.wsl {
+        SystemTime::UNIX_EPOCH
+    } else {
+        SystemTime::now() - Duration::from_secs(2)
+    };
     // Without knowing what already exists, an old conversation could be taken.
     let known: HashSet<String> = match (store.list)(&scope) {
         Ok(stored) => stored.into_iter().map(|session| session.key).collect(),

@@ -18,6 +18,10 @@ use crate::native_supervisor::detection::providers::ConfiguredAgentInstance;
 pub(crate) const SENSITIVE_AGENT_SETTINGS: [(&str, &str); 2] =
     [("grok", "sdkApiKey"), ("grok-sdk", "sdkApiKey")];
 
+/// A secret only older builds saved. Nothing reads it, and it may still be in
+/// a settings file.
+pub(crate) const RETIRED_AGENT_SECRETS: [(&str, &str); 1] = [("cursor", "sdkApiKey")];
+
 /// Lists the upstream accounts a provider has signed in, after signing out
 /// `remove` if given. Providers change their own stores; the host edits no
 /// sign-in file.

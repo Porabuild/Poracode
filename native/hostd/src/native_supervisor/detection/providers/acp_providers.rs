@@ -3,7 +3,6 @@
 //! and dynamic `acp-generic:<id>` instances.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::env;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -22,6 +21,7 @@ use crate::native_supervisor::detection::capabilities::{
     capitalize_word, humanize_model_id, make_model_option, resolve_unrestricted_permission_config,
     sort_efforts_canonical,
 };
+use crate::native_supervisor::detection::probe_scope;
 use crate::native_supervisor::detection::providers::ConfiguredAgentInstance;
 
 // ── Shared helpers ──────────────────────────────────────────────────────────
@@ -96,11 +96,11 @@ fn gemini_config_dir(
     let nonempty = |value: &str| !value.trim().is_empty();
     cli_home
         .filter(|v| nonempty(v))
-        .map(|v| Path::new(v.trim()).join(".gemini"))
+        .map(|v| probe_scope::host_path(v.trim()).join(".gemini"))
         .or_else(|| {
             legacy_home
                 .filter(|v| nonempty(v))
-                .map(|v| Path::new(v.trim()).to_path_buf())
+                .map(|v| probe_scope::host_path(v.trim()))
         })
         .or_else(|| home.map(|h| h.join(".gemini")))
 }
@@ -120,27 +120,33 @@ fn gemini_cloud_auth_state(
     }
 }
 
-// Query item metadata only. Reading the secret can prompt for Keychain access.
-fn gemini_keychain_item_present() -> bool {
+/// Whether this computer's credential store holds an entry the Gemini CLI saved.
+/// Only its presence is asked for: reading a macOS secret can prompt the user.
+fn os_credential_present(service: &str, account: &str) -> bool {
+    // This host's store says nothing about a distribution.
+    if probe_scope::current().is_some() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        crate::native_supervisor::usage::secrets::windows_credential_present(&format!(
+            "{service}/{account}"
+        ))
+    }
     #[cfg(target_os = "macos")]
     {
         run_command_with_timeout(
             Path::new("/usr/bin/security"),
-            &[
-                "find-generic-password",
-                "-s",
-                "gemini-cli-api-key",
-                "-a",
-                "default-api-key",
-            ],
+            &["find-generic-password", "-s", service, "-a", account],
             &BTreeMap::new(),
             None,
             Duration::from_secs(2),
         )
         .ok
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
+        let _ = (service, account);
         false
     }
 }
@@ -150,24 +156,32 @@ fn gemini_api_key_configured(env_key: bool, selected: Option<&str>, stored_key: 
 }
 
 fn evaluate_gemini_auth(extra: &BTreeMap<String, String>) -> (String, Option<Value>, bool) {
-    let env_value = |key: &str| extra.get(key).cloned().or_else(|| env::var(key).ok());
+    let env_value = |key: &str| {
+        extra
+            .get(key)
+            .cloned()
+            .or_else(|| probe_scope::host_env(key))
+            .filter(|value| !value.trim().is_empty())
+    };
+    let any_value = |keys: &[&str]| keys.iter().any(|key| env_value(key).is_some());
     let cli_home = env_value("GEMINI_CLI_HOME");
     let legacy_home = env_value("GEMINI_HOME");
     let home = user_home_dir();
     let config_dir =
         gemini_config_dir(cli_home.as_deref(), legacy_home.as_deref(), home.as_deref());
-    let api_key = any_env_nonempty(&["GEMINI_API_KEY", "GOOGLE_API_KEY"], extra);
+    let api_key = any_value(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
     let service_acct = env_value("GOOGLE_APPLICATION_CREDENTIALS")
         .as_deref()
         .map(str::trim)
         .is_some_and(|s| {
-            !s.is_empty() && fs::metadata(s).is_ok_and(|m| m.is_file() && m.len() > 0)
+            !s.is_empty()
+                && fs::metadata(probe_scope::host_path(s)).is_ok_and(|m| m.is_file() && m.len() > 0)
         });
-    let vertex = any_env_nonempty(&["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"], extra);
-    let base_url = any_env_nonempty(&["GOOGLE_GEMINI_BASE_URL"], extra);
+    let vertex = any_value(&["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"]);
+    let base_url = any_value(&["GOOGLE_GEMINI_BASE_URL"]);
     let cloud_config = env_value("CLOUDSDK_CONFIG")
         .filter(|s| !s.trim().is_empty())
-        .map(std::path::PathBuf::from)
+        .map(|s| probe_scope::host_path(&s))
         .or_else(|| home.as_ref().map(|h| h.join(".config/gcloud")));
     let adc_present = cloud_config.is_some_and(|dir| {
         fs::metadata(dir.join("application_default_credentials.json"))
@@ -211,27 +225,39 @@ fn evaluate_gemini_auth(extra: &BTreeMap<String, String>) -> (String, Option<Val
         }
     }
 
+    // A profile has a home of its own and keeps its login in a file there.
+    let uses_os_store = !api_key
+        && cli_home.is_none()
+        && legacy_home.is_none()
+        && env_value("GEMINI_FORCE_FILE_STORAGE").as_deref() != Some("true");
     let stored_key = file_keychain_present
-        || (selected_type.as_deref() == Some("gemini-api-key")
-            && cli_home.is_none()
-            && legacy_home.is_none()
-            && gemini_keychain_item_present());
+        || (uses_os_store
+            && selected_type.as_deref() == Some("gemini-api-key")
+            && os_credential_present("gemini-cli-api-key", "default-api-key"));
+    let os_login_present = cfg!(target_os = "macos")
+        && uses_os_store
+        && !oauth_present
+        && !file_keychain_present
+        && os_credential_present("gemini-cli-oauth", "main-account");
     let api_key_configured =
         gemini_api_key_configured(api_key, selected_type.as_deref(), stored_key);
-    let authed = api_key_configured
-        || service_acct
-        || oauth_present
-        || file_keychain_present
-        || active_email.is_some();
     let cloud_state =
         gemini_cloud_auth_state(adc_present, vertex, selected_type.as_deref(), base_url);
-    let auth_state = if authed {
-        "authenticated".to_owned()
+    let method = |name: &str| Some(json!({ "authMethod": name }));
+    let (auth_state, meta) = if api_key_configured {
+        ("authenticated", method("API key"))
+    } else if service_acct {
+        ("authenticated", method("Service account"))
+    } else if cloud_state == "authenticated" {
+        ("authenticated", method("Vertex AI"))
+    } else if let Some(email) = active_email {
+        ("authenticated", Some(json!({ "authenticatedAs": email })))
+    } else if oauth_present || file_keychain_present || os_login_present {
+        ("authenticated", method("Google account"))
     } else {
-        cloud_state.to_owned()
+        (cloud_state, None)
     };
-    let meta = active_email.map(|e| json!({ "authenticatedAs": e }));
-    (auth_state, meta, api_key_configured)
+    (auth_state.to_owned(), meta, api_key_configured)
 }
 
 fn reconcile_gemini_auth<'a>(
@@ -1352,7 +1378,7 @@ pub fn probe_grok(
             if scoped_home {
                 None
             } else {
-                env::var(key).ok()
+                probe_scope::host_env(key)
             }
         })
     };
@@ -1364,11 +1390,11 @@ pub fn probe_grok(
     } else {
         let path = env_value("GROK_AUTH_PATH")
             .filter(|s| !s.trim().is_empty())
-            .map(std::path::PathBuf::from)
+            .map(|s| probe_scope::host_path(&s))
             .or_else(|| {
                 env_value("GROK_HOME")
                     .filter(|s| !s.trim().is_empty())
-                    .map(std::path::PathBuf::from)
+                    .map(|s| probe_scope::host_path(&s))
                     .or_else(|| user_home_dir().map(|h| h.join(".grok")))
                     .map(|home| home.join("auth.json"))
             });
@@ -1390,7 +1416,7 @@ pub fn probe_grok(
     let probe = bin
         .filter(|_| !passive_startup && (local_identity.0 == "authenticated" || unified))
         .and_then(|exe| {
-            let socket = crate::native_supervisor::providers::grok::leader_socket(&env);
+            let socket = crate::native_supervisor::providers::grok_profile::leader_socket(&env);
             let mut args = vec!["--no-auto-update", "agent", "stdio"];
             if let Some(path) = socket.as_deref() {
                 args.splice(0..0, ["--leader-socket", path]);
@@ -1536,7 +1562,7 @@ pub fn probe_kimi(
     let env = instance_env.cloned().unwrap_or_default();
     let kimi_home = env
         .get("KIMI_CODE_HOME")
-        .map(std::path::PathBuf::from)
+        .map(|s| probe_scope::host_path(s))
         .or_else(|| user_home_dir().map(|h| h.join(".kimi-code")));
 
     let file_authed = kimi_home.as_ref().is_some_and(|h| {
@@ -1899,9 +1925,9 @@ pub fn probe_deepseek(
     let dsh_home = env
         .get("DSH_HOME")
         .cloned()
-        .or_else(|| env::var("DSH_HOME").ok())
+        .or_else(|| probe_scope::host_env("DSH_HOME"))
         .filter(|s| !s.trim().is_empty())
-        .map(std::path::PathBuf::from)
+        .map(|s| probe_scope::host_path(&s))
         .or_else(|| user_home_dir().map(|h| h.join(".dsh")));
 
     let credential_model = dsh_home.as_ref().and_then(|h| {
@@ -2281,6 +2307,86 @@ pub fn probe_acp_generic_instance(instance: &ConfiguredAgentInstance, timeout: D
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// The entry lasts for this logon session at most and is removed again.
+    #[cfg(windows)]
+    #[test]
+    fn a_key_in_windows_credential_manager_is_seen() {
+        use windows::Win32::Security::Credentials::{
+            CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredWriteW,
+        };
+        use windows::core::{HSTRING, PWSTR};
+
+        let service = format!("poracode-test-{}", std::process::id());
+        let target = HSTRING::from(format!("{service}/default-api-key"));
+        assert!(!os_credential_present(&service, "default-api-key"));
+        let mut secret = *b"fixture";
+        let entry = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(target.as_ptr().cast_mut()),
+            CredentialBlobSize: secret.len() as u32,
+            CredentialBlob: secret.as_mut_ptr(),
+            Persist: CRED_PERSIST_SESSION,
+            ..CREDENTIALW::default()
+        };
+        // SAFETY: `entry` and what it points to outlive the call, which only reads them.
+        unsafe { CredWriteW(&raw const entry, 0) }.expect("write entry");
+        let seen = os_credential_present(&service, "default-api-key");
+        // SAFETY: `target` is NUL-terminated and outlives the call.
+        unsafe { CredDeleteW(&target, CRED_TYPE_GENERIC, None) }.expect("remove entry");
+        assert!(seen);
+        assert!(!os_credential_present(&service, "default-api-key"));
+    }
+
+    #[test]
+    fn gemini_names_the_way_it_is_signed_in() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join(".gemini");
+        fs::create_dir_all(&config).expect("config dir");
+        let home = dir.path().to_string_lossy().into_owned();
+        let mut env = BTreeMap::from([
+            ("GEMINI_CLI_HOME".to_owned(), home.clone()),
+            ("CLOUDSDK_CONFIG".to_owned(), home),
+        ]);
+        for key in [
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "GOOGLE_CLOUD_PROJECT",
+            "GOOGLE_CLOUD_LOCATION",
+            "GOOGLE_GEMINI_BASE_URL",
+        ] {
+            env.insert(key.to_owned(), String::new());
+        }
+        let state = |env: &BTreeMap<String, String>| {
+            let (state, meta, _) = evaluate_gemini_auth(env);
+            (state, meta.unwrap_or_default())
+        };
+        assert_eq!(state(&env), ("missing".to_owned(), Value::Null));
+
+        let write = |name: &str, text: &str| fs::write(config.join(name), text).expect(name);
+        write("oauth_creds.json", r#"{"refresh_token":"fixture"}"#);
+        assert_eq!(state(&env).1, json!({"authMethod":"Google account"}));
+        write(
+            "google_accounts.json",
+            r#"{"active":"someone@example.com"}"#,
+        );
+        assert_eq!(state(&env).1["authenticatedAs"], "someone@example.com");
+
+        // A key in use is not the account that is still on file.
+        env.insert("GEMINI_API_KEY".to_owned(), "fixture".to_owned());
+        assert_eq!(state(&env).1, json!({"authMethod":"API key"}));
+        env.insert("GEMINI_API_KEY".to_owned(), String::new());
+        write("gemini-credentials.json", "sealed");
+        write(
+            "settings.json",
+            r#"{"security":{"auth":{"selectedType":"gemini-api-key"}}}"#,
+        );
+        assert_eq!(
+            state(&env),
+            ("authenticated".to_owned(), json!({"authMethod":"API key"}))
+        );
+    }
 
     #[test]
     fn copilot_repeated_auto_is_one_choice() {

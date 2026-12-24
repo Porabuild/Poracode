@@ -19,18 +19,7 @@ pub(super) fn overrides(
     cwd: &Path,
     servers: &[UserMcpServer],
 ) -> Option<Value> {
-    let home = env
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("CODEX_HOME"))
-        .map(|(_, value)| PathBuf::from(value.trim()))
-        .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
-        .filter(|path| !path.as_os_str().is_empty())
-        .or_else(|| super::super::binary_exec::user_home_dir().map(|home| home.join(".codex")))?;
-    let home = if home.is_absolute() {
-        home
-    } else {
-        cwd.join(home)
-    };
+    let home = codex_home(env, cwd)?;
     detect(
         &[
             home.join("config.toml"),
@@ -38,6 +27,111 @@ pub(super) fn overrides(
         ],
         servers.iter().any(|server| server.name == "node_repl"),
     )
+}
+
+fn codex_home(env: &BTreeMap<String, String>, cwd: &Path) -> Option<PathBuf> {
+    let home = env
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("CODEX_HOME"))
+        .map(|(_, value)| PathBuf::from(value.trim()))
+        .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
+        .filter(|path| !path.as_os_str().is_empty())
+        .or_else(|| super::super::binary_exec::user_home_dir().map(|home| home.join(".codex")))?;
+    Some(if home.is_absolute() {
+        home
+    } else {
+        cwd.join(home)
+    })
+}
+
+/// `-c` arguments that turn off the Browser plugin's skill for one launch that
+/// has the host's own `browser` tools. The skill drives ChatGPT's in-app browser
+/// and makes Codex reject those tools. The user's other skill switches are kept.
+pub(crate) fn browser_skill_args(env: &BTreeMap<String, String>, cwd: &Path) -> Vec<String> {
+    let Some(home) = codex_home(env, cwd) else {
+        return Vec::new();
+    };
+    let versions = home.join("plugins/cache/openai-bundled/browser");
+    let mut installed: Vec<String> = std::fs::read_dir(versions)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|version| {
+            version
+                .path()
+                .join("skills")
+                .join("control-in-app-browser")
+                .join("SKILL.md")
+        })
+        .filter(|skill| skill.is_file())
+        .map(|skill| skill.to_string_lossy().into_owned())
+        .collect();
+    if installed.is_empty() {
+        return Vec::new();
+    }
+    installed.sort();
+    let mut switches: Vec<(String, bool)> = Vec::new();
+    for path in [
+        home.join("config.toml"),
+        cwd.join(".codex").join("config.toml"),
+    ] {
+        // Replacing an unreadable config with a partial list would lose switches.
+        let Some(entries) = skill_switches(&path) else {
+            return Vec::new();
+        };
+        for entry in entries {
+            set_switch(&mut switches, entry);
+        }
+    }
+    for skill in installed {
+        set_switch(&mut switches, (skill, false));
+    }
+    let entries: Vec<String> = switches
+        .iter()
+        .map(|(path, enabled)| format!("{{ path = {}, enabled = {enabled} }}", json!(path)))
+        .collect();
+    vec![
+        "-c".into(),
+        format!("skills.config=[{}]", entries.join(", ")),
+    ]
+}
+
+fn set_switch(switches: &mut Vec<(String, bool)>, (path, enabled): (String, bool)) {
+    match switches.iter_mut().find(|(known, _)| *known == path) {
+        Some(known) => known.1 = enabled,
+        None => switches.push((path, enabled)),
+    }
+}
+
+/// The `skills.config` entries of one file; `None` when it cannot be read.
+fn skill_switches(path: &Path) -> Option<Vec<(String, bool)>> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let doc = raw.parse::<DocumentMut>().ok()?;
+    let Some(config) = doc.get("skills").and_then(|skills| skills.get("config")) else {
+        return Some(Vec::new());
+    };
+    let tables = config
+        .as_array_of_tables()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            Some((
+                entry.get("path")?.as_str()?.to_owned(),
+                entry.get("enabled")?.as_bool()?,
+            ))
+        });
+    let inline = config.as_array().into_iter().flatten().map(|entry| {
+        let entry = entry.as_inline_table()?;
+        Some((
+            entry.get("path")?.as_str()?.to_owned(),
+            entry.get("enabled")?.as_bool()?,
+        ))
+    });
+    Some(tables.chain(inline).flatten().collect())
 }
 
 fn detect(paths: &[PathBuf], user_node_repl: bool) -> Option<Value> {
@@ -173,6 +267,49 @@ enabled = true
             std::fs::write(&home, raw).expect("fixture");
             assert!(detect(std::slice::from_ref(&home), false).is_none());
         }
+    }
+
+    #[test]
+    fn the_bundled_browser_skill_is_switched_off_beside_the_users_switches() {
+        let dir = tempfile::tempdir().expect("directory");
+        let home = dir.path().join("profile");
+        let env = BTreeMap::from([("CODEX_HOME".into(), home.to_string_lossy().into_owned())]);
+        assert!(browser_skill_args(&env, dir.path()).is_empty());
+        let skill = home
+            .join("plugins/cache/openai-bundled/browser")
+            .join("1.0")
+            .join("skills")
+            .join("control-in-app-browser");
+        std::fs::create_dir_all(&skill).expect("plugin");
+        std::fs::write(skill.join("SKILL.md"), "skill").expect("skill");
+        std::fs::write(
+            home.join("config.toml"),
+            "[[skills.config]]\npath = \"mine\"\nenabled = false\n",
+        )
+        .expect("config");
+        let args = browser_skill_args(&env, dir.path());
+        assert_eq!(args[0], "-c");
+        let parsed: DocumentMut = args[1].parse().expect("TOML override");
+        let entries = parsed["skills"]["config"].as_array().expect("array");
+        let switch = |index: usize| {
+            let entry = entries
+                .get(index)
+                .and_then(|e| e.as_inline_table())
+                .expect("entry");
+            (
+                entry
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .expect("path")
+                    .to_owned(),
+                entry.get("enabled").and_then(|v| v.as_bool()),
+            )
+        };
+        assert_eq!(switch(0), ("mine".to_owned(), Some(false)));
+        assert!(switch(1).0.ends_with("SKILL.md"));
+        assert_eq!(switch(1).1, Some(false));
+        std::fs::write(home.join("config.toml"), "[invalid").expect("config");
+        assert!(browser_skill_args(&env, dir.path()).is_empty());
     }
 
     #[test]

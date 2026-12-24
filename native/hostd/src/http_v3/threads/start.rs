@@ -1,6 +1,7 @@
 //! Starting and reopening threads.
 
 use super::*;
+use crate::durable::thread_titles::UntitledThread;
 use crate::thread_title;
 
 pub(super) fn handle_thread_start_existing(
@@ -287,9 +288,12 @@ pub(super) fn persist_and_prepare_thread_start(
     let or = |value: Value, default: Value| if value.is_null() { default } else { value };
     let agent_kind = or(first("agentKind"), json!("claude"));
     let mode = or(first("presentationMode"), json!("terminal"));
-    let title = match first("title") {
-        Value::Null => json!(derived_title(ctx, &agent_kind, &project["location"], body)),
-        title => title,
+    // A caller that sends no title for a new thread expects the host to name it.
+    let untitled = first("title").is_null();
+    let title = if untitled {
+        json!(derived_title(ctx, &agent_kind, &project["location"], body))
+    } else {
+        first("title")
     };
     let mut config = or(first("config"), json!({}));
     if saved["agentKind"] == agent_kind {
@@ -358,6 +362,16 @@ pub(super) fn persist_and_prepare_thread_start(
     });
     db.execute_op("catalog_save_thread", &write)
         .map_err(|e| V3Response::error(409, "thread_changed", &e.message))?;
+    if untitled && let Some(durable) = ctx.durable {
+        durable.generate_thread_title(UntitledThread {
+            id: thread_id,
+            title: title.as_str().unwrap_or_default(),
+            agent_kind: agent_kind.as_str().unwrap_or_default(),
+            location: &crate::worktree_location::thread_location(&project["location"], &thread),
+            prompt: body["prompt"].as_str().unwrap_or_default(),
+            segments: &body["segments"],
+        });
+    }
 
     let mut launch = json!({
         "threadId": thread_id,
@@ -408,7 +422,7 @@ fn refuse_changed_checkout(project: &Value, saved: &Value, body: &Value) -> Resu
     ))
 }
 
-fn derived_title(
+pub(super) fn derived_title(
     ctx: &V3DispatchContext<'_>,
     agent_kind: &Value,
     location: &Value,
@@ -418,13 +432,19 @@ fn derived_title(
     let prompt = thread_title::title_prompt(prompt, &body["segments"]);
     // Only a slash command needs the provider's list of title commands.
     let commands = if thread_title::is_slash_command(&prompt) {
-        let distros: Vec<&Value> = location.get("distro").into_iter().collect();
+        let distros: Vec<&Value> = location
+            .get("distro")
+            .filter(|distro| distro.is_string())
+            .into_iter()
+            .collect();
         let statuses =
             ctx.call_supervisor_opt("getAgentStatuses", json!({ "wslDistros": distros }));
         let statuses = statuses.and_then(Result::ok).unwrap_or_default();
-        let rows = match location["distro"].as_str() {
-            Some(distro) => &statuses["wsl"][distro],
-            None => &statuses["windows"],
+        // Only the named distribution's rows are listed under `wsl`.
+        let rows = if distros.is_empty() {
+            &statuses["windows"]
+        } else {
+            &statuses["wsl"]
         };
         rows.as_array()
             .into_iter()

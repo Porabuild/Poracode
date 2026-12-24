@@ -20,6 +20,7 @@ import {
 import { remoteOkResponseSchema } from "./contract/helpers";
 import { RemoteClientWorkspaceApi } from "./clientApiWorkspace";
 import { parseResponse } from "./clientParse";
+import { ENVIRONMENT_CONNECT_REMOTE_REQUEST_TIMEOUT_MS } from "./clientTypes";
 import { remoteWebSocketTicketResultSchema } from "./protocol/core";
 import type { RemoteWebSocketTicketResult } from "./protocol/core";
 
@@ -92,7 +93,11 @@ export abstract class RemoteClientEnvironmentsApi extends RemoteClientWorkspaceA
   }
 
   async connectEnvironment(environmentId: string): Promise<EnvironmentPublicProjection> {
-    return this.environmentResult(environmentId, "connect", { method: "POST", mutation: true });
+    return this.environmentResult(environmentId, "connect", {
+      method: "POST",
+      mutation: true,
+      timeoutMs: ENVIRONMENT_CONNECT_REMOTE_REQUEST_TIMEOUT_MS,
+    });
   }
 
   async disconnectEnvironment(environmentId: string): Promise<EnvironmentPublicProjection> {
@@ -105,6 +110,7 @@ export abstract class RemoteClientEnvironmentsApi extends RemoteClientWorkspaceA
       await this.requestJson(environmentPath(environmentId, "pairing"), {
         method: "POST",
         mutation: true,
+        timeoutMs: ENVIRONMENT_CONNECT_REMOTE_REQUEST_TIMEOUT_MS,
       }),
       "environment pairing",
     );
@@ -186,6 +192,7 @@ export abstract class RemoteClientEnvironmentsApi extends RemoteClientWorkspaceA
       readonly method?: "GET" | "POST";
       readonly body?: unknown;
       readonly mutation?: true;
+      readonly timeoutMs?: number;
     } = {},
   ): Promise<EnvironmentPublicProjection> {
     const path =

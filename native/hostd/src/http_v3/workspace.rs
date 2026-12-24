@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{
@@ -19,11 +20,12 @@ use crate::app_controls::redact_mcp_server;
 use crate::auth::AuthenticatedSession;
 use crate::command_receipts::CommandReceipt;
 use crate::durable::ScheduleError;
+use crate::forward_registry::ForwardLifetime;
 use crate::managed_upload::{MAX_CHUNK_BYTES, save_attachment};
 use crate::project_commands::{ProjectCommands, publish_projects_changed};
 
 use super::session::sanitize_remote_project;
-use super::{V3DispatchContext, V3Request, V3Response};
+use super::{MediaStreamGuard, ResponseFile, V3DispatchContext, V3Request, V3Response};
 
 const IMAGE_TICKET_TTL_MS: u64 = 30_000;
 const MAX_IMAGE_TICKETS: usize = 256;
@@ -37,8 +39,38 @@ struct FileMediaTicket {
     canonical_path: PathBuf,
     content_type: String,
     attachment: bool,
+    /// Basename of the requested path.
+    name: String,
     session_id: String,
     expires_ms: u64,
+    /// The file the grant was minted for.
+    version: FileVersion,
+    /// Revoked on release and with the session, cutting streams in flight.
+    lifetime: ForwardLifetime,
+    /// Instant past which a stream of this grant stops: the grant's expiry,
+    /// or the session's for a download the client cannot renew mid-way.
+    stream_deadline: Arc<AtomicU64>,
+}
+
+/// Length, modification time and file identity (inode, or creation time).
+type FileVersion = (u64, Option<SystemTime>, u64);
+
+fn file_version(meta: &std::fs::Metadata) -> FileVersion {
+    #[cfg(unix)]
+    let identity = std::os::unix::fs::MetadataExt::ino(meta);
+    #[cfg(windows)]
+    let identity = std::os::windows::fs::MetadataExt::creation_time(meta);
+    #[cfg(not(any(unix, windows)))]
+    let identity = 0;
+    (meta.len(), meta.modified().ok(), identity)
+}
+
+fn media_file_changed() -> V3Response {
+    V3Response::error(
+        409,
+        "media_file_changed",
+        "The media file changed; reopen its preview.",
+    )
 }
 
 static FILE_MEDIA_TICKETS: OnceLock<Mutex<HashMap<String, FileMediaTicket>>> = OnceLock::new();
@@ -151,8 +183,10 @@ pub fn handle(
             forward_env_media(req, ctx, params, "issueEnvironmentMediaTicket", session)
         }
         "local-image-ticket" => handle_local_image_ticket(req, session),
-        "local-image" => handle_local_image(req, ctx, session),
-        "runtime-image" => handle_runtime_image(req, ctx, params, session),
+        "local-image" => as_requested_variant(req, handle_local_image(req, ctx, session)),
+        "runtime-image" => {
+            as_requested_variant(req, handle_runtime_image(req, ctx, params, session))
+        }
         "attachment-upload" => handle_attachment_upload(req, ctx),
         "attachment-upload-create" => handle_attachment_upload_create(req, ctx, session),
         "attachment-upload-chunk" => handle_attachment_upload_chunk(req, ctx, params, session),
@@ -580,27 +614,29 @@ fn resolve_media_file_target(
                 "External media access requires projects:manage scope.",
             ));
         }
+        let mut host_path = raw_path.to_owned();
         if let Some(loc) = body.get("projectLocation") {
             let _ = extract_project_location_path(loc)?;
+            // A Windows host reads a WSL project's Linux paths through the
+            // drive mount or the distro share.
+            if cfg!(windows) && loc["kind"] == "wsl" && raw_path.starts_with('/') {
+                use crate::native_supervisor::wsl;
+                let distro = loc["distro"].as_str().unwrap_or_default();
+                host_path = wsl::wsl_drvf_to_windows_path(raw_path)
+                    .map_or_else(|| wsl::to_wsl_unc_path(distro, raw_path), Ok)
+                    .map_err(|message| {
+                        V3Response::error(400, "invalid_project_location", &message)
+                    })?;
+            }
         }
-        let target_path = Path::new(raw_path);
-        if !target_path.is_absolute() {
+        if !Path::new(&host_path).is_absolute() {
             return Err(V3Response::error(
                 400,
                 "invalid_path",
                 "External media path must be absolute.",
             ));
         }
-        let sym_meta = std::fs::symlink_metadata(target_path)
-            .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
-        if sym_meta.file_type().is_symlink() {
-            return Err(V3Response::error(
-                403,
-                "invalid_path",
-                "Symlinks are not allowed.",
-            ));
-        }
-        std::fs::canonicalize(target_path)
+        std::fs::canonicalize(&host_path)
             .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
     } else {
         let loc = body.get("projectLocation").ok_or_else(|| {
@@ -623,56 +659,32 @@ fn resolve_media_file_target(
             ));
         }
         let candidate = Path::new(raw_path);
-        let canonical_target = if candidate.is_absolute() {
-            let sym_meta = std::fs::symlink_metadata(candidate)
-                .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
-            if sym_meta.file_type().is_symlink() {
-                return Err(V3Response::error(
-                    403,
-                    "invalid_path",
-                    "Symlinks are not allowed.",
-                ));
-            }
-            std::fs::canonicalize(candidate)
-                .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
+        let requested = if candidate.is_absolute() {
+            candidate.to_path_buf()
         } else {
-            let rel = raw_path.trim_start_matches(['/', '\\']);
-            if rel.is_empty() {
+            let rel = Path::new(raw_path.trim_start_matches(['/', '\\']));
+            if rel.as_os_str().is_empty() {
                 return Err(V3Response::error(
                     400,
                     "invalid_path",
                     "A valid file path is required.",
                 ));
             }
-            let mut cur = canonical_root.clone();
-            for comp in Path::new(rel).components() {
-                match comp {
-                    Component::Normal(seg) => {
-                        cur.push(seg);
-                        let step_meta = std::fs::symlink_metadata(&cur).map_err(|_| {
-                            V3Response::error(404, "file_not_found", "File not found.")
-                        })?;
-                        if step_meta.file_type().is_symlink() {
-                            return Err(V3Response::error(
-                                403,
-                                "invalid_path",
-                                "Symlinks are not allowed.",
-                            ));
-                        }
-                    }
-                    Component::CurDir => {}
-                    _ => {
-                        return Err(V3Response::error(
-                            403,
-                            "path_outside_root",
-                            "The file path is outside the project root.",
-                        ));
-                    }
-                }
+            if !rel
+                .components()
+                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+            {
+                return Err(V3Response::error(
+                    403,
+                    "path_outside_root",
+                    "The file path is outside the project root.",
+                ));
             }
-            std::fs::canonicalize(&cur)
-                .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
+            canonical_root.join(rel)
         };
+        // Links are followed first, so containment judges the file served.
+        let canonical_target = std::fs::canonicalize(requested)
+            .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
         if !canonical_target.starts_with(&canonical_root) || canonical_target == canonical_root {
             return Err(V3Response::error(
                 403,
@@ -724,9 +736,36 @@ fn handle_file_media_ticket(
         return V3Response::error(500, "internal_error", "Media ticket generation failed.");
     }
     let ticket = format!("pc_media_{}", URL_SAFE_NO_PAD.encode(bytes));
+    let name = body
+        .get("path")
+        .or_else(|| body.get("relativePath"))
+        .and_then(Value::as_str)
+        .and_then(|path| path.rsplit(['/', '\\']).find(|part| !part.is_empty()))
+        .unwrap_or_default()
+        .to_owned();
     let now = now_ms();
     let expires_ms = now.saturating_add(FILE_MEDIA_TICKET_TTL_MS);
     let session_id = session.map(|s| s.session_id.clone()).unwrap_or_default();
+    let Ok(meta) = std::fs::metadata(&canonical_path) else {
+        return V3Response::error(404, "file_not_found", "File not found.");
+    };
+    let version = file_version(&meta);
+    let lifetime = ForwardLifetime::new(0, None);
+    let mut deadline_ms = expires_ms;
+    if let Some(auth) = ctx.auth
+        && !session_id.is_empty()
+    {
+        if attachment {
+            deadline_ms = auth.session_expiry_ms(&session_id).unwrap_or(expires_ms);
+        }
+        if !auth.register_media_lifetime(&session_id, &lifetime, deadline_ms) {
+            return V3Response::error(
+                401,
+                "invalid_media_ticket",
+                "The media preview has expired.",
+            );
+        }
+    }
 
     let mut guard = file_media_tickets()
         .lock()
@@ -746,8 +785,12 @@ fn handle_file_media_ticket(
             canonical_path,
             content_type: content_type.clone(),
             attachment,
+            name,
             session_id,
             expires_ms,
+            version,
+            lifetime,
+            stream_deadline: Arc::new(AtomicU64::new(deadline_ms)),
         },
     );
 
@@ -821,7 +864,27 @@ fn handle_file_media_renew(
             }
         };
 
+    if !std::fs::metadata(&entry_snapshot.canonical_path)
+        .is_ok_and(|meta| file_version(&meta) == entry_snapshot.version)
+    {
+        return media_file_changed();
+    }
     let expires_ms = now.saturating_add(FILE_MEDIA_TICKET_TTL_MS);
+    if !entry_snapshot.attachment {
+        if let Some(auth) = ctx.auth
+            && !entry_snapshot.session_id.is_empty()
+            && !auth.register_media_lifetime(
+                &entry_snapshot.session_id,
+                &entry_snapshot.lifetime,
+                expires_ms,
+            )
+        {
+            return V3Response::error(410, "media_ticket_expired", "Media ticket has expired.");
+        }
+        entry_snapshot
+            .stream_deadline
+            .store(expires_ms, Ordering::Release);
+    }
     {
         let mut guard = file_media_tickets()
             .lock()
@@ -869,8 +932,9 @@ fn handle_file_media_release(
     if let Some(existing) = guard.get(ticket)
         && session
             .is_none_or(|s| existing.session_id.is_empty() || existing.session_id == s.session_id)
+        && let Some(entry) = guard.remove(ticket)
     {
-        guard.remove(ticket);
+        entry.lifetime.revoke();
     }
     V3Response::json(200, json!({ "ok": true }))
 }
@@ -1121,6 +1185,39 @@ fn forward_env_media(
     }
 }
 
+/// `Content-Disposition` carrying the requested file's name, so a download is
+/// saved under it rather than the route's last segment.
+fn content_disposition(name: &str, attachment: bool) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = if name.is_empty() { "preview" } else { &name };
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, ' '..='~') && !matches!(c, '"' | '\\') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded = crate::web_push::encode_uri_component(name)
+        .replace('\'', "%27")
+        .replace('(', "%28")
+        .replace(')', "%29")
+        .replace('*', "%2A");
+    let kind = if attachment { "attachment" } else { "inline" };
+    format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+
 fn handle_file_media(
     req: &V3Request<'_>,
     ctx: &V3DispatchContext<'_>,
@@ -1192,6 +1289,13 @@ fn handle_file_media(
     if !meta.is_file() {
         return V3Response::error(404, "file_not_found", "File not found.");
     }
+    if file_version(&meta) != entry.version {
+        return media_file_changed();
+    }
+    let guard = Some(MediaStreamGuard {
+        lifetime: entry.lifetime,
+        deadline_ms: entry.stream_deadline,
+    });
     let total_len = meta.len();
     if total_len > MAX_LOCAL_PROJECT_FILE_BYTES {
         return V3Response::error(
@@ -1208,27 +1312,29 @@ fn handle_file_media(
             "x-poracode-media-expires-at".to_owned(),
             format_iso_ms(entry.expires_ms),
         ),
+        (
+            "content-security-policy".to_owned(),
+            "sandbox; default-src 'none'".to_owned(),
+        ),
+        ("referrer-policy".to_owned(), "no-referrer".to_owned()),
+        (
+            "content-disposition".to_owned(),
+            content_disposition(
+                &entry.name,
+                entry.attachment || entry.content_type.eq_ignore_ascii_case("image/svg+xml"),
+            ),
+        ),
     ];
-    if entry.attachment || entry.content_type.eq_ignore_ascii_case("image/svg+xml") {
-        base_headers.push(("content-disposition".to_owned(), "attachment".to_owned()));
-    }
 
     if let Some(range_header) = req.header("range") {
         let Ok((start, end)) = parse_media_byte_range(range_header, total_len) else {
+            base_headers.push(("content-range".to_owned(), format!("bytes */{total_len}")));
             return V3Response::binary(
                 416,
                 "text/plain; charset=utf-8",
                 Vec::new(),
                 Some("no-store"),
-                vec![
-                    ("accept-ranges".to_owned(), "bytes".to_owned()),
-                    ("content-range".to_owned(), format!("bytes */{total_len}")),
-                    ("x-content-type-options".to_owned(), "nosniff".to_owned()),
-                    (
-                        "x-poracode-media-expires-at".to_owned(),
-                        format_iso_ms(entry.expires_ms),
-                    ),
-                ],
+                base_headers,
             );
         };
         let count = end - start + 1;
@@ -1247,7 +1353,7 @@ fn handle_file_media(
             base_headers,
         );
         response.content_length = Some(count as usize);
-        response.file = Some(std::sync::Arc::new(file));
+        response.file = Some(Arc::new(ResponseFile { file, guard }));
         return response;
     }
 
@@ -1259,7 +1365,7 @@ fn handle_file_media(
         base_headers,
     );
     response.content_length = Some(total_len as usize);
-    response.file = Some(std::sync::Arc::new(file));
+    response.file = Some(Arc::new(ResponseFile { file, guard }));
     response
 }
 
@@ -1474,6 +1580,19 @@ fn handle_runtime_image(
         return hardened_image_response(&mime, bytes);
     }
     V3Response::error(404, "image_not_found", "No inline image at that reference.")
+}
+
+/// Shrink a served image when the request asks for `?variant=card`.
+fn as_requested_variant(req: &V3Request<'_>, mut response: V3Response) -> V3Response {
+    if response.status == 200
+        && req.query_param("variant") == Some("card")
+        && let Some((mime, bytes)) = crate::local_image_thumb::create_card_variant(&response.body)
+    {
+        mime.clone_into(&mut response.content_type);
+        response.content_length = Some(bytes.len());
+        response.body = bytes;
+    }
+    response
 }
 
 fn hardened_image_response(mime: &str, bytes: Vec<u8>) -> V3Response {
@@ -2578,7 +2697,7 @@ fn own_project_watch(
 
 /// Applies the host's worktree folder settings when the client did not choose a
 /// place. Mirrors `resolveWorktreePlacement` in `src/shared/worktree.ts`.
-fn place_new_worktree(ctx: &V3DispatchContext<'_>, payload: &mut Value) {
+pub(crate) fn place_new_worktree(ctx: &V3DispatchContext<'_>, payload: &mut Value) {
     let chosen = |key: &str| payload[key].as_str().is_some_and(|v| !v.trim().is_empty());
     if chosen("path") || chosen("worktreeRoot") {
         return;

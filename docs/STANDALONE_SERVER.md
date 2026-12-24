@@ -316,6 +316,26 @@ and a desktop registration status/repair surface are incomplete. This is not a c
 currently installed desktop app provides the command. No installer, shell
 profile or PATH has been changed by this preparation.
 
+### 2.4 SSH machines
+
+Settings → Environments installs the same server on an SSH machine, from any
+client and any host. The first connection picks the published archive for that
+machine (`linux-x64`, `linux-arm64`, `darwin-x64` or `darwin-arm64`), and the
+machine downloads it itself. A machine that cannot reach GitHub receives the
+archive from the host over SSH instead. Both ways accept only the bytes listed
+in the release's `SHA256SUMS`, which the host reads over its own connection.
+
+- A new environment gets the version of the host that connects. It keeps that
+  version until you upgrade the environment. The server lives under
+  `~/.poracode/ssh/runtime/` and needs `tar`, plus `curl` or `wget` for the
+  direct download.
+- `PORACODE_RELEASE_BASE_URL` on the host selects a mirror.
+- Windows machines and musl-based Linux (such as Alpine) are not supported.
+- Agents that run through a Node SDK, such as Claude, need Node.js 24.10 or
+  later on that machine. Other agents only need their own command.
+- Development builds have no published archive. They send their own staged
+  runtime, which must include a `poracode-hostd` for the machine's system.
+
 ## 3. Release artifact service prefix
 
 Each release artifact is a tarball assembled once by the release workflow for
@@ -337,6 +357,7 @@ holds one immutable release directory per version plus a `current` symlink:
 │   ├── lib/                       built CommonJS bundles for the release (immutable)
 │   │   ├── server.cjs             the server entry (CLI + headless host)
 │   │   ├── *.cjs / *.mjs          shared chunks, Node sidecar and worker entries
+│   │   ├── node_modules/          the SDK files the Node sidecar loads at run time
 │   │   └── *.ssh-runtime-manifest.json   build declarations the assembly unions
 │   ├── resources/                 native binaries and read-only assets
 │   │   ├── wsl-helpers/           required (SSH capability)
@@ -357,7 +378,8 @@ holds one immutable release directory per version plus a `current` symlink:
 
 `lib/` contents are exactly the files declared by the
 `*.ssh-runtime-manifest.json` build declarations (hash- and byte-verified
-during assembly), and `package.json` pins every runtime dependency to the
+during assembly) plus the files listed in `SIDECAR_RUNTIME_PACKAGES`
+(`scripts/assemble-server-tarball.mjs`), and `package.json` pins every runtime dependency to the
 version installed in the packaging checkout. Assembly also writes
 `server-artifact.json` next to the tarball: version, source revision, platform,
 targets, dependency pins, native-overlay targets, web-client identity, and the
@@ -1616,21 +1638,24 @@ non-zero when any check is `error`. `--json` emits the full machine-readable
 report.
 
 For live local diagnostics, run `poracode logs --follow` with the same
-`--base-dir` as the server. `--lines 1..1000` selects the initial tail (default
-100 lines, within 64 KiB); `--log-file PATH` selects another regular local
+`--base-dir` as the server. `--lines N` selects the initial tail (default
+100 lines); `--log-file PATH` selects another regular local
 file. This reads files only: it does not start or contact an owner, open the
 database, or prove a server is running. Symlink files are refused. Following
 waits for complete lines, notices file replacement/truncation, and exits on
 Ctrl+C/SIGTERM. While waiting for a missing file it does not start a server.
 
 `logs --json` emits newline-delimited objects with `formatVersion: 1`,
-`view: "local-log"`, `kind: "line" | "notice"`, and `text`. Text uses the same
-diagnostic redaction as doctor; arbitrary secrets in application prose may
-remain, so review before sharing. Partial leading tail fragments and lines
-larger than 64 KiB are omitted with notices. This bounded diagnostic view is
-not a complete log export and does not recover missed rotated files.
-Reading/output failures exit nonzero and report on stderr, including with
-`--json`, so a closed output pipe is never used to report its own error.
+`view: "local-log"`, `kind: "line" | "notice"`, and `text`. The server redacts
+pairing links, tokens and key material as it writes; arbitrary secrets in
+application prose may remain, so review before sharing. A partial leading tail
+fragment is omitted, and a followed line larger than 64 KiB arrives in pieces.
+This bounded diagnostic view is not a complete log export and does not recover
+missed rotated files. Reading/output failures exit nonzero.
+
+The server writes `<root>/logs/server.log` and rotates it by size
+(`logMaxBytes`, default 10 MiB; `logMaxFiles`, default 5). Without one, `logs`
+reads the `host.log` an earlier release wrote.
 
 Local administration also works with a running desktop owner. Select the
 app's exact profile namespace using `--base-dir`; provider configuration/auth,

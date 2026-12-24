@@ -1,12 +1,13 @@
 use serde_json::{Map, Value, json};
 
 use super::{
-    Composer, LaunchPrompt, SessionIds, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
-    TerminalProvider, TerminalStatus, attach::TerminalAttachment, status::progress_or_spinner,
+    Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, TerminalArgv, TerminalAttach,
+    TerminalLaunchRequest, TerminalProvider, TerminalStatus, WslMcp, attach::TerminalAttachment,
+    status::progress_or_spinner,
 };
 use crate::native_supervisor::claude_mcp::ClaudeMcpConfig;
 use crate::native_supervisor::detection::providers::claude::{
-    ClaudeFamily, claude_context_managed_model_id, parse_claude_model,
+    ClaudeFamily, claude_context_managed_model_id, claude_setting_defs, parse_claude_model,
 };
 use crate::native_supervisor::providers::codex_context_tokens as context_tokens;
 
@@ -18,12 +19,16 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     prepare: None,
     executable: None,
     wsl_env: None,
+    wsl_defaults: NO_DISTRO_BROWSER,
+    wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         osc: Some(progress_or_spinner),
         announce_iterm2: true,
+        working_silence: None,
         ..TerminalStatus::NONE
     },
     takes_hooks: true,
+    user_hooks: None,
     launch_prompt: LaunchPrompt::Typed,
     composer: Composer {
         ready: Some(ready),
@@ -60,6 +65,10 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     if !flags.is_empty() && !request.hooked {
         launch.push(&["--settings", &Value::Object(flags).to_string()]);
     }
+    // Native browser access, separate from the Chrome MCP server.
+    let chrome = !request.scope.wsl && request.agent_settings["chromeIntegration"] != false;
+    launch.push(&[if chrome { "--chrome" } else { "--no-chrome" }]);
+    launch.setting_env(&claude_setting_defs(), request.agent_settings);
     if let Some(tokens) = context.filter(|_| !request.model_pinned) {
         launch.set_env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", tokens.to_string());
     }

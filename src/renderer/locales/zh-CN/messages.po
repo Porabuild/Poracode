@@ -20461,6 +20461,10 @@ msgid "The goal can't do that in its current state."
 msgstr "目标当前的状态不支持此操作。"
 
 #: src/renderer/i18n/sharedMessages.ts
+msgid "The Grok Build SDK requires an API key. Configure it in Poracode or set CURSOR_API_KEY."
+msgstr "Grok Build SDK 需要 API 密钥。请在 Poracode 中配置，或设置 CURSOR_API_KEY。"
+
+#: src/renderer/i18n/sharedMessages.ts
 msgid "The guide did not cover every changed file or contained an invalid excerpt. Rewrite the guide."
 msgstr "指南未涵盖所有更改的文件，或包含无效摘录。请重写指南。"
 
@@ -20753,6 +20757,10 @@ msgid "The selected repository no longer matches this project's source remote. R
 msgstr "所选仓库不再与此项目的源远程仓库匹配。请刷新后再继续。"
 
 #: src/renderer/i18n/sharedMessages.ts
+msgid "The selected SDK profile requires {variable}."
+msgstr "所选 SDK 配置需要 {variable}。"
+
+#: src/renderer/i18n/sharedMessages.ts
 msgid "The selected source account does not match the project's remote."
 msgstr "所选源账号与项目的远程仓库不匹配。"
 
@@ -20994,6 +21002,10 @@ msgstr "这些服务器来自插件。请在「插件」中启用或禁用，此
 #: src/renderer/components/thread/ThreadComposer.tsx
 msgid "Thinking"
 msgstr "思考"
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "此版本的 {agent} 无法使用 MCP 服务器，因此本次聊天在没有以下服务器的情况下启动：{servers}。"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."

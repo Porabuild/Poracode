@@ -1,6 +1,12 @@
 //! Pi sessions.
 
+use super::pi_dialogs::PiDialogs;
 use super::*;
+
+/// How long an accepted prompt may take to start an agent run, or a finished
+/// one to go on. An extension command starts none, and older versions do not
+/// report either as settled.
+const NO_RUN_GRACE: Duration = Duration::from_millis(1500);
 
 // ---------------------------------------------------------------------------
 // PiJsonl lane
@@ -10,6 +16,45 @@ const PI_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high"
 
 fn thinking_level(effort: &str) -> Option<&str> {
     PI_THINKING_LEVELS.contains(&effort).then_some(effort)
+}
+
+/// Why the running attempt failed. A later successful attempt clears it, so it
+/// is shown only once the run has settled.
+#[derive(Default)]
+struct PiFailure {
+    message: Option<String>,
+}
+
+impl PiFailure {
+    fn observe(&mut self, event_type: &str, event: &Value) {
+        match event_type {
+            "message_end" if event["message"]["role"] == "assistant" => {
+                let message = &event["message"];
+                match message["stopReason"].as_str() {
+                    // Failures before the stream starts arrive only here.
+                    Some("error") => {
+                        let reason = message["errorMessage"]
+                            .as_str()
+                            .filter(|reason| !reason.is_empty());
+                        if let Some(reason) = reason {
+                            self.message = Some(reason.to_owned());
+                        } else {
+                            self.message
+                                .get_or_insert_with(|| "Pi model request failed.".to_owned());
+                        }
+                    }
+                    Some("stop" | "length" | "toolUse") => *self = Self::default(),
+                    _ => {}
+                }
+            }
+            "auto_retry_end" if event["success"] == false => {
+                if let Some(reason) = event["finalError"].as_str() {
+                    self.message.get_or_insert_with(|| reason.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The model and thinking level the running agent was last told to use.
@@ -114,99 +159,6 @@ fn images(
         .collect()
 }
 
-fn extension_reply(method: &str, id: &str, answer: &Value) -> Value {
-    let mut reply = json!({"type":"extension_ui_response","id":id});
-    let value = if answer["cancelled"] == true || answer["action"] == "cancel" {
-        &Value::Null
-    } else {
-        answer
-            .get("optionId")
-            .or_else(|| answer["optionIds"].get(0))
-            .or_else(|| answer["answers"].get(id))
-            .or_else(|| answer["answers"].as_object()?.values().next())
-            .unwrap_or(answer)
-    };
-    let value = value["answers"]
-        .get(0)
-        .or_else(|| value.get(0))
-        .unwrap_or(value);
-    if method == "confirm" {
-        reply["confirmed"] =
-            json!(value == true || matches!(value.as_str(), Some("yes" | "accept" | "allow")));
-    } else if let Some(text) = value.as_str() {
-        reply["value"] = json!(text);
-    } else {
-        reply["cancelled"] = json!(true);
-    }
-    reply
-}
-
-fn extension_request(
-    event: &Value,
-    broker: &PendingRequestBroker,
-    cancelled: &AtomicBool,
-) -> Option<Value> {
-    let method = event["method"].as_str()?;
-    if method == "notify" {
-        let kind = if event["notifyType"] == "error" {
-            "error"
-        } else {
-            "warning"
-        };
-        broker.sink.on_runtime_event(
-            json!({"type":kind,"threadId":broker.thread_id,"message":event["message"].as_str()?}),
-        );
-        return None;
-    }
-    if !matches!(method, "confirm" | "select" | "input" | "editor") {
-        return None;
-    }
-    let id = event["id"].as_str()?;
-    let title = event["title"].as_str().unwrap_or(method);
-    let message = event["message"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(title);
-    let mut question = json!({"id":id,"header":title,"question":message});
-    let choices = if method == "confirm" {
-        vec!["yes", "no"]
-    } else {
-        event["options"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect()
-    };
-    let options = (!choices.is_empty()).then(|| {
-        Value::Array(
-            choices
-                .into_iter()
-                .map(|option| json!({"optionId":option,"label":option}))
-                .collect(),
-        )
-    });
-    if let Some(choices) = &options {
-        question["options"] = choices.clone();
-    }
-    let answer = broker.ask_with_limits(
-        "tool_user_input",
-        title,
-        Some(json!({"userInputForm":{"questions":[question]}})),
-        options,
-        event["timeout"]
-            .as_u64()
-            .filter(|limit| *limit > 0)
-            .map(Duration::from_millis),
-        Some(cancelled),
-    );
-    Some(extension_reply(
-        method,
-        id,
-        answer.as_ref().unwrap_or(&Value::Null),
-    ))
-}
-
 pub(super) fn open_pi_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
@@ -229,16 +181,26 @@ pub(super) fn open_pi_session(
     let pipe = spawn_pipe_for_config(execd, "pi", command, args, config, mcp_env)?;
     let (reader, writer) = pipe.split();
     let writer_for_handle = writer.clone();
+    let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
+    let cancel_requested = Arc::new(AtomicBool::new(false));
+    let dialogs = PiDialogs::new(
+        Arc::clone(&broker),
+        writer_for_handle.clone(),
+        &config.thread_id,
+        Arc::clone(&sink),
+        Arc::clone(&cancel_requested),
+    );
+    let pipe_core = Arc::clone(&writer_for_handle.core);
 
     let mut client = PiClient::new(reader, writer);
     let pi_oob_waiters = client.oob_waiters();
-    let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
-    let cancel_requested = Arc::new(AtomicBool::new(false));
-    let dialogs = Arc::clone(&broker);
-    let cancelled = Arc::clone(&cancel_requested);
     // No session handle can answer an extension dialog during the startup query.
     broker.pause(false);
-    client.set_extension_handler(move |event| extension_request(event, &dialogs, &cancelled));
+    let handled = dialogs.clone();
+    client.set_extension_handler(move |request| {
+        handled.handle(request);
+        None
+    });
     // Recorded so the thread can resume this conversation.
     let session_id = client.get_session_id().map_err(|err| {
         let _ = writer_for_handle.close();
@@ -282,7 +244,7 @@ pub(super) fn open_pi_session(
                         ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
-                        let mut streamed_error = None;
+                        let mut failure = PiFailure::default();
                         let mut aborted = false;
                         let mut on_event = |event: &PiEvent| match event {
                             PiEvent::MessageUpdate(update) => {
@@ -294,7 +256,7 @@ pub(super) fn open_pi_session(
                                         mapper.emit_reasoning_delta(worker_sink.as_ref(), delta);
                                     }
                                     PiAssistantMessageEvent::Error { message, .. } => {
-                                        streamed_error = Some(message.clone());
+                                        failure.message = Some(message.clone());
                                     }
                                     PiAssistantMessageEvent::Other { .. } => {}
                                 }
@@ -320,40 +282,56 @@ pub(super) fn open_pi_session(
                                     end.result.clone(),
                                 );
                             }
+                            PiEvent::AgentEnd(end) => {
+                                if let Some(reason) = end.final_error() {
+                                    failure.message.get_or_insert_with(|| reason.to_owned());
+                                }
+                            }
                             PiEvent::Other { event_type, raw } => match event_type.as_str() {
-                                "extension_ui_request" if raw["method"] == "setStatus" => extensions.status(raw, &worker_thread_id, worker_sink.as_ref()),
-                                "entry_appended" => extensions.entry(&raw["entry"], &worker_thread_id, worker_sink.as_ref()),
+                                "extension_ui_request" if raw["method"] == "setStatus" => {
+                                    extensions.status(raw, &worker_thread_id, worker_sink.as_ref());
+                                }
+                                "entry_appended" => extensions.entry(
+                                    &raw["entry"],
+                                    &worker_thread_id,
+                                    worker_sink.as_ref(),
+                                ),
                                 "agent_settled" => aborted = raw["aborted"] == true,
-                                "auto_retry_end" if raw["success"] == false => {
-                                    if let Some(reason) = raw["finalError"].as_str() {
-                                        streamed_error = Some(reason.to_owned());
-                                    }
-                                }
-                                "message_end" if raw["message"]["role"] == "assistant" => {
-                                    let message = &raw["message"];
-                                    match message["stopReason"].as_str() {
-                                        Some("stop" | "length" | "toolUse") => streamed_error = None,
-                                        Some("error") => {
-                                            streamed_error = Some(message["errorMessage"].as_str().filter(|s| !s.is_empty())
-                                                .or(streamed_error.as_deref()).unwrap_or("Pi model request failed").to_owned());
-                                        }
-                                        _=>{}
-                                    }
-                                }
-                                _ => {}
+                                _ => failure.observe(event_type, raw),
                             },
-                            PiEvent::AgentEnd(_) => {}
+                        };
+                        let mut answering = None;
+                        let mut no_more = |quiet_since: Instant| {
+                            while !pipe_has_data(&pipe_core) {
+                                // A command waiting on a dialog is still running.
+                                if dialogs.open() {
+                                    answering = Some(Instant::now());
+                                } else if answering
+                                    .map_or(quiet_since, |at: Instant| at.max(quiet_since))
+                                    .elapsed()
+                                    >= NO_RUN_GRACE
+                                {
+                                    return true;
+                                }
+                                thread::sleep(Duration::from_millis(20));
+                            }
+                            false
                         };
                         let result = selection
                             .apply(&mut client, turn_config.as_deref())
-                            .and_then(|()| client.prompt_with_images(&prompt, images(segments.as_ref(), &worker_cwd,worker_wsl.as_ref()), &mut on_event));
+                            .and_then(|()| {
+                                client.prompt_until(
+                                    &prompt,
+                                    images(segments.as_ref(), &worker_cwd, worker_wsl.as_ref()),
+                                    &mut on_event,
+                                    &mut no_more,
+                                )
+                            });
                         match result {
-                            Ok(end) => {
+                            Ok(_) => {
                                 let state = if aborted || worker_cancel.load(Ordering::Acquire) {
                                     "cancelled"
-                                } else if let Some(reason) =
-                                    end.final_error().or(streamed_error.as_deref())
-                                {
+                                } else if let Some(reason) = &failure.message {
                                     mapper.emit_error(worker_sink.as_ref(), reason);
                                     "failed"
                                 } else {
@@ -399,6 +377,7 @@ pub(super) fn open_pi_session(
                     WorkerCommand::HydrateGoal { .. } | WorkerCommand::Close => break,
                 }
             }
+            dialogs.cancel();
             emit_session_exited_once(
                 &worker_exited,
                 worker_sink.as_ref(),
@@ -439,7 +418,9 @@ pub(super) fn open_pi_session(
         pipe_writer: writer_for_handle,
         cancel_fn: Box::new(|writer, _, _| writer.write_line(r#"{"type":"abort"}"#)),
         steer_fn: Some(steer_fn),
+        steer_keeps_message: false,
         rollback_fn: None,
+        create_anchor_fn: None,
         restore_anchor_fn: None,
         goal_fn: None,
         voice: None,
@@ -457,57 +438,6 @@ pub(super) fn open_pi_session(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dialogs_distinguish_answers_from_cancellations() {
-        for answer in [
-            json!({"optionId":"yes"}),
-            json!({"answers":{"d":{"answers":["yes"]}}}),
-            json!(true),
-        ] {
-            assert_eq!(
-                extension_reply("confirm", "d", &answer),
-                json!({"type":"extension_ui_response","id":"d","confirmed":true})
-            );
-        }
-        assert_eq!(
-            extension_reply("select", "d", &json!({"optionIds":["chosen"]}))["value"],
-            "chosen"
-        );
-        assert_eq!(
-            extension_reply("input", "d", &json!({"answers":{"d":"typed"}}))["value"],
-            "typed"
-        );
-        assert_eq!(
-            extension_reply("confirm", "d", &Value::Null)["confirmed"],
-            false
-        );
-        assert_eq!(
-            extension_reply("editor", "d", &json!({"action":"cancel","optionId":"yes"}))["cancelled"],
-            true
-        );
-    }
-
-    #[test]
-    fn extension_timeouts_release_the_pending_question() {
-        #[derive(Default)]
-        struct Events(Mutex<Vec<Value>>);
-        impl ProviderEventSink for Events {
-            fn on_runtime_event(&self, event: Value) {
-                lock_unpoisoned(&self.0).push(event);
-            }
-        }
-        let sink = Arc::new(Events::default());
-        let broker = PendingRequestBroker::new("thread", sink.clone());
-        let event = json!({"id":"d","method":"input","title":"Name","timeout":1});
-        let reply = extension_request(&event, &broker, &AtomicBool::new(false)).unwrap_or_default();
-        assert_eq!(reply["cancelled"], true);
-        assert!(lock_unpoisoned(&broker.state).waiters.is_empty());
-        let events = lock_unpoisoned(&sink.0);
-        assert_eq!(events[0]["requestType"], "tool_user_input");
-        assert_eq!(events[1]["outcome"], "cancelled");
-        assert_eq!(events[0]["requestId"], events[1]["requestId"]);
-    }
 
     #[test]
     fn session_totals_are_independent_of_context_and_resume() {

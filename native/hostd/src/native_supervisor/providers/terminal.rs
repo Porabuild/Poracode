@@ -7,7 +7,13 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use crate::native_supervisor::binary_exec::hidden_command;
+use crate::native_supervisor::hook_plugins::{HookFile, UserHooks};
+use crate::native_supervisor::wsl_launch::WslTarget;
+
 mod antigravity;
+pub(super) use antigravity::antigravity_model_args;
+pub(crate) use commandcode::is_project_directory;
 mod attach;
 mod claude;
 mod codex;
@@ -18,7 +24,7 @@ mod copilot;
 mod devin;
 mod fx;
 mod gemini;
-pub(crate) mod grok;
+mod grok;
 mod kimi;
 mod muse;
 mod opencode;
@@ -33,9 +39,11 @@ pub(crate) use companion::{
     PreparedTerminal, TerminalCompanion, TerminalPreparation, TerminalPrepareFn,
 };
 pub(crate) use composer::{Composer, LaunchPrompt, Paste};
-pub(crate) use session::{SessionIds, SessionScope, SessionStore, StoredSession, TerminalSession};
+pub(crate) use session::{
+    Distro, SessionIds, SessionScope, SessionStore, StoredSession, TerminalSession,
+};
 
-pub(crate) use status::{OscStatusFn, TerminalState, TerminalStatus};
+pub(crate) use status::{OscStatusFn, ScreenConfigFn, TerminalState, TerminalStatus};
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
@@ -47,6 +55,10 @@ pub(crate) struct TerminalLaunchRequest<'a> {
     pub(crate) config: &'a Value,
     /// `agentSettings.<provider>` from the host settings.
     pub(crate) agent_settings: &'a Value,
+    /// Reads the version of the CLI about to run, for version-gated flags.
+    pub(crate) cli_version: &'a dyn Fn() -> Option<String>,
+    /// The launch carries the host's own `browser` tools.
+    pub(crate) browser_tools: bool,
     /// A profile already fixed the model (a local endpoint).
     pub(crate) model_pinned: bool,
     /// Status hooks are attached, so their settings carry the session flags.
@@ -113,6 +125,38 @@ impl TerminalArgv {
     fn set_env(&mut self, key: &str, value: impl Into<String>) {
         self.env.insert(key.to_owned(), value.into());
     }
+
+    /// The variables a provider's declared settings stand for, like
+    /// `agentSettingsEnvironment`. Platforms are the host's, also for a
+    /// launch routed into a distribution.
+    fn setting_env(&mut self, definitions: &[Value], values: &Value) {
+        let platform = match std::env::consts::OS {
+            "windows" => "win32",
+            "macos" => "darwin",
+            other => other,
+        };
+        for definition in definitions {
+            if definition["platforms"]
+                .as_array()
+                .is_some_and(|platforms| !platforms.iter().any(|name| name == platform))
+            {
+                continue;
+            }
+            let value = Some(&values[definition["key"].as_str().unwrap_or_default()])
+                .filter(|value| !value.is_null())
+                .unwrap_or(&definition["default"]);
+            if definition["type"] == "toggle" {
+                if value == &Value::Bool(true) {
+                    for (key, value) in definition["env"].as_object().into_iter().flatten() {
+                        self.set_env(key, value.as_str().unwrap_or_default());
+                    }
+                }
+            } else if let (Some(key), Some(value)) = (definition["envVar"].as_str(), value.as_str())
+            {
+                self.set_env(key, value);
+            }
+        }
+    }
 }
 
 pub(crate) type WslEnvFn =
@@ -127,22 +171,71 @@ pub(crate) struct TerminalProvider {
     /// How MCP servers and status hooks reach the CLI; `None` when it only
     /// reads its own configuration.
     pub(crate) attach: Option<TerminalAttachFn>,
-    /// The CLI takes the saved choices only through a service it connects to,
-    /// so its session is set up there before it opens.
+    /// The CLI takes the saved choices, MCP servers included, only through a
+    /// service it connects to, so its session is set up there before it opens.
     pub(crate) prepare: Option<TerminalPrepareFn>,
     /// Replaces the resolved executable, for shims that damage arguments.
     pub(crate) executable: Option<fn(PathBuf) -> PathBuf>,
     /// Narrows what the CLI may receive inside a WSL distribution; `None`
     /// passes everything the launch adds.
     pub(crate) wsl_env: Option<WslEnvFn>,
+    /// Variables the CLI gets only inside a WSL distribution.
+    pub(crate) wsl_defaults: &'static [(&'static str, &'static str)],
+    pub(crate) wsl_mcp: WslMcp,
     pub(crate) status: TerminalStatus,
     /// The CLI accepts status hooks for one launch.
     pub(crate) takes_hooks: bool,
+    /// Status hooks the CLI reads only from a file in the user's home.
+    pub(crate) user_hooks: Option<&'static UserHooks>,
     pub(crate) launch_prompt: LaunchPrompt,
     pub(crate) composer: Composer,
 }
 
+/// How a CLI inside a WSL distribution is handed MCP servers. Those on the
+/// host's side reach it through the Windows relay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WslMcp {
+    /// It takes none at launch.
+    None,
+    /// Stdio servers it starts itself; the others are relayed.
+    Relayed,
+    /// Every server is relayed, so that nothing a server needs is written where
+    /// another program can read it, such as a command line.
+    AllRelayed,
+}
+
+/// A hidden `wsl.exe` command that runs `command` in the distribution, for
+/// asking the CLI there about itself.
+pub(crate) fn distro_command(
+    wsl: &WslTarget,
+    command: &str,
+    args: &[&str],
+    env: &BTreeMap<String, String>,
+) -> Result<std::process::Command, String> {
+    let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+    let launch = wsl.process(command, &args, env)?;
+    let mut process = hidden_command(launch.program);
+    process
+        .env_clear()
+        .args(launch.args)
+        .envs(launch.env)
+        .current_dir(launch.cwd);
+    Ok(process)
+}
+
+/// Signing in from a distribution prints the address; without this the CLI
+/// would try to open a browser there.
+pub(crate) const NO_DISTRO_BROWSER: &[(&str, &str)] = &[("BROWSER", "/bin/true")];
+
 impl TerminalProvider {
+    /// Adds the distribution-only variables. A value the launch already has wins.
+    pub(crate) fn add_wsl_defaults(&self, env: &mut BTreeMap<String, String>) {
+        for &(key, value) in self.wsl_defaults {
+            env.entry(key.to_owned())
+                .or_insert_with(|| value.to_owned());
+        }
+    }
+
     /// Whether `output` of a resume launch says the conversation is gone.
     pub(crate) fn rejected_resume(&self, output: &str) -> bool {
         let text: String = output
@@ -155,6 +248,14 @@ impl TerminalProvider {
             .any(|phrase| text.contains(phrase))
     }
 }
+
+/// The hooks files in the user's home that terminal providers have written.
+pub(super) const HOOK_FILES: [(&str, &HookFile); 4] = [
+    ("codex", &codex::LEFTOVER_HOOKS),
+    ("commandcode", &commandcode::USER_HOOKS.file),
+    ("copilot", &copilot::USER_HOOKS.file),
+    ("grok", &grok::USER_HOOKS.file),
+];
 
 /// Providers without an interactive CLI launch have no entry.
 pub(crate) fn terminal_provider(provider: &str) -> Option<&'static TerminalProvider> {

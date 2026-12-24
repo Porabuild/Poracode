@@ -24,7 +24,9 @@ use poracode_hostdb_writer::export_session::export_session;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::auth::{ALL_SCOPES, AuthError, AuthStore, OPERATOR_SCOPES, PairingOptions};
+use crate::auth::{
+    ALL_SCOPES, AuthError, AuthStore, OPERATOR_SCOPES, PairingOptions, VIEWER_SCOPES,
+};
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 use crate::settings_authority::{SettingsAuthority, SettingsAuthorityError, SettingsWriteOptions};
@@ -63,7 +65,8 @@ pub const HOST_ADMIN_CATALOG_FORMAT_VERSION: u64 = 1;
 pub const HOST_PROJECT_INVENTORY_VERSION: u64 = 1;
 pub const SESSION_EXPORT_FORMAT_VERSION: u64 = 1;
 pub const SESSION_EXPORT_CHUNK_BYTES: usize = 65_536;
-const SESSION_EXPORT_BUFFER_LIMIT: usize = 128 * 1024 * 1024;
+/// How far an export runs ahead of its reader.
+const SESSION_EXPORT_BUFFER_LIMIT: usize = 1024 * 1024;
 const SESSION_EXPORT_IDLE_TTL_MS: u128 = 120 * 1_000;
 const SESSION_EXPORT_MAX_AGE_MS: u128 = 10 * 60 * 1_000;
 pub const HOST_RUN_FORMAT_VERSION: u64 = 1;
@@ -78,8 +81,6 @@ pub const HOST_ADMIN_PAIRING_DEFAULT_TTL_MS: u64 = 10 * 60 * 1_000;
 pub const HOST_ADMIN_PAIRING_MAX_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const CUSTOM_ACP_AGENTS_VERSION: u64 = 1;
 const ENCRYPTED_SECRET_PREFIXES: [&str; 3] = ["safe:", "lc-safe:v1:", "plaintext:"];
-
-const VIEWER_SCOPES: [&str; 1] = ["session:read"];
 
 #[derive(Clone, Debug)]
 pub struct HostAdminConfig {
@@ -110,6 +111,7 @@ pub struct HostAdminService {
     runtime_endpoint: Mutex<Option<String>>,
     /// The owner's own listener, when the advertised endpoint differs from it.
     local_endpoint: Mutex<Option<String>>,
+    pairing_links: Mutex<Option<crate::desktop_remote_access::PairingLinks>>,
 }
 
 impl HostAdminService {
@@ -145,6 +147,7 @@ impl HostAdminService {
             auth_sessions: Arc::default(),
             runtime_endpoint: Mutex::new(runtime_endpoint),
             local_endpoint: Mutex::new(None),
+            pairing_links: Mutex::new(None),
         }
     }
 
@@ -165,6 +168,10 @@ impl HostAdminService {
 
     /// Where pairing links point once the desktop opened its listener, whose
     /// endpoint host control deliberately does not publish.
+    pub fn set_pairing_links(&self, links: crate::desktop_remote_access::PairingLinks) {
+        *lock_mutex(&self.pairing_links) = Some(links);
+    }
+
     pub fn set_pairing_endpoints(&self, advertised: String, local: String) {
         *lock_mutex(&self.runtime_endpoint) = Some(advertised);
         *lock_mutex(&self.local_endpoint) = Some(local);

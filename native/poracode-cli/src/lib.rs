@@ -16,6 +16,7 @@ pub mod logs;
 mod macos_service;
 pub mod resolve;
 pub mod server_cli;
+pub mod server_config;
 pub mod service;
 #[cfg(not(windows))]
 mod service_files;
@@ -26,6 +27,7 @@ use macos_service as service_native;
 mod service_native;
 pub mod standalone;
 pub mod status;
+pub mod up_reachability;
 
 use args::Command;
 

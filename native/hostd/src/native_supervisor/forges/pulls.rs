@@ -1,5 +1,16 @@
 use super::*;
 
+const FILES_QUERY: &str = r#"query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      files(first: 100, after: $endCursor) {
+        nodes { path additions deletions }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}"#;
+
 impl ForgeService {
     pub(super) fn create_pr(&self, params: &Value) -> Result<Value, String> {
         let repo = self.require_repo(params)?;
@@ -216,10 +227,6 @@ impl ForgeService {
                 prs.insert(head, item["pr"].clone());
             }
         }
-        self.events.publish(json!({
-            "type": "remote-forge-activity",
-            "repository": repo.repository,
-        }));
         let mut result = json!({
             "status": "ready",
             "prs": prs,
@@ -462,6 +469,18 @@ impl ForgeService {
                 self, &repo, branch,
             );
         }
+        if let Some(adapter) = self.review_adapter(&repo) {
+            let latest = adapter
+                .list("all", Some(branch))?
+                .iter()
+                .filter_map(|summary| summary["pr"]["number"].as_u64())
+                .max();
+            let checks = match latest {
+                Some(number) => adapter.checks(number)?,
+                None => Vec::new(),
+            };
+            return Ok(json!({ "checks": checks }));
+        }
         if repo.forge != ForgeKind::GitHub {
             return Err(unsupported(&repo));
         }
@@ -473,26 +492,36 @@ impl ForgeService {
         let pr_number = params["prNumber"]
             .as_u64()
             .ok_or_else(|| "prNumber is required".to_owned())?;
+        self.pr_files(&repo, pr_number)
+    }
+
+    pub(super) fn pr_files(&self, repo: &ResolvedRepo, pr_number: u64) -> Result<Value, String> {
         if repo.forge != ForgeKind::GitHub {
-            return self.api_get_pr_files(&repo, pr_number);
+            return self.api_get_pr_files(repo, pr_number);
         }
-        let num_str = pr_number.to_string();
-        let out = self.run_gh(&repo, &["pr", "view", &num_str, "--json", "files"])?;
-        let parsed: Value = serde_json::from_str(&out).unwrap_or_else(|_| json!({}));
-        let files: Vec<Value> = parsed["files"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .map(|f| {
-                        json!({
-                            "path": f["path"].as_str().unwrap_or_default(),
-                            "additions": f["additions"].as_i64().unwrap_or(0),
-                            "deletions": f["deletions"].as_i64().unwrap_or(0),
-                        })
-                    })
-                    .collect()
+        // `gh pr view --json files` stops at the first hundred.
+        let pages = self.graphql_pages(
+            repo,
+            FILES_QUERY,
+            pr_number,
+            ".data.repository.pullRequest.files.nodes",
+        )?;
+        // A missing pull request reads as null, which is not a list of no files.
+        if pages.is_empty() || !pages.iter().all(Value::is_array) {
+            return Err(github::RESPONSE_INVALID.to_owned());
+        }
+        let files: Vec<Value> = pages
+            .iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .map(|file| {
+                json!({
+                    "path": file["path"].as_str().unwrap_or_default(),
+                    "additions": file["additions"].as_i64().unwrap_or(0),
+                    "deletions": file["deletions"].as_i64().unwrap_or(0),
+                })
             })
-            .unwrap_or_default();
+            .collect();
         Ok(json!({ "files": files }))
     }
 
@@ -501,13 +530,18 @@ impl ForgeService {
         let pr_number = params["prNumber"]
             .as_u64()
             .ok_or_else(|| "prNumber is required".to_owned())?;
+        self.pr_diff(&repo, pr_number)
+    }
+
+    pub(super) fn pr_diff(&self, repo: &ResolvedRepo, pr_number: u64) -> Result<Value, String> {
         if repo.forge != ForgeKind::GitHub {
-            return self.api_get_pr_diff(&repo, pr_number);
+            return self.api_get_pr_diff(repo, pr_number);
         }
         let num_str = pr_number.to_string();
-        let mut diff = self.run_gh(&repo, &["pr", "diff", &num_str])?;
+        let diff = self.run_gh(repo, &["pr", "diff", &num_str])?;
+        // Replacing bytes that are not UTF-8 can grow past the capture limit.
         if diff.len() > MAX_DIFF_BYTES {
-            diff.truncate(MAX_DIFF_BYTES);
+            return Err("gh: Command output exceeded limit".to_owned());
         }
         Ok(json!({ "diff": diff }))
     }
@@ -517,10 +551,14 @@ impl ForgeService {
         let pr_number = params["prNumber"]
             .as_u64()
             .ok_or_else(|| "prNumber is required".to_owned())?;
+        self.pr_details(&repo, pr_number)
+    }
+
+    pub(super) fn pr_details(&self, repo: &ResolvedRepo, pr_number: u64) -> Result<Value, String> {
         if repo.forge != ForgeKind::GitHub {
-            return self.api_get_pr_details(&repo, pr_number);
+            return self.api_get_pr_details(repo, pr_number);
         }
-        self.gh_pr_details(&repo, pr_number)
+        self.gh_pr_details(repo, pr_number)
     }
 
     pub(super) fn get_pr_review_comments(&self, params: &Value) -> Result<Value, String> {
@@ -528,10 +566,18 @@ impl ForgeService {
         let pr_number = params["prNumber"]
             .as_u64()
             .ok_or_else(|| "prNumber is required".to_owned())?;
+        self.pr_review_threads(&repo, pr_number)
+    }
+
+    pub(super) fn pr_review_threads(
+        &self,
+        repo: &ResolvedRepo,
+        pr_number: u64,
+    ) -> Result<Value, String> {
         if repo.forge != ForgeKind::GitHub {
-            return self.api_get_pr_review_threads(&repo, pr_number);
+            return self.api_get_pr_review_threads(repo, pr_number);
         }
-        self.gh_review_threads(&repo, pr_number)
+        self.gh_review_threads(repo, pr_number)
     }
 
     pub(super) fn post_pr_comment(&self, params: &Value) -> Result<Value, String> {
@@ -561,17 +607,21 @@ impl ForgeService {
             payload.as_bytes(),
         )?;
         let c: Value = serde_json::from_str(&out).unwrap_or_else(|_| json!({}));
-        Ok(json!({
+        let mut author = json!({ "login": c["user"]["login"].as_str().unwrap_or("viewer") });
+        if let Some(avatar) = c["user"]["avatar_url"].as_str() {
+            author["avatarUrl"] = json!(avatar);
+        }
+        let mut comment = json!({
             // The node id is what threads, edits and reactions use.
             "id": c["node_id"].as_str().unwrap_or_default(),
-            "author": {
-                "login": c["user"]["login"].as_str().unwrap_or("viewer"),
-                "avatarUrl": c["user"]["avatar_url"].as_str(),
-            },
+            "author": author,
             "body": c["body"].as_str().unwrap_or(body),
             "createdAt": c["created_at"].as_str().unwrap_or(&iso_now()),
-            "url": c["html_url"].as_str(),
-        }))
+        });
+        if let Some(url) = c["html_url"].as_str() {
+            comment["url"] = json!(url);
+        }
+        Ok(comment)
     }
 
     pub(super) fn submit_pr_review(&self, params: &Value) -> Result<Value, String> {
@@ -689,13 +739,21 @@ impl ForgeService {
                 expected_body,
             );
         }
-        if repo.forge != ForgeKind::GitHub {
+        let thread = params["threadId"].as_str();
+        let adapter = self.review_adapter(&repo);
+        if adapter.is_some() {
+            let kind = if thread.is_some() {
+                "inline"
+            } else {
+                "conversation"
+            };
+            capability_lists(&repo, "commentEditing", kind)?;
+        } else if repo.forge != ForgeKind::GitHub {
             return Err(unsupported(&repo));
         }
         let expected_body = params["expectedBody"]
             .as_str()
             .ok_or_else(|| "expectedBody is required".to_owned())?;
-        let thread = params["threadId"].as_str();
         let comments = match thread {
             Some(thread) => self.get_pr_review_comments(params)?["threads"]
                 .as_array()
@@ -725,7 +783,15 @@ impl ForgeService {
                 "This comment changed while you were editing it. Refresh before saving.".to_owned(),
             );
         }
-        self.gh_edit_comment(&repo, comment_id, body, thread.is_some())?;
+        match adapter {
+            Some(adapter) => {
+                let number = params["prNumber"]
+                    .as_u64()
+                    .ok_or_else(|| "prNumber is required".to_owned())?;
+                adapter.edit_comment(number, comment_id, body, expected_body)?;
+            }
+            None => self.gh_edit_comment(&repo, comment_id, body, thread.is_some())?,
+        }
         Ok(Value::Null)
     }
 }

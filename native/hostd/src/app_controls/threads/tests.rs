@@ -22,7 +22,8 @@ fn threads_are_listed_with_live_status_filters_and_pages() {
             _ => Value::Null,
         })
     });
-    seed_thread(&mcp, "a", json!({}));
+    let config = json!({"model": "m", "effort": "high"});
+    seed_thread(&mcp, "a", json!({"config": config, "done": true}));
     seed_thread(&mcp, "b", json!({}));
     seed_thread(&mcp, "c", json!({"worktreePath": "/trees/c"}));
     let identity = caller("a");
@@ -31,7 +32,26 @@ fn threads_are_listed_with_live_status_filters_and_pages() {
     assert_eq!(page["count"], 3);
     assert_eq!(page["nextOffset"], 2);
     assert_eq!(page["threads"][0]["projectName"], "Project");
-    assert!(page["threads"][0].get("config").is_none());
+    let first = &page["threads"][0];
+    assert!(first.get("config").is_none());
+    assert_eq!(
+        (&first["model"], &first["effort"]),
+        (&json!("m"), &json!("high"))
+    );
+    assert_eq!(
+        (&first["done"], &first["archived"]),
+        (&json!(true), &json!(false))
+    );
+    for (project, count) in [("p", 3), ("other", 0)] {
+        let found = call(
+            &mcp,
+            "list_threads",
+            json!({"projectId": project}),
+            &identity,
+        )
+        .unwrap();
+        assert_eq!(found["count"], count);
+    }
 
     let working = call(
         &mcp,

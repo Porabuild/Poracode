@@ -48,6 +48,7 @@ impl ThreadSessionService {
                     ThreadCommandError::MissingSession(message)
                 });
             };
+            session.require_mention_tools(payload.get("segments"))?;
             session.update_config(&config);
             if session.mcp_title.is_none()
                 && let Some(title) = first_line_trimmed(prompt)
@@ -71,7 +72,11 @@ impl ThreadSessionService {
         };
 
         let segments = self.inner.skill_segments(thread_id, segments);
-        let formatted = format_prompt_from_segments(segments.as_ref(), prompt);
+        let formatted = if presentation == PresentationMode::Terminal {
+            turn_prep::terminal_prompt(prompt, segments.as_ref(), true)
+        } else {
+            format_prompt_from_segments(segments.as_ref(), prompt)
+        };
         let client_context = payload.get("clientContext").filter(|v| v.is_object());
 
         if presentation == PresentationMode::Terminal {
@@ -87,6 +92,7 @@ impl ThreadSessionService {
                 .map_err(Into::into);
         }
         self.inner.expect_model_switch(thread_id, payload);
+        let user_item_id = self.inner.expect_message(thread_id, payload);
 
         let handle = structured_handle
             .ok_or_else(|| format!("Thread {thread_id} has no live structured session."))?;
@@ -105,7 +111,7 @@ impl ThreadSessionService {
                     &handle,
                     &formatted,
                     segments.as_ref(),
-                    payload.get("userMessageItemId").and_then(Value::as_str),
+                    Some(&user_item_id),
                     &config,
                     true,
                 )
@@ -113,11 +119,6 @@ impl ThreadSessionService {
             {
                 return Ok(());
             }
-            let user_item_id = payload
-                .get("userMessageItemId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
             if let Some(turn_id) = active_turn_id.as_deref()
                 && self.inner.try_native_steer(
                     thread_id,
@@ -147,11 +148,6 @@ impl ThreadSessionService {
         }
 
         if has_pending_steer || interrupting {
-            let user_item_id = payload
-                .get("userMessageItemId")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("user-{}", Uuid::new_v4()));
             self.stage_pending_steer_slot(
                 thread_id,
                 generation,
@@ -165,10 +161,6 @@ impl ThreadSessionService {
             return Ok(());
         }
 
-        let user_item_id = payload
-            .get("userMessageItemId")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
         let automatic = payload
             .get("automaticPrompt")
             .and_then(Value::as_bool)
@@ -182,7 +174,7 @@ impl ThreadSessionService {
             segments.as_ref(),
             &config,
             client_context,
-            user_item_id.as_deref(),
+            Some(&user_item_id),
             automatic,
             false,
         )
@@ -284,11 +276,28 @@ impl ThreadSessionService {
             }));
         }
 
-        let mut input = turn_prep::prepare(prompt, segments, client_context);
-        let handoff = lock_unpoisoned(&self.inner.state)
+        let (handoff, readable) = lock_unpoisoned(&self.inner.state)
             .sessions
             .get_mut(thread_id)
-            .and_then(|session| session.handoff_note.take());
+            .map_or((None, true), |session| {
+                (
+                    session.handoff_note.take(),
+                    session.thread_mention_tools_available,
+                )
+            });
+        // Only a fork gets here with a mention it cannot follow; it starts on
+        // the rest of what it was asked.
+        let unreadable = (!readable)
+            .then(|| turn_prep::mention_segments(segments, false))
+            .flatten();
+        let mut input = match &unreadable {
+            Some(left) => turn_prep::prepare(
+                &format_prompt_from_segments(Some(left), prompt),
+                Some(left),
+                client_context,
+            ),
+            None => turn_prep::prepare(prompt, segments, client_context),
+        };
         if let Some(note) = handoff {
             input.append_unless_command(&note);
         }
@@ -334,6 +343,7 @@ impl ThreadSessionService {
                     "stageThreadInput is only supported for terminal-native threads.".to_owned(),
                 );
             }
+            session.require_mention_tools(segments)?;
             session
                 .terminal
                 .as_ref()
@@ -342,7 +352,7 @@ impl ThreadSessionService {
         };
 
         let segments = self.inner.skill_segments(thread_id, segments.cloned());
-        let formatted = format_prompt_from_segments(segments.as_ref(), prompt);
+        let formatted = turn_prep::terminal_prompt(prompt, segments.as_ref(), true);
         let (formatted, _) = self
             .inner
             .agent_input(thread_id, &formatted, segments.as_ref())?;
@@ -620,7 +630,7 @@ impl ThreadSessionInner {
             };
             let stale = || "Session changed before MCP refresh.".to_owned();
             let mut mcp = LaunchMcp::default();
-            let (scope, title, policies, launched_in_wsl) = {
+            let (scope, title, policies, launched_in_wsl, provider_id, wsl_distro, app_routes) = {
                 let mut state = lock_unpoisoned(&self.state);
                 let session = state
                     .sessions
@@ -698,6 +708,9 @@ impl ThreadSessionInner {
                     session.mcp_title.clone(),
                     (disabled, session.disabled_built_in_mcp_tools.clone()),
                     session.wsl_launch,
+                    session.provider_id.clone(),
+                    session.wsl_distro.clone(),
+                    session.app_routes.as_ref().map(|routes| routes.share()),
                 )
             };
             // A chat in a distribution runs on without servers it cannot be
@@ -715,7 +728,8 @@ impl ThreadSessionInner {
                     })
                     .ok_or_else(stale)?;
                 if let Some(agent) = unreported {
-                    let message = super::super::providers::unreachable_in_wsl(&agent, &names, "");
+                    let message =
+                        super::super::providers::unreachable_in_wsl(&agent, "chat", &names, "");
                     self.emit_runtime_event(
                         thread_id,
                         super::launch_mcp::notice_warning(thread_id, &message),
@@ -724,8 +738,18 @@ impl ThreadSessionInner {
                 Vec::new()
             } else {
                 let mut locked = Vec::new();
-                let servers =
-                    self.resolve_mcp_servers(&settings, thread_id, config, scope, &mut locked)?;
+                let agent = McpAgent {
+                    provider_id: &provider_id,
+                    wsl_distro: wsl_distro.as_deref(),
+                };
+                let servers = self.resolve_mcp_servers(
+                    &settings,
+                    thread_id,
+                    config,
+                    scope,
+                    agent,
+                    &mut locked,
+                )?;
                 let unreported = {
                     let mut state = lock_unpoisoned(&self.state);
                     let session = state
@@ -747,6 +771,9 @@ impl ThreadSessionInner {
                 servers
             };
             if scope == McpScope::Local {
+                if let Some(routes) = &app_routes {
+                    routes.sync(&mut servers);
+                }
                 super::super::user_mcp::prepare_relays(&mut servers, handle.lane())?;
             }
             if scope != McpScope::WslUnsupported {

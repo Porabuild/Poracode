@@ -51,12 +51,22 @@ impl Timing {
 }
 
 pub(super) fn persist(conn: &Connection, event: &Value) -> OpResult<Value> {
+    // A queued batch of states supplies its own transaction.
+    if !conn.is_autocommit() {
+        return apply(conn, event);
+    }
+    let tx =
+        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql_failed)?;
+    let applied = apply(&tx, event)?;
+    tx.commit().map_err(sql_failed)?;
+    Ok(applied)
+}
+
+fn apply(tx: &Connection, event: &Value) -> OpResult<Value> {
     let id = req_str(event, "threadId")?;
     let status = req_str(event, "status")?;
     let attention = req_str(event, "attention")?;
-    let tx =
-        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(sql_failed)?;
-    let Some(owner) = read_stored_thread(&tx, &id)? else {
+    let Some(owner) = read_stored_thread(tx, &id)? else {
         return Ok(Value::Bool(false));
     };
     if event["agentKind"]
@@ -112,18 +122,15 @@ pub(super) fn persist(conn: &Connection, event: &Value) -> OpResult<Value> {
     } else {
         None
     };
-    let can_resume = if mutable {
+    let can_resume = if mutable && event["canResumeWithConfig"].is_boolean() {
         bool_to_int(event.get("canResumeWithConfig"))
     } else {
         owner.can_resume_with_config
     };
-    let error = if status == "error" {
-        event["errorMessage"].as_str()
-    } else {
-        None
-    };
+    let error = event["errorMessage"].as_str();
     tx.execute(
-        "UPDATE threads SET status=:status, attention=:attention, error_message=:error,
+        "UPDATE threads SET status=:status, attention=:attention,
+         error_message=CASE WHEN :status='error' THEN coalesce(:error,error_message) END,
          can_resume_with_config=:resume, config=coalesce(:config,config),
          session_ref=coalesce(:session,session_ref), thread_status_source=coalesce(:source,thread_status_source),
          updated_at=:updated, active_turn_started_at=:start, last_turn_started_at=:last_start,
@@ -135,16 +142,15 @@ pub(super) fn persist(conn: &Connection, event: &Value) -> OpResult<Value> {
     ).map_err(sql_failed)?;
     if event["turnStopRequested"] == true {
         let stopped = Value::String("stopped".into());
-        update_thread_interrupted_turn(&tx, &id, active(&status).then_some(&stopped))?;
+        update_thread_interrupted_turn(tx, &id, active(&status).then_some(&stopped))?;
     } else if let Some(marker) = event.get("interruptedTurn") {
-        update_thread_interrupted_turn(&tx, &id, Some(marker))?;
+        update_thread_interrupted_turn(tx, &id, Some(marker))?;
     } else if status == "working" && timing.status != "working" {
-        update_thread_interrupted_turn(&tx, &id, None)?;
+        update_thread_interrupted_turn(tx, &id, None)?;
     }
     if record && let Some(begin) = timing.last_start.as_deref() {
-        record_completion(&tx, &id, begin, &now)?;
+        record_completion(tx, &id, begin, &now)?;
     }
-    tx.commit().map_err(sql_failed)?;
     Ok(Value::Bool(true))
 }
 

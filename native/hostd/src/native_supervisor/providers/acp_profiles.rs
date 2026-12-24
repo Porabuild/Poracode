@@ -1,8 +1,19 @@
 //! Registration of the providers whose ACP agents differ from the standard.
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use poracode_supervisor::acp_client::{DroppedSessionCheck, Extension, SessionUpdate};
+use serde_json::Value;
+
+use super::ProviderEventSink;
+use super::acp_config_options::FastBinding;
+use super::acp_errors::SignInCheck;
 use super::acp_modes::{ModeProfile, STANDARD};
 use super::acp_steering::SteeringProfile;
+use super::canonical_mapper::CanonicalTurnMapper;
 use super::mcp_delivery::McpAssumption;
+use super::session_follow::Outbox;
 use super::{AcpClientCapabilities, ContentBlock, SessionUpdateKind};
 
 /// Client services the agent may delegate to the host. Native filesystem
@@ -30,11 +41,6 @@ pub(super) fn session_cwd<'a>(id: &str, cwd: &'a str) -> std::borrow::Cow<'a, st
             .into();
     }
     cwd.into()
-}
-
-/// Sessions with native goal commands and goal tools projected as ACP edits.
-pub(super) fn goals(id: &str) -> Option<super::qoder_acp::Goals> {
-    (id == "qoder").then(super::qoder_acp::Goals::default)
 }
 
 /// Suppress control messages or late text without dropping tool completions and usage.
@@ -92,6 +98,14 @@ pub(super) fn mcp(provider_id: &str) -> McpAssumption {
     }
 }
 
+/// Home-relative folders the provider's agent reads and writes through the host.
+pub(super) fn home_dirs(provider_id: &str) -> &'static [&'static str] {
+    match provider_id {
+        "grok" => &[".grok"],
+        _ => &[],
+    }
+}
+
 pub(super) fn controls(id: &str) -> Option<super::acp_selection::Controls> {
     match id {
         "fx" => Some(super::fx_acp::CONTROLS),
@@ -122,6 +136,360 @@ pub(super) fn modes(manifest_id: &str) -> ModeProfile {
         "fx" => super::fx_acp::MODES,
         "kimi" => super::kimi_acp::MODES,
         _ => STANDARD,
+    }
+}
+
+/// The native select behind the fast toggle, for agents that do not advertise
+/// it as a `true`/`false` pair.
+pub(super) fn fast_binding(provider_id: &str) -> Option<FastBinding> {
+    match provider_id {
+        "devin" => Some(FastBinding {
+            config_id: "speed",
+            disabled: "standard",
+            enabled: "fast",
+        }),
+        "fx" => Some(FastBinding {
+            config_id: "fast",
+            disabled: "false",
+            enabled: "true",
+        }),
+        _ => None,
+    }
+}
+
+/// Rewrites one tool call (an update or a permission request's) from the
+/// provider's shape before it is read.
+pub(super) fn tool_call_normalizer(provider_id: &str) -> Option<fn(&mut serde_json::Value)> {
+    match provider_id {
+        "kimi" => Some(super::kimi_acp::arguments_from_content),
+        _ => None,
+    }
+}
+
+/// Rewrites a whole permission request from the provider's shape, before it is
+/// read as a question or an approval.
+pub(super) type PermissionShape = Box<dyn Fn(&mut serde_json::Value) + Send>;
+
+pub(super) fn permission_normalizer(
+    provider_id: &str,
+    config: &super::ProviderSessionConfig,
+) -> Option<PermissionShape> {
+    match provider_id {
+        "commandcode" => Some(Box::new(super::commandcode_acp::question_from_input)),
+        "fx" => Some(Box::new(super::fx_acp::file_approval_title)),
+        "gemini" => {
+            let plans = super::gemini_acp_shape::PlanFiles::of(config);
+            Some(Box::new(move |request| {
+                super::gemini_acp_shape::plan_request(&plans, request);
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Rewrites the config options an agent reports, before the host reads them.
+pub(super) fn config_options(provider_id: &str) -> Option<fn(&mut serde_json::Value)> {
+    match provider_id {
+        "fx" => Some(super::fx_acp::config_options),
+        _ => None,
+    }
+}
+
+/// Agents whose new session names a current model it does not run: the first
+/// selection is sent even when it matches. Copilot reports `auto` while it
+/// uses the model saved in the user's CLI settings, which may be retired.
+pub(super) fn misreports_first_model(provider_id: &str) -> bool {
+    provider_id == "copilot"
+}
+
+/// Reads an agent's messages outside the protocol.
+pub(super) trait ExtensionReader: Send {
+    fn notification(&mut self, method: &str, params: &Value) -> Extension;
+    fn response(&mut self, method: &str, outcome: Result<Value, String>) -> Extension;
+
+    /// `session/update` parameters the reader found on its own.
+    fn ready(&mut self) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// How to wake the session's worker once `ready` has something.
+    fn wake_with(&mut self, _wake: super::session_follow::Wake) {}
+}
+
+/// What an agent with messages of its own needs: the `_meta` of `initialize`
+/// that turns them on, their reader, and the update shape that shares its state.
+pub(super) struct Extensions {
+    pub(super) initialize_meta: Value,
+    pub(super) reader: Box<dyn ExtensionReader>,
+    pub(super) shape: UpdateShape,
+}
+
+pub(super) fn extensions(provider_id: &str) -> Option<Extensions> {
+    match provider_id {
+        "qwen" => Some(super::qwen_acp_tasks::extensions()),
+        _ => None,
+    }
+}
+
+/// Rewrites the session's updates before anything reads them; `false` drops
+/// one.
+pub(super) type UpdateShape =
+    Box<dyn FnMut(&mut poracode_supervisor::acp_client::SessionUpdate) -> bool + Send>;
+
+pub(super) fn update_shape(
+    provider_id: &str,
+    config: &super::ProviderSessionConfig,
+) -> Option<UpdateShape> {
+    match provider_id {
+        "deepseek" => Some(Box::new(|update| {
+            super::deepseek_acp_shape::describe(&mut update.payload);
+            true
+        })),
+        "gemini" => {
+            let plans = super::gemini_acp_shape::PlanFiles::of(config);
+            let mut shape = super::gemini_acp_shape::Shape::new(plans);
+            Some(Box::new(move |update| shape.update(&mut update.payload)))
+        }
+        "antigravity" => {
+            let mut steps = super::antigravity_acp::PlanSteps::default();
+            let mut names = super::antigravity_acp_shape::ToolNames::default();
+            Some(Box::new(move |update| {
+                if !steps.update(&mut update.payload) {
+                    return false;
+                }
+                names.update(&mut update.payload);
+                true
+            }))
+        }
+        "fx" => {
+            let mut shape = super::fx_acp_shape::Shape::default();
+            Some(Box::new(move |update| shape.update(&mut update.payload)))
+        }
+        "kimi" => {
+            let mut shape = super::kimi_acp::Shape::default();
+            Some(Box::new(move |update| shape.update(&mut update.payload)))
+        }
+        "grok" => {
+            let mut shape = super::grok_acp_shape::Shape::default();
+            Some(Box::new(move |update| shape.update(update)))
+        }
+        _ => None,
+    }
+}
+
+/// Agents that report their sub-agents' work under session ids of their own.
+/// Updates of any other session are ignored for the rest.
+pub(super) fn reads_child_sessions(provider_id: &str) -> bool {
+    provider_id == "grok"
+}
+
+/// Readies the project folder before the agent starts in it.
+pub(super) fn prepare_workspace(provider_id: &str) -> Option<fn(&super::ProviderSessionConfig)> {
+    match provider_id {
+        "kimi" => Some(super::kimi_trust::trust_for_session),
+        _ => None,
+    }
+}
+
+/// The model id for a fast toggle that is a model of its own.
+pub(super) fn fast_model(provider_id: &str) -> Option<fn(&str, Option<bool>) -> String> {
+    match provider_id {
+        "grok" => Some(super::grok_acp::fast_model),
+        _ => None,
+    }
+}
+
+/// Watches a prompt for an agent that finishes its reply without answering it.
+pub(super) trait ReplyWatch: Send {
+    /// A prompt was sent.
+    fn start(&mut self);
+    /// An update from the session.
+    fn observe(&mut self, update: &SessionUpdate);
+    /// Whether the reply is over though the prompt is still open. It stays so
+    /// until the next prompt.
+    fn ended(&mut self) -> bool;
+}
+
+/// How often a waiting prompt asks the watch, or the session's followed
+/// files, while the agent is silent.
+pub(super) fn reply_poll(provider_id: &str) -> Option<Duration> {
+    match provider_id {
+        "antigravity" | "kimi" => Some(Duration::from_millis(500)),
+        "factory" => Some(Duration::from_millis(250)),
+        _ => None,
+    }
+}
+
+/// A reader of the files an agent keeps beside its session, for work it never
+/// reports, and where what it finds waits for the worker.
+pub(super) type Followed = (Box<dyn UpdateReader>, Arc<Outbox>);
+
+pub(super) fn followed(
+    manifest_id: &str,
+    config: &super::ProviderSessionConfig,
+) -> Option<Followed> {
+    let outbox = Arc::new(Outbox::default());
+    let reader: Box<dyn UpdateReader> = match manifest_id {
+        "kimi" => Box::new(super::kimi_background::Reader::new(
+            config,
+            Arc::clone(&outbox),
+        )),
+        "factory" => Box::new(super::factory_transcripts::Reader::new(
+            config,
+            Arc::clone(&outbox),
+        )),
+        _ => return None,
+    };
+    Some((reader, outbox))
+}
+
+pub(super) fn reply_watch(
+    provider_id: &str,
+    config: &super::ProviderSessionConfig,
+    session_id: &str,
+) -> Option<Box<dyn ReplyWatch>> {
+    match provider_id {
+        "antigravity" => super::antigravity_turn_hold::TurnHold::new(config, session_id)
+            .map(|watch| Box::new(watch) as Box<dyn ReplyWatch>),
+        _ => None,
+    }
+}
+
+/// How to recognize an agent that dropped a live session it can still reopen.
+/// The session is then reopened and the prompt sent once more.
+pub(super) fn dropped_session(provider_id: &str) -> Option<DroppedSessionCheck> {
+    match provider_id {
+        "antigravity" => Some(super::antigravity_acp::dropped_session),
+        _ => None,
+    }
+}
+
+/// Launch flags that make the agent approve every tool request itself. A session
+/// started with them never has a request answered by the host, and moving into
+/// or out of a full-bypass policy starts the process again.
+pub(super) fn bypass_launch_args(provider_id: &str) -> &'static [&'static str] {
+    match provider_id {
+        "antigravity" => super::antigravity_acp::BYPASS_ARGS,
+        _ => &[],
+    }
+}
+
+/// The goal card changes a prompt asks for.
+pub(super) type GoalCommand =
+    fn(&str, &mut super::canonical_mapper::CanonicalTurnMapper, &dyn super::ProviderEventSink);
+
+/// For agents whose `/goal` prompts are the record of their goal.
+pub(super) fn goal_commands(provider_id: &str) -> Option<GoalCommand> {
+    match provider_id {
+        "antigravity" => Some(super::antigravity_reader::goal_command),
+        _ => None,
+    }
+}
+
+pub(super) fn sign_in_check(provider_id: &str) -> Option<SignInCheck> {
+    match provider_id {
+        "gemini" => Some(super::gemini_acp::rejected_sign_in),
+        "kimi" => Some(super::kimi_acp::rejected_sign_in),
+        _ => None,
+    }
+}
+
+/// Variables the ACP process needs, under whatever the thread sets itself.
+pub(super) fn env(manifest_id: &str) -> &'static [(&'static str, &'static str)] {
+    match manifest_id {
+        "gemini" => super::gemini_acp::ENV,
+        _ => &[],
+    }
+}
+
+/// The live session a reader belongs to.
+pub(super) struct ReaderSession<'a> {
+    pub(super) config: &'a super::ProviderSessionConfig,
+    pub(super) session_id: &'a str,
+    pub(super) sink: std::sync::Arc<dyn ProviderEventSink>,
+}
+
+/// A provider's reading of updates the shared mapping cannot show in full.
+pub(super) trait UpdateReader: Send {
+    /// The session is open. A reader that reports between updates keeps the
+    /// sink.
+    fn attach(&mut self, _session: ReaderSession<'_>) {}
+
+    /// Whether an update shows nothing because the reader already shows it
+    /// another way, so it must not start a turn.
+    fn swallows(&mut self, _update: &SessionUpdate) -> bool {
+        false
+    }
+
+    /// A prompt is about to be sent.
+    fn turn_started(&mut self) {}
+
+    /// A turn completed as `state` and its rows are settled.
+    fn turn_finished(
+        &mut self,
+        _state: &str,
+        _mapper: &mut CanonicalTurnMapper,
+        _sink: &dyn ProviderEventSink,
+    ) {
+    }
+
+    /// The agent is gone; nothing it started is running any more.
+    fn session_closing(&mut self) {}
+
+    /// Returns true when it has shown the update itself.
+    fn read(
+        &mut self,
+        update: &SessionUpdate,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) -> bool;
+
+    /// The running call an update belongs under, for a sub-agent whose calls
+    /// arrive untagged.
+    fn parent_of(
+        &mut self,
+        _update: &SessionUpdate,
+        _mapper: &CanonicalTurnMapper,
+    ) -> Option<String> {
+        None
+    }
+
+    /// The agent carried out a prompt to the end.
+    fn prompt_completed(
+        &mut self,
+        _prompt: &str,
+        _mapper: &mut CanonicalTurnMapper,
+        _sink: &dyn ProviderEventSink,
+    ) {
+    }
+
+    /// Text of a stopped turn, which is not shown.
+    fn read_muted(
+        &mut self,
+        _update: &SessionUpdate,
+        _mapper: &mut CanonicalTurnMapper,
+        _sink: &dyn ProviderEventSink,
+    ) {
+    }
+
+    /// `session/update` parameters that belong before `update`.
+    fn before(&mut self, _update: &SessionUpdate) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// A turn is about to complete.
+    fn turn_ended(&mut self, _mapper: &mut CanonicalTurnMapper, _sink: &dyn ProviderEventSink) {}
+}
+
+/// One per session, for providers that have a reading of their own.
+pub(super) fn update_reader(manifest_id: &str) -> Option<Box<dyn UpdateReader>> {
+    match manifest_id {
+        "commandcode" => Some(Box::new(super::commandcode_acp::SubAgentSteps::default())),
+        "deepseek" => Some(Box::new(super::deepseek_acp_shape::Goals::default())),
+        "antigravity" => Some(Box::new(super::antigravity_reader::Reader::default())),
+        "fx" => Some(Box::new(super::fx_acp_shape::Messages::default())),
+        "qoder" => Some(Box::new(super::qoder_acp::Goals::default())),
+        _ => None,
     }
 }
 

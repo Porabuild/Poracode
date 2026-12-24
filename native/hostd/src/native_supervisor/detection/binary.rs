@@ -9,6 +9,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use super::probe_scope;
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -37,6 +39,9 @@ pub struct CommandOutput {
 }
 
 pub fn user_home_dir() -> Option<PathBuf> {
+    if let Some(distro) = probe_scope::current() {
+        return Some(distro.home.clone());
+    }
     env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -45,7 +50,7 @@ pub fn user_home_dir() -> Option<PathBuf> {
 pub fn any_env_nonempty(vars: &[&str], extra: &BTreeMap<String, String>) -> bool {
     vars.iter().any(|k| {
         extra.get(*k).is_some_and(|v| !v.trim().is_empty())
-            || env::var(k).is_ok_and(|v| !v.trim().is_empty())
+            || probe_scope::host_env(k).is_some_and(|v| !v.trim().is_empty())
     })
 }
 
@@ -260,6 +265,10 @@ fn is_executable_regular_file(path: &Path) -> bool {
 }
 
 pub fn resolve_binary_with_search(name: &str, custom_dirs: Option<&[PathBuf]>) -> Option<PathBuf> {
+    // The distribution's own login shell looks the name up.
+    if probe_scope::current().is_some() {
+        return Some(PathBuf::from(name.trim())).filter(|path| !path.as_os_str().is_empty());
+    }
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return None;
@@ -293,6 +302,9 @@ pub fn resolve_binary_with_search(name: &str, custom_dirs: Option<&[PathBuf]>) -
 }
 
 pub fn resolve_binary(name: &str) -> Option<PathBuf> {
+    if probe_scope::current().is_some() {
+        return resolve_binary_with_search(name, None);
+    }
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return None;
@@ -757,6 +769,9 @@ pub fn build_probe_command(
     env_overrides: &BTreeMap<String, String>,
     cwd: Option<&Path>,
 ) -> Command {
+    if let Some(distro) = probe_scope::current() {
+        return probe_scope::distro_command(&distro, bin, args, env_overrides);
+    }
     #[cfg(windows)]
     let mut cmd = {
         let ext = bin

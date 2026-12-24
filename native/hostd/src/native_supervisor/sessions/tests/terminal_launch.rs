@@ -117,7 +117,7 @@ fn stored_session_id(h: &Harness, thread_id: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn create_thread(h: &Harness, thread_id: &str, provider: &str) {
+pub(super) fn create_thread(h: &Harness, thread_id: &str, provider: &str) {
     let at = "2026-01-01T00:00:00.000Z";
     let location = json!({"kind":"posix","path":"/tmp"});
     let project = json!({"id":"p", "name":"Project", "location":location, "createdAt":at});
@@ -348,10 +348,11 @@ fn status_reports_move_a_running_terminal_thread() {
         generation,
         "instance".to_owned(),
         Vec::new(),
-        super::super::super::providers::terminal_provider("gemini")
-            .expect("gemini")
-            .status
-            .osc,
+        Some(
+            &super::super::super::providers::terminal_provider("gemini")
+                .expect("gemini")
+                .status,
+        ),
     );
     let on_status = callbacks.on_status.expect("status");
     on_status(&json!({"status":"needs_approval", "attention":"needs_approval"}));
@@ -561,11 +562,184 @@ fn a_typed_prompt_is_submitted_once_the_composer_is_up() {
         "echo '? for shortcuts'; read LINE; echo \"$LINE\" > \"$0.typed\"; echo done",
     );
     create_thread(&h, "typed", "kimi");
+    let home = TempDir::new().expect("agent home");
     let mut payload = start_payload("typed", "kimi", json!({}));
+    payload["env"] = json!({ "KIMI_CODE_HOME": home.path() });
     payload["prompt"] = json!("explain this");
     h.run_terminal(&payload);
     let mut typed = cli.path.clone().into_os_string();
     typed.push(".typed");
     let typed = std::fs::read_to_string(typed).expect("typed line");
     assert_eq!(typed.trim(), "explain this");
+}
+
+/// The line typed into the composer, unparsed by the shell.
+const RECORD_TYPED_CMD: &str =
+    "echo ? for shortcuts\r\nset /p LINE=\r\nset LINE>\"%~f0.typed\"\r\necho done";
+const RECORD_TYPED_SH: &str =
+    "echo '? for shortcuts'; read -r LINE; printf '%s' \"$LINE\" > \"$0.typed\"; echo done";
+
+fn typed_line(cli: &FakeCli) -> String {
+    let mut typed = cli.path.clone().into_os_string();
+    typed.push(".typed");
+    std::fs::read_to_string(typed).expect("typed line")
+}
+
+fn mention(text: &str) -> Value {
+    json!([{"kind":"thread", "threadId":"other"}, {"kind":"text", "content":text}])
+}
+
+#[test]
+fn a_terminal_mention_is_typed_as_an_instruction() {
+    // The instruction has several lines and the script reads one, so it could quit
+    // before Enter is written. Keep it running until the send returns.
+    let hold_cmd = format!(
+        "{RECORD_TYPED_CMD}\r\n:hold\r\nif exist \"%~f0.go\" exit /b\r\nping -n 1 127.0.0.1 >nul\r\ngoto hold"
+    );
+    let hold_sh = format!("{RECORD_TYPED_SH}; until [ -e \"$0.go\" ]; do sleep 0.05; done");
+    let (h, cli) = scripted_provider("qoder", &hold_cmd, &hold_sh);
+    let server = super::turns::offer_read_thread(&h);
+    create_thread(&h, "mentions", "qoder");
+    let payload = start_payload("mentions", "qoder", json!({}));
+    h.start_terminal(&payload);
+    h.wait_for_event(Duration::from_secs(20), |event| {
+        event["type"] == "thread-state" && event["status"] != "launching"
+    })
+    .expect("running CLI");
+    h.service
+        .dispatch(
+            "sendThreadInput",
+            &json!({"threadId":"mentions", "prompt":"compare", "segments":mention(" compare"),
+                "config":{}}),
+        )
+        .expect("send");
+    let mut go = cli.path.clone().into_os_string();
+    go.push(".go");
+    std::fs::write(go, "").expect("release the CLI");
+    h.wait_for_cli_exit(&payload);
+    let typed = typed_line(&cli);
+    assert!(typed.contains("read_thread"), "{typed}");
+    assert!(!typed.contains("@thread"), "{typed}");
+    server.stop();
+}
+
+#[test]
+fn a_fork_without_read_thread_types_only_what_was_asked() {
+    let (h, cli) = scripted_provider("kimi", RECORD_TYPED_CMD, RECORD_TYPED_SH);
+    create_thread(&h, "forked", "kimi");
+    let mut payload = start_payload("forked", "kimi", json!({}));
+    payload["prompt"] = json!("carry on");
+    payload["segments"] = mention("carry on");
+    payload["mentionHandoff"] = json!(true);
+    h.run_terminal(&payload);
+    let typed = typed_line(&cli);
+    assert!(typed.contains("carry on"), "{typed}");
+    assert!(!typed.contains("thread"), "{typed}");
+}
+
+#[test]
+fn a_session_fx_lists_after_the_launch_is_saved() {
+    let new = r#"{"kind":"sessions","sessions":[{"id":"fx-new","created_at_ms":4102444800000}]}"#;
+    let none = r#"{"kind":"sessions","sessions":[]}"#;
+    let (h, _cli) = scripted_provider(
+        "fx",
+        &format!(
+            "if \"%1\"==\"sessions\" goto list\r\necho {new}>\"%~f0.sessions\"\r\necho done\r\nexit /b 0\r\n:list\r\nif exist \"%~f0.sessions\" (type \"%~f0.sessions\") else (echo {none})"
+        ),
+        &format!(
+            "if [ \"$1\" = sessions ]; then cat \"$0.sessions\" 2>/dev/null || echo '{none}'; exit 0; fi\necho '{new}' > \"$0.sessions\"; echo done"
+        ),
+    );
+    create_thread(&h, "listed", "fx");
+    h.run_terminal(&start_payload("listed", "fx", json!({})));
+    h.wait_for_event(Duration::from_secs(20), |event| {
+        event["sessionRef"]["providerSessionId"] == "fx-new"
+    })
+    .expect("saved session");
+}
+
+#[test]
+fn input_to_a_terminal_that_just_exited_is_ignored() {
+    let (h, _cli) = fake_provider("gemini");
+    create_thread(&h, "gone", "gemini");
+    h.run_terminal(&start_payload("gone", "gemini", json!({})));
+    h.service
+        .write_terminal(&json!({"threadId":"gone", "data":"x"}))
+        .expect("ignored");
+}
+
+/// A CLI whose hooks live in the user's own settings reports only once the
+/// user installed them.
+#[test]
+fn installed_user_hooks_give_the_launch_its_ingress() {
+    let (h, cli) = scripted_provider(
+        "copilot",
+        "echo [%PORACODE_HOOK_URL%]>\"%~f0.env\"\r\necho hooked\r\nset /p WAIT=",
+        "echo \"[$PORACODE_HOOK_URL]\" > \"$0.env\"; echo hooked; read WAIT",
+    );
+    let resources = TempDir::new().expect("resources");
+    let helpers = resources.path().join("wsl-helpers");
+    let target = super::super::super::mcp::mcp_relay_target_triple();
+    let binary = helpers.join("hook").join(target).join(if cfg!(windows) {
+        "poracode-hook.exe"
+    } else {
+        "poracode-hook"
+    });
+    for file in [
+        binary,
+        resources
+            .path()
+            .join("agent-plugins/copilot/hook-spec.json"),
+        resources.path().join("agent-plugins/copilot/plugin.json"),
+    ] {
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("layout");
+        std::fs::write(file, "{}").expect("packaged file");
+    }
+    let home = resources.path().join("home");
+    *lock_unpoisoned(&h.service.inner.helpers_dir) = Some(helpers);
+    *lock_unpoisoned(&h.service.inner.hook_home) = Some(home);
+    let server = Arc::new(AppControlsMcpServer::new(
+        "fixture".into(),
+        "test".into(),
+        Arc::clone(&h.db),
+        Arc::clone(&h.events),
+        Arc::new(
+            crate::settings_authority::SettingsAuthority::open(h._dir.path()).expect("settings"),
+        ),
+        None,
+    ));
+    h.service.set_app_controls(Arc::clone(&server));
+    // By URL, so that a value inherited from the shell running the tests does
+    // not count.
+    let (ingress, _) = server.hook_ingress().expect("ingress");
+    let ingress_of = |thread: &str| {
+        let mut env_file = cli.path.clone().into_os_string();
+        env_file.push(".env");
+        let _ = std::fs::remove_file(&env_file);
+        create_thread(&h, thread, "copilot");
+        h.service
+            .dispatch("startThread", &start_payload(thread, "copilot", json!({})))
+            .expect("start terminal thread");
+        h.wait_for_event(Duration::from_secs(20), |event| {
+            event["type"] == "thread-output"
+                && event["threadId"] == thread
+                && event["data"].as_str().is_some_and(|d| d.contains("hooked"))
+        })
+        .expect("CLI output");
+        let recorded = std::fs::read_to_string(env_file).expect("recorded env");
+        h.service
+            .dispatch("closeThread", &json!({"threadId": thread}))
+            .expect("stop");
+        recorded
+    };
+
+    let before = ingress_of("before");
+    assert!(!before.contains(&ingress), "{before}");
+    h.service
+        .inner
+        .hook_plugins()
+        .install("copilot", &json!({"kind": "native"}))
+        .expect("install");
+    let after = ingress_of("after");
+    assert!(after.contains(&ingress), "{after}");
 }

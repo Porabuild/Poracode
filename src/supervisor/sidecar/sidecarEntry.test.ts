@@ -253,6 +253,8 @@ describe("runSidecarLoop", () => {
       mode: "plan",
       fast: false,
       effort: "high",
+      workflows: true,
+      thinking: false,
       sandboxMode: "read-only",
     };
     const segments = [{ kind: "attachment", path: "/work/shot.png" }];
@@ -354,9 +356,9 @@ describe("runSidecarLoop", () => {
     harness.dispose();
   });
 
-  it("does not return profile secrets in startup errors", async () => {
+  it("explains startup errors without repeating profile values", async () => {
     const { driver, startSession } = createDriver();
-    startSession.mockRejectedValue(new Error("synthetic secret"));
+    startSession.mockRejectedValue(new Error("Model not found for synthetic secret"));
     const harness = createHarness(driver);
     await harness.nextEvent();
     harness.send(HELLO_REQUEST);
@@ -370,7 +372,7 @@ describe("runSidecarLoop", () => {
     });
     await expect(harness.nextEvent()).resolves.toMatchObject({
       code: "session_start_failed",
-      message: "Sidecar provider session failed to start.",
+      message: "Model not found for <redacted>",
     });
     harness.close();
     await harness.loop;
@@ -906,7 +908,9 @@ describe("runSidecarLoop", () => {
   it("refuses a host that still speaks the narrowed version 4 events", async () => {
     const { driver } = createDriver();
     const harness = createHarness(driver, { policy: TEST_POLICY });
-    await expect(harness.nextEvent()).resolves.toMatchObject({ protocolVersion: 5 });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      protocolVersion: SIDECAR_PROTOCOL_VERSION,
+    });
     harness.send({ type: "hello", protocolVersion: 4, clientVersion: "older-host" });
     await expect(harness.nextEvent()).resolves.toMatchObject({
       type: "error",

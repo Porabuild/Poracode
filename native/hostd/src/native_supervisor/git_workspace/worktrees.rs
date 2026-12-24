@@ -233,7 +233,7 @@ impl GitWorkspaceService {
             Some(p) if !p.is_empty() => p.to_owned(),
             _ => match branch {
                 Some(b) if !b.is_empty() => compute_default_worktree_path(
-                    &self.base_dir,
+                    self.worktree_home(),
                     &location,
                     b,
                     worktree_root,
@@ -654,6 +654,14 @@ impl GitWorkspaceService {
 
         let local = registered.as_ref().filter(|_| force && !location.is_wsl());
         let mut original = None;
+        // Agents and shells are closed before any removal, forced or not.
+        if local.is_none()
+            && let Some(wt) = &registered
+        {
+            for path in worktree_process_paths(location, &wt.path) {
+                (self.before_worktree_remove)(&path)?;
+            }
+        }
         if let Some(wt) = local {
             let directory = Path::new(&wt.path);
             if directory.try_exists().map_err(|err| err.to_string())? {
@@ -772,9 +780,18 @@ impl GitWorkspaceService {
             })
             .unwrap_or_default();
         if managed_roots.is_empty() {
-            let root = resolve_built_in_worktree_root(&self.base_dir, &location)?;
-            let root = comparable_worktree_path(&location, &root.to_string_lossy());
-            managed_roots.push(root.trim_end_matches(['/', '\\']).to_owned());
+            let mut roots = vec![resolve_built_in_worktree_root(
+                self.worktree_home(),
+                &location,
+            )?];
+            // Earlier builds put local worktrees inside the data root.
+            if !location.is_wsl() && self.worktree_home() != self.base_dir {
+                roots.push(self.base_dir.join("worktrees"));
+            }
+            for root in roots {
+                let root = comparable_worktree_path(&location, &root.to_string_lossy());
+                managed_roots.push(root.trim_end_matches(['/', '\\']).to_owned());
+            }
         }
 
         exec_git(&location, &["worktree", "prune"])?;
@@ -981,7 +998,13 @@ impl GitWorkspaceService {
         Ok(json!({ "ownerToken": owner_token }))
     }
 
-    pub(super) fn handle_git_project_snapshot(&self, payload: &Value) -> Result<Value, String> {
+    /// `gitProjectSnapshot`. The forge service says whether the project has
+    /// pull requests to show.
+    pub(in crate::native_supervisor) fn handle_git_project_snapshot(
+        &self,
+        payload: &Value,
+        forges: Option<&crate::native_supervisor::forges::ForgeService>,
+    ) -> Result<Value, String> {
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let include_gh = payload
             .get("includeGhCheck")
@@ -1000,11 +1023,9 @@ impl GitWorkspaceService {
             .list_worktrees_internal(&location)
             .ok()
             .and_then(|w| serde_json::to_value(w).ok());
-        let gh_available = if include_gh {
-            Some(self.check_gh_available(&location))
-        } else {
-            None
-        };
+        let gh_available = forges
+            .filter(|_| include_gh)
+            .map(|forges| forges.review_available(&payload["projectLocation"]));
 
         Ok(json!({
             "status": status,
@@ -1065,6 +1086,20 @@ impl GitWorkspaceService {
         )?;
         Ok(json!({ "statuses": statuses }))
     }
+}
+
+/// The names processes running inside a worktree are matched by. A distro's
+/// checkout is named by its share path, and also by its drive path when it is
+/// a mounted Windows folder.
+pub(super) fn worktree_process_paths(location: &ProjectLocation, path: &str) -> Vec<String> {
+    let ProjectLocation::Wsl { distro, .. } = location else {
+        return vec![path.to_owned()];
+    };
+    let mut paths = vec![location_unc_path(distro, path)];
+    paths.extend(crate::native_supervisor::wsl::wsl_drvf_to_windows_path(
+        path,
+    ));
+    paths
 }
 
 pub(crate) fn worktree_contains(root: &str, cwd: &str) -> bool {

@@ -812,19 +812,20 @@ impl EnvironmentRuntime {
                 let pairing = route == "environment-pairing";
                 let connected = service
                     .connect_environment(record, pairing, &cancelled)
-                    .map_err(|error| {
-                        if error == EnvironmentConnectError::HostKeyMismatch {
-                            return V3Response::error(
-                                409,
-                                "environment_trust_mismatch",
-                                "The host key changed.",
-                            );
+                    .map_err(|error| match error {
+                        EnvironmentConnectError::HostKeyMismatch => V3Response::error(
+                            409,
+                            "environment_trust_mismatch",
+                            "The host key changed.",
+                        ),
+                        EnvironmentConnectError::Explained(reason) => {
+                            V3Response::error(502, "environment_connect_failed", &reason)
                         }
-                        V3Response::error(
+                        EnvironmentConnectError::Failed => V3Response::error(
                             502,
                             "environment_connect_failed",
                             "The verified SSH connection failed.",
-                        )
+                        ),
                     })?;
                 let published = if cancelled.load(Ordering::Acquire) {
                     Err(conflict())

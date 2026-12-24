@@ -426,7 +426,12 @@ impl GitWorkspaceService {
             let root = PathBuf::from(location.fs_path());
             match resolve_contained_existing_path(&root, raw_path) {
                 Ok(p) => p,
-                Err(err) if err.contains("No such file") || err.contains("os error 2") => {
+                // Windows words a missing parent folder as its own error.
+                Err(err)
+                    if err.contains("No such file")
+                        || err.contains("os error 2")
+                        || (cfg!(windows) && err.contains("os error 3")) =>
+                {
                     return Ok(json!({ "status": "missing" }));
                 }
                 Err(err) => return Err(err),

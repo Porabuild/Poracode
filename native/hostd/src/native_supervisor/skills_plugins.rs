@@ -28,7 +28,9 @@ mod import;
 mod listing;
 mod manifest;
 mod marketplace;
+mod native_plugins;
 mod plugin_skills;
+mod profiles;
 mod projection;
 mod prompt;
 mod roots;
@@ -97,7 +99,11 @@ pub struct SkillsPluginsService {
     configured_skills_dir: Option<PathBuf>,
     /// The `installedPlugins` setting; null when it cannot be read.
     installed_plugins: Arc<dyn Fn() -> Value + Send + Sync>,
+    native_plugins: native_plugins::NativePlugins,
+    /// The `agentInstances` setting; null when it cannot be read.
+    agent_instances: Arc<dyn Fn() -> Value + Send + Sync>,
     disabled_skill_names: Arc<DisabledSkillNames>,
+    agent_versions: Arc<projection::AgentVersion>,
     events: Arc<EventBus>,
     http: Arc<dyn marketplace::Fetch>,
     marketplace: marketplace::Marketplace,
@@ -130,7 +136,10 @@ impl SkillsPluginsService {
             configured_plugins_dir: env::var_os("PORACODE_BUNDLED_PLUGINS_DIR").map(PathBuf::from),
             configured_skills_dir: env::var_os("PORACODE_BUNDLED_SKILLS_DIR").map(PathBuf::from),
             installed_plugins: Arc::new(|| Value::Null),
+            agent_instances: Arc::new(|| Value::Null),
+            native_plugins: Default::default(),
             disabled_skill_names: Arc::new(|_, _| Vec::new()),
+            agent_versions: Arc::new(|_| None),
             events,
             http: Arc::new(http_agent),
             marketplace: marketplace::Marketplace::default(),
@@ -160,6 +169,19 @@ impl SkillsPluginsService {
         self
     }
 
+    #[must_use]
+    pub(super) fn with_agent_instances(
+        mut self,
+        read: impl Fn() -> Value + Send + Sync + 'static,
+    ) -> Self {
+        self.agent_instances = Arc::new(read);
+        self
+    }
+
+    fn skill_profiles(&self) -> Vec<profiles::SkillProfile> {
+        profiles::skill_profiles(&self.base_dir, &(self.agent_instances)())
+    }
+
     /// Where to read the skill names an agent reports as switched off in its
     /// own settings, on this host or in a WSL distribution.
     #[must_use]
@@ -168,6 +190,16 @@ impl SkillsPluginsService {
         read: impl Fn(&str, Option<&str>) -> Vec<String> + Send + Sync + 'static,
     ) -> Self {
         self.disabled_skill_names = Arc::new(read);
+        self
+    }
+
+    /// Where to read the version of an agent installed on this host.
+    #[must_use]
+    pub(super) fn with_agent_versions(
+        mut self,
+        read: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.agent_versions = Arc::new(read);
         self
     }
 
@@ -241,14 +273,12 @@ impl SkillsPluginsService {
         projection::sync(
             environment,
             agent_kind,
+            self.agent_versions.as_ref(),
             &|name| {
-                launch_env.get(name).cloned().or_else(|| {
-                    environment
-                        .distro
-                        .is_none()
-                        .then(|| (self.hosts.variable)(name))
-                        .flatten()
-                })
+                launch_env
+                    .get(name)
+                    .cloned()
+                    .or_else(|| environment.variable(name, self.hosts.variable.as_ref()))
             },
             &|folder| {
                 disabled_state.contains(&*folder.to_string_lossy())

@@ -345,7 +345,8 @@ async fn media_exchange(
         .map(str::trim)
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let media_type = if attachment && media_type == "image/svg+xml" {
+    let disarmed_svg = attachment && media_type == "image/svg+xml";
+    let media_type = if disarmed_svg {
         "application/octet-stream".to_owned()
     } else {
         media_type
@@ -392,9 +393,26 @@ async fn media_exchange(
     if allowed {
         head.push_str(&format!("Content-Type: {media_type}\r\n"));
     }
-    if attachment || media_type == "application/octet-stream" {
-        head.push_str("Content-Disposition: attachment\r\n");
+    // The kind is decided here; the child only names the file.
+    let kind = (attachment || media_type == "application/octet-stream").then_some("attachment");
+    let name = headers
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(';'))
+        .filter(|_| !disarmed_svg);
+    let kind = kind.or_else(|| name.map(|_| "inline"));
+    if let Some(kind) = kind {
+        head.push_str("Content-Disposition: ");
+        head.push_str(kind);
+        if let Some((_, params)) = name {
+            head.push(';');
+            head.push_str(params);
+        }
+        head.push_str("\r\n");
     }
+    head.push_str(
+        "Content-Security-Policy: sandbox; default-src 'none'\r\nReferrer-Policy: no-referrer\r\n",
+    );
     for name in [
         "accept-ranges",
         "content-range",
@@ -632,6 +650,39 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    #[test]
+    fn media_stream_keeps_the_download_name() -> Result<(), String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (base, socket, upstream) = fixture(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"a.zip\"; filename*=UTF-8''a.zip\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx");
+        socket.set_nonblocking(true).expect("nonblocking");
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        runtime
+            .block_on(media_exchange(
+                socket,
+                Method::GET,
+                format!("{base}/api/files/media"),
+                HeaderMap::new(),
+                Bytes::new(),
+                &[],
+                &tx,
+            ))
+            .expect("exchange");
+        let Ok(MediaPart::Head(head)) = rx.try_recv() else {
+            return Err("missing response head".to_owned());
+        };
+        let head = String::from_utf8(head).expect("response head");
+        assert!(head.contains(
+            "Content-Disposition: attachment; filename=\"a.zip\"; filename*=UTF-8''a.zip\r\n"
+        ));
+        assert!(head.contains("Content-Security-Policy: sandbox; default-src 'none'\r\n"));
+        assert!(head.contains("Referrer-Policy: no-referrer\r\n"));
+        upstream.join().expect("upstream");
+        Ok(())
+    }
 
     #[test]
     fn media_stream_rejects_active_content_and_preserves_safe_attachments() -> Result<(), String> {

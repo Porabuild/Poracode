@@ -806,29 +806,11 @@ impl RelayHostClient {
         if self.pump.is_none() {
             return;
         }
-        // A peer can receive the final response before its writer releases the lock.
-        // Keep the pump alive until Close is sent, but interrupt a stuck write.
-        if let Ok(mut stream) = self.writer.try_lock() {
-            self.shutdown.store(true, Ordering::SeqCst);
-            self.wake.notify();
-            let _ = write_masked_frame(
-                &mut *stream,
-                OP_CLOSE,
-                &close_payload(CLOSE_NORMAL, "client closed"),
-            );
-        } else {
-            thread::scope(|scope| {
-                let (done, finished) = std::sync::mpsc::channel();
-                let writer = &self.writer;
-                scope.spawn(move || {
-                    send_close(writer, CLOSE_NORMAL, "client closed");
-                    let _ = done.send(());
-                });
-                let _ = finished.recv_timeout(Duration::from_millis(100));
-                self.shutdown.store(true, Ordering::SeqCst);
-                self.wake.notify();
-            });
-        }
+        self.shutdown.store(true, Ordering::SeqCst);
+        // Stops the reader and interrupts a stuck write, which frees the writer.
+        // A peer can receive the final response before its writer releases it.
+        self.wake.notify();
+        send_close(&self.writer, CLOSE_NORMAL, "client closed");
         let _ = self.socket.shutdown(Shutdown::Both);
         if let Some(pump) = self.pump.take() {
             let _ = pump.join();
@@ -1284,7 +1266,10 @@ fn pump_control_link(
         events.close();
     }
     running.store(false, Ordering::SeqCst);
-    let _ = lock(writer).shutdown(Shutdown::Both);
+    // A requested stop still has a Close frame to send: `close` owns the socket.
+    if !shutdown.load(Ordering::SeqCst) {
+        let _ = lock(writer).shutdown(Shutdown::Both);
+    }
 }
 
 fn handle_data_frame(

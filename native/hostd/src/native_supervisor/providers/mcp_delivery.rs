@@ -81,10 +81,34 @@ pub(super) fn warn_undelivered(
     }));
 }
 
+/// Puts a notice in the chat for servers this install of the agent cannot take.
+pub(super) fn warn_unsupported(
+    sink: &dyn ProviderEventSink,
+    thread_id: &str,
+    agent: &str,
+    servers: &[&str],
+) {
+    sink.on_runtime_event(json!({
+        "type": "warning",
+        "presentation": "notice",
+        "threadId": thread_id,
+        "message": format!(
+            "This {agent} version cannot use MCP servers, so this chat started without them: {}.",
+            servers.join(", ")
+        ),
+    }));
+}
+
 /// The notice for servers an agent inside a WSL distribution cannot be given.
-pub(crate) fn unreachable_in_wsl(agent: &str, servers: &[String], reason: &str) -> String {
+/// `surface` is what the user started: a chat or a terminal session.
+pub(crate) fn unreachable_in_wsl(
+    agent: &str,
+    surface: &str,
+    servers: &[String],
+    reason: &str,
+) -> String {
     format!(
-        "{agent} cannot reach MCP servers from inside WSL, so this chat started without them: {}.{}{reason}",
+        "{agent} cannot reach MCP servers from inside WSL, so this {surface} started without them: {}.{}{reason}",
         servers.join(", "),
         if reason.is_empty() { "" } else { " " },
     )

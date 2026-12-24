@@ -6,10 +6,10 @@
 //! that change the installation or its service stay native: the two CLIs
 //! register different programs.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use crate::resolve::{release_root, release_version_from_dir};
 
@@ -58,7 +58,13 @@ fn required_node(release: &Path) -> Option<NodeVersion> {
 }
 
 fn installed_node(node: &OsString) -> Option<NodeVersion> {
-    let output = Command::new(node)
+    let mut probe = Command::new(node);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        probe.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    let output = probe
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -95,14 +101,39 @@ pub fn run(args: &[String]) -> Option<i32> {
     if args.is_empty() && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         return None;
     }
+    match command_for(args)? {
+        Ok(command) => Some(crate::delegate::run_in_foreground(command)),
+        Err(error) => {
+            eprintln!("poracode-cli: {error}");
+            Some(1)
+        }
+    }
+}
+
+/// Run a server CLI command this binary composes, keeping its output.
+pub fn capture(args: &[&str], env: &[(&str, &OsStr)]) -> Result<Output, String> {
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let mut command =
+        command_for(&args).ok_or("this release does not include the server CLI")??;
+    command.envs(env.iter().copied()).stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    command.output().map_err(|error| error.to_string())
+}
+
+/// The command that runs `args` in the server CLI. `None` means this release
+/// cannot; an error means Node.js cannot.
+pub fn command_for(args: &[String]) -> Option<Result<Command, String>> {
     let release = release_root()?;
     let entry = entry_for(args, &release)?;
     let node = std::env::var_os("PORACODE_NODE_PATH")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "node".into());
     if let Err(error) = check_node(&node, &release) {
-        eprintln!("poracode-cli: {error}");
-        return Some(1);
+        return Some(Err(error));
     }
     let mut command = Command::new(&node);
     command.arg(&entry).args(args);
@@ -111,7 +142,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     {
         command.env("PORACODE_APP_VERSION", version);
     }
-    Some(crate::delegate::run_in_foreground(command))
+    Some(Ok(command))
 }
 
 #[cfg(test)]

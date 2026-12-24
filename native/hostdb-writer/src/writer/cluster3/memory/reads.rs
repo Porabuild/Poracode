@@ -40,6 +40,21 @@ pub(in super::super) fn spool(db: &Connection) -> OpResult<Value> {
     value(rows.collect::<Result<Vec<_>, _>>().map_err(sql_failed)?)
 }
 
+/// The tallies of a report that `dream` wrote.
+fn dream_counts(report: Option<&str>) -> Value {
+    let count = |label: &str| {
+        let rest = report?.split_once(label)?.1;
+        let end = rest.find(|digit: char| !digit.is_ascii_digit());
+        rest[..end.unwrap_or(rest.len())].parse::<u64>().ok()
+    };
+    let [promoted, suggested, retired] = ["Promoted ", "Suggested ", "Retired "].map(count);
+    if promoted.or(suggested).or(retired).is_none() {
+        return Value::Null;
+    }
+    json!({"promoted": promoted.unwrap_or(0), "suggested": suggested.unwrap_or(0),
+        "retired": retired.unwrap_or(0)})
+}
+
 pub(in super::super) fn status(db: &Connection, input: &Value) -> OpResult<Value> {
     let project = input["projectId"].as_str();
     let scoped = project.filter(|id| !is_home_project_id(id));
@@ -53,10 +68,13 @@ pub(in super::super) fn status(db: &Connection, input: &Value) -> OpResult<Value
        LEFT JOIN (SELECT id,finished_at,report_json FROM memory_dream_runs
          WHERE undone=0 ORDER BY started_at DESC LIMIT 1) d ON 1",
        (project,scoped,scoped.and(input["repoKey"].as_str()),input["threadId"].as_str()),
-       |r| Ok(json!({"pendingCandidates":r.get::<_,i64>(0)?,"entryCount":r.get::<_,i64>(1)?,
-         "suggestionCount":r.get::<_,i64>(2)?,"threadMode":r.get::<_,Option<String>>(3)?,
-         "lastDreamRunId":r.get::<_,Option<String>>(4)?,"lastDreamAt":r.get::<_,Option<String>>(5)?,
-         "lastDreamSummary":r.get::<_,Option<String>>(6)?}))).map_err(sql_failed)
+       |r| {
+           let report = r.get::<_, Option<String>>(6)?;
+           Ok(json!({"pendingCandidates":r.get::<_,i64>(0)?,"entryCount":r.get::<_,i64>(1)?,
+             "suggestionCount":r.get::<_,i64>(2)?,"threadMode":r.get::<_,Option<String>>(3)?,
+             "lastDreamRunId":r.get::<_,Option<String>>(4)?,"lastDreamAt":r.get::<_,Option<String>>(5)?,
+             "lastDreamCounts":dream_counts(report.as_deref()),"lastDreamSummary":report}))
+       }).map_err(sql_failed)
 }
 
 pub(in super::super) fn suggestions(db: &Connection, input: &Value) -> OpResult<Value> {

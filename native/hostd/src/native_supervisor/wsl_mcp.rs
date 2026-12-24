@@ -88,15 +88,17 @@ pub(super) fn relay_as_stdio(
     builtins: &[McpServer],
     users: &[UserMcpServer],
     default_cwd: &str,
+    every: bool,
 ) -> Result<(Vec<UserMcpServer>, Vec<PrivateMcpFile>), String> {
     let mut servers = with_builtins(builtins, users);
     // Only the relay can start a server in a directory of its own.
-    let force_stdio = servers.iter().any(|server| {
-        matches!(
-            server.transport,
-            super::user_mcp::UserMcpTransport::Stdio { cwd: Some(_), .. }
-        )
-    });
+    let force_stdio = every
+        || servers.iter().any(|server| {
+            matches!(
+                server.transport,
+                super::user_mcp::UserMcpTransport::Stdio { cwd: Some(_), .. }
+            )
+        });
     let mut files = Vec::new();
     prepare(
         distro,
@@ -112,16 +114,169 @@ pub(super) fn relay_as_stdio(
 fn with_builtins(builtins: &[McpServer], users: &[UserMcpServer]) -> Vec<UserMcpServer> {
     builtins
         .iter()
-        .map(|server| {
-            let mut server = UserMcpServer::from_builtin(server);
-            // A sub-agent run is one long tool call.
-            if server.name == "crossagents" {
-                server.timeout_ms = 600_000;
-            }
-            server
-        })
+        .map(UserMcpServer::from_builtin)
         .chain(users.iter().cloned())
         .collect()
+}
+
+/// The shell script and the variables that start a stdio server inside a
+/// distribution, so that no value of the server's reaches a command line.
+#[cfg(any(windows, test))]
+fn stdio_script(
+    command: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    cwd: &str,
+) -> Result<(String, BTreeMap<String, String>), String> {
+    let valid_key = |key: &str| {
+        let mut bytes = key.bytes();
+        bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !key.starts_with("PORACODE_WSL_MCP_")
+    };
+    if env.keys().any(|key| !valid_key(key))
+        || args.iter().any(|arg| arg.contains('\0'))
+        || env.values().any(|value| value.contains('\0'))
+        || !cwd.starts_with('/')
+        || cwd.starts_with("//")
+        || cwd.contains('\\')
+        || cwd.chars().any(char::is_control)
+        || cwd.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return Err("Invalid WSL MCP stdio environment or working directory.".to_owned());
+    }
+    // Prefix carried values so WSLENV also preserves empty strings.
+    let mut values = vec![cwd.to_owned(), command.to_owned()];
+    values.extend(args.iter().cloned());
+    let mut exports = Vec::new();
+    for (key, value) in env {
+        exports.push((values.len(), values.len() + 1));
+        values.push(key.clone());
+        values.push(value.clone());
+    }
+    let mut carried = BTreeMap::new();
+    let mut names = Vec::new();
+    for (index, value) in values.iter().enumerate() {
+        let name = format!("PORACODE_WSL_MCP_V{index}");
+        names.push(name.clone());
+        carried.insert(name, format!("x{value}"));
+    }
+    let wslenv = names
+        .iter()
+        .map(|name| format!("{name}/u"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let size: usize = carried
+        .iter()
+        .map(|(key, value)| key.encode_utf16().count() + value.encode_utf16().count() + 2)
+        .sum();
+    if size + wslenv.encode_utf16().count() > 24_000 {
+        return Err("WSL MCP stdio configuration exceeds the environment limit.".to_owned());
+    }
+    let mut script = format!(
+        "{}\ncd \"${{PORACODE_WSL_MCP_V0#x}}\" || exit 1\n",
+        super::wsl::WSL_PROVIDER_PATH
+    );
+    for (key, value) in exports {
+        script.push_str(&format!(
+            "export \"${{PORACODE_WSL_MCP_V{key}#x}}=${{PORACODE_WSL_MCP_V{value}#x}}\"\n"
+        ));
+    }
+    script.push_str("set --");
+    for name in &names[1..=args.len() + 1] {
+        script.push_str(&format!(" \"${{{name}#x}}\""));
+    }
+    script.push_str("\nunset");
+    for name in &names {
+        script.push(' ');
+        script.push_str(name);
+    }
+    script.push_str("\nexec \"$@\"");
+    if script.encode_utf16().count() > 24_000 {
+        return Err("WSL MCP stdio configuration exceeds the command limit.".to_owned());
+    }
+    carried.insert("WSLENV".to_owned(), wslenv);
+    Ok((script, carried))
+}
+
+/// A saved stdio server as the host starts it inside `distro`, for a server the
+/// host connects to itself. `None` for a command the distribution cannot run.
+pub(super) fn stdio_in_distro(
+    distro: &str,
+    transport: &super::user_mcp::UserMcpTransport,
+    default_cwd: &str,
+) -> Option<super::user_mcp::UserMcpTransport> {
+    #[cfg(windows)]
+    {
+        let super::user_mcp::UserMcpTransport::Stdio {
+            command,
+            args,
+            env,
+            cwd,
+        } = transport
+        else {
+            return None;
+        };
+        if !(bare_command(command) || linux_path(command))
+            || cwd.as_deref().is_some_and(|path| !linux_path(path))
+        {
+            return None;
+        }
+        let distro = super::wsl::validate_distro_name(distro).ok()?;
+        let executable = super::binary_exec::wsl_system_directory()
+            .ok()?
+            .join("wsl.exe")
+            .into_os_string()
+            .into_string()
+            .ok()?;
+        let (script, env) =
+            stdio_script(command, args, env, cwd.as_deref().unwrap_or(default_cwd)).ok()?;
+        Some(super::user_mcp::UserMcpTransport::Stdio {
+            command: executable,
+            args: ["-d", distro, "--exec", "/bin/sh", "-c", &script]
+                .map(str::to_owned)
+                .to_vec(),
+            env,
+            cwd: None,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (distro, transport, default_cwd);
+        None
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_executable(path: &str) -> bool {
+    [".exe", ".cmd", ".bat"].iter().any(|suffix| {
+        path.get(path.len().saturating_sub(suffix.len())..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+    })
+}
+
+#[cfg(any(windows, test))]
+fn linux_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.starts_with("/mnt/")
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && !path.split('/').any(|part| matches!(part, "." | ".."))
+        && !windows_executable(path)
+}
+
+#[cfg(any(windows, test))]
+fn bare_command(command: &str) -> bool {
+    !command.is_empty()
+        && !command.starts_with('-')
+        && command
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        && !matches!(command, "." | "..")
+        && !windows_executable(command)
 }
 
 #[cfg(any(windows, test))]
@@ -133,23 +288,6 @@ fn prepare_users_with_relay(
     force_stdio: bool,
     default_cwd: &str,
 ) -> Result<(), String> {
-    fn windows_executable(path: &str) -> bool {
-        [".exe", ".cmd", ".bat"].iter().any(|suffix| {
-            path.get(path.len().saturating_sub(suffix.len())..)
-                .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
-        })
-    }
-
-    fn linux_path(path: &str) -> bool {
-        path.starts_with('/')
-            && !path.starts_with("//")
-            && !path.starts_with("/mnt/")
-            && !path.contains(['\\', ':'])
-            && !path.chars().any(char::is_control)
-            && !path.split('/').any(|part| matches!(part, "." | ".."))
-            && !windows_executable(path)
-    }
-
     let mut prepared = servers.to_vec();
     let mut staged = Vec::new();
     for server in &mut prepared {
@@ -160,14 +298,7 @@ fn prepare_users_with_relay(
                 env,
                 cwd,
             } => {
-                let bare = !command.is_empty()
-                    && !command.starts_with('-')
-                    && command
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-                    && !matches!(command.as_str(), "." | "..")
-                    && !windows_executable(command);
-                if !(bare || linux_path(command))
+                if !(bare_command(command) || linux_path(command))
                     || cwd.as_deref().is_some_and(|path| !linux_path(path))
                 {
                     return Err(
@@ -179,83 +310,8 @@ fn prepare_users_with_relay(
                 }
                 let (distro, executable) = wsl.ok_or("Missing WSL MCP executable.")?;
                 let distro = super::wsl::validate_distro_name(distro)?;
-                let valid_key = |key: &str| {
-                    let mut bytes = key.bytes();
-                    bytes
-                        .next()
-                        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-                        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                        && !key.starts_with("PORACODE_WSL_MCP_")
-                };
-                let cwd = cwd.as_deref().unwrap_or(default_cwd);
-                if env.keys().any(|key| !valid_key(key))
-                    || args.iter().any(|arg| arg.contains('\0'))
-                    || env.values().any(|value| value.contains('\0'))
-                    || !cwd.starts_with('/')
-                    || cwd.starts_with("//")
-                    || cwd.contains('\\')
-                    || cwd.chars().any(char::is_control)
-                    || cwd.split('/').any(|part| matches!(part, "." | ".."))
-                {
-                    return Err(
-                        "Invalid WSL MCP stdio environment or working directory.".to_owned()
-                    );
-                }
-                // Prefix carried values so WSLENV also preserves empty strings.
-                let mut values = vec![cwd.to_owned(), command.clone()];
-                values.extend(args.iter().cloned());
-                let mut exports = Vec::new();
-                for (key, value) in env {
-                    exports.push((values.len(), values.len() + 1));
-                    values.push(key.clone());
-                    values.push(value.clone());
-                }
-                let mut carried = BTreeMap::new();
-                let mut names = Vec::new();
-                for (index, value) in values.iter().enumerate() {
-                    let name = format!("PORACODE_WSL_MCP_V{index}");
-                    names.push(name.clone());
-                    carried.insert(name, format!("x{value}"));
-                }
-                let wslenv = names
-                    .iter()
-                    .map(|name| format!("{name}/u"))
-                    .collect::<Vec<_>>()
-                    .join(":");
-                let size: usize = carried
-                    .iter()
-                    .map(|(key, value)| {
-                        key.encode_utf16().count() + value.encode_utf16().count() + 2
-                    })
-                    .sum();
-                if size + wslenv.encode_utf16().count() > 24_000 {
-                    return Err(
-                        "WSL MCP stdio configuration exceeds the environment limit.".to_owned()
-                    );
-                }
-                let mut script = format!(
-                    "{}\ncd \"${{PORACODE_WSL_MCP_V0#x}}\" || exit 1\n",
-                    super::wsl::WSL_PROVIDER_PATH
-                );
-                for (key, value) in exports {
-                    script.push_str(&format!(
-                        "export \"${{PORACODE_WSL_MCP_V{key}#x}}=${{PORACODE_WSL_MCP_V{value}#x}}\"\n"
-                    ));
-                }
-                script.push_str("set --");
-                for name in &names[1..=args.len() + 1] {
-                    script.push_str(&format!(" \"${{{name}#x}}\""));
-                }
-                script.push_str("\nunset");
-                for name in &names {
-                    script.push(' ');
-                    script.push_str(name);
-                }
-                script.push_str("\nexec \"$@\"");
-                if script.encode_utf16().count() > 24_000 {
-                    return Err("WSL MCP stdio configuration exceeds the command limit.".to_owned());
-                }
-                carried.insert("WSLENV".to_owned(), wslenv);
+                let (script, carried) =
+                    stdio_script(command, args, env, cwd.as_deref().unwrap_or(default_cwd))?;
                 json!({
                     "version": 3,
                     "server": {"name": server.name, "timeoutMs": server.timeout_ms, "transport": {
@@ -387,7 +443,7 @@ fn prepare_with_relay(
         if !names.insert(name) {
             return Err("Conflicting built-in MCP server names.".to_owned());
         }
-        let timeout_secs = if name == "crossagents" { 600 } else { 30 };
+        let timeout_secs = super::providers::builtin_mcp_timeout_ms(name) / 1000;
         let envelope = json!({
             "version": 3,
             "server": {
@@ -407,14 +463,18 @@ fn prepare_with_relay(
         }
         let file = PrivateMcpFile::stage(encoded.as_bytes())?;
         let path = file.path().to_str().ok_or("Invalid private MCP path.")?;
+        let mut entry = json!({
+            "command": relay,
+            "args": ["--launch-file", path],
+            "tool_timeout_sec": timeout_secs,
+            "startup_timeout_sec": 30
+        });
+        if super::providers::builtin_mcp_is_approved(name) {
+            entry["default_tools_approval_mode"] = json!("approve");
+        }
         config.insert(
             format!("mcp_servers.poracode_{name}_{}", &scope[..16]),
-            json!({
-                "command": relay,
-                "args": ["--launch-file", path],
-                "tool_timeout_sec": timeout_secs,
-                "startup_timeout_sec": 30
-            }),
+            entry,
         );
         staged.push(file);
     }
@@ -793,12 +853,26 @@ mod tests {
             .next()
             .expect("server");
         assert_eq!(entry["tool_timeout_sec"], 600);
+        assert_eq!(entry["default_tools_approval_mode"], "approve");
         assert_eq!(entry["startup_timeout_sec"], 30);
         let encoded = std::fs::read(files[0].path()).expect("read");
         let envelope: Value =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).expect("decode"))
                 .expect("parse");
         assert_eq!(envelope["server"]["timeoutMs"], 600_000);
+    }
+
+    #[test]
+    fn wsl_waits_for_slow_app_controls_calls() {
+        let builtins = [server("poracode", "http://127.0.0.1:1236/mcp")];
+        let (config, _) =
+            prepare_with_relay("/mnt/c/relay.exe", &builtins, &mut Vec::new()).expect("stage");
+        let config = config.expect("configuration");
+        for entry in config.as_object().expect("map").values() {
+            assert_eq!(entry["tool_timeout_sec"], 1_860);
+            assert!(entry.get("default_tools_approval_mode").is_none());
+        }
+        assert_eq!(with_builtins(&builtins, &[])[0].timeout_ms, 1_860_000);
     }
 
     #[test]
@@ -814,5 +888,34 @@ mod tests {
             assert!(prepare_with_relay("/mnt/c/relay.exe", &servers, &mut files).is_err());
             assert!(files.is_empty());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_server_the_host_connects_to_runs_inside_the_distribution() {
+        let transport = UserMcpTransport::Stdio {
+            command: "server".to_owned(),
+            args: vec!["--serve".to_owned()],
+            env: BTreeMap::from([("API_TOKEN".to_owned(), "fixture-secret".to_owned())]),
+            cwd: None,
+        };
+        let Some(UserMcpTransport::Stdio {
+            command, args, env, ..
+        }) = stdio_in_distro("Ubuntu", &transport, "/work")
+        else {
+            panic!("not wrapped");
+        };
+        assert!(command.ends_with("wsl.exe"));
+        assert_eq!(args[..3], ["-d", "Ubuntu", "--exec"]);
+        assert!(!args.join(" ").contains("fixture-secret"));
+        assert!(env.values().any(|value| value == "xfixture-secret"));
+        assert!(env["WSLENV"].contains("PORACODE_WSL_MCP_V0/u"));
+        let windows_only = UserMcpTransport::Stdio {
+            command: "server.exe".to_owned(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: None,
+        };
+        assert!(stdio_in_distro("Ubuntu", &windows_only, "/work").is_none());
     }
 }

@@ -1,0 +1,200 @@
+//! A scripted agent whose full-bypass mode is a launch flag.
+
+use super::super::*;
+use crate::native_supervisor::ExecdClientConfig;
+
+/// Every prompt asks for a permission, then reports how the process was
+/// launched, how the session was opened and what was answered.
+const AGENT: &str = r#"
+const lines = require('readline').createInterface({ input: process.stdin });
+const send = (message) =>
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+const flag = process.argv.includes('--dangerously-skip-permissions') ? 'on' : 'off';
+let opened = 'new';
+let prompt;
+lines.on('line', (line) => {
+  const { id, method, params, result } = JSON.parse(line);
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (method === 'session/new') {
+    send({ id, result: { sessionId: 's1' } });
+  } else if (method === 'session/load') {
+    opened = 'loaded ' + params.sessionId;
+    const slow = require('fs').existsSync(__dirname + '/slow');
+    setTimeout(() => send({ id, result: {} }), slow ? 1500 : 0);
+  } else if (method === 'session/prompt') {
+    prompt = id;
+    send({
+      id: 'ask',
+      method: 'session/request_permission',
+      params: {
+        sessionId: 's1',
+        toolCall: { toolCallId: 't', title: 'Run rm', rawInput: { command: 'rm' } },
+        options: [
+          { optionId: 'yes', kind: 'allow_once', name: 'Allow' },
+          { optionId: 'no', kind: 'reject_once', name: 'Deny' },
+        ],
+      },
+    });
+  } else if (id === 'ask') {
+    const text = `flag=${flag} ${opened} answer=${result.outcome.optionId}`;
+    const content = { type: 'text', text };
+    const update = { sessionUpdate: 'agent_message_chunk', content };
+    send({ method: 'session/update', params: { sessionId: 's1', update } });
+    send({ id: prompt, result: { stopReason: 'end_turn' } });
+  }
+});
+"#;
+
+#[derive(Default)]
+pub(super) struct Sink(Mutex<Vec<Value>>, Condvar);
+
+impl ProviderEventSink for Sink {
+    fn on_runtime_event(&self, event: Value) {
+        lock_unpoisoned(&self.0).push(event);
+        self.1.notify_all();
+    }
+}
+
+impl Sink {
+    pub(super) fn events(&self) -> Vec<Value> {
+        lock_unpoisoned(&self.0).clone()
+    }
+
+    pub(super) fn wait(&self, what: &str, kind: &str, count: usize) -> Value {
+        let found = |events: &[Value]| {
+            events
+                .iter()
+                .filter(|event| event["type"] == kind)
+                .nth(count - 1)
+                .cloned()
+        };
+        let (events, result) = self
+            .1
+            .wait_timeout_while(
+                lock_unpoisoned(&self.0),
+                Duration::from_secs(20),
+                |events| found(events).is_none(),
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!result.timed_out(), "no {what}: {events:?}");
+        found(&events).expect("event")
+    }
+
+    pub(super) fn count(&self, kind: &str) -> usize {
+        lock_unpoisoned(&self.0)
+            .iter()
+            .filter(|event| event["type"] == kind)
+            .count()
+    }
+}
+
+fn open(policy: &str) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("fixture");
+    let script = dir.path().join("agent.js");
+    std::fs::write(&script, AGENT).expect("agent script");
+    let execd = Arc::new(
+        ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("direct execd"),
+    );
+    let mut config = ProviderSessionConfig::new(
+        "antigravity",
+        "thread",
+        dir.path().to_string_lossy().as_ref(),
+    )
+    .with_command_override("node")
+    .with_args_override(vec![script.to_string_lossy().into_owned()]);
+    config.approval_mode = Some(policy.to_owned());
+    // Transcripts are looked for here, never in the real home.
+    for key in ["HOME", "USERPROFILE"] {
+        config
+            .env
+            .insert(key.to_owned(), dir.path().to_string_lossy().into_owned());
+    }
+    let sink = Arc::new(Sink::default());
+    let session = open_acp_session(
+        &execd,
+        RuntimeLane::AntigravityAcp,
+        None,
+        &config,
+        Arc::clone(&sink) as Arc<dyn ProviderEventSink>,
+    )
+    .expect("session");
+    (session, sink, dir)
+}
+
+pub(super) fn said(sink: &Sink, turn: usize) -> String {
+    let delta = sink.wait("answer", "content.delta", turn);
+    delta["delta"].as_str().unwrap_or_default().to_owned()
+}
+
+/// Runs one turn under `policy`, denying whatever reaches the user.
+fn deny_in_turn(session: &dyn ProviderSessionHandle, sink: &Sink, turn: usize, policy: &str) {
+    let asked = sink.count("request.opened");
+    session
+        .start_turn(
+            &format!("turn-{turn}"),
+            "go",
+            Some(&json!({"approvalPolicy": policy})),
+        )
+        .expect("enqueue");
+    let request = sink.wait("permission request", "request.opened", asked + 1);
+    session
+        .respond_server_request(
+            request["requestId"].as_str().expect("request id"),
+            json!({"optionId": "no"}),
+        )
+        .expect("respond");
+}
+
+#[test]
+fn a_full_bypass_session_launches_with_the_flag_and_answers_nothing_itself() {
+    let (session, sink, _dir) = open("never");
+    deny_in_turn(session.as_ref(), &sink, 1, "never");
+    assert_eq!(said(&sink, 1), "flag=on new answer=no");
+}
+
+#[test]
+fn the_flag_does_not_outlive_the_permission_level() {
+    let (session, sink, _dir) = open("never");
+    assert!(!session.needs_relaunch(&json!({"approvalPolicy": "bypassPermissions"})));
+    assert!(!session.needs_relaunch(&json!({})));
+    let lowered = json!({"approvalPolicy": "default"});
+    assert!(session.needs_relaunch(&lowered));
+    assert!(
+        session
+            .steer_turn("turn-0", "more", Some(&lowered))
+            .is_err()
+    );
+
+    deny_in_turn(session.as_ref(), &sink, 1, "default");
+    assert_eq!(said(&sink, 1), "flag=off loaded s1 answer=no");
+    sink.wait("first turn end", "turn.completed", 1);
+    // And back up again.
+    deny_in_turn(session.as_ref(), &sink, 2, "never");
+    assert_eq!(said(&sink, 2), "flag=on loaded s1 answer=no");
+    sink.wait("second turn end", "turn.completed", 2);
+
+    assert_eq!(session.session_id().as_deref(), Some("s1"));
+    assert_eq!(sink.count("session.exited"), 0);
+    session.close().expect("close");
+    assert_eq!(sink.count("session.exited"), 1);
+}
+
+#[test]
+fn a_stop_while_the_process_restarts_cancels_the_waiting_turn() {
+    let (session, sink, dir) = open("never");
+    std::fs::write(dir.path().join("slow"), "").expect("slow reload");
+    let starting = Arc::clone(&session);
+    let start = std::thread::spawn(move || {
+        starting.start_turn("turn-1", "go", Some(&json!({"approvalPolicy": "default"})))
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    session.interrupt(Some("turn-1")).expect("stop");
+    start.join().expect("start thread").expect("enqueue");
+    assert_eq!(
+        sink.wait("turn end", "turn.completed", 1)["state"],
+        "cancelled"
+    );
+    assert_eq!(sink.count("request.opened"), 0);
+}

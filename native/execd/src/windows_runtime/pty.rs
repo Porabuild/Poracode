@@ -491,6 +491,9 @@ pub(crate) fn launch(start: Start, job: Job, gate: &LaunchGate) -> Result<Runnin
             let child = Owned(process.hProcess);
             let thread = Owned(process.hThread);
             let creation = creation_time(child.0);
+            if let Some(capture) = &job.capture {
+                capture.set_root(process.dwProcessId);
+            }
             if gate.is_stopped()
                 || creation.is_none()
                 || unsafe { ResumeThread(thread.0) } == u32::MAX
@@ -714,6 +717,8 @@ fn query_process_ids(
 
 pub(crate) struct Termination {
     processes: Vec<Owned>,
+    /// Members already proven ended through their own handles.
+    ended: usize,
 }
 impl Termination {
     pub(crate) fn complete(&self, job: HANDLE) -> Result<bool, ()> {
@@ -727,7 +732,7 @@ impl Termination {
         let accounting = job_accounting(job)?;
         // A missing historic or newly created member cannot be reconstructed
         // after TerminateJobObject removes it from the job's PID list.
-        if accounting.TotalProcesses as usize != self.processes.len() {
+        if accounting.TotalProcesses as usize != self.processes.len() + self.ended {
             return Err(());
         }
         if accounting.ActiveProcesses != 0 {
@@ -747,11 +752,15 @@ fn terminate_job_with_capture(
     capture: Option<&Capture>,
 ) -> Result<Termination, ()> {
     let capture = (|| {
-        let ids = job_process_ids(job)?;
-        let mut processes = match capture {
-            Some(capture) => capture.processes()?,
-            None => std::collections::HashMap::new(),
+        // Before the PID list: a member settled in between would count twice.
+        let (mut processes, ended) = match capture {
+            Some(capture) => {
+                let members = capture.members()?;
+                (members.live, members.ended)
+            }
+            None => (std::collections::HashMap::new(), 0),
         };
+        let ids = job_process_ids(job)?;
         if let Some((pid, process)) = known
             && !processes.contains_key(&pid)
         {
@@ -792,6 +801,7 @@ fn terminate_job_with_capture(
         }
         Ok(Termination {
             processes: processes.into_values().collect(),
+            ended,
         })
     })();
     // Even when capture fails, still request cleanup; never claim proof without it.
@@ -863,8 +873,9 @@ mod reconciliation_tests {
     use super::*;
     use crate::protocol::Execution;
     use crate::store::Record;
+    use crate::windows_runtime::hidden_command;
     use std::os::windows::io::AsRawHandle;
-    use std::process::{Child, Command};
+    use std::process::Child;
     use std::time::{Duration, Instant};
     use uuid::Uuid;
     use windows::Win32::System::JobObjects::AssignProcessToJobObject;
@@ -919,7 +930,7 @@ mod reconciliation_tests {
             .unwrap();
         }
         let mut child = ChildGuard(
-            Command::new("cmd.exe")
+            hidden_command("cmd.exe")
                 .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
                 .spawn()
                 .unwrap(),
@@ -981,7 +992,7 @@ mod reconciliation_tests {
         // from the asynchronous termination of a job's processes.
         let job = create_job(&name).unwrap();
         let mut child = ChildGuard(
-            Command::new("ping.exe")
+            hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
                 .unwrap(),
@@ -1033,7 +1044,7 @@ mod reconciliation_tests {
             unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide_name.as_ptr())) }.unwrap_err();
         assert_eq!(error.code(), ERROR_FILE_NOT_FOUND.to_hresult());
         let mut child = ChildGuard(
-            Command::new("ping.exe")
+            hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
                 .unwrap(),
@@ -1141,7 +1152,7 @@ mod reconciliation_tests {
     fn empty_job_does_not_replace_a_process_handle_wait() {
         let job = create_job(&format!("Local\\poracode-execd-test-{}", Uuid::new_v4())).unwrap();
         let mut child = ChildGuard(
-            Command::new("ping.exe")
+            hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
                 .unwrap(),
@@ -1150,6 +1161,7 @@ mod reconciliation_tests {
             Owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, child.0.id()).unwrap() });
         let termination = Termination {
             processes: vec![process],
+            ended: 0,
         };
         assert!(job_empty(job.0).unwrap());
         assert_eq!(termination.complete(job.0), Ok(false));
@@ -1193,7 +1205,7 @@ mod reconciliation_tests {
             return;
         }
         std::io::Read::read_exact(&mut std::io::stdin(), &mut [0u8]).unwrap();
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        let mut child = hidden_command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "windows_runtime::pty::reconciliation_tests::job_capture_child_fixture",
@@ -1216,7 +1228,7 @@ mod reconciliation_tests {
     fn job_capture_retains_exited_member_for_retirement_proof() {
         let job = create_job(&format!("Local\\poracode-execd-test-{}", Uuid::new_v4())).unwrap();
         let mut child = ChildGuard(
-            Command::new(std::env::current_exe().unwrap())
+            hidden_command(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "windows_runtime::pty::reconciliation_tests::job_capture_child_fixture",
@@ -1243,6 +1255,57 @@ mod reconciliation_tests {
     }
 
     #[test]
+    fn job_churn_child_fixture() {
+        let Ok(count) = std::env::var("PORACODE_JOB_CHURN") else {
+            return;
+        };
+        std::io::Read::read_exact(&mut std::io::stdin(), &mut [0u8]).unwrap();
+        for _ in 0..count.parse::<usize>().unwrap() {
+            let status = hidden_command("cmd.exe")
+                .args(["/d", "/c", "exit 0"])
+                .status();
+            assert!(status.unwrap().success());
+        }
+    }
+
+    #[test]
+    fn a_job_that_ran_many_short_commands_still_proves_retirement() {
+        const COMMANDS: usize = 300;
+        let job = create_job(&format!("Local\\poracode-execd-test-{}", Uuid::new_v4())).unwrap();
+        let mut child = ChildGuard(
+            hidden_command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "windows_runtime::pty::reconciliation_tests::job_churn_child_fixture",
+                ])
+                .env("PORACODE_JOB_CHURN", COMMANDS.to_string())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let root = HANDLE(child.0.as_raw_handle());
+        unsafe { AssignProcessToJobObject(job.0, root).unwrap() };
+        job.capture.as_ref().unwrap().set_root(child.0.id());
+        std::io::Write::write_all(child.0.stdin.as_mut().unwrap(), &[1]).unwrap();
+        assert!(child.0.wait().unwrap().success());
+        let total = job_accounting(job.0).unwrap().TotalProcesses as usize;
+        assert!(total > COMMANDS);
+        let termination = job.terminate(Some((child.0.id(), root))).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while termination.complete(job.0) == Ok(false) && Instant::now() < deadline {
+            std::thread::sleep(super::super::POLL);
+        }
+        assert_eq!(
+            termination.complete(job.0),
+            Ok(true),
+            "{} of {total} processes were captured",
+            termination.processes.len() + termination.ended
+        );
+    }
+
+    #[test]
     fn lost_job_notifications_cannot_produce_retirement_proof() {
         use windows::Win32::System::JobObjects::{
             JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JobObjectAssociateCompletionPortInformation,
@@ -1262,7 +1325,7 @@ mod reconciliation_tests {
             .unwrap();
         }
         let mut child = ChildGuard(
-            Command::new(std::env::current_exe().unwrap())
+            hidden_command(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "windows_runtime::pty::reconciliation_tests::job_capture_child_fixture",
@@ -1287,8 +1350,9 @@ mod reconciliation_tests {
             !job.capture
                 .as_ref()
                 .unwrap()
-                .processes()
+                .members()
                 .unwrap()
+                .live
                 .contains_key(&pid)
         );
         let termination = job.terminate(None).unwrap();
@@ -1312,7 +1376,7 @@ mod reconciliation_tests {
             .unwrap();
         }
         let mut child = ChildGuard(
-            Command::new(std::env::current_exe().unwrap())
+            hidden_command(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "windows_runtime::pty::reconciliation_tests::job_limit_child_fixture",
@@ -1348,7 +1412,7 @@ mod reconciliation_tests {
     fn missing_historic_member_cannot_produce_retirement_proof() {
         let job = create_job(&format!("Local\\poracode-execd-test-{}", Uuid::new_v4())).unwrap();
         let mut child = ChildGuard(
-            Command::new("ping.exe")
+            hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
                 .unwrap(),
@@ -1396,7 +1460,7 @@ mod reconciliation_tests {
     #[test]
     fn exited_process_identity_is_not_live_for_readoption() {
         let mut child = ChildGuard(
-            Command::new("ping.exe")
+            hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
                 .unwrap(),
@@ -1416,7 +1480,7 @@ mod reconciliation_tests {
         let name = format!("Local\\poracode-execd-test-{id}");
         let job = create_job(&name).unwrap();
         let mut child = ChildGuard(
-            Command::new("ping.exe")
+            hidden_command("ping.exe")
                 .args(["-n", "30", "127.0.0.1"])
                 .spawn()
                 .unwrap(),

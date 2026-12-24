@@ -1,13 +1,16 @@
 //! Which folders hold skills for a request: the host's or a WSL distro's, the
 //! ones Poracode manages and the ones providers read.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use serde_json::Value;
 
 use super::super::providers::skill_support::{SKILL_SUPPORT, SkillRoot, skill_support};
 use super::super::wsl::{to_wsl_unc_path, validate_distro_name};
+use super::profiles::SkillProfile;
 use crate::native_supervisor::git_workspace::strip_windows_verbatim;
 
 const BUILT_IN_SUFFIX: &str = "-built-in";
@@ -15,6 +18,8 @@ const BUILT_IN_SUFFIX: &str = "-built-in";
 type HostVariable = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// A distro's home as this process reaches it and as the distro names it.
 type WslHome = Arc<dyn Fn(&str) -> Option<(PathBuf, String)> + Send + Sync>;
+/// The values a distro's login shell has for the named variables.
+type WslVariables = Arc<dyn Fn(&str, &[&str]) -> BTreeMap<String, String> + Send + Sync>;
 
 /// What this process knows about the machines that hold skills.
 pub(crate) struct SkillHosts {
@@ -22,6 +27,7 @@ pub(crate) struct SkillHosts {
     home: OnceLock<PathBuf>,
     pub(super) variable: HostVariable,
     pub(super) wsl_home: WslHome,
+    pub(super) wsl_variables: WslVariables,
 }
 
 impl SkillHosts {
@@ -35,6 +41,7 @@ impl SkillHosts {
                 let unc = to_wsl_unc_path(distro, &linux).ok()?;
                 Some((PathBuf::from(unc), linux))
             }),
+            wsl_variables: Arc::new(read_wsl_variables),
         };
         // Unit tests never read or write the developer's own skill folders.
         #[cfg(test)]
@@ -43,6 +50,7 @@ impl SkillHosts {
             Self {
                 variable: Arc::new(|_| None),
                 wsl_home: Arc::new(|_| None),
+                wsl_variables: Arc::new(|_, _| BTreeMap::new()),
                 ..hosts
             }
         };
@@ -84,6 +92,7 @@ impl SkillHosts {
                     .and_then(super::extract_project_path)
                     .map(Folder::host),
                 distro: None,
+                distro_variables: BTreeMap::new(),
                 poracode_global: Folder::host(self.base_dir.join("skills")),
             });
         };
@@ -114,13 +123,43 @@ impl SkillHosts {
                 })
             })
             .transpose()?;
+        let overrides: Vec<&str> = SKILL_SUPPORT
+            .iter()
+            .flat_map(|support| support.roots)
+            .filter_map(|root| root.global_env.map(|(name, _)| name))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         Ok(Environment {
+            distro_variables: (self.wsl_variables)(&distro, &overrides),
             poracode_global: home.join(".poracode/skills"),
             home,
             project,
             distro: Some(distro),
         })
     }
+}
+
+/// The variables are a fixed list of names, passed as arguments to the script.
+fn read_wsl_variables(distro: &str, names: &[&str]) -> BTreeMap<String, String> {
+    const SCRIPT: &str = r#"for name; do value=$(printenv "$name") && printf '%s=%s\0' "$name" "$value"; done; true"#;
+    let mut command = super::super::binary_exec::hidden_command("wsl.exe");
+    command
+        .args(["-d", distro, "--exec", "sh", "-lc", SCRIPT, "sh"])
+        .args(names);
+    let timeout = Duration::from_secs(15);
+    let Ok(output) = super::super::binary_exec::run_command_with_timeout(command, timeout) else {
+        return BTreeMap::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .filter_map(|entry| entry.split_once('='))
+        // A login shell may print its own text ahead of the first entry.
+        .filter_map(|(name, value)| {
+            let name = names.iter().find(|wanted| name.ends_with(*wanted))?;
+            Some(((*name).to_owned(), value.to_owned()))
+        })
+        .collect()
 }
 
 /// A folder as this process reaches it and as an agent on its machine names it.
@@ -156,7 +195,7 @@ impl Folder {
     }
 
     /// A configured folder: absolute, `~`-relative or relative to `home`.
-    fn configured(home: &Self, value: &str) -> Self {
+    pub(super) fn configured(home: &Self, value: &str) -> Self {
         if home.linux {
             let value = value.replace('\\', "/");
             return match value.strip_prefix('~') {
@@ -194,6 +233,7 @@ pub(super) struct Environment {
     pub(super) home: Folder,
     pub(super) project: Option<Folder>,
     pub(super) distro: Option<String>,
+    distro_variables: BTreeMap<String, String>,
     poracode_global: Folder,
 }
 
@@ -221,8 +261,15 @@ impl Origin {
 }
 
 /// Id and label of the section a client shows a skill in.
-type Group = (&'static str, &'static str);
-const PORACODE_GROUP: Group = ("poracode", "Poracode");
+type Group = (String, String);
+
+fn group(id: &str, label: &str) -> Group {
+    (id.to_owned(), label.to_owned())
+}
+
+fn poracode_group() -> Group {
+    group("poracode", "Poracode")
+}
 
 /// One folder to scan for skills.
 #[derive(Debug)]
@@ -261,7 +308,7 @@ impl LocatedRoot {
             "poracode-built-in",
             "Poracode built-ins",
             Origin::Bundled,
-            PORACODE_GROUP,
+            poracode_group(),
         )
     }
 
@@ -271,7 +318,7 @@ impl LocatedRoot {
             "plugin",
             "Plugin",
             Origin::Plugin,
-            ("plugin", "Plugin"),
+            group("plugin", "Plugin"),
         )
     }
 
@@ -349,20 +396,43 @@ impl Environment {
         Some(self.scope_base(scope)?.join(relative))
     }
 
+    /// A variable as the machine's agents see it, `process` being this one's.
+    pub(super) fn variable(
+        &self,
+        name: &str,
+        process: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        // A distro does not share this process's variables.
+        match self.distro {
+            None => process(name),
+            Some(_) => self.distro_variables.get(name).cloned(),
+        }
+    }
+
     /// Every folder to scan, project before global and managed before external.
-    /// Without `agent_kind` every provider's folders are listed; with it, only
-    /// that provider's.
+    /// Without `agent_kind` every provider's and profile's folders are listed;
+    /// with it, only that one's.
     pub(super) fn roots(
         &self,
         agent_kind: Option<&str>,
         variable: &dyn Fn(&str) -> Option<String>,
+        profiles: &[SkillProfile],
     ) -> Vec<LocatedRoot> {
-        let supports: Vec<_> = match agent_kind {
-            Some(kind) => skill_support(kind).into_iter().collect(),
-            None => SKILL_SUPPORT.iter().collect(),
+        let selected: Vec<_> = match agent_kind {
+            Some(kind) => skill_support(kind)
+                .map(|support| (support, profiles.iter().find(|p| p.kind == kind)))
+                .into_iter()
+                .collect(),
+            None => SKILL_SUPPORT
+                .iter()
+                .map(|support| (support, None))
+                .chain(
+                    profiles
+                        .iter()
+                        .filter_map(|profile| Some((skill_support(&profile.kind)?, Some(profile)))),
+                )
+                .collect(),
         };
-        // A distro does not share this process's variables.
-        let variable = |name: &str| self.distro.is_none().then(|| variable(name)).flatten();
         let mut out: Vec<LocatedRoot> = Vec::new();
         let mut seen: Vec<PathBuf> = Vec::new();
         let mut push = |root: LocatedRoot| {
@@ -388,15 +458,25 @@ impl Environment {
                         scope,
                         availability: Some(availability),
                         origin: Origin::Managed,
-                        group: PORACODE_GROUP,
+                        group: poracode_group(),
                     });
                 }
             }
-            for (support, root) in supports
-                .iter()
-                .flat_map(|support| support.roots.iter().map(move |root| (support, root)))
-            {
-                let Some(folder) = self.provider_root(root, scope, &variable) else {
+            for (support, profile, root) in selected.iter().flat_map(|&(support, profile)| {
+                support
+                    .roots
+                    .iter()
+                    .map(move |root| (support, profile, root))
+            }) {
+                let lookup = |name: &str| {
+                    profile
+                        .and_then(|profile| profile.variables.get(name).cloned())
+                        .or_else(|| self.variable(name, variable))
+                };
+                if profile.is_some_and(|_| support.profile_excluded_roots.contains(&root.id)) {
+                    continue;
+                }
+                let Some(folder) = self.provider_root(root, scope, &lookup) else {
                     continue;
                 };
                 let located = |folder, provider_id, provider_label, origin| LocatedRoot {
@@ -406,7 +486,10 @@ impl Environment {
                     scope,
                     availability: None,
                     origin,
-                    group: (support.kind, support.label()),
+                    group: match profile {
+                        Some(profile) => group(&profile.kind, &profile.label),
+                        None => group(support.kind, support.label()),
+                    },
                 };
                 if let Some(built_in) = &root.built_in {
                     push(located(

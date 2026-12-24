@@ -20,13 +20,18 @@ impl ThreadSessionService {
         }
         let handle = {
             let guard = lock_unpoisoned(&self.inner.state);
-            let session = guard
-                .sessions
-                .get(thread_id)
-                .ok_or_else(|| format!("Unknown thread session: {thread_id}"))?;
-            session
-                .terminal
-                .as_ref()
+            let Some(session) = guard.sessions.get(thread_id) else {
+                // Typed as the process exited.
+                if guard.retained_terminals.contains_key(thread_id) {
+                    return Ok(());
+                }
+                return Err(format!("Unknown thread session: {thread_id}"));
+            };
+            let terminal = session.terminal.as_ref();
+            if terminal.is_some_and(|terminal| terminal.exited) {
+                return Ok(());
+            }
+            terminal
                 .and_then(TerminalRuntimeState::input)
                 .ok_or_else(|| format!("Thread {thread_id} has no live terminal PTY."))?
         };

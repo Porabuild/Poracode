@@ -164,3 +164,45 @@ fn a_linked_import_follows_its_source() {
     let linked = base.join("data/home/.agents/skills/x");
     assert_eq!(fs::read_to_string(linked.join("SKILL.md")).unwrap(), edited);
 }
+
+#[test]
+fn a_batch_imports_every_skill_or_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path());
+    let home = dir.path().join("data/home");
+    for folder in [
+        ".claude/skills/one",
+        ".claude/skills/two",
+        ".codex/skills/one",
+    ] {
+        let name = folder.rsplit('/').next().unwrap();
+        skill(
+            &home.join(folder),
+            &BODY.replace("name: x", &format!("name: {name}")),
+        );
+    }
+    let existing = home.join(".agents/skills/two");
+    skill(&existing, "kept");
+    let item = |source: &str| json!({ "sourcePath": home.join(source), "replace": false });
+    let import = |items: Vec<Value>| service.dispatch("importSkills", &json!({ "skills": items }));
+
+    import(vec![item(".claude/skills/one"), item(".claude/skills/two")]).unwrap_err();
+    assert!(!home.join(".agents/skills/one").exists());
+
+    let mut twice = [item(".claude/skills/one"), item(".codex/skills/one")];
+    twice
+        .iter_mut()
+        .for_each(|item| item["replace"] = json!(true));
+    let error = import(twice.to_vec()).unwrap_err();
+    assert!(error.contains("More than one selected skill"), "{error}");
+    assert!(!home.join(".agents/skills/one").exists());
+    assert_eq!(
+        fs::read_to_string(existing.join("SKILL.md")).unwrap(),
+        "kept"
+    );
+    let left: Vec<_> = fs::read_dir(home.join(".agents/skills"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["two"]);
+}

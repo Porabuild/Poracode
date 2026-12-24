@@ -3,7 +3,19 @@
 use std::collections::BTreeMap;
 
 use super::account_support::ProfileContext;
+use super::skill_support::ProfileHome;
 use crate::native_supervisor::sessions::{codex_profile_home, native_profile_home};
+
+pub(super) fn skill_home(profile: &ProfileHome<'_>) -> Option<(&'static str, String)> {
+    let home = codex_profile_home(
+        profile.data_root,
+        profile.id,
+        !profile.config["local"].is_null(),
+        profile.config["homeDir"].as_str(),
+    )
+    .ok()?;
+    Some(("CODEX_HOME", home))
+}
 
 /// The profile's own `CODEX_HOME`. Inherited API keys are blanked so the CLI
 /// acts on that home's sign-in.

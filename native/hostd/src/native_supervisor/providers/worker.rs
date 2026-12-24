@@ -12,14 +12,24 @@ pub(super) enum WorkerCommand {
         claude_mcp: Option<Value>,
     },
     Rollback {
-        num_turns: u64,
-        reply: mpsc::Sender<Result<(), String>>,
+        revert: Revert,
+        reply: mpsc::Sender<Result<Value, String>>,
     },
     HydrateGoal {
         goal: Value,
     },
     PipeReady,
     Close,
+}
+
+/// One step of reverting a provider conversation.
+pub(super) enum Revert {
+    /// Drop the newest turns.
+    Turns(u64),
+    /// Describe dropping the newest turns without applying it.
+    Plan(u64),
+    /// Apply a planned drop.
+    Anchor(Value),
 }
 
 pub(super) fn wake_pipe_worker(tx: &mpsc::Sender<WorkerCommand>, pending: &AtomicBool) {
@@ -63,9 +73,44 @@ pub(super) type SteerSessionFn = Box<
 
 pub(super) type RollbackSessionFn = Box<dyn Fn(u64) -> Result<(), String> + Send + Sync>;
 
+pub(super) type CreateAnchorFn = Box<dyn Fn(u64) -> Result<Option<Value>, String> + Send + Sync>;
+
 pub(super) type RestoreAnchorFn = Box<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
 
 pub(super) type GoalSessionFn = Box<dyn Fn(&str, Option<&str>) -> Result<(), String> + Send + Sync>;
+
+/// The version of the CLI a launch is about to run, inside the distribution
+/// when it runs in one. `None` when it cannot be read.
+pub(crate) fn launch_cli_version(
+    command: &str,
+    env: &BTreeMap<String, String>,
+    wsl: Option<&super::super::wsl_launch::WslTarget>,
+) -> Option<String> {
+    use super::super::binary_exec;
+
+    let args = vec!["--version".to_owned()];
+    let (program, args, cwd, env) = match wsl {
+        Some(target) => {
+            let launch = target.process(command, &args, env).ok()?;
+            (launch.program, launch.args, Some(launch.cwd), launch.env)
+        }
+        None => {
+            let (program, args) = binary_exec::resolve_launch_command(command, &args);
+            (program, args, None, env.clone())
+        }
+    };
+    let mut probe = binary_exec::hidden_command(program);
+    probe.args(args).envs(env);
+    if let Some(cwd) = cwd {
+        probe.current_dir(cwd);
+    }
+    let output = binary_exec::run_command_with_timeout(probe, Duration::from_secs(10)).ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        .and_then(|text| super::super::detection::binary::extract_semver_like(&text))
+}
 
 pub(super) fn spawn_pipe_for_config(
     execd: &ExecdClient,
@@ -81,6 +126,11 @@ pub(super) fn spawn_pipe_for_config(
         None => super::super::binary_exec::collect_sanitized_env_with_merged_path(),
     };
     for (k, v) in &config.env {
+        // Windows reads names without regard to case, so an inherited spelling
+        // would otherwise survive the override.
+        if cfg!(windows) {
+            env.retain(|key, _| !key.eq_ignore_ascii_case(k));
+        }
         env.insert(k.clone(), v.clone());
     }
     super::super::detection_usage::apply_base_spawn_env(&config.provider_id, &mut env);
@@ -89,6 +139,7 @@ pub(super) fn spawn_pipe_for_config(
         env.insert(k, v);
     }
     super::super::binary_exec::bypass_proxy_for_loopback(&mut env);
+    let args = [config.args_prefix.clone(), args, config.args_suffix.clone()].concat();
     let (program, args, cwd, env) = match &config.wsl {
         Some(target) => {
             let launch = target.process(command, &args, &env)?;

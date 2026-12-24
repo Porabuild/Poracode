@@ -18,10 +18,13 @@ use crate::args::{
 };
 use crate::doctor::{HELPERS, HelperSpec};
 use crate::resolve::{
-    binary_file_name, executable_directory, release_root, release_version, resolve_helper,
-    resources_roots, target_ids,
+    binary_file_name, executable_directory, release_root, resolve_helper, resources_roots,
+    target_ids,
 };
-use crate::status::{OwnerState, default_host_root, inspect};
+use crate::status::{OwnerState, default_host_root, inspect, owner_generation, parent_pid};
+use crate::up_reachability::{Addresses, has_saved_tls};
+
+mod self_update;
 
 const SETTINGS_FILE: &str = "settings.json";
 const SETTINGS_VERSION_KEY: &str = "$poracodeSettingsVersion";
@@ -198,9 +201,26 @@ pub fn run_pair(options: &PairOptions) -> i32 {
     0
 }
 
+/// The running owner's generation, only if `pid` is that owner or started it
+/// (a launcher knows the `serve` process, not the host inside it).
+fn owner_if_started_by(root: &Path, pid: u32) -> Result<String, String> {
+    let owner = inspect(root)
+        .pid
+        .filter(|owner| *owner == pid || parent_pid(*owner) == Some(pid))
+        .ok_or("the running owner is not the expected child process; refusing to stop it")?;
+    owner_generation(root, owner)
+}
+
 /// Request graceful shutdown of the live `HostControlServer`.
 pub fn run_stop(options: &StopOptions) -> i32 {
     let root = options.root.clone().unwrap_or_else(default_host_root);
+    let expected_generation = match options.if_pid.map(|pid| owner_if_started_by(&root, pid)) {
+        Some(Err(error)) => {
+            eprintln!("poracode-cli: {error}");
+            return 1;
+        }
+        generation => generation.and_then(Result::ok),
+    };
     let hostd = match resolve_hostd() {
         Ok(path) => path,
         Err(error) => {
@@ -208,11 +228,12 @@ pub fn run_stop(options: &StopOptions) -> i32 {
             return 1;
         }
     };
-    let output = match background_command(&hostd)
-        .args(["--host-stop", "--root"])
-        .arg(&root)
-        .output()
-    {
+    let mut command = background_command(&hostd);
+    command.args(["--host-stop", "--root"]).arg(&root);
+    if let Some(generation) = expected_generation {
+        command.args(["--owner-generation", &generation]);
+    }
+    let output = match command.output() {
         Ok(output) => output,
         Err(error) => {
             eprintln!("poracode-cli: could not run {}: {error}", hostd.display());
@@ -240,30 +261,66 @@ pub fn run_stop(options: &StopOptions) -> i32 {
 }
 
 /// Merge `remoteAccess` settings into `<host_root>/settings.json`.
+fn confirm_restart() -> bool {
+    print!("Restart the background service and stop running turns? [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).is_ok() && answer.trim().eq_ignore_ascii_case("y")
+}
+
 pub fn run_up(options: &UpOptions) -> i32 {
     use std::io::IsTerminal;
     let root = options.root.clone().unwrap_or_else(default_host_root);
+    let addresses = Addresses::detect();
+    let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let planned = saved_remote(&root).and_then(|saved| {
+        let options =
+            choose_reachability(options, &saved, &addresses, interactive, &mut |question| {
+                eprint!("{question}");
+                let mut answer = String::new();
+                std::io::stdin()
+                    .read_line(&mut answer)
+                    .map_err(|error| error.to_string())?;
+                Ok(answer)
+            })?;
+        // A LAN listener is always encrypted here; plaintext needs an
+        // acknowledgement `up` never gives on the user's behalf.
+        let needs_tls = options.bind_mode.as_deref() == Some("lan")
+            && !has_saved_tls(&saved)
+            && non_empty_env("PORACODE_REMOTE_TLS_CERT").is_none();
+        Ok((options, needs_tls))
+    });
+    let (options, needs_tls) = match planned {
+        Ok(planned) => planned,
+        Err(error) => {
+            eprintln!("poracode-cli: {error}");
+            return 1;
+        }
+    };
+    let options = &options;
     let managed = !options.no_service
         && cfg!(any(windows, target_os = "linux", target_os = "macos"))
         && release_root().is_some();
+    if managed {
+        let confirm = || !interactive || confirm_restart();
+        match self_update::run_shared(&confirm) {
+            Ok(None) => {}
+            Ok(Some(code)) => return code,
+            Err(error) => {
+                eprintln!("poracode-cli: {error}");
+                return 1;
+            }
+        }
+    }
     let mut running = None;
     let service = if managed {
         if options
-            .bind_mode
+            .relay_host
             .as_deref()
-            .is_some_and(|mode| mode != "loopback")
-            || options.host.as_deref().is_some_and(|host| {
-                !host
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-            })
-            || options
-                .relay_host
-                .as_deref()
-                .is_some_and(|value| !valid_relay_url(value))
+            .is_some_and(|value| !valid_relay_url(value))
         {
             eprintln!(
-                "poracode-cli: service activation requires verified network and relay configuration"
+                "poracode-cli: the relay URL must not carry credentials, a query, or a fragment"
             );
             return 1;
         }
@@ -300,22 +357,18 @@ pub fn run_up(options: &UpOptions) -> i32 {
                         return 1;
                     }
                 };
-                if !changed {
+                if !changed && !needs_tls {
                     drop(service_lock);
                     println!("The background service is already running.");
+                    println!("{}", reachability_line(&root, &addresses));
                     return maybe_pair_after_up(options, &root);
                 }
-                if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-                    use std::io::Write;
-                    print!("Restart the background service and stop running turns? [y/N] ");
-                    let _ = std::io::stdout().flush();
-                    let mut answer = String::new();
-                    if std::io::stdin().read_line(&mut answer).is_err()
-                        || !answer.trim().eq_ignore_ascii_case("y")
-                    {
-                        eprintln!("poracode-cli: service was left unchanged");
-                        return 1;
-                    }
+                if std::io::stdin().is_terminal()
+                    && std::io::stdout().is_terminal()
+                    && !confirm_restart()
+                {
+                    eprintln!("poracode-cli: service was left unchanged");
+                    return 1;
                 }
                 running = Some(pid);
             }
@@ -328,6 +381,11 @@ pub fn run_up(options: &UpOptions) -> i32 {
     } else {
         None
     };
+    // After any restart confirmation, so a declined run leaves nothing behind.
+    if needs_tls && let Err(error) = save_profile_tls(&root) {
+        eprintln!("poracode-cli: {error}");
+        return 1;
+    }
     match apply_up_settings(&root, options) {
         Ok(outcome) => {
             if !outcome.saved_flags.is_empty() {
@@ -337,6 +395,7 @@ pub fn run_up(options: &UpOptions) -> i32 {
                 );
             }
             println!("Configured bind mode: {}", outcome.effective_bind_mode);
+            println!("{}", reachability_line(&root, &addresses));
             if let Some((paths, lock)) = service {
                 let (root, executable, definitions) = &paths;
                 if let Err(error) = lock.check() {
@@ -362,7 +421,7 @@ pub fn run_up(options: &UpOptions) -> i32 {
                             if inspect(root).pid != Some(pid) {
                                 return Err("host owner changed before shutdown".into());
                             }
-                            let generation = crate::status::owner_generation(root, pid)?;
+                            let generation = owner_generation(root, pid)?;
                             let control =
                                 release_hostd(&release_root().ok_or("Missing service release.")?)?;
                             if !owner_executable_matches(pid, &control) {
@@ -417,9 +476,116 @@ pub fn run_up(options: &UpOptions) -> i32 {
     }
 }
 
-fn up_settings_changed(root: &Path, options: &UpOptions) -> Result<bool, String> {
+/// What `serve` will read from this profile: the saved settings under the
+/// server configuration file.
+fn saved_remote(root: &Path) -> Result<Map<String, Value>, String> {
     let doc = read_settings_object(&root.join(SETTINGS_FILE))?;
-    let remote = doc.get("remoteAccess").and_then(Value::as_object);
+    let mut remote = doc
+        .get("remoteAccess")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let path = crate::server_config::default_config_path(root);
+    let config = crate::server_config::load(&path)?.unwrap_or_default();
+    crate::server_config::apply(&mut remote, &config, false, None);
+    Ok(remote)
+}
+
+/// Save remote access fields where the next `serve` will read them: the server
+/// configuration file when there is one, else the profile's settings.
+fn save_remote_fields(root: &Path, fields: Vec<(&str, Value)>) -> Result<(), String> {
+    let config_path = crate::server_config::default_config_path(root);
+    let in_config = crate::server_config::load(&config_path)?.is_some();
+    let path = if in_config {
+        config_path
+    } else {
+        root.join(SETTINGS_FILE)
+    };
+    let mut doc = read_settings_object(&path)?;
+    let fields = fields
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value));
+    if in_config {
+        doc.extend(fields);
+    } else {
+        doc.entry(SETTINGS_VERSION_KEY)
+            .or_insert_with(|| json!(SETTINGS_DOCUMENT_BASE_VERSION));
+        let mut remote = doc
+            .get("remoteAccess")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        remote.extend(fields);
+        doc.insert("remoteAccess".to_owned(), Value::Object(remote));
+        ensure_private_dir(root)?;
+    }
+    let mut encoded = serde_json::to_string_pretty(&Value::Object(doc))
+        .map_err(|error| format!("could not serialize settings: {error}"))?;
+    encoded.push('\n');
+    write_private_atomic(&path, encoded.as_bytes())
+}
+
+/// Flags win; otherwise an interactive run asks, and a script keeps what is
+/// saved or is told which flag to pass. Nothing is written here.
+fn choose_reachability(
+    options: &UpOptions,
+    saved: &Map<String, Value>,
+    addresses: &Addresses,
+    interactive: bool,
+    ask: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> Result<UpOptions, String> {
+    let mut options = options.clone();
+    if options.bind_mode.is_some() || options.host.is_some() || options.relay_host.is_some() {
+        return Ok(options);
+    }
+    if interactive {
+        let mode = crate::up_reachability::prompt_bind_mode(saved, addresses, ask)?;
+        options.bind_mode = Some(mode.to_owned());
+    } else if options.port.is_none()
+        && !["bindMode", "host", "relayUrl"]
+            .iter()
+            .any(|key| saved.contains_key(*key))
+    {
+        return Err(
+            "Choose how your other devices reach this machine: --tailnet (Tailscale), --lan (the local network, over HTTPS) or --local-only (this machine only); --relay-url URL adds a relay. Nothing was changed."
+                .to_owned(),
+        );
+    }
+    Ok(options)
+}
+
+fn save_profile_tls(root: &Path) -> Result<(), String> {
+    let profile = crate::server_config::profile_directory(root);
+    let tls = crate::up_reachability::ensure_profile_tls(
+        &profile,
+        &crate::up_reachability::run_init_tls,
+    )?;
+    if tls.created {
+        println!("Created self-signed TLS material for the LAN listener.");
+    }
+    let path = |path: &Path| path.to_str().map(str::to_owned).ok_or("invalid TLS path");
+    save_remote_fields(
+        root,
+        vec![
+            ("tlsCert", json!(path(&tls.cert)?)),
+            ("tlsKey", json!(path(&tls.key)?)),
+        ],
+    )
+}
+
+fn reachability_line(root: &Path, addresses: &Addresses) -> String {
+    match saved_remote(root) {
+        Ok(saved) => crate::up_reachability::describe(&saved, addresses),
+        Err(error) => error,
+    }
+}
+
+fn up_settings_changed(root: &Path, options: &UpOptions) -> Result<bool, String> {
+    let mut remote = saved_remote(root)?;
+    // An unsaved bind mode is the loopback default.
+    remote
+        .entry("bindMode")
+        .or_insert_with(|| json!("loopback"));
     Ok([
         (
             "bindMode",
@@ -436,7 +602,7 @@ fn up_settings_changed(root: &Path, options: &UpOptions) -> Result<bool, String>
     .any(|(key, value)| {
         value
             .as_ref()
-            .is_some_and(|value| remote.and_then(|remote| remote.get(*key)) != Some(value))
+            .is_some_and(|value| remote.get(*key) != Some(value))
     }))
 }
 
@@ -496,17 +662,13 @@ fn maybe_pair_after_up(options: &UpOptions, root: &Path) -> i32 {
     if options.no_pair || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return 0;
     }
-    let Ok(doc) = read_settings_object(&root.join(SETTINGS_FILE)) else {
+    let Ok(saved) = saved_remote(root) else {
         return 1;
     };
-    let relay = doc
-        .get("remoteAccess")
-        .and_then(Value::as_object)
-        .and_then(|remote| remote.get("relayUrl"))
-        .is_some();
-    if !relay {
+    if !crate::up_reachability::reachable(&saved, &Addresses::detect()) {
         return 0;
     }
+    println!("Waiting for the service to answer...");
     if wait_for_owner(root, Duration::from_secs(10), |owner| {
         owner.owner == OwnerState::Live
     })
@@ -514,6 +676,19 @@ fn maybe_pair_after_up(options: &UpOptions, root: &Path) -> i32 {
     {
         eprintln!("poracode-cli: service did not become ready for pairing");
         return 1;
+    }
+    println!("Scan the code with the Poracode app, or open the link on your other device.");
+    // The server CLI draws the QR code; the plain link stands in without Node.
+    let profile = crate::server_config::profile_directory(root);
+    let args = ["pairings", "create", "--qr"].map(str::to_owned);
+    let drawn = crate::server_cli::command_for(&args)
+        .and_then(Result::ok)
+        .map(|mut command| {
+            command.env("PORACODE_BASE_DIR", profile);
+            crate::delegate::run_in_foreground(command)
+        });
+    if drawn == Some(0) {
+        return 0;
     }
     run_pair(&PairOptions {
         root: Some(root.to_owned()),
@@ -527,44 +702,15 @@ struct UpOutcome {
 }
 
 fn apply_up_settings(root: &Path, options: &UpOptions) -> Result<UpOutcome, String> {
-    let settings_path = root.join(SETTINGS_FILE);
-    let mut doc = read_settings_object(&settings_path)?;
-
-    let existing_bind_mode = doc
-        .get("remoteAccess")
-        .and_then(Value::as_object)
-        .and_then(|ra| ra.get("bindMode"))
+    let existing_bind_mode = saved_remote(root)?
+        .get("bindMode")
         .and_then(Value::as_str)
         .map(str::to_owned);
 
-    if options.bind_mode.is_none()
-        && options.host.is_none()
-        && options.port.is_none()
-        && options.relay_host.is_none()
-        && existing_bind_mode.is_none()
-    {
-        return Err(
-            "choose how other devices reach this machine: --local-only, --tailnet, --lan, or --bind-mode <mode>"
-                .to_owned(),
-        );
-    }
-
-    if !doc.contains_key(SETTINGS_VERSION_KEY) {
-        doc.insert(
-            SETTINGS_VERSION_KEY.to_owned(),
-            json!(SETTINGS_DOCUMENT_BASE_VERSION),
-        );
-    }
-
-    let mut remote_access = doc
-        .get("remoteAccess")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-
+    let mut remote_access = Vec::new();
     let mut saved_flags = Vec::new();
     let effective_bind_mode = if let Some(mode) = &options.bind_mode {
-        remote_access.insert("bindMode".to_owned(), json!(mode));
+        remote_access.push(("bindMode", json!(mode)));
         saved_flags.push("--bind-mode".to_owned());
         saved_flags.push(mode.clone());
         mode.clone()
@@ -573,26 +719,20 @@ fn apply_up_settings(root: &Path, options: &UpOptions) -> Result<UpOutcome, Stri
     };
 
     if let Some(host) = &options.host {
-        remote_access.insert("host".to_owned(), json!(host));
+        remote_access.push(("host", json!(host)));
         saved_flags.push("--host".to_owned());
     }
     if let Some(port) = options.port {
-        remote_access.insert("port".to_owned(), json!(port));
+        remote_access.push(("port", json!(port)));
         saved_flags.push("--port".to_owned());
         saved_flags.push(port.to_string());
     }
     if let Some(relay) = &options.relay_host {
-        remote_access.insert("relayUrl".to_owned(), json!(relay));
+        remote_access.push(("relayUrl", json!(relay)));
         saved_flags.push("--relay-url".to_owned());
     }
 
-    doc.insert("remoteAccess".to_owned(), Value::Object(remote_access));
-
-    ensure_private_dir(root)?;
-    let mut encoded = serde_json::to_string_pretty(&Value::Object(doc))
-        .map_err(|error| format!("could not serialize settings: {error}"))?;
-    encoded.push('\n');
-    write_private_atomic(&settings_path, encoded.as_bytes())?;
+    save_remote_fields(root, remote_access)?;
 
     Ok(UpOutcome {
         saved_flags,
@@ -615,10 +755,40 @@ pub(crate) fn saved_serve_options(
     options: &crate::args::ServeOptions,
     root: &Path,
 ) -> Result<crate::args::ServeOptions, String> {
+    let config_path = options
+        .config
+        .clone()
+        .unwrap_or_else(|| crate::server_config::default_config_path(root));
+    let config = crate::server_config::load(&config_path)?;
+    if config.is_some() {
+        eprintln!("poracode-cli: config file: {}", config_path.display());
+    }
+    resolve_serve_options(
+        options,
+        root,
+        &config.unwrap_or_default(),
+        &non_empty_env,
+        &crate::server_config::tailnet_ipv4,
+    )
+}
+
+fn resolve_serve_options(
+    options: &crate::args::ServeOptions,
+    root: &Path,
+    config: &crate::server_config::ServerConfig,
+    env: &dyn Fn(&str) -> Option<String>,
+    tailnet_address: &dyn Fn() -> Option<String>,
+) -> Result<crate::args::ServeOptions, String> {
     let doc = read_settings_object(&root.join(SETTINGS_FILE))?;
-    let Some(remote) = doc.get("remoteAccess").and_then(Value::as_object) else {
-        return Ok(options.clone());
-    };
+    let mut remote = doc
+        .get("remoteAccess")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let env_host = env("PORACODE_REMOTE_ACCESS_HOST");
+    let env_mode = crate::server_config::environment_bind_mode(env("PORACODE_REMOTE_BIND_MODE"));
+    crate::server_config::apply(&mut remote, config, env_host.is_some(), env_mode.as_deref());
+    let remote = &remote;
     let mut resolved = options.clone();
     let mode = remote
         .get("bindMode")
@@ -627,29 +797,31 @@ pub(crate) fn saved_serve_options(
     if !matches!(mode, "loopback" | "lan" | "tailnet") {
         return Err("saved bind mode is invalid".into());
     }
-    let tls_cert = non_empty_env("PORACODE_REMOTE_TLS_CERT");
-    let tls_key = non_empty_env("PORACODE_REMOTE_TLS_KEY");
+    let tls_cert = env("PORACODE_REMOTE_TLS_CERT");
+    let tls_key = env("PORACODE_REMOTE_TLS_KEY");
     let tls_configured = resolve_saved_tls(
         &mut resolved,
         remote,
         tls_cert.as_deref(),
         tls_key.as_deref(),
     )?;
-    let lan_acknowledged = non_empty_env("PORACODE_ALLOW_PLAINTEXT_LAN").as_deref() == Some("1");
+    let lan_acknowledged = env("PORACODE_ALLOW_PLAINTEXT_LAN").as_deref() == Some("1");
     if mode == "lan" && !tls_configured && !lan_acknowledged {
         return Err("saved LAN binding requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1".into());
     }
-    let env_host = non_empty_env("PORACODE_REMOTE_ACCESS_HOST");
     let saved_host = remote.get("host").and_then(Value::as_str);
     let host = resolved
         .host
         .as_deref()
         .or(env_host.as_deref())
         .or(saved_host);
-    if mode == "tailnet" && host.is_none() {
-        eprintln!("poracode-cli: no tailnet address configured, listening on loopback only");
+    let detected = (mode == "tailnet" && host.is_none())
+        .then(tailnet_address)
+        .flatten();
+    if mode == "tailnet" && host.is_none() && detected.is_none() {
+        eprintln!("poracode-cli: no Tailscale address found, listening on loopback only");
     }
-    let selected_host = host.unwrap_or(if mode == "lan" {
+    let selected_host = host.or(detected.as_deref()).unwrap_or(if mode == "lan" {
         "0.0.0.0"
     } else {
         "127.0.0.1"
@@ -664,13 +836,14 @@ pub(crate) fn saved_serve_options(
     if !loopback && !tailnet && !tls_configured && !lan_acknowledged {
         return Err("saved network binding requires TLS or PORACODE_ALLOW_PLAINTEXT_LAN=1".into());
     }
-    if resolved.host.is_none() && env_host.is_none() {
+    if resolved.host.is_none() && (host.is_some() || remote.contains_key("bindMode")) {
         resolved.host = Some(selected_host.to_owned());
     }
+    if resolved.port.is_none() {
+        resolved.port =
+            env("PORACODE_REMOTE_ACCESS_PORT").and_then(|value| value.parse::<u16>().ok());
+    }
     if resolved.port.is_none()
-        && non_empty_env("PORACODE_REMOTE_ACCESS_PORT")
-            .and_then(|value| value.parse::<u16>().ok())
-            .is_none()
         && let Some(port) = remote.get("port")
     {
         resolved.port = Some(
@@ -682,8 +855,8 @@ pub(crate) fn saved_serve_options(
     let explicit_relay = options.passthrough.iter().any(|arg| {
         let flag = arg.split('=').next().unwrap_or_default();
         matches!(flag, "--relay-url" | "--relay-addr")
-    }) || non_empty_env("PORACODE_REMOTE_RELAY_URL").is_some()
-        || non_empty_env("PORACODE_HOSTD_RELAY_ADDR").is_some();
+    }) || env("PORACODE_REMOTE_RELAY_URL").is_some()
+        || env("PORACODE_HOSTD_RELAY_ADDR").is_some();
     if !explicit_relay && let Some(relay) = remote.get("relayUrl") {
         let value = relay.as_str().ok_or("saved relay URL is invalid")?;
         if !valid_relay_url(value) {
@@ -694,6 +867,49 @@ pub(crate) fn saved_serve_options(
         }
         resolved.passthrough.push("--relay-url".into());
         resolved.passthrough.push(value.to_owned());
+    }
+    let has_flag = |flag: &str| {
+        options
+            .passthrough
+            .iter()
+            .any(|arg| arg.split('=').next() == Some(flag))
+    };
+    let proxies = options.trusted_proxies.clone().or_else(|| {
+        env("PORACODE_REMOTE_TRUSTED_PROXIES")
+            .is_none()
+            .then(|| config.trusted_proxies())
+            .flatten()
+    });
+    if let Some(proxies) = proxies {
+        resolved
+            .passthrough
+            .extend(["--trusted-proxies".into(), proxies]);
+    }
+    let drain =
+        crate::server_config::drain_deadline_ms(env("PORACODE_SHUTDOWN_DRAIN_DEADLINE_MS"), config);
+    if let Some(drain) = drain.filter(|_| !has_flag("--shutdown-drain-ms")) {
+        resolved
+            .passthrough
+            .extend(["--shutdown-drain-ms".into(), drain.to_string()]);
+    }
+    let level = config
+        .text("logLevel")
+        .filter(|_| env("PORACODE_LOG_LEVEL").is_none())
+        .map(str::to_owned);
+    for (flag, value) in [
+        ("--log-level", level),
+        (
+            "--log-max-bytes",
+            config.number("logMaxBytes").map(|n| n.to_string()),
+        ),
+        (
+            "--log-max-files",
+            config.number("logMaxFiles").map(|n| n.to_string()),
+        ),
+    ] {
+        if let Some(value) = value.filter(|_| !has_flag(flag)) {
+            resolved.passthrough.extend([flag.into(), value]);
+        }
     }
     Ok(resolved)
 }
@@ -851,84 +1067,19 @@ pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), Stri
     Ok(())
 }
 
-/// Report standalone release version currency.
+/// Install a published release, the newest of the channel unless one is named.
 pub fn run_update(options: &UpdateOptions) -> i32 {
-    let current = release_version();
-    let requested = options
-        .version
-        .as_deref()
-        .map(|v| v.strip_prefix('v').unwrap_or(v).trim());
-
-    match (current.as_deref(), requested) {
-        (Some(cur), None) => {
-            if options.json {
-                println!(
-                    "{}",
-                    json!({
-                        "ok": true,
-                        "outcome": "current",
-                        "version": cur,
-                        "previous": cur,
-                    })
-                );
-            } else {
-                println!("Poracode {cur} is already up to date.");
-            }
-            0
-        }
-        (Some(cur), Some(target)) if cur == target => {
-            if options.json {
-                println!(
-                    "{}",
-                    json!({
-                        "ok": true,
-                        "outcome": "current",
-                        "version": cur,
-                        "previous": cur,
-                    })
-                );
-            } else {
-                println!("Poracode {cur} is already up to date.");
-            }
-            0
-        }
-        (cur, Some(target)) => {
-            let detail = format!(
-                "Cannot update to {target} offline; stage a release tarball with `poracode upgrade --from <tarball> --prefix <prefix>`."
-            );
-            if options.json {
-                println!(
-                    "{}",
-                    json!({
-                        "ok": false,
-                        "outcome": "failed",
-                        "version": target,
-                        "previous": cur,
-                        "detail": detail,
-                    })
-                );
-            } else {
-                eprintln!("poracode-cli: {detail}");
-            }
-            1
-        }
-        (None, None) => {
-            let detail = "Cannot determine the installed Poracode release version.".to_owned();
-            if options.json {
-                println!(
-                    "{}",
-                    json!({
-                        "ok": false,
-                        "outcome": "failed",
-                        "detail": detail,
-                    })
-                );
-            } else {
-                eprintln!("poracode-cli: {detail}");
-            }
-            1
-        }
+    let result = self_update::run(options);
+    let ok = result["ok"] == true;
+    let detail = result["detail"].as_str().unwrap_or_default();
+    if options.json {
+        println!("{result}");
+    } else if ok {
+        println!("{detail}");
+    } else {
+        eprintln!("poracode-cli: {detail}");
     }
+    i32::from(!ok)
 }
 
 /// Remove an installer-managed prefix and command links, preserving profile data.
@@ -2105,7 +2256,7 @@ fn capture_pre_swap_recovery(
     if let Some((profile, executable, definitions)) = &service {
         crate::service_native::qualify_running(profile, executable, definitions, pid)?;
     }
-    let generation = crate::status::owner_generation(root, pid)?;
+    let generation = owner_generation(root, pid)?;
     // Use the candidate's control client so an older release need not implement
     // the newer CLI handshake.
     let status = candidate.control(root, &generation, false)?;
@@ -2252,7 +2403,7 @@ fn recover_pre_swap_host(
     if let Some((_, executable, definitions)) = &recovery.service {
         crate::service_native::qualify_running(root, executable, definitions, pid)?;
     }
-    let generation = crate::status::owner_generation(root, pid)?;
+    let generation = owner_generation(root, pid)?;
     if generation == recovery.prior_generation {
         return Err("The previous owner generation was not retired.".into());
     }
@@ -2528,6 +2679,54 @@ fn start_candidate(
     )
 }
 
+fn refuse_pending_migration(prefix: &Path) -> Result<(), String> {
+    for name in [
+        "legacy-install-migration.json",
+        "service-profile-migration.json",
+        ".legacy-migration",
+    ] {
+        if registration_present(&prefix.join(name))? {
+            return Err("Resolve the pending install migration before upgrading.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Runs tar on a release archive. `mode` is `t`, `tv` or `x`.
+fn run_tar(mode: &str, archive: &Path, into: Option<&Path>) -> Result<String, String> {
+    let is_zip = archive
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+    let flag = format!("-{mode}{}f", if is_zip { "" } else { "z" });
+    let mut command = background_command(resolve_tar_program());
+    command.arg(&flag).arg(archive);
+    if let Some(directory) = into {
+        command.arg("-C").arg(directory);
+    }
+    let output = command
+        .output()
+        .map_err(|error| format!("could not run tar: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "tar {flag} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Refuses an archive with entries outside its folder, before any is extracted.
+fn check_archive(archive: &Path) -> Result<(), String> {
+    validate_tar_listing(
+        &run_tar("t", archive, None)?,
+        &run_tar("tv", archive, None)?,
+    )
+}
+
+fn extract_archive(archive: &Path, directory: &Path) -> Result<(), String> {
+    run_tar("x", archive, Some(directory)).map(drop)
+}
+
 fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
     let recovering = options.resume || options.abandon_journal;
     if let Some(path) = &options.from {
@@ -2564,15 +2763,7 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
     } else {
         PrefixLock::acquire(&canonical_prefix, &release_id)?
     };
-    for name in [
-        "legacy-install-migration.json",
-        "service-profile-migration.json",
-        ".legacy-migration",
-    ] {
-        if registration_present(&canonical_prefix.join(name))? {
-            return Err("Resolve the pending install migration before upgrading.".into());
-        }
-    }
+    refuse_pending_migration(&canonical_prefix)?;
     let current_link = canonical_prefix.join("current");
     let interrupted = if recovering {
         let journal =
@@ -2604,40 +2795,7 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
             .ok_or("Restaging requires --from <tarball>.")?,
     );
 
-    let is_zip = tarball
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
-    let list_flag = if is_zip { "-tf" } else { "-tzf" };
-    let verbose_flag = if is_zip { "-tvf" } else { "-tvzf" };
-    let extract_flag = if is_zip { "-xf" } else { "-xzf" };
-    let tar = resolve_tar_program();
-
-    let list_out = background_command(&tar)
-        .arg(list_flag)
-        .arg(&tarball)
-        .output()
-        .map_err(|error| format!("failed to inspect tarball with tar: {error}"))?;
-    if !list_out.status.success() {
-        return Err(format!(
-            "tar {list_flag} failed: {}",
-            String::from_utf8_lossy(&list_out.stderr).trim()
-        ));
-    }
-    let verbose_out = background_command(&tar)
-        .arg(verbose_flag)
-        .arg(&tarball)
-        .output()
-        .map_err(|error| format!("failed to inspect tarball permissions with tar: {error}"))?;
-    if !verbose_out.status.success() {
-        return Err(format!(
-            "tar {verbose_flag} failed: {}",
-            String::from_utf8_lossy(&verbose_out.stderr).trim()
-        ));
-    }
-
-    let names = String::from_utf8_lossy(&list_out.stdout);
-    let verbose = String::from_utf8_lossy(&verbose_out.stdout);
-    validate_tar_listing(&names, &verbose)?;
+    check_archive(&tarball)?;
 
     let release_dir = canonical_prefix.join("releases").join(&release_id);
     let mut journal = upgrade_journal(
@@ -2692,24 +2850,7 @@ fn perform_upgrade(options: &UpgradeOptions) -> Result<Value, String> {
             .map_err(|error| format!("could not create {}: {error}", release_dir.display()))?;
 
         created = true;
-        let extract_out = background_command(&tar)
-            .arg(extract_flag)
-            .arg(&tarball)
-            .arg("-C")
-            .arg(&release_dir)
-            .output();
-        match extract_out {
-            Ok(out) if out.status.success() => {}
-            Ok(out) => {
-                return Err(format!(
-                    "tar {extract_flag} failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
-            }
-            Err(error) => {
-                return Err(format!("failed to extract tarball with tar: {error}"));
-            }
-        }
+        extract_archive(&tarball, &release_dir)?;
 
         let entrypoint = qualify_staged_launcher(&release_dir)?;
         let candidate = NativeCandidate::inspect(&release_dir, None)?;
@@ -3515,7 +3656,7 @@ pub(crate) fn wait_for_upgraded_daemon(root: &Path, hostd: &Path) -> Result<(), 
     if !owner_executable_matches(pid, hostd) {
         return Err("The replacement host is outside the staged release.".into());
     }
-    let generation = crate::status::owner_generation(root, pid)?;
+    let generation = owner_generation(root, pid)?;
     // Discovery is published just before the listener binds. Check the
     // authenticated endpoint for this generation, never an arbitrary open port.
     let mut delay = Duration::from_millis(50);
@@ -3668,6 +3809,31 @@ mod tests {
     }
 
     #[test]
+    fn up_asks_only_an_interactive_run_and_saves_into_the_config_file() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().join("profile.host-v1");
+        let options = UpOptions::default();
+        let addresses = Addresses::default();
+        let mut unasked = |_: &str| Err("asked".to_owned());
+        let refused = choose_reachability(&options, &Map::new(), &addresses, false, &mut unasked)
+            .expect_err("nothing saved");
+        assert!(refused.contains("--tailnet"), "{refused}");
+        let chosen = choose_reachability(&options, &Map::new(), &addresses, true, &mut |_| {
+            Ok("1".to_owned())
+        })
+        .expect("asked");
+        assert_eq!(chosen.bind_mode.as_deref(), Some("tailnet"));
+
+        let config = dir.path().join("profile.server.json");
+        fs::write(&config, r#"{"bindMode":"loopback","port":49300}"#).expect("config");
+        apply_up_settings(&root, &chosen).expect("apply");
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(&config).expect("read")).expect("json");
+        assert_eq!(written, json!({"bindMode":"tailnet","port":49300}));
+        assert_eq!(saved_remote(&root).expect("saved")["bindMode"], "tailnet");
+    }
+
+    #[test]
     fn unchanged_settings_do_not_restart() {
         let root = tempfile::tempdir().expect("profile");
         fs::write(
@@ -3730,6 +3896,102 @@ mod tests {
     }
 
     #[test]
+    fn server_config_file_drives_serve_and_yields_to_environment_and_flags() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path().join("profile.host-v1");
+        fs::create_dir(&root).expect("root");
+        fs::write(
+            root.join(SETTINGS_FILE),
+            r#"{"remoteAccess":{"bindMode":"loopback","host":"127.0.0.9","port":49100}}"#,
+        )
+        .expect("settings");
+        fs::write(
+            dir.path().join("profile.server.json"),
+            r#"{"bindMode":"lan","port":49300,"tlsCert":"/c.pem","tlsKey":"/k.pem",
+                "relayUrl":"wss://relay.example/host","trustedProxies":["10.0.0.1","10.1.0.0/16"],
+                "shutdownDrainDeadlineMs":20000,"logLevel":"warn","logMaxFiles":3}"#,
+        )
+        .expect("config");
+        let config = crate::server_config::load(&crate::server_config::default_config_path(&root))
+            .expect("valid config")
+            .expect("present config");
+        let resolve = |options: &crate::args::ServeOptions, vars: &[(&str, &str)]| {
+            resolve_serve_options(
+                options,
+                &root,
+                &config,
+                &|name| {
+                    vars.iter()
+                        .find(|(key, _)| *key == name)
+                        .map(|(_, value)| (*value).to_owned())
+                },
+                &|| None,
+            )
+            .expect("resolved")
+        };
+
+        let file = resolve(&Default::default(), &[]);
+        assert_eq!(file.host.as_deref(), Some("0.0.0.0"));
+        assert_eq!(file.port, Some(49300));
+        assert_eq!(
+            file.passthrough,
+            [
+                "--tls-cert",
+                "/c.pem",
+                "--tls-key",
+                "/k.pem",
+                "--relay-url",
+                "wss://relay.example/host",
+                "--trusted-proxies",
+                "10.0.0.1,10.1.0.0/16",
+                "--shutdown-drain-ms",
+                "20000",
+                "--log-level",
+                "warn",
+                "--log-max-files",
+                "3",
+            ]
+        );
+
+        let environment = resolve(
+            &Default::default(),
+            &[
+                ("PORACODE_REMOTE_BIND_MODE", "loopback"),
+                ("PORACODE_REMOTE_ACCESS_PORT", "49400"),
+                ("PORACODE_REMOTE_TRUSTED_PROXIES", "10.9.9.9"),
+            ],
+        );
+        assert_eq!(environment.host.as_deref(), Some("127.0.0.1"));
+        assert_eq!(environment.port, Some(49400));
+        // The host process reads the variable itself.
+        assert!(
+            !environment
+                .passthrough
+                .contains(&"--trusted-proxies".to_owned())
+        );
+
+        let flags = resolve(
+            &crate::args::ServeOptions {
+                host: Some("127.0.0.3".into()),
+                port: Some(49500),
+                trusted_proxies: Some("10.2.2.2".into()),
+                ..Default::default()
+            },
+            &[("PORACODE_REMOTE_ACCESS_HOST", "127.0.0.4")],
+        );
+        assert_eq!(flags.host.as_deref(), Some("127.0.0.3"));
+        assert_eq!(flags.port, Some(49500));
+        assert!(flags.passthrough.contains(&"10.2.2.2".to_owned()));
+
+        let missing = crate::args::ServeOptions {
+            config: Some(dir.path().join("broken.json")),
+            ..Default::default()
+        };
+        fs::write(dir.path().join("broken.json"), r#"{"nope":1}"#).expect("config");
+        assert!(saved_serve_options(&missing, &root).is_err());
+    }
+
+    #[test]
     fn saved_lan_with_tls_uses_the_lan_bind() {
         let root = tempfile::tempdir().expect("profile");
         fs::write(
@@ -3765,17 +4027,29 @@ mod tests {
             relay.passthrough,
             ["--relay-url", "wss://relay.example/host"]
         );
-        for (settings, expected) in [
-            (r#"{"remoteAccess":{"bindMode":"tailnet"}}"#, "127.0.0.1"),
-            (
-                r#"{"remoteAccess":{"bindMode":"tailnet","host":"100.64.5.2"}}"#,
-                "100.64.5.2",
-            ),
-        ] {
-            std::fs::write(root.path().join(SETTINGS_FILE), settings).expect("settings");
-            let resolved = saved_serve_options(&options, root.path()).expect("tailnet settings");
+        std::fs::write(
+            root.path().join(SETTINGS_FILE),
+            r#"{"remoteAccess":{"bindMode":"tailnet"}}"#,
+        )
+        .expect("settings");
+        for (address, expected) in [(None, "127.0.0.1"), (Some("100.64.9.9"), "100.64.9.9")] {
+            let resolved = resolve_serve_options(
+                &options,
+                root.path(),
+                &Default::default(),
+                &|_| None,
+                &|| address.map(str::to_owned),
+            )
+            .expect("detected tailnet address");
             assert_eq!(resolved.host.as_deref(), Some(expected));
         }
+        std::fs::write(
+            root.path().join(SETTINGS_FILE),
+            r#"{"remoteAccess":{"bindMode":"tailnet","host":"100.64.5.2"}}"#,
+        )
+        .expect("settings");
+        let resolved = saved_serve_options(&options, root.path()).expect("tailnet settings");
+        assert_eq!(resolved.host.as_deref(), Some("100.64.5.2"));
         for settings in [
             r#"{"remoteAccess":{"bindMode":"lan"}}"#,
             r#"{"remoteAccess":{"bindMode":"tailnet","host":"0.0.0.0"}}"#,

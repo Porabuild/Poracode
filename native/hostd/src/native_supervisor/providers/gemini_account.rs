@@ -3,7 +3,13 @@
 use std::collections::BTreeMap;
 
 use super::account_support::ProfileContext;
+use super::skill_support::ProfileHome;
 use crate::native_supervisor::sessions::native_profile_home;
+
+pub(super) fn skill_home(profile: &ProfileHome<'_>) -> Option<(&'static str, String)> {
+    let home = profile.config["homeDir"].as_str()?;
+    Some(("GEMINI_CLI_HOME", home.to_owned()))
+}
 
 /// The profile's own `GEMINI_CLI_HOME`.
 pub(super) fn profile_env(

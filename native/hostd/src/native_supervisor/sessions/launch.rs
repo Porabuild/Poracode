@@ -1,17 +1,24 @@
 //! Starting and restoring thread sessions.
 
+use super::super::mcp::RoutePlace;
 use super::super::providers::{
-    Composer, SessionIds, SessionScope, TerminalLaunchRequest, TerminalPreparation, TerminalSession,
+    Composer, Distro, SessionIds, SessionScope, TerminalLaunchRequest, TerminalPreparation,
+    TerminalSession,
 };
+use super::instance_launch::{InstanceLaunch, InstanceRequest, apply_instance};
 use super::*;
 
 impl ThreadSessionService {
-    pub(super) fn ensure_thread_running(&self, payload: &Value) -> Result<Value, String> {
+    pub(super) fn ensure_thread_running(
+        &self,
+        payload: &Value,
+    ) -> Result<Value, ThreadCommandError> {
         let thread_id = req_str(payload, "threadId")?;
         if has_reopen_input_or_switch(payload) {
             return Err(
                 "Thread reopen requires an existing id and no new input or provider switch."
-                    .to_owned(),
+                    .to_owned()
+                    .into(),
             );
         }
 
@@ -32,9 +39,7 @@ impl ThreadSessionService {
                 .get("projectLocation")
                 .is_some_and(|v| v.is_object());
         if !needs_hydration {
-            return self
-                .start_thread(payload, false)
-                .map_err(ThreadCommandError::into_message);
+            return self.start_thread(payload, false);
         }
 
         let persisted = self
@@ -43,7 +48,7 @@ impl ThreadSessionService {
             .execute_op("read_thread", &json!({ "id": thread_id }))
             .map_err(|e| e.message)?;
         if persisted.is_null() {
-            return Err(format!("Thread \"{thread_id}\" not found."));
+            return Err(format!("Thread \"{thread_id}\" not found.").into());
         }
         let project_id = persisted
             .get("projectId")
@@ -55,7 +60,7 @@ impl ThreadSessionService {
             .execute_op("read_project", &json!({ "id": project_id }))
             .map_err(|e| e.message)?;
         if project.is_null() {
-            return Err(format!("Project \"{project_id}\" not found."));
+            return Err(format!("Project \"{project_id}\" not found.").into());
         }
 
         let mut hydrated = payload.as_object().cloned().unwrap_or_default();
@@ -107,11 +112,10 @@ impl ThreadSessionService {
             hydrated.insert("canResumeWithConfig".to_owned(), json!(can_resume));
         }
         self.start_thread(&Value::Object(hydrated), false)
-            .map_err(ThreadCommandError::into_message)
     }
 
     /// Refuses a start in a thread or project that is being removed.
-    fn refuse_removed(&self, thread_id: &str, payload: &Value) -> Result<(), String> {
+    pub(super) fn refuse_removed(&self, thread_id: &str, payload: &Value) -> Result<(), String> {
         let stored;
         let project = match payload["projectId"].as_str() {
             Some(id) => Some(id),
@@ -130,6 +134,22 @@ impl ThreadSessionService {
         }
     }
 
+    /// Shows a chat as working while the agent that answers it still opens.
+    fn publish_starting_turn(&self, thread_id: &str, generation: ExecutionGeneration) {
+        let state = lock_unpoisoned(&self.inner.state)
+            .sessions
+            .get_mut(thread_id)
+            .filter(|session| session.generation == generation)
+            .map(|session| {
+                session.attention = ThreadAttention::Working;
+                session.thread_state_event(false)
+            });
+        if let Some(mut state) = state {
+            state["status"] = json!(ThreadStatus::Working.as_str());
+            self.inner.publish_thread_state(&state);
+        }
+    }
+
     pub(super) fn admit_agent_start(
         &self,
         thread_id: &str,
@@ -143,7 +163,7 @@ impl ThreadSessionService {
         let limit = super::super::generation::admission_limit(&document, "maxActiveAgentSessions")?;
         let mut state = lock_unpoisoned(&self.inner.state);
         if state.pending_starts.contains_key(thread_id) {
-            return Err("Agent session is already starting.".to_owned());
+            return Err(failed_start::ALREADY_STARTING.to_owned());
         }
         let pending = state
             .pending_starts
@@ -174,14 +194,24 @@ impl ThreadSessionService {
         if self.inner.disposed.load(Ordering::Acquire) {
             return Err("Thread session service has shut down.".to_owned().into());
         }
-        let grant = self.inner.events.relay.stage(&self.inner.db, payload)?;
-        let result = match method {
+        self.with_mention_grant(payload, || match method {
             "startThread" => self.start_thread(payload, false),
+            "ensureThreadRunning" => self.ensure_thread_running(payload),
             "sendThreadInput" => self
                 .with_activity(payload, || self.send_thread_input(payload))
                 .map(|()| Value::Null),
             _ => Err(format!("Unknown thread command: {method}").into()),
-        };
+        })
+    }
+
+    /// Lets the agent read the other hosts' threads this message mentions.
+    pub(super) fn with_mention_grant<T, E: From<String>>(
+        &self,
+        payload: &Value,
+        run: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let grant = self.inner.events.relay.stage(&self.inner.db, payload)?;
+        let result = run();
         if let Some(grant_id) = grant {
             let action = if result.is_ok() { "activate" } else { "revoke" };
             self.inner
@@ -202,16 +232,27 @@ impl ThreadSessionService {
         payload: &Value,
         controlled: bool,
     ) -> Result<Value, ThreadCommandError> {
+        let requested = payload["threadId"].as_str();
+        if !controlled && let Some(thread_id) = requested {
+            self.assert_unowned(thread_id)?;
+        }
+        let replacing = requested.is_some_and(|id| self.has_session(id));
+        // One id for the message, whether the start delivers it or fails.
+        let mut payload = payload.clone();
+        if starts_with_message(&payload) {
+            payload["userMessageItemId"] = json!(message_item_id(&payload));
+        }
+        self.launch_thread(&payload)
+            .map_err(|error| self.settle_failed_start(&payload, replacing, error))
+    }
+
+    fn launch_thread(&self, payload: &Value) -> Result<Value, ThreadCommandError> {
         let thread_id = payload
             .get("threadId")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-
-        if !controlled {
-            self.assert_unowned(&thread_id)?;
-        }
 
         let agent_kind = req_str(payload, "agentKind")?.trim().to_owned();
         if agent_kind.is_empty() {
@@ -267,20 +308,19 @@ impl ThreadSessionService {
             }
             _ => agent_kind.clone(),
         };
-        let launch_target = if presentation_mode.is_gui() {
-            super::super::providers::structured_target(
-                &resolve_target,
-                &config,
-                resume_session_id.as_deref(),
-            )
-        } else {
-            resolve_target.clone()
-        };
         let launch_plan = self
             .inner
             .backend
             .dispatcher()
-            .resolve(&launch_target)
+            .resolve(&resolve_target)
+            .map(|plan| match presentation_mode {
+                PresentationMode::Gui => super::super::providers::structured_session_plan(
+                    plan,
+                    config["runtimeVariant"].as_str(),
+                    resume_session_id.as_deref(),
+                ),
+                PresentationMode::Terminal => plan,
+            })
             .map_err(|err| err.to_string());
         if launch_plan
             .as_ref()
@@ -301,19 +341,11 @@ impl ThreadSessionService {
         // Checked once admitted: a removal registers first, then waits for
         // admitted starts before it closes the thread.
         self.refuse_removed(&thread_id, payload)?;
+        self.record_thread_started(&thread_id, payload);
         let (driver, instance_id) = split_provider_instance_parts(&resolve_target);
-        let cli_profile = launch_plan
-            .as_ref()
-            .ok()
-            .and_then(|plan| super::super::providers::cli_profile_env(&plan.provider_id));
-        let instance = if let Some(id) = instance_id
-            && (presentation_mode == PresentationMode::Gui
-                || cli_profile.is_some()
-                || matches!(driver, "codex" | "claude"))
-        {
-            if (cli_profile.is_some()
-                || matches!(driver, "codex" | "claude")
-                || launch_target != resolve_target)
+        let instance = if let Some(id) = instance_id {
+            if (matches!(driver, "codex" | "claude")
+                || super::super::providers::profile_launch::profile_provider(driver).is_some())
                 && (agent_instance_id
                     .as_deref()
                     .is_some_and(|explicit| explicit != id)
@@ -323,85 +355,62 @@ impl ThreadSessionService {
                     "The selected provider profile could not be resolved.".into(),
                 ));
             }
-            let distro =
-                super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config);
-            let mut selected =
-                self.resolve_agent_instance_launch(driver, id, &settings, distro.as_deref())?;
-            if let Some(prepare) = cli_profile {
-                let profile = selected
-                    .as_mut()
-                    .ok_or_else(|| "The selected CLI profile is unavailable.".to_owned())?;
-                profile.cli_env = prepare(&self.inner.base_dir, id, distro.as_deref(), true)?;
-            }
-            if let Some(instance) = &mut selected
-                && matches!(driver, "codex" | "claude")
-                && instance.codex_local.is_some()
-                && (!parse_string_array(payload.get("argsOverride")).is_empty()
-                    || !instance.args.is_empty())
-            {
-                return Err(ThreadCommandError::LaunchFailed(
-                    "Local profiles cannot override their launch arguments.".into(),
-                ));
-            }
-            if driver == "codex"
-                && let Some(instance) = &mut selected
-            {
-                if payload["projectLocation"]["kind"] == "wsl"
-                    || config["executionEnvironment"]["kind"] == "wsl"
-                {
-                    validate_codex_wsl_overrides(&instance.env)?;
-                }
-                instance.codex = Some(self.prepare_codex_profile(
-                    id,
-                    instance,
+            if let Ok(plan) = &launch_plan {
+                super::launch_profile::sidecar_runs_in_wsl(
+                    plan,
                     &payload["projectLocation"],
                     &config,
-                )?);
+                    &cwd,
+                )?;
             }
-            if driver == "claude"
-                && let Some(instance) = &mut selected
-            {
-                instance.claude = Some(super::super::claude_profile::claude_profile_launch(
-                    &self.inner.base_dir,
-                    id,
-                    &instance.claude_config,
-                    &instance.env,
-                    payload["projectLocation"]["kind"] == "wsl"
-                        || config["executionEnvironment"]["kind"] == "wsl",
-                )?);
-            }
-            selected
+            self.resolve_profile_launch(
+                driver,
+                id,
+                &settings,
+                &payload["projectLocation"],
+                &config,
+                !parse_string_array(payload.get("argsOverride")).is_empty(),
+            )?
         } else {
             None
         };
         let policies = extract_mcp_policies(payload, &settings);
         let mut mcp = LaunchMcp::default();
+        let terminal = launch_plan
+            .as_ref()
+            .ok()
+            .and_then(|plan| super::super::providers::terminal_provider(&plan.provider_id));
+        let prepared = terminal.is_some_and(|terminal| terminal.prepare.is_some());
         if let Ok(plan) = &launch_plan
             && (presentation_mode == PresentationMode::Gui
-                || super::super::providers::terminal_provider(&plan.provider_id)
-                    .is_some_and(|terminal| terminal.attach.is_some()))
+                || prepared
+                || terminal.is_some_and(|terminal| terminal.attach.is_some()))
         {
             let wsl = payload["projectLocation"]["kind"] == "wsl"
                 || config["executionEnvironment"]["kind"] == "wsl";
-            let scope = if !wsl {
-                McpScope::Local
-            } else if cfg!(windows)
-                && presentation_mode.is_gui()
-                && supports_wsl_relay(plan.lane, &plan.provider_id)
-                && super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config)
-                    .is_some()
-            {
-                McpScope::WslRelay
+            let takes = terminal
+                .filter(|_| !presentation_mode.is_gui())
+                .map(|terminal| terminal.wsl_mcp);
+            let scope = launch_scope(
+                wsl,
+                super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config)
+                    .is_some(),
+                takes,
+                plan.lane,
+                &plan.provider_id,
+            );
+            let surface = if presentation_mode.is_gui() {
+                "chat"
             } else {
-                McpScope::WslUnsupported
+                "terminal session"
             };
-            // A chat starts without the servers it cannot be given; a terminal
-            // has nowhere to say so and refuses to start.
-            if scope == McpScope::WslUnsupported && presentation_mode.is_gui() {
+            // A session starts without the servers it cannot be given.
+            if scope == McpScope::WslUnsupported {
                 mcp.omitted = self.inner.saved_mcp_names(&settings, &thread_id, &config)?;
                 if !mcp.omitted.is_empty() {
                     mcp.warning = Some(super::super::providers::unreachable_in_wsl(
                         &agent_kind,
+                        surface,
                         &mcp.omitted,
                         "",
                     ));
@@ -412,16 +421,52 @@ impl ThreadSessionService {
                     &thread_id,
                     &config,
                     scope,
+                    McpAgent {
+                        provider_id: &plan.provider_id,
+                        wsl_distro: (scope == McpScope::WslRelay)
+                            .then(|| {
+                                super::super::subagent_runs::wsl_distro(
+                                    &payload["projectLocation"],
+                                    &config,
+                                )
+                            })
+                            .flatten()
+                            .as_deref(),
+                    },
                     &mut mcp.omitted,
                 )?;
                 if !mcp.omitted.is_empty() {
-                    let surface = if presentation_mode.is_gui() {
-                        "chat"
-                    } else {
-                        "terminal session"
-                    };
                     mcp.warning = Some(locked_secret_warning(surface, &mcp.omitted));
                 }
+            }
+            let relayed_target = if scope == McpScope::WslRelay
+                && (takes.is_some() || takes_stdio_at_open(plan.lane))
+            {
+                super::super::wsl_launch::WslTarget::select(
+                    &payload["projectLocation"],
+                    &config,
+                    &cwd,
+                )?
+            } else {
+                None
+            };
+            // A chat's saved servers, and those of an agent that shares its
+            // connections, are reached through the host where it can be.
+            if (presentation_mode.is_gui() || shares_mcp_connections(plan.lane))
+                && (scope == McpScope::Local || relayed_target.is_some())
+            {
+                let place = match &relayed_target {
+                    Some(target) => RoutePlace {
+                        cwd: target.cwd.clone(),
+                        wsl_distro: Some(target.distro.clone()),
+                    },
+                    None => RoutePlace {
+                        cwd: cwd.clone(),
+                        wsl_distro: None,
+                    },
+                };
+                self.inner
+                    .route_apps(&mut mcp, &thread_id, plan.lane, place);
             }
             if !wsl && (presentation_mode.is_gui() || plan.provider_id != "codex") {
                 super::super::user_mcp::prepare_relays(&mut mcp.users, plan.lane)?;
@@ -436,63 +481,45 @@ impl ThreadSessionService {
                     wsl,
                 )?;
             }
-            if scope == McpScope::WslRelay
-                && takes_stdio_at_open(plan.lane)
-                && let Some(target) = super::super::wsl_launch::WslTarget::select(
-                    &payload["projectLocation"],
-                    &config,
-                    &cwd,
-                )?
-            {
-                mcp.relay_into_wsl(&target.distro, &target.cwd, &agent_kind);
+            if let Some(target) = relayed_target {
+                mcp.relay_into_wsl(
+                    &target.distro,
+                    &target.cwd,
+                    takes == Some(super::super::providers::WslMcp::AllRelayed),
+                    &agent_kind,
+                    surface,
+                );
+                mcp.wsl = takes.map(|_| target);
             }
         }
-        let terminal_settings = launch_plan
-            .as_ref()
-            .ok()
-            .and_then(|plan| settings["agentSettings"].get(&plan.provider_id).cloned())
-            .unwrap_or(Value::Null);
-        let deepseek_settings = if launch_plan
-            .as_ref()
-            .is_ok_and(|plan| plan.provider_id == "deepseek")
+        // Refused before the earlier session is given up. A fork reads its
+        // source through a mention it did not type, so it starts without it.
+        if launch_plan.is_ok()
+            && turn_prep::has_thread_mention(segments.as_ref())
+            && payload["mentionHandoff"] != true
+            && !offers_read_thread(mcp.app_controls_access.is_some(), &policies.1)
         {
-            settings
-                .pointer("/agentSettings/deepseek")
-                .cloned()
-                .unwrap_or(Value::Null)
-        } else {
-            Value::Null
-        };
-        let sdk_account = launch_plan
-            .as_ref()
-            .ok()
-            .and_then(|plan| super::super::providers::sidecar_account(&plan.provider_id));
-        let saved_sdk_key = match sdk_account {
-            Some(account) if instance_id.is_some() => {
-                if super::super::providers::sidecar_wsl_location(
-                    &payload["projectLocation"],
-                    &config["executionEnvironment"],
-                    &cwd,
-                )?
-                .is_some()
-                {
-                    return Err(ThreadCommandError::LaunchFailed(
-                        "WSL cannot use a host SDK profile. Select the SDK configured in the distribution.".into(),
-                    ));
-                }
-                let key = instance
-                    .as_ref()
-                    .and_then(|inst| account.profile_key(&inst.env))
-                    .ok_or_else(|| {
-                        format!("The selected SDK profile requires {}.", account.key_env)
-                    })?;
-                Some(BTreeMap::from([(
-                    account.key_env.to_owned(),
-                    key.to_owned(),
-                )]))
+            if has_provider_switch || self.has_session(&thread_id) {
+                return Err(turn_prep::MENTION_TOOLS_UNAVAILABLE.to_owned().into());
             }
-            Some(account) => self.saved_sdk_key(account, &settings, payload, &config, &cwd)?,
-            None => None,
+            return Err(ThreadCommandError::ReadUnavailable);
+        }
+        let agent_settings = super::launch_profile::effective_agent_settings(
+            &settings,
+            &agent_kind,
+            super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config)
+                .as_deref(),
+        );
+        let sdk_sign_in = match &launch_plan {
+            Ok(plan) => self.sdk_sign_in(
+                plan,
+                instance.as_ref(),
+                &settings,
+                &payload["projectLocation"],
+                &config,
+                &cwd,
+            )?,
+            Err(_) => None,
         };
         let launch_instructions = (presentation_mode == PresentationMode::Gui)
             .then(|| {
@@ -503,6 +530,7 @@ impl ThreadSessionService {
                     payload,
                 )
             })
+            .transpose()?
             .flatten();
         drop(settings);
 
@@ -545,8 +573,8 @@ impl ThreadSessionService {
                     generation,
                     started_at_ms,
                     payload,
-                    deepseek_settings,
-                    saved_sdk_key,
+                    agent_settings,
+                    sdk_sign_in,
                     policies,
                     mcp,
                     launch_instructions,
@@ -561,12 +589,29 @@ impl ThreadSessionService {
                 let wsl = payload["projectLocation"]["kind"] == "wsl"
                     || config["executionEnvironment"]["kind"] == "wsl";
                 let hooks = super::super::providers::terminal_provider(provider)
-                    .filter(|terminal| terminal.takes_hooks && !wsl)
-                    .filter(|_| payload["commandOverride"].as_str().is_none())
+                    .filter(|_| !wsl && payload["commandOverride"].as_str().is_none())
+                    .filter(|terminal| {
+                        terminal.takes_hooks
+                            || self.inner.hook_plugins().installed_for_launch(provider)
+                    })
                     .and_then(|_| self.inner.hook_launch(provider, &thread_id));
                 let mcp_warning = mcp.warning.take();
+                // Attaching can run the CLI, so it gets the install the terminal
+                // will run. The launch itself reports a refused one.
+                let command = if wsl {
+                    command
+                } else {
+                    super::super::detection::providers::launch_command(provider, &command, None)
+                        .unwrap_or(command)
+                };
+                let mut own_env = instance
+                    .as_ref()
+                    .map(|instance| instance.env.clone())
+                    .unwrap_or_default();
+                own_env.extend(parse_env_map(payload.get("env")));
+                let place = (cwd.as_str(), &own_env);
                 let terminal_mcp =
-                    TerminalMcpLaunch::prepare(provider, &command, &config, hooks, mcp)?;
+                    TerminalMcpLaunch::prepare(provider, &command, place, &config, hooks, mcp)?;
                 if !self.retire_thread_runtime(&thread_id)? {
                     return Err("Previous thread execution retirement was not confirmed."
                         .to_owned()
@@ -590,7 +635,7 @@ impl ThreadSessionService {
                     payload,
                     policies,
                     terminal_mcp,
-                    &terminal_settings,
+                    &agent_settings,
                 )?;
                 // After the launch, so a failed start reports only its error.
                 if let Some(message) = mcp_warning {
@@ -620,17 +665,53 @@ impl ThreadSessionService {
         generation: ExecutionGeneration,
         started_at_ms: u64,
         payload: &Value,
-        deepseek_settings: Value,
-        saved_sdk_key: Option<BTreeMap<String, String>>,
+        agent_settings: Value,
+        sdk_sign_in: Option<BTreeMap<String, String>>,
         policies: ExtractedMcpPolicies,
         mcp: LaunchMcp,
         launch_instructions: Option<super::launch_instructions::LaunchInstructions>,
     ) -> Result<Value, ThreadCommandError> {
-        let mut model = config
-            .get("model")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+        let (disabled_servers, disabled_tools) = policies;
+        let LaunchMcp {
+            access: computer_use_access,
+            app_controls_access,
+            crossagent_access,
+            browser_access,
+            builtins: mcp_servers,
+            users: user_mcp_servers,
+            app_routes,
+            files: relay_files,
+            warning: mcp_warning,
+            omitted: omitted_mcp,
+            wsl: _,
+        } = mcp;
+        let InstanceLaunch {
+            model,
+            command_override,
+            args_override,
+            args_prefix,
+            args_suffix,
+            env,
+            sidecar_profile_env,
+            local_profile,
+            local_claude,
+        } = apply_instance(
+            &mut config,
+            InstanceRequest {
+                instance,
+                plan: &launch_plan,
+                thread_id: &thread_id,
+                command_override: payload
+                    .get("commandOverride")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                args_override: parse_string_array(payload.get("argsOverride")),
+                collected_env: self.inner.collect_mcp_env(),
+                payload_env: parse_env_map(payload.get("env")),
+                sdk_sign_in,
+            },
+        )?;
         let approval_policy = config
             .get("approvalPolicy")
             .and_then(Value::as_str)
@@ -639,105 +720,6 @@ impl ThreadSessionService {
             .get("sandboxMode")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let mut command_override = payload
-            .get("commandOverride")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let mut args_override = parse_string_array(payload.get("argsOverride"));
-        let (disabled_servers, disabled_tools) = policies;
-        let mut env = self.inner.collect_mcp_env();
-        let mut profile_env = BTreeMap::new();
-        let mut local_profile = None;
-        let mut local_claude = false;
-        let mut sidecar_profile_env = None;
-        let LaunchMcp {
-            access: computer_use_access,
-            app_controls_access,
-            crossagent_access,
-            browser_access,
-            builtins: mcp_servers,
-            users: user_mcp_servers,
-            files: relay_files,
-            warning: mcp_warning,
-            omitted: omitted_mcp,
-        } = mcp;
-        if let Some(inst) = instance {
-            profile_env = inst.cli_env;
-            if let Some(CodexProfileLaunch {
-                env: resolved_env,
-                args: profile_args,
-                model: profile_model,
-            }) = inst.codex
-            {
-                profile_env = resolved_env;
-                if !profile_args.is_empty() {
-                    if args_override.is_empty() && inst.args.is_empty() {
-                        args_override = vec![
-                            "-c".into(),
-                            "features.realtime_conversation=true".into(),
-                            "-c".into(),
-                            "features.goals=true".into(),
-                            "app-server".into(),
-                        ];
-                    } else if args_override.is_empty() {
-                        args_override = inst.args.clone();
-                    }
-                    args_override.splice(0..0, profile_args);
-                }
-                if let Some(pinned_model) = profile_model {
-                    if let Some(object) = config.as_object_mut() {
-                        for key in ["effort", "reasoningEffort", "fast", "contextSize"] {
-                            object.remove(key);
-                        }
-                        if let Some(length) = inst
-                            .codex_local
-                            .as_ref()
-                            .and_then(|route| route["contextLength"].as_u64())
-                        {
-                            let size = profile_context_size(length);
-                            object.insert("contextSize".into(), json!(size));
-                        }
-                    }
-                    config["model"] = json!(pinned_model);
-                    model = Some(pinned_model);
-                    local_profile = inst.codex_local.clone();
-                }
-            }
-            if let Some(profile) = inst.claude {
-                if let Some(pinned) = profile.model {
-                    local_claude = true;
-                    model = Some(pinned.clone());
-                    config["model"] = json!(pinned);
-                    if let Some(fields) = config.as_object_mut() {
-                        for key in ["effort", "reasoningEffort", "fast"] {
-                            fields.remove(key);
-                        }
-                    }
-                    if let Some(length) = profile.context_length {
-                        config["contextSize"] = json!(profile_context_size(length));
-                    }
-                }
-                profile_env = profile.env;
-                if launch_plan.lane == RuntimeLane::NodeSidecar {
-                    sidecar_profile_env = Some(profile_env.clone());
-                }
-            }
-            if command_override.is_none() {
-                command_override = inst.binary;
-            }
-            if args_override.is_empty() && !inst.args.is_empty() {
-                args_override = inst.args;
-            }
-            env.extend(inst.env);
-        }
-        sidecar_profile_env = sidecar_profile_env.or(saved_sdk_key);
-        env.extend(parse_env_map(payload.get("env")));
-        for (key, value) in profile_env {
-            env.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));
-            env.insert(key, value);
-        }
-        env.insert("PORACODE_THREAD_ID".to_owned(), thread_id.clone());
 
         let provider_id = launch_plan.provider_id.clone();
         let instance_id = launch_plan.instance_id.clone();
@@ -806,7 +788,7 @@ impl ThreadSessionService {
             has_cli_hook_plugin_activity: false,
             terminal_interrupt: Default::default(),
             slash_commands: None,
-            session_config_options: None,
+            session_config_options: Some(Value::Null),
             thread_mention_tools_available: false,
             handoff_note: None,
             mcp_title,
@@ -815,10 +797,12 @@ impl ThreadSessionService {
             app_controls_access,
             crossagent_access,
             browser_access,
+            app_routes,
             disabled_built_in_mcp_servers: disabled_servers,
             disabled_built_in_mcp_tools: disabled_tools,
             active_turn_id: None,
             last_completed_event_turn_id: None,
+            open_items: BTreeMap::new(),
             pending_steer: None,
             interrupting: None,
             stopped_turn_id: None,
@@ -853,11 +837,10 @@ impl ThreadSessionService {
             }
         }
 
+        let lane = launch_plan.lane;
         let mut extra = build_provider_extra(payload, &config);
-        if provider_id == "deepseek" {
-            extra["deepseekSettings"] = deepseek_settings;
-        }
         extra["localClaude"] = json!(local_claude);
+        extra["agentSettings"] = super::launch_profile::without_secrets(agent_settings);
         if let Some(profile) = local_profile {
             extra["codexLocalProfile"] = profile;
         }
@@ -873,6 +856,8 @@ impl ThreadSessionService {
             resume_session_id,
             command_override,
             args_override: (!args_override.is_empty()).then_some(args_override),
+            args_prefix,
+            args_suffix,
             env,
             sidecar_profile_env,
             approval_mode: approval_policy,
@@ -896,14 +881,43 @@ impl ThreadSessionService {
             generation,
         });
 
+        let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
+        let has_sendable = !formatted.is_empty() || has_attachment_segment(segments.as_ref());
+        let runs_turn = lane != RuntimeLane::CodexJsonRpc || codex_slash_command(&prompt).is_none();
+        let user_item_id = has_sendable.then(|| self.inner.expect_message(&thread_id, payload));
+        let automatic = payload["automaticPrompt"] == true;
+        let switch = &payload["providerSwitch"];
+        // Opening can take a while or fail, so the message is recorded first and
+        // its turn counts from here. A new provider's divider goes above it and
+        // has to wait.
+        if !switch.is_object() {
+            self.inner.expect_model_switch(&thread_id, payload);
+            if let Some(item_id) = &user_item_id {
+                self.inner.emit_user_message(
+                    &thread_id,
+                    item_id,
+                    &formatted,
+                    segments.as_ref(),
+                    config["model"].as_str(),
+                    automatic,
+                );
+                if runs_turn {
+                    self.publish_starting_turn(&thread_id, generation);
+                }
+            }
+        }
+
         let handle = match self.inner.backend.open_session(session_config, sink) {
             Ok(h) => h,
             Err(err) => {
-                let removed = self.cleanup_failed_start(&thread_id, generation, &err);
-                if removed
-                    && !replacing
-                    && self.inner.backend.execd().thread_scopes_clear(&thread_id)
-                {
+                if !self.cleanup_failed_start(&thread_id, generation) {
+                    return Err(failed_start::SESSION_REPLACED.to_owned().into());
+                }
+                // A switch gives up the chat's previous provider, even a stopped one.
+                if replacing {
+                    return Err(err.into());
+                }
+                if self.inner.backend.execd().thread_scopes_clear(&thread_id) {
                     return Err(ThreadCommandError::LaunchFailed(err));
                 }
                 return Err(err.into());
@@ -936,42 +950,28 @@ impl ThreadSessionService {
         }
         if let Some(stale) = handle_to_close_if_stale {
             let _ = stale.close();
-            return Err("Session was replaced before startup completed."
-                .to_owned()
-                .into());
-        }
-        if let Some(ev) = initial_state_event {
-            self.inner.publish_thread_state(&ev);
+            return Err(failed_start::SESSION_REPLACED.to_owned().into());
         }
 
-        // The divider goes above the prompt that the new provider or model answers.
-        let switch = &payload["providerSwitch"];
         if switch.is_object() {
             self.inner
                 .emit_provider_handoff(&thread_id, switch, &agent_label);
-        } else {
-            self.inner.expect_model_switch(&thread_id, payload);
         }
 
-        let formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
-        let has_sendable = !formatted.is_empty() || has_attachment_segment(segments.as_ref());
-        if has_sendable {
-            if lock_unpoisoned(&self.inner.state)
-                .stopped_starts
-                .remove(&thread_id)
-            {
-                return Err("Thread was stopped before the prompt was delivered."
-                    .to_owned()
-                    .into());
-            }
-            let user_item_id = payload
-                .get("userMessageItemId")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let automatic = payload
-                .get("automaticPrompt")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+        let fork_unreadable = payload["mentionHandoff"] == true
+            && turn_prep::has_thread_mention(segments.as_ref())
+            && !lock_unpoisoned(&self.inner.state)
+                .sessions
+                .get(&thread_id)
+                .is_some_and(|session| session.thread_mention_tools_available);
+        let delivered = if !has_sendable {
+            Ok(())
+        } else if lock_unpoisoned(&self.inner.state)
+            .stopped_starts
+            .remove(&thread_id)
+        {
+            Err("Thread was stopped before the prompt was delivered.".to_owned())
+        } else {
             let turn_id = Uuid::new_v4().to_string();
             self.dispatch_structured_turn(
                 &thread_id,
@@ -984,12 +984,30 @@ impl ThreadSessionService {
                 user_item_id.as_deref(),
                 automatic,
                 false,
-            )?;
+            )
+        };
+        // The first turn starts with the launch: announced before its message
+        // went out, this idle state would record a turn nobody asked for. A
+        // delivered message has published a newer state, which drops this one.
+        if let Some(ev) = initial_state_event {
+            self.inner.publish_thread_state(&ev);
         }
+        delivered?;
 
         if let Some(message) = mcp_warning {
             self.inner
                 .emit_runtime_event(&thread_id, notice_warning(&thread_id, &message));
+        }
+
+        if fork_unreadable {
+            self.inner.emit_runtime_event(
+                &thread_id,
+                json!({
+                    "type": "warning",
+                    "threadId": thread_id,
+                    "message": format!("This thread was forked without transferring context: {agent_label} started without Poracode's read_thread tool, so it cannot read the original conversation. Re-enable the app-controls MCP tool, or summarize what it needs."),
+                }),
+            );
         }
 
         if transcript_unreadable {
@@ -1020,7 +1038,7 @@ impl ThreadSessionService {
         rows: u16,
         initial_session_ref: Option<Value>,
         resolved_plan: Option<RuntimeLaunchPlan>,
-        mut instance: Option<AgentInstanceLaunch>,
+        instance: Option<AgentInstanceLaunch>,
         generation: ExecutionGeneration,
         started_at_ms: u64,
         payload: &Value,
@@ -1043,49 +1061,52 @@ impl ThreadSessionService {
             .unwrap_or(RuntimeLane::Acp);
 
         let mut command = terminal_command(resolved_plan.as_ref(), &provider_id, payload);
-        let mut profile_env = instance
-            .as_mut()
-            .map(|inst| std::mem::take(&mut inst.cli_env))
-            .unwrap_or_default();
+        let mut profile_env = BTreeMap::new();
         let mut profile_args = Vec::new();
         let mut instance_args = Vec::new();
         let mut instance_env = BTreeMap::new();
-        if let Some(profile) = instance.as_ref().and_then(|i| i.claude.as_ref()) {
-            profile_env.clone_from(&profile.env);
-            if let Some(model) = &profile.model {
-                profile_args.extend(["--model".into(), model.clone()]);
+        let mut support_args = Vec::new();
+        let mut config = config;
+        if let Some(instance) = instance {
+            let support = instance.profile;
+            support_args = support.args;
+            if let Some(model) = &support.model {
+                pin_model(&mut config, model);
             }
-        }
-        if let Some(instance) = instance
-            && let Some(CodexProfileLaunch {
-                env: resolved_env,
-                args,
-                model,
-            }) = instance.codex
-        {
-            profile_env = resolved_env;
-            profile_args = args;
-            if let Some(model) = model {
-                profile_args.extend(["--model".into(), model]);
+            if let Some(profile) = &instance.claude {
+                profile_env.clone_from(&profile.env);
+                if let Some(model) = &profile.model {
+                    profile_args.extend(["--model".into(), model.clone()]);
+                }
             }
+            let codex = instance.codex.is_some();
+            if let Some(CodexProfileLaunch { env, args, model }) = instance.codex {
+                profile_env = env;
+                profile_args = args;
+                if let Some(model) = model {
+                    profile_args.extend(["--model".into(), model]);
+                }
+            }
+            profile_env.extend(support.env);
             if payload
                 .get("commandOverride")
                 .and_then(Value::as_str)
-                .is_none()
+                .is_none_or(str::is_empty)
                 && let Some(binary) = instance.binary
             {
                 command = binary;
             }
             instance_args = instance.args;
             instance_env.extend(instance.env.into_iter().filter(|(key, _)| {
-                !matches!(
-                    key.to_ascii_uppercase().as_str(),
-                    "CODEX_HOME"
-                        | "OPENAI_API_KEY"
-                        | "CODEX_API_KEY"
-                        | "CODEX_ACCESS_TOKEN"
-                        | "CODEX_OAUTH_TOKEN"
-                )
+                !codex
+                    || !matches!(
+                        key.to_ascii_uppercase().as_str(),
+                        "CODEX_HOME"
+                            | "OPENAI_API_KEY"
+                            | "CODEX_API_KEY"
+                            | "CODEX_ACCESS_TOKEN"
+                            | "CODEX_OAUTH_TOKEN"
+                    )
             }));
         }
         let TerminalMcpLaunch {
@@ -1096,6 +1117,9 @@ impl ThreadSessionService {
             mut args,
             env: mcp_env,
             files,
+            builtins: mcp_builtins,
+            users: mcp_users,
+            app_routes,
             hooked,
         } = terminal_mcp;
         let wsl = super::super::wsl_launch::WslTarget::select(
@@ -1107,15 +1131,27 @@ impl ThreadSessionService {
             super::super::providers::terminal_provider(&provider_id)
                 .and_then(|terminal| terminal.wsl_env)
         });
-        if wsl_env.is_some() && (!args.is_empty() || !mcp_env.is_empty() || !files.is_empty()) {
+        // Relayed servers need arguments and files only; the narrowed
+        // environment would drop anything else.
+        if wsl_env.is_some() && !mcp_env.is_empty() {
             return Err("MCP descriptors are not supported in WSL".into());
         }
+        command = super::super::detection::providers::launch_command(
+            &provider_id,
+            &command,
+            wsl.as_ref(),
+        )?;
         let (disabled_servers, disabled_tools) = policies;
+        let term = super::terminal_term::terminal_term(wsl.as_ref().map(|wsl| wsl.distro.as_str()));
         // A distribution gets only what the launch adds, not the host environment.
         let mut env = if wsl.is_some() {
             BTreeMap::new()
         } else {
-            super::super::binary_exec::collect_sanitized_env_with_merged_path()
+            let mut env = super::super::binary_exec::collect_sanitized_env_with_merged_path();
+            // The launch's own variables may still choose otherwise.
+            super::super::binary_exec::set_terminal_type(&mut env);
+            env.insert("TERM".to_owned(), term.to_owned());
+            env
         };
         env.extend(self.inner.collect_mcp_env());
         env.extend(instance_env);
@@ -1146,10 +1182,21 @@ impl ThreadSessionService {
         {
             return Err("The saved session id is not valid.".into());
         }
+        let stored_ids = matches!(
+            terminal.map(|terminal| &terminal.session_ids),
+            Some(SessionIds::Stored(_))
+        );
         let mut scope = SessionScope {
-            cwd: cwd.clone(),
+            cwd: wsl
+                .as_ref()
+                .map_or_else(|| cwd.clone(), |wsl| wsl.cwd.clone()),
+            command: command.clone(),
             env: env.clone(),
             wsl: wsl_launch,
+            distro: wsl
+                .as_ref()
+                .filter(|_| stored_ids)
+                .and_then(|wsl| Distro::resolve(&wsl.distro)),
         };
         scope.env.extend(profile_env.clone());
         let mut prepared = terminal
@@ -1163,6 +1210,8 @@ impl ThreadSessionService {
                     wsl: wsl.clone(),
                     env: scope.env.clone(),
                     config: &config,
+                    mcp_builtins: &mcp_builtins,
+                    mcp_users: &mcp_users,
                     session_id: saved_session_id.as_deref(),
                 })
             })
@@ -1176,11 +1225,21 @@ impl ThreadSessionService {
                     None => matches!(terminal.session_ids, SessionIds::Assigned)
                         .then(|| Uuid::new_v4().to_string()),
                 });
+        let probed = std::cell::OnceCell::new();
+        let cli_version = || {
+            probed
+                .get_or_init(|| {
+                    super::super::providers::launch_cli_version(&command, &scope.env, wsl.as_ref())
+                })
+                .clone()
+        };
         let provider_launch = terminal
             .map(|terminal| {
                 (terminal.argv)(&TerminalLaunchRequest {
                     config: &config,
                     agent_settings,
+                    cli_version: &cli_version,
+                    browser_tools: browser_access.iter().any(|(flag, _)| *flag == "browserMcp"),
                     model_pinned: profile_args.iter().any(|arg| arg == "--model"),
                     session: match (&saved_session_id, &assigned_session_id) {
                         (Some(id), _) => TerminalSession::Resume(id),
@@ -1197,7 +1256,13 @@ impl ThreadSessionService {
             .as_mut()
             .map(|prepared| std::mem::take(&mut prepared.args))
             .unwrap_or_default();
-        let mut profile_args = [prepared_args, provider_launch.options, profile_args].concat();
+        let mut profile_args = [
+            support_args,
+            prepared_args,
+            provider_launch.options,
+            profile_args,
+        ]
+        .concat();
         profile_args.append(&mut args);
         profile_args.extend(if override_args.is_empty() {
             instance_args
@@ -1214,7 +1279,8 @@ impl ThreadSessionService {
                 .unwrap_or_else(|| command.clone().into());
             command = substitute(resolved).to_string_lossy().into_owned();
         }
-        let mut formatted = format_prompt_from_segments(segments.as_ref(), &prompt);
+        let readable = offers_read_thread(app_controls_access.is_some(), &disabled_tools);
+        let mut formatted = turn_prep::terminal_prompt(&prompt, segments.as_ref(), readable);
         if let Some(target) = &wsl {
             formatted = super::wsl_input::localize(target, &formatted, segments.as_ref())?.0;
         }
@@ -1241,7 +1307,7 @@ impl ThreadSessionService {
             env.insert("TERM_PROGRAM_VERSION".to_owned(), "3.6.6".to_owned());
         }
         env.entry("TERM".to_owned())
-            .or_insert_with(|| "xterm-256color".to_owned());
+            .or_insert_with(|| term.to_owned());
         env.entry("COLORTERM".to_owned())
             .or_insert_with(|| "truecolor".to_owned());
         super::super::binary_exec::bypass_proxy_for_loopback(&mut env);
@@ -1249,6 +1315,9 @@ impl ThreadSessionService {
             Some(target) => {
                 if let Some(restrict) = wsl_env {
                     env = restrict(&env)?;
+                }
+                if let Some(provider) = super::super::providers::terminal_provider(&provider_id) {
+                    provider.add_wsl_defaults(&mut env);
                 }
                 let launch = target.process(&command, &profile_args, &env)?;
                 (launch.program, launch.args, launch.cwd, launch.env)
@@ -1329,7 +1398,7 @@ impl ThreadSessionService {
             ),
             prompt => (None, prompt),
         };
-        let record = LiveThreadSession {
+        let mut record = LiveThreadSession {
             cwd: cwd.clone(),
             skill_location: super::skill_prompts::skill_location(payload, &cwd),
             wsl_distro: None,
@@ -1353,7 +1422,7 @@ impl ThreadSessionService {
             has_cli_hook_plugin_activity: false,
             terminal_interrupt: Default::default(),
             slash_commands: None,
-            session_config_options: None,
+            session_config_options: Some(Value::Null),
             thread_mention_tools_available: false,
             handoff_note: None,
             mcp_title: first_line_trimmed(&prompt),
@@ -1362,10 +1431,12 @@ impl ThreadSessionService {
             app_controls_access,
             crossagent_access,
             browser_access,
+            app_routes,
             disabled_built_in_mcp_servers: disabled_servers,
             disabled_built_in_mcp_tools: disabled_tools,
             active_turn_id: None,
             last_completed_event_turn_id: None,
+            open_items: BTreeMap::new(),
             pending_steer: None,
             interrupting: None,
             stopped_turn_id: None,
@@ -1373,6 +1444,7 @@ impl ThreadSessionService {
             terminal: Some(TerminalRuntimeState {
                 initial_submission,
                 auto_answered: false,
+                clock: TerminalClock::new(!prompt.trim().is_empty()),
                 session_watch,
                 resume,
                 instance_id: term_instance_id.clone(),
@@ -1391,6 +1463,7 @@ impl ThreadSessionService {
             _relay_files: Vec::new(),
             omitted_mcp: Vec::new(),
         };
+        record.thread_mention_tools_available = record.cross_host_thread_reads_available();
 
         {
             let mut guard = lock_unpoisoned(&self.inner.state);
@@ -1398,7 +1471,7 @@ impl ThreadSessionService {
             if guard.stopped_starts.remove(&thread_id) {
                 drop(guard);
                 let _ = self.inner.sessions_registry.remove(&thread_id, generation);
-                return Err("Thread was stopped before its terminal opened.".to_owned());
+                return Err(failed_start::STOPPED_BEFORE_OPEN.to_owned());
             }
             guard.retained_terminals.remove(&thread_id);
             guard.sessions.insert(thread_id.clone(), record);
@@ -1428,7 +1501,7 @@ impl ThreadSessionService {
             generation,
             term_instance_id.clone(),
             files,
-            terminal.and_then(|terminal| terminal.status.osc),
+            terminal.map(|terminal| &terminal.status),
         );
         let handle = match self.inner.backend.execd().open_execution(params, callbacks) {
             Ok(h) => h,
@@ -1443,7 +1516,9 @@ impl ThreadSessionService {
                     session.session_ref = None;
                     session.can_resume_with_config = false;
                 }
-                self.cleanup_failed_start(&thread_id, generation, &err);
+                if !self.cleanup_failed_start(&thread_id, generation) {
+                    return Err(failed_start::SESSION_REPLACED.to_owned());
+                }
                 return Err(err);
             }
         };
@@ -1477,7 +1552,7 @@ impl ThreadSessionService {
         }
         if let Some(stale) = stale_handle {
             let _ = stale.close();
-            return Err("Terminal session was replaced before startup completed.".to_owned());
+            return Err(failed_start::SESSION_REPLACED.to_owned());
         }
         dispatch_terminal_input(
             &self.inner,
@@ -1485,7 +1560,7 @@ impl ThreadSessionService {
             generation,
             &term_instance_id,
             submission,
-            TerminalInput::type_prompt,
+            TerminalInput::type_launch_prompt,
         );
         if let Some(ev) = state_event {
             self.inner.publish_thread_state(&ev);
@@ -1504,45 +1579,18 @@ impl ThreadSessionService {
         Ok(json!({ "threadId": thread_id }))
     }
 
-    pub(super) fn cleanup_failed_start(
-        &self,
-        thread_id: &str,
-        generation: ExecutionGeneration,
-        err: &str,
-    ) -> bool {
-        let mut state_event: Option<Value> = None;
-        {
-            let mut guard = lock_unpoisoned(&self.inner.state);
-            if let Some(existing) = guard.sessions.get(thread_id)
-                && existing.generation == generation
-                && let Some(mut removed) = guard.sessions.remove(thread_id)
-            {
-                if let Some(sid) = removed.provider_session_id().map(str::to_owned) {
-                    guard.index_session_ref(thread_id, Some(&sid), None);
-                }
-                removed.status = ThreadStatus::Error;
-                removed.attention = ThreadAttention::Error;
-                removed.error_message = Some(err.to_owned());
-                state_event = Some(removed.thread_state_event(true));
-            }
-        }
-        self.inner.request_companion_stop(thread_id, generation);
-        let _ = self.inner.sessions_registry.remove(thread_id, generation);
-        if let Some(ev) = state_event {
-            self.inner.publish_thread_state(&ev);
-            return true;
-        }
-        false
-    }
-
     pub(super) fn build_terminal_callbacks(
         &self,
         thread_id: String,
         generation: ExecutionGeneration,
         term_instance_id: String,
         files: Vec<super::super::private_mcp::PrivateMcpFile>,
-        read_osc: Option<super::super::providers::OscStatusFn>,
+        reads: Option<&'static super::super::providers::TerminalStatus>,
     ) -> ExecutionCallbacks {
+        let read_osc = reads.and_then(|status| status.osc);
+        let working_silence = reads.and_then(|status| status.working_silence);
+        let screen_config = reads.and_then(|status| status.screen_config);
+        let catalog = std::sync::OnceLock::new();
         let inner_out = Arc::downgrade(&self.inner);
         let tid_out = thread_id.clone();
         let inst_out = term_instance_id.clone();
@@ -1594,6 +1642,7 @@ impl ThreadSessionService {
                     );
                     state_ev = Some(session.thread_state_event(false));
                 }
+                note_terminal_output(&inner, session, working_silence);
                 (text, to, from, col_opt, state_ev, submission)
             };
             dispatch_terminal_input(
@@ -1602,10 +1651,13 @@ impl ThreadSessionService {
                 generation,
                 &inst_out,
                 submission,
-                TerminalInput::type_prompt,
+                TerminalInput::type_launch_prompt,
             );
             if let Some(ev) = state_event {
                 inner.publish_thread_state(&ev);
+            }
+            if let Some(read) = screen_config {
+                apply_screen_config(&inner, &tid_out, generation, read, &decoded, &catalog);
             }
             let ack_target = if tid_out.starts_with("shell:") {
                 chunk
@@ -1689,13 +1741,30 @@ impl ThreadSessionService {
 
             let current = lock_unpoisoned(&inner.state)
                 .sessions
-                .get(&tid_status)
-                .is_some_and(|session| session.generation == generation);
+                .get_mut(&tid_status)
+                .filter(|session| session.generation == generation)
+                .map(|session| {
+                    if let (Some(state), Some(term)) = (
+                        parsed_status.zip(parsed_attention),
+                        session.terminal.as_mut(),
+                    ) && frame["corroborated"] != false
+                    {
+                        term.clock.note_screen_state(state);
+                    }
+                })
+                .is_some();
             if !current {
                 return;
             }
             if let (Some(status), Some(attention)) = (parsed_status, parsed_attention) {
-                apply_terminal_state(&inner, &tid_status, generation, (status, attention));
+                let corroborated = frame["corroborated"] != false;
+                apply_screen_state(
+                    &inner,
+                    &tid_status,
+                    generation,
+                    (status, attention),
+                    corroborated,
+                );
             }
             let mut event = Map::new();
             event.insert("type".to_owned(), json!("terminal-status"));
@@ -1857,6 +1926,60 @@ impl ThreadSessionService {
 }
 
 /// The CLI a terminal runs, unless a provider profile names another.
+impl ThreadSessionService {
+    /// The launch `kind:id` asks for, with its account home prepared.
+    /// `custom_args` says the caller adds launch arguments of its own.
+    pub(super) fn resolve_profile_launch(
+        &self,
+        driver: &str,
+        id: &str,
+        settings: &Value,
+        location: &Value,
+        config: &Value,
+        custom_args: bool,
+    ) -> Result<Option<AgentInstanceLaunch>, String> {
+        let distro = super::super::subagent_runs::wsl_distro(location, config);
+        let Some(mut instance) =
+            self.resolve_agent_instance_launch(driver, id, settings, distro.as_deref())?
+        else {
+            return Ok(None);
+        };
+        let wsl = location["kind"] == "wsl" || config["executionEnvironment"]["kind"] == "wsl";
+        if matches!(driver, "codex" | "claude")
+            && instance.codex_local.is_some()
+            && (custom_args || !instance.args.is_empty())
+        {
+            return Err("Local profiles cannot override their launch arguments.".to_owned());
+        }
+        if driver == "codex" {
+            if wsl {
+                validate_codex_wsl_overrides(&instance.env)?;
+            }
+            instance.codex = Some(self.prepare_codex_profile(id, &instance, location, config)?);
+        }
+        if driver == "claude" {
+            instance.claude = Some(super::super::claude_profile::claude_profile_launch(
+                &self.inner.base_dir,
+                id,
+                &instance.claude_config,
+                &instance.env,
+                wsl,
+            )?);
+        }
+        Ok(Some(instance))
+    }
+}
+
+/// A single-model profile takes no model controls of the thread's.
+pub(super) fn pin_model(config: &mut Value, model: &str) {
+    if let Some(fields) = config.as_object_mut() {
+        for key in ["effort", "reasoningEffort", "fast"] {
+            fields.remove(key);
+        }
+        fields.insert("model".to_owned(), json!(model));
+    }
+}
+
 fn terminal_command(
     plan: Option<&RuntimeLaunchPlan>,
     provider_id: &str,

@@ -386,16 +386,24 @@ fn settings_events_are_redacted_for_websocket_delivery() {
     for event_type in ["settings-changed", "settings-updated"] {
         let event = json!({
             "type": event_type,
-            "settings": {"agentSettings": {"grok": {"sdkApiKey": "secret"}}, "themeMode": "dark"}
+            "settings": {"agentSettings": {"grok": {"sdkApiKey": "fake-secret"}},
+                "themeMode": "dark", "mcpServers": [], "providerOrder": []}
         });
-        let (projected, _) = out.filter_outbound_event(&event).expect("event");
+        let (paired, _) = out.filter_outbound_event(&event).expect("event");
         assert_eq!(
-            projected["settings"]["agentSettings"]["grok"]["sdkApiKey"],
+            paired["settings"],
+            json!({"agentSettings": {"grok": {}}, "providerOrder": []})
+        );
+        out.desktop_internal = true;
+        let (desktop, _) = out.filter_outbound_event(&event).expect("event");
+        assert_eq!(
+            desktop["settings"]["agentSettings"]["grok"]["sdkApiKey"],
             crate::app_controls::REDACTED_VALUE
         );
-        assert_eq!(projected["settings"]["themeMode"], "dark");
+        assert_eq!(desktop["settings"]["themeMode"], "dark");
+        out.desktop_internal = false;
     }
-    let event = json!({"type":"settings-subject-changed", "subject":{"field":"sdkApiKey"}, "value":"secret"});
+    let event = json!({"type":"settings-subject-changed", "subject":{"field":"sdkApiKey"}, "value":"fake-secret"});
     let (projected, _) = out.filter_outbound_event(&event).expect("event");
     assert!(projected.get("value").is_none());
     assert_eq!(projected["subject"], event["subject"]);
@@ -1968,4 +1976,116 @@ fn read_only_scope_ignores_terminal_input_without_bypassing_validation() {
         text.contains("\"type\":\"pong\""),
         "unexpected frame: {text}"
     );
+}
+
+#[test]
+fn an_undeliverable_event_asks_the_client_to_resync() {
+    let (mut client, mut out) = loopback_outbound();
+    let marker = json!({"type": crate::events::OVERSIZED_EVENT});
+    assert!(out.enqueue_bus_event(5, &marker));
+    let mut head = [0_u8; 2];
+    client.read_exact(&mut head).expect("frame head");
+    let mut payload = vec![0; usize::from(head[1])];
+    client.read_exact(&mut payload).expect("frame payload");
+    let frame: Value = serde_json::from_slice(&payload).expect("frame json");
+    assert_eq!(frame["type"], "resync-required");
+    assert_eq!(frame["seq"], 5);
+}
+
+/// A server replaying 6 MiB to a client that may hold only 64 KiB queued.
+fn oversized_replay(stall: Duration) -> (TcpStream, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+    let (server, _) = listener.accept().expect("accept");
+    let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
+
+    let bus = Arc::new(EventBus::new());
+    let pad = "Z".repeat(32 * 1024);
+    for i in 0..200 {
+        bus.publish(json!({ "type": "remote-threads-changed", "idx": i, "pad": pad }));
+    }
+    let bus_t = Arc::clone(&bus);
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_t = Arc::clone(&shutdown);
+    let active_t = Arc::new(AtomicU64::new(0));
+    let revocations: WsRevocationRegistry = Arc::new(Mutex::new(HashMap::new()));
+    let cursor = ReplayCursor {
+        after_seq: Some(0),
+        declared_epoch: Some(bus.remote_epoch()),
+        ..Default::default()
+    };
+    let handle = std::thread::spawn(move || {
+        let res = WsReservation::try_acquire(&active_t, 16).expect("res");
+        let rev = WsRevocation::register(&revocations, TEST_SESSION_ID.to_owned());
+        serve_connection_v3(
+            server,
+            Vec::new(),
+            "dGhlIHNhbXBsZSBub25jZQ==",
+            res,
+            &shutdown_t,
+            &bus_t,
+            cursor,
+            rev,
+            WsConnectionOptions {
+                max_outbound_bytes: Some(64 * 1024),
+                heartbeat_interval: Some(stall),
+                ..Default::default()
+            },
+        );
+    });
+    (client, shutdown, handle)
+}
+
+#[test]
+fn a_replay_larger_than_the_outbound_budget_waits_for_the_client() {
+    let (mut client, shutdown, handle) = oversized_replay(Duration::from_secs(30));
+    // Let the socket buffers fill before reading.
+    std::thread::sleep(Duration::from_millis(200));
+
+    let mut head = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        client.read_exact(&mut byte).expect("handshake");
+        head.push(byte[0]);
+    }
+    let mut frame = || {
+        let mut head = [0_u8; 2];
+        client.read_exact(&mut head).expect("frame head");
+        let len = match head[1] {
+            126 => {
+                let mut len = [0; 2];
+                client.read_exact(&mut len).expect("length");
+                usize::from(u16::from_be_bytes(len))
+            }
+            len => usize::from(len),
+        };
+        let mut payload = vec![0; len];
+        client.read_exact(&mut payload).expect("payload");
+        serde_json::from_slice::<Value>(&payload).expect("frame json")
+    };
+    assert_eq!(frame()["type"], "ready");
+    for seq in 1..=200 {
+        let next = frame();
+        assert_eq!(
+            (&next["type"], &next["seq"]),
+            (&json!("event"), &json!(seq)),
+            "{:.300}",
+            next.to_string()
+        );
+    }
+    shutdown.store(true, Ordering::SeqCst);
+    drop(client);
+    handle.join().expect("server exits");
+}
+
+#[test]
+fn a_client_that_stops_reading_a_replay_is_dropped() {
+    let (client, _shutdown, handle) = oversized_replay(Duration::from_millis(300));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !handle.is_finished() {
+        assert!(std::time::Instant::now() < deadline, "stalled replay kept");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    handle.join().expect("server exits");
+    drop(client);
 }

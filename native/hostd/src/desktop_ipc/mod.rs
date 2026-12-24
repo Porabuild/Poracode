@@ -443,6 +443,11 @@ fn map_bus_event_to_native_event(
                 plugin_inventory_changed,
             })
         }
+        // Writes by the host itself (agent status, other clients, schedules).
+        // Main debounces the rebuild of what it shows from the database.
+        "remote-threads-changed" | "remote-projects-changed" | "thread-state" => {
+            Some(BackendNativeEvent::DatabaseProjectionChanged)
+        }
         "remote-access-pairing-changed" => {
             let info = event.get("info")?.clone();
             Some(BackendNativeEvent::RemoteAccessPairingChanged { info })
@@ -550,6 +555,9 @@ impl DesktopIpcRequestHandler for DesktopHostRouter {
 
     fn begin_dispose(&self) {
         self.managed_ssh.begin_shutdown();
+        if let Some(hook) = &self.memory_hook {
+            hook.cancel();
+        }
     }
 
     fn handle_dispose(&self) -> Result<(), String> {
@@ -628,6 +636,26 @@ mod tests {
     use serde_json::json;
     use std::time::Duration;
     use uuid::Uuid;
+
+    #[test]
+    fn catalog_changes_made_by_the_host_refresh_the_desktop_projection() {
+        for event_type in [
+            "remote-threads-changed",
+            "remote-projects-changed",
+            "thread-state",
+        ] {
+            let mapped = map_bus_event_to_native_event(
+                &json!({ "type": event_type, "threadId": "t" }),
+                &mut 0,
+                &mut false,
+                || None,
+            );
+            assert!(
+                matches!(mapped, Some(BackendNativeEvent::DatabaseProjectionChanged)),
+                "{event_type}: {mapped:?}"
+            );
+        }
+    }
 
     #[test]
     fn desktop_permissions_ignore_older_settings_from_either_write_path() {

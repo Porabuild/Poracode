@@ -1104,6 +1104,59 @@ fn uncommitted_refusal_after_process_exit_does_not_infer_a_gap() {
     reopened.clean_shutdown();
 }
 #[test]
+fn each_finished_turn_is_recorded_under_its_reply() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let path = dir.path().join("host.sqlite");
+    let db = Arc::new(EmbeddedDb::open(&path).expect("open"));
+    db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+    let state = |status: &str| {
+        db.persist_thread_state_event(&json!({"threadId":"t","status":status,"attention":"none"}))
+            .expect("persist");
+    };
+    let reply = |id: &str, position: i64| {
+        db.lock()
+            .execute(
+                "INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams)
+                 VALUES ('t',?1,?2,'assistant_message','completed','{}','{}')",
+                rusqlite::params![id, position],
+            )
+            .expect("reply");
+    };
+    let turns = || {
+        db.execute_op("read_completed_turns", &json!({"threadId":"t"}))
+            .expect("turns")
+            .as_array()
+            .expect("list")
+            .iter()
+            .map(|turn| turn["anchorItemId"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    state("working");
+    reply("first", 1);
+    // Waiting for the user is part of the same turn.
+    state("needs_approval");
+    state("working");
+    assert!(turns().is_empty());
+    state("idle");
+    assert_eq!(turns(), ["first"]);
+
+    // A state deferred behind another writer still records its turn.
+    let external = Connection::open(&path).expect("external");
+    external.execute_batch("BEGIN IMMEDIATE").expect("lock");
+    state("working");
+    state("idle");
+    external.execute_batch("ROLLBACK").expect("release");
+    reply("second", 2);
+    db.flush_pending_writes();
+    assert_eq!(turns(), ["first", "second"]);
+}
+
+#[test]
 fn error_status_survives_transient_external_lock() {
     let dir = tempfile::tempdir().expect("lock fixture");
     let path = dir.path().join("host.sqlite");
@@ -1653,16 +1706,209 @@ fn fork_uses_pending_source_configuration() {
     db.lock().execute_batch("
             INSERT INTO projects(id,name,location_kind,location_path,created_at)
               VALUES ('p','test','posix','/tmp','2026-01-01');
-            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
-              VALUES ('source','p','source','test','{}','inactive','none','2026-01-01','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,presentation_mode,created_at,updated_at)
+              VALUES ('source','p','source','test','{}','inactive','none','gui','2026-01-01','2026-01-01');
+            INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams)
+              VALUES ('source','reply',1,'assistant_message','completed','{}','{}');
+            INSERT INTO thread_completed_turns(thread_id,idx,started_at,ended_at,anchor_item_id)
+              VALUES ('source',0,'2026-01-01','2026-01-01','reply');
         ").expect("seed");
     db.pending_states.lock().expect("queue")
-        .spill(&json!({"threadId":"source","status":"working","attention":"none","config":{"model":"new"}}))
+        .spill(&json!({"threadId":"source","status":"idle","attention":"none","config":{"model":"new"}}))
         .expect("spill");
     let fork = db
         .fork_thread("fork", "source", "fork", None, 1, &EventBus::new())
         .expect("fork");
     assert_eq!(fork["config"]["model"], "new");
+    db.clean_shutdown();
+}
+
+#[test]
+fn a_fork_takes_the_settled_prefix_of_an_idle_chat_with_its_own_files() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let stored = dir.path().join("stored");
+    std::fs::create_dir(&stored).expect("data folder");
+    // Stored paths are spelled the way the host was started, here through a link.
+    #[cfg(unix)]
+    let data = {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&stored, &link).expect("linked data folder");
+        link
+    };
+    #[cfg(not(unix))]
+    let data = stored;
+    let db = EmbeddedDb::open(&data.join("host.sqlite")).expect("open");
+    db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,presentation_mode,created_at,updated_at)
+              VALUES ('source','p','Source','test','{}','working','none','gui','2026-01-01','2026-01-01');
+        ").expect("seed");
+    let attached = data.join("attachments").join("source");
+    std::fs::create_dir_all(&attached).expect("folder");
+    let image = attached.join("shot.png");
+    std::fs::write(&image, b"pixels").expect("image");
+    let item = |id: &str, kind: &str, payload: Value, parent: Option<&str>| {
+        let mut item =
+            json!({"id":id,"type":kind,"state":"completed","payload":payload,"streams":{}});
+        if let Some(parent) = parent {
+            item["parentItemId"] = json!(parent);
+        }
+        item
+    };
+    db.execute_op(
+        "replace_thread_runtime_items",
+        &json!({"threadId":"source","items":[
+            item("ask", "user_message", json!({"content":[
+                {"kind":"image","path":image,"dataUrl":"poracode-local://local/old"},
+                {"kind":"file","path":"/elsewhere/notes.md"},
+            ]}), None),
+            item("goal", "goal", json!({"objective":"ship"}), None),
+            item("agent", "tool_call", json!({}), None),
+            item("approval", "pending_request", json!({}), None),
+            item("under-approval", "tool_call", json!({}), Some("approval")),
+            item("busy", "command_execution", json!({"status":"running"}), None),
+            item("done", "assistant_message", json!({}), None),
+            item("next", "user_message", json!({}), None),
+            item("late", "tool_call", json!({}), Some("agent")),
+            item("later", "assistant_message", json!({}), None),
+        ]}),
+    )
+    .expect("items");
+    db.execute_op(
+        "replace_thread_completed_turns",
+        &json!({"threadId":"source","turns":[
+            {"startedAt":"2026-01-01","endedAt":"2026-01-01","anchorItemId":"done"},
+            {"startedAt":"2026-01-02","endedAt":"2026-01-02","anchorItemId":"later"},
+        ]}),
+    )
+    .expect("turns");
+    let fork = |id: &str, through: Option<&str>| {
+        db.fork_thread(id, "source", "Fork", through, 1, &EventBus::new())
+    };
+    let refused = |result: Result<Value, super::ForkThreadError>| match result {
+        Err(super::ForkThreadError::Invalid(message)) => message,
+        other => panic!("expected a refusal: {other:?}"),
+    };
+    assert_eq!(
+        refused(fork("busy-fork", None)),
+        "Wait for the source conversation to finish before forking."
+    );
+    db.lock()
+        .execute("UPDATE threads SET status='idle'", [])
+        .expect("idle");
+    assert_eq!(
+        refused(fork("mid-turn", Some("agent"))),
+        "Choose a completed turn to fork from."
+    );
+
+    let stored = fork("fork", Some("done")).expect("fork");
+    assert_eq!(stored["forkedFrom"]["inheritedTurnCount"], 1);
+    let items = db
+        .execute_op("read_thread_runtime_items", &json!({"threadId":"fork"}))
+        .expect("items");
+    let ids: Vec<&str> = items
+        .as_array()
+        .expect("list")
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    // A sub-agent's late row belongs to the call inside the prefix.
+    assert_eq!(ids, ["ask", "agent", "done", "late"]);
+    let content = &items[0]["payload"]["content"];
+    let copy = std::path::PathBuf::from(content[0]["path"].as_str().expect("copy"));
+    assert_eq!(
+        copy.parent(),
+        Some(data.join("attachments").join("fork").as_path())
+    );
+    assert_eq!(std::fs::read(&copy).expect("copied"), b"pixels");
+    assert_ne!(content[0]["dataUrl"], "poracode-local://local/old");
+    assert_eq!(content[1]["path"], "/elsewhere/notes.md");
+
+    assert_eq!(
+        fork("whole", None).expect("fork")["forkedFrom"]["inheritedTurnCount"],
+        2
+    );
+}
+
+#[test]
+fn deleting_chats_removes_their_attachment_folders() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
+    let root = dir.path().join("attachments");
+    let folder = |name: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).expect("folder");
+        std::fs::write(path.join("shot.png"), b"pixels").expect("file");
+        path
+    };
+    let thread = |id: &str, project: &str, forked: &str| {
+        format!(
+            "INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,forked_from,created_at,updated_at)
+               VALUES ('{id}','{project}','t','test','{{}}','inactive','none',{forked},'2026-01-01','2026-01-01');"
+        )
+    };
+    db.lock()
+        .execute_batch(&format!(
+            "INSERT INTO projects(id,name,location_kind,location_path,created_at)
+               VALUES ('p','test','posix','/tmp','2026-01-01'),('q','other','posix','/tmp/q','2026-01-01');
+             {}{}{}{}{}",
+            thread("first-thread-0001", "p", "NULL"),
+            thread("shared-prefix-a", "p", "NULL"),
+            thread("shared-prefix-b", "p", "NULL"),
+            thread("imported-thread-full-id", "q", "NULL"),
+            thread("a-fork-of-something", "q", "'{}'"),
+        ))
+        .expect("seed");
+    let borrowed = folder("gone-source");
+    db.execute_op(
+        "replace_thread_runtime_items",
+        &json!({"threadId":"a-fork-of-something","items":[{"id":"ask","type":"user_message",
+            "state":"completed","streams":{},
+            "payload":{"content":[{"kind":"image","path":borrowed.join("shot.png")}]}}]}),
+    )
+    .expect("items");
+    let orphan = folder("long-deleted");
+    let staged = folder("draft-123");
+    let first = folder("first-thread");
+    let shared = folder("shared-prefi");
+    let imported = folder("imported-thread-full-id");
+    folder(".reclaim-trash-v1/left-over");
+    std::fs::write(root.join("content-addressed"), b"file").expect("file");
+
+    db.manage_attachments(root.clone());
+    assert!(!orphan.exists());
+    for kept in [&borrowed, &staged, &first, &shared, &imported] {
+        assert!(kept.exists(), "{}", kept.display());
+    }
+    assert!(root.join("content-addressed").exists());
+
+    let events = EventBus::new();
+    db.delete_thread("first-thread-0001", &events)
+        .expect("delete");
+    assert!(!first.exists());
+    // Another chat's folder has the same truncated name.
+    db.delete_thread("shared-prefix-a", &events)
+        .expect("delete");
+    assert!(shared.exists());
+    db.execute_op(
+        "delete_thread_reviewed",
+        &json!({"threadId":"shared-prefix-b"}),
+    )
+    .expect("delete");
+    assert!(!shared.exists());
+    db.delete_project("q", &events).expect("delete project");
+    assert!(!imported.exists());
+    assert!(staged.exists());
+
+    let trash = root.join(".reclaim-trash-v1");
+    for _ in 0..200 {
+        if std::fs::read_dir(&trash).expect("trash").next().is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(std::fs::read_dir(&trash).expect("trash").next().is_none());
     db.clean_shutdown();
 }
 
@@ -2117,9 +2363,11 @@ fn deleting_a_chat_keeps_its_unread_notes_only_when_the_user_asked() {
 
     chat("off");
     db.delete_thread("off", &events).expect("delete");
-    settings(json!({"enabled": true, "deletePolicy": "forget"}));
-    chat("forgotten");
-    db.delete_thread("forgotten", &events).expect("delete");
+    for policy in ["never", "lifecycle"] {
+        settings(json!({"enabled": true, "deletePolicy": policy}));
+        chat(policy);
+        db.delete_thread(policy, &events).expect("delete");
+    }
     assert!(spooled().is_empty());
 
     // `spool` is the schema default.

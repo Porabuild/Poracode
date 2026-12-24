@@ -8,18 +8,22 @@ use poracode_supervisor::ThreadStatus;
 use tempfile::TempDir;
 
 use super::{
-    HookCommand, SessionIds, SessionScope, TerminalArgv, TerminalAttach, TerminalLaunchRequest,
-    TerminalSession, is_session_id, terminal_provider,
+    Distro, HookCommand, SessionIds, SessionScope, TerminalArgv, TerminalAttach,
+    TerminalLaunchRequest, TerminalSession, is_session_id, terminal_provider,
 };
+use crate::native_supervisor::user_mcp::{UserMcpServer, UserMcpTransport};
+use crate::native_supervisor::wsl_launch::WslTarget;
 
 fn scope_at(home: &Path) -> SessionScope {
     let home = home.to_string_lossy().into_owned();
     SessionScope {
         cwd: project(),
+        command: String::new(),
         env: ["HOME", "USERPROFILE", "APPDATA"]
             .map(|key| (key.to_owned(), home.clone()))
             .into(),
         wsl: false,
+        distro: None,
     }
 }
 
@@ -39,6 +43,8 @@ fn launch_session(
     let terminal = terminal_provider(provider).expect("terminal provider");
     (terminal.argv)(&TerminalLaunchRequest {
         config: &json!({}),
+        cli_version: &|| None,
+        browser_tools: false,
         agent_settings: &Value::Null,
         model_pinned: false,
         hooked: false,
@@ -70,14 +76,18 @@ fn launch_with(provider: &str, config: Value, agent_settings: Value, pinned: boo
     let terminal = terminal_provider(provider).expect("terminal provider");
     (terminal.argv)(&TerminalLaunchRequest {
         config: &config,
+        cli_version: &|| None,
+        browser_tools: false,
         agent_settings: &agent_settings,
         model_pinned: pinned,
         hooked: false,
         session: TerminalSession::Fresh,
         scope: &SessionScope {
             cwd: String::new(),
+            command: String::new(),
             env: Default::default(),
             wsl: false,
+            distro: None,
         },
     })
 }
@@ -124,6 +134,42 @@ fn every_provider_honours_the_saved_model_and_effort() {
     ] {
         let args = args(provider, json!({"model":"model-x","effort":"high"}));
         assert!(has(&args, expected), "{provider}: {args:?}");
+    }
+}
+
+#[test]
+fn an_orchestrator_takes_its_effort_through_its_planner() {
+    use crate::native_supervisor::detection::providers::antigravity::{
+        AntigravityVariant, build_antigravity_model_capabilities,
+    };
+    let variant = |model: &str, label: &str, effort: Option<&str>| AntigravityVariant {
+        model: model.to_owned(),
+        label: Some(label.to_owned()),
+        effort: effort.map(str::to_owned),
+        cli_model: model.to_owned(),
+        provider: None,
+    };
+    build_antigravity_model_capabilities(&[
+        variant("planner-neon", "Gemini 4 Neon", Some("High")),
+        variant("row-neon", "Orchestrator (Neon)", None),
+    ]);
+    let args = args("antigravity", json!({"model":"row-neon","effort":"high"}));
+    let settings = r#"{"orchestrator":{"planner":"Gemini 4 Neon (High)"}}"#;
+    assert!(
+        has(&args, &["--model", "row-neon", "--settings", settings]),
+        "{args:?}"
+    );
+    assert!(!args.contains(&"--effort".to_owned()), "{args:?}");
+}
+
+#[test]
+fn a_fast_toggle_that_is_a_sibling_model_launches_it() {
+    for (model, fast, expected) in [
+        ("model-x", true, "model-x-build-fast"),
+        ("model-x-build-fast", false, "model-x"),
+    ] {
+        let args = args("grok", json!({"model":model,"fast":fast}));
+        assert!(has(&args, &["-m", expected]), "{args:?}");
     }
 }
 
@@ -202,6 +248,7 @@ fn claude_session_flags_and_context_window() {
             "auto",
             "--settings",
             r#"{"ultracode":true,"fastMode":true}"#,
+            "--chrome",
         ]
     );
     assert_eq!(launch.env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "1000000");
@@ -216,6 +263,50 @@ fn claude_session_flags_and_context_window() {
     assert!(has(&narrowed, &["--model", "sonnet"]));
     let haiku = args("claude", json!({"model":"claude-haiku-4-5"}));
     assert!(has(&haiku, &["--permission-mode", "bypassPermissions"]));
+}
+
+#[test]
+fn claude_applies_the_saved_agent_settings() {
+    let defaults = launch("claude", json!({}));
+    assert!(has(&defaults.options, &["--chrome"]));
+    assert_eq!(defaults.env["CLAUDE_CODE_NO_FLICKER"], "1");
+    assert_eq!(defaults.env["CLAUDE_CODE_SCROLL_SPEED"], "5");
+    assert_eq!(
+        defaults.env.contains_key("CLAUDE_CODE_USE_POWERSHELL_TOOL"),
+        cfg!(windows)
+    );
+
+    let chosen = launch_with(
+        "claude",
+        json!({}),
+        json!({"chromeIntegration":false,"noFlicker":false,"scrollSpeed":"8","usePowershellTool":false}),
+        false,
+    );
+    assert!(has(&chosen.options, &["--no-chrome"]));
+    assert!(!chosen.options.iter().any(|arg| arg == "--chrome"));
+    assert_eq!(chosen.env["CLAUDE_CODE_SCROLL_SPEED"], "8");
+    assert!(!chosen.env.contains_key("CLAUDE_CODE_NO_FLICKER"));
+    assert!(!chosen.env.contains_key("CLAUDE_CODE_USE_POWERSHELL_TOOL"));
+
+    // Native Chrome is not reachable from inside a distribution.
+    let terminal = terminal_provider("claude").expect("claude");
+    let inside = (terminal.argv)(&TerminalLaunchRequest {
+        config: &json!({}),
+        agent_settings: &json!({"chromeIntegration":true}),
+        model_pinned: false,
+        hooked: false,
+        session: TerminalSession::Fresh,
+        scope: &SessionScope {
+            cwd: String::new(),
+            command: String::new(),
+            env: Default::default(),
+            wsl: true,
+            distro: None,
+        },
+        cli_version: &|| None,
+        browser_tools: false,
+    });
+    assert!(has(&inside.options, &["--no-chrome"]));
 }
 
 #[test]
@@ -242,6 +333,8 @@ fn codex_forwards_sandbox_approval_and_context_window() {
                 "sandboxMode":"read-only"}),
         ),
         [
+            "--enable",
+            "goals",
             "-m",
             "gpt-x",
             "-c",
@@ -258,6 +351,8 @@ fn codex_forwards_sandbox_approval_and_context_window() {
             "read-only",
             "-c",
             "tui.notifications=true",
+            "-c",
+            "tui.notification_condition=\"always\"",
             "-c",
             "tui.notification_method=\"osc9\"",
         ]
@@ -545,8 +640,11 @@ fn file_configured_clis_get_the_servers_in_their_own_shape() {
             users: &mut Vec::new(),
             files: &mut files,
             command: provider,
+            cwd: ".",
+            env: &BTreeMap::new(),
             config: &Value::Null,
             hooks: None,
+            wsl: None,
         })
         .expect("MCP launch");
         assert_eq!(args[0], flag, "{provider}");
@@ -600,6 +698,13 @@ fn every_status_table_compiles_and_reads_its_screens() {
         ("muse", "◆ Working", working),
         ("opencode", "esc interrupt", working),
         ("pi", "esc to abort", working),
+        // Tool output above the footer must not read as Pi's own error.
+        (
+            "pi",
+            "test result: 4 passed; 0 failed\n(esc to abort)",
+            working,
+        ),
+        ("pi", "Error: request failed", Some(("idle", "none"))),
     ] {
         assert_eq!(read(provider, screen), expected, "{provider}: {screen}");
     }
@@ -610,6 +715,7 @@ fn terminal_notifications_are_read_per_provider() {
     let title = |text: &str| json!({"kind":"title", "code":0, "text":text});
     let notify = |body: &str| json!({"kind":"notification", "code":9, "title":"", "body":body});
     let shell = json!({"kind":"shell", "code":133, "event":{"kind":"command-pre-exec"}});
+    let program = |state: &str, reason: Option<&str>| json!({"kind":"program-status", "code":7501, "state":state, "reason":reason});
     let read = |provider: &str, event: &Value| {
         let osc = terminal_provider(provider).expect("provider").status.osc;
         osc.and_then(|read| read(event)).map(|(status, _)| status)
@@ -622,6 +728,19 @@ fn terminal_notifications_are_read_per_provider() {
         ),
         ("claude", title("\u{2733} Refactor"), None),
         ("claude", notify("4;0;"), Some(ThreadStatus::Idle)),
+        ("fx", program("working", None), Some(ThreadStatus::Working)),
+        (
+            "fx",
+            program("blocked", Some("permission")),
+            Some(ThreadStatus::NeedsApproval),
+        ),
+        (
+            "fx",
+            program("blocked", None),
+            Some(ThreadStatus::NeedsReply),
+        ),
+        ("fx", program("error", None), Some(ThreadStatus::Idle)),
+        ("fx", program("clear", None), None),
         ("qwen", notify("4;3"), Some(ThreadStatus::Working)),
         ("codex", notify("All done."), Some(ThreadStatus::Idle)),
         (
@@ -649,17 +768,82 @@ fn terminal_notifications_are_read_per_provider() {
 }
 
 #[test]
+fn codex_launches_carry_the_configured_sub_agent_defaults() {
+    let settings = json!({"subagentModel":"gpt-5.4-mini", "planModeReasoningEffort":"high"});
+    let scope = SessionScope {
+        cwd: ".".to_owned(),
+        command: String::new(),
+        env: BTreeMap::new(),
+        wsl: false,
+        distro: None,
+    };
+    let options = (terminal_provider("codex").expect("codex").argv)(&TerminalLaunchRequest {
+        config: &json!({}),
+        cli_version: &|| Some("0.167.0".to_owned()),
+        browser_tools: false,
+        agent_settings: &settings,
+        model_pinned: false,
+        hooked: false,
+        session: TerminalSession::Fresh,
+        scope: &scope,
+    })
+    .options;
+    assert!(has(
+        &options,
+        &["-c", "agents.default_subagent_model=\"gpt-5.4-mini\""]
+    ));
+    assert!(has(
+        &options,
+        &["-c", "plan_mode_reasoning_effort=\"high\""]
+    ));
+}
+
+#[test]
+fn codex_terminals_enable_goals_on_a_cli_that_has_them() {
+    let enabled = |version: Option<&'static str>, wsl| {
+        let scope = SessionScope {
+            cwd: ".".to_owned(),
+            command: String::new(),
+            env: BTreeMap::new(),
+            wsl,
+            distro: None,
+        };
+        let cli_version = move || version.map(str::to_owned);
+        let options = (terminal_provider("codex").expect("codex").argv)(&TerminalLaunchRequest {
+            config: &json!({}),
+            cli_version: &cli_version,
+            browser_tools: false,
+            agent_settings: &Value::Null,
+            model_pinned: false,
+            hooked: false,
+            session: TerminalSession::Fresh,
+            scope: &scope,
+        })
+        .options;
+        has(&options, &["--enable", "goals"])
+    };
+    assert!(enabled(Some("0.130.0"), false));
+    assert!(enabled(None, false));
+    assert!(!enabled(Some("0.129.4"), false));
+    assert!(!enabled(None, true));
+}
+
+#[test]
 fn claude_hooks_and_session_flags_share_one_settings_file() {
     let config = json!({"model":"opus", "fast":true});
     let request = |hooked| {
         let scope = SessionScope {
             cwd: ".".to_owned(),
+            command: String::new(),
             env: BTreeMap::new(),
             wsl: false,
+            distro: None,
         };
         let argv = terminal_provider("claude").expect("claude").argv;
         argv(&TerminalLaunchRequest {
             config: &config,
+            cli_version: &|| None,
+            browser_tools: false,
             agent_settings: &Value::Null,
             model_pinned: false,
             hooked,
@@ -682,8 +866,11 @@ fn claude_hooks_and_session_flags_share_one_settings_file() {
         users: &mut Vec::new(),
         files: &mut files,
         command: "claude",
+        cwd: ".",
+        env: &BTreeMap::new(),
         config: &config,
         hooks: Some(&hooks),
+        wsl: None,
     })
     .expect("attach");
     assert_eq!(args[0], "--settings");
@@ -709,8 +896,11 @@ fn gemini_reads_hooks_and_servers_from_a_private_settings_file() {
         users: &mut Vec::new(),
         files: &mut files,
         command: "gemini",
+        cwd: ".",
+        env: &BTreeMap::new(),
         config: &Value::Null,
         hooks: Some(&hooks),
+        wsl: None,
     })
     .expect("attach");
     assert!(args.is_empty());
@@ -789,4 +979,138 @@ fn typed_prompts_keep_their_lines_and_wait_for_the_composer() {
     let setup = composer("devin").setup.expect("devin setup");
     assert_eq!(setup(&json!({"mode":"plan"})), Some("/plan"));
     assert_eq!(setup(&json!({})), None);
+}
+
+#[test]
+fn a_session_stored_inside_a_distribution_is_claimed_by_its_linux_project() {
+    let root = tempfile::tempdir().expect("distribution root");
+    let sessions = root.path().join("home/me/.codex/sessions/2026/01/02");
+    std::fs::create_dir_all(&sessions).expect("sessions");
+    let id = "019a0000-0000-7000-8000-000000000001";
+    let meta = json!({"type":"session_meta", "payload":{"id":id, "originator":"codex-tui",
+        "source":"cli", "cwd":"/home/me/app"}});
+    std::fs::write(
+        sessions.join(format!("rollout-2026-01-02T00-00-00-{id}.jsonl")),
+        format!("{meta}\n"),
+    )
+    .expect("rollout");
+    let scope = SessionScope {
+        cwd: "/home/me/app".to_owned(),
+        command: String::new(),
+        env: Default::default(),
+        wsl: true,
+        distro: Some(Distro {
+            name: "Ubuntu".to_owned(),
+            root: root.path().to_owned(),
+            home: "/home/me".to_owned(),
+        }),
+    };
+    let SessionIds::Stored(store) = &terminal_provider("codex").expect("codex").session_ids else {
+        panic!("codex stores its sessions");
+    };
+    let claimed: Vec<_> = (store.list)(&scope)
+        .expect("listed")
+        .iter()
+        .filter_map(|session| (store.claim)(&scope, session))
+        .collect();
+    assert_eq!(claimed, [id]);
+}
+
+#[test]
+fn a_distribution_launch_keeps_its_agent_from_opening_a_browser_there() {
+    let added = |provider: &str| {
+        let mut env = std::collections::BTreeMap::new();
+        terminal_provider(provider)
+            .expect("provider")
+            .add_wsl_defaults(&mut env);
+        env.into_iter().collect::<Vec<_>>()
+    };
+    let pair = |key: &str, value: &str| vec![(key.to_owned(), value.to_owned())];
+    assert_eq!(added("fx"), pair("FX_NO_OPEN_BROWSER", "1"));
+    for provider in [
+        "antigravity",
+        "claude",
+        "codex",
+        "commandcode",
+        "copilot",
+        "devin",
+        "gemini",
+        "grok",
+        "kimi",
+        "muse",
+        "opencode",
+        "qoder",
+        "qwen",
+    ] {
+        assert_eq!(added(provider), pair("BROWSER", "/bin/true"), "{provider}");
+    }
+    assert!(added("pi").is_empty());
+    let mut chosen = std::collections::BTreeMap::from([("BROWSER".to_owned(), "mine".to_owned())]);
+    terminal_provider("claude")
+        .expect("claude")
+        .add_wsl_defaults(&mut chosen);
+    assert_eq!(chosen["BROWSER"], "mine");
+}
+
+/// A stdio server as the relay leaves it: a Windows program with its
+/// configuration in a private file.
+fn relayed_server() -> UserMcpServer {
+    UserMcpServer {
+        id: "poracode".to_owned(),
+        name: "poracode".to_owned(),
+        timeout_ms: 5_000,
+        approval_mode: None,
+        disabled_tools: Vec::new(),
+        transport: UserMcpTransport::Stdio {
+            command: "/mnt/c/relay.exe".to_owned(),
+            args: vec![
+                "--launch-file".to_owned(),
+                r"C:\private\mcp.json".to_owned(),
+            ],
+            env: BTreeMap::new(),
+            cwd: None,
+        },
+    }
+}
+
+fn attach_in_missing_distro(provider: &str) -> (Vec<String>, BTreeMap<String, String>) {
+    let wsl = WslTarget {
+        distro: "PoracodeMissing".to_owned(),
+        cwd: "/home/test".to_owned(),
+    };
+    let connect = terminal_provider(provider)
+        .and_then(|terminal| terminal.attach)
+        .expect("attach");
+    connect(TerminalAttach {
+        builtins: &[],
+        users: &mut vec![relayed_server()],
+        files: &mut Vec::new(),
+        command: provider,
+        cwd: ".",
+        env: &BTreeMap::new(),
+        config: &Value::Null,
+        hooks: None,
+        wsl: Some(&wsl),
+    })
+    .expect("the terminal still starts")
+}
+
+#[test]
+fn codex_in_a_distribution_takes_relayed_servers_as_they_are() {
+    let (args, env) = attach_in_missing_distro("codex");
+    let joined = args.join(" ");
+    assert!(
+        joined.contains(r#".command="/mnt/c/relay.exe""#),
+        "{joined}"
+    );
+    assert!(joined.contains(r#""--launch-file""#), "{joined}");
+    // Not wrapped in a second relay on the host's side.
+    assert!(!joined.contains("PORACODE_MCP"), "{joined}");
+    assert!(env.is_empty(), "{env:?}");
+}
+
+#[test]
+fn a_distribution_that_cannot_be_asked_does_not_stop_a_muse_terminal() {
+    let (args, env) = attach_in_missing_distro("muse");
+    assert!(args.is_empty() && env.is_empty(), "{args:?}");
 }
