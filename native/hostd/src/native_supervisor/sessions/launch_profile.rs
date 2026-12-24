@@ -130,8 +130,8 @@ pub(super) fn sidecar_runs_in_wsl(
 impl ThreadSessionService {
     /// How a session on a sidecar SDK signs in, as the environment that carries
     /// the key. A profile uses its own key alone: the saved and inherited ones
-    /// belong to another account. A WSL sidecar accepts no host environment and
-    /// reads the key from the distribution instead.
+    /// belong to another account. A WSL sidecar accepts no host environment:
+    /// the sidecar lane passes a saved key on in its settings.
     pub(super) fn sdk_sign_in(
         &self,
         plan: &RuntimeLaunchPlan,
@@ -144,7 +144,8 @@ impl ThreadSessionService {
         let Some(account) = plan_sidecar_account(plan) else {
             return Ok(None);
         };
-        let wsl = sidecar_runs_in_wsl(plan, location, config, cwd)?;
+        // Refuses a host profile for a distribution.
+        sidecar_runs_in_wsl(plan, location, config, cwd)?;
         if plan.instance_id.is_some() {
             let key = profile
                 .and_then(|profile| account.profile_key(&profile.env))
@@ -153,9 +154,6 @@ impl ThreadSessionService {
                 account.key_env.to_owned(),
                 key.to_owned(),
             )])));
-        }
-        if wsl {
-            return Ok(None);
         }
         let Some(saved) = account.saved_key(settings) else {
             return Ok(None);

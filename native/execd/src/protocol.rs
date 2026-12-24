@@ -336,6 +336,9 @@ pub enum StartMode {
     /// `pipe` with stderr joined to stdout, for commands whose diagnostics
     /// are part of their output. Advertised through `pipe-stderr-merge-v1`.
     PipeMerged,
+    /// `pipe` that keeps the last bytes of stderr in memory for `stderr-take`.
+    /// Advertised through `pipe-stderr-tail-v1`.
+    PipeTail,
 }
 
 #[derive(Debug)]
@@ -596,6 +599,11 @@ pub enum Request {
         preserved_stream_generation_id: String,
     },
     Renew(Execution),
+    /// Return and forget a `pipe-tail` execution's kept stderr.
+    StderrTake {
+        execution: Execution,
+        take_id: u64,
+    },
     OutputAck {
         execution: Execution,
         committed_high_water_byte: u64,
@@ -656,6 +664,9 @@ impl From<v3::Request> for Request {
                 preserved_stream_generation_id,
             },
             v3::Request::Renew(execution) => Self::Renew(execution),
+            v3::Request::StderrTake { execution, take_id } => {
+                Self::StderrTake { execution, take_id }
+            }
             v3::Request::OutputAck {
                 execution,
                 committed_high_water_byte,

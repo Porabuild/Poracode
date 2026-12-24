@@ -428,17 +428,35 @@ fn probe_muse_msp(bin: &Path, env: &BTreeMap<String, String>) -> Option<MuseMspP
     let mut model_msg = wait_id(2);
     let perm_msg = wait_id(3);
 
-    if deadline.saturating_duration_since(Instant::now()) > Duration::from_millis(600) {
-        thread::sleep(Duration::from_millis(350));
-        if probe
-            .send(r#"{"jsonrpc":"2.0","id":4,"method":"model/list","params":{}}"#)
-            .is_some()
-            && let Some(refreshed) = wait_id(4)
-            && refreshed["result"]["models"]
-                .as_array()
-                .is_some_and(|arr| !arr.is_empty())
-        {
-            model_msg = Some(refreshed);
+    // Muse answers from its cached catalog first and swaps in the network one
+    // about a second later. Quitting before that also cuts off its cache
+    // rewrite, so the list is read again until a new one holds.
+    let listed = |message: &Value| {
+        message["result"]["models"]
+            .as_array()
+            .filter(|models| !models.is_empty())
+            .cloned()
+    };
+    if let Some(first) = model_msg.as_ref().and_then(listed) {
+        let until = deadline.min(Instant::now() + Duration::from_secs(3));
+        let mut current = first.clone();
+        for id in 4_u64.. {
+            if Instant::now() >= until {
+                break;
+            }
+            thread::sleep(Duration::from_millis(200));
+            let request = json!({"jsonrpc":"2.0", "id":id, "method":"model/list", "params":{}});
+            let Some(next) = probe.send(&request.to_string()).and_then(|()| wait_id(id)) else {
+                break;
+            };
+            match listed(&next) {
+                Some(models) if models != current => {
+                    current = models;
+                    model_msg = Some(next);
+                }
+                Some(_) if current != first => break,
+                _ => {}
+            }
         }
     }
 
@@ -1849,6 +1867,46 @@ mod tests {
         let caps = json!([caps.slash_commands, caps.presentation_capabilities]).to_string();
         // Each command carries its description twice, for chat and terminal.
         assert_eq!(caps.matches("Review changes").count(), 4, "{caps}");
+    }
+
+    #[test]
+    fn muse_models_are_read_again_until_the_refreshed_catalog_holds() {
+        let dir = tempfile::tempdir().expect("dir");
+        // The cached catalog answers the first two reads.
+        let host = r#"
+let reads = 0;
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  const modelId = method === 'model/list' && ++reads > 2 ? 'fresh' : 'cached';
+  const result = method === 'model/list' ? { models: [{ modelId }] } : {};
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+});
+"#;
+        std::fs::write(dir.path().join("muse.js"), host).expect("host");
+        #[cfg(windows)]
+        let script = {
+            let script = dir.path().join("muse.cmd");
+            std::fs::write(&script, "@node \"%~dp0muse.js\" %*\r\n").expect("script");
+            script
+        };
+        #[cfg(unix)]
+        let script = {
+            let script = dir.path().join("muse");
+            crate::test_script::write_executable(
+                &script,
+                "#!/bin/sh\nexec node \"$(dirname \"$0\")/muse.js\" \"$@\"\n",
+            );
+            script
+        };
+
+        let probed = probe_muse_msp(&script, &BTreeMap::new()).expect("catalog");
+
+        let models = json!(probed.models).to_string();
+        assert!(
+            models.contains("fresh") && !models.contains("cached"),
+            "{models}"
+        );
     }
 
     #[test]

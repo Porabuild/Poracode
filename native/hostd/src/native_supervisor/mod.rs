@@ -422,6 +422,7 @@ impl NativeSupervisor {
             detection_usage.close_sessions_with(move |kind| sessions.close_agent_sessions(kind));
         }
         sessions_service.set_mcp(Arc::clone(&mcp));
+        sessions_service.set_delegated_runs(Arc::clone(&subagent_runs));
         sessions_service.set_plugins(Arc::clone(&skills_plugins));
         let generation_service = GenerationService::new(Arc::clone(&executor), scrollback)
             .with_db(Arc::clone(&generation_db))

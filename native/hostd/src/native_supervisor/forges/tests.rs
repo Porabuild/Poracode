@@ -1544,3 +1544,76 @@ fn a_file_list_that_cannot_be_read_is_an_error_and_not_an_empty_list() {
         assert!(listed.is_err(), "{listed:?}");
     }
 }
+
+#[test]
+fn a_wsl_distro_answers_for_every_file_of_one_question() {
+    let ask = |answer: &'static str| {
+        let (service, runtime, _dir) = fake(move |_, _| ok(answer));
+        let reply = service.dispatch(
+            "containDistroProjectFiles",
+            &json!({ "projectLocation": wsl_project(), "paths": ["shots/a.png", "link.png"] }),
+        );
+        let calls = runtime.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0]
+                .1
+                .args
+                .ends_with(&["./shots/a.png".to_owned(), "./link.png".to_owned()])
+        );
+        reply
+    };
+    assert_eq!(ask("1\n0\n"), Ok(json!([true, false])));
+    // An answer that does not cover every file proves nothing.
+    ask("1\n").unwrap_err();
+    ask("").unwrap_err();
+
+    let (service, runtime, _dir) = fake(|_, _| fail(1, "No such distribution"));
+    let posix = json!({ "kind": "posix", "path": "/repo" });
+    for (location, paths) in [
+        (wsl_project(), json!(["a.png"])),
+        (wsl_project(), json!(["a.png", "../a.png"])),
+        (wsl_project(), json!(["/etc/hosts"])),
+        (wsl_project(), json!([])),
+        (posix, json!(["a.png"])),
+    ] {
+        service
+            .dispatch(
+                "containDistroProjectFiles",
+                &json!({ "projectLocation": location, "paths": paths }),
+            )
+            .unwrap_err();
+    }
+    assert_eq!(runtime.calls.lock().unwrap().len(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn containment_follows_links_before_it_judges() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("repo");
+    std::fs::create_dir_all(project.join("sub")).unwrap();
+    std::fs::create_dir(dir.path().join("repo-other")).unwrap();
+    std::fs::write(project.join("sub/a file.png"), "a").unwrap();
+    std::fs::write(dir.path().join("repo-other/b.png"), "b").unwrap();
+    std::os::unix::fs::symlink("sub/a file.png", project.join("inside")).unwrap();
+    std::os::unix::fs::symlink("../repo-other/b.png", project.join("outside")).unwrap();
+    std::os::unix::fs::symlink("../repo-other", project.join("folder")).unwrap();
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", attachments::CONTAINED, "sh"])
+        .args([
+            "./sub/a file.png",
+            "./inside",
+            "./outside",
+            "./folder/b.png",
+            "./sub",
+            "./gone",
+        ])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "1\n1\n0\n0\n0\n0\n"
+    );
+}

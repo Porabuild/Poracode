@@ -49,6 +49,7 @@ mod http_fixture;
 pub mod http_v3;
 pub mod image_store;
 pub mod import_database;
+mod lan_address;
 pub mod local_image;
 pub mod local_image_thumb;
 pub mod managed_audit;

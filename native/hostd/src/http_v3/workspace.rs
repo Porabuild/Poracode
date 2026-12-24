@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::app_controls::redact_mcp_server;
 use crate::auth::AuthenticatedSession;
 use crate::command_receipts::CommandReceipt;
+use crate::db::WorktreeObservation;
 use crate::durable::ScheduleError;
 use crate::forward_registry::ForwardLifetime;
 use crate::managed_upload::{MAX_CHUNK_BYTES, save_attachment};
@@ -69,13 +70,89 @@ fn file_version(meta: &std::fs::Metadata) -> FileVersion {
 }
 
 impl FileMediaTicket {
-    /// A grant ends with the registration of the project it was opened from.
+    /// A grant ends with the registration of the project it was opened from, or
+    /// once the file is no longer inside it.
     fn authorize_project(&self, ctx: &V3DispatchContext<'_>) -> Result<(), V3Response> {
         let Some((location, include_home)) = &self.project else {
             return Ok(());
         };
+        let stored = authorize_registered_location(ctx, location, *include_home)?;
+        if stored["kind"] != "wsl" {
+            return Ok(());
+        }
+        let root = std::fs::canonicalize(extract_project_location_path(&stored)?)
+            .map_err(|_| outside_distro_project())?;
+        require_distro_containment(ctx, &stored, &root, &self.canonical_path)?;
+        // The distribution can take a while to answer.
         authorize_registered_location(ctx, location, *include_home).map(|_| ())
     }
+}
+
+fn outside_distro_project() -> V3Response {
+    V3Response::error(
+        403,
+        "path_outside_root",
+        "The file could not be verified inside the project.",
+    )
+}
+
+/// Which of `paths` a WSL project's distribution finds inside its checkout.
+/// Windows may not resolve a Linux link seen through the WSL share, so only the
+/// distribution can prove it, and anything but its confirmation is a no. The
+/// whole list costs one launch. `None` for a project outside WSL.
+fn distro_containment(
+    ctx: &V3DispatchContext<'_>,
+    location: &Value,
+    paths: &[&str],
+) -> Option<Vec<bool>> {
+    if location["kind"] != "wsl" {
+        return None;
+    }
+    let paths: Vec<String> = paths
+        .iter()
+        .map(|path| {
+            path.split(['/', '\\'])
+                .filter(|part| !part.is_empty() && *part != ".")
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .collect();
+    let answer = ctx
+        .call_supervisor(
+            "containDistroProjectFiles",
+            json!({ "projectLocation": location, "paths": paths }),
+        )
+        .unwrap_or_default();
+    Some((0..paths.len()).map(|at| answer[at] == true).collect())
+}
+
+fn require_distro_file(
+    ctx: &V3DispatchContext<'_>,
+    location: &Value,
+    relative: &str,
+) -> Result<(), V3Response> {
+    match distro_containment(ctx, location, &[relative]) {
+        Some(inside) if inside != [true] => Err(outside_distro_project()),
+        _ => Ok(()),
+    }
+}
+
+/// [`require_distro_file`] for the file a host path under `root` would open.
+fn require_distro_containment(
+    ctx: &V3DispatchContext<'_>,
+    location: &Value,
+    root: &Path,
+    target: &Path,
+) -> Result<(), V3Response> {
+    if location["kind"] != "wsl" {
+        return Ok(());
+    }
+    let relative = target
+        .strip_prefix(root)
+        .ok()
+        .and_then(Path::to_str)
+        .ok_or_else(outside_distro_project)?;
+    require_distro_file(ctx, location, relative)
 }
 
 fn media_file_changed() -> V3Response {
@@ -705,6 +782,7 @@ fn resolve_media_file_target(
                 "The file path is outside the project root.",
             ));
         }
+        require_distro_containment(ctx, &stored_loc, &canonical_root, &canonical_target)?;
         canonical_target
     };
 
@@ -2533,9 +2611,15 @@ fn file_revisions(ctx: &V3DispatchContext<'_>, location: &Value, batch: &Value) 
     }) else {
         return V3Response::error(400, "invalid_request", "Invalid file revision batch.");
     };
+    let names: Vec<&str> = paths.iter().filter_map(Value::as_str).collect();
+    let inside = distro_containment(ctx, location, &names);
     let revisions: Vec<_> = paths
         .iter()
-        .map(|path| {
+        .enumerate()
+        .map(|(at, path)| {
+            if inside.as_ref().is_some_and(|inside| !inside[at]) {
+                return None;
+            }
             let input = json!({"projectLocation":location,"path":path});
             let result = try_read_local_project_file(&input)
                 .or_else(|| ctx.call_supervisor("readProjectFile", input).ok())?;
@@ -2651,6 +2735,15 @@ fn handle_procedure_call(
     {
         return file_revisions(ctx, &payload["projectLocation"], batch);
     }
+    if procedure == "readProjectFile"
+        && let Err(resp) = require_distro_file(
+            ctx,
+            &payload["projectLocation"],
+            payload["path"].as_str().unwrap_or_default(),
+        )
+    {
+        return resp;
+    }
     let cmd_id = match req.command_id() {
         // An earlier success cannot prove the thread is still loaded.
         Ok(id) => id.filter(|_| procedure != "ensureThreadRunning"),
@@ -2680,8 +2773,10 @@ fn handle_procedure_call(
             |started| json!({ "result": started }),
         );
     }
+    // Numbered before Git is asked, so a slow older listing changes nothing.
     let observed = matches!(procedure, "gitProjectSnapshot" | "gitListWorktrees")
-        .then(|| payload["projectLocation"].clone());
+        .then(|| observe_worktrees(ctx, &payload["projectLocation"]))
+        .flatten();
     let pr_observed = matches!(
         procedure,
         "ghPollPullRequests"
@@ -2694,8 +2789,8 @@ fn handle_procedure_call(
     .then(|| payload["projectLocation"].clone());
     match ctx.call_supervisor(procedure, payload) {
         Ok(result) => {
-            if let Some(location) = observed {
-                repair_worktree_links(ctx, &location, &result["worktrees"]);
+            if let Some((location, observation)) = observed {
+                repair_worktree_links(ctx, &observation, &location, &result["worktrees"]);
             }
             if let Some(location) = pr_observed {
                 sync_thread_pr_snapshots_from_procedure(ctx, &location, &result);
@@ -2823,26 +2918,31 @@ pub(crate) fn worktree_placement(
         .map(|path| (path.to_owned(), false))
 }
 
+/// The project at `location` and its place in the order of worktree listings.
+fn observe_worktrees(
+    ctx: &V3DispatchContext<'_>,
+    location: &Value,
+) -> Option<(Value, WorktreeObservation)> {
+    let db = ctx.db?;
+    let project = db
+        .execute_op("read_project_by_location", &json!({ "location": location }))
+        .ok()?;
+    let observation = db.begin_worktree_observation(project["id"].as_str()?);
+    Some((location.clone(), observation))
+}
+
 /// A worktree that was moved or renamed outside the app keeps its threads. The
 /// listing just read from Git is the proof of where it is now.
-fn repair_worktree_links(ctx: &V3DispatchContext<'_>, location: &Value, worktrees: &Value) {
+fn repair_worktree_links(
+    ctx: &V3DispatchContext<'_>,
+    observation: &WorktreeObservation,
+    location: &Value,
+    worktrees: &Value,
+) {
     let Some(db) = ctx.db.filter(|_| worktrees.is_array()) else {
         return;
     };
-    let repaired = db
-        .execute_op("read_project_by_location", &json!({ "location": location }))
-        .and_then(|project| {
-            if project.is_null() {
-                return Ok(Value::Null);
-            }
-            let input = json!({
-                "projectId": project["id"],
-                "location": location,
-                "worktrees": worktrees,
-            });
-            db.execute_op("reconcile_worktree_links", &input)
-        });
-    match repaired {
+    match db.reconcile_worktree_links(observation, location, worktrees) {
         Ok(Value::Array(ids)) if !ids.is_empty() => {
             ctx.events
                 .publish(json!({ "type": "remote-threads-changed", "threadIds": ids }));

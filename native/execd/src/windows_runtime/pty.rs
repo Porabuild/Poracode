@@ -383,6 +383,8 @@ pub(crate) struct Running {
     pub(crate) creation: Option<String>,
     pub(crate) input: Option<File>,
     pub(crate) output: Option<File>,
+    /// The child's stderr, when the caller keeps its tail.
+    pub(crate) errors: Option<File>,
     pub(crate) cols: u16,
     pub(crate) rows: u16,
 }
@@ -434,6 +436,7 @@ pub(crate) fn launch(start: Start, job: Job, gate: &LaunchGate) -> Result<Runnin
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
             let mut pseudo = Pseudo(None);
             let stderr;
+            let mut kept_stderr = None;
             let stdio = match start.mode {
                 StartMode::Pty => {
                     // Null standard handles let ConPTY establish its own streams.
@@ -450,7 +453,7 @@ pub(crate) fn launch(start: Start, job: Job, gate: &LaunchGate) -> Result<Runnin
                     drop(pty_output);
                     None
                 }
-                StartMode::Pipe | StartMode::PipeMerged => {
+                StartMode::Pipe | StartMode::PipeMerged | StartMode::PipeTail => {
                     // Structured protocols require raw bytes. Do not mix provider
                     // diagnostics into stdout unless the caller asked for both, or inherit the executor control pipe.
                     // Native agents and shims alike need a hidden console for
@@ -459,11 +462,16 @@ pub(crate) fn launch(start: Start, job: Job, gate: &LaunchGate) -> Result<Runnin
                     startup.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
                     startup.StartupInfo.wShowWindow = 0; // SW_HIDE
                     stderr = File::create("NUL").map_err(|_| ())?;
-                    let merged = start.mode == StartMode::PipeMerged;
-                    let error = if merged {
-                        pty_output.0
-                    } else {
-                        HANDLE(stderr.as_raw_handle())
+                    let error = match start.mode {
+                        StartMode::PipeMerged => pty_output.0,
+                        StartMode::PipeTail => {
+                            let (read, write) = pipe()?;
+                            let handle = write.0;
+                            // The write end lives until the child holds it.
+                            kept_stderr = Some((read, write));
+                            handle
+                        }
+                        _ => HANDLE(stderr.as_raw_handle()),
                     };
                     startup.StartupInfo.hStdInput = pty_input.0;
                     startup.StartupInfo.hStdOutput = pty_output.0;
@@ -518,11 +526,12 @@ pub(crate) fn launch(start: Start, job: Job, gate: &LaunchGate) -> Result<Runnin
                 creation,
                 our_input.into_file(),
                 our_output.into_file(),
+                kept_stderr.map(|(read, _write)| read.into_file()),
             ))
         })
         .unwrap_or(Err(()));
     match created {
-        Ok((pseudo, process, pid, creation, input, output)) => Ok(Running {
+        Ok((pseudo, process, pid, creation, input, output, errors)) => Ok(Running {
             job,
             pseudo,
             process,
@@ -530,6 +539,7 @@ pub(crate) fn launch(start: Start, job: Job, gate: &LaunchGate) -> Result<Runnin
             creation,
             input: Some(input),
             output: Some(output),
+            errors,
             cols: start.cols,
             rows: start.rows,
         }),

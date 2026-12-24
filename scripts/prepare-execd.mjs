@@ -163,6 +163,7 @@ function hello(run, executable, arch, platform = "win32") {
             "stream-writeback-v1",
             "pipe-custody-v1",
             "pipe-stderr-merge-v1",
+            "pipe-stderr-tail-v1",
           ]
         : [
             "posix-pty-v1",
@@ -176,6 +177,7 @@ function hello(run, executable, arch, platform = "win32") {
             "execution-readoption-v1",
             "stream-writeback-v1",
             "pipe-stderr-merge-v1",
+            "pipe-stderr-tail-v1",
           ],
   };
   let recovery;

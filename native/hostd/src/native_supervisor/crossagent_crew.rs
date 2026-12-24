@@ -66,6 +66,27 @@ pub(crate) struct Crew {
     pub(crate) roles: Vec<Role>,
 }
 
+impl Crew {
+    /// The reminder for a lead that edited files itself, naming the roles that
+    /// may edit. `None` when every role is told not to.
+    pub(crate) fn edit_reminder(&self) -> Option<String> {
+        let ids: Vec<&str> = self
+            .roles
+            .iter()
+            .filter(|role| !role.no_edits)
+            .map(|role| role.id.as_str())
+            .collect();
+        let role = match ids.as_slice() {
+            [] => return None,
+            [id] => format!("role={id}"),
+            ids => format!("role=<id> ({})", ids.join(", ")),
+        };
+        Some(format!(
+            "[crew] Last turn you edited project files directly. For remaining work spanning 3+ files or independent slices, consider handing it to spawn_agent {role} to save tokens and context."
+        ))
+    }
+}
+
 fn words(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }

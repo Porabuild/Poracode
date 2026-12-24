@@ -4563,6 +4563,22 @@ fn now_iso() -> String {
 }
 
 fn static_response(web: &StaticWeb, request: &Request) -> Response {
+    if request.method == "GET" && crate::managed_static::is_legacy_client_path(&request.path) {
+        let query = request
+            .raw_target
+            .split_once('?')
+            .map_or("", |(_, query)| query);
+        let search = if query.is_empty() { "" } else { "?" };
+        return Response {
+            status: 308,
+            content_type: "text/plain; charset=utf-8".to_owned(),
+            body: Vec::new(),
+            file: None,
+            content_length: None,
+            cache_control: None,
+            headers: vec![("location".to_owned(), format!("/{search}{query}"))],
+        };
+    }
     let outcome = web.serve(
         &request.method,
         &request.path,

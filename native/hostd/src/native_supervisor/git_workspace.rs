@@ -462,6 +462,8 @@ type BeforeWorktreeRemove = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 mod live;
 
 mod checkpoints;
+mod dirty_set;
+pub(super) use dirty_set::read_dirty_set;
 mod exec;
 mod experiments;
 mod files;

@@ -156,7 +156,9 @@ mod tests {
                 r#"{"claudeAiOauth":{"accessToken":"wsl","expiresAt":9999999999999}}"#
             } else if script.contains(".codex/auth.json") {
                 r#"{"tokens":{"access_token":"wsl"}}"#
-            } else if script.contains(".grok/auth.json") {
+            } else if script.contains(".grok/auth.json")
+                || script.contains(r#""$HOME/.poracode/grok-profiles/ns/work/auth.json""#)
+            {
                 r#"{"key":"wsl"}"#
             } else if script.contains(".commandcode/auth.json") {
                 r#"{"apiKey":"wsl"}"#
@@ -214,6 +216,35 @@ mod tests {
         }
         assert_eq!(statuses[5], "ok");
         assert!(!asked.is_empty() && asked.iter().all(|distro| distro == "Ubuntu"));
+    }
+
+    #[test]
+    fn a_grok_profile_reads_its_own_folder_in_the_distro() {
+        let home = tempfile::tempdir().expect("home");
+        let (proxy, _) = server(|_| (500, "{}"));
+        let mut ctx = context("grok:work", home.path());
+        ctx.http = ureq::Agent::config_builder()
+            .proxy(Some(ureq::Proxy::new(&proxy).expect("proxy")))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        ctx.isolated_home = true;
+        ctx.env_overrides.insert(
+            "GROK_HOME".into(),
+            home.path()
+                .join(".poracode/grok-profiles/ns/work")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let host = Arc::new(FakeWsl::default());
+        ctx.wsl = Some(Arc::new(WslSignIns::new(
+            host.clone(),
+            vec!["Ubuntu".into()],
+        )));
+        let spec = BUILTIN_COLLECTORS.iter().find(|spec| spec.id == "grok");
+        let status = (spec.expect("collector").collect)(&ctx)["status"].clone();
+        assert_ne!(status, "auth-missing");
+        assert!(!host.asked.lock().unwrap().is_empty());
     }
 
     #[test]

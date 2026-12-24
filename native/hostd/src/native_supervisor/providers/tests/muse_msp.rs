@@ -110,10 +110,28 @@ struct MuseHost {
 /// Opens a Muse session against a script defining `handle(message, io)`,
 /// which returns true for the lines it answered.
 fn muse_host(handle: &str, configure: impl FnOnce(&mut ProviderSessionConfig)) -> MuseHost {
+    let (executor, config, dir) = muse_fixture(handle, configure);
+    let trace = dir.path().join("muse-serve.js.trace");
+    let events = Arc::new(Events::default());
+    let session = executor
+        .open_session(config, events.clone())
+        .expect("session");
+    MuseHost {
+        session,
+        events,
+        trace,
+        _executor: executor,
+        _dir: dir,
+    }
+}
+
+fn muse_fixture(
+    handle: &str,
+    configure: impl FnOnce(&mut ProviderSessionConfig),
+) -> (ProviderExecutor, ProviderSessionConfig, TempDir) {
     let dir = TempDir::new().expect("tempdir");
     let script = dir.path().join("muse-serve.js");
     fs::write(&script, format!("{handle}\n{PRELUDE}")).expect("script");
-    let trace = dir.path().join("muse-serve.js.trace");
     let execd = Arc::new(
         ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
             .expect("direct execd"),
@@ -131,17 +149,7 @@ fn muse_host(handle: &str, configure: impl FnOnce(&mut ProviderSessionConfig)) -
             .with_command_override("node")
             .with_args_override(vec![script.to_string_lossy().into_owned()]);
     configure(&mut config);
-    let events = Arc::new(Events::default());
-    let session = executor
-        .open_session(config, events.clone())
-        .expect("session");
-    MuseHost {
-        session,
-        events,
-        trace,
-        _executor: executor,
-        _dir: dir,
-    }
+    (executor, config, dir)
 }
 
 impl MuseHost {
@@ -1387,5 +1395,24 @@ function handle({ method }, io) {
     assert_eq!(
         row["payload"]["images"],
         json!(["data:image/png;base64,iVBORw0KGgo="])
+    );
+}
+
+#[test]
+fn a_host_that_quits_at_start_says_why() {
+    let quits = r#"
+function handle(message) {
+  if (message.method === 'initialize') process.exit(3);
+  return false;
+}
+"#;
+    let (executor, config, _dir) = muse_fixture(quits, |_| {});
+    let error = executor
+        .open_session(config, Arc::new(Events::default()))
+        .err()
+        .expect("no session");
+    assert!(
+        error.to_string().contains("configuration or credentials"),
+        "{error}"
     );
 }

@@ -1,3 +1,4 @@
+use poracode_supervisor::ThreadStatus;
 use serde_json::{Value, json};
 
 use super::{
@@ -20,6 +21,13 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     status: TerminalStatus {
         osc: Some(osc_status),
         announce_iterm2: true,
+        // Its hooks do not say that an approval or a question is waiting.
+        heeded_when_hooked: |status| {
+            matches!(
+                status,
+                ThreadStatus::NeedsReply | ThreadStatus::NeedsApproval
+            )
+        },
         ..TerminalStatus::NONE
     },
     takes_hooks: true,

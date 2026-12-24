@@ -1,4 +1,4 @@
-use super::super::kimi_trust::trust_folder;
+use super::super::kimi_trust::{trust_distro_folder, trust_folder};
 use super::session::{entries_at_depth, name, read_text_prefix};
 use super::{
     Composer, LaunchPrompt, NO_DISTRO_BROWSER, SessionIds, SessionScope, SessionStore,
@@ -50,9 +50,12 @@ fn dialog(output: &str) -> bool {
 
 /// Written while the launch is built, before the CLI can ask.
 fn trust_project(request: &TerminalLaunchRequest<'_>) {
-    if !request.scope.wsl
-        && let Some(home) = request.scope.dir("KIMI_CODE_HOME", ".kimi-code")
-    {
+    if request.scope.wsl {
+        if let Some(distro) = &request.scope.distro {
+            let home = request.scope.var("KIMI_CODE_HOME");
+            trust_distro_folder(&distro.name, &request.scope.cwd, home);
+        }
+    } else if let Some(home) = request.scope.dir("KIMI_CODE_HOME", ".kimi-code") {
         trust_folder(&home, &request.scope.cwd);
     }
 }
