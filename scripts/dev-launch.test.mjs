@@ -84,7 +84,7 @@ async function fixture(
     "export function sweepStaleSupervisors(){}",
   );
   let launcher = await readFile(resolve("scripts/dev-launch.mjs"), "utf8");
-  for (const script of ["native-dev-lib.mjs", "dev-server-port.mjs"])
+  for (const script of ["native-dev-lib.mjs", "dev-server-port.mjs", "lib/agent-status-seed.mjs"])
     launcher = launcher.replace(`./${script}`, pathToFileURL(resolve("scripts", script)).href);
   await writeFile(join(root, "scripts/dev-launch.mjs"), launcher);
   await writeFile(

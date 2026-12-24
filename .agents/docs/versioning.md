@@ -438,7 +438,7 @@ back to local probes or deterministic tinted monograms when absent.
   - Old artifacts: Policy4 rebuilds at owning startup; readonly/validate require readiness. Preflight future generations before writes; reject old cursors.
 - **Agent-status cache**
   - Version constant: `src/shared/agentStatusCache.ts` `STATUS_CACHE_VERSION` (99); `native/hostd/src/native_supervisor/detection/status_cache.rs` (99, oldest compatible 67)
-  - Mirrored copies / consumers: Renderer persisted copy `src/renderer/state/agentStatusesStore.ts` (`version` 94); `native/hostd/src/host_admin/providers.rs` reads the same range
+  - Mirrored copies / consumers: Renderer persisted copy `src/renderer/state/agentStatusesStore.ts` (`version` 94); `native/hostd/src/host_admin/providers.rs` reads the same range; development hosts read the installed app's file through `detection_usage/status_seed.rs`
   - Old artifacts: Provider policies retain compatible rows; raise the minimum for shared changes. Bump both writers; test previous fixtures.
 - **Provider usage cache**
   - Version constant: `native/hostd/src/native_supervisor/usage/mod.rs` `USAGE_CACHE_VERSION` (21)
