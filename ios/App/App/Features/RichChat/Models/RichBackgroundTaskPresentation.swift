@@ -95,6 +95,11 @@ struct RichBackgroundTaskPresentation: Equatable, Sendable, Identifiable {
   var commandIsLabel: Bool {
     command.map { $0 == label } ?? false
   }
+
+  /// The label with line breaks collapsed, for one-line rows.
+  var singleLineLabel: String {
+    label.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  }
 }
 
 /// Locale-aware elapsed text for a host-observed timestamp. Only called when

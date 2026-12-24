@@ -149,7 +149,7 @@ describe("background task row", () => {
     expect(screen.queryByRole("region", { name: "Command" })).not.toBeInTheDocument();
   });
 
-  it("clamps a multiline command-equals-title to two lines without scrolling the header button", () => {
+  it("keeps a multiline command to one muted line in the panel and two lines when expanded in the composer", () => {
     const command = "echo first\necho second\necho third";
     const multiline: BackgroundTask = {
       ...displayTask,
@@ -175,20 +175,27 @@ describe("background task row", () => {
     const panelDisclosure = screen.getByRole("button", { name: /^echo first/ });
     expect(panelDisclosure).toHaveClass("h-auto");
     expect(panelDisclosure).not.toHaveClass("max-h-40", "overflow-y-auto");
-    expect(within(panelDisclosure).getByText(/echo first/)).toHaveClass(
-      "line-clamp-2",
-      "whitespace-pre-wrap",
-      "break-words",
-    );
+    expect(within(panelDisclosure).getByText("Command")).toHaveClass("truncate");
+    expect(within(panelDisclosure).getByText(/echo first/)).toHaveClass("truncate", "font-mono");
     fireEvent.click(panelDisclosure);
     expect(panelDisclosure).toHaveClass("h-auto");
     expect(panelDisclosure).not.toHaveClass("max-h-40", "overflow-y-auto");
-    expect(within(panelDisclosure).getByText(/echo first/)).toHaveClass(
-      "line-clamp-2",
-      "whitespace-pre-wrap",
-      "break-words",
-    );
+    expect(within(panelDisclosure).getByText("Command")).toHaveClass("truncate");
+    expect(within(panelDisclosure).getByText(/echo first/)).toHaveClass("truncate", "font-mono");
+    expect(screen.getByRole("region", { name: "Command" })).toHaveTextContent(/echo third/);
     rightPanel.unmount();
+  });
+
+  it("keeps a described task's title on one line in the panel", () => {
+    const description = "Run the checks\nand wait for the result";
+    render(row({ ...displayTask, description }, "right"));
+    const title = within(screen.getByRole("button", { name: /^Run the checks/ })).getByText(
+      /Run the checks/,
+    );
+    expect(title).toHaveClass("truncate");
+    fireEvent.click(title);
+    expect(title).toHaveClass("truncate");
+    expect(title).not.toHaveClass("line-clamp-2");
   });
 
   it("opens a height-limited scrollable full-text tooltip on focus only when the header overflows", () => {
@@ -216,9 +223,8 @@ describe("background task row", () => {
       panelButton.blur();
     });
 
-    // Vertically clamped 2-line header: focus opens the scrollable full-command tooltip.
-    Object.defineProperty(panelLabel, "scrollHeight", { configurable: true, value: 84 });
-    Object.defineProperty(panelLabel, "clientHeight", { configurable: true, value: 30 });
+    // Overflowing command line: focus opens the scrollable full-command tooltip.
+    Object.defineProperty(panelLabel, "scrollWidth", { configurable: true, value: 320 });
     fireEvent.keyDown(document.body, { key: "Tab" });
     act(() => {
       panelButton.focus();

@@ -92,7 +92,8 @@ struct RichChatBackgroundTasksList: View {
 }
 
 /// One row. Purpose once, category and known age once, genuine progress once;
-/// no placeholder for a missing progress report.
+/// no placeholder for a missing progress report. An unnamed command is titled
+/// by its category, with the command itself on the muted line.
 struct RichChatBackgroundTaskRow: View {
   let task: RichBackgroundTaskPresentation
   let open: () -> Void
@@ -105,10 +106,9 @@ struct RichChatBackgroundTaskRow: View {
           .frame(width: 18)
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 2) {
-          Text(task.label)
+          Text(task.commandIsLabel ? task.category.label : task.singleLineLabel)
             .poracodeChatText(.metadata, weight: .semibold)
-            .fontDesign(task.commandIsLabel ? .monospaced : .default)
-            .lineLimit(2)
+            .lineLimit(1)
             .multilineTextAlignment(.leading)
           metadata
         }
@@ -130,9 +130,16 @@ struct RichChatBackgroundTaskRow: View {
   private var metadata: some View {
     TimelineView(.periodic(from: .now, by: 1)) { context in
       HStack(spacing: 4) {
-        Text(task.category.label)
-          .lineLimit(1)
-          .fixedSize(horizontal: true, vertical: false)
+        if task.commandIsLabel {
+          Text(task.singleLineLabel)
+            .fontDesign(.monospaced)
+            .lineLimit(1)
+            .truncationMode(.tail)
+        } else {
+          Text(task.category.label)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+        }
         if let age = age(at: context.date) {
           separator
           Text(age)
