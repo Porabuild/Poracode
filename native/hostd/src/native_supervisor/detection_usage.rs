@@ -4306,7 +4306,7 @@ pub(super) fn iso_from_ms(ms: u128) -> String {
 /// targets. The script runs through `wsl.exe --exec`, never `--`, which would
 /// re-parse the path through the distro's shell. Like Node, a failed lookup
 /// keeps the path as given.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(windows, test))]
 pub(super) fn resolve_wsl_install_path(
     executable_path: &str,
     run: &dyn Fn(&str) -> Option<String>,
