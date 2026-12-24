@@ -551,3 +551,62 @@ fn a_lead_that_edited_files_itself_is_reminded_with_its_next_prompt_once() {
     assert!(!send("Carry on", &config).contains("edited project files"));
     server.stop();
 }
+
+#[test]
+fn a_steer_keeps_the_crew_brief_behind_a_skill_or_unknown_slash_word() {
+    for (prompt, briefed) in [
+        ("/review this", true),
+        ("/unlisted now", true),
+        ("/shrink", false),
+    ] {
+        let h = Harness::new(Vec::new());
+        lock_unpoisoned(&h.backend.next_state).supports_native_steer = true;
+        let native = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+            h._dir.path().to_path_buf(),
+            Arc::clone(&h.db),
+            Arc::clone(&h.events),
+            Arc::clone(&h.scrollback),
+            Arc::clone(&h.registry),
+        ));
+        let server = Arc::new(
+            AppControlsMcpServer::new(
+                "fixture".into(),
+                "test".into(),
+                Arc::clone(&h.db),
+                Arc::clone(&h.events),
+                Arc::new(
+                    crate::settings_authority::SettingsAuthority::open(h._dir.path()).unwrap(),
+                ),
+                None,
+            )
+            .with_native_supervisor(Arc::clone(&native)),
+        );
+        h.service
+            .dispatch("startThread", &gui_start_payload("t", "codex", "hello"))
+            .expect("start");
+        lock_unpoisoned(&h.service.inner.state)
+            .sessions
+            .get_mut("t")
+            .expect("session")
+            .crossagent_access = Some(server.crossagent_session_access("t", &[]).expect("grant"));
+        let handle = h.backend.latest_handle();
+        handle
+            .sink
+            .on_slash_commands(json!([{"id":"shrink"}, {"id":"review","section":"skills"}]));
+        let config = json!({"crossagentMcp":true, "crew":{"version":3, "policy":"crew-only",
+            "name":"Ship", "roles":[{"id":"build", "label":"Build",
+                "selection":{"agentKind":"codex", "model":"m1"}}]}});
+        h.service
+            .dispatch(
+                "sendThreadInput",
+                &json!({"threadId":"t", "prompt":prompt, "config":config}),
+            )
+            .expect("steer");
+        let Some(RecordedCall::SteerTurn { prompt: told, .. }) = handle.calls().pop() else {
+            panic!("not steered: {prompt}");
+        };
+        assert!(told.starts_with(prompt), "{told}");
+        assert_eq!(told.contains("[crew] The user gave"), briefed, "{told}");
+        server.stop();
+    }
+}

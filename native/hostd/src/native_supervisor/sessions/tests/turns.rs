@@ -334,6 +334,76 @@ fn a_queued_turn_carries_the_context_it_was_sent_with() {
     assert_eq!(user_rows(&h, "t"), ["first", "look"]);
 }
 
+/// What the provider was last given, whether it started or steered a turn.
+fn last_delivered(handle: &MockProviderHandle) -> String {
+    handle
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::StartTurn { prompt, .. } | RecordedCall::SteerTurn { prompt, .. } => {
+                Some(prompt)
+            }
+            _ => None,
+        })
+        .next_back()
+        .expect("delivered")
+}
+
+#[test]
+fn only_a_command_of_the_session_goes_without_the_client_context() {
+    // The send method, whether a turn is running, and whether it can be steered.
+    let routes = [
+        ("sendThreadInput", false, false),
+        ("sendThreadInput", true, true),
+        ("setPendingSteer", true, true),
+        ("setPendingSteer", true, false),
+        ("queueThreadFollowUp", true, false),
+    ];
+    for (method, running, steers) in routes {
+        for (prompt, takes_context) in [
+            ("/review this", true),
+            ("/unlisted now", true),
+            ("/compact", false),
+        ] {
+            let h = harness();
+            lock_unpoisoned(&h.backend.next_state).supports_native_steer = steers;
+            let handle = chat(&h, "t");
+            handle
+                .sink
+                .on_slash_commands(json!([{"id":"compact"}, {"id":"review", "section":"skills"}]));
+            if !running {
+                finish_turn(&h, "t", &handle, "completed");
+            }
+            h.service
+                .dispatch(
+                    method,
+                    &json!({"threadId":"t", "prompt":prompt, "config":{}, "clientContext":{"browserFocus":{"activeTab":{"tabId":7}}}}),
+                )
+                .expect(method);
+            if running && !steers {
+                let end = if method == "setPendingSteer" {
+                    "cancelled"
+                } else {
+                    "completed"
+                };
+                finish_turn(&h, "t", &handle, end);
+            }
+
+            let delivered = last_delivered(&handle);
+            let route = format!("{method} running={running} steers={steers}: {delivered}");
+            if takes_context {
+                assert!(
+                    delivered.starts_with(&format!("{prompt}\n\n[client context]")),
+                    "{route}"
+                );
+                assert!(delivered.contains("- tab_id: 7"), "{route}");
+            } else {
+                assert_eq!(delivered, prompt, "{route}");
+            }
+        }
+    }
+}
+
 fn interrupt(h: &Harness, id: &str) {
     h.service
         .dispatch("interruptThread", &json!({"threadId":id}))
@@ -780,6 +850,36 @@ fn a_provider_switch_tells_the_new_agent_to_read_the_transcript() {
             .contains("\"threadMentionToolsAvailable\":true"),
         "{state}"
     );
+    server.stop();
+}
+
+#[test]
+fn a_provider_switch_note_survives_a_first_message_with_a_slash() {
+    let switch = |first: &str| {
+        let h = harness();
+        let server = offer_read_thread(&h);
+        let mut payload = switch_payload("t");
+        payload["prompt"] = json!(first);
+        h.service.dispatch("startThread", &payload).expect("switch");
+        (h, server)
+    };
+    for first in ["/review this", "/unlisted now"] {
+        let (h, server) = switch(first);
+        let sent = prompts(&h.backend.latest_handle()).pop().expect("turn");
+        assert!(
+            sent.starts_with(&format!("{first}\n\n[provider handoff]")),
+            "{sent}"
+        );
+        server.stop();
+    }
+    // A command the session answers itself takes no text: the note waits.
+    let (h, server) = switch("/own-command");
+    let handle = h.backend.latest_handle();
+    assert_eq!(prompts(&handle), ["/own-command"]);
+    finish_turn(&h, "t", &handle, "completed");
+    send(&h, "sendThreadInput", "t", "next");
+    let sent = prompts(&handle).pop().expect("turn");
+    assert!(sent.starts_with("next\n\n[provider handoff]"), "{sent}");
     server.stop();
 }
 

@@ -255,8 +255,6 @@ pub(crate) use sdk_runtime::{sidecar_provider_id, structured_session_plan};
 pub(crate) use sidecar_bridge::*;
 use stdio_handle::*;
 pub(crate) use worker::launch_cli_version;
-/// Prefixes under which a provider's command names hold a `/`.
-pub(crate) const COMMAND_NAMESPACES: &[&str] = &[opencode_commands::AGENT_NAMESPACE];
 /// How a sidecar SDK signs in with an API key from its environment.
 pub(super) struct SidecarAccount {
     pub(super) key_env: &'static str,
