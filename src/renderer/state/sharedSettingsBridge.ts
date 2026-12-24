@@ -152,6 +152,7 @@ export function selectSharedSettings(state: SharedSettings): SharedSettingsInput
     cliPickerTarget: state.cliPickerTarget,
     threadDocksPlacement: state.threadDocksPlacement,
     threadDocksOrder: state.threadDocksOrder,
+    threadDocksOrderCustomized: state.threadDocksOrderCustomized,
     staleThreadUnloadMinutes: state.staleThreadUnloadMinutes,
     autoArchiveDoneAfterDays: state.autoArchiveDoneAfterDays,
     scrollSpeed: state.scrollSpeed,

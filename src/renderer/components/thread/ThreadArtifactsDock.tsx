@@ -25,6 +25,8 @@ function ThreadFileCollectionDock({
   icon: Icon,
   rowIcon: RowIcon,
   dataAttr,
+  defaultCollapsed = false,
+  openRequested = false,
 }: {
   items: readonly ThreadArtifact[];
   threadId?: string | undefined;
@@ -32,9 +34,17 @@ function ThreadFileCollectionDock({
   icon: ComponentType<{ className?: string }>;
   rowIcon: ComponentType<{ className?: string }>;
   dataAttr: "data-files-dock" | "data-artifacts-dock";
+  defaultCollapsed?: boolean;
+  /** A composer bubble asked for this section; each new request opens it. */
+  openRequested?: boolean;
 }) {
   const { t } = useLingui();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(defaultCollapsed && !openRequested);
+  const [wasOpenRequested, setWasOpenRequested] = useState(openRequested);
+  if (wasOpenRequested !== openRequested) {
+    setWasOpenRequested(openRequested);
+    if (openRequested) setCollapsed(false);
+  }
   const [expanded, setExpanded] = useState(false);
   if (items.length === 0) return null;
 
@@ -142,9 +152,11 @@ function ThreadFileCollectionDock({
 export function ThreadFilesDock({
   files,
   threadId,
+  openRequested = false,
 }: {
   files: readonly ThreadArtifact[];
   threadId?: string | undefined;
+  openRequested?: boolean;
 }) {
   const { t } = useLingui();
   return (
@@ -155,20 +167,24 @@ export function ThreadFilesDock({
       icon={FileText}
       rowIcon={FileText}
       dataAttr="data-files-dock"
+      openRequested={openRequested}
     />
   );
 }
 
 /**
  * Right-panel "Artifacts" card: workspace files referenced/used by the agent
- * during work, newest first.
+ * during work, newest first. Starts collapsed: it is reference material, and the
+ * header already shows the count.
  */
 export function ThreadArtifactsDock({
   artifacts,
   threadId,
+  openRequested = false,
 }: {
   artifacts: readonly ThreadArtifact[];
   threadId?: string | undefined;
+  openRequested?: boolean;
 }) {
   const { t } = useLingui();
   return (
@@ -179,6 +195,8 @@ export function ThreadArtifactsDock({
       icon={FileCode2}
       rowIcon={FileCode2}
       dataAttr="data-artifacts-dock"
+      defaultCollapsed
+      openRequested={openRequested}
     />
   );
 }

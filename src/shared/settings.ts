@@ -323,6 +323,14 @@ const sidebarShortcutIdSchema = z.union([
 ]);
 export type SidebarShortcutId = z.infer<typeof sidebarShortcutIdSchema>;
 
+/**
+ * Every dock kind in default order: live work, then its result (changes and
+ * where they live), then the one-line status rows, then the lists that grow
+ * with the thread. Growing lists stay last so they never push the rest away.
+ * Keep `crossagents`/`workflows` right after `agents` and `changes` right
+ * before `info`; any other default stamps a newer settings document version
+ * that older apps refuse to read.
+ */
 export const THREAD_DOCK_KINDS = [
   "vision",
   "goal",
@@ -331,13 +339,13 @@ export const THREAD_DOCK_KINDS = [
   "crossagents",
   "workflows",
   "backgroundTasks",
-  "images",
-  "files",
-  "artifacts",
   "changes",
   "info",
   "context",
   "usage",
+  "images",
+  "files",
+  "artifacts",
 ] as const;
 export type ThreadDockKind = (typeof THREAD_DOCK_KINDS)[number];
 export const SPLIT_AGENT_THREAD_DOCK_KINDS = ["crossagents", "workflows"] as const;
@@ -466,6 +474,82 @@ export function normalizeThreadDocksOrder(order: readonly ThreadDockKind[]): Thr
     if (!normalized.includes(kind)) normalized.push(kind);
   }
   return normalized;
+}
+
+const RETIRED_DEFAULT_ACTIVITY_DOCKS = [
+  "goal",
+  "plan",
+  "agents",
+  "crossagents",
+  "workflows",
+  "backgroundTasks",
+] as const satisfies readonly ThreadDockKind[];
+const RETIRED_DEFAULT_COLLECTION_DOCKS = [
+  "images",
+  "files",
+  "artifacts",
+] as const satisfies readonly ThreadDockKind[];
+const RETIRED_DEFAULT_DETAIL_DOCKS = [
+  "changes",
+  "info",
+  "context",
+  "usage",
+] as const satisfies readonly ThreadDockKind[];
+
+/**
+ * Normalized forms of the defaults shipped before collections moved last. Every
+ * whole-document save stored the default explicitly, and normalization placed
+ * the later `vision` dock differently depending on which default was on disk.
+ */
+const RETIRED_DEFAULT_THREAD_DOCK_ORDERS: readonly (readonly ThreadDockKind[])[] = [
+  [
+    "vision",
+    ...RETIRED_DEFAULT_ACTIVITY_DOCKS,
+    ...RETIRED_DEFAULT_COLLECTION_DOCKS,
+    ...RETIRED_DEFAULT_DETAIL_DOCKS,
+  ],
+  [
+    ...RETIRED_DEFAULT_ACTIVITY_DOCKS,
+    "vision",
+    ...RETIRED_DEFAULT_COLLECTION_DOCKS,
+    ...RETIRED_DEFAULT_DETAIL_DOCKS,
+  ],
+  [
+    ...RETIRED_DEFAULT_ACTIVITY_DOCKS,
+    ...RETIRED_DEFAULT_COLLECTION_DOCKS,
+    "vision",
+    ...RETIRED_DEFAULT_DETAIL_DOCKS,
+  ],
+  [
+    ...RETIRED_DEFAULT_ACTIVITY_DOCKS,
+    ...RETIRED_DEFAULT_COLLECTION_DOCKS,
+    ...RETIRED_DEFAULT_DETAIL_DOCKS,
+    "vision",
+  ],
+  // The first default had none of the later docks, so they arrive in current order.
+  [
+    ...RETIRED_DEFAULT_ACTIVITY_DOCKS,
+    "vision",
+    ...RETIRED_DEFAULT_DETAIL_DOCKS,
+    ...RETIRED_DEFAULT_COLLECTION_DOCKS,
+  ],
+];
+
+/**
+ * Normalizes a loaded order and moves an untouched retired default to the
+ * current one. An order the user arranged is kept, even if it matches a retired
+ * default.
+ */
+export function migrateThreadDocksOrder(
+  order: readonly ThreadDockKind[],
+  customized: boolean,
+): ThreadDockKind[] {
+  const normalized = normalizeThreadDocksOrder(order);
+  if (customized) return normalized;
+  const untouched = RETIRED_DEFAULT_THREAD_DOCK_ORDERS.some((retired) =>
+    retired.every((kind, index) => kind === normalized[index]),
+  );
+  return untouched ? [...THREAD_DOCK_KINDS] : normalized;
 }
 
 export function reorderVisibleThreadDocks(
@@ -633,6 +717,11 @@ export const sharedSettingsSchema = z.object({
   threadDocksPlacement: z.enum(["composer", "right"]),
   /** User-defined order for right-panel docks and their composer bubbles. */
   threadDocksOrder: z.array(z.enum(THREAD_DOCK_KINDS)),
+  /**
+   * Whether the user arranged `threadDocksOrder`. Unset in files written before
+   * this field existed; those keep any order that is not a retired default.
+   */
+  threadDocksOrderCustomized: z.boolean(),
   /**
    * Where a browser element-picker selection is delivered for a terminal-native
    * (CLI) thread. "ask" shows a chooser on pick (but a collapsed composer always
@@ -1053,6 +1142,7 @@ export const defaultSharedSettings: SharedSettings = {
   followUpBehavior: "steer",
   threadDocksPlacement: "right",
   threadDocksOrder: [...THREAD_DOCK_KINDS],
+  threadDocksOrderCustomized: false,
   cliPickerTarget: "ask",
   staleThreadUnloadMinutes: 60,
   autoArchiveDoneAfterDays: 3,

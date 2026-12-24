@@ -67,13 +67,13 @@ pub const THREAD_DOCK_KINDS: [&str; 14] = [
     "crossagents",
     "workflows",
     "backgroundTasks",
-    "images",
-    "files",
-    "artifacts",
     "changes",
     "info",
     "context",
     "usage",
+    "images",
+    "files",
+    "artifacts",
 ];
 
 /// Split agent dock kinds omitted on V3/V4 disk serialization when adjacent to `agents`.
@@ -1988,6 +1988,7 @@ fn validate_common_settings(settings: &Map<String, Value>) -> Result<(), Setting
         "colorfulProjectBadges",
         "newsLineEnabled",
         "newsLineActivity",
+        "threadDocksOrderCustomized",
         "autoShowTerminalPanel",
         "computerUseLockedUse",
         "computerUseLockedUseDimDisplay",

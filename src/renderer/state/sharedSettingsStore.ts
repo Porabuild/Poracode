@@ -602,7 +602,7 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
     const current = get().threadDocksOrder;
     if (current.length === next.length && current.every((kind, index) => kind === next[index]))
       return;
-    set({ threadDocksOrder: next });
+    set({ threadDocksOrder: next, threadDocksOrderCustomized: true });
     persistSettings(selectSharedSettings(get()));
   },
   setStaleThreadUnloadMinutes: (staleThreadUnloadMinutes) => {

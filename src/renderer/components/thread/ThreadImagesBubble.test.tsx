@@ -1067,6 +1067,8 @@ describe("ThreadArtifactsBubble, ThreadFilesDock, and ThreadArtifactsDock", () =
       <ThreadArtifactsDock threadId="t-files" artifacts={artifacts.slice(0, 5)} />,
     );
     expect(screen.getByRole("region", { name: "Artifacts" })).toHaveTextContent("5");
+    expect(screen.queryByText("file-5.ts")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Expand Artifacts" }));
     expect(screen.getByText("file-5.ts")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Show/ })).not.toBeInTheDocument();
 

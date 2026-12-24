@@ -451,6 +451,49 @@ describe("ThreadDocksPanel", () => {
     expect(screen.getByText("New background update")).toBeInTheDocument();
   });
 
+  it("opens Artifacts on every bubble request, but not on later visits or other threads", () => {
+    const reference = (id: string) => ({
+      [id]: {
+        id,
+        type: "assistant_message" as const,
+        state: "completed" as const,
+        streams: {},
+        payload: { content: [{ kind: "text" as const, text: "[App.tsx](src/App.tsx)" }] },
+      },
+    });
+    useAppStore.setState({
+      runtimeItemIdsByThread: { "thread-1": ["a"], "thread-2": ["b"] },
+      runtimeItemsByIdByThread: { "thread-1": reference("a"), "thread-2": reference("b") },
+    });
+    usePanelStore.setState({ threadDocksPanelOpen: false, threadDocksFocus: null });
+    const panel = (threadId: string) => (
+      <AppProvider>
+        <ThreadDocksPanel key={threadId} threadId={threadId} />
+      </AppProvider>
+    );
+    const header = () => screen.getByRole("button", { name: "Artifacts" });
+    const { rerender } = render(panel("thread-1"));
+    expect(header()).toHaveAttribute("aria-expanded", "false");
+
+    act(() => usePanelStore.getState().openThreadDocksPanel("artifacts"));
+    expect(header()).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(header());
+    expect(header()).toHaveAttribute("aria-expanded", "false");
+
+    // Coming back through the tab strip keeps the user's choice.
+    act(() => usePanelStore.getState().setRightPanelTab("git"));
+    act(() => usePanelStore.getState().setRightPanelTab("docks"));
+    expect(header()).toHaveAttribute("aria-expanded", "false");
+
+    // The same bubble opens it again even though the scroll target never changed.
+    act(() => usePanelStore.getState().setRightPanelTab("git"));
+    act(() => usePanelStore.getState().openThreadDocksPanel("artifacts"));
+    expect(header()).toHaveAttribute("aria-expanded", "true");
+
+    rerender(panel("thread-2"));
+    expect(header()).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("renders Media (images + videos), Files, and Artifacts as separate sections in persisted order", () => {
     useAppStore.setState({
       runtimeItemIdsByThread: {
@@ -527,7 +570,9 @@ describe("ThreadDocksPanel", () => {
     expect(screen.getByRole("button", { name: "Open image 1 of 1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open video 1 of 1: demo.mp4" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Files" })).toHaveTextContent("report.pdf");
-    expect(screen.getByRole("region", { name: "Artifacts" })).toHaveTextContent("App.tsx");
+    // Deliverables start open; referenced workspace files start collapsed.
+    expect(screen.getByRole("region", { name: "Artifacts" })).not.toHaveTextContent("App.tsx");
+    fireEvent.click(screen.getByRole("button", { name: "Expand Artifacts" }));
     expect(screen.getByRole("button", { name: /report\.pdf/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /App\.tsx/ })).toBeInTheDocument();
 

@@ -182,6 +182,11 @@ interface PanelState {
   threadDocksReturnThreadId: string | null;
   /** Dock section the Docks tab should scroll to on its next open; consumed once. */
   threadDocksFocus: ThreadDockFocus | null;
+  /**
+   * Section a bubble click asked to open, cleared once the panel shows it. Kept
+   * apart from `threadDocksFocus`, which outlives tab and thread switches.
+   */
+  threadDocksOpenRequest: ThreadDockFocus | null;
   browserOverlayOpen: boolean;
   browserOverlayMaximized: boolean;
   browserOverlayDrawerWidth: number;
@@ -240,6 +245,7 @@ interface PanelState {
   openUsagePanel: () => void;
   setThreadDocksPanelOpen: (v: boolean) => void;
   openThreadDocksPanel: (focus?: ThreadDockFocus) => void;
+  clearThreadDocksOpenRequest: () => void;
   returnToThreadDocksPanel: (threadId: string) => void;
   setNotesPanelOpen: (v: boolean) => void;
   openNotesPanel: () => void;
@@ -409,6 +415,7 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
   threadDocksPanelOpen: false,
   threadDocksReturnThreadId: null,
   threadDocksFocus: null,
+  threadDocksOpenRequest: null,
   browserOverlayOpen: false,
   browserOverlayMaximized: false,
   browserOverlayDrawerWidth: clampDrawerWidth(
@@ -685,7 +692,13 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
         ? {}
         : {
             threadDocksPanelOpen: v,
-            ...(v ? {} : { threadDocksFocus: null, threadDocksReturnThreadId: null }),
+            ...(v
+              ? {}
+              : {
+                  threadDocksFocus: null,
+                  threadDocksOpenRequest: null,
+                  threadDocksReturnThreadId: null,
+                }),
           },
     ),
   openThreadDocksPanel: (focus) =>
@@ -693,7 +706,9 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
       threadDocksPanelOpen: true,
       rightPanelTab: "docks" as const,
       threadDocksFocus: focus ?? state.threadDocksFocus,
+      threadDocksOpenRequest: focus ?? null,
     })),
+  clearThreadDocksOpenRequest: () => set({ threadDocksOpenRequest: null }),
   returnToThreadDocksPanel: (threadId) =>
     set({
       subAgentPanelContext: null,
@@ -907,6 +922,7 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
         threadDocksPanelOpen: false,
         threadDocksReturnThreadId: null,
         threadDocksFocus: null,
+        threadDocksOpenRequest: null,
         rightPanelSplit: null,
       };
       const alreadyClosed =

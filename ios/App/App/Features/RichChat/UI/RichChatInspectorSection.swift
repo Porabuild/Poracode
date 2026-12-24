@@ -1,22 +1,50 @@
 import SwiftUI
 
 enum RichChatInspectorSectionID: String, CaseIterable, Codable, Identifiable {
+  // Declaration order is the default order, matching the desktop: live work, its
+  // result, one-line status rows, then the lists that grow with the thread.
   case goal, plan, crew, agents, backgroundTasks
+  case changes, info, context, usage
   case media = "images"
   case files, artifacts
-  case changes, info, context, usage
 
   var id: String { rawValue }
+
+  /// Defaults saved by earlier builds, including the forms produced when a newer
+  /// build appended its new sections to an older saved default.
+  static let retiredDefaultOrders: [[Self]] = {
+    let activity: [Self] = [.goal, .plan, .crew, .agents, .backgroundTasks]
+    let details: [Self] = [.info, .context, .usage]
+    let files: [Self] = [.files, .artifacts]
+    let beforeFiles = activity + [.media] + details
+    let beforeChanges = activity + [.media] + files + details
+    return [
+      beforeFiles,
+      beforeFiles + files,
+      beforeFiles + files + [.changes],
+      beforeChanges,
+      beforeChanges + [.changes],
+      activity + [.media] + files + [.changes] + details,
+    ]
+  }()
 }
 
 /// Version 1 is a new, device-local layout preference. It doesn't change host
 /// settings or the wire contract; a missing value keeps the desktop defaults.
 struct RichChatInspectorPreferences: Codable, Equatable {
   var order: [RichChatInspectorSectionID] = RichChatInspectorSectionID.allCases
-  var collapsed: Set<RichChatInspectorSectionID> = [.info, .context, .usage]
+  /// Whether the user arranged `order`. Absent in layouts saved by earlier builds.
+  private(set) var orderCustomized = false
+  /// Reference sections start closed; live work, changes and deliverables start open.
+  var collapsed = Self.defaultCollapsed
+
+  static let defaultCollapsed: Set<RichChatInspectorSectionID> = [.info, .context, .usage, .artifacts]
+  /// Default saved by builds that did not write `orderCustomized`.
+  private static let retiredDefaultCollapsed: Set<RichChatInspectorSectionID> = [.info, .context, .usage]
 
   private enum CodingKeys: String, CodingKey {
     case order
+    case orderCustomized
     case collapsed
   }
 
@@ -25,14 +53,17 @@ struct RichChatInspectorPreferences: Codable, Equatable {
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let rawOrder = try container.decodeIfPresent([String].self, forKey: .order) ?? []
-    var seen = Set<RichChatInspectorSectionID>()
+    orderCustomized = try container.decodeIfPresent(Bool.self, forKey: .orderCustomized) ?? false
     let validOrder = rawOrder.compactMap(RichChatInspectorSectionID.init(rawValue:))
-    order = (validOrder + RichChatInspectorSectionID.allCases).filter { seen.insert($0).inserted }
+    if orderCustomized || !RichChatInspectorSectionID.retiredDefaultOrders.contains(validOrder) {
+      var seen = Set<RichChatInspectorSectionID>()
+      order = (validOrder + RichChatInspectorSectionID.allCases).filter { seen.insert($0).inserted }
+    }
 
     if let rawCollapsed = try container.decodeIfPresent([String].self, forKey: .collapsed) {
-      collapsed = Set(rawCollapsed.compactMap(RichChatInspectorSectionID.init(rawValue:)))
-    } else {
-      collapsed = [.info, .context, .usage]
+      let saved = Set(rawCollapsed.compactMap(RichChatInspectorSectionID.init(rawValue:)))
+      let untouched = !container.contains(.orderCustomized) && saved == Self.retiredDefaultCollapsed
+      collapsed = untouched ? Self.defaultCollapsed : saved
     }
   }
 
@@ -52,6 +83,7 @@ struct RichChatInspectorPreferences: Codable, Equatable {
       let destination = order.firstIndex(of: target) else { return }
     order.remove(at: from)
     order.insert(source, at: destination)
+    orderCustomized = true
   }
 }
 

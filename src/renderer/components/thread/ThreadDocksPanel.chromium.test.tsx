@@ -303,6 +303,7 @@ describe("ThreadDocksPanel cards", () => {
         const artifactsRegion = screen.getByRole("region", { name: "Artifacts" });
         const mediaRegion = screen.getByRole("region", { name: "Media" });
         expect(within(filesRegion).getByText("summary.pdf")).toBeVisible();
+        fireEvent.click(within(artifactsRegion).getByRole("button", { name: "Expand Artifacts" }));
         expect(within(artifactsRegion).getByText("ThreadDocksPanel.tsx")).toBeVisible();
 
         // Compact/media body padding overrides must apply in CSS without being shadowed.

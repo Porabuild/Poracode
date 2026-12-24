@@ -219,26 +219,12 @@ internal fun RichChatRightPanel(
                             showOpenRequests = false,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        // 2. Crew, Media Gallery (Images + Videos), Files, Artifacts
+                        // 2. Crew
                         RichChatCrewInspectorCard(
                             crew = readOnlyCrew,
                             threadId = threadId,
                         )
-                        RichChatMediaGalleryCard(
-                            images = galleryImages,
-                            videos = galleryVideos,
-                            runtime = runtime,
-                            threadId = threadId,
-                        )
-                        RichChatFilesDockCard(
-                            items = transcriptItems,
-                            threadId = threadId,
-                        )
-                        RichChatArtifactsDockCard(
-                            items = transcriptItems,
-                            threadId = threadId,
-                        )
-                        // 3. Changes block (expanded by default), then bottom metadata cards
+                        // 3. Changes block (expanded by default), then metadata cards
                         //    (default collapsed, exact Desktop order): Thread info -> Context window -> Usage
                         RichChatChangesCard(
                             thread = thread,
@@ -282,6 +268,21 @@ internal fun RichChatRightPanel(
                             agentLabel = agentStatus?.label,
                             projectLocation = projectLocation,
                             expectedConnectionId = chatState.selection?.host?.connectionId?.value,
+                        )
+                        // 4. Collections that grow with the thread stay last: Media, Files, Artifacts
+                        RichChatMediaGalleryCard(
+                            images = galleryImages,
+                            videos = galleryVideos,
+                            runtime = runtime,
+                            threadId = threadId,
+                        )
+                        RichChatFilesDockCard(
+                            items = transcriptItems,
+                            threadId = threadId,
+                        )
+                        RichChatArtifactsDockCard(
+                            items = transcriptItems,
+                            threadId = threadId,
                         )
                     }
                 }

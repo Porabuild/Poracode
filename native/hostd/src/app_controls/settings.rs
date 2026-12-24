@@ -223,6 +223,16 @@ impl SettingsAuthority {
             )));
         }
 
+        // An order set here is the user's choice. Unmarked, clients would read a
+        // retired default as untouched and replace it with the current one.
+        let mut patch_map = patch_map.clone();
+        if patch_map.contains_key("threadDocksOrder") {
+            patch_map
+                .entry("threadDocksOrderCustomized")
+                .or_insert(Value::Bool(true));
+        }
+        let patch = &Value::Object(patch_map.clone());
+
         use crate::settings_authority::{CompatSettingsWriteError, write_compat_settings_patch};
         let mut retries = 3;
         loop {
