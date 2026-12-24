@@ -40,6 +40,25 @@
   border-radius: var(--poracode-modal-radius);
 }
 
+/* Dialog close buttons read as the app's other ghost icon buttons rather than
+   HeroUI's filled circle. mobileModals.css sizes them for touch. */
+:is(.modal__close-trigger, .alert-dialog__close-trigger):not(.sr-only) {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--radius-3xl);
+  background-color: transparent;
+}
+
+@media (hover: hover) {
+  :is(.modal__close-trigger, .alert-dialog__close-trigger):not(.sr-only):is(
+      :hover,
+      [data-hovered="true"]
+    ) {
+    background-color: var(--row-hover);
+    color: var(--foreground);
+  }
+}
+
 /* Icon + title on the same row for every Modal/AlertDialog header that leads
    with an icon. HeroUI stacks the header as `flex flex-col`, which drops the
    icon above the heading. Switch headers that contain an icon to a two-column

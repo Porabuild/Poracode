@@ -2862,8 +2862,23 @@ mod cli_usage_tests {
 }
 
 pub fn collect_fx(ctx: &CollectorContext) -> Value {
+    collect_fx_on(ctx, cfg!(windows))
+}
+
+/// `fx usage` has no Windows build, so Windows reports "unsupported" without
+/// spawning anything; a missing binary elsewhere means the app is not installed.
+fn collect_fx_on(ctx: &CollectorContext, windows: bool) -> Value {
+    if windows {
+        return simple_snapshot(&ctx.provider_id, "unsupported", ctx.now_ms, None, None);
+    }
     let Some(bin) = ctx.resolve_cli("fx") else {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+        return simple_snapshot(
+            &ctx.provider_id,
+            "app-not-running",
+            ctx.now_ms,
+            Some("fx is not installed"),
+            None,
+        );
     };
     let args = vec![
         "usage".to_owned(),
@@ -3445,5 +3460,31 @@ mod region_override_tests {
         ctx.env_overrides
             .insert("QODER_ENDPOINT".into(), "http://plain.test".into());
         assert_eq!(qoder_token_endpoint(&ctx), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod fx_state_tests {
+    use super::super::test_server::context;
+    use super::*;
+
+    #[test]
+    fn windows_reports_unsupported_without_looking_for_fx() {
+        let home = tempfile::tempdir().expect("home");
+        let ctx = context("fx", home.path());
+        let snapshot = collect_fx_on(&ctx, true);
+        assert_eq!(snapshot["status"], "unsupported");
+    }
+
+    #[test]
+    fn missing_binary_reports_app_not_running() {
+        let home = tempfile::tempdir().expect("home");
+        let mut ctx = context("fx", home.path());
+        ctx.env_overrides
+            .insert("PATH".into(), home.path().to_string_lossy().into_owned());
+        let snapshot = collect_fx_on(&ctx, false);
+        assert_eq!(snapshot["status"], "app-not-running");
+        assert_eq!(snapshot["error"], "fx is not installed");
     }
 }

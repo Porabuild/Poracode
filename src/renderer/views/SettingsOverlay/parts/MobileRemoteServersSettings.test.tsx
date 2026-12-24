@@ -318,6 +318,39 @@ describe("MobileRemoteServersSettings", () => {
     });
   });
 
+  it("searches the listed folders in the mobile folder picker", async () => {
+    state.browseHostDirectory.mockResolvedValue({
+      path: "/home/dev",
+      parentPath: "/home",
+      homePath: "/home/dev",
+      entries: ["api", "website"].map((name) => ({
+        name,
+        path: `/home/dev/${name}`,
+        type: "directory",
+      })),
+      truncated: false,
+    });
+    state.servers = [sampleServer];
+    state.runtime = { "desk-1": { status: "online" } };
+
+    render(<MobileRemoteServersSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "amd-pc-12-25" }));
+    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add a project" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add an existing folder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Folder path on the server" }));
+
+    await waitFor(() => expect(state.browseHostDirectory).toHaveBeenCalledWith("desk-1", ""));
+    await screen.findByRole("button", { name: "website" });
+    const search = screen.getByRole("searchbox", { name: "Search this folder" });
+
+    fireEvent.change(search, { target: { value: "API" } });
+    expect(screen.getByRole("button", { name: "api" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "website" })).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "zzz" } });
+    expect(screen.getByText("No matches.")).toBeInTheDocument();
+  });
+
   it("retries the initial host folder listing after a transient failure", async () => {
     state.servers = [sampleServer];
     state.runtime = { "desk-1": { status: "online" } };

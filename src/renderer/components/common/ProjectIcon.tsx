@@ -173,7 +173,7 @@ export function useProjectIconNode(
   if (!imageUrl || imageFailed) return null;
   return (
     <span
-      className={`${className ?? "size-4"} relative inline-flex shrink-0 items-center justify-center overflow-hidden ${roundedClassName ?? "rounded-[4px]"} bg-[var(--content-surface-fill)] shadow-[inset_0_0_0_0.5px_var(--hairline-strong)]`}
+      className={`${className ?? "size-4"} relative inline-flex shrink-0 items-center justify-center overflow-hidden ${roundedClassName ?? "rounded-[4px]"} bg-[var(--content-surface-fill)]`}
       aria-hidden="true"
     >
       <img

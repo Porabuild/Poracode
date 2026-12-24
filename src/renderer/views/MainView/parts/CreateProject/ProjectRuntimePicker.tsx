@@ -38,8 +38,12 @@ export function ProjectRuntimePicker(props: {
         <Trans>Runtime</Trans>
       </Label>
       <Dropdown>
-        <Button aria-label={t`Runtime`} variant="tertiary" className="justify-between">
-          <span className="flex items-center gap-2">
+        <Button
+          aria-label={t`Runtime`}
+          variant="tertiary"
+          className="form-field w-full justify-between font-normal"
+        >
+          <span className="flex min-w-0 items-center gap-2">
             {machineKey ? (
               <RemoteServerIcon status={machineStatus ?? "offline"} />
             ) : props.runtimeKey === "native" ? (
@@ -47,7 +51,7 @@ export function ProjectRuntimePicker(props: {
             ) : (
               <TuxIcon className="size-4 text-muted" />
             )}
-            {label}
+            <span className="truncate">{label}</span>
           </span>
           <ChevronDown className="size-3.5 text-muted/60" />
         </Button>
