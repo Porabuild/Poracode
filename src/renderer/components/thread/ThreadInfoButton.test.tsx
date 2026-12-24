@@ -356,8 +356,9 @@ describe("ThreadInfoButton", () => {
     fireEvent.click(screen.getByRole("button", { name: /Queued PR one/ }));
     expect(usePanelStore.getState().prReviewContext).toEqual({
       projectId: "project-1",
-      worktreePath: "C:/repo/worktree",
       prNumber: 101,
+      prKey: "__review:project-1#101",
+      skipLocalSync: true,
     });
   });
 });

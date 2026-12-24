@@ -36,8 +36,8 @@ msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Porac
 msgstr "\"{name}\" lớn hơn 20 MB, kích thước tối đa máy chủ này chấp nhận. Hãy cập nhật Poracode trên máy chủ để gửi tệp lớn hơn."
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "(Draft)"
-msgstr "(Bản nháp)"
+#~ msgid "(Draft)"
+#~ msgstr "(Bản nháp)"
 
 #: src/renderer/components/thread/CompactThreadWorkspaceBar.tsx
 msgid "(no branch)"
@@ -1739,7 +1739,7 @@ msgid "Add to Home Screen"
 msgstr "Thêm vào màn hình chính"
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
@@ -3299,8 +3299,8 @@ msgstr "Không thể dùng lựa chọn mô hình này trong giao diện này"
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
-#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrEditSheet.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
@@ -4280,7 +4280,7 @@ msgstr "Đóng cổng"
 msgid "Close port {0}?"
 msgstr "Đóng cổng {0}?"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 msgid "Close PR"
 msgstr "Đóng PR"
 
@@ -4652,11 +4652,11 @@ msgstr "Hãy commit ít nhất một lần trước khi chuyển luồng này."
 msgid "Commit failed: {detail}"
 msgstr "Commit không thành công: {detail}"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Commit message"
 msgstr "Thông báo commit"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Commit message (Ctrl+Enter)"
 msgstr "Thông báo cam kết (Ctrl+Enter)"
 
@@ -4666,7 +4666,7 @@ msgstr "Thông báo cam kết (Ctrl+Enter)"
 msgid "Commit Message Generation"
 msgstr "Tạo thông báo commit"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Commit options"
 msgstr "Tùy chọn cam kết"
 
@@ -4869,6 +4869,7 @@ msgstr "Xác nhận trước khi xóa luồng"
 
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog.tsx
 msgid "Confirm merge"
 msgstr "Xác nhận hợp nhất"
 
@@ -5385,6 +5386,7 @@ msgstr "Không thể hoàn tất việc hợp nhất"
 msgid "Could not confirm that the Auto Fix thread \"{id}\" was stopped. Poracode keeps it recorded and will retry stopping it."
 msgstr "Không thể xác nhận luồng Tự động sửa \"{id}\" đã dừng. Poracode vẫn giữ bản ghi và sẽ thử dừng lại lần nữa."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
 msgid "Could not copy to the clipboard."
 msgstr "Không thể sao chép vào bộ nhớ tạm."
@@ -5418,6 +5420,14 @@ msgstr "Không thể liên kết pull request."
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests for {0}."
 msgstr "Không thể tải pull request cho {0}."
+
+#: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
+msgid "Could not load pull requests."
+msgstr "Không thể tải pull request."
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
+msgid "Could not load the workflow inputs."
+msgstr "Không thể tải các đầu vào của workflow."
 
 #: src/renderer/components/providers/HostUsageView.tsx
 msgid "Could not load usage. Check the host connection and permissions, then try again."
@@ -5687,7 +5697,6 @@ msgid "Create one from a template, then pick it under Poracode in the model pick
 msgstr "Tạo một nhóm từ mẫu, sau đó chọn nó trong Poracode ở trình chọn mô hình."
 
 #: src/renderer/components/plugins/pluginCopy.ts
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
@@ -7673,7 +7682,7 @@ msgstr "Ước tính và chi phí do nhà cung cấp báo cáo là các góc nh�
 msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
 msgstr "Ước tính dùng giá niêm yết USD đã lưu kèm ngày cho ID mô hình chính xác ở tốc độ API tiêu chuẩn. Không bao gồm thuê bao, chiết khấu thỏa thuận, phụ phí tốc độ, công cụ và thuế. Giá không bao giờ áp dụng cho ngày trước bản giá được xác minh đầu tiên."
 
-#. placeholder {0}: formatEta(mergeQueue.estimatedTimeToMerge)
+#. placeholder {0}: formatEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "ETA {0}"
 msgstr "ETA {0}"
@@ -8702,6 +8711,11 @@ msgstr "Tần suất"
 msgid "Friday at 4:00 PM"
 msgstr "Thứ Sáu lúc 4:00 CH"
 
+#. Before the base branch of a new worktree
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "from"
+msgstr "từ"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 msgid "From"
 msgstr "Nguồn"
@@ -8806,7 +8820,7 @@ msgstr "Gemini chạy hồ sơ này với GEMINI_CLI_HOME trỏ tới thư mục
 msgid "General"
 msgstr "chung"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Generate commit message"
 msgstr "Tạo thông điệp commit"
 
@@ -10630,6 +10644,7 @@ msgstr "Liên kết"
 msgid "Link as the same project"
 msgstr "Liên kết là cùng một dự án"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
 msgid "Link copied"
 msgstr "Đã sao chép liên kết"
@@ -10640,6 +10655,7 @@ msgstr "Liên kết trên GitHub"
 
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
 msgid "Link PR…"
 msgstr "Liên kết PR…"
@@ -10864,6 +10880,7 @@ msgstr "Đang tải bản xem trước…"
 msgid "Loading previous runs"
 msgstr "Đang tải các lần chạy trước"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Loading pull requests"
 msgstr "Đang tải pull request"
@@ -11099,11 +11116,11 @@ msgstr "Công nhân song song chi phí thấp: mỗi lần đảm nhận một l
 msgid "Lower brightness on supported displays while the cover is visible, then restore the previous brightness when the Mac locks again."
 msgstr "Giảm độ sáng trên các màn hình được hỗ trợ khi màn che hiển thị, rồi khôi phục độ sáng trước đó khi máy Mac khóa lại."
 
-#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/prStackMessages.ts
 msgid "Lower layers include a closed PR."
 msgstr "Các lớp dưới bao gồm một PR đã đóng."
 
-#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/prStackMessages.ts
 msgid "Lower layers include a draft PR."
 msgstr "Các lớp dưới bao gồm một PR nháp."
 
@@ -11579,9 +11596,18 @@ msgstr "Cài đặt bộ nhớ"
 msgid "Merge"
 msgstr "Hợp nhất"
 
+#. placeholder {0}: mergeScope.layers.length
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+msgid "Merge {0} PRs"
+msgstr "Hợp nhất {0} PR"
+
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Merge {crownedLabel}'s changes into {mergeTarget}?"
 msgstr "Hợp nhất các thay đổi của {crownedLabel} vào {mergeTarget}?"
+
+#: src/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog.tsx
+msgid "Merge {layerCount} pull requests?"
+msgstr "Hợp nhất {layerCount} pull request?"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Merge & Remove"
@@ -11626,7 +11652,6 @@ msgstr "Đang hợp nhất"
 msgid "Merge Locally & Remove Worktree"
 msgstr "Hợp nhất cục bộ và xóa Worktree"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
@@ -11634,21 +11659,14 @@ msgstr "Hợp nhất cục bộ và xóa Worktree"
 msgid "Merge method"
 msgstr "Phương pháp hợp nhất"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "Merge options"
-msgstr "Tùy chọn hợp nhất"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Merge PR: Commit"
 msgstr "Hợp nhất PR: Cam kết"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Merge PR: Rebase"
 msgstr "Hợp nhất PR: Rebase"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Merge PR: Squash"
 msgstr "Hợp nhất PR: Squash"
@@ -11982,7 +12000,12 @@ msgstr "Thêm hành động cho ứng viên {0} ({label})"
 msgid "More approval options"
 msgstr "Tùy chọn phê duyệt khác"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+msgid "More branch options"
+msgstr "Nhiều tùy chọn nhánh hơn"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "More commit options"
 msgstr "Nhiều tùy chọn cam kết hơn"
 
@@ -11990,7 +12013,7 @@ msgstr "Nhiều tùy chọn cam kết hơn"
 msgid "More people match. Refine your search."
 msgstr "Còn nhiều người khớp. Hãy thu hẹp tìm kiếm của bạn."
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrActions.tsx
 msgid "More PR actions"
 msgstr "Thêm thao tác PR"
 
@@ -12016,7 +12039,8 @@ msgstr "Thêm tùy chọn lịch"
 msgid "More sign-in methods"
 msgstr "Thêm phương thức đăng nhập"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "More sync options"
 msgstr "Nhiều tùy chọn đồng bộ hơn"
 
@@ -13021,9 +13045,17 @@ msgstr "Chưa có nhà cung cấp nào được kết nối."
 msgid "No providers found"
 msgstr "Không tìm thấy nhà cung cấp nào"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+msgid "No pull request"
+msgstr "Không có pull request"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "No pull requests found."
 msgstr "Không tìm thấy pull request."
+
+#: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
+msgid "No reachable projects in this workspace."
+msgstr "Không có dự án nào truy cập được trong không gian làm việc này."
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "No remote configured. Add a remote to enable push and pull."
@@ -14891,7 +14923,7 @@ msgstr "PR #{prNumber}"
 msgid "PR #{prNumber}: {reviewTitle}"
 msgstr "PR #{prNumber}: {reviewTitle}"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrActions.tsx
 msgid "PR actions"
 msgstr "hoạt động PR"
 
@@ -15431,7 +15463,7 @@ msgstr "Đăng worktree hiện tại kèm mô tả PR đầy đủ và ảnh ch�
 msgid "Pull"
 msgstr "Pull"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull ({behind})"
 msgstr "Kéo ({behind})"
@@ -15448,26 +15480,29 @@ msgstr "Pull không hoàn tất. Các thay đổi cục bộ của bạn vẫn n
 msgid "Pull failed: {detail}"
 msgstr "Pull không thành công: {detail}"
 
+#. placeholder {0}: pullSource.branch
+#. placeholder {1}: pullSource.ahead
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+msgid "Pull from {0} ({1})"
+msgstr "Pull từ {0} ({1})"
+
 #. placeholder {0}: activeDialog.sourceBranch
 #: src/renderer/views/MainView/parts/PullFromSourceDialog.tsx
 msgid "Pull from {0}?"
 msgstr "Pull từ {0}?"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
-msgid "Pull from {sourceBranch} ({sourceAhead})"
-msgstr "Pull từ {sourceBranch} ({sourceAhead})"
 
 #. placeholder {0}: vis.sourceAhead
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull from Source ({0})"
 msgstr "Kéo từ Nguồn ({0})"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Pull Rebase ({behind})"
 msgstr "Kéo Rebase ({behind})"
 
 #: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Pull request"
 msgstr "Pull request"
 
@@ -15499,6 +15534,7 @@ msgstr "Chi tiết pull request"
 
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
 msgstr "Tùy chọn pull request"
 
@@ -15523,17 +15559,19 @@ msgstr "Pull request"
 msgid "Pulling…"
 msgstr "Đang pull…"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push"
 msgstr "Push"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "Đẩy ({ahead})"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "Push & Tạo PR"
 
@@ -15582,7 +15620,6 @@ msgstr "Mục hàng đợi đã bị khóa khi đang hợp nhất."
 msgid "Queue message"
 msgstr "Xếp tin nhắn vào hàng đợi"
 
-#: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
@@ -15763,7 +15800,7 @@ msgstr "Sẵn sàng để đọc chính tả."
 msgid "Ready for review"
 msgstr "Sẵn sàng để đánh giá"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 msgid "Ready for Review"
 msgstr "Sẵn sàng để xem xét"
 
@@ -15972,7 +16009,7 @@ msgstr "Làm mới lượt chạy"
 msgid "Refresh skills"
 msgstr "Làm mới skill"
 
-#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/prStackMessages.ts
 msgid "Refresh to load head commits before merging the stack."
 msgstr "Làm mới để tải commit head trước khi hợp nhất ngăn xếp."
 
@@ -16110,6 +16147,7 @@ msgstr "URL từ xa"
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -16212,7 +16250,7 @@ msgid "Remove from group"
 msgstr "Xóa khỏi nhóm"
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
@@ -16324,6 +16362,7 @@ msgid "Remove this plugin and its service accounts from Poracode?"
 msgstr "Xóa plugin này và các tài khoản dịch vụ của plugin khỏi Poracode?"
 
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Remove worktree?"
 msgstr "Xóa worktree?"
 
@@ -16740,14 +16779,20 @@ msgstr "Trả lời yêu cầu của tác nhân"
 msgid "Responsive"
 msgstr "Đáp ứng"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
 msgid "Restack"
 msgstr "Xếp lại"
 
-#. placeholder {0}: restackPins.length
-#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
-msgid "Restack {0} pull requests?"
-msgstr "Xếp lại {0} pull request?"
+#. placeholder {0}: pins.length
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+msgid "Restack {0} PRs"
+msgstr "Xếp lại {0} PR"
+
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
+msgid "Restack {layerCount} pull requests?"
+msgstr "Xếp lại {layerCount} pull request?"
 
 #. placeholder {0}: result.updatedCount
 #: src/renderer/hooks/usePrWriteActions.ts
@@ -19255,6 +19300,10 @@ msgstr "Ngăn xếp {0}/{1}"
 msgid "Stack {position}/{size}"
 msgstr "Ngăn xếp {position}/{size}"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+msgid "Stack {stackPosition}/{stackSize}"
+msgstr "Ngăn xếp {stackPosition}/{stackSize}"
+
 #. placeholder {0}: stack.number
 #: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
 msgid "Stack #{0}"
@@ -19277,6 +19326,7 @@ msgstr "Hợp nhất ngăn xếp tạm dừng: #{0} đang trong hàng đợi h�
 msgid "Stack merge queued."
 msgstr "Đã đưa hợp nhất ngăn xếp vào hàng đợi."
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStackLayers.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
 msgid "Stacked pull requests"
 msgstr "Pull request xếp chồng"
@@ -19456,7 +19506,7 @@ msgstr "Quá trình khởi động mất nhiều thời gian hơn dự kiến"
 msgid "Stash & Pull"
 msgstr "Cất & Kéo"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Stashed changes pending"
 msgstr "Thay đổi trong stash đang chờ"
 
@@ -19882,14 +19932,15 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "Chuyển đổi sẽ bắt đầu một luồng mới với cùng tiêu đề, vì cuộc trò chuyện chỉ có thể tiếp tục tại chỗ giữa hai nhà cung cấp chat."
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Sync"
 msgstr "Đồng bộ hóa"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Sync (Rebase)"
 msgstr "Đồng bộ hóa (Rebase)"
 
@@ -19910,7 +19961,8 @@ msgstr "Đồng bộ hóa không thành công: {detail}"
 msgid "Sync now"
 msgstr "Đồng bộ ngay"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Sync options"
 msgstr "Tùy chọn đồng bộ hóa"
 
@@ -19918,6 +19970,10 @@ msgstr "Tùy chọn đồng bộ hóa"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Sync right panel to active thread"
 msgstr "Đồng bộ bảng phải với luồng đang hoạt động"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+msgid "Synced"
+msgstr "Đã đồng bộ"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Synced with {count} hosts; memories updated."
@@ -21313,6 +21369,10 @@ msgstr "Máy chủ từ xa của dự án này đang ngoại tuyến. Hãy kết
 msgid "This provider configuration has no detected runtime on the selected machine."
 msgstr "Chưa phát hiện môi trường thực thi cho cấu hình nhà cung cấp này trên máy đã chọn."
 
+#: src/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog.tsx
+msgid "This pull request and every open layer below it are merged. This cannot be undone here."
+msgstr "Pull request này và mọi lớp đang mở bên dưới sẽ được hợp nhất. Không thể hoàn tác tại đây."
+
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "This pull request could not be loaded."
 msgstr "Không thể tải pull request này."
@@ -21338,7 +21398,7 @@ msgstr "Tin nhắn tiếp theo trong hàng đợi này đã thay đổi. Hãy m�
 msgid "This queued follow-up is already being sent."
 msgstr "Tin nhắn tiếp theo trong hàng đợi này đang được gửi."
 
-#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
 msgid "This rebases each open layer onto its updated parent in an isolated workspace and pushes with lease."
 msgstr "Thực hiện rebase từng lớp đang mở lên nhánh cha đã cập nhật trong không gian làm việc cô lập và push kèm lease."
 
@@ -21363,14 +21423,14 @@ msgstr "Thao tác này sẽ xóa mật khẩu đã lưu cho <0>{0}</0> khỏi Po
 msgid "This removes the schedule and all its saved run results."
 msgstr "Thao tác này xóa lịch và tất cả kết quả chạy đã lưu của lịch."
 
-#. placeholder {0}: pendingDelete.branch.name
-#. placeholder {1}: pendingDelete.threadCount
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#. placeholder {0}: props.branchName
+#. placeholder {1}: props.threadCount
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
 msgid "This removes the worktree on \"{0}\" and closes {1, plural, one {# linked thread} other {# linked threads}}, then deletes the branch."
 msgstr "Thao tác này sẽ xóa cây làm việc trên \"{0}\" và đóng {1, plural, one {# luồng được liên kết} other {# luồng được liên kết}}, sau đó xóa nhánh."
 
-#. placeholder {0}: pendingDelete.branch.name
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#. placeholder {0}: props.branchName
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
 msgid "This removes the worktree on \"{0}\", then deletes the branch."
 msgstr "Thao tác này sẽ xóa cây làm việc trên \"{0}\", sau đó xóa nhánh."
 
@@ -21532,6 +21592,7 @@ msgstr "Thao tác này sẽ xóa vĩnh viễn luồng và loại bỏ cây làm 
 msgid "This will permanently delete the thread."
 msgstr "Thao tác này sẽ xóa vĩnh viễn luồng."
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "This workflow cannot be started manually."
 msgstr "Không thể khởi động workflow này theo cách thủ công."
@@ -22673,7 +22734,7 @@ msgstr "Cập nhật Antigravity lên {minVersion} trở lên để sử dụng 
 msgid "Update available"
 msgstr "Đã có bản cập nhật"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"
 msgstr "Cập nhật nhánh"
@@ -22698,10 +22759,6 @@ msgstr "Cập nhật Grok Build SDK trong {environment}"
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 msgid "Update Grok Build SDK to v{availableVersion}"
 msgstr "Cập nhật Grok Build SDK lên v{availableVersion}"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "Update method"
-msgstr "Phương thức cập nhật"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 msgid "Update plugin"
@@ -22775,11 +22832,7 @@ msgstr "Cập nhật lên {updateLabel} cho {0}"
 msgid "Update to v{0}"
 msgstr "Cập nhật lên v{0}"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "Update with merge commit"
-msgstr "Cập nhật bằng commit hợp nhất (merge commit)"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 msgid "Update with rebase"
 msgstr "Cập nhật với rebase"
 
@@ -24028,7 +24081,7 @@ msgstr "Nhánh cục bộ {branch} của bạn không ở head của pull reques
 msgid "Your local branch {branch} is not at this pull request's head, so nothing was changed. Update it with a fast-forward only, or rename it to keep its commits, then try again."
 msgstr "Nhánh cục bộ {branch} của bạn không ở head của pull request này, nên không có gì bị thay đổi. Hãy cập nhật nhánh chỉ bằng tua nhanh, hoặc đổi tên để giữ các commit, rồi thử lại."
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Your local changes are stashed and will be re-applied when you commit or abort this merge."
 msgstr "Các thay đổi cục bộ của bạn đang được lưu trong stash và sẽ được áp dụng lại khi bạn commit hoặc hủy hợp nhất này."
 

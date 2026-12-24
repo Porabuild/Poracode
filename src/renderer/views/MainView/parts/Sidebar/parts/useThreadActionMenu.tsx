@@ -30,7 +30,6 @@ import { canChangeThreadGroup, dissolveGroupMembership } from "@/shared/threadGr
 import { isHomeProject } from "@/shared/homeScope";
 import { useAppStore } from "@/renderer/state/appStore";
 import { entityHost } from "@/renderer/state/entityHost";
-import { readBridge } from "@/renderer/bridge";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
 import { applyWorkspaceMenuChoice } from "@/renderer/components/workspace/workspaceMenuKeys";
 import { useWorkspaceMenuItems } from "@/renderer/components/workspace/workspaceMenuItems";
@@ -76,6 +75,7 @@ import {
   dispatchThreadGroupIntents,
   dispatchManagedRootThreadWorkspace,
 } from "@/renderer/state/managedRootCatalog/rootCatalogIntents";
+import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 
 /**
  * Where a thread menu is rendered. Sidebar rows and the header share every
@@ -447,7 +447,7 @@ export function useThreadActionMenu(props: {
       gitMergeAndRemove(thread.projectId, thread.worktreePath);
     if (key === "open-pr" && thread.worktreePath) {
       const pr = useGitStore.getState().prData[thread.worktreePath];
-      if (pr?.url) void readBridge().openExternal(pr.url);
+      if (pr?.url) openExternalWithFeedback(pr.url);
     }
     if (key === "create-pr") openGitReview(thread.projectId, thread.worktreePath, thread.id);
     if (key === "open-experiment" && experiment)

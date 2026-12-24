@@ -17,6 +17,8 @@ export function useSourceBranchData(params: {
   /** When set (e.g. PR base), overrides the inferred source branch. */
   preferredSourceBranch?: string | undefined;
   refreshKey: number;
+  /** Checked-out commit; a new one refreshes the ahead counts in place. */
+  headSha: string | undefined;
 }) {
   const { t } = useLingui();
   const {
@@ -27,6 +29,7 @@ export function useSourceBranchData(params: {
     ghAvailable,
     preferredSourceBranch,
     refreshKey,
+    headSha,
   } = params;
 
   const projectLocationKind = project.location.kind;
@@ -39,11 +42,12 @@ export function useSourceBranchData(params: {
   const [sourceBranches, setSourceBranches] = useState<readonly GitBranchInfo[] | null>(null);
   const [sourceBranchesRetryKey, setSourceBranchesRetryKey] = useState(0);
 
-  // Every input that must restart the branch lookup, folded into one key so
-  // the effect consumes the trigger-only values (refreshKey,
-  // sourceBranchesRetryKey) instead of listing them as extra dependencies.
-  const sourceBranchesKey = `${effectiveBranch ?? ""}\0${effectivePrKey ?? ""}\0${supportsReviews ? "1" : "0"}\0${ghAvailable ? "1" : "0"}\0${preferredSourceBranch ?? ""}\0${projectLocationKind}\0${projectLocationPath}\0${projectLocationDistro ?? ""}\0${projectLocationUncPath ?? ""}\0${projectRemoteServerId ?? ""}\0${refreshKey}\0${sourceBranchesRetryKey}`;
-  const activeSourceBranchesKeyRef = useRef(sourceBranchesKey);
+  // What the branch lookup is about, folded into one key; a change starts it over.
+  const sourceBranchesKey = `${effectiveBranch ?? ""}\0${effectivePrKey ?? ""}\0${supportsReviews ? "1" : "0"}\0${ghAvailable ? "1" : "0"}\0${preferredSourceBranch ?? ""}\0${projectLocationKind}\0${projectLocationPath}\0${projectLocationDistro ?? ""}\0${projectLocationUncPath ?? ""}\0${projectRemoteServerId ?? ""}`;
+  // A refresh, a retry or a new commit asks again about the same branch. It refetches
+  // without the reset below, so the panel's next step does not flicker away.
+  const requestKey = `${sourceBranchesKey}\0${refreshKey}\0${sourceBranchesRetryKey}\0${headSha ?? ""}`;
+  const activeRequestKeyRef = useRef(requestKey);
   // Reset-on-request-change during render (mirrors the synchronous resets the
   // effect used to do on entry). Starts as null so the mount pass applies it
   // too — the old effect ran on mount and set the same values.
@@ -60,12 +64,12 @@ export function useSourceBranchData(params: {
   }
 
   useEffect(() => {
-    activeSourceBranchesKeyRef.current = sourceBranchesKey;
+    activeRequestKeyRef.current = requestKey;
     if (!effectiveBranch || !effectivePrKey) {
       return;
     }
     let isActive = true;
-    const capturedKey = sourceBranchesKey;
+    const capturedKey = requestKey;
     const sourceProjectLocation: ProjectLocation =
       projectLocationKind === "wsl"
         ? {
@@ -116,7 +120,7 @@ export function useSourceBranchData(params: {
       })
       .then(async (result) => {
         const branches = await sourceBranchesRequest;
-        if (!isActive || activeSourceBranchesKeyRef.current !== capturedKey) return;
+        if (!isActive || activeRequestKeyRef.current !== capturedKey) return;
         setSourceBranches(branches);
         useGitStore.getState().setWorktreeSourceInfo(effectivePrKey, {
           sourceBranch: result.sourceBranch,
@@ -125,7 +129,7 @@ export function useSourceBranchData(params: {
         });
       })
       .catch(() => {
-        if (!isActive || activeSourceBranchesKeyRef.current !== capturedKey) return;
+        if (!isActive || activeRequestKeyRef.current !== capturedKey) return;
         setSourceBranches(null);
         useGitStore.getState().setWorktreeSourceInfo(effectivePrKey, {
           sourceBranch: null,
@@ -134,7 +138,7 @@ export function useSourceBranchData(params: {
         });
       })
       .finally(() => {
-        if (isActive && activeSourceBranchesKeyRef.current === capturedKey) {
+        if (isActive && activeRequestKeyRef.current === capturedKey) {
           setSourceBranchLoading(false);
         }
       });
@@ -152,7 +156,7 @@ export function useSourceBranchData(params: {
     projectLocationPath,
     projectRemoteServerId,
     projectLocationUncPath,
-    sourceBranchesKey,
+    requestKey,
     t,
   ]);
 

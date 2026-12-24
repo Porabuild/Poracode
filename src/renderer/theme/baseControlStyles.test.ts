@@ -216,6 +216,18 @@ describe("base control styles", () => {
     );
   });
 
+  it("keeps the compact Git status rows and next-step button clear of floating chrome", () => {
+    expect(ruleFor("html[data-compact-layout] .m-git-review-column")).toContain(
+      "padding-top: calc(var(--m-page-header-safe-zone) + 0.25rem)",
+    );
+    expect(ruleFor("html[data-compact-layout] .m-mobile-workspace .m-git-review-column")).toContain(
+      "padding-bottom: var(--m-floating-dock-clearance)",
+    );
+    expect(ruleFor("html[data-visual-keyboard-open] .m-git-stack-layers")).toContain(
+      "display: none",
+    );
+  });
+
   it("vertically centers compact headers and keeps compact page chrome translucent", () => {
     const mobileHeader = ruleFor("html[data-compact-layout] .poracode-mobile-header");
     expect(mobileHeader).toContain("align-items: center");

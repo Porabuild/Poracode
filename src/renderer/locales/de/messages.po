@@ -36,8 +36,8 @@ msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Porac
 msgstr "„{name}“ ist größer als 20 MB, das Maximum, das dieser Host annimmt. Aktualisiere Poracode auf dem Host, um größere Dateien zu senden."
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "(Draft)"
-msgstr "(Entwurf)"
+#~ msgid "(Draft)"
+#~ msgstr "(Entwurf)"
 
 #: src/renderer/components/thread/CompactThreadWorkspaceBar.tsx
 msgid "(no branch)"
@@ -1739,7 +1739,7 @@ msgid "Add to Home Screen"
 msgstr "Zum Home-Bildschirm hinzufügen"
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
@@ -3299,8 +3299,8 @@ msgstr "Diese Modellauswahl kann in dieser Oberfläche nicht verwendet werden"
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
-#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrEditSheet.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
@@ -4280,7 +4280,7 @@ msgstr "Port schließen"
 msgid "Close port {0}?"
 msgstr "Port {0} schließen?"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 msgid "Close PR"
 msgstr "PR schließen"
 
@@ -4652,11 +4652,11 @@ msgstr "Committe mindestens einmal, bevor du diesen Thread verschiebst."
 msgid "Commit failed: {detail}"
 msgstr "Commit fehlgeschlagen: {detail}"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Commit message"
 msgstr "Commit-Nachricht"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Commit message (Ctrl+Enter)"
 msgstr "Commit-Nachricht (Strg+Enter)"
 
@@ -4666,7 +4666,7 @@ msgstr "Commit-Nachricht (Strg+Enter)"
 msgid "Commit Message Generation"
 msgstr "Commit-Nachrichtengenerierung"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Commit options"
 msgstr "Commit-Optionen"
 
@@ -4869,6 +4869,7 @@ msgstr "Vor dem Löschen von Threads bestätigen"
 
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog.tsx
 msgid "Confirm merge"
 msgstr "Merge bestätigen"
 
@@ -5385,6 +5386,7 @@ msgstr "Die Zusammenführung konnte nicht abgeschlossen werden"
 msgid "Could not confirm that the Auto Fix thread \"{id}\" was stopped. Poracode keeps it recorded and will retry stopping it."
 msgstr "Konnte nicht bestätigen, dass der Auto-Fix-Thread „{id}“ gestoppt wurde. Poracode behält ihn bei und versucht erneut, ihn zu stoppen."
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
 msgid "Could not copy to the clipboard."
 msgstr "Das Kopieren in die Zwischenablage ist fehlgeschlagen."
@@ -5418,6 +5420,14 @@ msgstr "Pull Request konnte nicht verknüpft werden."
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Could not load pull requests for {0}."
 msgstr "Pull Requests für {0} konnten nicht geladen werden."
+
+#: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
+msgid "Could not load pull requests."
+msgstr "Pull Requests konnten nicht geladen werden."
+
+#: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
+msgid "Could not load the workflow inputs."
+msgstr "Die Workflow-Eingaben konnten nicht geladen werden."
 
 #: src/renderer/components/providers/HostUsageView.tsx
 msgid "Could not load usage. Check the host connection and permissions, then try again."
@@ -5687,7 +5697,6 @@ msgid "Create one from a template, then pick it under Poracode in the model pick
 msgstr "Erstelle eine Crew aus einer Vorlage und wähle sie dann unter Poracode in der Modellauswahl aus."
 
 #: src/renderer/components/plugins/pluginCopy.ts
-#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
@@ -7673,7 +7682,7 @@ msgstr "Schätzungen und vom Anbieter gemeldete Kosten sind getrennte Ansichten 
 msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
 msgstr "Schätzungen verwenden gespeicherte, datierte USD-Listenpreise für exakte Modell-IDs bei normaler API-Geschwindigkeit. Abonnements, ausgehandelte Rabatte, Geschwindigkeitsaufschläge, Tools und Steuern sind ausgeschlossen. Preise gelten nie für Zeiträume vor ihrem ersten verifizierten Preisstand."
 
-#. placeholder {0}: formatEta(mergeQueue.estimatedTimeToMerge)
+#. placeholder {0}: formatEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "ETA {0}"
 msgstr "ETA {0}"
@@ -8702,6 +8711,11 @@ msgstr "Häufigkeit"
 msgid "Friday at 4:00 PM"
 msgstr "Freitag um 16:00 Uhr"
 
+#. Before the base branch of a new worktree
+#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+msgid "from"
+msgstr "von"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 msgid "From"
 msgstr "Von"
@@ -8806,7 +8820,7 @@ msgstr "Gemini führt dieses Profil mit GEMINI_CLI_HOME auf dem unten angegebene
 msgid "General"
 msgstr "Allgemein"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Generate commit message"
 msgstr "Commit-Nachricht generieren"
 
@@ -10630,6 +10644,7 @@ msgstr "Verknüpfen"
 msgid "Link as the same project"
 msgstr "Als dasselbe Projekt verknüpfen"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrLinkActions.ts
 msgid "Link copied"
 msgstr "Link kopiert"
@@ -10640,6 +10655,7 @@ msgstr "Auf GitHub verknüpfen"
 
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
 msgid "Link PR…"
 msgstr "PR verknüpfen…"
@@ -10864,6 +10880,7 @@ msgstr "Vorschau wird geladen…"
 msgid "Loading previous runs"
 msgstr "Frühere Ausführungen werden geladen"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Loading pull requests"
 msgstr "Pull Requests werden geladen"
@@ -11099,11 +11116,11 @@ msgstr "Günstiger Parallel-Worker: bearbeitet jeweils einen schmalen, abgeschlo
 msgid "Lower brightness on supported displays while the cover is visible, then restore the previous brightness when the Mac locks again."
 msgstr "Verringert die Helligkeit unterstützter Displays, solange die Abdeckung sichtbar ist, und stellt die vorherige Helligkeit wieder her, sobald der Mac wieder gesperrt wird."
 
-#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/prStackMessages.ts
 msgid "Lower layers include a closed PR."
 msgstr "Untere Ebenen enthalten einen geschlossenen PR."
 
-#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/prStackMessages.ts
 msgid "Lower layers include a draft PR."
 msgstr "Untere Ebenen enthalten einen Entwurfs-PR."
 
@@ -11579,9 +11596,18 @@ msgstr "Gedächtnis-Einstellungen"
 msgid "Merge"
 msgstr "Merge"
 
+#. placeholder {0}: mergeScope.layers.length
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+msgid "Merge {0} PRs"
+msgstr "{0} PRs zusammenführen"
+
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "Merge {crownedLabel}'s changes into {mergeTarget}?"
 msgstr "Änderungen von {crownedLabel} in {mergeTarget} zusammenführen?"
+
+#: src/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog.tsx
+msgid "Merge {layerCount} pull requests?"
+msgstr "{layerCount} Pull Requests zusammenführen?"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Merge & Remove"
@@ -11626,7 +11652,6 @@ msgstr "Merge läuft"
 msgid "Merge Locally & Remove Worktree"
 msgstr "Lokal zusammenführen und Arbeitsbaum entfernen"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
@@ -11634,21 +11659,14 @@ msgstr "Lokal zusammenführen und Arbeitsbaum entfernen"
 msgid "Merge method"
 msgstr "Merge-Methode"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "Merge options"
-msgstr "Merge-Optionen"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Merge PR: Commit"
 msgstr "PR zusammenführen: Commit"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Merge PR: Rebase"
 msgstr "PR zusammenführen: Rebase"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Merge PR: Squash"
 msgstr "PR zusammenführen: Squash"
@@ -11982,7 +12000,12 @@ msgstr "Weitere Aktionen für Kandidat {0} ({label})"
 msgid "More approval options"
 msgstr "Weitere Genehmigungsmöglichkeiten"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+msgid "More branch options"
+msgstr "Weitere Branch-Optionen"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "More commit options"
 msgstr "Weitere Commit-Optionen"
 
@@ -11990,7 +12013,7 @@ msgstr "Weitere Commit-Optionen"
 msgid "More people match. Refine your search."
 msgstr "Weitere Personen passen. Verfeinere deine Suche."
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrActions.tsx
 msgid "More PR actions"
 msgstr "Weitere PR-Aktionen"
 
@@ -12016,7 +12039,8 @@ msgstr "Weitere Zeitplanoptionen"
 msgid "More sign-in methods"
 msgstr "Weitere Anmeldemethoden"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "More sync options"
 msgstr "Weitere Synchronisierungsoptionen"
 
@@ -13021,9 +13045,17 @@ msgstr "Noch keine Anbieter verbunden."
 msgid "No providers found"
 msgstr "Keine Anbieter gefunden"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+msgid "No pull request"
+msgstr "Kein Pull Request"
+
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "No pull requests found."
 msgstr "Keine Pull Requests gefunden."
+
+#: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
+msgid "No reachable projects in this workspace."
+msgstr "Keine erreichbaren Projekte in diesem Arbeitsbereich."
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "No remote configured. Add a remote to enable push and pull."
@@ -14891,7 +14923,7 @@ msgstr "PR #{prNumber}"
 msgid "PR #{prNumber}: {reviewTitle}"
 msgstr "PR #{prNumber}: {reviewTitle}"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrActions.tsx
 msgid "PR actions"
 msgstr "PR-Aktionen"
 
@@ -15431,7 +15463,7 @@ msgstr "Den aktuellen Worktree mit einer aussagekräftigen PR-Beschreibung und V
 msgid "Pull"
 msgstr "Pull"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull ({behind})"
 msgstr "Pull ({behind})"
@@ -15448,26 +15480,29 @@ msgstr "Der Pull-Vorgang wurde nicht abgeschlossen. Ihre lokalen Änderungen ble
 msgid "Pull failed: {detail}"
 msgstr "Pull fehlgeschlagen: {detail}"
 
+#. placeholder {0}: pullSource.branch
+#. placeholder {1}: pullSource.ahead
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+msgid "Pull from {0} ({1})"
+msgstr "Von {0} ({1}) pullen"
+
 #. placeholder {0}: activeDialog.sourceBranch
 #: src/renderer/views/MainView/parts/PullFromSourceDialog.tsx
 msgid "Pull from {0}?"
 msgstr "Von {0} pullen?"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
-msgid "Pull from {sourceBranch} ({sourceAhead})"
-msgstr "Von {sourceBranch} ({sourceAhead}) pullen"
 
 #. placeholder {0}: vis.sourceAhead
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Pull from Source ({0})"
 msgstr "Aus Quelle ziehen ({0})"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Pull Rebase ({behind})"
 msgstr "Pull Rebase ({behind})"
 
 #: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Pull request"
 msgstr "Pull Request"
 
@@ -15499,6 +15534,7 @@ msgstr "Pull-Request-Details"
 
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Pull request options"
 msgstr "Pull-Request-Optionen"
 
@@ -15523,17 +15559,19 @@ msgstr "Pull Requests"
 msgid "Pulling…"
 msgstr "Pullen…"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push"
 msgstr "Push"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push ({ahead})"
 msgstr "Push ({ahead})"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Push & Create PR"
 msgstr "Push & PR erstellen"
 
@@ -15582,7 +15620,6 @@ msgstr "Warteschlangeneintrag ist während des Zusammenführens gesperrt."
 msgid "Queue message"
 msgstr "Nachricht einreihen"
 
-#: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
@@ -15763,7 +15800,7 @@ msgstr "Bereit für Diktat."
 msgid "Ready for review"
 msgstr "Bereit für Review"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 msgid "Ready for Review"
 msgstr "Bereit zur Überprüfung"
 
@@ -15972,7 +16009,7 @@ msgstr "Ausführung aktualisieren"
 msgid "Refresh skills"
 msgstr "Skills aktualisieren"
 
-#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/prStackMessages.ts
 msgid "Refresh to load head commits before merging the stack."
 msgstr "Aktualisiere, um Head-Commits vor dem Zusammenführen des Stacks zu laden."
 
@@ -16110,6 +16147,7 @@ msgstr "Remote-URL"
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -16212,7 +16250,7 @@ msgid "Remove from group"
 msgstr "Aus der Gruppe entfernen"
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
@@ -16324,6 +16362,7 @@ msgid "Remove this plugin and its service accounts from Poracode?"
 msgstr "Dieses Plugin und seine Dienstkonten aus Poracode entfernen?"
 
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Remove worktree?"
 msgstr "Worktree entfernen?"
 
@@ -16740,14 +16779,20 @@ msgstr "Auf Agent-Anfragen antworten"
 msgid "Responsive"
 msgstr "Responsiv"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
 msgid "Restack"
 msgstr "Neu stapeln"
 
-#. placeholder {0}: restackPins.length
-#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
-msgid "Restack {0} pull requests?"
-msgstr "{0} Pull Requests neu stapeln?"
+#. placeholder {0}: pins.length
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
+msgid "Restack {0} PRs"
+msgstr "{0} PRs neu stapeln"
+
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
+msgid "Restack {layerCount} pull requests?"
+msgstr "{layerCount} Pull Requests neu stapeln?"
 
 #. placeholder {0}: result.updatedCount
 #: src/renderer/hooks/usePrWriteActions.ts
@@ -19255,6 +19300,10 @@ msgstr "Stack {0}/{1}"
 msgid "Stack {position}/{size}"
 msgstr "Stack {position}/{size}"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+msgid "Stack {stackPosition}/{stackSize}"
+msgstr "Stack {stackPosition}/{stackSize}"
+
 #. placeholder {0}: stack.number
 #: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
 msgid "Stack #{0}"
@@ -19277,6 +19326,7 @@ msgstr "Stack-Merge pausiert: #{0} ist in der Merge-Warteschlange."
 msgid "Stack merge queued."
 msgstr "Stack-Merge in Warteschlange eingereiht."
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStackLayers.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
 msgid "Stacked pull requests"
 msgstr "Gestapelte Pull Requests"
@@ -19456,7 +19506,7 @@ msgstr "Der Start dauert länger als erwartet"
 msgid "Stash & Pull"
 msgstr "Stash & Pull"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Stashed changes pending"
 msgstr "Änderungen im Stash ausstehend"
 
@@ -19882,14 +19932,15 @@ msgid "Switching starts a new thread with the same title, because the chat can o
 msgstr "Beim Wechseln wird ein neuer Thread mit demselben Titel gestartet, denn der Chat kann nur zwischen zwei Chat-Anbietern an Ort und Stelle fortgesetzt werden."
 
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Sync"
 msgstr "Synchronisieren"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Sync (Rebase)"
 msgstr "Synchronisieren (Rebase)"
 
@@ -19910,7 +19961,8 @@ msgstr "Synchronisierung fehlgeschlagen: {detail}"
 msgid "Sync now"
 msgstr "Jetzt synchronisieren"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
 msgid "Sync options"
 msgstr "Synchronisierungsoptionen"
 
@@ -19918,6 +19970,10 @@ msgstr "Synchronisierungsoptionen"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Sync right panel to active thread"
 msgstr "Rechtes Panel mit aktivem Thread synchronisieren"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+msgid "Synced"
+msgstr "Synchronisiert"
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Synced with {count} hosts; memories updated."
@@ -21313,6 +21369,10 @@ msgstr "Der Remote-Server dieses Projekts ist offline. Verbinde ihn neu, um eine
 msgid "This provider configuration has no detected runtime on the selected machine."
 msgstr "Für diese Anbieterkonfiguration wurde auf dem ausgewählten Rechner keine Laufzeit erkannt."
 
+#: src/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog.tsx
+msgid "This pull request and every open layer below it are merged. This cannot be undone here."
+msgstr "Dieser Pull Request und alle offenen Ebenen darunter werden zusammengeführt. Das kann hier nicht rückgängig gemacht werden."
+
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "This pull request could not be loaded."
 msgstr "Dieser Pull Request konnte nicht geladen werden."
@@ -21338,7 +21398,7 @@ msgstr "Diese eingereihte Folgenachricht wurde geändert. Öffne sie erneut, bev
 msgid "This queued follow-up is already being sent."
 msgstr "Diese eingereihte Nachfrage wird bereits gesendet."
 
-#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal.tsx
 msgid "This rebases each open layer onto its updated parent in an isolated workspace and pushes with lease."
 msgstr "Führt für jede offene Ebene ein Rebase auf den aktualisierten übergeordneten Branch in einem isolierten Arbeitsbereich durch und pusht mit Lease."
 
@@ -21363,14 +21423,14 @@ msgstr "Dadurch wird das gespeicherte Passwort für <0>{0}</0> aus Poracode entf
 msgid "This removes the schedule and all its saved run results."
 msgstr "Dadurch werden der Zeitplan und alle gespeicherten Ausführungsergebnisse gelöscht."
 
-#. placeholder {0}: pendingDelete.branch.name
-#. placeholder {1}: pendingDelete.threadCount
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#. placeholder {0}: props.branchName
+#. placeholder {1}: props.threadCount
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
 msgid "This removes the worktree on \"{0}\" and closes {1, plural, one {# linked thread} other {# linked threads}}, then deletes the branch."
 msgstr "Dadurch wird der Worktree auf „{0}“ entfernt und {1, plural, one {# verknüpfter Thread} other {# verknüpfte Threads}} geschlossen, dann wird der Branch gelöscht."
 
-#. placeholder {0}: pendingDelete.branch.name
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#. placeholder {0}: props.branchName
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
 msgid "This removes the worktree on \"{0}\", then deletes the branch."
 msgstr "Dadurch wird der Worktree auf „{0}“ entfernt und anschließend der Branch gelöscht."
 
@@ -21532,6 +21592,7 @@ msgstr "Dadurch wird der Thread dauerhaft gelöscht und der Worktree <0>{0}</0> 
 msgid "This will permanently delete the thread."
 msgstr "Dadurch wird der Thread dauerhaft gelöscht."
 
+#: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "This workflow cannot be started manually."
 msgstr "Dieser Workflow kann nicht manuell gestartet werden."
@@ -22673,7 +22734,7 @@ msgstr "Aktualisiere Antigravity auf {minVersion} oder neuer, um GUI-Chats zu ve
 msgid "Update available"
 msgstr "Update verfügbar"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 msgid "Update branch"
 msgstr "Branch aktualisieren"
@@ -22698,10 +22759,6 @@ msgstr "Grok Build SDK in {environment} aktualisieren"
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 msgid "Update Grok Build SDK to v{availableVersion}"
 msgstr "Grok Build SDK auf v{availableVersion} aktualisieren"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "Update method"
-msgstr "Update-Methode"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 msgid "Update plugin"
@@ -22775,11 +22832,7 @@ msgstr "Update auf {updateLabel} für {0}"
 msgid "Update to v{0}"
 msgstr "Update auf v{0}"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-msgid "Update with merge commit"
-msgstr "Update mit Merge-Commit"
-
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/usePrPanelActions.tsx
 msgid "Update with rebase"
 msgstr "Update mit Rebase"
 
@@ -24028,7 +24081,7 @@ msgstr "Dein lokaler Branch {branch} steht nicht auf dem Head dieses Pull Reques
 msgid "Your local branch {branch} is not at this pull request's head, so nothing was changed. Update it with a fast-forward only, or rename it to keep its commits, then try again."
 msgstr "Dein lokaler Branch {branch} steht nicht auf dem Head dieses Pull Requests, daher wurde nichts geändert. Aktualisiere ihn nur per Fast-Forward oder benenne ihn um, um seine Commits zu behalten, und versuche es dann erneut."
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "Your local changes are stashed and will be re-applied when you commit or abort this merge."
 msgstr "Ihre lokalen Änderungen befinden sich im Stash und werden erneut angewendet, wenn Sie diese Zusammenführung committen oder abbrechen."
 

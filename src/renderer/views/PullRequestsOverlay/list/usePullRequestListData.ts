@@ -52,6 +52,9 @@ export function usePullRequestListData(options: {
       ),
     ),
   );
+  const hasProjects = useAppStore((state) =>
+    state.projects.some((project) => !project.disabled && !isHomeProject(project)),
+  );
   const prData = useGitStore((state) => state.prData);
   const [entries, setEntries] = useState<PullRequestEntry[]>([]);
   const [viewers, setViewers] = useState<Record<string, string>>({});
@@ -122,6 +125,8 @@ export function usePullRequestListData(options: {
 
   return {
     projects,
+    /** False only when there is no project at all, not when all are offline or elsewhere. */
+    hasProjects,
     // A write updates the selected review before the next list request finishes.
     // Project list data is a snapshot, so let that confirmed local state win.
     entries: dedupePullRequestEntries(entries, projects).filter((entry) => {

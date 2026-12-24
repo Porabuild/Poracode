@@ -6,13 +6,15 @@ import { useGitStore } from "@/renderer/state/gitStore";
 import { PrAvatar } from "../parts/PrAvatar";
 import { usePrDetailScope } from "./prDetailScope";
 import { PrStackPill } from "./PrStackPill";
+import { isolatePrStack } from "@/shared/prStacks";
 
 /** Authorship line: author, age, head → base, optional stack pill, and size of the change. */
 export function PrMetaLine(props: { details: PrDetails }) {
   const { t } = useLingui();
   const { details } = props;
   const scope = usePrDetailScope();
-  const stack = useGitStore((s) => s.prStacks[scope.cacheKey]);
+  const storedStack = useGitStore((s) => s.prStacks[scope.cacheKey]);
+  const stack = storedStack ? isolatePrStack(storedStack, details.number) : null;
   const stackIndex = stack
     ? stack.layers.findIndex((layer) => layer.number === details.number)
     : -1;

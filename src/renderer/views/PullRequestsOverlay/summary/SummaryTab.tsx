@@ -3,7 +3,6 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import { PixelLoader } from "@/renderer/components/common";
 import { usePrMergeReadiness } from "@/renderer/hooks/usePrMergeReadiness";
 import { useGitStore } from "@/renderer/state/gitStore";
-import { usePanelStore } from "@/renderer/state/panelStore";
 import { reviewCacheMatchesSource } from "@/renderer/utils/forgeReviews";
 import { normalizeMergeQueueRemovalReason } from "@/renderer/utils/prStatus";
 import { usePrDetailScope } from "../detail/prDetailScope";
@@ -18,6 +17,8 @@ import { RailChecks } from "./RailChecks";
 import { RailLabels } from "./RailLabels";
 import { RailMergeStatus } from "./RailMergeStatus";
 import { RailReviewers } from "./RailReviewers";
+import { isolatePrStack } from "@/shared/prStacks";
+import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 
 /**
  * Description, reactions, activity and composer in the main column, with merge
@@ -34,7 +35,8 @@ export function SummaryTab() {
       : undefined,
   );
   const ready = details !== undefined;
-  const stack = useGitStore((s) => s.prStacks[scope.cacheKey]);
+  const storedStack = useGitStore((s) => s.prStacks[scope.cacheKey]);
+  const stack = storedStack ? isolatePrStack(storedStack, scope.prNumber) : null;
   const readiness = usePrMergeReadiness(scope.prKey, scope.cacheKey, scope.projectId);
   const removal = details?.mergeQueueRemoval;
   const removalBanner =
@@ -65,9 +67,9 @@ export function SummaryTab() {
         supportsStackActions={scope.source?.capabilities.stackActions}
         pendingAction={scope.actions.pendingAction}
         onSelectPr={(prNumber) =>
-          usePanelStore.getState().setPrReviewContext({
+          openPullRequestReview({
             projectId: scope.projectId,
-            ...(scope.worktreePath ? { worktreePath: scope.worktreePath } : {}),
+            worktreePath: scope.worktreePath,
             prNumber,
           })
         }

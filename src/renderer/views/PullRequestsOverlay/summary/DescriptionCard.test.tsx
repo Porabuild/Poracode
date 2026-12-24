@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsePrWriteActionsResult } from "@/renderer/hooks/usePrWriteActions";
 import { useGitStore } from "@/renderer/state/gitStore";
 import {
@@ -9,6 +9,7 @@ import {
   makeTestScopedSource,
   renderInPrDetail,
 } from "../testing/prDetailTestScope";
+import { resetPrTextDrafts } from "../parts/prTextDraftStore";
 import { DescriptionCard } from "./DescriptionCard";
 
 vi.mock("@/renderer/bridge", () => ({ readBridge: () => ({}), isRemoteSession: () => false }));
@@ -16,6 +17,20 @@ vi.mock("@/renderer/bridge", () => ({ readBridge: () => ({}), isRemoteSession: (
 const details = makeTestDetails({ title: "Fix the thing", body: "Original body" });
 
 describe("DescriptionCard", () => {
+  beforeEach(resetPrTextDrafts);
+
+  it("keeps the text being typed while another tab is shown", () => {
+    const { unmount } = renderInPrDetail(<DescriptionCard />, {}, { details });
+    fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Description" }), {
+      target: { value: "Half written" },
+    });
+    unmount();
+
+    renderInPrDetail(<DescriptionCard />, {}, { details });
+    expect(screen.getByRole("textbox", { name: "Description" })).toHaveValue("Half written");
+  });
+
   it("renders the description and shows an empty state when there is none", () => {
     const { unmount } = renderInPrDetail(<DescriptionCard />, {}, { details });
     expect(screen.getByText("Original body")).toBeInTheDocument();

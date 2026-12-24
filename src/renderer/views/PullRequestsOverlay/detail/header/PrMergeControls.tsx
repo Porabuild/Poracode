@@ -19,6 +19,8 @@ export function PrMergeControls() {
   const flow = usePrMergeFlow();
   const [menuOpen, setMenuOpen] = useState(false);
   const { mergeMethods, preferredMethod } = flow.readiness;
+  // The queue picks the method itself; naming one is only for an admin bypassing it.
+  const queueOnly = flow.usesQueue && !flow.readiness.canBypass;
   const ordered = [preferredMethod, ...MERGE_METHODS.filter((key) => key !== preferredMethod)];
 
   if (flow.isInMergeQueue && flow.supportsMergeQueue) {
@@ -46,78 +48,78 @@ export function PrMergeControls() {
     );
   }
 
+  const trigger = (
+    <Button
+      size="sm"
+      variant="ghost"
+      className="text-muted hover:text-foreground"
+      isDisabled={
+        flow.usesQueue
+          ? flow.enqueueDisabled && (queueOnly || flow.triggerDisabled)
+          : flow.triggerDisabled
+      }
+      isPending={flow.merging || flow.queueing}
+      {...(queueOnly ? { onPress: flow.askEnqueue } : {})}
+      aria-label={flow.usesQueue ? t`Add to merge queue` : t`Merge`}
+    >
+      {({ isPending }) => (
+        <>
+          {isPending ? (
+            <PixelLoader size="xs" />
+          ) : flow.usesQueue ? (
+            <PrStateIcon state="open" isInMergeQueue size={14} />
+          ) : (
+            <GitMerge className="size-3.5" />
+          )}
+          {flow.usesQueue ? <Trans>Add to merge queue</Trans> : <Trans>Merge</Trans>}
+          {queueOnly ? null : <ChevronDown className="size-3" aria-hidden />}
+        </>
+      )}
+    </Button>
+  );
+
   return (
     <Popover isOpen={flow.method !== null} onOpenChange={(open) => !open && flow.dismiss()}>
       <Popover.Trigger>
-        <Dropdown isOpen={menuOpen} onOpenChange={setMenuOpen}>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="text-muted hover:text-foreground"
-            isDisabled={
-              flow.isMergeQueueEnabled && flow.supportsMergeQueue
-                ? flow.enqueueDisabled && flow.triggerDisabled
-                : flow.triggerDisabled
-            }
-            isPending={flow.merging || flow.queueing}
-            aria-label={
-              flow.isMergeQueueEnabled && flow.supportsMergeQueue ? t`Add to merge queue` : t`Merge`
-            }
-          >
-            {({ isPending }) => (
-              <>
-                {isPending ? (
-                  <PixelLoader size="xs" />
-                ) : flow.isMergeQueueEnabled && flow.supportsMergeQueue ? (
-                  <PrStateIcon state="open" isInMergeQueue size={14} />
-                ) : (
-                  <GitMerge className="size-3.5" />
-                )}
-                {flow.isMergeQueueEnabled && flow.supportsMergeQueue ? (
-                  <Trans>Add to merge queue</Trans>
-                ) : (
-                  <Trans>Merge</Trans>
-                )}
-                <ChevronDown className="size-3" aria-hidden />
-              </>
-            )}
-          </Button>
-          <Dropdown.Popover placement="bottom end">
-            <Dropdown.Menu
-              aria-label={t`Merge method`}
-              disabledKeys={[
-                ...MERGE_METHODS.filter((key) => !mergeMethods.includes(key)),
-                ...(flow.enqueueDisabled ? ["enqueue"] : []),
-              ]}
-              onAction={(key) => {
-                // Close the menu so it doesn't linger over the confirmation.
-                setMenuOpen(false);
-                if (key === "enqueue") {
-                  flow.enqueue();
-                  return;
-                }
-                flow.ask(key as PrMergeMethod);
-              }}
-            >
-              {flow.supportsMergeQueue ? (
-                <Dropdown.Item id="enqueue" textValue={t`Add to merge queue`}>
-                  <PrStateIcon state="open" isInMergeQueue size={14} />
-                  <Label>
-                    <Trans>Add to merge queue</Trans>
-                  </Label>
-                </Dropdown.Item>
-              ) : null}
-              {flow.supportsMergeQueue ? <Separator /> : null}
-              {ordered.map((key) => (
-                <Dropdown.Item key={key} id={key} textValue={key}>
-                  <Label>
-                    <MergeMethodLabel method={key} />
-                  </Label>
-                </Dropdown.Item>
-              ))}
-            </Dropdown.Menu>
-          </Dropdown.Popover>
-        </Dropdown>
+        {queueOnly ? (
+          trigger
+        ) : (
+          <Dropdown isOpen={menuOpen} onOpenChange={setMenuOpen}>
+            {trigger}
+            <Dropdown.Popover placement="bottom end">
+              <Dropdown.Menu
+                aria-label={t`Merge method`}
+                disabledKeys={[
+                  ...MERGE_METHODS.filter((key) => !mergeMethods.includes(key)),
+                  ...(flow.enqueueDisabled ? ["enqueue"] : []),
+                ]}
+                onAction={(key) => {
+                  // Close the menu so it doesn't linger over the confirmation.
+                  setMenuOpen(false);
+                  if (key === "enqueue") flow.askEnqueue();
+                  else flow.ask(key as PrMergeMethod);
+                }}
+              >
+                {flow.supportsMergeQueue ? (
+                  <Dropdown.Item id="enqueue" textValue={t`Add to merge queue`}>
+                    <PrStateIcon state="open" isInMergeQueue size={14} />
+                    <Label>
+                      <Trans>Add to merge queue</Trans>
+                    </Label>
+                  </Dropdown.Item>
+                ) : null}
+                {flow.supportsMergeQueue ? <Separator /> : null}
+                {ordered.map((key) => (
+                  <Dropdown.Item key={key} id={key} textValue={key}>
+                    <Label>
+                      <MergeMethodLabel method={key} />
+                    </Label>
+                  </Dropdown.Item>
+                ))}
+              </Dropdown.Menu>
+            </Dropdown.Popover>
+          </Dropdown>
+        )}
       </Popover.Trigger>
       <Popover.Content placement="bottom end" className="w-72">
         <Popover.Dialog>

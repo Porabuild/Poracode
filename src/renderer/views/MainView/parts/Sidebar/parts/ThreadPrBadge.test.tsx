@@ -80,8 +80,9 @@ describe("ThreadPrBadge", () => {
     fireEvent.click(rows[0]!.querySelector("button")!);
     expect(usePanelStore.getState().prReviewContext).toEqual({
       projectId: "p1",
-      worktreePath: "/wt/feature",
       prNumber: 11,
+      prKey: "__review:p1#11",
+      skipLocalSync: true,
     });
   });
 });

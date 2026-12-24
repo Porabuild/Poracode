@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ReactNode } from "react";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { I18nProvider } from "@lingui/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -19,6 +19,10 @@ const bridge = vi.hoisted(() => ({
   ghGetPrDiff: vi.fn<() => Promise<{ diff: string }>>(),
   ghGetPrDetails: vi.fn<(payload: GhGetPrDetailsPayload) => Promise<GhGetPrDetailsResult>>(),
   ghGetPrReviewComments: vi.fn<() => Promise<{ threads: never[] }>>(),
+  forgeRestackPr: vi.fn<() => Promise<{ stack: null; updatedCount: number }>>(),
+  gitFetch: vi.fn<() => Promise<void>>(),
+  getGitStatus: vi.fn<() => Promise<{ tracking: string; behind: number }>>(),
+  gitPullRebase: vi.fn<() => Promise<void>>(),
 }));
 vi.mock("@/renderer/bridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/renderer/bridge")>()),
@@ -134,6 +138,31 @@ describe("usePrDetailModel worktree", () => {
       expect.objectContaining({ projectLocation: expect.objectContaining({ path: WORKTREE }) }),
     );
     expect(usePanelStore.getState().prReviewContext?.worktreePath).toBe(WORKTREE);
+  });
+
+  it("updates the worktree of the review after a restack, not the project checkout", async () => {
+    bridge.forgeRestackPr.mockResolvedValue({ stack: null, updatedCount: 1 });
+    bridge.gitFetch.mockResolvedValue(undefined);
+    bridge.getGitStatus.mockResolvedValue({ tracking: "origin/fix/pixels", behind: 1 });
+    bridge.gitPullRebase.mockResolvedValue(undefined);
+    const { result } = renderHook(
+      () =>
+        usePrDetailModel(
+          { project, prNumber: 42, prKey: PR_KEY, worktreePath: WORKTREE },
+          () => undefined,
+        ),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current).not.toBeNull());
+    await act(() =>
+      result.current!.actions.handleRestackPr([
+        { number: 42, headBranch: "fix/pixels", headSha: "a" },
+      ]),
+    );
+    expect(bridge.gitPullRebase).toHaveBeenCalledExactlyOnceWith({
+      projectLocation: { kind: "posix", path: WORKTREE },
+      remote: "origin",
+    });
   });
 
   it("forgets a worktree removed outside the app and keeps reading through the project", async () => {

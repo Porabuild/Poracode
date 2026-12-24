@@ -13,6 +13,14 @@ const terminalActions = vi.hoisted(() => ({
   stopProjectAction: vi.fn<(projectId: string, actionId: string, worktreePath?: string) => void>(),
 }));
 
+const deleteWorktreeGroup = vi.hoisted(() =>
+  vi.fn<(projectId: string, worktreePath: string, threadIds: string[]) => void>(),
+);
+vi.mock("@/renderer/actions/worktreeActions", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  deleteWorktreeGroup,
+}));
+
 vi.mock("@dnd-kit/react/sortable", () => ({
   useSortable: () => ({ ref: vi.fn<(node: HTMLElement | null) => void>() }),
 }));
@@ -144,5 +152,31 @@ describe("SidebarWorktreeGroup Git menu", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "GitHub Actions" }));
 
     expect(usePanelStore.getState().githubActionsContext).toEqual({ projectId: project.id });
+  });
+});
+
+describe("SidebarWorktreeGroup delete", () => {
+  beforeEach(() => deleteWorktreeGroup.mockReset());
+
+  async function askToDelete() {
+    renderGroup([makeThread("t1", "inactive"), makeThread("t2", "inactive")], new Set());
+    fireEvent.contextMenu(screen.getByRole("button", { name: "worktree" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Delete|Remove/ }));
+    expect(await screen.findByText("Remove worktree?")).toBeInTheDocument();
+    expect(deleteWorktreeGroup).not.toHaveBeenCalled();
+  }
+
+  it("asks first, and removes the worktree with its threads once confirmed", async () => {
+    await askToDelete();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    expect(deleteWorktreeGroup).toHaveBeenCalledWith(project.id, worktreePath, ["t1", "t2"]);
+  });
+
+  it("keeps the worktree when the dialog is cancelled", async () => {
+    await askToDelete();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(deleteWorktreeGroup).not.toHaveBeenCalled();
   });
 });

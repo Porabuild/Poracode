@@ -1,21 +1,26 @@
-import { Trans } from "@lingui/react/macro";
+import { Trans, useLingui } from "@lingui/react/macro";
 import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { usePrMergeReadiness } from "@/renderer/hooks/usePrMergeReadiness";
 import { normalizeMergeQueueRemovalReason, PR_TONE_BG_CLASS } from "@/renderer/utils/prStatus";
 import { usePrDetailScope } from "../detail/prDetailScope";
 import { RailSection } from "./RailSection";
 
-function formatEta(seconds: number): string {
-  if (seconds < 60) return `${Math.max(1, Math.round(seconds))}s`;
+function formatEta(seconds: number, locale: string): string {
+  const unit = (value: number, name: "second" | "minute" | "hour") =>
+    new Intl.NumberFormat(locale, { style: "unit", unit: name, unitDisplay: "narrow" }).format(
+      value,
+    );
+  if (seconds < 60) return unit(Math.max(1, Math.round(seconds)), "second");
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
+  if (minutes < 60) return unit(minutes, "minute");
   const rem = minutes % 60;
-  return rem > 0 ? `${hours}h ${rem}m` : `${hours}h`;
+  const hours = unit(Math.floor(minutes / 60), "hour");
+  return rem > 0 ? `${hours} ${unit(rem, "minute")}` : hours;
 }
 
 /** Read-only merge readiness; the merge action itself lives in the header. */
 export function RailMergeStatus() {
+  const { i18n } = useLingui();
   const scope = usePrDetailScope();
   const readiness = usePrMergeReadiness(scope.prKey, scope.cacheKey, scope.projectId);
   const { isInMergeQueue, mergeQueue, mergeQueueRemoval } = readiness;
@@ -60,7 +65,7 @@ export function RailMergeStatus() {
           ) : null}
           {mergeQueue.estimatedTimeToMerge && mergeQueue.estimatedTimeToMerge > 0 ? (
             <p className="tabular-nums">
-              <Trans>ETA {formatEta(mergeQueue.estimatedTimeToMerge)}</Trans>
+              <Trans>ETA {formatEta(mergeQueue.estimatedTimeToMerge, i18n.locale)}</Trans>
             </p>
           ) : null}
         </div>

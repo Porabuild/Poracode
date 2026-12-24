@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
-  ChevronDown,
+  ArrowUp,
+  ArrowUpDown,
   FileDiff,
+  GitBranch,
   GitBranchPlus,
   GitMerge,
   GitPullRequest,
@@ -10,18 +12,17 @@ import {
   PanelLeft,
   PanelLeftClose,
 } from "lucide-react";
-import { Button, ButtonGroup, Dropdown, Label, Modal, Separator } from "@heroui/react";
+import { Button, Modal } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type {
   GitBranchInfo,
   GitStatusResult,
   PrCreateMode,
   Project,
-  PullRequestSummary,
+  PrStackHeadPin,
   ThreadPullRequestLink,
 } from "@/shared/contracts";
 import { branchNameFromRemoteRef } from "@/shared/gitUtils";
-import { readBridge } from "@/renderer/bridge";
 import { useAppStore } from "@/renderer/state/appStore";
 import { findExperimentByWorktree } from "@/renderer/state/experimentStore";
 import { gitReviewActionStoreKey } from "@/renderer/state/gitReviewActionStore";
@@ -41,6 +42,7 @@ import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { linkThreadPullRequest, unlinkThreadPullRequest } from "@/renderer/actions/threadPrActions";
 import { reviewClient } from "@/renderer/utils/forgeReviews";
 import { PixelLoader, SidebarButton } from "@/renderer/components/common";
+import { useLinkablePullRequests } from "@/renderer/hooks/useLinkablePullRequests";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { isPrActive } from "@/renderer/utils/prStatus";
 import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
@@ -58,7 +60,15 @@ import { useGitReviewActions } from "./parts/useGitReviewActions";
 import { useSourceBranchData } from "./parts/useSourceBranchData";
 import { useConflictResolver, type ConflictResolverLaunchInput } from "./parts/useConflictResolver";
 import { ConflictResolutionActions } from "./parts/ConflictResolutionActions";
-import { CommitSyncPanel } from "./parts/CommitSyncPanel";
+import { CommitPanel } from "./parts/CommitPanel";
+import { PanelMenu } from "./parts/PanelMenu";
+import { PrActions } from "./parts/PrActions";
+import type { PanelAction } from "./parts/PanelActionPopover";
+import { SplitActionButton } from "./parts/SplitActionButton";
+import { formatSyncCounts, SyncControl } from "./parts/SyncControl";
+import { resolveGitPanelStep } from "./parts/gitPanelStep";
+import { usePrPanelStack } from "./parts/usePrPanelStack";
+import { RestackConfirmModal } from "@/renderer/views/PullRequestsOverlay/detail/RestackConfirmModal";
 import { PrSection } from "./parts/PrSection";
 import { ThreadPrListSection } from "./parts/ThreadPrListSection";
 import { LinkPrModal } from "./parts/LinkPrModal";
@@ -67,9 +77,15 @@ import { CreatePrModal } from "./parts/CreatePrModal";
 import { ActionPhaseLabel } from "./parts/ActionPhaseLabel";
 import { GitReviewSection } from "./parts/GitReviewSection";
 import { GitReviewPadXProvider } from "./gitReviewPadXContext";
+import { MergeStackConfirmDialog } from "@/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog";
 
 const EMPTY_BRANCHES: readonly GitBranchInfo[] = [];
-const EMPTY_PULL_REQUESTS: readonly PullRequestSummary[] = [];
+
+/** Branch-row controls the sidebar owns; a host with its own toolbar places them there. */
+export interface GitBranchRowControls {
+  sync: ReactNode;
+  worktreeActions: readonly PanelAction[];
+}
 
 export function GitReviewSidebar(props: {
   project: Project;
@@ -97,6 +113,8 @@ export function GitReviewSidebar(props: {
   onLaunchConflictResolverThread?: ((input: ConflictResolverLaunchInput) => void) | undefined;
   /** Optional explicit thread id for linked pull-request actions. */
   threadId?: string | undefined;
+  /** Renders the branch row. Without it the sidebar shows a compact row of its own. */
+  renderBranchRow?: ((controls: GitBranchRowControls) => ReactNode) | undefined;
 }) {
   const {
     project,
@@ -118,6 +136,7 @@ export function GitReviewSidebar(props: {
     hideFooterNav = false,
     onLaunchConflictResolverThread,
     threadId,
+    renderBranchRow,
   } = props;
   const { t } = useLingui();
   const storeKey = gitReviewActionStoreKey(project.id, statusKey);
@@ -179,23 +198,14 @@ export function GitReviewSidebar(props: {
     effectivePrKey ? s.prData[effectivePrKey]?.source : undefined,
   );
   const [linkPrModalOpen, setLinkPrModalOpen] = useState(false);
-  const [availablePullRequests, setAvailablePullRequests] =
-    useState<readonly PullRequestSummary[]>(EMPTY_PULL_REQUESTS);
-  useEffect(() => {
-    if (!linkPrModalOpen || !supportsReviews || !ghAvailable) return;
-    let cancelled = false;
-    void readBridge()
-      .forgeListPullRequestsInState({ projectLocation: project.location, state: "all" })
-      .then((res) => {
-        if (!cancelled) setAvailablePullRequests(res.pullRequests);
-      })
-      .catch(() => {
-        if (!cancelled) setAvailablePullRequests(EMPTY_PULL_REQUESTS);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [ghAvailable, linkPrModalOpen, project.location, supportsReviews]);
+  const linkable = useLinkablePullRequests(
+    project,
+    linkPrModalOpen && supportsReviews && ghAvailable,
+  );
+  // Null means the host looked and found none; a failed or pending lookup stays undefined.
+  const isPrKnownMissing = useGitStore((s) =>
+    effectivePrKey ? s.prData[effectivePrKey] === null : false,
+  );
   const hasPr = useHasPr(effectivePrKey);
   const prNumber = usePrNumber(effectivePrKey);
   const prState = usePrState(effectivePrKey);
@@ -217,6 +227,7 @@ export function GitReviewSidebar(props: {
     ghAvailable,
     preferredSourceBranch: prBaseBranch,
     refreshKey,
+    headSha: gitStatus?.headSha,
   });
   const prBranchList = sourceBranches ?? EMPTY_BRANCHES;
   const defaultPrTargetBranch =
@@ -247,7 +258,6 @@ export function GitReviewSidebar(props: {
     actionPhase,
     handleCommit,
     handleGenerateMessage,
-    handleSyncOrPush,
     handleSyncAction,
     handlePushAndCreatePr,
     handleMergeOnly,
@@ -262,6 +272,8 @@ export function GitReviewSidebar(props: {
     handleClosePr,
     handleMarkPrReady,
     handleUpdatePrBranch,
+    handleRestackPr,
+    handleMergePrStack,
     handleRefreshPr,
     isRefreshingPr,
     handleGeneratePrSummary,
@@ -291,12 +303,14 @@ export function GitReviewSidebar(props: {
 
   const hasStagedChanges = (gitStatus?.staged.length ?? 0) > 0;
   const hasAnyChanges = hasStagedChanges || (gitStatus?.unstaged.length ?? 0) > 0;
-  const canCommitStaged = hasAnyChanges && !isCommitting && !isGenerating;
+  // Committing stages everything when nothing is staged, which would mark files that
+  // still hold conflict markers as resolved.
+  const canCommitStaged =
+    hasAnyChanges && mergeConflictFiles.length === 0 && !isCommitting && !isGenerating;
   const hasRemote = gitStatus?.hasRemote ?? false;
   const hasTracking = Boolean(gitStatus?.tracking);
   const ahead = gitStatus?.ahead ?? 0;
   const behind = gitStatus?.behind ?? 0;
-  const needsPush = hasTracking ? ahead > 0 && behind === 0 : hasRemote;
 
   // Experiment candidate worktrees merge/pull through the experiment crown
   // flow only — the review surface is view/commit-only for them.
@@ -314,7 +328,6 @@ export function GitReviewSidebar(props: {
   const showPullFromSource = Boolean(
     effectiveBranch && sourceBranch && sourceAhead > 0 && !isExperimentWorktree,
   );
-  const isPushed = hasTracking && ahead === 0;
   // A merged PR only becomes eligible for a follow-up PR after the branch moves
   // past the commit that was last included in that PR. Comparing commit IDs is
   // important here: ahead/behind counts are misleading after squash merges.
@@ -329,18 +342,42 @@ export function GitReviewSidebar(props: {
     !isPrActive(prState) &&
     hasCommitsAfterMergedPr,
   );
-  const showCreatePrButton = prEligible && isPushed;
-  // Whether the one-click "Commit & Create PR" action is offered. Unlike
-  // showCreatePrButton this does NOT require an already-pushed branch (it only
-  // needs a remote) — the combined action pushes as part of its flow.
-  const canCreatePr = prEligible && hasRemote;
+  const showActivePr = Boolean(showPrSection && ghAvailable && hasPr && effectivePrKey);
+  const hasActivePr = showActivePr && isPrActive(prState);
+  const step = resolveGitPanelStep({
+    hasAnyChanges,
+    hasRemote,
+    hasTracking,
+    ahead,
+    behind,
+    commitsAhead,
+    prEligible,
+    hasActivePr,
+  });
+  const prCacheKey = prNumber !== undefined ? `${project.id}#${prNumber}` : undefined;
+  // The PR refresh leaves `refreshKey` alone, yet it must renew the stack pins too.
+  const [stackRefreshKey, setStackRefreshKey] = useState(0);
+  usePrPanelStack({
+    enabled: hasActivePr,
+    cacheKey: prCacheKey,
+    prNumber,
+    headSha: prHeadSha,
+    baseBranch: prBaseBranch,
+    source: activePrSource,
+    projectLocation: project.location,
+    refreshKey: `${refreshKey}:${stackRefreshKey}`,
+  });
+  const [bypassPrKey, setBypassPrKey] = useState<string | null>(null);
+  const bypassPr = prCacheKey !== undefined && bypassPrKey === prCacheKey;
+  const [pendingRestack, setPendingRestack] = useState<PrStackHeadPin[] | null>(null);
+  const [pendingStackMerge, setPendingStackMerge] = useState<Parameters<
+    typeof handleMergePrStack
+  > | null>(null);
   const [createPrModalOpen, setCreatePrModalOpen] = useState(false);
   // In "auto" mode the Create PR button skips the dialog: it auto-generates the
   // title/body and creates the PR in one click (handleCreatePr handles the
   // empty-title generation), showing a spinner meanwhile. Otherwise it opens
-  // the dialog as before. The button renders in two layout contexts below
-  // (merge-actions group vs standalone), so its label/pending/content are
-  // derived once here and shared.
+  // the dialog as before.
   const isAutoPrMode = prCreateMode === "auto";
   // The button reports the live step of any create-PR flow, not just the
   // one-click mode: the dialog can be dismissed while its summary generation
@@ -354,7 +391,6 @@ export function GitReviewSidebar(props: {
     if (prMode === "auto") void handleCreatePr(false);
     else setCreatePrModalOpen(true);
   };
-  const onCreatePrPress = () => runPrMode(prCreateMode);
   // Picking the other mode from the split-button menu both runs it and makes
   // it the sticky default (the same field the Git settings select drives).
   const selectPrMode = (prMode: PrCreateMode) => {
@@ -362,20 +398,6 @@ export function GitReviewSidebar(props: {
     setPrCreateMode(prMode);
     runPrMode(prMode);
   };
-  const altPrMode: PrCreateMode = isAutoPrMode ? "dialog" : "auto";
-  const altPrModeLabel = isAutoPrMode ? t`Create PR…` : t`Create PR (Auto)`;
-  const createPrButtonContent = (
-    <>
-      {createPrPending ? <PixelLoader size="xs" /> : <GitPullRequest className="size-3.5" />}
-      {createPrPhase ? (
-        <ActionPhaseLabel phase={createPrPhase} />
-      ) : isAutoPrMode ? (
-        <Trans>Create PR (Auto)</Trans>
-      ) : (
-        <Trans>Create PR</Trans>
-      )}
-    </>
-  );
   const initialPrWatch = createdPrWatch?.prNumber === prNumber ? createdPrWatch : undefined;
   const [isInitializingRepo, setIsInitializingRepo] = useState(false);
   const [addRemoteOpen, setAddRemoteOpen] = useState(false);
@@ -410,6 +432,186 @@ export function GitReviewSidebar(props: {
     } finally {
       setIsAddingRemote(false);
     }
+  }
+
+  const linkedPullRequests = activeThread?.pullRequests ?? [];
+  const showLinkedPrList =
+    linkedPullRequests.length > 0 &&
+    !(
+      linkedPullRequests.length === 1 &&
+      showActivePr &&
+      linkedPullRequests[0]!.number === prNumber
+    );
+  const canLinkPr = Boolean(activeThread && supportsReviews && ghAvailable);
+  // Every action here works on the same checkout or its remote branch, so they take turns.
+  const isBusy = prLoading || actionPhase !== null || isMerging || isAbortingMerge;
+  const prActionProps = {
+    projectId: project.id,
+    prLoading: isBusy,
+    pendingAction: prPendingAction,
+    bypass: bypassPr,
+    handleMergePr,
+    handleEnqueuePr,
+    handleDequeuePr,
+    handleClosePr,
+    handleMarkPrReady,
+    handleUpdatePrBranch,
+    handleRestack: (pins: PrStackHeadPin[]) => {
+      if (pins.length > 1) setPendingRestack(pins);
+      else void handleRestackPr(pins);
+    },
+    handleMergeStack: async (...merge: Parameters<typeof handleMergePrStack>) => {
+      if (merge[0].length > 1) setPendingStackMerge(merge);
+      else await handleMergePrStack(...merge);
+    },
+  };
+
+  // The commit chain and this one both create the PR directly; with the dialog
+  // preference the branch is pushed first and the dialog then opens for review.
+  async function pushThenOpenPrDialog() {
+    if (await handleSyncAction("push")) setCreatePrModalOpen(true);
+  }
+
+  const footerShowsSync = isSyncing && (step === "sync" || step === "push" || step === "push-pr");
+  const branchRowControls: GitBranchRowControls = {
+    sync: (
+      <SyncControl
+        hasRemote={hasRemote}
+        hasTracking={hasTracking}
+        ahead={ahead}
+        behind={behind}
+        isSyncing={isSyncing}
+        isPullingFromSource={isPullingFromSource}
+        actionPhase={actionPhase}
+        isBusy={isBusy}
+        showPhase={!footerShowsSync}
+        {...(showPullFromSource && sourceBranch
+          ? { pullSource: { branch: sourceBranch, ahead: sourceAhead } }
+          : {})}
+        handleSyncAction={handleSyncAction}
+        handlePullFromSource={handlePullFromSource}
+      />
+    ),
+    worktreeActions: showMergeActions
+      ? [
+          {
+            id: "merge-only",
+            label: t`Merge Worktree`,
+            icon: <GitMerge className="size-3.5" />,
+            isDisabled: isBusy,
+            isPending: isMerging,
+            onAction: () => void handleMergeOnly(),
+          },
+          {
+            id: "merge-and-remove",
+            label: t`Merge Locally & Remove Worktree`,
+            icon: <GitMerge className="size-3.5" />,
+            isDisabled: isBusy,
+            isPending: isMerging,
+            onAction: () => void handleMergeAndRemove(),
+          },
+        ]
+      : [],
+  };
+
+  const pushAction: PanelAction = {
+    id: "push",
+    label: ahead > 0 ? t`Push (${ahead})` : t`Push`,
+    icon: <ArrowUp className="size-3.5" />,
+    isDisabled: isBusy,
+    onAction: () => void handleSyncAction("push"),
+  };
+  const createPrAction: PanelAction = {
+    id: "create-pr",
+    label: isAutoPrMode ? t`Create PR (Auto)` : t`Create PR`,
+    icon: <GitPullRequest className="size-3.5" />,
+    isDisabled: isBusy,
+    isPending: createPrPending,
+    onAction: () => runPrMode(prCreateMode),
+  };
+  const altCreatePrAction: PanelAction = {
+    id: "pr-mode",
+    label: isAutoPrMode ? t`Create PR…` : t`Create PR (Auto)`,
+    icon: <GitPullRequest className="size-3.5" />,
+    isDisabled: createPrAction.isDisabled,
+    onAction: () => selectPrMode(isAutoPrMode ? "dialog" : "auto"),
+  };
+
+  function renderStep(): ReactNode {
+    if (step === "commit") {
+      return (
+        <CommitPanel
+          hasPendingPullStash={Boolean(pullStashCommit)}
+          hasStagedChanges={hasStagedChanges}
+          hasRemote={hasRemote}
+          commitMessage={commitMessage}
+          setCommitMessage={setCommitMessage}
+          canCommitStaged={canCommitStaged}
+          canGenerateMessage={canGenerateMessage}
+          canCreatePr={prEligible}
+          commitDefaultAction={commitDefaultAction}
+          setCommitDefaultAction={setCommitDefaultAction}
+          isCommitting={isCommitting}
+          isGenerating={isGenerating}
+          prLoading={prLoading}
+          actionPhase={actionPhase}
+          isBusy={isBusy}
+          otherSteps={
+            prEligible && hasTracking && ahead === 0 ? [createPrAction, altCreatePrAction] : []
+          }
+          handleCommit={handleCommit}
+          handleCommitAndCreatePr={handleCommitAndCreatePr}
+          handleGenerateMessage={handleGenerateMessage}
+        />
+      );
+    }
+    if (step === "pull-request") {
+      return <PrActions prKey={effectivePrKey!} {...prActionProps} />;
+    }
+    if (step === null) return null;
+    if (step === "create-pr") {
+      return (
+        <GitReviewSection>
+          <SplitActionButton
+            primary={createPrAction}
+            status={createPrPhase ? <ActionPhaseLabel phase={createPrPhase} /> : undefined}
+            alternatives={[altCreatePrAction]}
+            menuLabel={t`Pull request options`}
+            menuTriggerLabel={t`More pull request options`}
+            isMenuDisabled={createPrAction.isDisabled}
+          />
+        </GitReviewSection>
+      );
+    }
+    const publishActions: Record<typeof step, PanelAction> = {
+      "push-pr": {
+        ...pushAction,
+        id: "push-pr",
+        label: t`Push & Create PR`,
+        icon: <GitPullRequest className="size-3.5" />,
+        onAction: () => void (isAutoPrMode ? handlePushAndCreatePr() : pushThenOpenPrDialog()),
+      },
+      push: pushAction,
+      sync: {
+        ...pushAction,
+        id: "sync",
+        label: `${t`Sync`} ${formatSyncCounts(ahead, behind)}`,
+        icon: <ArrowUpDown className="size-3.5" />,
+        onAction: () => void handleSyncAction("sync"),
+      },
+    };
+    return (
+      <GitReviewSection>
+        <SplitActionButton
+          primary={{ ...publishActions[step], isPending: isSyncing }}
+          status={isSyncing && actionPhase ? <ActionPhaseLabel phase={actionPhase} /> : undefined}
+          alternatives={step === "push-pr" ? [pushAction] : []}
+          menuLabel={t`Sync options`}
+          menuTriggerLabel={t`More sync options`}
+          isMenuDisabled={pushAction.isDisabled}
+        />
+      </GitReviewSection>
+    );
   }
 
   return (
@@ -449,11 +651,102 @@ export function GitReviewSidebar(props: {
 
         {/* Expanded: shared git-review column + list scroll (see sidebarChrome) */}
         <div
-          className={`${gitReviewColumnClass(mode)} transition-opacity duration-150 ${isCollapsed ? "invisible opacity-0" : "opacity-100 delay-100"}`}
+          className={`${gitReviewColumnClass(mode)} m-git-review-column transition-opacity duration-150 ${isCollapsed ? "invisible opacity-0" : "opacity-100 delay-100"}`}
         >
+          {renderBranchRow ? (
+            renderBranchRow(branchRowControls)
+          ) : gitStatus?.isRepo ? (
+            <div
+              className={`flex min-h-7 shrink-0 items-center gap-1.5 text-xs text-muted ${mode === "panel" ? "px-2" : ""}`}
+            >
+              <GitBranch className="size-3 shrink-0" aria-hidden />
+              <span className="min-w-0 flex-1 truncate" title={gitStatus.branch}>
+                {gitStatus.branch}
+              </span>
+              {branchRowControls.sync}
+              <PanelMenu
+                label={t`More branch options`}
+                groups={[branchRowControls.worktreeActions]}
+              />
+            </div>
+          ) : null}
+          {showActivePr && effectivePrKey ? (
+            <PrSection
+              prKey={effectivePrKey}
+              worktreePath={worktreePath}
+              {...prActionProps}
+              footerOwnsNextStep={step === "pull-request"}
+              onBypassChange={(bypass) => setBypassPrKey(bypass ? (prCacheKey ?? null) : null)}
+              onRefreshPr={handleRefreshPr}
+              onRefreshStack={() => setStackRefreshKey((key) => key + 1)}
+              isRefreshingPr={isRefreshingPr}
+              {...(canLinkPr && !showLinkedPrList
+                ? { onLinkPr: () => setLinkPrModalOpen(true) }
+                : {})}
+              {...(initialPrWatch
+                ? { initialWatch: initialPrWatch.watch, onInitialWatchUsed: clearCreatedPrWatch }
+                : {})}
+            />
+          ) : canLinkPr && !showLinkedPrList ? (
+            <GitReviewSection>
+              <div className="flex items-center gap-2 text-xs text-muted">
+                <GitPullRequest className="size-3.5 shrink-0" aria-hidden />
+                <span className="min-w-0 flex-1 truncate">
+                  {isPrKnownMissing ? <Trans>No pull request</Trans> : <Trans>Pull request</Trans>}
+                </span>
+                <Button
+                  size="sm"
+                  variant="tertiary"
+                  className="h-6 min-h-0 shrink-0 gap-1 px-2 text-[11px] font-medium"
+                  onPress={() => setLinkPrModalOpen(true)}
+                >
+                  <Link2 className="size-3" />
+                  <Trans>Link PR…</Trans>
+                </Button>
+              </div>
+            </GitReviewSection>
+          ) : null}
+          {showLinkedPrList && activeThread ? (
+            <ThreadPrListSection
+              projectId={project.id}
+              worktreePath={worktreePath}
+              pullRequests={linkedPullRequests}
+              activePrNumber={showActivePr ? prNumber : undefined}
+              onLinkPr={canLinkPr ? () => setLinkPrModalOpen(true) : undefined}
+              supportsMergeQueue={
+                activePrSource?.capabilities.mergeQueue ??
+                linkedPullRequests.some(
+                  (item) => item.isInMergeQueue || item.mergeQueue !== undefined,
+                )
+              }
+              onUnlink={async (link: ThreadPullRequestLink) => {
+                await unlinkThreadPullRequest({
+                  threadId: activeThread.id,
+                  projectId: link.projectId,
+                  repository: link.repository,
+                  prNumber: link.number,
+                });
+              }}
+              onEnqueue={async (link: ThreadPullRequestLink) => {
+                await reviewClient(activePrSource).enqueue({
+                  projectLocation: project.location,
+                  prNumber: link.number,
+                });
+                onRefresh();
+              }}
+              onDequeue={async (link: ThreadPullRequestLink) => {
+                await reviewClient(activePrSource).dequeue({
+                  projectLocation: project.location,
+                  prNumber: link.number,
+                });
+                onRefresh();
+              }}
+            />
+          ) : null}
+
           <div
             ref={setScrollContainer}
-            className={`${gitReviewSidebarListScrollClass()} m-git-review-scroll`}
+            className={`${gitReviewSidebarListScrollClass()}`}
             style={scrollFadeStyle}
           >
             <div ref={setScrollContent} className="relative min-h-full space-y-2">
@@ -528,7 +821,7 @@ export function GitReviewSidebar(props: {
                     <Button
                       size="sm"
                       variant="tertiary"
-                      className="justify-center text-white [&_svg]:text-white"
+                      className="justify-center"
                       isDisabled={isInitializingRepo}
                       isPending={isInitializingRepo}
                       onPress={() => void handleInitRepository()}
@@ -569,7 +862,7 @@ export function GitReviewSidebar(props: {
                       <Button
                         size="sm"
                         variant="tertiary"
-                        className="mt-2 justify-center text-white [&_svg]:text-white"
+                        className="mt-2 justify-center"
                         onPress={() => setAddRemoteOpen(true)}
                       >
                         <Link2 className="size-3.5" />
@@ -590,213 +883,27 @@ export function GitReviewSidebar(props: {
             />
           )}
 
-          {(hasAnyChanges || hasRemote) && (
-            <CommitSyncPanel
-              hasAnyChanges={hasAnyChanges}
-              hasPendingPullStash={Boolean(pullStashCommit)}
-              hasStagedChanges={hasStagedChanges}
-              hasRemote={hasRemote}
-              needsPush={needsPush}
-              ahead={ahead}
-              behind={behind}
-              commitMessage={commitMessage}
-              setCommitMessage={setCommitMessage}
-              canCommitStaged={canCommitStaged}
-              canGenerateMessage={canGenerateMessage}
-              canCreatePr={canCreatePr}
-              commitDefaultAction={commitDefaultAction}
-              setCommitDefaultAction={setCommitDefaultAction}
-              isCommitting={isCommitting}
-              isGenerating={isGenerating}
-              isSyncing={isSyncing}
-              prLoading={prLoading}
-              actionPhase={actionPhase}
-              isPullingFromSource={isPullingFromSource}
-              showPullFromSource={showPullFromSource}
-              sourceBranch={sourceBranch}
-              sourceAhead={sourceAhead}
-              handleCommit={handleCommit}
-              handleCommitAndCreatePr={handleCommitAndCreatePr}
-              handleGenerateMessage={handleGenerateMessage}
-              handleSyncOrPush={handleSyncOrPush}
-              handleSyncAction={handleSyncAction}
-              handlePushAndCreatePr={handlePushAndCreatePr}
-              hasTracking={hasTracking}
-              handlePullFromSource={handlePullFromSource}
-            />
-          )}
-
           <GithubPollingNotice project={project} onRecovered={onRefresh} />
-          {(() => {
-            const showLinkedPrList = Boolean(
-              activeThread &&
-              (activeThread.pullRequests?.length ?? 0) > 0 &&
-              !(
-                activeThread.pullRequests!.length === 1 &&
-                showPrSection &&
-                ghAvailable &&
-                hasPr &&
-                prNumber !== undefined &&
-                activeThread.pullRequests![0]!.number === prNumber
-              ),
-            );
-            return (
-              <>
-                {showLinkedPrList && activeThread ? (
-                  <ThreadPrListSection
-                    projectId={project.id}
-                    worktreePath={worktreePath}
-                    pullRequests={activeThread.pullRequests!}
-                    activePrNumber={showPrSection && ghAvailable && hasPr ? prNumber : undefined}
-                    onLinkPr={
-                      supportsReviews && ghAvailable ? () => setLinkPrModalOpen(true) : undefined
-                    }
-                    supportsMergeQueue={
-                      activePrSource?.capabilities.mergeQueue ??
-                      activeThread.pullRequests?.some(
-                        (item) => item.isInMergeQueue || item.mergeQueue !== undefined,
-                      )
-                    }
-                    onUnlink={async (link: ThreadPullRequestLink) => {
-                      await unlinkThreadPullRequest({
-                        threadId: activeThread.id,
-                        projectId: link.projectId,
-                        repository: link.repository,
-                        prNumber: link.number,
-                      });
-                    }}
-                    onEnqueue={async (link: ThreadPullRequestLink) => {
-                      await reviewClient(activePrSource).enqueue({
-                        projectLocation: project.location,
-                        prNumber: link.number,
-                      });
-                      onRefresh();
-                    }}
-                    onDequeue={async (link: ThreadPullRequestLink) => {
-                      await reviewClient(activePrSource).dequeue({
-                        projectLocation: project.location,
-                        prNumber: link.number,
-                      });
-                      onRefresh();
-                    }}
-                  />
-                ) : null}
-
-                {showPrSection && ghAvailable && hasPr && effectivePrKey && (
-                  <PrSection
-                    prKey={effectivePrKey}
-                    projectId={project.id}
-                    worktreePath={worktreePath}
-                    prLoading={prLoading}
-                    pendingAction={prPendingAction}
-                    handleMergePr={handleMergePr}
-                    handleEnqueuePr={handleEnqueuePr}
-                    handleDequeuePr={handleDequeuePr}
-                    handleClosePr={handleClosePr}
-                    handleMarkPrReady={handleMarkPrReady}
-                    handleUpdatePrBranch={handleUpdatePrBranch}
-                    onRefreshPr={handleRefreshPr}
-                    isRefreshingPr={isRefreshingPr}
-                    {...(initialPrWatch
-                      ? {
-                          initialWatch: initialPrWatch.watch,
-                          onInitialWatchUsed: clearCreatedPrWatch,
-                        }
-                      : {})}
-                  />
-                )}
-
-                {activeThread && supportsReviews && ghAvailable && !showLinkedPrList && (
-                  <GitReviewSection>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 px-2 text-[11px] text-muted hover:text-foreground"
-                      onPress={() => setLinkPrModalOpen(true)}
-                    >
-                      <Link2 className="size-3" />
-                      <Trans>Link PR…</Trans>
-                    </Button>
-                  </GitReviewSection>
-                )}
-              </>
-            );
-          })()}
-
-          {showCreatePrButton && (
-            <GitReviewSection>
-              <ButtonGroup className="w-full">
-                <Button
-                  variant="tertiary"
-                  className="flex-1"
-                  isDisabled={createPrPending || Boolean(actionPhase)}
-                  isPending={createPrPending}
-                  onPress={onCreatePrPress}
-                >
-                  {createPrButtonContent}
-                </Button>
-                <Dropdown>
-                  <Button
-                    isIconOnly
-                    variant="tertiary"
-                    aria-label={t`More pull request options`}
-                    isDisabled={createPrPending || isMerging || Boolean(actionPhase)}
-                  >
-                    <ButtonGroup.Separator />
-                    <ChevronDown className="size-3.5" />
-                  </Button>
-                  <Dropdown.Popover placement="top end">
-                    <Dropdown.Menu
-                      aria-label={t`Pull request options`}
-                      onAction={(key) => {
-                        // `pr-mode` must be a stable id — React Aria collections
-                        // throw "Cannot change the id of an item" if a keyless
-                        // item's id mutates between renders, so the alt mode is
-                        // resolved here rather than baked into the id.
-                        if (key === "pr-mode") selectPrMode(altPrMode);
-                        else if (key === "link-pr") setLinkPrModalOpen(true);
-                        else if (key === "merge-only") void handleMergeOnly();
-                        else if (key === "merge-and-remove") void handleMergeAndRemove();
-                      }}
-                    >
-                      <Dropdown.Item id="pr-mode" textValue={altPrModeLabel}>
-                        <GitPullRequest className="size-3.5" />
-                        <Label>{altPrModeLabel}</Label>
-                      </Dropdown.Item>
-                      {activeThread ? (
-                        <Dropdown.Item id="link-pr" textValue={t`Link PR…`}>
-                          <Link2 className="size-3.5" />
-                          <Label>
-                            <Trans>Link PR…</Trans>
-                          </Label>
-                        </Dropdown.Item>
-                      ) : null}
-                      {showMergeActions ? (
-                        <>
-                          <Separator />
-                          <Dropdown.Item id="merge-only" textValue={t`Merge Worktree`}>
-                            <GitMerge className="size-3.5" />
-                            <Label>
-                              <Trans>Merge Worktree</Trans>
-                            </Label>
-                          </Dropdown.Item>
-                          <Dropdown.Item
-                            id="merge-and-remove"
-                            textValue={t`Merge Locally & Remove Worktree`}
-                          >
-                            <GitMerge className="size-3.5" />
-                            <Label>
-                              <Trans>Merge Locally & Remove Worktree</Trans>
-                            </Label>
-                          </Dropdown.Item>
-                        </>
-                      ) : null}
-                    </Dropdown.Menu>
-                  </Dropdown.Popover>
-                </Dropdown>
-              </ButtonGroup>
-            </GitReviewSection>
-          )}
+          {renderStep()}
+          {pendingRestack ? (
+            <RestackConfirmModal
+              isOpen
+              onOpenChange={(isOpen) => {
+                if (!isOpen) setPendingRestack(null);
+              }}
+              layerCount={pendingRestack.length}
+              onConfirm={() => void handleRestackPr(pendingRestack)}
+            />
+          ) : null}
+          {pendingStackMerge ? (
+            <MergeStackConfirmDialog
+              isOpen
+              onClose={() => setPendingStackMerge(null)}
+              layerCount={pendingStackMerge[0].length}
+              method={pendingStackMerge[1]}
+              onConfirm={() => void handleMergePrStack(...pendingStackMerge)}
+            />
+          ) : null}
 
           {activeThread && linkPrModalOpen && (
             <LinkPrModal
@@ -804,7 +911,7 @@ export function GitReviewSidebar(props: {
               onOpenChange={setLinkPrModalOpen}
               project={project}
               repository={activePrSource?.repository}
-              availablePullRequests={availablePullRequests}
+              linkable={linkable}
               linkedNumbers={new Set((activeThread.pullRequests ?? []).map((item) => item.number))}
               onLink={async (link) => {
                 await linkThreadPullRequest(activeThread.id, link, { force: true });

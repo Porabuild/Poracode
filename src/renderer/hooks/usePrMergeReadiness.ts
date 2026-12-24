@@ -124,5 +124,7 @@ export function usePrMergeReadiness(
       reasonKey !== "DIRTY" &&
       reasonKey !== "HAS_HOOKS",
     isBehind: mergeStateStatus === "BEHIND",
+    /** A merge queue takes a review with pending requirements, but not one of these. */
+    isEnqueueBlocked: reasonKey === "DIRTY" || reviewDecision === "CHANGES_REQUESTED",
   };
 }

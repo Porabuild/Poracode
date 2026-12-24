@@ -73,7 +73,7 @@ describe("ThreadChangesBubble", () => {
       />,
     );
 
-    const bubble = screen.getByRole("button", { name: "Review changes" });
+    const bubble = screen.getByRole("button", { name: /^Review changes/ });
 
     expect(bubble).toHaveClass(
       "poracode-floating-chrome",
@@ -96,7 +96,7 @@ describe("ThreadChangesBubble", () => {
 
     render(<ThreadChangesBubble projectId="project-1" worktreePath={worktreePath} />);
 
-    const bubble = screen.getByRole("button", { name: "Review changes" });
+    const bubble = screen.getByRole("button", { name: /^Review changes/ });
 
     expect(bubble).toHaveTextContent("+42");
     expect(bubble).toHaveTextContent("-7");
@@ -110,7 +110,7 @@ describe("ThreadChangesBubble", () => {
     });
     expect(usePanelStore.getState().gitReviewAsPanel).toBe(true);
     expect(bubble).toHaveAttribute("aria-pressed", "true");
-    expect(bubble).toHaveAccessibleName("Close changes");
+    expect(bubble).toHaveAccessibleName("Close changes, +42 -7");
     expect(bubble).toHaveClass("poracode-floating-chrome--bubble");
     expect(bubble).not.toHaveClass(
       "poracode-floating-chrome--active",
@@ -128,7 +128,7 @@ describe("ThreadChangesBubble", () => {
     });
 
     render(<ThreadChangesBubble compact projectId="project-1" worktreePath={worktreePath} />);
-    const bubble = screen.getByRole("button", { name: "Review changes" });
+    const bubble = screen.getByRole("button", { name: /^Review changes/ });
     expect(bubble.querySelector(".lucide-git-fork")).not.toBeNull();
     expect(bubble.querySelector(".lucide-git-branch")).toBeNull();
     fireEvent.click(bubble);
@@ -152,7 +152,7 @@ describe("ThreadChangesBubble", () => {
 
     render(<ThreadChangesBubble compact projectId="project-1" />);
 
-    const bubble = screen.getByRole("button", { name: "Review changes" });
+    const bubble = screen.getByRole("button", { name: /^Review changes/ });
     expect(bubble.querySelector(".lucide-git-branch")).not.toBeNull();
     expect(bubble.querySelector(".lucide-git-fork")).toBeNull();
   });
@@ -179,7 +179,7 @@ describe("ThreadChangesBubble", () => {
 
     render(<ThreadChangesBubble projectId="project-1" worktreePath={worktreePath} />);
 
-    const bubble = screen.getByRole("button", { name: "Review changes" });
+    const bubble = screen.getByRole("button", { name: /^Review changes/ });
     const prIcon = bubble.querySelector(".lucide-git-pull-request");
 
     expect(bubble).toHaveClass("px-3");
@@ -213,7 +213,7 @@ describe("ThreadChangesBubble", () => {
 
     expect(
       screen
-        .getByRole("button", { name: "Review changes" })
+        .getByRole("button", { name: /^Review changes/ })
         .querySelector(".lucide-git-pull-request"),
     ).toHaveClass("text-warning");
   });
@@ -227,6 +227,6 @@ describe("ThreadChangesBubble", () => {
 
     render(<ThreadChangesBubble projectId="project-1" />);
 
-    expect(screen.queryByRole("button", { name: "Review changes" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Review changes/ })).not.toBeInTheDocument();
   });
 });

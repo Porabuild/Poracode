@@ -975,8 +975,31 @@ pub(super) fn url_of_repository(url: &str, repo: &ResolvedRepo) -> Result<String
         .ok_or_else(|| "Could not read git remote URL for restacking.".to_owned())
 }
 
+/// Branches many pull requests share. Merging one into another is a release, so the
+/// pull requests that target it keep it as their base. Mirrors `SHARED_BRANCH` in
+/// `src/shared/prStacks.ts`.
+fn is_shared_branch(branch: &str) -> bool {
+    let branch = branch.to_ascii_lowercase();
+    matches!(
+        branch.as_str(),
+        "main"
+            | "master"
+            | "trunk"
+            | "dev"
+            | "develop"
+            | "development"
+            | "next"
+            | "staging"
+            | "production"
+            | "release"
+            | "releases"
+    ) || ["release/", "release-", "releases/", "releases-"]
+        .iter()
+        .any(|prefix| branch.len() > prefix.len() && branch.starts_with(prefix))
+}
+
 fn find_merged_parent<'a>(summaries: &'a [Value], base_branch: &str) -> Option<&'a Value> {
-    if matches!(base_branch, "main" | "master" | "develop" | "staging") {
+    if is_shared_branch(base_branch) {
         return None;
     }
     let has_open_pr = summaries.iter().any(|s| {
@@ -990,4 +1013,38 @@ fn find_merged_parent<'a>(summaries: &'a [Value], base_branch: &str) -> Option<&
         .iter()
         .filter(|s| s["pr"]["state"] == "merged" && s["headBranch"].as_str() == Some(base_branch))
         .max_by_key(|s| s["pr"]["number"].as_u64().unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::find_merged_parent;
+
+    fn merged(number: u64, head: &str, base: &str) -> Value {
+        json!({ "headBranch": head, "pr": { "number": number, "state": "merged", "baseBranch": base } })
+    }
+
+    #[test]
+    fn a_release_never_replaces_the_base_of_a_stack() {
+        for shared in [
+            "main",
+            "develop",
+            "dev",
+            "Staging",
+            "release/2.4",
+            "release-3",
+        ] {
+            let summaries = [merged(1, shared, "main")];
+            assert!(find_merged_parent(&summaries, shared).is_none(), "{shared}");
+        }
+    }
+
+    #[test]
+    fn a_merged_layer_hands_its_base_to_the_layer_above() {
+        for layer in ["feature", "develop-login"] {
+            let summaries = [merged(1, layer, "dev")];
+            assert!(find_merged_parent(&summaries, layer).is_some(), "{layer}");
+        }
+    }
 }

@@ -26,7 +26,7 @@ export function PrMergeConfirm(props: {
   const { flow } = props;
   const Heading = props.heading ?? "p";
   const { isBlocked, isSoftBlock, canBypass, blockReason, mergeMethods } = flow.readiness;
-  const willEnqueue = flow.isMergeQueueEnabled && flow.supportsMergeQueue && !flow.bypass;
+  const { willEnqueue } = flow;
   return (
     <div className="space-y-3 p-3">
       {props.showMethod === false ? null : (

@@ -41,6 +41,8 @@ const {
       }>
     >(),
     forgeEditPr: vi.fn<(input: IpcProcedurePayload<"forgeEditPr">) => Promise<void>>(),
+    gitFetch: vi.fn<() => Promise<void>>(),
+    getGitStatus: vi.fn<() => Promise<{ tracking: string; behind: number }>>(),
     gitPull: vi.fn<() => Promise<void>>(),
     gitPullRebase: vi.fn<() => Promise<void>>(),
   },
@@ -1017,6 +1019,8 @@ describe("usePrWriteActions", () => {
       useGitStore.setState({ prData: { [key]: start }, prStacks: {} });
       bridgeMock.forgeLinkPrStack.mockResolvedValueOnce({ stack: sampleStack });
       bridgeMock.forgeRestackPr.mockResolvedValueOnce({ stack: sampleStack, updatedCount: 2 });
+      bridgeMock.gitFetch.mockResolvedValue(undefined);
+      bridgeMock.getGitStatus.mockResolvedValue({ tracking: "origin/feature", behind: 0 });
       bridgeMock.forgeMergePrStack
         .mockResolvedValueOnce({ status: "queued", completedNumbers: [], queuedNumber: 7 })
         .mockResolvedValueOnce({ status: "merged", completedNumbers: [7, 8] })
@@ -1050,6 +1054,90 @@ describe("usePrWriteActions", () => {
       await act(() => result.current.handleMergePrStack(pins, "squash"));
       expect(toastInfoMock).toHaveBeenCalledWith("Merged 1 layer(s). Refresh to check status.");
       expect(onRefresh).toHaveBeenCalledTimes(5);
+    });
+
+    describe("local checkout after a restack", () => {
+      const pins = [{ number: 7, headBranch: "feature", headSha: "a".repeat(40) }];
+      const start: PrData = { ...openPr, headSha: "a".repeat(40), source: queueSource };
+      const checkout = { kind: "posix" as const, path: "/repo-worktree" };
+
+      async function restack(skipLocalSync = false) {
+        const onRefresh = vi.fn<() => void>();
+        const { result } = renderHook(() =>
+          usePrWriteActions({
+            projectLocation: { kind: "posix", path: "/repo" },
+            localSyncLocation: checkout,
+            skipLocalSync,
+            projectId: "p1",
+            prKey: key,
+            onRefresh,
+          }),
+        );
+        await act(() => result.current.handleRestackPr(pins));
+        return onRefresh;
+      }
+
+      beforeEach(() => {
+        useGitStore.setState({ prData: { [key]: start }, prStacks: {} });
+        bridgeMock.forgeRestackPr.mockResolvedValue({ stack: sampleStack, updatedCount: 1 });
+        bridgeMock.gitFetch.mockResolvedValue(undefined);
+        bridgeMock.getGitStatus.mockResolvedValue({ tracking: "origin/feature", behind: 2 });
+        bridgeMock.gitPullRebase.mockResolvedValue(undefined);
+      });
+
+      it("follows the rewritten remote branch", async () => {
+        const onRefresh = await restack();
+        expect(bridgeMock.getGitStatus).toHaveBeenCalledWith(
+          expect.objectContaining({ projectLocation: checkout }),
+        );
+        expect(bridgeMock.gitPullRebase).toHaveBeenCalledExactlyOnceWith({
+          projectLocation: checkout,
+          remote: "origin",
+        });
+        expect(onRefresh).toHaveBeenCalledOnce();
+      });
+
+      it("still follows it when a poll reports the new head first", async () => {
+        bridgeMock.forgeRestackPr.mockImplementation(async () => {
+          useGitStore.setState({ prData: { [key]: { ...start, headSha: "b".repeat(40) } } });
+          return { stack: sampleStack, updatedCount: 1 };
+        });
+        const onRefresh = await restack();
+        expect(toastSuccessMock).toHaveBeenCalledWith("Restacked 1 layer(s).");
+        expect(bridgeMock.gitPullRebase).toHaveBeenCalledOnce();
+        expect(onRefresh).toHaveBeenCalledOnce();
+      });
+
+      it("follows the layers a failed restack had already rewritten", async () => {
+        bridgeMock.forgeRestackPr.mockRejectedValue(new Error("Conflict while restacking PR #8"));
+        const onRefresh = await restack();
+        expect(toastDangerMock).toHaveBeenCalledExactlyOnceWith("Conflict while restacking PR #8");
+        expect(bridgeMock.gitPullRebase).toHaveBeenCalledOnce();
+        expect(onRefresh).toHaveBeenCalledOnce();
+      });
+
+      it.each([
+        ["another branch is checked out", { tracking: "origin/other", behind: 2 }],
+        ["the branch did not move", { tracking: "origin/feature", behind: 0 }],
+      ])("leaves the checkout alone when %s", async (_case, status) => {
+        bridgeMock.getGitStatus.mockResolvedValue(status);
+        const onRefresh = await restack();
+        expect(bridgeMock.gitPullRebase).not.toHaveBeenCalled();
+        expect(onRefresh).toHaveBeenCalledOnce();
+      });
+
+      it("does not touch any checkout for a review opened without one", async () => {
+        await restack(true);
+        expect(bridgeMock.gitFetch).not.toHaveBeenCalled();
+        expect(bridgeMock.gitPullRebase).not.toHaveBeenCalled();
+      });
+
+      it("reports a failed pull and still refreshes", async () => {
+        bridgeMock.gitPullRebase.mockRejectedValue(new Error("rebase stopped"));
+        const onRefresh = await restack();
+        expect(toastDangerMock).toHaveBeenCalledExactlyOnceWith("rebase stopped");
+        expect(onRefresh).toHaveBeenCalledOnce();
+      });
     });
   });
 });
