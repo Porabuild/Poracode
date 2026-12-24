@@ -6,12 +6,15 @@ import { transformRuntimeClosure } from "./runtime-closure.mjs";
 const root = resolve(import.meta.dirname, "..");
 const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
 const release = `poracode@${pkg.version}`;
-const sentryCli = process.platform === "win32" ? "sentry-cli.cmd" : "sentry-cli";
+const sentryCli = process.platform === "win32" ? "sentry.cmd" : "sentry";
+// Sentry CLI 4 takes one directory per run.
+const directories = ["dist/main", "dist/renderer"];
 
 function run(args, options = {}) {
   const result = spawnSync(sentryCli, args, {
     cwd: root,
     encoding: "utf8",
+    env: { ...process.env, SENTRY_CLI_NO_TELEMETRY: "1" },
     stdio: options.allowFailure ? "pipe" : "inherit",
     shell: process.platform === "win32",
   });
@@ -27,11 +30,13 @@ function run(args, options = {}) {
   return true;
 }
 
-if (!run(["releases", "new", release], { allowFailure: true })) {
-  run(["releases", "info", release]);
+if (!run(["release", "create", release], { allowFailure: true })) {
+  run(["release", "view", release]);
 }
-transformRuntimeClosure(resolve(root, "dist/main"), () =>
-  run(["sourcemaps", "inject", "dist/main", "dist/renderer"]),
-);
-run(["sourcemaps", "upload", "--release", release, "dist/main", "dist/renderer"]);
-run(["releases", "finalize", release]);
+transformRuntimeClosure(resolve(root, "dist/main"), () => {
+  for (const directory of directories) run(["sourcemap", "inject", directory]);
+});
+for (const directory of directories) {
+  run(["sourcemap", "upload", "--release", release, directory]);
+}
+run(["release", "finalize", release]);

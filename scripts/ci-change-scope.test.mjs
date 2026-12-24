@@ -855,7 +855,6 @@ void test("Bun preserves the workspace install policy and bootstraps the pinned 
     config.install.minimumReleaseAgeExcludes.includes(`bun@${manifest.devDependencies.bun}`),
   );
   assert.deepEqual([...manifest.trustedDependencies].sort(), [
-    "@sentry/cli",
     "bun",
     "electron",
     "electron-winstaller",

@@ -911,7 +911,7 @@ html[data-compact-layout] .lc-toast-region.toast-region--bottom-end {
   --lc-toast-swipe-opacity: 1;
 
   /* Our renderer wraps HeroUI's indicator/content slots in its own compact rows,
-     so keep a flex container instead of HeroUI 3.2.7's padded slot grid. */
+     so keep a flex container instead of HeroUI 3.2.9's padded slot grid. */
   display: flex;
   padding: 0;
   border-radius: 10px;
@@ -1336,7 +1336,7 @@ html[data-coarse-input] .lc-toast__title--reserve-2 {
   }
 }
 
-/* Keep anchored HeroUI popovers inside the viewport. HeroUI 3.2.7 clamps
+/* Keep anchored HeroUI popovers inside the viewport. HeroUI 3.2.9 clamps
    .dropdown__popover but leaves .popover, .select__popover, and
    .combo-box__popover unbounded, so long items or virtualized lists can
    stretch past the window edge. Layered in components so per-popover
@@ -1969,6 +1969,14 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
        near-white default (~0.94) so these controls separate from the panel in
        light themes (~1.35:1 vs page) instead of vanishing into it. */
     --default: oklch(0.86 0.004 286);
+    /* HeroUI fills tab tracks and secondary fields from --fill. Keep them on
+       the same stepped neutral as the other controls. */
+    --fill: var(--default);
+    --fill-hover: var(--default-hover);
+    /* Fields already draw their own edge, so HeroUI's 1px ring would double it. */
+    --field-shadow:
+      0 2px 4px 0 rgba(0, 0, 0, 0.04), 0 1px 2px 0 rgba(0, 0, 0, 0.06),
+      0 0 1px 0 rgba(0, 0, 0, 0.06);
     --accent: #5f6cd9;
     --accent-foreground: var(--snow);
     --success: oklch(0.45 0.16 150);
@@ -2033,6 +2041,9 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
     --muted: oklch(0.7 0.01 255);
     --scrollbar: #3a3a48;
     --default: #242429;
+    --fill: var(--default);
+    --fill-hover: var(--default-hover);
+    --field-shadow: 0 0 0 0 transparent inset;
     --accent: #8892ef;
     --accent-foreground: #0a0a12;
     --danger: oklch(0.64 0.2 24.63);

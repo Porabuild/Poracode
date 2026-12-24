@@ -44,7 +44,7 @@ function productionSources(directory: string): string[] {
 
 describe("HeroUI stylesheet registration", () => {
   it("preserves the pinned component order, layers and non-component scaffold", () => {
-    expect(JSON.parse(readFileSync(join(styles, "package.json"), "utf8")).version).toBe("3.2.7");
+    expect(JSON.parse(readFileSync(join(styles, "package.json"), "utf8")).version).toBe("3.2.9");
     const upstream = readFileSync(join(styles, "dist/components/index.css"), "utf8");
     const original = [...upstream.matchAll(/@import "\.\/([^"/]+)\.css";/g)].map(
       (match) => match[1],

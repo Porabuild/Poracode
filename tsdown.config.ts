@@ -42,7 +42,6 @@ const deps = {
     "electron-updater",
     "simple-git",
     "zod",
-    "@sindresorhus/slugify",
     /^@poracode\/agents-usage(?:\/|$)/,
     /^@kitlangton\/hex(?:\/|$)/,
   ],

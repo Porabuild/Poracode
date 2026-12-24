@@ -8,6 +8,8 @@
 @source "./**/*.{ts,tsx}";
 @source not "./**/*.{test,spec}.{ts,tsx}";
 @source "../../index.html";
+/* Utilities only Streamdown's own markup uses, so scanning our source misses them. */
+@source inline("ps-4 start-4 end-0 end-2 end-4");
 
 /* Override HeroUI's 2px focus-ring utilities after @heroui/styles/utilities.
    Direct declarations (fewer than HeroUI's expanded @apply blocks) ensure

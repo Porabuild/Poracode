@@ -513,11 +513,13 @@ describe("BrowserPanel", () => {
     const viewport = webview?.parentElement as HTMLElement;
 
     fireEvent.pointerDown(getByRole("button", { name: "Resize viewport" }), {
+      // jsdom's only active pointer; it rejects capture for any other id.
+      pointerId: 1,
       clientX: 100,
       clientY: 100,
     });
     expect((webview as HTMLElement).style.pointerEvents).toBe("none");
-    fireEvent.pointerMove(window, { clientX: 150, clientY: 125 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 150, clientY: 125 });
 
     await waitFor(() => {
       expect(viewport.style.width).toBe("466.5px");
@@ -525,7 +527,7 @@ describe("BrowserPanel", () => {
     });
     expect(container.querySelector("webview")).toBe(webview);
 
-    fireEvent.pointerUp(window);
+    fireEvent.pointerUp(window, { pointerId: 1 });
     expect((webview as HTMLElement).style.pointerEvents).toBe("auto");
     expect(bridge.browserSetDeviceEmulation).toHaveBeenLastCalledWith({
       tabId: "tab-1",
@@ -558,13 +560,15 @@ describe("BrowserPanel", () => {
     const { getByRole, unmount } = render(<BrowserPanel visible />);
 
     fireEvent.pointerDown(getByRole("button", { name: "Resize viewport" }), {
+      // jsdom's only active pointer; it rejects capture for any other id.
+      pointerId: 1,
       clientX: 100,
       clientY: 100,
     });
     unmount();
     bridge.browserSetDeviceEmulation.mockClear();
-    fireEvent.pointerMove(window, { clientX: 150, clientY: 150 });
-    fireEvent.pointerUp(window);
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 150, clientY: 150 });
+    fireEvent.pointerUp(window, { pointerId: 1 });
 
     expect(bridge.browserSetDeviceEmulation).not.toHaveBeenCalled();
   });

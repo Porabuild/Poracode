@@ -629,6 +629,11 @@ await test("packages real Sentry-injected bytes from the existing runtime manife
     sha256: createHash("sha256").update(moduleCode).digest("hex"),
   });
   writeFileSync(manifestPath, JSON.stringify(before));
+  // Injection only covers code with a source map beside it, as in a release build.
+  for (const { path } of before.files) {
+    const map = { version: 3, sources: ["source.ts"], names: [], mappings: "AAAA" };
+    writeFileSync(join(input.main, `${path}.map`), JSON.stringify(map));
+  }
   const options = {
     stageRoot: join(input.root, "injected-stage"),
     mainBundleDir: input.main,
@@ -638,13 +643,8 @@ await test("packages real Sentry-injected bytes from the existing runtime manife
   const inject = () =>
     execFileSync(
       process.execPath,
-      [
-        join(repoRoot, "node_modules/@sentry/cli/bin/sentry-cli"),
-        "sourcemaps",
-        "inject",
-        input.main,
-      ],
-      { stdio: "pipe" },
+      [join(repoRoot, "node_modules/@sentry/cli/dist/bin.cjs"), "sourcemap", "inject", input.main],
+      { stdio: "pipe", env: { ...process.env, SENTRY_CLI_NO_TELEMETRY: "1" } },
     );
   transformRuntimeClosure(input.main, () => {
     inject();

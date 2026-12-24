@@ -4,6 +4,7 @@ import { Button } from "@heroui/react";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useRealAnimationFrames } from "@/renderer/testUtils/realAnimationFrames";
 import { FloatingComposerDock } from "./FloatingComposerDock";
 import { suppressNextGhostTap } from "./suppressGhostTap";
 import { resetComposerKeyboardMemoryForTests } from "./useComposerKeyboard";
@@ -130,6 +131,8 @@ function FocusLossHarness(props: { collapseOnFocusLoss?: boolean }) {
 }
 
 describe("FloatingComposerDock", () => {
+  useRealAnimationFrames();
+
   afterEach(() => {
     // Replace and disarm any guard left by a touch without a matching click.
     const disarmGhostTap = suppressNextGhostTap();
