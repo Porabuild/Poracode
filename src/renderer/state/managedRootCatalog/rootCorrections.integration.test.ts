@@ -1012,10 +1012,7 @@ describe("O4/N2 managed project-order recovery over the real host", () => {
       }),
     ).toBe(true);
     await vi.waitFor(
-      () =>
-        expect(rootProjects().map((project) => project.id)).toEqual(
-          hostManualProjectOrder().filter((id) => id !== HOME_PROJECT_ID),
-        ),
+      () => expect(rootProjects().map((project) => project.id)).toEqual(hostManualProjectOrder()),
       { timeout: 10_000 },
     );
     expect(toast.danger).toHaveBeenCalledExactlyOnceWith("Project not found.");
@@ -1064,10 +1061,7 @@ describe("O4/N2 managed project-order recovery over the real host", () => {
         }),
       ).toBe(true);
       await vi.waitFor(
-        () =>
-          expect(rootProjects().map((project) => project.id)).toEqual(
-            hostManualProjectOrder().filter((id) => id !== HOME_PROJECT_ID),
-          ),
+        () => expect(rootProjects().map((project) => project.id)).toEqual(hostManualProjectOrder()),
         { timeout: 10_000 },
       );
       // The recovery walk did run and consumed the one injected failure; the

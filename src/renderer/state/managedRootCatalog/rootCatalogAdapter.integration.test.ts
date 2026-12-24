@@ -19,6 +19,7 @@ import { WebSocket as NodeWebSocket } from "ws";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ElectronHostBridge } from "@/shared/clientRuntime";
 import { PORACODE_CLIENT_RUNTIME_VERSION } from "@/shared/clientRuntime";
+import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { HOST_CONTROL_PROTOCOL_VERSION } from "@/shared/hostControlProtocol";
 import { createHostControlRequestProof } from "@/shared/hostOwnership/hostControlAuth";
 import type { SupervisorEvent } from "@/shared/ipc";
@@ -318,8 +319,13 @@ function rootThreads() {
   return useAppStore.getState().threads.filter((thread) => thread.remoteServerId === undefined);
 }
 
+/** The host creates Home at startup; these tests are about the seeded projects. */
 function rootProjects() {
-  return useAppStore.getState().projects.filter((project) => project.remoteServerId === undefined);
+  return useAppStore
+    .getState()
+    .projects.filter(
+      (project) => project.remoteServerId === undefined && project.id !== HOME_PROJECT_ID,
+    );
 }
 
 beforeEach(async () => {

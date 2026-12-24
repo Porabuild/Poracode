@@ -1215,16 +1215,17 @@ fn start_existing_ensure_running_allows_empty_prompt_hydrates_persisted_and_reje
         .expect("start live")
         .expect("live thread ok");
 
-    let ok_body = serde_json::to_vec(&json!({
+    let reopen = json!({
         "threadId": "old-term-1",
         "projectLocation": { "kind": "posix", "path": repo_dir },
         "agentKind": "claude",
         "config": { "model": "sonnet" },
         "prompt": "",
         "segments": [],
+        "initialSize": { "cols": 120, "rows": 30 },
         "ensureRunning": true
-    }))
-    .expect("ok json");
+    });
+    let ok_body = serde_json::to_vec(&reopen).expect("ok json");
     let ok_resp = dispatch_v3_api(
         &V3Request {
             method: "POST",
@@ -1241,12 +1242,14 @@ fn start_existing_ensure_running_allows_empty_prompt_hydrates_persisted_and_reje
     assert_eq!(ok_json["threadId"], json!("old-term-1"));
 
     // 3. Reopen with non-empty prompt, segments, providerSwitch, or userMessageItemId returns 400 invalid_reopen.
-    for bad_payload in [
-        json!({ "threadId": "old-term-1", "prompt": "hello", "ensureRunning": true }),
-        json!({ "threadId": "old-term-1", "segments": [{ "kind": "text", "text": "hello" }], "ensureRunning": true }),
-        json!({ "threadId": "old-term-1", "providerSwitch": { "fromAgentKind": "claude" }, "ensureRunning": true }),
-        json!({ "threadId": "old-term-1", "userMessageItemId": "item-1", "ensureRunning": true }),
+    for (field, value) in [
+        ("prompt", json!("hello")),
+        ("segments", json!([{ "kind": "text", "content": "hello" }])),
+        ("providerSwitch", json!({ "fromAgentKind": "claude" })),
+        ("userMessageItemId", json!("item-1")),
     ] {
+        let mut bad_payload = reopen.clone();
+        bad_payload[field] = value;
         let bad_body = serde_json::to_vec(&bad_payload).expect("bad json");
         let bad_resp = dispatch_v3_api(
             &V3Request {
