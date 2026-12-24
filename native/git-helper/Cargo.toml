@@ -2,8 +2,8 @@
 name = "poracode-git-helper"
 # helperVersion reported by the hello handshake. Bump on any behavior change so
 # stale staged binaries are detectable (see .agents/docs/versioning.md).
-# Same wire protocol. Restage helpers with the patched git2 bindings.
-version = "0.8.6"
+# Same wire protocol. Restage helpers to ignore build gate heartbeats.
+version = "0.8.7"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
