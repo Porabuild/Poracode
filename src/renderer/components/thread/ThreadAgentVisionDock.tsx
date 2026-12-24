@@ -14,6 +14,7 @@ import {
 } from "./ThreadDockUI";
 import { Button } from "@/renderer/components/common/Button";
 import {
+  AGENT_VISION_GRACE_MS,
   hasAgentVisionStream,
   subscribeAgentVisionStream,
 } from "@/renderer/browser/agentVisionStream";
@@ -23,13 +24,24 @@ import {
   toggleAgentVisionPictureInPicture,
 } from "@/renderer/browser/agentVisionPictureInPicture";
 
-export function useThreadAgentVision(threadId: string, visible: boolean, preview: boolean) {
+interface VisionSnapshot {
+  threadId: string;
+  vision: AgentVision | null;
+  reconnecting: boolean;
+}
+
+export function useThreadAgentVision(
+  threadId: string,
+  visible: boolean,
+  preview: boolean,
+): Pick<VisionSnapshot, "vision" | "reconnecting"> {
   const thread = useThread(threadId);
   const remoteServerId = thread?.remoteServerId;
   const remoteId = thread?.remoteId;
-  const [snapshot, setSnapshot] = useState<{ threadId: string; vision: AgentVision | null }>({
+  const [snapshot, setSnapshot] = useState<VisionSnapshot>({
     threadId,
     vision: null,
+    reconnecting: false,
   });
   useEffect(() => {
     if (!visible) return;
@@ -37,33 +49,53 @@ export function useThreadAgentVision(threadId: string, visible: boolean, preview
     const ownerId = remoteServerId;
     let stopStream: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastSeen = Date.now();
+    function accept(vision: AgentVision | null) {
+      lastSeen = Date.now();
+      setSnapshot((current) =>
+        current.threadId === threadId && current.vision === vision && !current.reconnecting
+          ? current
+          : { threadId, vision, reconnecting: false },
+      );
+    }
+    /** Hold the last frame through a short loss instead of removing the panel. */
+    function miss() {
+      const expired = Date.now() - lastSeen >= AGENT_VISION_GRACE_MS;
+      setSnapshot((current) => {
+        const vision = current.threadId === threadId && !expired ? current.vision : null;
+        const reconnecting = vision !== null;
+        return current.threadId === threadId &&
+          current.vision === vision &&
+          current.reconnecting === reconnecting
+          ? current
+          : { threadId, vision, reconnecting };
+      });
+    }
     async function poll() {
       try {
-        if (stopStream && hasAgentVisionStream(ownerId)) return;
+        if (stopStream && hasAgentVisionStream(ownerId)) {
+          // A live stream stays silent while the picture is unchanged.
+          lastSeen = Date.now();
+          return;
+        }
         const host = entityHost({ id: threadId, remoteServerId, remoteId });
-        if (!host) return;
+        if (!host) {
+          miss();
+          return;
+        }
         const vision = await host.withClient((client) =>
           client.agentVision(host.hostId, preview, controller.signal),
         );
         if (!host.isCurrent()) return;
         if (controller.signal.aborted) return;
-        if (!stopStream || !hasAgentVisionStream(ownerId))
-          setSnapshot((current) =>
-            current.threadId === threadId && current.vision === vision
-              ? current
-              : { threadId, vision },
-          );
+        if (!stopStream || !hasAgentVisionStream(ownerId)) accept(vision);
         if (preview && vision?.streamVersion === 1 && !stopStream)
           stopStream = subscribeAgentVisionStream(ownerId, host.hostId, (frame) => {
-            if (!controller.signal.aborted) setSnapshot({ threadId, vision: frame });
+            // While the stream is down, polling decides what to show.
+            if (!controller.signal.aborted && hasAgentVisionStream(ownerId)) accept(frame);
           });
       } catch {
-        if (!controller.signal.aborted && !(stopStream && hasAgentVisionStream(ownerId)))
-          setSnapshot((current) =>
-            current.threadId === threadId && current.vision === null
-              ? current
-              : { threadId, vision: null },
-          );
+        if (!controller.signal.aborted && !(stopStream && hasAgentVisionStream(ownerId))) miss();
       } finally {
         if (!controller.signal.aborted)
           timer = setTimeout(() => {
@@ -78,17 +110,22 @@ export function useThreadAgentVision(threadId: string, visible: boolean, preview
       clearTimeout(timer);
     };
   }, [threadId, remoteServerId, remoteId, visible, preview]);
-  return snapshot.threadId === threadId ? snapshot.vision : null;
+  return snapshot.threadId === threadId
+    ? { vision: snapshot.vision, reconnecting: snapshot.reconnecting }
+    : { vision: null, reconnecting: false };
 }
 
 export function ThreadAgentVisionDock({
   threadId,
   vision,
+  reconnecting = false,
   collapsed,
   onCollapsedChange,
 }: {
   threadId: string;
   vision: AgentVision;
+  /** The connection dropped and this is the last frame before it did. */
+  reconnecting?: boolean;
   collapsed: boolean;
   onCollapsedChange: (collapsed: boolean) => void;
 }) {
@@ -167,10 +204,10 @@ export function ThreadAgentVisionDock({
               className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted"
             >
               <span className="sr-only">{source}: </span>
-              {vision.status === "running" ? (
+              {vision.status === "running" && !reconnecting ? (
                 <span className="size-1.5 animate-pulse rounded-full bg-accent" />
               ) : null}
-              {vision.status === "error" ? t`Failed` : action}
+              {reconnecting ? t`Reconnecting` : vision.status === "error" ? t`Failed` : action}
             </span>
             {pictureInPicture}
             <ThreadDockCollapseButton

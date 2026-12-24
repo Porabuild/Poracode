@@ -1,15 +1,18 @@
 // @vitest-environment node
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteWebSocketClientMessage } from "@/shared/remote";
 import type { AgentVision } from "@/shared/agentVision";
 import {
+  AGENT_VISION_GRACE_MS,
   handleAgentVisionServerMessage,
   setAgentVisionSocketSender,
   subscribeAgentVisionStream,
 } from "./agentVisionStream";
 
 describe("Agent Vision stream subscriptions", () => {
+  afterEach(() => vi.useRealTimers());
+
   it("keeps managed and paired owners distinct for the same thread", () => {
     const managed = vi.fn<(message: RemoteWebSocketClientMessage) => boolean>(() => true);
     const paired = vi.fn<(message: RemoteWebSocketClientMessage) => boolean>(() => true);
@@ -28,6 +31,23 @@ describe("Agent Vision stream subscriptions", () => {
     stop();
     setAgentVisionSocketSender(undefined, null);
     setAgentVisionSocketSender("undefined", null);
+  });
+
+  it("rides out a short connection loss and clears the view after a long one", () => {
+    vi.useFakeTimers();
+    const send = () => true;
+    const listener = vi.fn<(vision: AgentVision | null) => void>();
+    setAgentVisionSocketSender("host", send);
+    const stop = subscribeAgentVisionStream("host", "thread", listener);
+    setAgentVisionSocketSender("host", null);
+    vi.advanceTimersByTime(AGENT_VISION_GRACE_MS - 1);
+    setAgentVisionSocketSender("host", () => true);
+    vi.advanceTimersByTime(AGENT_VISION_GRACE_MS * 2);
+    expect(listener).not.toHaveBeenCalled();
+    setAgentVisionSocketSender("host", null);
+    vi.advanceTimersByTime(AGENT_VISION_GRACE_MS);
+    expect(listener).toHaveBeenCalledExactlyOnceWith(null);
+    stop();
   });
 
   it("shares a watch between panel and popout, fences owners, and restores it on reconnect", () => {
@@ -50,7 +70,7 @@ describe("Agent Vision stream subscriptions", () => {
     stopPanel();
     expect(first).toHaveBeenCalledTimes(1);
     setAgentVisionSocketSender("host", null);
-    expect(popout).toHaveBeenCalledTimes(2);
+    expect(popout).toHaveBeenCalledTimes(1);
     setAgentVisionSocketSender("host", next);
     expect(next).toHaveBeenCalledWith(watch);
     stopPopout();

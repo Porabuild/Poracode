@@ -236,6 +236,8 @@ function screenshotResultFromBuffer(
 export async function runScreenshotTool(
   ctx: ToolContext,
   payload: Record<string, unknown>,
+  /** The live preview repeats many times a second and shows the agent cursor. */
+  { keepCursor = false }: { keepCursor?: boolean } = {},
 ): Promise<unknown> {
   ctx.signal?.throwIfAborted();
   const { tab } = await requireTab(ctx, payload);
@@ -263,7 +265,7 @@ export async function runScreenshotTool(
   // from the renderer frame rather than waiting on a non-existent GPU surface.
   let headlessFallback = false;
 
-  return await withCursorOverlayHidden(tab.cdp, async () => {
+  const capture = async (): Promise<unknown> => {
     ctx.signal?.throwIfAborted();
     try {
       // Prefer `webContents.capturePage` for in-viewport captures — it reads
@@ -405,5 +407,6 @@ export async function runScreenshotTool(
       }
       throw err;
     }
-  });
+  };
+  return keepCursor ? await capture() : await withCursorOverlayHidden(tab.cdp, capture);
 }

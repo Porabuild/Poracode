@@ -153,6 +153,12 @@ describe("BrowserMcpIngress", () => {
       status: "running",
       image: `data:image/jpeg;base64,${Buffer.from("painted browser frame").toString("base64")}`,
     });
+    // The live preview shows the agent cursor; hiding it per frame made it blink.
+    expect(
+      send.mock.calls.some(([, params]) =>
+        String(params?.expression).includes("__poracode_screenshot_overlay_hide__"),
+      ),
+    ).toBe(false);
     reloadGate.resolve();
     const reload = await reloading;
     expect(reload.result.isError).toBeUndefined();
@@ -181,11 +187,17 @@ describe("BrowserMcpIngress", () => {
     ).toBe(true);
     expect(tab.webContents.focus).not.toHaveBeenCalled();
     expect((await callTool("screenshot", { format: "jpeg" })).result.isError).toBeUndefined();
+    expect(
+      send.mock.calls.some(([, params]) =>
+        String(params?.expression).includes("__poracode_screenshot_overlay_hide__"),
+      ),
+    ).toBe(true);
     expect(await vision.read("vision-thread", false)).toMatchObject({ status: "idle" });
     expect(await vision.read("vision-thread")).toMatchObject({
       image: `data:image/jpeg;base64,${Buffer.from("painted browser frame").toString("base64")}`,
     });
-    expect(tab.webContents.capturePage).toHaveBeenCalledTimes(3);
+    // The preview keeps its last frame instead of one without the cursor.
+    expect(tab.webContents.capturePage).toHaveBeenCalledTimes(2);
   });
 
   it("blocks disabled extended page actions inside perform batches", async () => {

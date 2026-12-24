@@ -61,6 +61,8 @@ export async function toggleAgentVisionPictureInPicture(
   if (!context) return;
   let frameGeneration = 0;
   async function paint(frame: AgentVision | null) {
+    // An action without a frame yet keeps the last picture.
+    if (frame && !frame.image) return;
     const frameToken = ++frameGeneration;
     if (!frame?.image) {
       context!.clearRect(0, 0, canvas.width, canvas.height);

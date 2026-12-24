@@ -1,6 +1,7 @@
 import type { McpThreadIdentity } from "@/shared/browserMcpThread";
 import type { AgentVisionTarget } from "@/shared/host/browser/types";
 import { runScreenshotTool } from "./mcp/tools/screenshot";
+import { isCursorOverlayHidden } from "@/main/browser-host/cursorOverlay";
 import type { BrowserPanelManager } from "./BrowserPanelManager";
 import {
   StreamableHttpMcpIngress,
@@ -82,13 +83,22 @@ export class BrowserMcpIngress {
       if (ctx.signal?.aborted) return null;
       const tab = tabId ? ctx.manager.getTab(tabId) : null;
       if (!tab || tab.isDestroyed() || !tab.isAttached()) return null;
-      const shot = (await runScreenshotTool(ctx, {
-        tabId,
-        format: "jpeg",
-        quality: 60,
-        maxDimension: 960,
-        maxBytes: 2 * 1024 * 1024,
-      })) as { mimeType?: string; base64?: string };
+      // The agent's own screenshot hides the cursor for a moment. Keep the last
+      // frame through it rather than showing one without the cursor.
+      const cdp = tab.cdp;
+      if (isCursorOverlayHidden(cdp)) return null;
+      const shot = (await runScreenshotTool(
+        ctx,
+        {
+          tabId,
+          format: "jpeg",
+          quality: 60,
+          maxDimension: 960,
+          maxBytes: 2 * 1024 * 1024,
+        },
+        { keepCursor: true },
+      )) as { mimeType?: string; base64?: string };
+      if (isCursorOverlayHidden(cdp)) return null;
       return !ctx.signal?.aborted && shot.base64 && shot.mimeType
         ? { image: `data:${shot.mimeType};base64,${shot.base64}` }
         : null;
