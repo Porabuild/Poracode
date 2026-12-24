@@ -6,6 +6,7 @@ mod posix_runtime;
 mod protocol;
 mod pty_bridge;
 mod recovery;
+mod stderr_tail;
 mod store;
 mod terminal_events;
 #[cfg(windows)]

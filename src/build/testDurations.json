@@ -120,7 +120,7 @@
   "src/build/runtimeFileAdmission.test.ts": 1000,
   "src/build/runtimePayloadProjectionPlugin.test.ts": 450,
   "src/build/runtimePayloadProjectionSource.test.ts": 150,
-  "src/build/tsdownConsoleRetention.test.ts": 150,
+  "src/build/tsdownConfig.test.ts": 150,
   "src/host/AgentVisionService.test.ts": 50,
   "src/host/app-controls/AppControlsMcpIngress.test.ts": 1000,
   "src/host/app-controls/ingressDeps.test.ts": 50,

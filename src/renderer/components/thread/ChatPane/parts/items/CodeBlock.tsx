@@ -15,6 +15,8 @@ interface CodeBlockProps {
   /** Language id (Shiki bundled language) — falls back to a plain `<pre>` if unsupported. */
   lang: HighlightLanguage;
   className?: string;
+  /** Align box-drawing diagrams. Only chat fences carry the matching styles. */
+  diagram?: boolean;
 }
 
 interface ImmediateHighlight {
@@ -29,13 +31,13 @@ interface ImmediateHighlight {
  */
 const cache = new SyntaxHighlightCache();
 
-function cacheKey(theme: ShikiTheme, lang: string, text: string): string {
+function cacheKey(theme: ShikiTheme, lang: string, text: string, diagram: boolean): string {
   // Oversized blocks always return plain text, so skip hashing a body that can
   // never be cached and whose UI is already a plain `<pre>`.
   if (text.length > MAX_HIGHLIGHT_CHARS) {
     return `${theme}::${lang}::oversized:${text.length}`;
   }
-  return `${theme}::${lang}::${codeFingerprint(text)}`;
+  return `${theme}::${lang}::${diagram ? "diagram::" : ""}${codeFingerprint(text)}`;
 }
 
 function resolveImmediateHighlight(
@@ -43,12 +45,13 @@ function resolveImmediateHighlight(
   text: string,
   lang: HighlightLanguage,
   theme: ShikiTheme,
+  diagram: boolean,
 ): ImmediateHighlight {
   const cached = cache.get(key);
   if (cached !== undefined) {
     return { html: cached, resolved: true };
   }
-  const result = highlightLoadedCode(text, lang, theme);
+  const result = highlightLoadedCode(text, lang, theme, diagram);
   if (!result) {
     return { html: null, resolved: false };
   }
@@ -63,16 +66,16 @@ function resolveImmediateHighlight(
  * highlight synchronously during render so streaming text never flashes plain
  * `<pre>` frames between chunks.
  */
-export function CodeBlock({ text, lang, className }: CodeBlockProps) {
+export function CodeBlock({ text, lang, className, diagram = false }: CodeBlockProps) {
   const appearance = useResolvedAppearance();
   const theme: ShikiTheme = appearance === "dark" ? "github-dark" : "github-light";
-  const key = cacheKey(theme, lang, text);
+  const key = cacheKey(theme, lang, text, diagram);
   // Manual memoization keeps synchronous highlighting tied to input identity in
   // test runs without React Compiler and avoids re-tokenizing uncached oversized
   // blocks when `asyncResult` commits.
   const immediate = useMemo(
-    () => resolveImmediateHighlight(key, text, lang, theme),
-    [key, text, lang, theme],
+    () => resolveImmediateHighlight(key, text, lang, theme, diagram),
+    [key, text, lang, theme, diagram],
   );
   const [asyncResult, setAsyncResult] = useState<{ key: string; html: string } | null>(null);
   // Drop stale async HTML once the key moves on so a cold-load result is not
@@ -121,7 +124,7 @@ export function CodeBlock({ text, lang, className }: CodeBlockProps) {
       try {
         const ok = await ensureLanguage(lang);
         if (cancelled || !ok) return;
-        const result = highlightLoadedCode(text, lang, theme);
+        const result = highlightLoadedCode(text, lang, theme, diagram);
         if (result?.html != null) {
           setAsyncResult({ key, html: result.html });
         }
@@ -132,7 +135,7 @@ export function CodeBlock({ text, lang, className }: CodeBlockProps) {
     return () => {
       cancelled = true;
     };
-  }, [immediate.resolved, key, lang, text, theme]);
+  }, [immediate.resolved, key, lang, text, theme, diagram]);
 
   if (html !== null) {
     return (

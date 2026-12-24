@@ -193,8 +193,9 @@ information per tool call) in their own widgets.
 - Native apps: `.github/workflows/release-mobile.yml`, triggered by a
   `mobile-vX.Y.Z` tag or manual dispatch; builds and signs both apps with no web
   build. Process and evidence: `docs/RELEASE_MOBILE.md`.
-- Hosted PWA: separate `release-pwa.yml` / `deploy-nightly-pwa.yml` workflows;
-  not an input to native store builds.
+- Hosted PWA: `release-pwa.yml` for stable; the `deploy_pwa` job in
+  `release-nightly.yml` for nightly, from the same commit as the installers.
+  Neither is an input to native store builds.
 - Do not claim push, Live Activities, or universal links work from
   configuration alone; `docs/RELEASE_MOBILE.md` requires device-tested
   evidence.

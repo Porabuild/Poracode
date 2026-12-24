@@ -2,11 +2,12 @@
 use super::input::{InputBudget, InputChunk, InputPermit, PendingInput};
 use super::pty::{Job, LaunchFailure, coord, launch, process_exit};
 use super::workers::{
-    Output, StopOutputOnDrop, Wake, cancel, input_thread, join_finished, notify_output_queue,
-    notify_output_workers, output_thread,
+    Output, StderrWorker, StopOutputOnDrop, Wake, cancel, input_thread, join_finished,
+    notify_output_queue, notify_output_workers, output_thread,
 };
 use super::{DRAIN_LIMIT, POLL};
 use crate::protocol::{Action, Execution, MAX_SAFE_INTEGER, Start};
+use crate::stderr_tail::StderrTail;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -53,6 +54,8 @@ pub(super) struct Controller {
     pub output_cursor: Arc<AtomicU64>,
     pub dimensions: Arc<AtomicU32>,
     pub paused: Arc<AtomicBool>,
+    /// What a `pipe-tail` child last wrote to stderr.
+    pub stderr_tail: StderrTail,
     pub lease_deadline: Instant,
     pub retention: Arc<Mutex<super::retention::RetentionState>>,
     pub orphaned: bool,
@@ -70,6 +73,7 @@ struct RuntimeState {
     retention: Arc<Mutex<super::retention::RetentionState>>,
     retention_budget: Arc<Mutex<super::retention::RetentionBudget>>,
     output_fence: Arc<Mutex<()>>,
+    stderr_tail: StderrTail,
 }
 #[derive(Default)]
 pub(crate) struct LaunchGate {
@@ -145,6 +149,8 @@ impl Controller {
         let paused = Arc::new(AtomicBool::new(false));
         let worker_paused = paused.clone();
         let worker_connection = active_connection.clone();
+        let stderr_tail = StderrTail::default();
+        let worker_stderr_tail = stderr_tail.clone();
         let thread = thread::spawn(move || {
             let failure_id = worker_id.clone();
             let failure_events = events.clone();
@@ -165,6 +171,7 @@ impl Controller {
                         retention: worker_retention,
                         retention_budget,
                         output_fence,
+                        stderr_tail: worker_stderr_tail,
                     },
                 )
             }))
@@ -198,6 +205,7 @@ impl Controller {
             output_cursor,
             dimensions,
             paused,
+            stderr_tail,
             lease_deadline: Instant::now() + Duration::from_secs(30),
             retention,
             orphaned: false,
@@ -304,6 +312,7 @@ fn run(
         retention,
         retention_budget,
         output_fence,
+        stderr_tail,
     } = runtime;
     let stop = &gate.stopped;
     let mut run = match launch(start, job, &gate) {
@@ -385,6 +394,10 @@ fn run(
             gate.wake.clone(),
         )
     });
+    let _errors = run
+        .errors
+        .take()
+        .map(|file| StderrWorker::spawn(file, stderr_tail));
     let mut input_tx = Some(input_tx);
     let mut pending = PendingInput::default();
     let mut deadline = None;
@@ -711,6 +724,7 @@ mod tests {
                 output_cursor: Arc::new(AtomicU64::new(0)),
                 dimensions: Arc::new(AtomicU32::new((80 << 16) | 24)),
                 paused: Arc::new(AtomicBool::new(false)),
+                stderr_tail: StderrTail::default(),
                 lease_deadline: Instant::now() + Duration::from_secs(30),
                 retention: Arc::new(Mutex::new(
                     super::super::retention::RetentionState::default(),

@@ -737,6 +737,9 @@ pub(super) fn history_thread_fields(
     mut thread: Value,
 ) -> Map<String, Value> {
     let mut fields = Map::new();
+    if let Some(db) = ctx.db {
+        db.removals().overlay(&mut thread);
+    }
     if let Some(runtime) = ctx
         .native_supervisor
         .and_then(|n| n.thread_sessions().thread_snapshot(thread_id))

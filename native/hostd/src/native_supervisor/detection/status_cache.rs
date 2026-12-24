@@ -184,7 +184,11 @@ pub struct DecodedStatusCache {
 }
 
 pub fn read_status_cache_at(base_dir: &Path) -> Option<DecodedStatusCache> {
-    let text = fs::read_to_string(status_cache_path_for(base_dir)).ok()?;
+    read_status_cache_file(&status_cache_path_for(base_dir))
+}
+
+pub(crate) fn read_status_cache_file(path: &Path) -> Option<DecodedStatusCache> {
+    let text = fs::read_to_string(path).ok()?;
     let raw: Value = serde_json::from_str(&text).ok()?;
     let version_u64 = raw.get("version").and_then(Value::as_u64)?;
     let version = u32::try_from(version_u64).unwrap_or(u32::MAX);

@@ -3,17 +3,7 @@ import { expect } from "vitest";
 import { useEffect } from "react";
 import { useDragDropManager } from "@dnd-kit/react";
 
-// jsdom (as configured by vitest) has no requestAnimationFrame; the dnd-kit
-// accessibility plugin defers its attribute writes through an rAF scheduler.
-if (typeof globalThis.requestAnimationFrame !== "function") {
-  globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) =>
-    setTimeout(() => callback(performance.now()), 0)) as unknown as typeof requestAnimationFrame;
-  globalThis.cancelAnimationFrame = ((id: number) => {
-    clearTimeout(id);
-  }) as unknown as typeof cancelAnimationFrame;
-}
-
-// jsdom also has no Web Animations API; dnd-kit finishes running animations on
+// jsdom has no Web Animations API; dnd-kit finishes running animations on
 // a drag start. There are none under jsdom, so an empty list is accurate.
 if (typeof document.getAnimations !== "function") {
   document.getAnimations = () => [];
@@ -35,12 +25,6 @@ if (typeof globalThis.IntersectionObserver === "undefined") {
 // Hit-testing during a drag has no layout to consult under jsdom.
 if (typeof document.elementFromPoint !== "function") {
   document.elementFromPoint = () => null;
-}
-
-// dnd-kit's pointer sensor captures the pointer on drag start and cancels the
-// drag when that throws, which it would under jsdom's missing pointer capture.
-if (typeof Element.prototype.setPointerCapture !== "function") {
-  Element.prototype.setPointerCapture = () => undefined;
 }
 
 /** Runs a few animation frames inside act so dnd-kit's scheduled writes land. */

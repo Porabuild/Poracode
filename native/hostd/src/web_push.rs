@@ -341,11 +341,8 @@ pub fn send_web_push_request(
         .header("Content-Encoding", "aes128gcm")
         .header("TTL", DEFAULT_TTL_SECS)
         .header("Urgency", urgency);
-    if let Some(t) = topic
-        && !t.is_empty()
-        && t.len() <= 32
-    {
-        req = req.header("Topic", t);
+    if let Some(topic) = topic.and_then(web_push_topic) {
+        req = req.header("Topic", topic);
     }
 
     match req.send(&encrypted[..]) {
@@ -363,6 +360,19 @@ pub fn send_web_push_request(
             unregistered: false,
         },
     }
+}
+
+/// The `Topic` header for a collapse id. RFC 8030 allows at most 32 characters
+/// of the URL-safe base64 alphabet, and a push service may refuse the whole
+/// message otherwise. The dot of the shared `pc1.` form is the one character
+/// outside it; the id itself stays as the gateway and Android compute it.
+fn web_push_topic(collapse_id: &str) -> Option<String> {
+    let topic = collapse_id.replace('.', "-");
+    let allowed = (1..=32).contains(&topic.len())
+        && topic
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    allowed.then_some(topic)
 }
 
 /// Deterministic length-prefixed SHA-256 collapse id matching `pushRouting.ts`.
@@ -767,10 +777,17 @@ pub(crate) mod tests {
                 .get("authorization")
                 .is_some_and(|v| v.starts_with("vapid t=") && v.contains(&vapid.public_key_b64u))
         );
-        assert_eq!(
-            recorded[0].headers.get("topic").map(String::as_str),
-            Some(topic.as_str())
+        let sent_topic = recorded[0].headers.get("topic").expect("topic header");
+        assert_eq!(*sent_topic, topic.replacen("pc1.", "pc1-", 1));
+        assert!(sent_topic.len() <= 32);
+        assert!(
+            sent_topic
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+            "{sent_topic}"
         );
+        // The same message keeps the same topic, so it still replaces.
+        assert_eq!(recorded[1].headers.get("topic"), Some(sent_topic));
         let decrypted =
             decrypt_aes128gcm_for_test(ua_priv, ua_pub.as_ref(), &auth_secret, &recorded[0].body);
         assert_eq!(decrypted, payload);

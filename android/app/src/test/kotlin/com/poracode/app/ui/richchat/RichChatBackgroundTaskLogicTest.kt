@@ -3,7 +3,9 @@ package com.poracode.app.ui.richchat
 import com.poracode.app.protocol.BackgroundTask
 import com.poracode.remote.v3.generated.RemoteBackgroundTaskStopAction
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -67,12 +69,20 @@ class RichChatBackgroundTaskLogicTest {
         )
         assertEquals("Install deps", withCommand.label)
         assertEquals("pnpm test", withCommand.command)
+        assertFalse(withCommand.commandIsLabel)
 
         val same = RichChatBackgroundTaskLogic.presentation(
             task(description = "pnpm test", command = "pnpm test"),
         )
         assertEquals("pnpm test", same.label)
         assertNull("a command equal to the purpose is never duplicated", same.command)
+        assertTrue(same.commandIsLabel)
+
+        val multiline = RichChatBackgroundTaskLogic.presentation(
+            task(description = "", command = "echo one\n  echo two"),
+        )
+        assertTrue(multiline.commandIsLabel)
+        assertEquals("echo one echo two", multiline.singleLineLabel)
 
         val emptyDescription = RichChatBackgroundTaskLogic.presentation(
             task(description = "", command = "pnpm test"),

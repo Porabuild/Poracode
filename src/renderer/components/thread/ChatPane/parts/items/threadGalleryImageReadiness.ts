@@ -6,7 +6,7 @@ import {
   type EnvironmentImagePriority,
   type EnvironmentImageVariant,
 } from "@/shared/remote/clientEnvironmentImages";
-import { resolveLocalFileUrlPath } from "@/shared/promptContent";
+import { localImageCoordinate } from "@/shared/localImageRevision";
 import type { ImageViewSource } from "./imageViewSource";
 import type { LightboxImage } from "@/renderer/components/composer/ImageLightbox";
 import type { RemoteImageReadiness } from "@/renderer/state/remoteServers/environmentSessions";
@@ -85,7 +85,8 @@ export class GalleryImageReadiness {
   recordLocalUrl(url: string, src: string, pathForUrl?: (url: string) => string): void {
     if (src && !src.startsWith("blob:")) return;
     try {
-      this.recordPath(pathForUrl ? pathForUrl(url) : resolveLocalFileUrlPath(url), src);
+      const path = pathForUrl ? pathForUrl(url) : localImageCoordinate(url);
+      this.recordPath(path, src);
     } catch {
       // A resolver may render a URL without an addressable host path. Keep the
       // image, but do not fabricate an authenticated readiness coordinate.

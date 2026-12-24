@@ -744,6 +744,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         .unwrap_or_default();
     for thread in &mut threads {
         strip_null_keys(thread);
+        db.removals().overlay(thread);
     }
     apply_session_config(&session_config_entries(ctx), &mut threads);
     let summaries = legacy

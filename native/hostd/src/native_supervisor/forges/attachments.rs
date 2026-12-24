@@ -5,6 +5,14 @@ use std::path::Component;
 
 use super::*;
 
+/// Prints 1 for each argument that is a regular file inside the folder it runs
+/// in once links are followed, otherwise 0.
+pub(super) const CONTAINED: &str = r#"root=$(realpath -e -- .) || exit 1
+for path do
+  file=$(realpath -e -- "$path") && [ -f "$file" ] || file=
+  case $file in "${root%/}"/*) echo 1 ;; *) echo 0 ;; esac
+done"#;
+
 const ATTACHABLE: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "mov", "mp4", "webm"];
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const NOT_RELATIVE: &str = "Use a checkout-relative attachment path.";
@@ -69,6 +77,42 @@ impl ForgeService {
             return Err(NOT_ATTACHABLE.to_owned());
         }
         Ok(local)
+    }
+
+    /// Whether the distro resolves each of `paths` to a regular file inside the
+    /// project. The host asks this before it reads a WSL project's files over
+    /// the Windows share.
+    pub(super) fn contain_distro_project_files(&self, params: &Value) -> Result<Value, String> {
+        let place = Place::from_location(&params["projectLocation"])?;
+        let paths: Option<Vec<String>> = params["paths"]
+            .as_array()
+            .filter(|paths| !paths.is_empty() && matches!(place, Place::Wsl { .. }))
+            .and_then(|paths| {
+                let relative = |path: &&str| {
+                    !path.is_empty()
+                        && !path.starts_with('/')
+                        && !path.split('/').any(|part| part == "..")
+                };
+                paths
+                    .iter()
+                    .map(|path| {
+                        path.as_str()
+                            .filter(relative)
+                            .map(|path| format!("./{path}"))
+                    })
+                    .collect()
+            });
+        let paths = paths.ok_or(NOT_RELATIVE)?;
+        let mut args = vec!["-c", CONTAINED, "sh"];
+        args.extend(paths.iter().map(String::as_str));
+        let output = self
+            .run_tool(&place, &Invocation::new("/bin/sh", &args))
+            .map_err(|_| NOT_ATTACHABLE.to_owned())?;
+        let inside: Vec<bool> = output.lines().map(|line| line == "1").collect();
+        if inside.len() != paths.len() {
+            return Err(NOT_ATTACHABLE.to_owned());
+        }
+        Ok(json!(inside))
     }
 
     /// Links are followed by the distro, which knows where they lead.

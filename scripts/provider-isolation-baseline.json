@@ -23,7 +23,7 @@
   "native/hostd/src/native_supervisor/sessions/launch_profile.rs": 4,
   "native/hostd/src/native_supervisor/sessions/launch.rs": 9,
   "native/hostd/src/native_supervisor/sidecar_host.rs": 5,
-  "native/hostd/src/native_supervisor/usage/mod.rs": 8,
+  "native/hostd/src/native_supervisor/usage/mod.rs": 6,
   "native/hostd/src/native_supervisor/usage/ring_layouts.rs": 16,
   "native/hostd/src/provider_store.rs": 1,
   "native/hostd/src/scrollback.rs": 1,

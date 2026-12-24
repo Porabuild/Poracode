@@ -477,7 +477,7 @@ pub(super) fn apply_screen_config(
     inner.publish_thread_state(&event);
 }
 
-fn detected_capabilities(
+pub(super) fn detected_capabilities(
     inner: &ThreadSessionInner,
     agent_kind: &str,
     location: &Value,

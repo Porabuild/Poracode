@@ -1719,13 +1719,20 @@ fn parse_turn(value: &Value) -> Result<CodexTurn, CodexClientError> {
             .and_then(Value::as_str)
             .unwrap_or("unknown")
             .to_owned(),
-        error: value
-            .get("error")
-            .and_then(|error| error.get("message"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        error: value.get("error").and_then(turn_error_message),
         raw: value.clone(),
     })
+}
+
+/// A blocked turn can give its reason only as the misalignment explanation.
+fn turn_error_message(error: &Value) -> Option<String> {
+    [
+        error.get("message"),
+        error.pointer("/misalignment/detailedExplanation"),
+    ]
+    .into_iter()
+    .find_map(|text| text.and_then(Value::as_str).filter(|text| !text.is_empty()))
+    .map(str::to_owned)
 }
 
 fn parse_notification(method: &str, params: &Value) -> Result<CodexNotification, CodexClientError> {
@@ -1782,7 +1789,10 @@ fn parse_notification(method: &str, params: &Value) -> Result<CodexNotification,
             Ok(CodexNotification::Error {
                 thread_id,
                 turn_id,
-                message: required_string_field(error, "message", "error notification")?,
+                message: turn_error_message(error).map_or_else(
+                    || required_string_field(error, "message", "error notification"),
+                    Ok,
+                )?,
                 error: error.clone(),
                 will_retry: params
                     .get("willRetry")
@@ -3375,5 +3385,21 @@ mod tests {
             .expect("versionless turn/start");
         assert_eq!(outcome.turn.status, "completed");
         assert_eq!(deltas, vec!["PHASE8_SMOKE_OK"]);
+    }
+
+    #[test]
+    fn a_blocked_turn_without_a_message_gives_its_misalignment_explanation() {
+        let error = json!({"message":"", "misalignment":{"detailedExplanation":"Why it stopped."}});
+        let turn =
+            parse_turn(&json!({"id":"turn-1", "status":"failed", "error":error})).expect("turn");
+        assert_eq!(turn.error.as_deref(), Some("Why it stopped."));
+        let params = json!({"threadId":"t", "turnId":"turn-1",
+            "error":{"misalignment":{"detailedExplanation":"Why it stopped."}}});
+        let CodexNotification::Error { message, .. } =
+            parse_notification("error", &params).expect("notification")
+        else {
+            panic!("not an error notification");
+        };
+        assert_eq!(message, "Why it stopped.");
     }
 }

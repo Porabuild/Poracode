@@ -23,21 +23,29 @@ struct Surface<'a> {
 }
 
 impl<'a> Surface<'a> {
-    fn new(caps: &'a Value, settings: &Value, kind: &str) -> Self {
-        let hidden = |key: &str, model: &str| {
-            settings
-                .get(key)
-                .and_then(|v| v.get(kind))
-                .and_then(Value::as_array)
-                .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(model)))
-        };
+    /// A chat runtime follows the user's `<kind>-acp` list when one is saved.
+    fn new(caps: &'a Value, settings: &Value, kind: &str, execution: &str) -> Self {
+        let saved = &settings["hiddenModels"];
+        let chat = format!("{kind}-acp");
+        let shared = if execution == "structured" && !saved[&chat].is_null() {
+            saved[&chat].as_array()
+        } else {
+            saved[kind].as_array()
+        }
+        // A list the user never saved leaves the provider's own defaults hidden.
+        .or_else(|| caps["defaultHiddenModels"].as_array());
+        let own = settings["crossagentHiddenModels"][kind].as_array();
         let models = caps["models"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|m| {
                 m["id"].as_str().is_some_and(|id| {
-                    !hidden("hiddenModels", id) && !hidden("crossagentHiddenModels", id)
+                    !shared
+                        .into_iter()
+                        .chain(own)
+                        .flatten()
+                        .any(|hidden| hidden == id)
                 })
             })
             .collect();
@@ -70,10 +78,15 @@ impl<'a> Surface<'a> {
             .filter(|effort| self.efforts(id).contains(effort))
     }
 
-    fn fast(&self, id: &str) -> bool {
+    fn has_fast_mode(&self, id: &str) -> bool {
         self.caps["fastModels"]
             .as_array()
             .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id)))
+    }
+
+    /// Whether Fast can be used now.
+    fn fast(&self, id: &str) -> bool {
+        self.has_fast_mode(id) && self.caps["fastDisabledReason"].is_null()
     }
 
     /// The models as `get_agent` and a spawn's validation see them.
@@ -90,6 +103,9 @@ impl<'a> Surface<'a> {
                 });
                 if let Some(effort) = self.default_effort(id) {
                     choice["defaultEffort"] = json!(effort);
+                }
+                if self.has_fast_mode(id) && !self.fast(id) {
+                    choice["fastDisabledReason"] = self.caps["fastDisabledReason"].clone();
                 }
                 Some(choice)
             })
@@ -312,11 +328,14 @@ fn candidates<'a>(statuses: &'a [Value], settings: &'a Value) -> Vec<Candidate<'
             kind,
             label: status["label"].as_str().unwrap_or(kind),
             execution,
-            surface: Surface::new(caps, settings, kind),
+            surface: Surface::new(caps, settings, kind, execution),
             default_runtime: chosen.map(|(id, _)| *id),
             runtimes: usable
                 .into_iter()
-                .map(|(id, v)| (id, Surface::new(&v["capabilities"], settings, kind)))
+                .map(|(id, v)| {
+                    let surface = Surface::new(&v["capabilities"], settings, kind, "structured");
+                    (id, surface)
+                })
                 .filter(|(_, surface)| !surface.models.is_empty())
                 .collect(),
         });
@@ -655,6 +674,53 @@ mod tests {
         };
         assert_eq!(offered("antigravity"), ["one-shot"]);
         assert!(offered("grok").is_empty());
+    }
+
+    /// The models `kind` offers on its default runtime.
+    fn offered(statuses: &[Value], settings: &Value, kind: &str) -> Vec<String> {
+        snapshot(statuses, settings, &[])["catalog"][kind]["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|model| model["value"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn a_chat_runtime_honors_the_hidden_list_of_its_chat_surface() {
+        let settings = json!({"hiddenModels":{"codex-acp":["large"],"codex":["small"]}});
+        assert_eq!(offered(&statuses(), &settings, "codex"), ["small"]);
+        assert_eq!(
+            offered(&statuses(), &settings, "claude"),
+            ["small", "large"]
+        );
+        // Without a chat list the provider's own list applies.
+        let settings = json!({"hiddenModels":{"codex":["small"]},
+            "crossagentHiddenModels":{"claude":["large"]}});
+        assert_eq!(offered(&statuses(), &settings, "codex"), ["large"]);
+        assert_eq!(offered(&statuses(), &settings, "claude"), ["small"]);
+    }
+
+    #[test]
+    fn a_provider_hides_its_own_defaults_until_the_user_saves_a_list() {
+        let mut statuses = statuses();
+        statuses[0]["capabilities"]["defaultHiddenModels"] = json!(["small"]);
+        assert_eq!(offered(&statuses, &json!({}), "codex"), ["large"]);
+        let settings = json!({"hiddenModels":{"codex":[]}});
+        assert_eq!(offered(&statuses, &settings, "codex"), ["small", "large"]);
+    }
+
+    #[test]
+    fn a_disabled_fast_mode_is_offered_with_its_reason_only() {
+        let mut statuses = statuses();
+        statuses[0]["capabilities"]["fastDisabledReason"] = json!("Fast is off for this account");
+        let settings = json!({"crossagentSelectionUsage":[
+            {"agentKind":"codex","modelId":"large","fast":true,"count":1,"lastUsedAt":1}]});
+        let ranked = snapshot(&statuses, &settings, &[]);
+        assert_eq!(ranked["ranked"][0]["fast"], false);
+        let large = &ranked["catalog"]["codex"]["models"][1];
+        assert_eq!(large["fast"], false);
+        assert_eq!(large["fastDisabledReason"], "Fast is off for this account");
     }
 
     #[test]

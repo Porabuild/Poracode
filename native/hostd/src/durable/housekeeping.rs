@@ -4,6 +4,7 @@
 //! confirmed keeps the row.
 
 use super::*;
+use crate::thread_commands::publish_threads_changed;
 
 const PURGE_AFTER_DAYS: u64 = 30;
 const DEFAULT_ARCHIVE_AFTER_DAYS: u64 = 3;
@@ -62,6 +63,10 @@ impl DurableServices {
                 }),
             )?);
         }
+        // Purging waits for every runtime to stop. Clients see this first.
+        if !report.archived.is_empty() {
+            publish_threads_changed(&self.events, &report.archived, false);
+        }
         let purge_cutoff = cutoff(PURGE_AFTER_DAYS);
         let candidates = self.housekeeping_op(
             "select_purge_candidate_thread_ids",
@@ -87,18 +92,11 @@ impl DurableServices {
                 "threadId": id,
             }));
         }
-        let changed: Vec<&String> = report.archived.iter().chain(&report.purged).collect();
-        if !changed.is_empty() {
-            self.events.publish(json!({
-                "type": "remote-threads-changed",
-                "kind": "remote-threads-changed",
-                "threadIds": changed,
-            }));
-        }
-        if !report.purged.is_empty()
-            && let Err(error) = self.housekeeping_op("reclaim_database_space", &json!({}))
-        {
-            eprintln!("database space was not reclaimed: {error}");
+        if !report.purged.is_empty() {
+            publish_threads_changed(&self.events, &report.purged, true);
+            if let Err(error) = self.housekeeping_op("reclaim_database_space", &json!({})) {
+                eprintln!("database space was not reclaimed: {error}");
+            }
         }
         Ok(report)
     }

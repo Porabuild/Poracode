@@ -415,9 +415,11 @@ Generating files in `dist/web` or deploying the PWA does not by itself prove
 that the `poracode.com` origin serves the correct production documents. Verify
 both URLs and OS-level link routing before release.
 
-`.github/workflows/release-pwa.yml` and
-`.github/workflows/deploy-nightly-pwa.yml` own the separately installable React
-PWA. PWA success is not a substitute for a native build, test, or store release.
+`.github/workflows/release-pwa.yml` (stable) and the `deploy_pwa` job in
+`.github/workflows/release-nightly.yml` (nightly) own the separately installable
+React PWA. The nightly PWA deploys only after a nightly release publishes, from
+the same commit. PWA success is not a substitute for a native build, test, or
+store release.
 
 ## Capabilities that must not be inferred from configuration
 

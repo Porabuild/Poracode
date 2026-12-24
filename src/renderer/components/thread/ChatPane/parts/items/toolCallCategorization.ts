@@ -1,4 +1,5 @@
-import type { LucideIcon } from "lucide-react";
+import { isImageFileReadPayload } from "@/shared/inlineImagePayload";
+import { ImageIcon, type LucideIcon } from "lucide-react";
 import type {
   CommandExecutionPayload,
   FileChangePayload,
@@ -60,10 +61,12 @@ export function summarizeToolCalls(items: readonly RuntimeChatItem[]): GroupSect
   let editAdded = 0;
   let editRemoved = 0;
   let hasMissingEditDiffSummary = false;
+  let onlyImageViews = true;
   for (const item of items) {
     const category = categorizeItem(item);
     counts.set(category, (counts.get(category) ?? 0) + 1);
     if (item.state !== "completed") runningCategories.add(category);
+    if (category === "viewed" && !isImageView(item)) onlyImageViews = false;
     if (category !== "edited") continue;
     const diffSummary = readEditDiffSummary(item);
     if (!diffSummary) {
@@ -84,13 +87,20 @@ export function summarizeToolCalls(items: readonly RuntimeChatItem[]): GroupSect
         category,
         count,
         label: count === 1 ? meta.singular : meta.plural,
-        Icon: meta.Icon,
+        Icon: category === "viewed" && onlyImageViews ? ImageIcon : meta.Icon,
         ...(category === "edited" && !hasMissingEditDiffSummary
           ? { diffSummary: { added: editAdded, removed: editRemoved } }
           : {}),
         ...(runningCategories.has(category) ? { hasRunning: true } : {}),
       };
     });
+}
+
+function isImageView(item: RuntimeChatItem): boolean {
+  return (
+    item.type === "image_view" ||
+    (isToolLikeItem(item) && isImageFileReadPayload(getToolLikePayload(item)))
+  );
 }
 
 export type EditToolGroupAnalysis = {

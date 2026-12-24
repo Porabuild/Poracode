@@ -553,7 +553,8 @@ impl Service {
                 "execution-readoption-v1",
                 "stream-writeback-v1",
                 "pipe-custody-v1",
-                "pipe-stderr-merge-v1"
+                "pipe-stderr-merge-v1",
+                "pipe-stderr-tail-v1"
             ])
         );
         let (_, frames) = mpsc::channel();
@@ -4238,6 +4239,100 @@ fn merged_pipe_start_returns_stderr_with_stdout() {
         text.split_whitespace().collect::<Vec<_>>(),
         ["first", "second", "third"]
     );
+    service.shutdown();
+}
+
+/// Stderr stays out of the protocol stream, a flood of it does not block the
+/// child, and only its end is handed over, once.
+#[test]
+fn pipe_tail_start_keeps_the_end_of_stderr_until_taken() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let e = execution(1);
+    service.send(
+        "start",
+        merge(
+            merge(authority(1, AUTHORITY), e.clone()),
+            json!({
+                "scopeKey": "pipe-tail", "mode": "pipe-tail", "command": "cmd.exe",
+                // Far more than a pipe holds, then the reply, then wait.
+                "args": ["/d", "/c",
+                    "(for /l %i in (1,1,3000) do @echo 0123456789012345678901234567890123456789>&2)\
+                     & echo last-words>&2& echo done& set /p held="],
+                "cwd": std::env::current_dir().unwrap(), "env": environment(),
+                "cols": 80, "rows": 24
+            }),
+        ),
+    );
+    let mut output = Vec::new();
+    let mut cursor = 0;
+    while !output.windows(4).any(|word| word == b"done") {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        if frame["type"] == "output" {
+            append_output(&frame, &mut cursor, &mut output);
+        }
+    }
+    assert_eq!(String::from_utf8(output).unwrap().trim(), "done");
+    let take = |service: &mut Service, id: u64| {
+        service.send("stderr-take", merge(e.clone(), json!({"takeId": id})));
+        loop {
+            let frame = service.next();
+            assert_ne!(frame["type"], "error", "{frame}");
+            if frame["type"] == "stderr" {
+                assert_eq!(frame["takeId"], id);
+                break STANDARD.decode(frame["data"].as_str().unwrap()).unwrap();
+            }
+        }
+    };
+    // The last line may still be on its way through the pipe.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut kept = Vec::new();
+    let mut id = 1;
+    while !String::from_utf8_lossy(&kept).contains("last-words") {
+        assert!(Instant::now() < deadline, "the tail never arrived");
+        let bytes = take(&mut service, id);
+        assert!(bytes.len() <= 4096);
+        kept.extend(bytes);
+        id += 1;
+    }
+    assert!(take(&mut service, id).is_empty());
+    service.send("close", e.clone());
+    while service.next()["type"] != "retired" {}
+    service.shutdown();
+}
+
+/// A descendant that keeps stderr open delays neither the exit nor retirement.
+#[test]
+fn pipe_tail_retires_while_a_descendant_holds_stderr() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    service.send(
+        "start",
+        merge(
+            merge(authority(1, AUTHORITY), execution(1)),
+            json!({
+                "scopeKey": "pipe-tail-held", "mode": "pipe-tail", "command": "cmd.exe",
+                "args": ["/d", "/c", "start /b ping -n 60 127.0.0.1 >nul & echo done"],
+                "cwd": std::env::current_dir().unwrap(), "env": environment(),
+                "cols": 80, "rows": 24
+            }),
+        ),
+    );
+    let started = Instant::now();
+    let mut exited = false;
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        exited |= frame["type"] == "exited";
+        if frame["type"] == "retired" {
+            break;
+        }
+    }
+    assert!(exited);
+    assert!(started.elapsed() < Duration::from_secs(20));
     service.shutdown();
 }
 

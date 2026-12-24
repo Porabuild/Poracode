@@ -270,7 +270,8 @@ fn asking_for_full_access_does_not_give_a_child_more_than_its_parent() {
         json!({"mode":"plan"}),
         json!({"kind":"posix","path":"/tmp"}),
     );
-    let catalog = json!({"ranked":[{"provider":"codex","model":{"id":"picked"}}]});
+    let catalog = json!({"ranked":[{"provider":"codex","model":{"id":"picked"}}],
+        "catalog":{"codex":{"models":[{"value":"picked","efforts":[],"fast":false}]}}});
     let planned = crate::native_supervisor::crossagent_spawn::plan(
         &json!({"prompt":"edit it","permissions":"full-access",
             "fallbacks":[{"provider":"codex"}]}),
@@ -385,5 +386,168 @@ fn a_crew_set_on_a_running_lead_reaches_its_next_prompt_once() {
     assert!(told.starts_with("[crew] The user gave"), "{told}");
     assert!(told.ends_with("\n\nPlan it"), "{told}");
     assert_eq!(send("Go on"), "Go on");
+    server.stop();
+}
+
+#[test]
+fn a_thread_with_a_crew_it_can_lead_gets_crossagents_without_asking() {
+    let h = Harness::new(Vec::new());
+    let native = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+        h._dir.path().to_path_buf(),
+        Arc::clone(&h.db),
+        Arc::clone(&h.events),
+        Arc::clone(&h.scrollback),
+        Arc::clone(&h.registry),
+    ));
+    let server = Arc::new(
+        AppControlsMcpServer::new(
+            "fixture".into(),
+            "test".into(),
+            Arc::clone(&h.db),
+            Arc::clone(&h.events),
+            Arc::new(crate::settings_authority::SettingsAuthority::open(h._dir.path()).unwrap()),
+            None,
+        )
+        .with_native_supervisor(Arc::clone(&native)),
+    );
+    h.service.set_app_controls(Arc::clone(&server));
+    let crew = json!({"crew":{"version":3, "policy":"crew-first", "roles":[{"id":"build",
+        "label":"Build", "selection":{"agentKind":"codex", "model":"m1"}}]}});
+    let flags = |id: &str| {
+        let state = lock_unpoisoned(&h.service.inner.state);
+        let session = &state.sessions[id];
+        (
+            session.config["crossagentMcp"] == true,
+            session
+                .launch_config
+                .as_ref()
+                .is_some_and(|config| config["crossagentMcp"] == true),
+            session.crossagent_access.is_some(),
+        )
+    };
+    let start = |id: &str, config: &Value| {
+        let mut payload = gui_start_payload(id, "codex", "hello");
+        payload["config"] = config.clone();
+        h.service.dispatch("startThread", &payload).expect("start");
+    };
+
+    start("led", &crew);
+    assert_eq!(flags("led"), (true, true, true));
+    // A later message with the client's own settings keeps it.
+    let handle = h.backend.latest_handle();
+    let turn_id = lock_unpoisoned(&h.service.inner.state).sessions["led"]
+        .active_turn_id
+        .clone()
+        .expect("turn");
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.completed", "turnId":turn_id, "state":"completed"}));
+    h.service
+        .dispatch(
+            "sendThreadInput",
+            &json!({"threadId":"led", "prompt":"Go on", "config":crew}),
+        )
+        .expect("send");
+    assert_eq!(flags("led"), (true, true, true));
+
+    start("alone", &json!({}));
+    assert_eq!(flags("alone"), (false, false, false));
+
+    // Switched off for everyone, a crew does not bring it back.
+    h.db.update_shared_settings(
+        &json!({"disabledBuiltInMcpServers":{"crossagents":true}}),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    start("off", &crew);
+    assert_eq!(flags("off"), (false, false, false));
+    server.stop();
+}
+
+#[test]
+fn a_lead_that_edited_files_itself_is_reminded_with_its_next_prompt_once() {
+    let h = Harness::new(Vec::new());
+    let native = Arc::new(crate::native_supervisor::NativeSupervisor::new_direct(
+        h._dir.path().to_path_buf(),
+        Arc::clone(&h.db),
+        Arc::clone(&h.events),
+        Arc::clone(&h.scrollback),
+        Arc::clone(&h.registry),
+    ));
+    let server = Arc::new(
+        AppControlsMcpServer::new(
+            "fixture".into(),
+            "test".into(),
+            Arc::clone(&h.db),
+            Arc::clone(&h.events),
+            Arc::new(crate::settings_authority::SettingsAuthority::open(h._dir.path()).unwrap()),
+            None,
+        )
+        .with_native_supervisor(Arc::clone(&native)),
+    );
+    h.service.set_app_controls(Arc::clone(&server));
+    let config = json!({"crew":{"version":3, "policy":"crew-first", "roles":[{"id":"build",
+        "label":"Build", "selection":{"agentKind":"codex", "model":"m1"}}]}});
+    let mut payload = gui_start_payload("t", "codex", "hello");
+    payload["config"] = config.clone();
+    h.service.dispatch("startThread", &payload).expect("start");
+    let handle = h.backend.latest_handle();
+    let turn = || {
+        lock_unpoisoned(&h.service.inner.state).sessions["t"]
+            .active_turn_id
+            .clone()
+            .expect("turn")
+    };
+    let finish = |turn_id: &str| {
+        handle.sink.on_runtime_event(
+            json!({"type":"turn.completed", "turnId":turn_id, "state":"completed"}),
+        );
+    };
+    let send = |prompt: &str, config: &Value| {
+        h.service
+            .dispatch(
+                "sendThreadInput",
+                &json!({"threadId":"t", "prompt":prompt, "config":config}),
+            )
+            .expect("send");
+        match handle.calls().pop() {
+            Some(RecordedCall::StartTurn { prompt, .. }) => prompt,
+            _ => panic!("no turn started"),
+        }
+    };
+    let edit_three = |turn_id: &str| {
+        handle
+            .sink
+            .on_runtime_event(json!({"type":"turn.started", "turnId":turn_id}));
+        for path in ["a", "b", "c"] {
+            handle.sink.on_runtime_event(json!({"type":"item.started",
+                "itemId":format!("{turn_id}-{path}"), "itemType":"file_change",
+                "payload":{"path":path}}));
+        }
+    };
+
+    finish(&turn());
+    assert!(send("Work", &config).ends_with("Work"));
+    let first = turn();
+    edit_three(&first);
+    finish(&first);
+    let told = send("Go on", &config);
+    assert!(
+        told.contains("[crew] Last turn you edited project files directly."),
+        "{told}"
+    );
+    assert!(told.ends_with("\n\nGo on"), "{told}");
+    finish(&turn());
+    assert!(!send("And now", &config).contains("edited project files"));
+
+    // Plan mode writes plans, not project work.
+    let planning = json!({"mode":"plan", "crew":config["crew"]});
+    finish(&turn());
+    send("Plan it", &planning);
+    let second = turn();
+    edit_three(&second);
+    finish(&second);
+    assert!(!send("Carry on", &config).contains("edited project files"));
     server.stop();
 }

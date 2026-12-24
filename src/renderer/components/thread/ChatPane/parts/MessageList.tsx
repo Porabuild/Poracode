@@ -40,6 +40,7 @@ import {
   growingStreamLength,
   selectCompletedTurnForEntry,
   selectRuntimeItemById,
+  selectThreadEmbeddedImageReads,
   selectThreadUserAttachmentImagePaths,
   type ChatTimelineEntry,
 } from "../chatPaneSelectors";
@@ -968,6 +969,7 @@ function getFixedTimelineEntrySize(
   if (
     !item ||
     !isToolLikeItem(item) ||
+    selectThreadEmbeddedImageReads(state, threadId).has(item.id) ||
     !imageViewRendersInline(item.payload, userAttachmentPaths)
   ) {
     return undefined;

@@ -113,6 +113,7 @@ impl ProviderEventSink for SessionProviderSink {
             }
 
             delivered = session.instructions_delivered_by(&event);
+            inner.watch_lead_edits(session, &event);
             let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
             let mut failed = event_type == "error";
             match event_type {

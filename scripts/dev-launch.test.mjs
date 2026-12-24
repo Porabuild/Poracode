@@ -9,16 +9,19 @@ import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { lock } from "../src/shared/atomicDirLock.ts";
 
-async function waitFor(condition) {
+async function waitFor(condition, log = () => "") {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     if (await condition()) return;
     await delay(10);
   }
-  assert.fail("Development launcher did not finish the expected lifecycle transition.");
+  assert.fail(`Development launcher did not finish the expected lifecycle transition.\n${log()}`);
 }
 
-async function fixture(t, holdAcquisition = false, failExecd = false) {
+async function fixture(
+  t,
+  { holdAcquisition = false, failExecd = false, helpers = "export {};" } = {},
+) {
   const root = await mkdtemp(join(tmpdir(), "poracode-dev-launch-"));
   let child;
   t.after(async () => {
@@ -47,17 +50,10 @@ async function fixture(t, holdAcquisition = false, failExecd = false) {
   );
   for (const script of [
     "ensure-native-deps.mjs",
-    "prepare-hostd.mjs",
-    "prepare-hostdb-writer.mjs",
+    "prepare-dev-helpers.mjs",
     "prepare-pty-job-owner.mjs",
     "prepare-execd.mjs",
-    "prepare-computer-use-helper.mjs",
-    "prepare-mcp-relay.mjs",
     "prepare-forge-http.mjs",
-    "prepare-chrome-native-host.mjs",
-    "prepare-git-helper.mjs",
-    "prepare-hook.mjs",
-    "prepare-usage-scanner.mjs",
     "prepare-wsl-helpers.mjs",
     "prepare-wslfs.mjs",
     "prepare-wslexec.mjs",
@@ -77,12 +73,18 @@ async function fixture(t, holdAcquisition = false, failExecd = false) {
     join(root, "scripts/prepare-execd.mjs"),
     `import {existsSync,writeFileSync} from 'node:fs'; if(!process.argv.includes('--if-supported')||!process.argv.includes('--host-only')||!existsSync('.tmp/pty-owner-ready'))throw Error('Expected host-only preparation after PTY owner'); ${failExecd ? "throw Error('execd preparation failed');" : "writeFileSync('.tmp/execd-ready','');"}`,
   );
+  await writeFile(join(root, "scripts/prepare-dev-helpers.mjs"), helpers);
+  for (const script of ["prepare-wslfs.mjs", "prepare-wslexec.mjs"])
+    await writeFile(
+      join(root, "scripts", script),
+      "if(!process.argv.includes('--require')||!process.argv.includes('--dev'))throw Error('Expected required development preparation');",
+    );
   await writeFile(
     join(root, "scripts/sweepStaleSupervisors.mjs"),
     "export function sweepStaleSupervisors(){}",
   );
   let launcher = await readFile(resolve("scripts/dev-launch.mjs"), "utf8");
-  for (const script of ["native-dev-lib.mjs", "dev-server-port.mjs"])
+  for (const script of ["native-dev-lib.mjs", "dev-server-port.mjs", "lib/agent-status-seed.mjs"])
     launcher = launcher.replace(`./${script}`, pathToFileURL(resolve("scripts", script)).href);
   await writeFile(join(root, "scripts/dev-launch.mjs"), launcher);
   await writeFile(
@@ -124,7 +126,7 @@ await test("prepares the forge WSL helper through optional dev staging on Window
   const launcher = await readFile(resolve("scripts/dev-launch.mjs"), "utf8");
   assert.match(
     launcher,
-    /if \(process\.platform === "win32"\) \{[\s\S]*?prepare-forge-http\.mjs", \["--build-in-wsl"\]\)/u,
+    /process\.platform !== "win32"\) return;[\s\S]*?prepare-forge-http\.mjs", \["--build-in-wsl"\]/u,
   );
 });
 
@@ -133,14 +135,14 @@ await test(
   { timeout: 20_000 },
   async (t) => {
     const { root, child, log } = await fixture(t);
-    await waitFor(() => existsSync(join(root, ".tmp/app-started")));
+    await waitFor(() => existsSync(join(root, ".tmp/app-started")), log);
     if (process.platform === "win32") {
-      assert.ok(existsSync(join(root, ".tmp/forge-http-dev-prepared")), log());
+      await waitFor(() => existsSync(join(root, ".tmp/forge-http-dev-prepared")), log);
     }
     child.send("stop");
-    await waitFor(() => existsSync(join(root, ".tmp/app-quitting")));
+    await waitFor(() => existsSync(join(root, ".tmp/app-quitting")), log);
     await assert.rejects(lock(join(root, ".tmp/dev-runtime")), { code: "ELOCKED" });
-    await waitFor(() => child.exitCode !== null);
+    await waitFor(() => child.exitCode !== null, log);
     assert.equal(child.exitCode, 0, log());
     assert.ok(existsSync(join(root, ".tmp/closed")));
     const release = await lock(join(root, ".tmp/dev-runtime"));
@@ -152,12 +154,12 @@ await test(
   "closes a watcher acquired after shutdown was requested",
   { timeout: 20_000 },
   async (t) => {
-    const { root, child, log } = await fixture(t, true);
-    await waitFor(() => existsSync(join(root, ".tmp/acquiring")));
+    const { root, child, log } = await fixture(t, { holdAcquisition: true });
+    await waitFor(() => existsSync(join(root, ".tmp/acquiring")), log);
     child.send("stop");
     await delay(25);
     await rm(join(root, ".tmp/hold-acquisition"));
-    await waitFor(() => child.exitCode !== null);
+    await waitFor(() => child.exitCode !== null, log);
     assert.equal(child.exitCode, 0, log());
     assert.equal(existsSync(join(root, ".tmp/app-started")), false);
     assert.ok(existsSync(join(root, ".tmp/closed")));
@@ -170,15 +172,50 @@ await test(
   "does not start the runtime when executor preparation fails",
   { timeout: 20_000 },
   async (t) => {
-    const { root, child, log } = await fixture(t, false, true);
+    const { root, child, log } = await fixture(t, { failExecd: true });
     // fork() holds the fixture's control IPC open even after the launcher has
     // handled the failure. Release that test-only channel before waiting for exit.
-    await waitFor(() => log().includes("execd preparation failed"));
+    await waitFor(() => log().includes("execd preparation failed"), log);
     child.disconnect();
-    await waitFor(() => child.exitCode !== null);
+    await waitFor(() => child.exitCode !== null, log);
     assert.equal(child.exitCode, 1, log());
     assert.match(log(), /execd preparation failed/u);
     assert.equal(existsSync(join(root, ".tmp/acquiring")), false);
+    assert.equal(existsSync(join(root, ".tmp/app-started")), false);
+  },
+);
+
+await test(
+  "builds the runtime while helpers prepare but starts Electron only after them",
+  { timeout: 20_000 },
+  async (t) => {
+    const { root, child, log } = await fixture(t, {
+      helpers: `import {existsSync,writeFileSync} from 'node:fs'; while(!existsSync('.tmp/release-helpers'))await new Promise(done=>setTimeout(done,10)); if(existsSync('.tmp/app-started'))throw Error('Electron started before its helpers'); writeFileSync('.tmp/helpers-ready','');`,
+    });
+    await waitFor(() => existsSync(join(root, ".tmp/acquiring")), log);
+    await waitFor(() => log().includes("scripts/wait-dev-server.mjs"), log);
+    assert.equal(existsSync(join(root, ".tmp/app-started")), false);
+    await writeFile(join(root, ".tmp/release-helpers"), "");
+    await waitFor(() => existsSync(join(root, ".tmp/app-started")), log);
+    assert.ok(existsSync(join(root, ".tmp/helpers-ready")), log());
+    child.send("stop");
+    await waitFor(() => child.exitCode !== null, log);
+    assert.equal(child.exitCode, 0, log());
+  },
+);
+
+await test(
+  "stops without starting Electron when a helper fails",
+  { timeout: 20_000 },
+  async (t) => {
+    const { root, child, log } = await fixture(t, {
+      helpers: "throw Error('helper preparation failed');",
+    });
+    await waitFor(() => existsSync(join(root, ".tmp/closed")), log);
+    child.disconnect();
+    await waitFor(() => child.exitCode !== null, log);
+    assert.equal(child.exitCode, 1, log());
+    assert.match(log(), /helper preparation failed/u);
     assert.equal(existsSync(join(root, ".tmp/app-started")), false);
   },
 );

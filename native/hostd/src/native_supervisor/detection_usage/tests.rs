@@ -2146,3 +2146,42 @@ fn a_distribution_is_asked_for_an_sdk_even_without_the_cli() {
 
     assert_eq!(row["installed"], true);
 }
+
+#[test]
+fn a_seeded_inventory_shows_until_the_session_has_its_own() {
+    let (dir, svc) = test_service();
+    let installed = dir.path().join("installed-app");
+    let rows = [json!({
+        "kind": "claude", "installed": true, "version": "2.1.0",
+        "providerMetadata": { "authenticatedAs": "someone@example.test" },
+        "capabilities": { "models": [{ "id": "opus", "label": "Opus" }] },
+    })];
+    assert!(write_status_cache_atomic(&installed, &rows, &[]));
+    let seed = super::super::detection::status_cache::status_cache_path_for(&installed);
+
+    svc.seed_statuses(&seed, false);
+    let response = svc.get_agent_statuses(&json!({})).expect("statuses");
+    assert_eq!(response["windows"].as_array().map(Vec::len), Some(1));
+    assert_eq!(response["windows"][0]["version"], "2.1.0");
+    assert_eq!(response["fromCache"], false, "discovery still has to run");
+
+    let (_dir, mock) = test_service();
+    mock.seed_statuses(&seed, true);
+    let shown = mock.accepted_statuses.lock().expect("statuses").0.clone();
+    assert_eq!(shown[0]["installed"], true);
+    assert_eq!(shown[0]["label"], "Claude Code");
+    assert_eq!(shown[0]["capabilities"]["models"][0]["id"], "opus");
+    assert!(shown[0].get("providerMetadata").is_none());
+
+    let own_root = tempfile::tempdir().expect("tempdir");
+    assert!(write_status_cache_atomic(
+        own_root.path(),
+        &[json!({ "kind": "codex", "installed": true })],
+        &[]
+    ));
+    let own = test_service_in(own_root.path());
+    own.seed_statuses(&seed, false);
+    let kept = own.accepted_statuses.lock().expect("statuses").0.clone();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["kind"], "codex");
+}

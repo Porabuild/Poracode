@@ -41,8 +41,8 @@ describe("terminalCursorMachine property-based verification", () => {
     expect(checkedIn).toBe(renderTerminalCursorStatechartMarkdown());
   });
 
-  it("boundedTerminalCursorTail never exceeds the UTF-16 limit and never splits a valid surrogate pair", () => {
-    fc.assert(
+  it("boundedTerminalCursorTail never exceeds the UTF-16 limit and never splits a valid surrogate pair", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.constantFrom("a", "é", "🚀", "🧪", "中", "\n"), {
           minLength: 0,
@@ -76,7 +76,7 @@ describe("terminalCursorMachine property-based verification", () => {
     );
   });
 
-  it("reconstructs the exact authoritative display tail across arbitrary overlaps, duplicates, pre-baseline buffers, and resume suffixes", () => {
+  it("reconstructs the exact authoritative display tail across arbitrary overlaps, duplicates, pre-baseline buffers, and resume suffixes", async () => {
     type Step =
       | { kind: "append"; text: string }
       | { kind: "duplicate" }
@@ -102,7 +102,7 @@ describe("terminalCursorMachine property-based verification", () => {
       }),
     );
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         terminalTextArb,
         fc.array(terminalTextArb, { minLength: 0, maxLength: 6 }),
@@ -309,8 +309,8 @@ describe("terminalCursorMachine property-based verification", () => {
     );
   });
 
-  it("resync stays sticky across arbitrary output frames until an authoritative baseline arrives", () => {
-    fc.assert(
+  it("resync stays sticky across arbitrary output frames until an authoritative baseline arrives", async () => {
+    await fc.assert(
       fc.property(
         terminalTextArb,
         fc.array(terminalTextArb, { minLength: 1, maxLength: 10 }),
@@ -376,8 +376,8 @@ describe("terminalCursorMachine property-based verification", () => {
     );
   });
 
-  it("enforces pre-baseline frame-count and UTF-16 budget caps and drops buffer on overflow", () => {
-    fc.assert(
+  it("enforces pre-baseline frame-count and UTF-16 budget caps and drops buffer on overflow", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 1, max: 32 }), (extraFrames) => {
         let state = terminalCursorWatching(WATCH_ID);
         for (let i = 0; i < TERMINAL_CURSOR_BOUNDS.maximumBufferedFrames; i += 1) {
@@ -437,8 +437,8 @@ describe("terminalCursorMachine property-based verification", () => {
     );
   });
 
-  it("drops pre-baseline buffer and requests resync when UTF-16 budget exceeds 200k in fewer than 1024 frames", () => {
-    fc.assert(
+  it("drops pre-baseline buffer and requests resync when UTF-16 budget exceeds 200k in fewer than 1024 frames", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 2_000, max: 25_000 }), (chunkUnits) => {
         const chunk = "a".repeat(chunkUnits);
         let state = terminalCursorWatching(WATCH_ID);

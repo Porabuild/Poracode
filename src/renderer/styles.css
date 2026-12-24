@@ -846,6 +846,70 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   animation: poracode-bot-working-antenna 1.6s ease-in-out infinite;
 }
 
+/* Sidebar background-task pulse line: a bright copy of the icon is revealed by
+   a window moving left to right. The window and its content translate in
+   opposite directions, so the copy stays aligned with the dim base icon and
+   only compositor transforms animate. Half-pixel steps look continuous at this
+   size and skip redundant frames on high-refresh displays. */
+@keyframes poracode-background-task-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  70%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes poracode-background-task-sweep-content {
+  0% {
+    transform: translateX(100%);
+  }
+  70%,
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+.poracode-background-task-icon {
+  position: relative;
+  display: inline-flex;
+}
+
+.poracode-background-task-icon > svg {
+  opacity: 0.7;
+}
+
+.poracode-background-task-icon__sweep {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  animation: poracode-background-task-sweep 2s steps(48) infinite;
+}
+
+.poracode-background-task-icon__sweep > svg {
+  animation: poracode-background-task-sweep-content 2s steps(48) infinite;
+}
+
+/* Both layers pause together, so the bright copy stays aligned. */
+html[data-app-hidden] .poracode-background-task-icon__sweep,
+html[data-app-unfocused] .poracode-background-task-icon__sweep,
+html[data-app-hidden] .poracode-background-task-icon__sweep > svg,
+html[data-app-unfocused] .poracode-background-task-icon__sweep > svg {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .poracode-background-task-icon > svg {
+    opacity: 1;
+  }
+
+  .poracode-background-task-icon__sweep {
+    display: none;
+  }
+}
+
 /* Shiki output (tool-call / file_change accordion bodies). The wrapper
    provides the scroll/font sizing; the inner <pre class="shiki"> needs to
    inherit those and shed Shiki's default block styling so it lines up with
@@ -911,7 +975,7 @@ html[data-compact-layout] .lc-toast-region.toast-region--bottom-end {
   --lc-toast-swipe-opacity: 1;
 
   /* Our renderer wraps HeroUI's indicator/content slots in its own compact rows,
-     so keep a flex container instead of HeroUI 3.2.7's padded slot grid. */
+     so keep a flex container instead of HeroUI 3.2.9's padded slot grid. */
   display: flex;
   padding: 0;
   border-radius: 10px;
@@ -1336,7 +1400,7 @@ html[data-coarse-input] .lc-toast__title--reserve-2 {
   }
 }
 
-/* Keep anchored HeroUI popovers inside the viewport. HeroUI 3.2.7 clamps
+/* Keep anchored HeroUI popovers inside the viewport. HeroUI 3.2.9 clamps
    .dropdown__popover but leaves .popover, .select__popover, and
    .combo-box__popover unbounded, so long items or virtualized lists can
    stretch past the window edge. Layered in components so per-popover
@@ -1969,6 +2033,14 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
        near-white default (~0.94) so these controls separate from the panel in
        light themes (~1.35:1 vs page) instead of vanishing into it. */
     --default: oklch(0.86 0.004 286);
+    /* HeroUI fills tab tracks and secondary fields from --fill. Keep them on
+       the same stepped neutral as the other controls. */
+    --fill: var(--default);
+    --fill-hover: var(--default-hover);
+    /* Fields already draw their own edge, so HeroUI's 1px ring would double it. */
+    --field-shadow:
+      0 2px 4px 0 rgba(0, 0, 0, 0.04), 0 1px 2px 0 rgba(0, 0, 0, 0.06),
+      0 0 1px 0 rgba(0, 0, 0, 0.06);
     --accent: #5f6cd9;
     --accent-foreground: var(--snow);
     --success: oklch(0.45 0.16 150);
@@ -2033,6 +2105,9 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
     --muted: oklch(0.7 0.01 255);
     --scrollbar: #3a3a48;
     --default: #242429;
+    --fill: var(--default);
+    --fill-hover: var(--default-hover);
+    --field-shadow: 0 0 0 0 transparent inset;
     --accent: #8892ef;
     --accent-foreground: #0a0a12;
     --danger: oklch(0.64 0.2 24.63);
@@ -7827,7 +7902,11 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
    position (:nth-child) + :empty, not the data-line-*-num attributes. The
    number column is shared with the hunk "expand" cells (.diff-line-hunk-action,
    a different class that also forces ~90px); in this auto-layout table the
-   widest cell wins the column, so both must shrink together.
+   widest cell wins the column, so both must shrink together. Neither gets a
+   fixed width: the column fits the largest line number the diff shows, with
+   room for at least 3 digits so code lines up across most files. Wrapped
+   diffs use a fixed-layout table that ignores content, so they switch to auto
+   layout too (their text breaks anywhere, so it still cannot overflow).
 
    Gated on @supports selector(:has(*)) so engines without :has() keep the
    default gutter — no regression, just no improvement. */
@@ -7856,11 +7935,19 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
     @variant compact-diff-gutter {
       .diff-line-num,
       .diff-line-hunk-action {
-        width: 48px !important;
-        min-width: 48px !important;
+        width: 1% !important;
+        min-width: 0 !important;
         max-width: none !important;
-        padding-left: 4px !important;
+        padding-left: 6px !important;
         padding-right: 6px !important;
+      }
+
+      .unified-diff-table {
+        table-layout: auto !important;
+      }
+
+      .diff-line-num > div > span {
+        min-width: 3ch;
       }
 
       /* Drop the 10px spacer between the old/new numbers. */
@@ -8145,6 +8232,32 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
   font: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* Box-drawing diagrams: tight rows let vertical borders meet, and glyphs drawn
+   by fallback fonts occupy whole character cells so borders stay aligned. */
+.lc-chat-markdown .lc-chat-code-fence[data-diagram="true"] pre {
+  line-height: 1.2;
+}
+.lc-diagram-cell {
+  --lc-cell-scale: 1;
+  display: inline-block;
+  /* `ch` follows this element's own font size, so undo the icon scale. */
+  width: calc(1ch / var(--lc-cell-scale));
+  font-size: calc(1em * var(--lc-cell-scale));
+  line-height: 1;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.lc-diagram-cell-wide {
+  width: calc(2ch / var(--lc-cell-scale));
+}
+/* Emoji fonts draw past the text's cap height; bring icons down to it. */
+.lc-diagram-cell-icon {
+  --lc-cell-scale: 0.8;
+  text-align: center;
+}
+.lc-diagram-cell-icon:not(.lc-diagram-cell-wide) {
+  font-variant-emoji: text;
 }
 /* Only the fence body scrolls when wrapping is off; the toolbar pinned over
    its top-right corner and the page stay fixed. The card reserves no header

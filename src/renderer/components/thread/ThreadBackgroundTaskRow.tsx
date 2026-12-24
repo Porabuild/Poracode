@@ -1,21 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Tooltip, useMediaQuery } from "@heroui/react";
-import {
-  Activity,
-  Bot,
-  Check,
-  ChevronRight,
-  CircleAlert,
-  CircleSlash,
-  Radio,
-  Square,
-  Terminal,
-  Workflow,
-  Wrench,
-  X,
-  type LucideIcon,
-} from "lucide-react";
-import { msg } from "@lingui/core/macro";
+import { Check, ChevronRight, CircleAlert, CircleSlash, Square, X } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import type { BackgroundTask, BackgroundTaskOutput } from "@/shared/contracts";
 import type { ThreadDocksPlacement } from "@/shared/settings";
@@ -36,31 +21,13 @@ import {
   useCachedFinishedBackgroundTaskOutput,
   useThreadBackgroundTaskOutput,
 } from "./useThreadBackgroundTaskOutput";
+import {
+  BACKGROUND_TASK_CATEGORY_ICONS,
+  BACKGROUND_TASK_CATEGORY_LABELS,
+  backgroundTaskCategory,
+} from "./backgroundTaskPresentation";
+import { TaskElapsed } from "./TaskElapsed";
 import { ThreadDockIconButton } from "./ThreadDockUI";
-
-type TaskCategory = NonNullable<BackgroundTask["category"]> | "other";
-
-const CATEGORY_ICONS: Record<TaskCategory, LucideIcon> = {
-  command: Terminal,
-  monitor: Radio,
-  tool: Wrench,
-  agent: Bot,
-  workflow: Workflow,
-  other: Activity,
-};
-
-const CATEGORY_LABELS = {
-  command: msg`Command`,
-  monitor: msg`Monitor`,
-  tool: msg`Tool`,
-  agent: msg`Agent`,
-  workflow: msg`Workflow`,
-  other: msg`Other`,
-} as const;
-
-function taskCategory(task: BackgroundTask): TaskCategory {
-  return task.category ?? (task.kind === "command" ? "command" : "other");
-}
 
 export interface FinishedTaskRowInfo {
   id?: string | undefined;
@@ -86,6 +53,7 @@ export function ThreadBackgroundTaskRow({
   const { t } = useLingui();
   const detailsId = useId();
   const metadataId = useId();
+  const titleId = useId();
   const [expanded, setExpanded] = useState(false);
   const stopActionKey = task.stopAction ? backgroundTaskActionKey(task.stopAction) : "";
   const stopIdentity = JSON.stringify([threadId, task.taskId, stopActionKey]);
@@ -96,9 +64,9 @@ export function ThreadBackgroundTaskRow({
   }>({ identity: stopIdentity, stopping: false });
   const stopping = stopState.identity === stopIdentity ? stopState.stopping : false;
   const error = stopState.identity === stopIdentity ? stopState.error : undefined;
-  const category = taskCategory(task);
-  const CategoryIcon = CATEGORY_ICONS[category];
-  const categoryLabel = t(CATEGORY_LABELS[category]);
+  const category = backgroundTaskCategory(task);
+  const CategoryIcon = BACKGROUND_TASK_CATEGORY_ICONS[category];
+  const categoryLabel = t(BACKGROUND_TASK_CATEGORY_LABELS[category]);
   const command = task.command?.trim();
   const description = task.description.trim();
   const label = description || command || t`Background task`;
@@ -106,14 +74,16 @@ export function ThreadBackgroundTaskRow({
   const coarse = useMediaQuery("(hover: none), (pointer: coarse)");
   const noHover = compact || coarse;
   const commandIsLabel = command !== undefined && (description === "" || description === command);
-  const showDetailsCommand = command !== undefined && (!commandIsLabel || noHover);
+  const inPanel = placement === "right";
+  // The panel titles an unnamed command by its category and moves the command to the muted line.
+  const commandInMetadata = inPanel && commandIsLabel;
+  const showDetailsCommand = command !== undefined && (!commandIsLabel || noHover || inPanel);
   const showDetailsDescription = noHover && !commandIsLabel && description.length > 0;
   const progress = task.progress?.trim();
   const genuineProgress =
     progress && progress !== label && progress !== command ? progress : undefined;
-  const inPanel = placement === "right";
-  const clampTwoLines = inPanel || expanded;
-  const disclosureHeight = clampTwoLines ? "h-auto" : "h-5";
+  const clampTwoLines = !inPanel && expanded;
+  const disclosureHeight = inPanel || expanded ? "h-auto" : "h-5";
   const showSummaryProgress = inPanel && genuineProgress !== undefined;
   const showDetailsProgress = !inPanel && genuineProgress !== undefined;
   const labelRef = useRef<HTMLSpanElement>(null);
@@ -216,7 +186,13 @@ export function ThreadBackgroundTaskRow({
         inPanel ? "min-w-0 items-baseline gap-1 leading-tight" : "shrink-0 items-center gap-1"
       }`}
     >
-      <span {...(inPanel ? { className: "shrink-0" } : {})}>{categoryLabel}</span>
+      {commandInMetadata ? (
+        <span ref={labelRef} aria-hidden className="min-w-0 truncate font-mono text-[0.95em]">
+          {label}
+        </span>
+      ) : (
+        <span {...(inPanel ? { className: "shrink-0" } : {})}>{categoryLabel}</span>
+      )}
       {task.startedAt !== undefined ? (
         <>
           <span aria-hidden>·</span>
@@ -242,7 +218,10 @@ export function ThreadBackgroundTaskRow({
       {showSummaryProgress ? (
         <>
           <span aria-hidden>·</span>
-          <span className="truncate">{genuineProgress}</span>
+          {/* Reserve room for progress so a long command truncates first. */}
+          <span className={commandInMetadata ? "max-w-[45%] shrink-0 truncate" : "truncate"}>
+            {genuineProgress}
+          </span>
         </>
       ) : null}
     </span>
@@ -263,23 +242,24 @@ export function ThreadBackgroundTaskRow({
             size="sm"
             className={`${disclosureHeight} min-w-0 flex-1 justify-start gap-1 rounded-sm p-0 text-xs text-foreground hover:bg-transparent`}
             aria-label={label}
-            aria-describedby={metadataId}
+            aria-describedby={commandInMetadata ? `${titleId} ${metadataId}` : metadataId}
             aria-expanded={expanded}
             aria-controls={detailsId}
             onPress={() => setExpanded(!expanded)}
           >
             <span className="flex min-w-0 flex-1 flex-col justify-center text-left">
               <span
-                ref={labelRef}
+                id={titleId}
+                ref={commandInMetadata ? null : labelRef}
                 className={`w-full ${
                   clampTwoLines
                     ? "line-clamp-2 whitespace-pre-wrap break-words leading-tight"
-                    : "truncate leading-5"
-                } ${commandIsLabel ? "font-mono text-[0.95em]" : ""} ${
+                    : `truncate ${inPanel ? "leading-tight" : "leading-5"}`
+                } ${commandIsLabel && !inPanel ? "font-mono text-[0.95em]" : ""} ${
                   finished ? "text-[color:var(--dock-settled-title)]" : ""
                 }`}
               >
-                {label}
+                {commandInMetadata ? categoryLabel : label}
               </span>
               {inPanel ? metadata : null}
             </span>
@@ -475,35 +455,5 @@ function FrozenTaskElapsed({
     >
       {elapsed}
     </span>
-  );
-}
-
-function TaskElapsed({
-  startedAt,
-  progress = false,
-  className = "text-[0.85em]",
-}: {
-  startedAt: number;
-  progress?: boolean;
-  className?: string;
-}) {
-  const { t } = useLingui();
-  const ref = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    const update = () => {
-      if (!ref.current) return;
-      const elapsed = formatElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-      ref.current.textContent = progress ? t`Last progress ${elapsed} ago` : elapsed;
-      ref.current.title = progress ? "" : t`Running for ${elapsed}`;
-    };
-    update();
-    const timer = setInterval(update, 1000);
-    return () => clearInterval(timer);
-  }, [startedAt, progress, t]);
-  return (
-    <span
-      ref={ref}
-      className={`shrink-0 text-muted [font-variant-numeric:tabular-nums] ${className}`}
-    />
   );
 }

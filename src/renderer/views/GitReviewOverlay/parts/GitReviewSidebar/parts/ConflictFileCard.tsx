@@ -1,5 +1,5 @@
 import { Button, toast } from "@heroui/react";
-import { ChevronDown, ChevronRight, FileEdit, Plus } from "lucide-react";
+import { FileEdit, Plus } from "lucide-react";
 import { highlighter } from "@git-diff-view/react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import type { GitFileChange, Project } from "@/shared/contracts";
@@ -130,6 +130,7 @@ export function ConflictFileCard(props: {
       <div
         role="button"
         tabIndex={0}
+        aria-expanded={isExpanded}
         draggable={!touch}
         className={`${isExpanded ? "sticky top-0 z-10" : ""} group flex cursor-pointer select-none items-center gap-1.5 bg-[var(--content-background)] transition-colors ${
           touch
@@ -147,13 +148,6 @@ export function ConflictFileCard(props: {
         }}
         onKeyDown={(e) => handleKeyActivate(e, () => onExpandedChange(!isExpanded))}
       >
-        {!touch ? (
-          isExpanded ? (
-            <ChevronDown className="size-3 shrink-0 text-muted" />
-          ) : (
-            <ChevronRight className="size-3 shrink-0 text-muted" />
-          )
-        ) : null}
         <FileIcon path={file.path} />
         <PathDisplay
           path={file.path}

@@ -6,7 +6,7 @@ or attachment behaves unexpectedly, or when recording isolated-build evidence.
 Contents: [Isolated runtime](#isolated-runtime) ·
 [Detached launches](#detached-launches) · [Teardown](#teardown) ·
 [Session reuse and selection](#session-reuse-and-selection) ·
-[Session records](#session-records) · [Usage collection](#usage-collection) ·
+[Session records](#session-records) · [Starting agents](#starting-agents) · [Usage collection](#usage-collection) ·
 [Native-bridge mock gates](#native-bridge-mock-gates) ·
 [PowerShell](#powershell)
 
@@ -34,13 +34,17 @@ unchanged). A cold renderer transform can take about a minute on a busy Windows
 checkout. `state: "starting"` still owns the launch, so wait for `READY` or a
 concrete failure instead of starting another app.
 
-Native helper compilation uses a session-owned Cargo target directory.
-Installed production dependencies (including lazy `createRequire` paths) are
-copied and validated with the staged `ensure-native-deps.mjs --electron-native`
+Native helpers build in the checkout's own `native/target/smoke`, or are copied
+from the shared build cache when their sources have not changed
+([native-helpers.md](../../../docs/native-helpers.md)). Packages that the compiled
+main process loads, found with the scan packaging uses, are copied with their
+dependencies and validated with the staged `ensure-native-deps.mjs --electron-native`
 before the artifact hash is recorded. Managed launches clear inherited
 helper/plugin/native-module overrides so those paths cannot silently select a
 checkout artifact. Session staging creates temporary build links and replaces
-them with copied runtime dependencies before launch.
+them with copied runtime dependencies before launch. Test files are not part of
+the snapshot. `timings` in `runtime-manifest.json` records each step in ms; a
+launch with unchanged helpers takes about half a minute.
 
 ## Detached launches
 
@@ -64,7 +68,7 @@ infer failure from that exit code. `stop` allows 60 seconds by default;
 
 A successful stop removes `runtime/` and leaves the rest of the session
 directory (profile, fixture, artifacts). A failed or killed teardown leaves the
-frozen runtime, about 2.6 GB. After cited evidence is copied to `tmp/`, delete
+frozen runtime, about 1.2 GB. After cited evidence is copied to `tmp/`, delete
 that session root once its owner PID is gone. See
 [Safety and teardown](../SKILL.md#safety-and-teardown).
 
@@ -95,6 +99,20 @@ session's retained files:
 ```sh
 node .agents/skills/interactive-testing/scripts/poracode-cdp.mjs verify-runtime --session "<session.json>"
 ```
+
+## Starting agents
+
+`bun run dev`, the development web server, and managed `--launch-only` sessions set
+`PORACODE_DEV_AGENT_STATUS_SEED` to the newest `agent-status-cache.json` of the
+installed stable or nightly app. The host lists those native built-in agents at
+once when its own data root has no complete inventory. It only reads the file,
+and skips rows its status cache version rejects. Real mode then runs discovery
+and saves its own result. Mock mode never probes, so it keeps the listed agents.
+The scenario suite always starts without agents and ignores this variable.
+
+Set the variable to an empty string to start without agents, for example to test
+first-launch discovery. Set it to a path to use another inventory. Packaged apps
+ignore it.
 
 ## Usage collection
 

@@ -20,7 +20,7 @@ export function DownsampledThumb({
   loading?: "eager" | "lazy";
   decoding?: "async" | "auto" | "sync";
 } & ImageThumbOptions) {
-  const { displaySrc, onLoad } = useDownsampledImageSrc(src, cssPx, {
+  const { displaySrc, onLoad, onError } = useDownsampledImageSrc(src, cssPx, {
     ...(fit ? { fit } : {}),
     ...(resolutionScale !== undefined ? { resolutionScale } : {}),
   });
@@ -33,6 +33,7 @@ export function DownsampledThumb({
       draggable={false}
       {...(className ? { className } : {})}
       onLoad={onLoad}
+      onError={onError}
     />
   );
 }

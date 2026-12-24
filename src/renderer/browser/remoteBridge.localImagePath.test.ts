@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RemoteDesktopClient } from "@/shared/remote/client";
+import { localImageCoordinateQuery, withLocalImageRevision } from "@/shared/localImageRevision";
 import { toLocalFileUrl } from "@/shared/promptContent";
 import { resolveRemoteBridgeLocalImagePath, setRemoteBridgeClient } from "./remoteBridge";
 
@@ -25,4 +26,11 @@ describe("paired-host local image path decoder", () => {
       expect(fetch).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps the message revision out of the host path", () => {
+    setRemoteBridgeClient(new RemoteDesktopClient("https://decoder.test/", "access"), "win32");
+    const url = withLocalImageRevision(toLocalFileUrl("C:\\shots\\image.png"), "item/1&x");
+    const query = localImageCoordinateQuery(resolveRemoteBridgeLocalImagePath(url));
+    expect(Object.fromEntries(query)).toEqual({ path: "C:/shots/image.png", rev: "item/1&x" });
+  });
 });

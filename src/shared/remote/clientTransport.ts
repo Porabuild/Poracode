@@ -4,6 +4,7 @@ import {
   remoteHttpErrorSchema,
 } from "@/shared/remote";
 import { remoteImageRefPath, type RemoteImageRefValue } from "./imageRef";
+import { localImageCoordinatePath, localImageCoordinateQuery } from "@/shared/localImageRevision";
 import { readBoundedResponseBody } from "@/shared/http";
 import {
   REMOTE_REQUEST_CANCELLED_STATUS,
@@ -265,13 +266,14 @@ export abstract class RemoteClientTransport extends RemoteClientPinCore {
   localImageUrl(absolutePath: string): string {
     if (!this.accessToken) return "";
     const url = endpointUrl(this.endpoint, "/api/files/image");
-    url.searchParams.set("path", absolutePath);
+    url.search = localImageCoordinateQuery(absolutePath).toString();
+    // Tickets are single-use, so each revision of a path needs its own.
     const cached = this.localImageTickets.get(absolutePath);
     if (cached && cached.expiresAtMs > Date.now() + LOCAL_IMAGE_TICKET_REUSE_MARGIN_MS) {
       url.searchParams.set("ticket", cached.ticket);
       return url.toString();
     }
-    this.queueImageTicketMint(absolutePath, absolutePath);
+    this.queueImageTicketMint(absolutePath, localImageCoordinatePath(absolutePath));
     return "";
   }
 

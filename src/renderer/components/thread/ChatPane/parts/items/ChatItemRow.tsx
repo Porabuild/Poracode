@@ -12,6 +12,7 @@ import { CommandExecution } from "./CommandExecution";
 import { FileChange } from "./FileChange";
 import { ImageGroup } from "./ImageGroup";
 import { ImageView } from "./ImageView";
+import { LocalImageRevisionContext } from "./localImageRevisionContext";
 import { PlanItem } from "./PlanItem";
 import { ModelSwitchRow } from "./ModelSwitchRow";
 import { ProviderHandoffRow } from "./ProviderHandoffRow";
@@ -73,13 +74,15 @@ export const ChatItemRow = memo(function ChatItemRow({
     return <ImageGroup threadId={threadId} itemIds={entry.itemIds} />;
   }
   return (
-    <SingleChatItemRow
-      threadId={threadId}
-      itemId={entry.id}
-      isTurnActive={isTurnActive}
-      isReasoningLive={isReasoningLive}
-      checkpointRevert={checkpointRevert}
-    />
+    <LocalImageRevisionContext.Provider value={entry.id}>
+      <SingleChatItemRow
+        threadId={threadId}
+        itemId={entry.id}
+        isTurnActive={isTurnActive}
+        isReasoningLive={isReasoningLive}
+        checkpointRevert={checkpointRevert}
+      />
+    </LocalImageRevisionContext.Provider>
   );
 });
 

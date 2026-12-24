@@ -295,6 +295,7 @@ void test("workspace inputs trigger every Rust helper lane", () => {
     "native/mcp-relay/.cargo/config.toml",
     "native/crates/poracode-terminal/Cargo.toml",
     "native/crates/poracode-terminal/src/lib.rs",
+    "scripts/lib/native-artifact-cache.mjs",
     "scripts/lib/native-helper-prepare.mjs",
   ]) {
     const scope = classifyChanges([path]);
@@ -855,7 +856,6 @@ void test("Bun preserves the workspace install policy and bootstraps the pinned 
     config.install.minimumReleaseAgeExcludes.includes(`bun@${manifest.devDependencies.bun}`),
   );
   assert.deepEqual([...manifest.trustedDependencies].sort(), [
-    "@sentry/cli",
     "bun",
     "electron",
     "electron-winstaller",
