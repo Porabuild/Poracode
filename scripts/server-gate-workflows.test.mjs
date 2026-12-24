@@ -1224,7 +1224,13 @@ void test("server and desktop stage WSL after Rust restore and before the build"
   }
   assert.deepEqual(
     services,
-    new Set(["poracode-wslexec", "poracode-wslfs", "poracode-paths", "poracode-hook-contract"]),
+    new Set([
+      "poracode-wslexec",
+      "poracode-wslfs",
+      "poracode-paths",
+      "poracode-watch",
+      "poracode-hook-contract",
+    ]),
   );
   assert.ok(caches[0].key.includes("PORACODE_RELEASE_CHANNEL"));
   for (const input of [
@@ -1235,6 +1241,7 @@ void test("server and desktop stage WSL after Rust restore and before the build"
     "native/wslexec/src/main.rs",
     "native/wslfs/src/main.rs",
     "native/crates/poracode-paths/src/lib.rs",
+    "native/crates/poracode-watch/src/lib.rs",
     "native/crates/poracode-hook-contract/src/lib.rs",
     "scripts/prepare-wslfs.mjs",
     "scripts/prepare-wslexec.mjs",

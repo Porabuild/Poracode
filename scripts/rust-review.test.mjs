@@ -52,3 +52,83 @@ void test("reports resource signals without treating them as errors", () => {
     [1, 2, 3, 4],
   );
 });
+
+function blocked(...lines) {
+  const diff = [
+    "+++ b/native/example/src/lib.rs",
+    `@@ -0,0 +1,${lines.length} @@`,
+    ...lines.map((line) => `+${line}`),
+  ].join("\n");
+  return reviewAddedLines(diff)
+    .filter(({ blocking }) => blocking)
+    .map(({ line }) => line);
+}
+
+void test("blocks default-sized file readers", () => {
+  assert.deepEqual(
+    blocked(
+      "let mut reader = BufReader::new(file.take(size));",
+      "let reader = std::io::BufReader::new(File::open(path)?);",
+      "let reader = BufReader::new(&mut log_file);",
+    ),
+    [1, 2, 3],
+  );
+});
+
+void test("allows pipes, sized readers and reasoned exceptions", () => {
+  assert.deepEqual(
+    blocked(
+      "let mut reader = BufReader::new(stdout);",
+      "let reader = BufReader::with_capacity(64 * 1024, file);",
+      "let reader = BufReader::new(file); // perf-ok: reads one short header line",
+      "// perf-ok: the header is a single short line",
+      "let mut reader = BufReader::new(file);",
+    ),
+    [],
+  );
+  // An exception needs a reason and covers only the next line.
+  assert.deepEqual(
+    blocked(
+      "// perf-ok:",
+      "let a = BufReader::new(file);",
+      "// perf-ok: short header",
+      "let b = BufReader::new(file);",
+      "let c = BufReader::new(file);",
+    ),
+    [2, 5],
+  );
+});
+
+void test("accepts an unchanged exception comment above a changed line", () => {
+  const diff = (comment) =>
+    [
+      "+++ b/native/example/src/lib.rs",
+      "@@ -7,3 +7,3 @@",
+      ` ${comment}`,
+      "-let reader = BufReader::new(file);",
+      "+let mut reader = BufReader::new(file);",
+      " reader.read_line(&mut header)?;",
+    ].join("\n");
+  assert.deepEqual(reviewAddedLines(diff("// perf-ok: the header is a single short line")), []);
+  assert.deepEqual(
+    reviewAddedLines(diff("let path = header_path();")).map(({ line }) => line),
+    [8],
+  );
+});
+
+void test("warns about full JSON parses of lines without blocking them", () => {
+  const lines = [
+    "+++ b/native/example/src/lib.rs",
+    "@@ -0,0 +1,4 @@",
+    "+let value = serde_json::from_str::<Value>(line.trim())?;",
+    "+let row: Value = serde_json::from_slice(&raw_line)?;",
+    "+let config: Value = serde_json::from_str(&text)?;",
+    "+let record = serde_json::from_str::<UsageRecord>(&line)?;",
+  ];
+  const findings = reviewAddedLines(lines.join("\n"));
+  assert.deepEqual(
+    findings.map(({ line }) => line),
+    [1, 2],
+  );
+  assert.ok(findings.every(({ blocking }) => !blocking));
+});

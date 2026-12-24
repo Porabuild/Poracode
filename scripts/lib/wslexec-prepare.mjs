@@ -33,6 +33,7 @@ export function wslexecSourceFingerprint(crateRoot, targetDirectory) {
     [
       join(crateRoot, "wslexec"),
       join(crateRoot, "crates/poracode-paths"),
+      join(crateRoot, "crates/poracode-watch"),
       join(crateRoot, "crates/poracode-hook-contract"),
       ...(existsSync(config) ? [config] : []),
     ],

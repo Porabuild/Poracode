@@ -1,0 +1,17 @@
+[package]
+name = "poracode-watch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+notify = "=9.0.0"
+poracode-paths = { path = "../poracode-paths" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

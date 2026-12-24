@@ -699,6 +699,42 @@ fn oversized_append_streams_selected_fields_and_retries_incomplete_tail() {
 }
 
 #[test]
+fn counts_every_line_across_read_buffer_boundaries() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = directory.path();
+    // Uneven sizes exercise the shared work queue. Padding moves the 256 KiB
+    // read boundary through records, and two lines are longer than the buffer.
+    let mut expected = 0;
+    for file in 0..20_usize {
+        let mut lines = Vec::new();
+        for index in 0..(file + 1) * 40 {
+            let id = format!("m{file}-{index}");
+            let padding = match (file, index) {
+                (0 | 19, 7) => 600 * 1024,
+                _ => (index * 37) % 1500,
+            };
+            lines.push(json!({ "type": "user", "content": "x".repeat(padding) }).to_string());
+            let mut record: Value =
+                serde_json::from_str(&line(&id, "r", "model-a", 1)).expect("record");
+            record["content"] = Value::String("y".repeat(padding));
+            lines.push(record.to_string());
+            expected += 1;
+        }
+        write_file(&root.join(format!("{file}.jsonl")), &lines);
+    }
+    let size: u64 = fs::read_dir(root)
+        .expect("read fixtures")
+        .map(|entry| entry.expect("entry").metadata().expect("metadata").len())
+        .sum();
+
+    let response = scan(&request(&[root], None));
+
+    assert_eq!(response.bytes_read, size);
+    assert_eq!(response.files_scanned, 20);
+    assert_eq!(response.per_model["model-a"].input, expected);
+}
+
+#[test]
 fn cache_publication_preserves_unrelated_files_and_existing_temporaries() {
     let directory = tempfile::tempdir().expect("tempdir");
     let root = directory.path();

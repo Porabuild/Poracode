@@ -857,7 +857,7 @@ export async function executePlan(root, plan, bunBin) {
   }
 
   if (plan.rust.review) {
-    const code = await runStep("rust-review (advisory)", () =>
+    const code = await runStep("rust-review", () =>
       runCommand(process.execPath, ["scripts/rust-review.mjs"], { cwd: root }),
     );
     if (code !== 0) return code;
