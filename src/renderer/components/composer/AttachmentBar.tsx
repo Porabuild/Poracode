@@ -126,13 +126,8 @@ export function ComputerUseChip(props: {
   );
 }
 
-/**
- * Chip and preview thumbs render at 1.6em / 1.75rem; leave headroom for text
- * scaling. Thumbnails are cached by this size, so the two must differ or a
- * preview could reuse the smaller chip bitmap.
- */
-const CHIP_THUMB_CSS_PX = 28;
-const PREVIEW_THUMB_CSS_PX = 32;
+/** Chip and preview thumbs render at 1.6em / 1.75rem; leave headroom for text scaling. */
+const ATTACHMENT_THUMB_CSS_PX = 32;
 
 /**
  * Attachment thumbnail with environment keyed readiness (R3): a host-held path
@@ -144,10 +139,11 @@ function AttachmentImage(props: {
   readonly imageUrlForPath?: ((path: string) => string) | undefined;
   readonly readiness?: RemoteImageReadiness | undefined;
   readonly className: string;
-  readonly thumbCssPx: number;
+  /** Chips and previews paint at different sizes, so they never share a cached thumbnail. */
+  readonly thumbVariant: "chip" | "preview";
   readonly alt: string;
 }) {
-  const { attachment, imageUrlForPath, readiness, className, thumbCssPx, alt } = props;
+  const { attachment, imageUrlForPath, readiness, className, thumbVariant, alt } = props;
   const sourceAuthority = useAttachmentImageAuthority(attachment.source?.remoteServerId);
   const needsPathLookup = attachment.isImage && attachment.previewUrl === undefined;
   const isDraftAsset = needsPathLookup && isClientDraftAsset(attachment.path);
@@ -185,7 +181,9 @@ function AttachmentImage(props: {
   // repaints (a turn's working indicator), an async decode is re-rastered
   // low-quality, then sharp. Decode synchronously and paint a device-pixel
   // thumbnail so there is no large raster left to rescale.
-  const { displaySrc, onLoad, onError } = useDownsampledImageSrc(url, thumbCssPx);
+  const { displaySrc, onLoad, onError } = useDownsampledImageSrc(url, ATTACHMENT_THUMB_CSS_PX, {
+    cacheVariant: thumbVariant,
+  });
   // The watched node has to stay mounted. Swapping a skeleton for an <img>
   // rebinds the viewport observer; its first report says the new node is off
   // screen, the fetch is dropped, and the placeholder comes back. That cycle
@@ -246,7 +244,7 @@ function AttachmentChip(props: {
           imageUrlForPath={imageUrlForPath}
           readiness={remoteImageReadiness}
           className="poracode-attachment-chip__thumb"
-          thumbCssPx={CHIP_THUMB_CSS_PX}
+          thumbVariant="chip"
           alt={att.name}
         />
       ) : (
@@ -330,7 +328,7 @@ function ImagePreview(props: {
       imageUrlForPath={imageUrlForPath}
       readiness={remoteImageReadiness}
       className="poracode-attachment-image-preview__img"
-      thumbCssPx={PREVIEW_THUMB_CSS_PX}
+      thumbVariant="preview"
       alt={att.name}
     />
   );

@@ -3,6 +3,11 @@ import { localImageThumbUrl } from "@/shared/localImageThumb";
 import { peekImageThumb, retainImageThumb, storeImageThumb } from "./imageThumbCache";
 import { downsampleLoadedImage, type ImageThumbOptions } from "./imageThumbDownsample";
 
+interface DownsampledImageSrcOptions extends ImageThumbOptions {
+  /** Separates cached thumbnails of tiles that share a budget but render at different sizes. */
+  cacheVariant?: string;
+}
+
 /**
  * Small-tile source for `src`, sized for a tile up to `cssPx` CSS pixels.
  * Desktop local files load a host-resized thumbnail directly. Other sources
@@ -12,7 +17,7 @@ import { downsampleLoadedImage, type ImageThumbOptions } from "./imageThumbDowns
 export function useDownsampledImageSrc(
   src: string,
   cssPx: number,
-  options: ImageThumbOptions = {},
+  options: DownsampledImageSrcOptions = {},
 ) {
   const scale =
     options.resolutionScale !== undefined &&
@@ -24,7 +29,8 @@ export function useDownsampledImageSrc(
   const fit = options.fit === "contain" ? "contain" : "cover";
   // Results are keyed to the full request so a stale bitmap can never swap
   // into a tile whose source, size, fit, or resolution changed mid-flight.
-  const request = `${cssPx}|${fit}|${scale}|${window.devicePixelRatio || 1}`;
+  const variant = options.cacheVariant ? `|${options.cacheVariant}` : "";
+  const request = `${cssPx}|${fit}|${scale}|${window.devicePixelRatio || 1}${variant}`;
   const localThumb = localImageThumbUrl(src, cssPx * dpr);
   const requestRef = useRef({ src, request });
   // A thumbnail finished on an earlier visit paints on the first render.
