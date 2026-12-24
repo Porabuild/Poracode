@@ -85,9 +85,6 @@ describe("MobileRemoteServersSettings (real store)", () => {
     expect(within(dialog).queryByText("Operate sessions")).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Reconnect" }));
     await waitFor(() => expect(session.reconnectServer).toHaveBeenCalledWith("conn-parent"));
-    expect(dialog).toHaveTextContent(
-      "It does not stop the host or revoke access on other devices.",
-    );
   });
 
   it("renders stored paired rows from a real store subscription without an update loop", () => {
@@ -139,7 +136,7 @@ describe("MobileRemoteServersSettings (real store)", () => {
     });
   });
 
-  it("removes a paired row without dependents immediately", async () => {
+  it("explains removal and confirms it for a paired row without dependents", async () => {
     useRemoteServersStore.setState({
       servers: [parentServer],
       runtime: runtimeOf("conn-parent", "online"),
@@ -150,7 +147,12 @@ describe("MobileRemoteServersSettings (real store)", () => {
     fireEvent.contextMenu(screen.getByRole("button", { name: "Workstation" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove connection" }));
 
+    expect(await screen.findByText("Remove this connection?")).toBeInTheDocument();
+    expect(
+      screen.getByText(/It does not stop the host or revoke access on other devices/),
+    ).toBeInTheDocument();
+    expect(session.removeServer).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove connection" }));
     expect(session.removeServer).toHaveBeenCalledWith("conn-parent");
-    expect(screen.queryByText("Remove this connection?")).not.toBeInTheDocument();
   });
 });
