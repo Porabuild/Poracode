@@ -438,6 +438,32 @@ describe("draft live voice ownership", () => {
     expect(closed.result.current).toBeUndefined();
   });
 
+  it("runs a typed app command, then starts a thread with only a canvas prompt on Enter", async () => {
+    const onStart = vi.fn<(input: DraftStartInput) => void>();
+    renderComposer(onStart);
+    const { result } = renderHook(() => useCurrentComposerImageTarget(undefined));
+    const file = new File([new Uint8Array([1])], "page-edited.png", { type: "image/png" });
+    act(() => result.current?.([{ file, prompt: "Make this bigger" }]));
+    await screen.findByRole("button", { name: "Remove Image 1.png" });
+    await waitFor(() => expect(currentComposerProps().submitDisabled).toBe(false));
+    const editor = screen.getByRole("textbox");
+    act(() => {
+      editor.textContent = "/plan";
+      fireEvent.input(editor);
+    });
+    await act(async () => currentComposerProps().onSubmit());
+    expect(editor.textContent).toBe("");
+    expect(onStart).not.toHaveBeenCalled();
+    expect(screen.getByText("Make this bigger")).toBeInTheDocument();
+
+    fireEvent.keyDown(editor, { key: "Enter" });
+    await waitFor(() => expect(onStart).toHaveBeenCalledOnce());
+    expect(onStart.mock.calls[0]![0].segments).toEqual([
+      expect.objectContaining({ kind: "attachment" }),
+      expect.objectContaining({ content: expect.stringContaining("Make this bigger") }),
+    ]);
+  });
+
   it("retains a failed image import and allows voice after explicit removal", async () => {
     const firstPermission = deferred<MediaStream>();
     const secondPermission = deferred<MediaStream>();

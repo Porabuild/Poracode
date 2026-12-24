@@ -23804,13 +23804,16 @@ msgid "When you close the window, keep Poracode running in the system tray. Disa
 msgstr "창을 닫을 때 시스템 트레이에서 Poracode를 계속 실행하십시오. 닫을 때 종료하려면 비활성화하세요."
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Where a browser element-picker selection goes in terminal-native threads. A collapsed composer always routes to the terminal."
 msgstr "브라우저 요소 선택기 선택이 터미널 기본 스레드에서 수행되는 위치입니다. 축소된 작성기는 항상 터미널로 라우팅됩니다."
 
 #: src/renderer/views/WelcomeOverlay.tsx
 msgid "Where do you want to begin?"
 msgstr "어디서부터 시작하시겠습니까?"
+
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Where picked page elements and canvas prompts go in terminal-native threads. A collapsed composer always routes to the terminal."
+msgstr "터미널 기본 스레드에서 선택한 페이지 요소와 캔버스 프롬프트가 전달되는 위치입니다. 축소된 작성기는 항상 터미널로 라우팅됩니다."
 
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
 msgid "Where Poracode creates git worktrees for new branches. Changes apply to worktrees created from now on; existing worktrees stay where they are."

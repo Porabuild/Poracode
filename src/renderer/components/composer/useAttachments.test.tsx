@@ -133,7 +133,7 @@ describe("client-owned composer attachments", () => {
       {
         kind: "text",
         content:
-          "\n\nCanvas area 1 of 1 (attached image 1), from https://shop.test/cart:\nMake this bigger\n",
+          "\n\nCanvas area 1 of 1 (the last attached image), from https://shop.test/cart:\nMake this bigger\n",
       },
     ]);
     act(() => result.current.removeAttachment(result.current.attachments[0]!.id));

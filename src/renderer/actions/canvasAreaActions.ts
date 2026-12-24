@@ -28,7 +28,6 @@ export async function stageCanvasAreasInTerminal(
       attachmentPromptSegments(
         assets.map(({ image, asset }) => ({
           segment: { kind: "attachment", path: asset.path, mimeType: image.file.type },
-          isImage: true,
           prompt: image.prompt,
           sourceUrl: image.sourceUrl,
         })),

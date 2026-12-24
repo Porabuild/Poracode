@@ -61,7 +61,6 @@ describe("isSlashCommandPrompt", () => {
 describe("titlePromptFromSegments", () => {
   const area = (prompt: string) => ({
     segment: { kind: "attachment", path: "/tmp/area.png" } as const,
-    isImage: true,
     prompt,
     sourceUrl: "https://example.com/private?token=1",
   });

@@ -301,7 +301,12 @@ export function submitComposerPrompt(
   };
   const localAction = ctx.resumesInterruptedTurn
     ? null
-    : resolveLocalActionUnlessSkill(allSegments, flat, slashLookupContext);
+    : // Only what was typed is a command; a canvas prompt attached to it is not its argument.
+      resolveLocalActionUnlessSkill(
+        boundSegments,
+        flattenSegments(boundSegments),
+        slashLookupContext,
+      );
   if (localAction?.kind === "set-mode") {
     changeThreadConfig(thread.id, { ...thread.config, mode: localAction.mode });
     mentionRef.current?.clear();
@@ -345,8 +350,10 @@ export function submitComposerPrompt(
   const restoreSubmittedComposer = () => {
     mentionRef.current?.restoreFromSegments(submittedInputSegments);
     if (ctx.focusAfterClear !== false) mentionRef.current?.focus();
-    ctx.setPrompt(flat);
-    ctx.setHasContent(flat.length > 0);
+    // The attachments come back on their own, so their generated text stays out.
+    const typed = flattenSegments(submittedInputSegments);
+    ctx.setPrompt(typed);
+    ctx.setHasContent(typed.length > 0);
     if (submittedAttachments.length > 0) {
       attachments.restore(submittedAttachments);
     }

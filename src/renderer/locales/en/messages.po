@@ -23804,13 +23804,16 @@ msgid "When you close the window, keep Poracode running in the system tray. Disa
 msgstr "When you close the window, keep Poracode running in the system tray. Disable to quit on close."
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
-#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Where a browser element-picker selection goes in terminal-native threads. A collapsed composer always routes to the terminal."
 msgstr "Where a browser element-picker selection goes in terminal-native threads. A collapsed composer always routes to the terminal."
 
 #: src/renderer/views/WelcomeOverlay.tsx
 msgid "Where do you want to begin?"
 msgstr "Where do you want to begin?"
+
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Where picked page elements and canvas prompts go in terminal-native threads. A collapsed composer always routes to the terminal."
+msgstr "Where picked page elements and canvas prompts go in terminal-native threads. A collapsed composer always routes to the terminal."
 
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
 msgid "Where Poracode creates git worktrees for new branches. Changes apply to worktrees created from now on; existing worktrees stay where they are."

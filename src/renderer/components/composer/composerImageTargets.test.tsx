@@ -47,6 +47,15 @@ describe("composer image targets", () => {
     expect(draft.onAttach).toHaveBeenCalledOnce();
   });
 
+  it("never picks another composer while the focused one is busy", () => {
+    useAppStore.setState({ view: { kind: "draft", projectId: "project-1" } as never });
+    const focused = mountComposer("draft:project-1", false);
+    mountComposer("b");
+    expect(currentTarget()).toBeUndefined();
+    focused.rerender({ enabled: true });
+    expect(currentTarget()).toBeDefined();
+  });
+
   it("keeps a remounted composer when the old one unmounts later", () => {
     const old = mountComposer("a");
     const replacement = mountComposer("a");

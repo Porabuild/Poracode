@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type FocusEvent as ReactFocusEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -15,7 +14,7 @@ import { useLingui } from "@lingui/react/macro";
 import { fetchImageBytes, decodeImageToCanvas, encodeCanvas } from "@/renderer/utils/imageActions";
 import { imageUrlMetadata } from "@/renderer/utils/imageUrlMetadata";
 import { useCurrentComposerImageTarget, type ComposerImage } from "./composerImageTargets";
-import { ImageCanvasAreas, type CanvasMargins } from "./ImageCanvasAreas";
+import { ImageCanvasAreas, type CanvasMargins, onCanvasFieldKeyDown } from "./ImageCanvasAreas";
 import { CANVAS_COLORS, ImageCanvasToolbar } from "./ImageCanvasToolbar";
 import {
   addCanvasMark,
@@ -265,6 +264,10 @@ export function ImageCanvasEditor(props: {
     return next;
   }
 
+  // A tab switch or a hidden panel takes the open field away without a blur.
+  const keepDraft = useEffectEvent(() => void commitDraft());
+  useEffect(() => () => keepDraft(), []);
+
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     // The open text field and the picker's hex field keep their own undo.
     if (event.target instanceof Element && event.target.matches('textarea, input[type="text"]')) {
@@ -408,25 +411,11 @@ export function ImageCanvasEditor(props: {
 
   /** Leaving the text field finishes the text, unless it is to pick its color. */
   function onTextBlur(event: ReactFocusEvent) {
+    // Still focused: the user only went to another window.
+    if (event.target === document.activeElement) return;
     const next = event.relatedTarget;
     if (next instanceof Element && next.closest(TEXT_EDITING_SELECTOR)) return;
     commitDraft();
-  }
-
-  function onTextKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
-    // Keys of an input method (229 where `isComposing` is unset) belong to it, Escape included.
-    if (event.nativeEvent.isComposing || event.keyCode === 229) {
-      event.stopPropagation();
-      return;
-    }
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      commitDraft();
-    } else if (event.key === "Escape") {
-      // Drops the text only; the surface around handles Escape at the window.
-      event.stopPropagation();
-      setTextDraft(null);
-    }
   }
 
   /** The picture with everything on it, and the prompts written for its parts. */
@@ -550,7 +539,9 @@ export function ImageCanvasEditor(props: {
                 spellCheck={false}
                 value={textDraft.text}
                 onChange={(event) => setTextDraft({ ...textDraft, text: event.target.value })}
-                onKeyDown={onTextKeyDown}
+                onKeyDown={(event) =>
+                  onCanvasFieldKeyDown(event, commitDraft, () => setTextDraft(null))
+                }
                 onBlur={onTextBlur}
                 style={{
                   left: textLayout.x * scale,

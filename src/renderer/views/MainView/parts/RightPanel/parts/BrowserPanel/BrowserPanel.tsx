@@ -120,32 +120,22 @@ export function BrowserPanel(props: {
       if (!activeTabId || activeTab?.internalPage) return;
       if (drawing) {
         // These act on the page, which is out of reach under the drawing.
-        const key = event.key.toLowerCase();
-        const isPageShortcut = (event.ctrlKey || event.metaKey) && (key === "f" || key === "p");
-        if (!isPageShortcut && !isBrowserReloadShortcut(event)) return;
+        const changesPage =
+          isPageShortcut(event, "f") ||
+          isPageShortcut(event, "p") ||
+          isBrowserReloadShortcut(event);
+        if (!changesPage) return;
         event.preventDefault();
         event.stopPropagation();
         return;
       }
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === "f" &&
-        nativeBrowserWebContents
-      ) {
+      if (isPageShortcut(event, "f") && nativeBrowserWebContents) {
         event.preventDefault();
         event.stopPropagation();
         useBrowserFindStore.getState().open(activeTabId);
         return;
       }
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === "p" &&
-        nativeBrowserWebContents
-      ) {
+      if (isPageShortcut(event, "p") && nativeBrowserWebContents) {
         event.preventDefault();
         event.stopPropagation();
         void printBrowserTab(activeTabId);
@@ -350,13 +340,18 @@ export function BrowserPanel(props: {
                 initialSrc={tab.url}
                 {...(tab.deviceEmulation ? { emulation: tab.deviceEmulation } : {})}
                 visible={visible && tab.tabId === activeTabId}
+                covered={drawing && tab.tabId === activeTabId}
                 {...(menuPreviewDataUrl && tab.tabId === activeTabId
                   ? { previewDataUrl: menuPreviewDataUrl }
                   : {})}
               />
             ))
         ) : (
-          <RemoteBrowserMirror activeTabId={activeTabId} visible={visible && !menuPreviewDataUrl} />
+          <RemoteBrowserMirror
+            activeTabId={activeTabId}
+            visible={visible && !menuPreviewDataUrl}
+            covered={drawing}
+          />
         )}
         {nativeBrowserWebContents && activeTab?.internalPage === "downloads" ? (
           <div className="absolute inset-0">
@@ -482,6 +477,11 @@ function BrowserDeviceCodeButton() {
       </Tooltip.Content>
     </Tooltip>
   );
+}
+
+function isPageShortcut(event: KeyboardEvent, key: string): boolean {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return false;
+  return event.key.toLowerCase() === key;
 }
 
 function isBrowserReloadShortcut(event: KeyboardEvent): boolean {

@@ -465,6 +465,39 @@ describe("canvas prompts", () => {
     expect(button("Edit prompt 2")).toHaveAttribute("title", "Second");
   });
 
+  it("keeps the prompt being typed when the surface goes away or the window loses focus", async () => {
+    const onHistoryChange = vi.fn<(history: CanvasHistory) => void>();
+    const { unmount } = render(
+      <>
+        <ComposerStub id="thread-a" onAttach={() => undefined} />
+        <ImageCanvasEditor
+          image={{ src: "blob:one", readBytes: async () => new Uint8Array(PNG) }}
+          composerId="thread-a"
+          history={EMPTY_CANVAS_HISTORY}
+          onHistoryChange={onHistoryChange}
+          onExit={() => undefined}
+          onAttached={() => undefined}
+        />
+      </>,
+    );
+    const canvas = await waitFor(() => {
+      const element = document.querySelector("canvas");
+      if (!element) throw new Error("The canvas has not loaded");
+      return element;
+    });
+    fireEvent.click(button("Prompt"));
+    drag(canvas, [10, 20], [60, 50]);
+    fireEvent.change(field(), { target: { value: "Make this bigger" } });
+    // Another window took the focus: the field is still this document's active element.
+    expect(field()).toHaveFocus();
+    fireEvent.blur(field());
+    expect(field()).toHaveValue("Make this bigger");
+    expect(onHistoryChange).not.toHaveBeenCalled();
+    unmount();
+    expect(onHistoryChange).toHaveBeenCalledOnce();
+    expect(onHistoryChange.mock.calls[0]![0].areas).toMatchObject([{ prompt: "Make this bigger" }]);
+  });
+
   it("keeps Escape, undo and input method keys in the field", async () => {
     const { canvas } = await openWithComposer();
     writePrompt(canvas, [10, 20], [60, 50])("First");

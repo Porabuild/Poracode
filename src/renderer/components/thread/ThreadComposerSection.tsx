@@ -49,7 +49,11 @@ import {
   providerOwnsMcpConfig,
 } from "../composer/composerMcpServers";
 import { openAttachmentLightbox } from "../composer/ImageLightbox";
-import { useComposerImageTarget, type ComposerImage } from "../composer/composerImageTargets";
+import {
+  deliverComposerImages,
+  useComposerImageTarget,
+  type ComposerImage,
+} from "../composer/composerImageTargets";
 import {
   pluginLabelsForMcpServers,
   pluginMentionsForAvailableMcp,
@@ -83,6 +87,7 @@ import {
 } from "@/renderer/state/composerInputInbox";
 import { useComposerUiStore } from "@/renderer/state/composerUiStore";
 import { useGitStore } from "@/renderer/state/gitStore";
+import { resolvePickDestination } from "@/renderer/state/pickDestination";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { stageCanvasAreasInTerminal } from "@/renderer/actions/canvasAreaActions";
 import type { CanvasAreaPrompt } from "@/shared/canvasAreaPrompt";
@@ -1051,20 +1056,28 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
       .addClipboardImage(file, area)
       .catch((error: unknown) => toast.danger(friendlyError(error)));
   }
+  // Publish the rendered presentation + collapsed state so the browser element
+  // picker can decide whether a pick should go to the terminal or the composer.
+  // Before the image target below, which asks as soon as it gets waiting images.
+  useEffect(() => {
+    setComposerUi(thread.id, { presentation: presentationMode, collapsed: isComposerCollapsed });
+  }, [thread.id, presentationMode, isComposerCollapsed, setComposerUi]);
+  useEffect(() => {
+    return () => useComposerUiStore.getState().clearComposerUi(thread.id);
+  }, [thread.id]);
   // Sending clears the composer, so it takes no images until that settles.
   useComposerImageTarget(thread.id, editorMounted && !isSubmitting, (images) => {
     // Canvas prompts go where browser element picks go in a CLI thread.
-    const { cliPickerTarget } = useSharedSettings.getState();
-    if (
-      usesTerminalPresentation &&
-      images.some((image) => image.prompt) &&
-      (cliPickerTarget === "terminal" || (cliPickerTarget === "ask" && isComposerCollapsed))
-    ) {
+    if (images.some((image) => image.prompt) && resolvePickDestination(thread.id) === "terminal") {
+      const originThreadId = thread.id;
       void stageCanvasAreasInTerminal(thread, images).then(
         () => toast.success(t`Sent selection to terminal.`),
         (error: unknown) => {
           console.error("[canvas] failed to stage terminal input", error);
-          addComposerImages(images);
+          // By now this composer may show another thread, which must not get them.
+          if (composerMountedRef.current && composerSessionRef.current.threadId === originThreadId)
+            addComposerImages(images);
+          else deliverComposerImages(originThreadId, images);
           toast.warning(t`Terminal not ready — added selection to composer.`);
         },
       );
@@ -1222,15 +1235,6 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     window.addEventListener("poracode:paste-to-composer", handlePasteToComposer);
     return () => window.removeEventListener("poracode:paste-to-composer", handlePasteToComposer);
   }, []);
-
-  // Publish the rendered presentation + collapsed state so the browser element
-  // picker can decide whether a pick should go to the terminal or the composer.
-  useEffect(() => {
-    setComposerUi(thread.id, { presentation: presentationMode, collapsed: isComposerCollapsed });
-  }, [thread.id, presentationMode, isComposerCollapsed, setComposerUi]);
-  useEffect(() => {
-    return () => useComposerUiStore.getState().clearComposerUi(thread.id);
-  }, [thread.id]);
 
   const pendingComposerFocusThreadId = useAppStore((s) => s.pendingComposerFocusThreadId);
   useEffect(() => {

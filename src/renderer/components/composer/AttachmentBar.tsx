@@ -140,7 +140,7 @@ function AttachmentImage(props: {
   readonly readiness?: RemoteImageReadiness | undefined;
   readonly className: string;
   /** Chips and previews paint at different sizes, so they never share a cached thumbnail. */
-  readonly thumbVariant: "chip" | "area" | "preview";
+  readonly thumbVariant: "chip" | "preview";
   readonly alt: string;
 }) {
   const { attachment, imageUrlForPath, readiness, className, thumbVariant, alt } = props;
@@ -183,8 +183,8 @@ function AttachmentImage(props: {
   // thumbnail so there is no large raster left to rescale.
   const { displaySrc, onLoad, onError } = useDownsampledImageSrc(url, ATTACHMENT_THUMB_CSS_PX, {
     cacheVariant: thumbVariant,
-    // A canvas area starts at its top left: the middle of a long one is often blank.
-    ...(thumbVariant === "area" ? { align: "start" } : {}),
+    // Like the chip's `object-position`: the middle of a long capture is often blank.
+    ...(thumbVariant === "chip" ? { align: "start" } : {}),
   });
   // The watched node has to stay mounted. Swapping a skeleton for an <img>
   // rebinds the viewport observer; its first report says the new node is off
@@ -244,12 +244,8 @@ function AttachmentChip(props: {
           attachment={att}
           imageUrlForPath={imageUrlForPath}
           readiness={remoteImageReadiness}
-          className={
-            att.prompt
-              ? "poracode-attachment-chip__thumb poracode-attachment-chip__thumb--area"
-              : "poracode-attachment-chip__thumb"
-          }
-          thumbVariant={att.prompt ? "area" : "chip"}
+          className="poracode-attachment-chip__thumb"
+          thumbVariant="chip"
           alt={att.name}
         />
       ) : (

@@ -10,7 +10,6 @@ import { attachmentPromptSegments, foldCanvasAreas } from "./canvasAreaPrompt";
 
 const attachment = (path: string) => ({
   segment: { kind: "attachment" as const, path, mimeType: "image/png" },
-  isImage: true,
 });
 const url = "https://shop.test/cart?step=2";
 const typed: PromptSegment[] = [{ kind: "text", content: "/review" }];
@@ -31,10 +30,13 @@ describe("canvas area prompts", () => {
       attachment("/tmp/one.png").segment,
       {
         kind: "text",
-        content: `\n\nCanvas area 1 of 2 (attached image 2), from ${url}:\nMake this\nbigger\n`,
+        content: `\n\nCanvas area 1 of 2 (image 1 of the last 2 attached), from ${url}:\nMake this\nbigger\n`,
       },
       attachment("/tmp/two.png").segment,
-      { kind: "text", content: "\n\nCanvas area 2 of 2 (attached image 3):\nRemove this\n" },
+      {
+        kind: "text",
+        content: "\n\nCanvas area 2 of 2 (image 2 of the last 2 attached):\nRemove this\n",
+      },
     ]);
   });
 
@@ -64,7 +66,7 @@ describe("canvas area prompts", () => {
   });
 
   it("leaves text alone that only looks like an area or follows no image", () => {
-    const text = "\n\nCanvas area 1 of 1 (attached image 1):\nHello\n";
+    const text = "\n\nCanvas area 1 of 1 (the last attached image):\nHello\n";
     const loose: CanonicalContentBlock[] = [{ kind: "text", text }];
     expect(foldCanvasAreas(loose)).toEqual({ content: loose, areas: new Map() });
   });

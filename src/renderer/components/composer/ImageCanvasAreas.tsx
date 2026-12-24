@@ -87,6 +87,25 @@ function focusPrompt(field: HTMLTextAreaElement | null): void {
   field.setSelectionRange(field.value.length, field.value.length);
 }
 
+/** Keys of a field on the canvas: Enter finishes it, Shift+Enter breaks the line, Escape drops it. */
+export function onCanvasFieldKeyDown(
+  event: KeyboardEvent<HTMLTextAreaElement>,
+  onDone: () => void,
+  onCancel: () => void,
+): void {
+  // Keys of an input method (229 where `isComposing` is unset) belong to it, Escape included.
+  if (event.nativeEvent.isComposing || event.keyCode === 229) {
+    event.stopPropagation();
+  } else if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    onDone();
+  } else if (event.key === "Escape") {
+    // Closes the field only; the surface around handles Escape at the window.
+    event.stopPropagation();
+    onCancel();
+  }
+}
+
 /** The numbered boxes with their prompts over the picture, and the field of the open one. */
 export function ImageCanvasAreas(props: {
   areas: readonly CanvasArea[];
@@ -111,23 +130,9 @@ export function ImageCanvasAreas(props: {
   const boxes = isNew ? [...areas, draft] : areas;
   const draftNumber = boxes.findIndex((area) => area.id === draft?.id) + 1;
 
-  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    // Keys of an input method (229 where `isComposing` is unset) belong to it, Escape included.
-    if (event.nativeEvent.isComposing || event.keyCode === 229) {
-      event.stopPropagation();
-      return;
-    }
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      props.onDone();
-    } else if (event.key === "Escape") {
-      // Closes the prompt only; the surface around handles Escape at the window.
-      event.stopPropagation();
-      props.onCancel();
-    }
-  }
-
   function onBlur(event: FocusEvent<HTMLDivElement>) {
+    // Still focused: the user only went to another window.
+    if (event.target === document.activeElement) return;
     if (!event.currentTarget.contains(event.relatedTarget)) props.onDone();
   }
 
@@ -184,7 +189,7 @@ export function ImageCanvasAreas(props: {
             rows={1}
             value={draft.prompt}
             onChange={(event) => props.onDraftChange({ ...draft, prompt: event.target.value })}
-            onKeyDown={onKeyDown}
+            onKeyDown={(event) => onCanvasFieldKeyDown(event, props.onDone, props.onCancel)}
           />
           <LightboxBarButton
             label={t`Delete prompt`}

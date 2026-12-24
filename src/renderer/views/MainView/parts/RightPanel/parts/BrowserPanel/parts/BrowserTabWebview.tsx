@@ -8,6 +8,8 @@ export function BrowserTabWebview(props: {
   tabId: string;
   initialSrc: string;
   visible: boolean;
+  /** A drawing lies over the page, so Tab must not reach it. */
+  covered?: boolean;
   emulation?: BrowserDeviceEmulation;
   previewDataUrl?: string;
 }) {
@@ -161,6 +163,7 @@ export function BrowserTabWebview(props: {
         <webview
           ref={ref}
           data-tab-id={props.tabId}
+          {...(props.covered ? { tabIndex: -1 } : {})}
           partition={BROWSER_SESSION_PARTITION}
           src={initialSrc || "about:blank"}
           // Electron's React type says boolean, but React warns unless this custom

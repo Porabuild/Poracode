@@ -7033,20 +7033,17 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   cursor: var(--interactive-cursor);
 }
 
+/* Up to about twice as wide as high, so most pictures show whole. A longer one
+   starts at its top left: the middle of a page capture is often blank. */
 .poracode-attachment-chip__thumb {
-  width: 1.6em;
-  height: 1.6em;
-  border-radius: 0.2rem;
-  object-fit: cover;
-  flex-shrink: 0;
-}
-
-/* A canvas area starts at its top left: the middle of a long one is often blank. */
-.poracode-attachment-chip__thumb--area {
   width: auto;
   min-width: 1.6em;
   max-width: 3.6em;
+  height: 1.6em;
+  border-radius: 0.2rem;
+  object-fit: cover;
   object-position: left top;
+  flex-shrink: 0;
 }
 
 .poracode-attachment-chip__icon {

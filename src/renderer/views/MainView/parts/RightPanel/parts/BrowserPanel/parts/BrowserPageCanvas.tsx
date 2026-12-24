@@ -9,6 +9,13 @@ import { pushEscapeHandler } from "@/renderer/components/layout/overlayEscapeSta
 import { useBrowserCanvasStore, type BrowserCanvas } from "@/renderer/state/browserCanvasStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 
+/** Takes Escape before everything that was mounted earlier. */
+function EscapeLayer(props: { onEscape: () => boolean }) {
+  const onEscape = useEffectEvent(props.onEscape);
+  useEffect(() => pushEscapeHandler(() => onEscape()), []);
+  return null;
+}
+
 /** Draws on a still of the page, in the page's own place. The page goes on underneath. */
 export function BrowserPageCanvas(props: { tabId: string; canvas: BrowserCanvas }) {
   const { t } = useLingui();
@@ -21,7 +28,7 @@ export function BrowserPageCanvas(props: { tabId: string; canvas: BrowserCanvas 
   const cancelClose = useBrowserCanvasStore((state) => state.cancelClose);
   const close = useBrowserCanvasStore((state) => state.close);
 
-  const closeOnEscape = useEffectEvent(() => {
+  const closeOnEscape = () => {
     const focused = document.activeElement;
     const isTyping =
       focused instanceof HTMLTextAreaElement && surfaceRef.current?.contains(focused);
@@ -31,8 +38,9 @@ export function BrowserPageCanvas(props: { tabId: string; canvas: BrowserCanvas 
       return false;
     requestClose(tabId);
     return true;
-  });
-  useEffect(() => pushEscapeHandler(() => closeOnEscape()), []);
+  };
+  const overlayOpen = usePanelStore((state) => state.browserOverlayOpen);
+  const overlayMaximized = usePanelStore((state) => state.browserOverlayMaximized);
 
   return (
     <div
@@ -43,6 +51,11 @@ export function BrowserPageCanvas(props: { tabId: string; canvas: BrowserCanvas 
       className="poracode-page-canvas"
       data-picture={canvas.displayScale === undefined ? "fitted" : "in-place"}
     >
+      <EscapeLayer
+        // Enlarging the browser adds a handler that closes the overlay; this one goes back on top.
+        key={overlayOpen ? (overlayMaximized ? "fullscreen" : "drawer") : "docked"}
+        onEscape={closeOnEscape}
+      />
       <ImageCanvasEditor
         image={canvas.image}
         page={{ scale: canvas.displayScale, onClose: () => requestClose(tabId) }}

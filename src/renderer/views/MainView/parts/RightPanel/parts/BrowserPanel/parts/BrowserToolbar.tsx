@@ -19,7 +19,8 @@ import { BROWSER_CANVAS_ACTION_KEY } from "@/renderer/actions/browserCanvasActio
 import { useRendererActionStore } from "@/renderer/state/rendererActionStore";
 import { useBrowserPanelStore, browserActionKey } from "@/renderer/state/browserPanelStore";
 import { panelHeaderIconButtonClass } from "@/renderer/components/layout/sidebarChrome";
-import type { PickDestination, PickerThreadTarget } from "../hooks/useElementPicker";
+import type { PickDestination } from "@/renderer/state/pickDestination";
+import type { PickerThreadTarget } from "../hooks/useElementPicker";
 import { BrowserMenu } from "./BrowserMenu";
 import { BrowserOmnibox } from "./BrowserOmnibox";
 

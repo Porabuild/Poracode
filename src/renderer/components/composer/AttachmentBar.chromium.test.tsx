@@ -31,7 +31,9 @@ function startsRed(image: HTMLImageElement): boolean {
   return red > 200 && green < 60;
 }
 
-async function renderThumb(size: readonly [number, number], prompt?: string) {
+type Kind = { prompt?: string; selector?: string };
+
+async function renderThumb(size: readonly [number, number], kind: Kind) {
   const { container } = renderWithI18n(
     <AttachmentBar
       attachments={[
@@ -42,7 +44,7 @@ async function renderThumb(size: readonly [number, number], prompt?: string) {
           mimeType: "image/png",
           isImage: true,
           previewUrl: pictureUrl(...size),
-          ...(prompt ? { prompt } : {}),
+          ...kind,
         },
       ]}
     />,
@@ -51,28 +53,36 @@ async function renderThumb(size: readonly [number, number], prompt?: string) {
   // The full picture is swapped for a small copy once it has loaded.
   await waitFor(() => expect(image.src).toMatch(/^blob:/));
   await waitFor(() => expect(image.complete && image.naturalWidth > 0).toBe(true));
-  const chip = container.querySelector<HTMLElement>(".poracode-attachment-chip")!;
-  return { image, box: image.getBoundingClientRect(), chipHeight: chip.offsetHeight };
+  return { image, box: image.getBoundingClientRect() };
 }
 
 it.each([
-  { shape: "toolbar", size: [2400, 200], isWide: true },
-  { shape: "card", size: [1760, 400], isWide: true },
-  { shape: "square", size: [400, 400], isWide: false },
-  { shape: "column", size: [400, 1760], isWide: false },
-  { shape: "sidebar", size: [200, 2400], isWide: false },
-] as const)("shows a canvas area from its top left: $shape", async ({ size, isWide }) => {
-  const { image, box, chipHeight } = await renderThumb(size, "Tidy this up");
+  { shape: "toolbar", size: [2400, 200], ratio: 2.25 },
+  { shape: "card", size: [1760, 400], ratio: 2.25 },
+  { shape: "screenshot", size: [1920, 1080], ratio: 16 / 9 },
+  { shape: "square", size: [400, 400], ratio: 1 },
+  { shape: "column", size: [400, 1760], ratio: 1 },
+  { shape: "sidebar", size: [200, 2400], ratio: 1 },
+] as const)("shows an image from its top left: $shape", async ({ size, ratio }) => {
+  const { image, box } = await renderThumb(size, {});
   expect(startsRed(image)).toBe(true);
   expect(getComputedStyle(image).objectPosition).toBe("0% 0%");
   // One picture pixel per device pixel: neither blurred nor rescaled again.
   expect(Math.abs(image.naturalWidth - box.width * devicePixelRatio)).toBeLessThanOrEqual(1);
   expect(Math.abs(image.naturalHeight - box.height * devicePixelRatio)).toBeLessThanOrEqual(1);
-  expect(box.width / box.height > 2).toBe(isWide);
-  expect(box.width).toBeGreaterThanOrEqual(box.height - 1);
+  expect(box.width / box.height).toBeCloseTo(ratio, 1);
+});
 
+it.each<[string, Kind]>([
+  ["plain image", {}],
+  ["canvas area", { prompt: "Make the price bigger" }],
+  ["picked element", { selector: "main > .cart" }],
+])("gives a %s the same thumb without a taller chip than other images", async (_, kind) => {
+  const wide = await renderThumb([1760, 400], kind);
+  expect(wide.box.width).toBeGreaterThan(wide.box.height * 2);
+  expect(startsRed(wide.image)).toBe(true);
+  const height = wide.image.closest<HTMLElement>(".poracode-attachment-chip")!.offsetHeight;
   cleanup();
-  const plain = await renderThumb(size);
-  expect(chipHeight).toBe(plain.chipHeight);
-  expect(plain.box.width).toBeCloseTo(plain.box.height, 0);
+  const square = await renderThumb([400, 400], {});
+  expect(square.image.closest<HTMLElement>(".poracode-attachment-chip")!.offsetHeight).toBe(height);
 });

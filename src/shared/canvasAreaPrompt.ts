@@ -7,7 +7,8 @@ export interface CanvasAreaPrompt {
   readonly sourceUrl?: string;
 }
 
-const HEADER = String.raw`Canvas area \d+ of \d+ \(attached image \d+\)(?:, from (\S+))?:`;
+// Sent messages keep this text, so a new wording must go on matching the old one.
+const HEADER = String.raw`Canvas area \d+ of \d+ \((?:the last attached image|image \d+ of the last \d+ attached)\)(?:, from (\S+))?:`;
 const AREA_TEXT_RE = new RegExp(String.raw`^\s*${HEADER}\n([\s\S]*\S)\s*$`);
 const AREA_HEADER_RE = new RegExp(String.raw`${HEADER}\s`, "g");
 
@@ -15,14 +16,18 @@ const AREA_HEADER_RE = new RegExp(String.raw`${HEADER}\s`, "g");
  * The text an agent reads for one area. It is plain English for every thread
  * kind: a CLI agent, a chat provider and a client that does not fold it back
  * into the image (see {@link foldCanvasAreas}) all show it as is. The image is
- * named by its position because providers may move images away from their text.
+ * named by its position because providers may move images away from their text,
+ * counted from the end because some also turn a mentioned file into an image.
  */
 export function canvasAreaText(
   area: CanvasAreaPrompt,
-  position: { index: number; total: number; imageNumber: number },
+  position: { index: number; total: number },
 ): string {
   const source = area.sourceUrl ? `, from ${area.sourceUrl}` : "";
-  return `\n\nCanvas area ${position.index} of ${position.total} (attached image ${position.imageNumber})${source}:\n${area.prompt}\n`;
+  const { index, total } = position;
+  const image =
+    total === 1 ? "the last attached image" : `image ${index} of the last ${total} attached`;
+  return `\n\nCanvas area ${index} of ${total} (${image})${source}:\n${area.prompt}\n`;
 }
 
 /** Drops the generated headers, leaving the prompts the user wrote. */
@@ -59,7 +64,6 @@ type AttachmentSegment = Extract<PromptSegment, { kind: "attachment" }>;
 
 interface SendableAttachment {
   readonly segment: AttachmentSegment;
-  readonly isImage: boolean;
   readonly prompt?: string | undefined;
   readonly sourceUrl?: string | undefined;
 }
@@ -75,7 +79,6 @@ export function attachmentPromptSegments(
 ): PromptSegment[] {
   const plain = attachments.filter((attachment) => !attachment.prompt);
   const areas = attachments.filter((attachment) => attachment.prompt);
-  const plainImages = plain.filter((attachment) => attachment.isImage).length;
   return [
     ...plain.map((attachment) => attachment.segment),
     ...typed,
@@ -85,7 +88,7 @@ export function attachmentPromptSegments(
         kind: "text",
         content: canvasAreaText(
           { prompt, ...(sourceUrl ? { sourceUrl } : {}) },
-          { index: index + 1, total: areas.length, imageNumber: plainImages + index + 1 },
+          { index: index + 1, total: areas.length },
         ),
       },
     ]),

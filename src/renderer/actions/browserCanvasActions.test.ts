@@ -64,6 +64,16 @@ describe("openBrowserCanvas", () => {
     expect(danger).not.toHaveBeenCalled();
   });
 
+  it("names the page the tab ended up on when it moved during the capture", async () => {
+    const url = "https://shop.test/thanks";
+    mocks.capture.mockImplementation(async () => {
+      useBrowserPanelStore.setState({ tabs: [{ ...tab, url, title: "Thanks" }] } as never);
+      return { dataUrl: image.src };
+    });
+    await openBrowserCanvas();
+    expect(canvases()["tab"]!.image).toMatchObject({ sourceUrl: url, alt: "Thanks" });
+  });
+
   it("uses the mirrored frame on a client without the native view", async () => {
     mocks.native = false;
     useBrowserMirrorStore.setState({

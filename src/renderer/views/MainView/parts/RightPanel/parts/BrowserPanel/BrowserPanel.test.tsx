@@ -1,6 +1,8 @@
 import { toast } from "@heroui/react";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { pushEscapeHandler } from "@/renderer/components/layout/overlayEscapeStack";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import {
   addCanvasMark,
@@ -843,6 +845,28 @@ describe("drawing on a page", () => {
     expect(canvas()).toBeNull();
   });
 
+  it("asks first even when the browser was enlarged after the drawing began", async () => {
+    const closeOverlay = vi.fn<() => void>();
+    /** As in BrowserHost: the overlay takes Escape from the moment it opens. */
+    function Host() {
+      const overlayOpen = usePanelStore((state) => state.browserOverlayOpen);
+      useLayoutEffect(
+        () => (overlayOpen ? pushEscapeHandler(closeOverlay) : undefined),
+        [overlayOpen],
+      );
+      return <BrowserPanel visible />;
+    }
+    render(<Host />);
+    act(() => {
+      store().open("a", { image, displayScale: 1 });
+      store().setHistory("a", drawn);
+    });
+    act(() => usePanelStore.setState({ browserOverlayOpen: true }));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(await screen.findByRole("button", { name: "Keep drawing" })).toBeInTheDocument();
+    expect(closeOverlay).not.toHaveBeenCalled();
+  });
+
   it("leaves Escape to its own text field and to what is beside the browser", () => {
     render(
       <>
@@ -884,6 +908,9 @@ describe("drawing on a page", () => {
     const panel = screen.getByRole("group", { name: "Browser" });
     for (const key of ["r", "f", "p"])
       expect(fireEvent.keyDown(panel, { key, metaKey: true })).toBe(false);
+    for (const key of ["f", "p"])
+      expect(fireEvent.keyDown(panel, { key, ctrlKey: true, altKey: true })).toBe(true);
+    expect(document.querySelector('webview[data-tab-id="a"]')).toHaveAttribute("tabindex", "-1");
     expect(bridge.browserReload).not.toHaveBeenCalled();
     expect(bridge.browserPrint).not.toHaveBeenCalled();
     expect(useBrowserFindStore.getState().tabId).toBeNull();

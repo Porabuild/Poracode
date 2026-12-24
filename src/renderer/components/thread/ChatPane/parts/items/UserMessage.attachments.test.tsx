@@ -322,7 +322,7 @@ it("shows a canvas prompt on its image instead of in the message", () => {
       <UserMessage
         threadId={threadId}
         item={userMessage(
-          "\n\nCanvas area 1 of 1 (attached image 1), from https://shop.test/cart:\nMake this bigger\n",
+          "\n\nCanvas area 1 of 1 (the last attached image), from https://shop.test/cart:\nMake this bigger\n",
         )}
         checkpointRevert={null}
       />

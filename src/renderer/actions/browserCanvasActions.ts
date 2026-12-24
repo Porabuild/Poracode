@@ -24,13 +24,17 @@ async function captureTab(tabId: string): Promise<string | null> {
  * window's memory until the user copies, saves or attaches it.
  */
 export async function openBrowserCanvas(): Promise<void> {
-  const { tabs, activeTabId } = useBrowserPanelStore.getState();
-  const tab = tabs.find((candidate) => candidate.tabId === activeTabId);
+  const { activeTabId } = useBrowserPanelStore.getState();
+  const findTab = () =>
+    useBrowserPanelStore.getState().tabs.find(({ tabId }) => tabId === activeTabId);
+  const captured = findTab();
+  if (!captured || captured.internalPage) return;
+  const src = await runRendererAction(BROWSER_CANVAS_ACTION_KEY, () =>
+    captureTab(captured.tabId),
+  ).catch(() => null);
+  // The page may have changed, or the tab closed, during the capture.
+  const tab = findTab();
   if (!tab || tab.internalPage) return;
-  const src = await runRendererAction(BROWSER_CANVAS_ACTION_KEY, () => captureTab(tab.tabId)).catch(
-    () => null,
-  );
-  if (!useBrowserPanelStore.getState().tabs.some(({ tabId }) => tabId === tab.tabId)) return;
   if (!src) {
     toast.danger(i18n._(msg`Unable to capture this page.`));
     return;

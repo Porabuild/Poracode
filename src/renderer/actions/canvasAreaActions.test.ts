@@ -43,10 +43,14 @@ it("types saved image paths followed by their prompts, without submitting", asyn
       { kind: "attachment", path: "/tmp/a.png", mimeType: "image/png" },
       {
         kind: "text",
-        content: "\n\nCanvas area 1 of 2 (attached image 1), from https://shop.test/:\nBigger\n",
+        content:
+          "\n\nCanvas area 1 of 2 (image 1 of the last 2 attached), from https://shop.test/:\nBigger\n",
       },
       { kind: "attachment", path: "/tmp/b.png", mimeType: "image/png" },
-      { kind: "text", content: "\n\nCanvas area 2 of 2 (attached image 2):\nRemove\n" },
+      {
+        kind: "text",
+        content: "\n\nCanvas area 2 of 2 (image 2 of the last 2 attached):\nRemove\n",
+      },
     ],
   });
 });

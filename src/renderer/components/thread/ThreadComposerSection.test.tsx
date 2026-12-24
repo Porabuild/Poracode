@@ -61,7 +61,10 @@ import {
   recordThreadHistoryNoticeRead,
 } from "@/renderer/state/remote/historyNoticeStore";
 import type { SaveClipboardImage } from "../composer/useAttachments";
-import { useCurrentComposerImageTarget } from "../composer/composerImageTargets";
+import {
+  deliverComposerImages,
+  useCurrentComposerImageTarget,
+} from "../composer/composerImageTargets";
 import type { ComposerControl } from "./ThreadComposer";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { ThreadComposerSection } from "./ThreadComposerSection";
@@ -2603,10 +2606,15 @@ describe("ThreadComposerSection", () => {
       file: new File([new Uint8Array([1])], "page-edited.png", { type: "image/png" }),
       prompt: "Make this bigger",
     };
-    function attachArea() {
-      renderComposer({ thread: terminalThread, agentStatus: claudeTerminalStatus });
+    function attachArea(before?: () => void) {
+      const composer = renderComposer({
+        thread: terminalThread,
+        agentStatus: claudeTerminalStatus,
+      });
+      before?.();
       const target = renderHook(() => useCurrentComposerImageTarget(terminalThread.id)).result;
       act(() => target.current?.([area]));
+      return composer;
     }
     beforeEach(() => {
       stageCanvasAreas.mockReset();
@@ -2627,6 +2635,40 @@ describe("ThreadComposerSection", () => {
       attachArea();
       expect(await screen.findByRole("button", { name: "Remove Image 1.png" })).toBeInTheDocument();
       expect(screen.getByText("Make this bigger")).toBeInTheDocument();
+    });
+
+    it("wait for their own thread when it is no longer shown", async () => {
+      let fail!: (error: Error) => void;
+      stageCanvasAreas.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+      useSharedSettings.setState({ cliPickerTarget: "terminal" });
+      const { rerender } = attachArea();
+      const other = { ...terminalThread, id: "thread-other" };
+      rerender(composerElement({ thread: other, agentStatus: claudeTerminalStatus }));
+      await act(async () => fail(new Error("exited")));
+      expect(screen.queryByText("Make this bigger")).toBeNull();
+      useSharedSettings.setState({ cliPickerTarget: "composer" });
+      rerender(composerElement({ thread: terminalThread, agentStatus: claudeTerminalStatus }));
+      expect(await screen.findByText("Make this bigger")).toBeInTheDocument();
+    });
+
+    it("that waited for a collapsed composer go to the terminal too", async () => {
+      stageCanvasAreas.mockResolvedValue(undefined);
+      useSharedSettings.setState({ collapseTerminalComposer: true });
+      deliverComposerImages(terminalThread.id, [area]);
+      renderComposer({ thread: terminalThread, agentStatus: claudeTerminalStatus });
+      await waitFor(() => expect(stageCanvasAreas).toHaveBeenCalledOnce());
+      useSharedSettings.setState({ collapseTerminalComposer: false });
+    });
+
+    it("by default go to the terminal only while the composer is collapsed", async () => {
+      stageCanvasAreas.mockResolvedValue(undefined);
+      const { unmount } = attachArea();
+      expect(await screen.findByText("Make this bigger")).toBeInTheDocument();
+      expect(stageCanvasAreas).not.toHaveBeenCalled();
+      unmount();
+      useAppStore.getState().clearThreadDraftContent(terminalThread.id);
+      attachArea(() => fireEvent.click(screen.getByRole("button", { name: "Collapse composer" })));
+      await waitFor(() => expect(stageCanvasAreas).toHaveBeenCalledOnce());
     });
 
     it("go to the composer when that is where picks go", async () => {
@@ -2685,6 +2727,55 @@ describe("ThreadComposerSection", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Remove Image 1.png" })).toBeNull(),
     );
+  });
+
+  it("sends only the canvas prompt again after a failed send", async () => {
+    const onSubmitInput = vi
+      .fn<(prompt: string, segments?: unknown) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(undefined);
+    renderComposer({ onSubmitInput });
+    const target = renderHook(() => useCurrentComposerImageTarget(guiThread.id)).result;
+    const file = new File([new Uint8Array([1])], "page-edited.png", { type: "image/png" });
+    act(() => target.current?.([{ file, prompt: "Make this bigger" }]));
+    const ready = () =>
+      waitFor(() =>
+        expect(screen.getByText("send")).toHaveAttribute("data-submit-disabled", "false"),
+      );
+    await ready();
+    fireEvent.click(screen.getByText("send"));
+    await waitFor(() => expect(onSubmitInput).toHaveBeenCalledTimes(1));
+    await screen.findByRole("button", { name: "Remove Image 1.png" });
+    await ready();
+    fireEvent.click(screen.getByText("send"));
+    await waitFor(() => expect(onSubmitInput).toHaveBeenCalledTimes(2));
+    expect(onSubmitInput.mock.calls[1]?.[1]).toEqual([
+      expect.objectContaining({ kind: "attachment" }),
+      {
+        kind: "text",
+        content: "\n\nCanvas area 1 of 1 (the last attached image):\nMake this bigger\n",
+      },
+    ]);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Remove Image 1.png" })).toBeNull(),
+    );
+  });
+
+  it("runs a typed app command and keeps the attached canvas prompt", async () => {
+    const { onSubmitInput } = renderComposer();
+    const target = renderHook(() => useCurrentComposerImageTarget(guiThread.id)).result;
+    const file = new File([new Uint8Array([1])], "page-edited.png", { type: "image/png" });
+    act(() => target.current?.([{ file, prompt: "Make this bigger" }]));
+    await waitFor(() =>
+      expect(screen.getByText("send")).toHaveAttribute("data-submit-disabled", "false"),
+    );
+    const editor = screen.getByRole("textbox");
+    editor.textContent = "/plan";
+    fireEvent.input(editor);
+    fireEvent.click(screen.getByText("send"));
+    await waitFor(() => expect(editor.textContent).toBe(""));
+    expect(onSubmitInput).not.toHaveBeenCalled();
+    expect(screen.getByText("Make this bigger")).toBeInTheDocument();
   });
 
   it("does not send a plain image on Enter while the editor is empty", async () => {
