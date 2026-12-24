@@ -3,6 +3,8 @@
 //! `databaseRegistryDigestText`, `computeDatabaseRegistryDigest`) and the
 //! migrate-mode bootstrap in `src/host/db/connection.ts`.
 
+#[cfg(test)]
+mod contention_tests;
 mod profile;
 pub mod sql;
 pub use profile::validate_managed_profile;
@@ -15,8 +17,7 @@ use std::path::Path;
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 
-use rusqlite::Connection;
-use rusqlite::{OptionalExtension, ffi};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, ffi};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
@@ -337,6 +338,14 @@ fn apply_one(conn: &Connection, version: i64) -> Result<(), String> {
     }
 }
 
+/// Start a transaction that already holds the write lock. Startup shares the
+/// file with a running host, and a deferred transaction that reads before it
+/// writes fails at once, ignoring the busy timeout, when another connection
+/// commits in between. Taking the lock first waits for that commit instead.
+fn write_transaction(conn: &Connection) -> Result<Transaction<'_>, String> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(|e| e.to_string())
+}
+
 /// Mirror of `runDatabaseMigrations`: each migration in its own transaction,
 /// writing `app_state.schema_version` at the end of each.
 pub fn run_database_migrations(conn: &Connection, stored_version: i64) -> Result<(), String> {
@@ -345,7 +354,13 @@ pub fn run_database_migrations(conn: &Connection, stored_version: i64) -> Result
         if *version <= stored_version {
             continue;
         }
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let tx = write_transaction(conn)?;
+        // Another connection may have migrated while this one waited.
+        let current = checked_schema_version(&tx)?;
+        assert_supported_schema_version(current)?;
+        if *version <= current {
+            continue;
+        }
         apply_one(&tx, *version)?;
         write_schema_version(&tx, *version)?;
         tx.commit().map_err(|e| e.to_string())?;
@@ -575,7 +590,7 @@ fn migrate_on_connection_with_wal(conn: &Connection, wal: bool) -> Result<i64, S
     // A new database has no intermediate version to preserve. Recheck
     // emptiness inside the transaction in case another opener initialized it.
     let bootstrap = if !has_state && page_count == 0 {
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let tx = write_transaction(conn)?;
         let empty: bool = tx
             .query_row(
                 "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)",
@@ -613,7 +628,7 @@ fn migrate_on_connection_with_wal(conn: &Connection, wal: bool) -> Result<i64, S
         tx.commit().map_err(|e| e.to_string())?;
     } else {
         run_database_migrations(conn, stored)?;
-        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let tx = write_transaction(conn)?;
         repair_safe_schema_drift(&tx)?;
         tx.commit().map_err(|e| e.to_string())?;
         sql::ensure_conversation_search_generation(conn)?;
@@ -643,7 +658,7 @@ mod tests {
     };
     use crate::base_schema::BASE_SCHEMA_DDL;
     use rusqlite::Connection;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn fresh_db() -> Result<Connection, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
@@ -652,6 +667,24 @@ mod tests {
         conn.execute_batch(BASE_SCHEMA_DDL)
             .map_err(|e| e.to_string())?;
         Ok(conn)
+    }
+
+    /// A database left at `stored`, as an older app would have.
+    pub(super) fn database_at(
+        path: &Path,
+        stored: i64,
+    ) -> Result<Connection, Box<dyn std::error::Error>> {
+        let db = Connection::open(path)?;
+        configure_connection(&db, false)?;
+        db.execute_batch(BASE_SCHEMA_DDL)?;
+        for &(version, _, _) in REGISTRY_MIGRATIONS {
+            if version > stored {
+                break;
+            }
+            super::apply_one(&db, version)?;
+            super::write_schema_version(&db, version)?;
+        }
+        Ok(db)
     }
 
     #[test]
@@ -790,16 +823,7 @@ mod tests {
         for stored in [80, 83] {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("state.sqlite");
-            let db = Connection::open(&path)?;
-            configure_connection(&db, false)?;
-            db.execute_batch(BASE_SCHEMA_DDL)?;
-            for &(version, _, _) in REGISTRY_MIGRATIONS {
-                if version > stored {
-                    break;
-                }
-                super::apply_one(&db, version)?;
-                super::write_schema_version(&db, version)?;
-            }
+            let db = database_at(&path, stored)?;
             db.execute_batch(
                 "INSERT INTO projects(id,name,location_kind,created_at) VALUES ('p','test','local','t');
                  INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
