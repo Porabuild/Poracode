@@ -12,11 +12,12 @@ import {
   MonitorUp,
   Pencil,
   PictureInPicture2,
+  Pin,
+  PinOff,
   Play,
   Plus,
   RefreshCw,
   Square,
-  Star,
   Trash2,
   Workflow,
 } from "lucide-react";
@@ -322,7 +323,7 @@ export function useThreadActionMenu(props: {
     {
       id: "toggle-star",
       label: thread.starred ? t`Unpin` : t`Pin to top`,
-      icon: <Star className="size-3.5" />,
+      icon: thread.starred ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />,
     },
     ...(showMoveToWorkspace && workspaceMenuItem ? [workspaceMenuItem] : []),
     ...(!isExperimentCandidate

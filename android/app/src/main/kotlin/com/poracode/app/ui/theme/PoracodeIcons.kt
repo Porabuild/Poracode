@@ -113,6 +113,8 @@ object PoracodeIcons {
     val PauseCircle: ImageVector by lazy { lucide("PauseCircle", "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0", "M10 15L10 9", "M14 15L14 9") } // circle-pause
     val Person: ImageVector by lazy { lucide("Person", "M17.925 20.056a6 6 0 0 0-11.851.001", "M8 11a4 4 0 1 0 8 0a4 4 0 1 0 -8 0", "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0") } // circle-user-round
     val PhotoCamera: ImageVector by lazy { lucide("PhotoCamera", "M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z", "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0") } // camera
+    val Pin: ImageVector by lazy { lucide("Pin", "M12 17v5", "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z") } // pin
+    val PinOff: ImageVector by lazy { lucide("PinOff", "M12 17v5", "M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89", "m2 2 20 20", "M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11") } // pin-off
     val PlayArrow: ImageVector by lazy { lucide("PlayArrow", "M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z") } // play
     val PlayCircleOutline: ImageVector by lazy { lucide("PlayCircleOutline", "M9 9.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997A1 1 0 0 1 9 14.996z", "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0") } // circle-play
     val PowerSettingsNew: ImageVector by lazy { lucide("PowerSettingsNew", "M12 2v10", "M18.4 6.6a9 9 0 1 1-12.77.04") } // power

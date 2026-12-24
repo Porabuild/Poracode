@@ -60,6 +60,14 @@ enum HomeThreadListEntry: Identifiable, Sendable, Equatable {
     case .conversation(let group): group.id
     }
   }
+
+  var isPinned: Bool {
+    switch self {
+    case .thread(let item): item.thread.isStarred
+    case .worktree(let group): group.threads.contains { $0.thread.isStarred }
+    case .conversation(let group): group.threads.contains { $0.thread.isStarred }
+    }
+  }
 }
 
 enum HomeThreadListStatus: String {
@@ -100,6 +108,12 @@ struct HomeThreadListScope {
 }
 
 enum HomeThreadListPresentation {
+  /// First unpinned entry after the leading pinned ones; nil when only one kind is listed.
+  static func pinnedGapEntryID(in entries: [HomeThreadListEntry]) -> String? {
+    guard entries.first?.isPinned == true else { return nil }
+    return entries.first { !$0.isPinned }?.id
+  }
+
   static func keyboardOrder(
     from items: [UnifiedThreadListItem], currentID: String, groupsDone: Bool = true,
     workspaceWide: Bool = false

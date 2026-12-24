@@ -92,6 +92,11 @@ export function CompactHomeThreadList(props: { sortMode: ThreadSortMode }) {
     threadIsProtected(thread, liveBackgroundThreadIds),
   );
 
+  // Pinned threads sort first in the active view; a gap sets them apart.
+  const firstUnpinned =
+    !showDone && ordered[0]?.starred ? ordered.find((thread) => !thread.starred) : undefined;
+  const gapThread = firstUnpinned && visible.has(firstUnpinned) ? firstUnpinned : undefined;
+
   // The quick composer targets the most recently active project, active or
   // done, whichever view is showing.
   const latestProjectId = pickNewThreadProjectId(
@@ -130,6 +135,7 @@ export function CompactHomeThreadList(props: { sortMode: ThreadSortMode }) {
               return (
                 <SidebarThreadRow
                   key={thread.id}
+                  gapBefore={thread === gapThread}
                   row={{
                     kind: "thread",
                     key: `thread:${thread.id}`,

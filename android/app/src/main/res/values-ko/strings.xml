@@ -66,7 +66,7 @@
     <string name="failed_load_projects">프로젝트를 로드하지 못했습니다</string>
     <string name="no_open_threads">열린 스레드 없음</string>
     <string name="untitled_thread">제목 없는 스레드</string>
-    <string name="starred">별표 표시됨</string>
+    <string name="starred">고정됨</string>
     <string name="project_expanded">확장됨</string>
     <string name="project_collapsed">축소됨</string>
     <string name="project_content_description">프로젝트 %1$s, %2$s</string>

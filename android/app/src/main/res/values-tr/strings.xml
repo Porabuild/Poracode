@@ -66,7 +66,7 @@
     <string name="failed_load_projects">Projeler yüklenemedi</string>
     <string name="no_open_threads">Açık konuşma yok</string>
     <string name="untitled_thread">Adsız konuşma</string>
-    <string name="starred">yıldızlı</string>
+    <string name="starred">Sabitlendi</string>
     <string name="project_expanded">genişletildi</string>
     <string name="project_collapsed">daraltıldı</string>
     <string name="project_content_description">Proje %1$s, %2$s</string>

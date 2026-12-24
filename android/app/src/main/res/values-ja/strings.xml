@@ -66,7 +66,7 @@
     <string name="failed_load_projects">プロジェクトの読み込みに失敗しました</string>
     <string name="no_open_threads">開いているスレッドなし</string>
     <string name="untitled_thread">無題のスレッド</string>
-    <string name="starred">お気に入り</string>
+    <string name="starred">ピン留め済み</string>
     <string name="project_expanded">展開済み</string>
     <string name="project_collapsed">折りたたみ済み</string>
     <string name="project_content_description">プロジェクト %1$s、%2$s</string>

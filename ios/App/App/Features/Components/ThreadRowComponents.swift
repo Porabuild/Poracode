@@ -57,9 +57,9 @@ struct PoracodeThreadRow: View {
         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
         .multilineTextAlignment(.leading)
       if thread.isStarred {
-        Image(systemName: "star.fill")
+        Image(systemName: "pin.fill")
           .font(.caption2)
-          .foregroundStyle(.yellow)
+          .foregroundStyle(.secondary)
           .accessibilityLabel(HomeStrings.starred)
       }
       if hasDraft {

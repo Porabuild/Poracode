@@ -514,3 +514,35 @@ export function buildSidebarProjectRows(input: {
 
   return rows;
 }
+
+/**
+ * Index of the first unpinned row after the leading pinned ones, which a list
+ * sets apart with a gap. Null when only one of the two kinds is showing. A
+ * group's children follow their header, and an experiment's candidates count as
+ * pinned together, so the gap never splits a group.
+ */
+export function pinnedGapIndex(
+  rows: readonly SidebarRow[],
+  experimentCandidateOrder?: ReadonlyMap<string, number>,
+): number | null {
+  const experimentGroupId = (thread: Thread) =>
+    experimentCandidateOrder?.has(thread.id) ? thread.groupId : undefined;
+  const pinnedExperiments = new Set<string>();
+  for (const row of rows) {
+    if (row.kind !== "thread" || !row.thread.starred) continue;
+    const groupId = experimentGroupId(row.thread);
+    if (groupId) pinnedExperiments.add(groupId);
+  }
+  for (const [index, row] of rows.entries()) {
+    if (row.kind === "see-more" || row.kind === "section-label") return null;
+    if (row.kind === "thread" && row.inGroup) continue;
+    const pinned =
+      row.kind === "thread"
+        ? row.thread.starred || pinnedExperiments.has(experimentGroupId(row.thread) ?? "")
+        : row.kind === "worktree-group"
+          ? row.group.threads.some((thread) => thread.starred)
+          : entryIsStarred(row.entry);
+    if (!pinned) return index > 0 ? index : null;
+  }
+  return null;
+}

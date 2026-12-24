@@ -138,7 +138,7 @@ fun ThreadLifecycleActionsSheet(
                         R.string.thread_lifecycle_pin_top
                     },
                 ),
-                icon = PoracodeIcons.Star,
+                icon = if (thread.isStarred) PoracodeIcons.PinOff else PoracodeIcons.Pin,
                 enabled = actionsEnabled,
                 onClick = {
                     select {
