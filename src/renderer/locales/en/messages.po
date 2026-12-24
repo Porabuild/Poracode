@@ -3612,12 +3612,12 @@ msgid "Chat links open in the review view when the repository is in your workspa
 msgstr "Chat links open in the review view when the repository is in your workspace."
 
 #: src/renderer/commands/registry.ts
-msgid "Chat starred"
-msgstr "Chat starred"
+msgid "Chat pinned to top"
+msgstr "Chat pinned to top"
 
 #: src/renderer/commands/registry.ts
-msgid "Chat unstarred"
-msgstr "Chat unstarred"
+msgid "Chat unpinned"
+msgstr "Chat unpinned"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -14679,6 +14679,10 @@ msgstr "Pin {0} to top"
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 
+#: src/renderer/commands/registry.ts
+msgid "Pin chat or favorite model"
+msgstr "Pin chat or favorite model"
+
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 msgid "Pin tab"
 msgstr "Pin tab"
@@ -19456,10 +19460,6 @@ msgstr "Staged ({0})"
 msgid "Star on GitHub"
 msgstr "Star on GitHub"
 
-#: src/renderer/commands/registry.ts
-msgid "Star or unstar the current chat or model"
-msgstr "Star or unstar the current chat or model"
-
 #. Button: start the microphone level test
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Start"
@@ -21931,10 +21931,6 @@ msgid "Toggle sidebar"
 msgstr "Toggle sidebar"
 
 #: src/renderer/commands/registry.ts
-msgid "Toggle star"
-msgstr "Toggle star"
-
-#: src/renderer/commands/registry.ts
 msgid "Toggle Terminal"
 msgstr "Toggle Terminal"
 
@@ -21945,6 +21941,10 @@ msgstr "Toggle text input"
 #: src/renderer/commands/registry.ts
 msgid "Toggle the file tree panel"
 msgstr "Toggle the file tree panel"
+
+#: src/renderer/commands/registry.ts
+msgid "Toggle the pin on the current chat, or the favorite on the selected model"
+msgstr "Toggle the pin on the current chat, or the favorite on the selected model"
 
 #: src/renderer/commands/composerCommands.ts
 msgid "Toggle Work or Plan"

@@ -3611,12 +3611,12 @@ msgid "Chat links open in the review view when the repository is in your workspa
 msgstr "ワークスペース内のリポジトリへのチャットリンクをレビュー画面で開きます。"
 
 #: src/renderer/commands/registry.ts
-msgid "Chat starred"
-msgstr "チャットにスターを付けました"
+msgid "Chat pinned to top"
+msgstr "チャットをトップにピン留めしました"
 
 #: src/renderer/commands/registry.ts
-msgid "Chat unstarred"
-msgstr "チャットのスターを外しました"
+msgid "Chat unpinned"
+msgstr "チャットのピン留めを解除しました"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -14677,6 +14677,10 @@ msgstr "{0} を上部に固定"
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "OpenAI 互換のエンドポイントとモデルを固定します。ローカルプロファイルは分離された OpenCode サーバーとデータベースを実行し、ベースアカウントのクラウド認証情報を継承しません。"
 
+#: src/renderer/commands/registry.ts
+msgid "Pin chat or favorite model"
+msgstr "チャットをピン留めまたはモデルをお気に入りに追加"
+
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 msgid "Pin tab"
 msgstr "タブを固定"
@@ -19454,10 +19458,6 @@ msgstr "ステージング済み ({0})"
 msgid "Star on GitHub"
 msgstr "GitHub でスターを付ける"
 
-#: src/renderer/commands/registry.ts
-msgid "Star or unstar the current chat or model"
-msgstr "現在のチャットまたはモデルをお気に入りに追加または解除する"
-
 #. Button: start the microphone level test
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Start"
@@ -21929,10 +21929,6 @@ msgid "Toggle sidebar"
 msgstr "サイドバーの切り替え"
 
 #: src/renderer/commands/registry.ts
-msgid "Toggle star"
-msgstr "お気に入りを切り替える"
-
-#: src/renderer/commands/registry.ts
 msgid "Toggle Terminal"
 msgstr "ターミナルの切り替え"
 
@@ -21943,6 +21939,10 @@ msgstr "テキスト入力を切り替え"
 #: src/renderer/commands/registry.ts
 msgid "Toggle the file tree panel"
 msgstr "ファイルツリーパネルを切り替えます"
+
+#: src/renderer/commands/registry.ts
+msgid "Toggle the pin on the current chat, or the favorite on the selected model"
+msgstr "現在のチャットのピン留め、または選択中のモデルのお気に入りを切り替える"
 
 #: src/renderer/commands/composerCommands.ts
 msgid "Toggle Work or Plan"

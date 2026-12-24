@@ -3612,12 +3612,12 @@ msgid "Chat links open in the review view when the repository is in your workspa
 msgstr "如果仓库位于当前工作区，聊天中的链接将在审查视图中打开。"
 
 #: src/renderer/commands/registry.ts
-msgid "Chat starred"
-msgstr "已为聊天加星标"
+msgid "Chat pinned to top"
+msgstr "已将聊天固定到顶部"
 
 #: src/renderer/commands/registry.ts
-msgid "Chat unstarred"
-msgstr "已取消聊天星标"
+msgid "Chat unpinned"
+msgstr "已取消固定聊天"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -14678,6 +14678,10 @@ msgstr "将 {0} 置顶"
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "固定一个 OpenAI 兼容的端点和模型。本地配置运行独立的 OpenCode 服务器和数据库，绝不继承基础账户的云凭据。"
 
+#: src/renderer/commands/registry.ts
+msgid "Pin chat or favorite model"
+msgstr "固定聊天或收藏模型"
+
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 msgid "Pin tab"
 msgstr "固定选项卡"
@@ -19455,10 +19459,6 @@ msgstr "已暂存（{0}）"
 msgid "Star on GitHub"
 msgstr "在 GitHub 上加星标"
 
-#: src/renderer/commands/registry.ts
-msgid "Star or unstar the current chat or model"
-msgstr "收藏或取消收藏当前聊天或模型"
-
 #. Button: start the microphone level test
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Start"
@@ -21930,10 +21930,6 @@ msgid "Toggle sidebar"
 msgstr "切换侧边栏"
 
 #: src/renderer/commands/registry.ts
-msgid "Toggle star"
-msgstr "切换收藏"
-
-#: src/renderer/commands/registry.ts
 msgid "Toggle Terminal"
 msgstr "切换终端"
 
@@ -21944,6 +21940,10 @@ msgstr "切换文本输入"
 #: src/renderer/commands/registry.ts
 msgid "Toggle the file tree panel"
 msgstr "切换文件树面板"
+
+#: src/renderer/commands/registry.ts
+msgid "Toggle the pin on the current chat, or the favorite on the selected model"
+msgstr "固定或取消固定当前聊天，或者收藏或取消收藏所选模型"
 
 #: src/renderer/commands/composerCommands.ts
 msgid "Toggle Work or Plan"

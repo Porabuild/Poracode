@@ -3612,12 +3612,12 @@ msgid "Chat links open in the review view when the repository is in your workspa
 msgstr "저장소가 작업 공간에 있으면 채팅 링크를 검토 화면에서 엽니다."
 
 #: src/renderer/commands/registry.ts
-msgid "Chat starred"
-msgstr "채팅에 별표 추가됨"
+msgid "Chat pinned to top"
+msgstr "채팅을 상단에 고정함"
 
 #: src/renderer/commands/registry.ts
-msgid "Chat unstarred"
-msgstr "채팅 별표 해제됨"
+msgid "Chat unpinned"
+msgstr "채팅 고정 해제됨"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -14679,6 +14679,10 @@ msgstr "{0}을(를) 맨 위에 고정"
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "OpenAI 호환 엔드포인트와 모델을 고정합니다. 로컬 프로필은 격리된 OpenCode 서버와 데이터베이스를 실행하며 기본 계정의 클라우드 자격 증명을 상속하지 않습니다."
 
+#: src/renderer/commands/registry.ts
+msgid "Pin chat or favorite model"
+msgstr "채팅 고정 또는 모델 즐겨찾기"
+
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 msgid "Pin tab"
 msgstr "탭 고정"
@@ -19456,10 +19460,6 @@ msgstr "스테이지됨 ({0})"
 msgid "Star on GitHub"
 msgstr "GitHub에서 별표 누르기"
 
-#: src/renderer/commands/registry.ts
-msgid "Star or unstar the current chat or model"
-msgstr "현재 채팅 또는 모델을 즐겨찾기에 추가하거나 제거"
-
 #. Button: start the microphone level test
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Start"
@@ -21931,10 +21931,6 @@ msgid "Toggle sidebar"
 msgstr "사이드바 표시 전환"
 
 #: src/renderer/commands/registry.ts
-msgid "Toggle star"
-msgstr "즐겨찾기 전환"
-
-#: src/renderer/commands/registry.ts
 msgid "Toggle Terminal"
 msgstr "터미널 표시 전환"
 
@@ -21945,6 +21941,10 @@ msgstr "텍스트 입력 전환"
 #: src/renderer/commands/registry.ts
 msgid "Toggle the file tree panel"
 msgstr "파일 트리 패널 표시 전환"
+
+#: src/renderer/commands/registry.ts
+msgid "Toggle the pin on the current chat, or the favorite on the selected model"
+msgstr "현재 채팅의 고정 또는 선택한 모델의 즐겨찾기를 전환"
 
 #: src/renderer/commands/composerCommands.ts
 msgid "Toggle Work or Plan"
