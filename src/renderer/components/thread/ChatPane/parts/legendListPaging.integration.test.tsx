@@ -102,6 +102,26 @@ describe("actual LegendList coalesced paging events", () => {
     },
   );
 
+  it("asks again in a short transcript when one event carries the correction and the reader", () => {
+    const onStartReached = vi.fn<() => void>();
+    const view = mount(rows(8, 16), {
+      initialScrollAtEnd: true,
+      onStartReached,
+      onStartReachedThreshold: 0.75,
+    });
+    view.scroll(0);
+    settle(30); // the list re-arms the edge once the reader's scroll has ended
+    onStartReached.mockClear();
+    view.update(rows(0, 16));
+    expect(view.scrollElement.scrollTop).toBe(8 * 40);
+    act(() => {
+      view.scrollElement.scrollTop = 0;
+      fireEvent.scroll(view.scrollElement);
+    });
+    settle();
+    expect(onStartReached).toHaveBeenCalledOnce();
+  });
+
   it("does not ask again for the correction alone", () => {
     const { view, onStartReached } = readerAtStartWithNewPage(20);
     act(() => void fireEvent.scroll(view.scrollElement));
@@ -110,7 +130,7 @@ describe("actual LegendList coalesced paging events", () => {
     expect(onStartReached).toHaveBeenCalledOnce();
   });
 
-  it.each([700, 100, 0])(
+  it.each([150, 100, 0])(
     "does not ask for a size correction the browser clamped to %s",
     (maximum) => {
       const onStartReached = vi.fn<() => void>();

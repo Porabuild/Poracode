@@ -7,6 +7,7 @@ import { browserInput } from "@/renderer/testUtils/browserInput";
 import { useAppStore } from "@/renderer/state/appStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { ChatPane } from "./ChatPane";
+import { distanceFromBottom, frames } from "./parts/legendListChromiumFixtures";
 
 // The transcript's scroll behavior as a user sees it: the real pane, store and
 // virtualized list in a real layout engine. Nothing here reads list internals,
@@ -142,20 +143,10 @@ function Pane({ thread, height = PANE_HEIGHT }: { thread: Thread; height?: numbe
   );
 }
 
-async function frames(count = 6) {
-  for (let index = 0; index < count; index += 1) {
-    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-  }
-}
-
 function scrollerOf(container: HTMLElement): HTMLElement {
   const element = container.querySelector<HTMLElement>("[data-poracode-chat-scroller]");
   if (!element) throw new Error("missing transcript scroller");
   return element;
-}
-
-function bottomGap(element: HTMLElement): number {
-  return element.scrollHeight - element.clientHeight - element.scrollTop;
 }
 
 async function openPane(thread: Thread) {
@@ -163,12 +154,12 @@ async function openPane(thread: Thread) {
   const element = await vi.waitFor(() => {
     const found = scrollerOf(view.container);
     expect(found.scrollHeight).toBeGreaterThan(found.clientHeight);
-    expect(Math.abs(bottomGap(found))).toBeLessThanOrEqual(1);
+    expect(Math.abs(distanceFromBottom(found))).toBeLessThanOrEqual(1);
     return found;
   });
   // Outlast the thread-open settle window so later assertions see steady state.
   await act(() => new Promise<void>((resolve) => setTimeout(resolve, 450)));
-  expect(Math.abs(bottomGap(element))).toBeLessThanOrEqual(1);
+  expect(Math.abs(distanceFromBottom(element))).toBeLessThanOrEqual(1);
   return { ...view, element };
 }
 
@@ -261,7 +252,7 @@ describe("following a reply", () => {
     for (let step = 0; step < 25; step += 1) {
       act(() => streamReply("alpha", `Streamed line ${step}.\n\n`));
       await frames(3);
-      expect(Math.abs(bottomGap(element))).toBeLessThanOrEqual(1);
+      expect(Math.abs(distanceFromBottom(element))).toBeLessThanOrEqual(1);
     }
     expect(element.scrollHeight).toBeGreaterThan(start + PANE_HEIGHT / 2);
   });
@@ -278,7 +269,7 @@ describe("following a reply", () => {
       await frames(2);
       expect(driftOf(element, reader)).toBeLessThanOrEqual(1);
     }
-    expect(bottomGap(element)).toBeGreaterThan(PANE_HEIGHT);
+    expect(distanceFromBottom(element)).toBeGreaterThan(PANE_HEIGHT);
   });
 
   it("returns to the bottom after rows change while the pane has no height", async () => {
@@ -293,9 +284,9 @@ describe("following a reply", () => {
     });
     await frames(4);
     rerender(<Pane thread={thread} />);
-    await vi.waitFor(() => expect(Math.abs(bottomGap(element))).toBeLessThanOrEqual(1));
+    await vi.waitFor(() => expect(Math.abs(distanceFromBottom(element))).toBeLessThanOrEqual(1));
     await frames(10);
-    expect(Math.abs(bottomGap(element))).toBeLessThanOrEqual(1);
+    expect(Math.abs(distanceFromBottom(element))).toBeLessThanOrEqual(1);
     expect(element.textContent).toContain("Arrived while collapsed.");
   });
 
@@ -306,7 +297,7 @@ describe("following a reply", () => {
     for (const height of [420, 340, 560, PANE_HEIGHT]) {
       rerender(<Pane thread={thread} height={height} />);
       await frames(6);
-      expect(Math.abs(bottomGap(element))).toBeLessThanOrEqual(1);
+      expect(Math.abs(distanceFromBottom(element))).toBeLessThanOrEqual(1);
     }
   });
 });
@@ -348,6 +339,47 @@ describe("loading older history", () => {
       expect(relativeScroll).not.toHaveBeenCalled();
     }
   });
+
+  it("retries a failed page once the reader comes back, not as new rows arrive", async () => {
+    seed("alpha", makeItems("alpha", 30));
+    const { element } = await openPane(makeThread("alpha"));
+    // Near the start, but not at it, where an upward gesture retries by itself.
+    await readAt(element, 100);
+    expect(loadOlder).toHaveBeenCalledOnce();
+
+    for (let index = 0; index < 5; index += 1) {
+      act(() => {
+        startReply("alpha", `reply-${index}`);
+        streamReply("alpha", `Reply ${index}.`, `reply-${index}`);
+      });
+      await frames();
+    }
+    expect(loadOlder).toHaveBeenCalledOnce();
+
+    await readAt(element, element.clientHeight * 2);
+    await readAt(element, 100);
+    expect(loadOlder).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([30, 3])(
+    "retries a failed page as the reader keeps scrolling up, %i turns",
+    async (turns) => {
+      seed("alpha", makeItems("alpha", turns));
+      const { element } = await openPane(makeThread("alpha"));
+      const settled = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 300)));
+      const dragTo = async (top: number) => {
+        // A scrollbar drag fires no wheel, key or touch event.
+        await act(async () => void (element.scrollTop = top));
+        await settled();
+      };
+      await dragTo(Math.min(300, element.scrollTop - 20));
+      loadOlder.mockClear();
+      await dragTo(Math.round(element.scrollTop / 2));
+      expect(loadOlder).toHaveBeenCalledOnce();
+      await dragTo(0);
+      expect(loadOlder).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("loads the older page of a thread barely taller than the pane", async () => {
     const thread = makeThread("alpha");
@@ -430,11 +462,11 @@ describe("switching threads", () => {
       await vi.waitFor(() => {
         const current = scrollerOf(container);
         expect(current.textContent).toContain(`${id} answer`);
-        expect(Math.abs(bottomGap(current))).toBeLessThanOrEqual(1);
+        expect(Math.abs(distanceFromBottom(current))).toBeLessThanOrEqual(1);
       });
       await frames(10);
       const current = scrollerOf(container);
-      expect(Math.abs(bottomGap(current))).toBeLessThanOrEqual(1);
+      expect(Math.abs(distanceFromBottom(current))).toBeLessThanOrEqual(1);
       expect(current.textContent).not.toContain(id === "alpha" ? "beta answer" : "alpha answer");
     }
   });

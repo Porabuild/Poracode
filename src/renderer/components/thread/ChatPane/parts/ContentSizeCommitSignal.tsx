@@ -1,15 +1,21 @@
 import { useLayoutEffect, useState, useSyncExternalStore, type RefObject } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
 
-function createTotalSizeStore(listRef: RefObject<LegendListRef | null>) {
-  let totalSize: number | undefined;
+/** Counts height announcements. Subscribing counts too, because row heights
+ * restored in a layout effect are announced before React subscribes. */
+function createHeightRevisionStore(listRef: RefObject<LegendListRef | null>) {
+  let revision = 0;
   return {
-    getSnapshot: () => totalSize,
-    subscribe: (notify: () => void) =>
-      listRef.current?.getState().listen("totalSize", (next) => {
-        totalSize = next;
+    getSnapshot: () => revision,
+    subscribe: (notify: () => void) => {
+      const announce = () => {
+        revision += 1;
         notify();
-      }) ?? (() => {}),
+      };
+      const unsubscribe = listRef.current?.getState().listen("totalSize", announce);
+      announce();
+      return () => unsubscribe?.();
+    },
   };
 }
 
@@ -27,14 +33,14 @@ export function ContentSizeCommitSignal({
   onCommit,
 }: {
   listRef: RefObject<LegendListRef | null>;
-  /** The committed row height, or undefined before the list announces one. */
-  onCommit: (totalSize: number | undefined) => void;
+  /** Receives a number that rises with every announced height. */
+  onCommit: (revision: number) => void;
 }) {
-  const [store] = useState(() => createTotalSizeStore(listRef));
-  const totalSize = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [store] = useState(() => createHeightRevisionStore(listRef));
+  const revision = useSyncExternalStore(store.subscribe, store.getSnapshot);
   // A replaced callback must also see the current layout, so it is a dependency.
   useLayoutEffect(() => {
-    onCommit(totalSize);
-  }, [onCommit, totalSize]);
+    onCommit(revision);
+  }, [onCommit, revision]);
   return null;
 }

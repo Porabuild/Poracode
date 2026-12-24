@@ -210,14 +210,21 @@ export function measure(id: string, height: number) {
   fixture.heights.set(id, height);
   queuedDelivery([snapshotEntry(elementFor(id))])();
 }
-/** The layout is built from exactly these rows: each starts where the previous
- * one ends, the total is their sum, and no other row is mounted or addressable. */
+/** Only these rows have cached sizes, and the layout is built from exactly them:
+ * each starts where the previous one ends and the total is their sum. */
 export function assertOnlyCurrent(data: Row[]) {
   const list = state();
   const ids = data.map((item) => item.id);
   const current = new Set(ids);
   // Offscreen rows are laid out from estimates, which only the context exposes.
-  const { sizes } = context().state;
+  const { sizes, sizesKnown } = context().state;
+  for (const map of [sizes, sizesKnown]) {
+    expect(
+      [...map.keys()].filter((id) => !current.has(id)),
+      "absent IDs in a size map",
+    ).toEqual([]);
+    expect(map.size).toBeLessThanOrEqual(current.size);
+  }
   const tops: number[] = [];
   let total = 0;
   for (const id of ids) {
@@ -227,16 +234,6 @@ export function assertOnlyCurrent(data: Row[]) {
   expect(ids.map((_, index) => list.positionAtIndex(index))).toEqual(tops);
   expect(list.contentLength).toBe(total);
   expect(ids.map((id) => list.positionByKey(id))).toEqual(tops);
-  expect(
-    [...sizes.keys()].filter((id) => !current.has(id) && list.positionByKey(id) !== undefined),
-    "removed rows the list still addresses",
-  ).toEqual([]);
-  expect(
-    Array.from(document.querySelectorAll<HTMLElement>("[data-row]"), (row) => row.dataset.row!)
-      // A pooled container keeps its last row until something needs it.
-      .filter((id) => !current.has(id) && list.positionByKey(id) !== undefined),
-    "removed rows that still have a position",
-  ).toEqual([]);
 }
 export function mount(
   data: Row[],

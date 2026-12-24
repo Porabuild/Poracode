@@ -1,8 +1,21 @@
 diff --git a/react.js b/react.js
-index 4089a9c08b4acffb1093837fcecfa68e37b5e129..de9f8751db6a6ed3f05e6867d4220944b202f450 100644
+index 4089a9c08b4acffb1093837fcecfa68e37b5e129..ece499ad474d67337a13957a3fe031713be17708 100644
 --- a/react.js
 +++ b/react.js
-@@ -5320,7 +5320,7 @@ function calculateItemsInView(ctx, params = {}) {
+@@ -2208,7 +2208,11 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
+       if (state.props.maintainScrollAtEnd) set$(ctx, "isFollowingEnd", true);
+     }
+   }
+-  const allowedEdge = isUserScrollEvent ? beginReachedEdgeUserScroll(ctx, newScroll - prevScroll) : void 0;
++  // One event can carry a layout correction and the reader's own movement. The
++  // correction is already in prevScroll, so any remaining distance is the reader's.
++  const readerScrollDelta = newScroll - previousComparableScroll;
++  const isCoalescedUserScroll = adjustChanged && !!(options == null ? void 0 : options.fromNativeScrollEvent) && !options.nativeGeometryChanged && !hasActiveInitialScroll(state) && Math.abs(readerScrollDelta) > 0.1 && scrollingTo === void 0 && !state.pendingNativeMVCPAdjust;
++  const allowedEdge = isUserScrollEvent ? beginReachedEdgeUserScroll(ctx, newScroll - prevScroll) : isCoalescedUserScroll ? beginReachedEdgeUserScroll(ctx, readerScrollDelta) : void 0;
+   const didResolvePendingNativeMVCPAdjust = resolvePendingNativeMVCPAdjust(ctx, newScroll);
+   const scrollLength = state.scrollLength;
+   const isLargeUserScrollJump = scrollLength > 0 && scrollingTo === void 0 && scrollDelta > scrollLength && !state.pendingNativeMVCPAdjust;
+@@ -5320,7 +5324,7 @@ function calculateItemsInView(ctx, params = {}) {
      let startBufferedId = null;
      let endBuffered = null;
      let loopStart = (_h = suppressInitialScrollSideEffects ? bootstrapInitialScrollState == null ? void 0 : bootstrapInitialScrollState.targetIndexSeed : void 0) != null ? _h : !dataChanged && startBufferedIdOrig ? indexByKey.get(startBufferedIdOrig) || 0 : 0;
@@ -11,7 +24,7 @@ index 4089a9c08b4acffb1093837fcecfa68e37b5e129..de9f8751db6a6ed3f05e6867d4220944
        const id = (_i = idCache[i]) != null ? _i : getId(state, i);
        const top = positions[i];
        const size = (_j = sizes.get(id)) != null ? _j : getItemSize(ctx, id, i, data[i]);
-@@ -5779,6 +5779,10 @@ function flushItemSizeUpdates(ctx, result) {
+@@ -5779,6 +5783,10 @@ function flushItemSizeUpdates(ctx, result) {
    if (result.didChange) {
      maybeUpdateAnchoredEndSpace(ctx);
      checkThresholds(ctx);
@@ -22,11 +35,39 @@ index 4089a9c08b4acffb1093837fcecfa68e37b5e129..de9f8751db6a6ed3f05e6867d4220944
    }
  }
  function updateItemSizes(ctx, measurement) {
+@@ -8253,6 +8261,14 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false, prepare
+     doMVCP: true,
+     ...reusePositions ? { preparedRange, reusePositions } : void 0
+   });
++  // Forget rows that left, so one that returns is measured again. This runs after
++  // the layout pass, which still needs the old sizes to keep the reader in place.
++  const currentKeys = new Set(dataProp.map((_, index) => getId(state, index)));
++  for (const sizes of [state.sizes, state.sizesKnown]) {
++    for (const key of sizes.keys()) {
++      if (!currentKeys.has(key)) sizes.delete(key);
++    }
++  }
+   if ((_a4 = state.pendingEndMeasurements) == null ? void 0 : _a4.size) {
+     const removedMeasurements = new Set(state.pendingEndMeasurements);
+     for (let index = 0; index < dataProp.length && removedMeasurements.size; index++) {
 diff --git a/react.mjs b/react.mjs
-index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..1a248034adf58073c20d2aee50228be5c6953d12 100644
+index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..e2d6b5464d1eea2ce04a8f6fbdf6885116ddfb2d 100644
 --- a/react.mjs
 +++ b/react.mjs
-@@ -5299,7 +5299,7 @@ function calculateItemsInView(ctx, params = {}) {
+@@ -2187,7 +2187,11 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
+       if (state.props.maintainScrollAtEnd) set$(ctx, "isFollowingEnd", true);
+     }
+   }
+-  const allowedEdge = isUserScrollEvent ? beginReachedEdgeUserScroll(ctx, newScroll - prevScroll) : void 0;
++  // One event can carry a layout correction and the reader's own movement. The
++  // correction is already in prevScroll, so any remaining distance is the reader's.
++  const readerScrollDelta = newScroll - previousComparableScroll;
++  const isCoalescedUserScroll = adjustChanged && !!(options == null ? void 0 : options.fromNativeScrollEvent) && !options.nativeGeometryChanged && !hasActiveInitialScroll(state) && Math.abs(readerScrollDelta) > 0.1 && scrollingTo === void 0 && !state.pendingNativeMVCPAdjust;
++  const allowedEdge = isUserScrollEvent ? beginReachedEdgeUserScroll(ctx, newScroll - prevScroll) : isCoalescedUserScroll ? beginReachedEdgeUserScroll(ctx, readerScrollDelta) : void 0;
+   const didResolvePendingNativeMVCPAdjust = resolvePendingNativeMVCPAdjust(ctx, newScroll);
+   const scrollLength = state.scrollLength;
+   const isLargeUserScrollJump = scrollLength > 0 && scrollingTo === void 0 && scrollDelta > scrollLength && !state.pendingNativeMVCPAdjust;
+@@ -5299,7 +5303,7 @@ function calculateItemsInView(ctx, params = {}) {
      let startBufferedId = null;
      let endBuffered = null;
      let loopStart = (_h = suppressInitialScrollSideEffects ? bootstrapInitialScrollState == null ? void 0 : bootstrapInitialScrollState.targetIndexSeed : void 0) != null ? _h : !dataChanged && startBufferedIdOrig ? indexByKey.get(startBufferedIdOrig) || 0 : 0;
@@ -35,7 +76,7 @@ index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..1a248034adf58073c20d2aee50228be5
        const id = (_i = idCache[i]) != null ? _i : getId(state, i);
        const top = positions[i];
        const size = (_j = sizes.get(id)) != null ? _j : getItemSize(ctx, id, i, data[i]);
-@@ -5758,6 +5758,10 @@ function flushItemSizeUpdates(ctx, result) {
+@@ -5758,6 +5762,10 @@ function flushItemSizeUpdates(ctx, result) {
    if (result.didChange) {
      maybeUpdateAnchoredEndSpace(ctx);
      checkThresholds(ctx);
@@ -46,3 +87,18 @@ index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..1a248034adf58073c20d2aee50228be5
    }
  }
  function updateItemSizes(ctx, measurement) {
+@@ -8232,6 +8240,14 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false, prepare
+     doMVCP: true,
+     ...reusePositions ? { preparedRange, reusePositions } : void 0
+   });
++  // Forget rows that left, so one that returns is measured again. This runs after
++  // the layout pass, which still needs the old sizes to keep the reader in place.
++  const currentKeys = new Set(dataProp.map((_, index) => getId(state, index)));
++  for (const sizes of [state.sizes, state.sizesKnown]) {
++    for (const key of sizes.keys()) {
++      if (!currentKeys.has(key)) sizes.delete(key);
++    }
++  }
+   if ((_a4 = state.pendingEndMeasurements) == null ? void 0 : _a4.size) {
+     const removedMeasurements = new Set(state.pendingEndMeasurements);
+     for (let index = 0; index < dataProp.length && removedMeasurements.size; index++) {

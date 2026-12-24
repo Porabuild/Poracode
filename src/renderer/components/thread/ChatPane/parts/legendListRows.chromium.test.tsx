@@ -2,10 +2,11 @@ import { createRef } from "react";
 import { flushSync } from "react-dom";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AnchoredEndSpaceConfig, LegendListProps, LegendListRef } from "@legendapp/list/react";
+import type { LegendListProps, LegendListRef } from "@legendapp/list/react";
 import {
   VIEWPORT,
   Transcript,
+  anchoredEndSpaceFixture,
   distanceFromBottom,
   driftOf,
   frames,
@@ -329,22 +330,16 @@ describe("loading older history", () => {
 });
 
 describe("reply space under a sent prompt", () => {
-  function promptFixture() {
-    const onSizeChanged = vi.fn<(size: number) => void>();
-    const onReady = vi.fn<NonNullable<AnchoredEndSpaceConfig["onReady"]>>();
-    return { onReady, anchorIndex: 100, anchorOffset: 0, onSizeChanged };
-  }
-
   it("gives back exactly the reply's height when rows match their estimate", async () => {
     // Uniform rows measure at the list's own estimate, so no size "changes".
     const rows = uniformRows(101, 60);
-    const anchoredEndSpace = promptFixture();
+    const { anchoredEndSpace, onReady } = anchoredEndSpaceFixture(100);
     const tree = (data: Row[]) => (
       <Transcript rows={data} anchoredEndSpace={anchoredEndSpace} estimatedItemSize={60} />
     );
     const { container, rerender } = render(tree(rows));
     const element = await vi.waitFor(() => scroller(container));
-    await vi.waitFor(() => expect(anchoredEndSpace.onReady).toHaveBeenCalled());
+    await vi.waitFor(() => expect(onReady).toHaveBeenCalled());
 
     for (let replies = 0; replies <= 4; replies += 1) {
       if (replies > 0) rerender(tree([...rows, ...uniformRows(replies, 60, 101)]));
@@ -358,7 +353,7 @@ describe("reply space under a sent prompt", () => {
 
   it("reserves space for a prompt appended at its estimated height", async () => {
     const rows = uniformRows(100, 60);
-    const anchoredEndSpace = promptFixture();
+    const { anchoredEndSpace, onReady } = anchoredEndSpaceFixture(100);
     const tree = (data: Row[]) => (
       <Transcript rows={data} anchoredEndSpace={anchoredEndSpace} estimatedItemSize={60} />
     );
@@ -367,7 +362,7 @@ describe("reply space under a sent prompt", () => {
     await frames();
     rerender(tree([...rows, ...uniformRows(1, 60, 100)]));
     await vi.waitFor(() =>
-      expect(anchoredEndSpace.onReady).toHaveBeenLastCalledWith(
+      expect(onReady).toHaveBeenLastCalledWith(
         expect.objectContaining({ anchorKey: "row-100", size: VIEWPORT - 60 }),
       ),
     );
@@ -379,13 +374,13 @@ describe("reply space under a sent prompt", () => {
 
   it("keeps the prompt flush after the pane is resized", async () => {
     const rows = uniformRows(103, 60);
-    const anchoredEndSpace = promptFixture();
+    const { anchoredEndSpace, onReady } = anchoredEndSpaceFixture(100);
     const tree = (height: number) => (
       <Transcript rows={rows} anchoredEndSpace={anchoredEndSpace} height={height} />
     );
     const { container, rerender } = render(tree(VIEWPORT));
     const element = await vi.waitFor(() => scroller(container));
-    await vi.waitFor(() => expect(anchoredEndSpace.onReady).toHaveBeenCalled());
+    await vi.waitFor(() => expect(onReady).toHaveBeenCalled());
     for (const height of [VIEWPORT, 300, 520]) {
       rerender(tree(height));
       await frames(6);

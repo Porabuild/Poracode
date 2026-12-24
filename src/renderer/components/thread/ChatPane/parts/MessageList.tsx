@@ -255,6 +255,7 @@ export function MessageList({
   });
   const virtualSizeBoxRef = useRef<HTMLDivElement | null>(null);
   usePromptReserveFloor({ anchorKey, listRef, contentElementRef: virtualSizeBoxRef });
+  const [keyExtractor] = useState(createEntryKeyExtractor);
   const [pendingRevert, setPendingRevert] = useState<{
     itemId: string;
     userItemId: string;
@@ -379,7 +380,8 @@ export function MessageList({
     ) => {
       const instance = listRef.current;
       if (!element || !instance) return null;
-      // The list adds a reported height to its total even when the row is gone.
+      // A removed row's observer can still report. Nothing is left to resize, and
+      // LegendList itself drops that height only while `getFixedItemSize` is set.
       if (instance.getState().indexByKey(itemKey) === undefined) return null;
       const height = observedSize?.height ?? element.offsetHeight;
       // A streamed store delta and the live-row ResizeObserver can report the
@@ -581,7 +583,7 @@ export function MessageList({
           )
         }
         initialScrollAtEnd
-        keyExtractor={(entry) => entry.id}
+        keyExtractor={keyExtractor}
         {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
         {...(bottomInset ? { contentInsetEndAdjustment: bottomInset } : {})}
         maintainScrollAtEnd={
@@ -815,6 +817,12 @@ const VirtualChatListRow = memo(function VirtualChatListRow({
     </div>
   );
 });
+
+/** LegendList's size cache keeps a closed list's rows, and what their renderer
+ * captured, for as long as its `keyExtractor` lives. Create one per mount. */
+function createEntryKeyExtractor() {
+  return (entry: ChatTimelineEntry) => entry.id;
+}
 
 function CompletedTurnIndicator({
   threadId,

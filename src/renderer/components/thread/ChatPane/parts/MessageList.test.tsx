@@ -1185,6 +1185,22 @@ describe("MessageList", () => {
     expect(setItemSizeMock).not.toHaveBeenCalled();
   });
 
+  it("gives each mounted transcript its own keyExtractor", () => {
+    // LegendList's size cache keeps a transcript's rows for as long as this
+    // function lives, so a shared one would hold closed threads in memory.
+    const entries = makeEntries(["item-1"]);
+    const extractorOf = (view: ReturnType<typeof render>) => {
+      const { keyExtractor } = latestLegendProps.current as MockLegendProps;
+      view.rerender(<MessageList threadId="thread-1" entries={entries} />);
+      expect((latestLegendProps.current as MockLegendProps).keyExtractor).toBe(keyExtractor);
+      view.unmount();
+      return keyExtractor;
+    };
+    const first = extractorOf(render(<MessageList threadId="thread-1" entries={entries} />));
+    const second = extractorOf(render(<MessageList threadId="thread-1" entries={entries} />));
+    expect(second).not.toBe(first);
+  });
+
   it("configures LegendList anchoring and dynamic-size preservation", () => {
     const onStartReached = vi.fn<() => void>();
     const { container } = render(

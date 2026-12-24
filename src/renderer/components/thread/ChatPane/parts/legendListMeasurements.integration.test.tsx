@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { act, render, renderHook } from "@testing-library/react";
 import { createRequire } from "node:module";
 import { flushSync } from "react-dom";
@@ -146,7 +147,7 @@ describe("actual LegendList measurement retirement", () => {
     },
   );
 
-  it("lays out only the remaining rows after a prefix revision and preserves an old reader's anchor, offscreen measurements, averages and list identity", () => {
+  it("prunes both maps after a prefix revision and preserves an old reader's anchor, offscreen measurements, averages and list identity", () => {
     const data = rows();
     const view = mount(data);
     measure("row-1", 63);
@@ -238,6 +239,7 @@ describe("actual LegendList measurement retirement", () => {
     view.update(prepended);
     settle();
     expect(view.offset(anchor)).toBeCloseTo(offset, 1);
+    expect(context().state.sizesKnown.has("row-1")).toBe(false);
     assertOnlyCurrent(prepended);
     view.scroll(0);
     settle();
@@ -476,6 +478,9 @@ describe("actual LegendList measurement retirement", () => {
       expect(shrinkIsHeld).toBe(mode === "shrink");
       settle(mode === "shrink" ? 1 : 0);
       expect(didReassign).toBe(true);
+      // The queued height can land on the reinserted row first, because only a
+      // synchronous onItemSizeChanged (which MessageList never passes) can swap
+      // rows inside a batch. The new element's first delivery must replace it.
       deliverFirstObservations(["row-1"]);
       settle();
       expect(context().state.sizesKnown.get("row-1")).toBe(65);
@@ -501,7 +506,7 @@ describe("actual LegendList measurement retirement", () => {
     assertOnlyCurrent(next);
   });
 
-  it("lays out only the remaining rows when they change before the viewport has a height", () => {
+  it("retires estimates at an accepted zero-viewport revision before initial container allocation", () => {
     setViewportHeight(0);
     const data = rows();
     function ProbeHeader() {
@@ -522,6 +527,7 @@ describe("actual LegendList measurement retirement", () => {
     expect(context().state.sizesKnown.size).toBe(0);
     const next = data.slice(30);
     view.rerender(<LegendList {...props} data={next} data-testid="scroller" />);
+    expect([...context().state.sizes.keys()].filter((id) => Number(id.slice(4)) < 30)).toEqual([]);
     setViewportHeight(240);
     queuedDelivery([snapshotEntry(view.getByTestId("scroller"))])();
     settle();
@@ -611,6 +617,38 @@ describe("actual LegendList content-size commits", () => {
       expect(committedContentSize()).toBe(before + 80);
     },
   );
+
+  it("reports a height restored before the signal subscribes", () => {
+    fixture.contentGeometryFromDom = true;
+    for (const { id } of rows(0, 4)) fixture.heights.set(id, 90);
+    const onCommit = vi.fn<() => number>(() => committedContentSize());
+    function RestoreHeights() {
+      // MessageList restores cached row heights in a layout effect on reopen.
+      useLayoutEffect(() => {
+        for (const { id } of rows(0, 4))
+          fixture.listRef.current!.setItemSize(id, { height: 90, width: fixture.width });
+      }, []);
+      return null;
+    }
+    render(
+      <>
+        <LegendList
+          ref={fixture.listRef}
+          data={rows(0, 4)}
+          keyExtractor={(item) => item.id}
+          renderItem={({ item }) => <div data-row={item.id} />}
+          estimatedItemSize={40}
+          estimatedListSize={{ height: fixture.height, width: fixture.width }}
+          data-testid="scroller"
+        />
+        <ContentSizeCommitSignal listRef={fixture.listRef} onCommit={onCommit} />
+        <RestoreHeights />
+      </>,
+    );
+    settle();
+    expect(committedContentSize()).toBe(4 * 90);
+    expect(onCommit).toHaveLastReturnedWith(4 * 90);
+  });
 
   it("reports the current layout to a replaced callback at an unchanged size", () => {
     fixture.contentGeometryFromDom = true;

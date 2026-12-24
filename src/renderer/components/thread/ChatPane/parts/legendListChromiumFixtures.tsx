@@ -29,11 +29,11 @@ export function makeOlderRows(count: number): Row[] {
   }));
 }
 
-export function anchoredEndSpaceFixture() {
+export function anchoredEndSpaceFixture(anchorIndex = 198) {
   const onReady = vi.fn<NonNullable<AnchoredEndSpaceConfig["onReady"]>>();
   const onSizeChanged = vi.fn<NonNullable<AnchoredEndSpaceConfig["onSizeChanged"]>>();
   const anchoredEndSpace: AnchoredEndSpaceConfig = {
-    anchorIndex: 198,
+    anchorIndex,
     anchorOffset: 0,
     onReady,
     onSizeChanged,
