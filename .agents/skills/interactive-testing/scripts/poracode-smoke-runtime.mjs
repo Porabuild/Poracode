@@ -15,13 +15,14 @@ import {
 } from "./smoke-runtime-files.mjs";
 
 const execute = promisify(execFile);
-const SOURCE_PATHS = [
+export const SOURCE_PATHS = [
   "src",
   "packages",
   "resources",
   "build",
   "native",
   "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json",
+  "protocol/remote/v3/generated/ir.json",
   "scripts",
   "package.json",
   "bun.lock",

@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { test } from "node:test";
 import { startSmokeRenderer, waitForSmokeRenderer } from "./smoke-runtime-processes.mjs";
 import { stopOwnedProcess } from "./smoke-owned-process.mjs";
+import { hostdScriptInputs } from "../../../../scripts/lib/native-helper-prepare.mjs";
 import {
   buildSmokeRuntime,
   rendererViteBuildOptions,
@@ -20,6 +21,7 @@ import {
   removeSmokeRuntime,
   smokeElectronLaunch,
   smokeRuntimeEnvironment,
+  SOURCE_PATHS,
   validateSmokeNativeDependencies,
   verifyReusableSmokeRuntime,
   verifySmokeRuntime,
@@ -54,6 +56,13 @@ void test("production renderer mode builds minified PROD assets and the app env 
   assert.equal(env.PORACODE_BASE_DIR, "/session/data");
   for (const key of ["VITEST", "VITEST_WORKER_ID", "VITEST_POOL_ID"])
     assert.equal(env[key], undefined, `${key} must not reach a managed app`);
+});
+
+void test("the snapshot carries every file the host build reads outside native/", () => {
+  const missing = hostdScriptInputs("")
+    .map((path) => path.replaceAll("\\", "/").replace(/^\//u, ""))
+    .filter((path) => !SOURCE_PATHS.some((root) => path === root || path.startsWith(`${root}/`)));
+  assert.deepEqual(missing, []);
 });
 
 void test("the frozen renderer serves pinned assets without checkout tooling or dependencies", async () => {
