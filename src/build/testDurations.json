@@ -1041,7 +1041,6 @@
   "src/renderer/components/thread/ChatPane/parts/items/workflowDisplay.test.ts": 50,
   "src/renderer/components/thread/ChatPane/parts/legendListMeasurements.integration.test.tsx": 700,
   "src/renderer/components/thread/ChatPane/parts/legendListPaging.integration.test.tsx": 250,
-  "src/renderer/components/thread/ChatPane/parts/legendListPagingFunctions.test.ts": 50,
   "src/renderer/components/thread/ChatPane/parts/legendListUnmount.integration.test.tsx": 150,
   "src/renderer/components/thread/ChatPane/parts/timelineMeasurementCache.test.ts": 50,
   "src/renderer/components/thread/ChatPane/parts/underfilledHistory.test.ts": 50,

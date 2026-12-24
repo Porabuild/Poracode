@@ -1,0 +1,48 @@
+diff --git a/react.js b/react.js
+index 4089a9c08b4acffb1093837fcecfa68e37b5e129..de9f8751db6a6ed3f05e6867d4220944b202f450 100644
+--- a/react.js
++++ b/react.js
+@@ -5320,7 +5320,7 @@ function calculateItemsInView(ctx, params = {}) {
+     let startBufferedId = null;
+     let endBuffered = null;
+     let loopStart = (_h = suppressInitialScrollSideEffects ? bootstrapInitialScrollState == null ? void 0 : bootstrapInitialScrollState.targetIndexSeed : void 0) != null ? _h : !dataChanged && startBufferedIdOrig ? indexByKey.get(startBufferedIdOrig) || 0 : 0;
+-    for (let i = loopStart; i >= 0; i--) {
++    for (let i = loopStart; i >= 0 && i < data.length; i--) {
+       const id = (_i = idCache[i]) != null ? _i : getId(state, i);
+       const top = positions[i];
+       const size = (_j = sizes.get(id)) != null ? _j : getItemSize(ctx, id, i, data[i]);
+@@ -5779,6 +5779,10 @@ function flushItemSizeUpdates(ctx, result) {
+   if (result.didChange) {
+     maybeUpdateAnchoredEndSpace(ctx);
+     checkThresholds(ctx);
++  } else if (state.anchoredEndSpacePendingReady) {
++    // A first measurement equal to its estimate changes no size, but can be
++    // the last one the anchored end space was waiting for.
++    maybeUpdateAnchoredEndSpace(ctx);
+   }
+ }
+ function updateItemSizes(ctx, measurement) {
+diff --git a/react.mjs b/react.mjs
+index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..1a248034adf58073c20d2aee50228be5c6953d12 100644
+--- a/react.mjs
++++ b/react.mjs
+@@ -5299,7 +5299,7 @@ function calculateItemsInView(ctx, params = {}) {
+     let startBufferedId = null;
+     let endBuffered = null;
+     let loopStart = (_h = suppressInitialScrollSideEffects ? bootstrapInitialScrollState == null ? void 0 : bootstrapInitialScrollState.targetIndexSeed : void 0) != null ? _h : !dataChanged && startBufferedIdOrig ? indexByKey.get(startBufferedIdOrig) || 0 : 0;
+-    for (let i = loopStart; i >= 0; i--) {
++    for (let i = loopStart; i >= 0 && i < data.length; i--) {
+       const id = (_i = idCache[i]) != null ? _i : getId(state, i);
+       const top = positions[i];
+       const size = (_j = sizes.get(id)) != null ? _j : getItemSize(ctx, id, i, data[i]);
+@@ -5758,6 +5758,10 @@ function flushItemSizeUpdates(ctx, result) {
+   if (result.didChange) {
+     maybeUpdateAnchoredEndSpace(ctx);
+     checkThresholds(ctx);
++  } else if (state.anchoredEndSpacePendingReady) {
++    // A first measurement equal to its estimate changes no size, but can be
++    // the last one the anchored end space was waiting for.
++    maybeUpdateAnchoredEndSpace(ctx);
+   }
+ }
+ function updateItemSizes(ctx, measurement) {

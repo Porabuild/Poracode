@@ -155,7 +155,7 @@
     "@huggingface/transformers": "^4.3.2",
     "@internationalized/date": "3.12.4",
     "@kitlangton/hex": "0.3.1",
-    "@legendapp/list": "3.3.3",
+    "@legendapp/list": "3.9.4",
     "@lingui/core": "6.13.0",
     "@lingui/react": "6.13.0",
     "@modelcontextprotocol/client": "2.4.0",
@@ -343,11 +343,11 @@
     }
   },
   "patchedDependencies": {
-    "@legendapp/list@3.3.3": "patches/@legendapp__list@3.3.3.patch",
     "bun@1.5.0": "patches/bun@1.5.0.patch",
     "micromark-extension-math-extended@3.2.2": "patches/micromark-extension-math-extended@3.2.2.patch",
     "monaco-editor@0.57.0": "patches/monaco-editor@0.57.0.patch",
-    "@expo/hub-client@1.12.2": "patches/@expo%2Fhub-client@1.12.2.patch"
+    "@expo/hub-client@1.12.2": "patches/@expo%2Fhub-client@1.12.2.patch",
+    "@legendapp/list@3.9.4": "patches/@legendapp%2Flist@3.9.4.patch"
   },
   "trustedDependencies": [
     "@sentry/cli",

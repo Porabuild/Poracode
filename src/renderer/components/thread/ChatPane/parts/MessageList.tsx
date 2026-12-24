@@ -60,6 +60,8 @@ import {
   type ImageViewSource,
 } from "./items/imageViewSource";
 import { isToolLikeItem } from "./items/toolCallCategorization";
+import { makeScrollByAbsolute } from "./absoluteScrollBy";
+import { ContentSizeCommitSignal } from "./ContentSizeCommitSignal";
 import { useTimelineMeasurements } from "./useTimelineMeasurements";
 import { useIosChatScroll } from "./useIosChatScroll";
 import { HistoryPagingFeedback } from "./HistoryPagingFeedback";
@@ -291,6 +293,7 @@ export function MessageList({
         ".legend-list-content-container",
       );
       scrollElementRef.current = scrollElement ?? null;
+      if (scrollElement) makeScrollByAbsolute(scrollElement);
       if (iosTouchScroll) setScrollNodeForIos(scrollElement ?? null);
       virtualSizeBoxRef.current = contentElement ?? null;
       if (contentElement) {
@@ -375,6 +378,8 @@ export function MessageList({
     ) => {
       const instance = listRef.current;
       if (!element || !instance) return null;
+      // The list adds a reported height to its total even when the row is gone.
+      if (instance.getState().indexByKey(itemKey) === undefined) return null;
       const height = observedSize?.height ?? element.offsetHeight;
       // A streamed store delta and the live-row ResizeObserver can report the
       // same painted size in either order. Let the first path update LegendList
@@ -591,9 +596,6 @@ export function MessageList({
           data: true,
           size: !(iosTouchScroll && iosTouchScrolling),
         }}
-        {...(onContentHeightNotification || onStartReached
-          ? { onContentSizeCommit: notifyContentHeight }
-          : {})}
         {...(drawDistance !== undefined
           ? { drawDistance }
           : iosTouchScroll
@@ -673,6 +675,9 @@ export function MessageList({
           : {})}
         style={{ width: "100%", ...scrollStyle }}
       />
+      {onContentHeightNotification || onStartReached ? (
+        <ContentSizeCommitSignal listRef={listRef} onCommit={notifyContentHeight} />
+      ) : null}
       {historyPhase && iosScrollElement ? (
         <HistoryPagingFeedback
           scrollElement={iosScrollElement}

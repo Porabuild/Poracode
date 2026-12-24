@@ -57,13 +57,9 @@ function anchoredGrowth(revision: "prefix" | "prepend") {
     expect(previousHeight, "the preceding row has a measured height").toBeGreaterThan(0);
     measure(preceding, previousHeight + 55);
     expect(listState.sizesKnown.get(preceding)).toBe(previousHeight + 55);
-    const handle = listState.queuedMVCPRecalculate;
-    expect(handle, "observed row growth queued real anchor reconciliation").toBeDefined();
-    if (handle === undefined) throw new Error("Expected an actual LegendList reconciliation frame");
-    const callback = frames.pending.get(handle);
-    expect(callback, "the browser frame queue owns that exact callback").toBeTypeOf("function");
-    if (!callback) throw new Error("Expected the queued LegendList callback");
-    return { view, frames, listState, anchor, anchorOffset, handle, callback };
+    const queued = [...frames.pending.entries()];
+    expect(queued.length, "row growth queued anchor reconciliation").toBeGreaterThan(0);
+    return { view, frames, listState, anchor, anchorOffset, queued };
   } catch (error) {
     view.unmount();
     frames.restore();
@@ -79,13 +75,13 @@ describe("actual LegendList anchor-frame destruction", () => {
       const known = new Map(growth.listState.sizesKnown);
       try {
         growth.view.unmount();
-        expect(growth.frames.cancel).toHaveBeenCalledWith(growth.handle);
-        expect(growth.listState.queuedMVCPRecalculate).toBeUndefined();
-        expect(growth.frames.pending.has(growth.handle)).toBe(false);
+        expect([...growth.frames.pending.keys()], "frames left after unmount").toEqual([]);
         // Attempt to deliver through the host queue, rather than calling a
         // captured callback manually after its owner has cancelled it.
-        growth.frames.deliver(growth.handle);
-        expect(growth.callback).not.toHaveBeenCalled();
+        for (const [handle, callback] of growth.queued) {
+          growth.frames.deliver(handle);
+          expect(callback).not.toHaveBeenCalled();
+        }
         expect(growth.listState.sizesKnown).toEqual(known);
       } finally {
         growth.view.unmount();
@@ -97,10 +93,10 @@ describe("actual LegendList anchor-frame destruction", () => {
   it("runs the same reconciliation and preserves the reader anchor while mounted", () => {
     const growth = anchoredGrowth("prefix");
     try {
-      growth.frames.deliver(growth.handle);
-      for (let frame = 0; frame < 3; frame++) growth.frames.flush();
-      expect(growth.callback).toHaveBeenCalledOnce();
-      expect(growth.listState.queuedMVCPRecalculate).toBeUndefined();
+      for (let frame = 0; frame < 4; frame++) growth.frames.flush();
+      expect(
+        growth.queued.every(([, callback]) => vi.mocked(callback).mock.calls.length === 1),
+      ).toBe(true);
       expect(growth.view.offset(growth.anchor)).toBeCloseTo(growth.anchorOffset, 1);
     } finally {
       growth.view.unmount();

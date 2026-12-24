@@ -123,6 +123,10 @@ vi.mock("@legendapp/list/react", async () => {
                   top + (mockLegendSizes.get(props.keyExtractor(item, itemIndex)) ?? 100),
                 0,
               ),
+          indexByKey: (key: string) => {
+            const index = props.data.findIndex((item) => item.id === key);
+            return index < 0 ? undefined : index;
+          },
           sizeAtIndex: (index: number) => {
             const item = props.data[index];
             return item
