@@ -8,7 +8,6 @@ use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,6 +20,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::events::EventBus;
+use crate::native_supervisor::git_workspace::exec_git_untrusted;
 use crate::native_supervisor::mcp::McpService;
 
 pub(super) mod accounts;
@@ -1610,48 +1610,37 @@ fn load_catalog_source(
                 return Err("Invalid catalog Git reference.".to_owned());
             }
             if snapshot_dir.join(".git").is_dir() {
-                let fetch = Command::new("git")
-                    .current_dir(snapshot_dir)
-                    .args(["fetch", "--depth", "1", "--", url, reference])
-                    .output()
-                    .map_err(|_| "Failed to fetch catalog repository.".to_owned())?;
-                if !fetch.status.success() {
-                    return Err("Failed to fetch catalog repository.".to_owned());
-                }
-                let reset = Command::new("git")
-                    .current_dir(snapshot_dir)
-                    .args(["reset", "--hard", "FETCH_HEAD"])
-                    .output()
+                exec_git_untrusted(
+                    snapshot_dir,
+                    &["fetch", "--depth", "1", "--", url, reference],
+                )
+                .map_err(|_| "Failed to fetch catalog repository.".to_owned())?;
+                exec_git_untrusted(snapshot_dir, &["reset", "--hard", "FETCH_HEAD"])
                     .map_err(|_| "Failed to update catalog snapshot.".to_owned())?;
-                if !reset.status.success() {
-                    return Err("Failed to update catalog snapshot.".to_owned());
-                }
             } else {
-                if let Some(parent) = snapshot_dir.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let mut args = vec!["clone", "--depth", "1"];
+                let parent = snapshot_dir
+                    .parent()
+                    .ok_or_else(|| "Failed to clone catalog repository.".to_owned())?;
+                let _ = fs::create_dir_all(parent);
+                let target = snapshot_dir.to_string_lossy();
+                let mut args = vec!["clone", "--depth", "1", "--no-recurse-submodules"];
                 if let Some(r) = source["ref"].as_str() {
                     args.push("--branch");
                     args.push(r);
                 }
-                args.extend(["--", url]);
-                let out = Command::new("git")
-                    .args(&args)
-                    .arg(snapshot_dir)
-                    .output()
-                    .map_err(|e| format!("Failed running git clone: {e}"))?;
-                if !out.status.success() {
+                args.extend(["--", url, &target]);
+                let existed = snapshot_dir.exists();
+                if exec_git_untrusted(parent, &args).is_err() {
+                    // A stopped clone leaves a partial one that would be fetched into.
+                    if !existed {
+                        let _ = fs::remove_dir_all(snapshot_dir);
+                    }
                     return Err("Failed to clone catalog repository.".to_owned());
                 }
             }
-            let rev = Command::new("git")
-                .current_dir(snapshot_dir)
-                .args(["rev-parse", "--verify", "HEAD"])
-                .output()
+            let rev = exec_git_untrusted(snapshot_dir, &["rev-parse", "--verify", "HEAD"])
                 .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .map(|out| out.trim().to_owned())
                 .filter(|rev| {
                     matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
                 })

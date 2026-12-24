@@ -20,14 +20,16 @@ fn object_id(value: &Value) -> Option<String> {
 }
 
 impl ForgeService {
-    /// The host and repository the checkout's review remote names.
+    /// The host and repository of the checkout's pull requests.
     pub(in crate::native_supervisor) fn repository_identity(
         &self,
         location: &Value,
     ) -> Option<(String, String)> {
-        let repo = self
-            .locate_repo(&json!({ "projectLocation": location }))
-            .ok()??;
+        let params = json!({ "projectLocation": location });
+        let mut repo = self.locate_repo(&params).ok()??;
+        if repo.forge == ForgeKind::GitHub {
+            self.pin_gh_repository(&mut repo).ok()?;
+        }
         Some((repo.host, repo.repository))
     }
 

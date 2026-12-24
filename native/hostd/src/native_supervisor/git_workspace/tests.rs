@@ -3232,7 +3232,69 @@ fn a_project_snapshot_reports_pull_request_availability_from_the_remote() {
 }
 
 #[test]
-fn a_long_fetch_error_is_cut_between_characters() {
-    let cut = super::parse::redact_fetch_problem_message(&"é".repeat(501).replacen('é', "aé", 1));
-    assert!(cut.len() <= 1000 && cut.ends_with('é'));
+fn a_background_fetch_failure_carries_no_credential_to_the_log_or_the_status() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let added = Command::new("git")
+        .args(["remote", "add", "origin", "./missing?token=SECRET123"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let (svc, _) = make_service(tmp.path());
+
+    let error = svc
+        .handle_git_fetch(&json!({
+            "projectLocation": posix_loc(&repo),
+            "remote": "origin",
+            "background": true,
+        }))
+        .unwrap_err();
+
+    assert!(error.contains("<redacted>"), "{error}");
+    assert!(!error.contains("SECRET123"), "{error}");
+    let problems = svc.fetch_problems.lock().unwrap();
+    let message = &problems.values().next().unwrap().message;
+    assert!(message.starts_with("fatal:"), "{message}");
+    assert!(!message.contains("SECRET123"), "{message}");
+}
+
+#[test]
+fn git_on_an_untrusted_repository_uses_no_user_configuration_hooks_or_local_transport() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let marker = tmp.path().join("hook-ran");
+    let hook = repo.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = format!(
+        "#!/bin/sh\ntouch '{}'\n",
+        marker.to_string_lossy().replace('\\', "/")
+    );
+    fs::write(&hook, script).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    super::exec_git_untrusted(&repo, &["checkout", "-q", "-b", "other"]).unwrap();
+    assert!(!marker.exists(), "a repository hook ran");
+
+    let settings = super::exec_git_untrusted(&repo, &["config", "--list", "--show-scope"]).unwrap();
+    assert!(
+        settings
+            .lines()
+            .all(|line| line.starts_with("local\t") || line.starts_with("command\t")),
+        "user or system configuration was read"
+    );
+
+    let source = url::Url::from_directory_path(&repo).unwrap().to_string();
+    let target = tmp.path().join("clone");
+    let refused = super::exec_git_untrusted(
+        tmp.path(),
+        &["clone", "-q", "--", &source, &target.to_string_lossy()],
+    )
+    .unwrap_err();
+    assert!(refused.contains("not allowed"), "{refused}");
 }

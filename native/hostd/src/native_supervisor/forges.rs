@@ -31,6 +31,7 @@ mod candidates;
 mod capabilities;
 mod credentials;
 mod gh;
+mod gh_repository;
 mod gitcafe;
 mod gitea;
 mod github;
@@ -381,12 +382,31 @@ impl ForgeService {
         }
     }
 
+    /// The repository requests act on, and the account they act as.
     fn resolve_repo(&self, params: &Value) -> Result<Option<ResolvedRepo>, String> {
         let Some(mut repo) = self.locate_repo(params)? else {
             return Ok(None);
         };
-        self.bind_account(&mut repo)?;
+        if repo.forge != ForgeKind::GitHub {
+            self.bind_account(&mut repo)?;
+        } else if repo.account.is_some() {
+            self.bind_account(&mut repo)?;
+            self.pin_gh_repository(&mut repo)?;
+        } else {
+            // The host of an SSH alias is only known once `gh` has named it.
+            self.pin_gh_repository(&mut repo)?;
+            self.bind_account(&mut repo)?;
+        }
+        check_expected_repository(params, &repo)?;
         Ok(Some(repo))
+    }
+
+    /// [`Self::resolve_repo`] for reads that show nothing when `gh` finds no repository.
+    fn resolve_repo_to_read(&self, params: &Value) -> Result<Option<ResolvedRepo>, String> {
+        match self.resolve_repo(params) {
+            Err(error) if is_no_repo_error(&error) => Ok(None),
+            other => other,
+        }
     }
 
     /// The repository the project's remote names, without asking its host.
@@ -509,12 +529,6 @@ impl ForgeService {
             selected.path.clone()
         };
 
-        if let Some(expected_repo) = params["forgeRepository"].as_str()
-            && repository != expected_repo
-        {
-            return Err("Repository remote changed since review was opened".to_owned());
-        }
-
         let auto_fix = if selected.remote == "origin" {
             Some(self.git(&place, &["remote", "get-url", "--push", "--all", "origin"])?)
                 .filter(ToolOutput::success)
@@ -618,6 +632,16 @@ impl ForgeService {
         Ok(json!({
             "repository": repo.map(|r| r.to_repository_json())
         }))
+    }
+}
+
+/// Refuse to act when the repository is no longer the one the review was opened for.
+fn check_expected_repository(params: &Value, repo: &ResolvedRepo) -> Result<(), String> {
+    match params["forgeRepository"].as_str() {
+        Some(expected) if expected != repo.repository => {
+            Err("Repository remote changed since review was opened".to_owned())
+        }
+        _ => Ok(()),
     }
 }
 

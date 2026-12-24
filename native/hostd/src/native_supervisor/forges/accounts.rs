@@ -137,23 +137,33 @@ impl ForgeService {
     /// The repository for an Actions request. With no selected account and
     /// several signed in, use the first one that can see the repository.
     pub(super) fn actions_repo(&self, params: &Value) -> Result<ResolvedRepo, String> {
-        let mut repo = self.require_repo(params)?;
-        if repo.forge != ForgeKind::GitHub || !repo.gh_env.is_empty() {
-            return Ok(repo);
+        let Some(mut repo) = self.locate_repo(params)? else {
+            return self.require_repo(params);
+        };
+        if repo.forge != ForgeKind::GitHub || repo.account.is_some() {
+            return self.require_repo(params);
         }
+        // The active account may not see a repository another account can.
+        let unseen = match self.pin_gh_repository(&mut repo) {
+            Ok(()) => None,
+            Err(error) if is_repository_not_found(&error) => Some(error),
+            Err(error) => return Err(error),
+        };
         let host = repo.host_header();
         let listed = self
             .runtime
             .run(&repo.place, &Invocation::new("gh", &["auth", "status"]));
-        let Ok(listed) = listed else {
-            return Ok(repo);
-        };
-        let mut accounts: Vec<_> =
-            parse_gh_auth_accounts(&format!("{}\n{}", listed.stdout, listed.stderr))
-                .into_iter()
-                .filter(|account| account["host"] == host.as_str())
-                .collect();
+        let mut accounts: Vec<_> = listed.map_or_else(
+            |_| Vec::new(),
+            |listed| parse_gh_auth_accounts(&format!("{}\n{}", listed.stdout, listed.stderr)),
+        );
+        accounts.retain(|account| account["host"] == host.as_str());
         if accounts.len() < 2 {
+            if let Some(error) = unseen {
+                return Err(error);
+            }
+            self.bind_account(&mut repo)?;
+            check_expected_repository(params, &repo)?;
             return Ok(repo);
         }
         accounts.sort_by_key(|account| account["active"] != true);
@@ -175,24 +185,36 @@ impl ForgeService {
                 }
                 continue;
             };
-            let mut probe = gh_invocation(&repo, &["repo", "view", "--json", "name,owner"]);
-            probe.env.extend(env.iter().cloned());
-            probe.timeout = Duration::from_secs(15);
-            match self.run_tool(&repo.place, &probe) {
-                Ok(_) => {
+            let mut candidate = repo.clone();
+            candidate.gh_env = env;
+            candidate.account = Some(ForgeAccountRef {
+                forge: ForgeKind::GitHub.as_str().to_owned(),
+                host: repo.host.clone(),
+                login: login.to_owned(),
+            });
+            let seen = if unseen.is_some() {
+                self.pin_gh_repository(&mut candidate)
+            } else {
+                let mut probe =
+                    gh_invocation(&candidate, &["repo", "view", "--json", "name,owner"]);
+                probe.timeout = Duration::from_secs(15);
+                self.run_tool(&repo.place, &probe).map(drop)
+            };
+            match seen {
+                Ok(()) => {
                     self.accounts.put(key, login.to_owned());
-                    repo.gh_env = env;
-                    repo.account = Some(ForgeAccountRef {
-                        forge: ForgeKind::GitHub.as_str().to_owned(),
-                        host: repo.host.clone(),
-                        login: login.to_owned(),
-                    });
-                    break;
+                    check_expected_repository(params, &candidate)?;
+                    return Ok(candidate);
                 }
                 Err(error) if active && !is_repository_not_found(&error) => break,
                 Err(_) => {}
             }
         }
+        if let Some(error) = unseen {
+            return Err(error);
+        }
+        self.bind_account(&mut repo)?;
+        check_expected_repository(params, &repo)?;
         Ok(repo)
     }
 }

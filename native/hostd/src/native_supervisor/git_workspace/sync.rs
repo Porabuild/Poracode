@@ -102,7 +102,15 @@ impl GitWorkspaceService {
             stop: background.then_some(&self.background_stopped),
             ..GitExecOptions::default()
         };
-        self.fetch_with(&location, remote, prune, &opts)?;
+        self.fetch_with(&location, remote, prune, &opts)
+            .map_err(|error| {
+                // Only the host's log reads a background fetch's error.
+                if background {
+                    redact_git_error(&error)
+                } else {
+                    error
+                }
+            })?;
         Ok(Value::Null)
     }
 

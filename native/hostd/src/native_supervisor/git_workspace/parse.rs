@@ -565,26 +565,6 @@ pub(super) fn is_non_repo_error(location: &ProjectLocation, err: &GitCommandErro
     false
 }
 
-pub(super) fn redact_fetch_problem_message(raw: &str) -> String {
-    let mut cleaned = String::with_capacity(raw.len().min(1000));
-    for token in raw.split_whitespace() {
-        if !cleaned.is_empty() {
-            cleaned.push(' ');
-        }
-        if let Ok(mut parsed) = url::Url::parse(token)
-            && !parsed.username().is_empty()
-        {
-            let _ = parsed.set_username("redacted");
-            let _ = parsed.set_password(None);
-            cleaned.push_str(parsed.as_str());
-            continue;
-        }
-        cleaned.push_str(token);
-    }
-    cleaned.truncate(cleaned.floor_char_boundary(1000));
-    cleaned
-}
-
 pub(super) fn now_iso_utc() -> String {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
