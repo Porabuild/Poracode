@@ -838,6 +838,10 @@ msgstr "{targetLabel} üzerindeki {projectName} bir Git deposu değil, bu nedenl
 msgid "{projectName} Settings"
 msgstr "{projectName} Ayarları"
 
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "{promptCount, plural, one {Attach # prompt to composer} other {Attach # prompts to composer}}"
+msgstr "{promptCount, plural, one {# istemi yazım alanına iliştir} other {# istemi yazım alanına iliştir}}"
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{prompts, plural, one {# prompt} other {# prompts}} this week"
 msgstr "Bu hafta {prompts, plural, one {# istem} other {# istem}}"
@@ -2528,7 +2532,7 @@ msgstr "Ekle"
 msgid "Attach side chat"
 msgstr "Yan sohbeti yerleştir"
 
-#: src/renderer/components/composer/ImageLightboxActions.tsx
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
 msgid "Attach to composer"
 msgstr "Yazım alanına iliştir"
 
@@ -2537,6 +2541,7 @@ msgid "Attach to thread"
 msgstr "İleti dizisine ekle"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
 msgid "Attached browser selection."
 msgstr "Ekli tarayıcı seçimi."
 
@@ -6343,6 +6348,10 @@ msgstr "Dosyayı sil"
 msgid "Delete memory?"
 msgstr "Anı silinsin mi?"
 
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Delete prompt"
+msgstr "İstemi sil"
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Delete run"
 msgstr "Çalıştırmayı sil"
@@ -6453,6 +6462,10 @@ msgstr "Bu heartbeat'i tamamlayan sonucu açıklayın."
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "Describe what the agent should do"
 msgstr "Ajanın ne yapması gerektiğini açıklayın"
+
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Describe what to do here"
+msgstr "Burada ne yapılacağını açıklayın"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
@@ -6811,6 +6824,14 @@ msgstr "{0} öğesini sil"
 msgid "Discard changes"
 msgstr "Değişiklikleri at"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Discard drawing"
+msgstr "Çizimi sil"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Discard drawing?"
+msgstr "Çizim silinsin mi?"
+
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 msgid "Discard experiment"
@@ -6980,6 +7001,7 @@ msgid "done"
 msgstr "bitti"
 
 #. Notification status: thread is done
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
@@ -7122,6 +7144,11 @@ msgstr "Yeniden sıralamak için sürükleyin; düzenlemek için çift tıklayı
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 msgid "Draggable model"
 msgstr "Sürüklenebilir model"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
+msgid "Draw on page"
+msgstr "Sayfada çiz"
 
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "Drawing tools"
@@ -7298,6 +7325,11 @@ msgstr "Parolayı düzenle"
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "Edit profile"
 msgstr "Profili düzenle"
+
+#. placeholder {0}: index + 1
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Edit prompt {0}"
+msgstr "{0}. istemi düzenle"
 
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
@@ -10345,6 +10377,10 @@ msgstr "Şubeyi Koru"
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Keep current choice"
 msgstr "Geçerli seçimi koru"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Keep drawing"
+msgstr "Çizmeye devam et"
 
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Keep me on track"
@@ -15362,11 +15398,16 @@ msgstr "Bu profil, kendi veri köküne taşınıyor…"
 msgid "prompt"
 msgstr "istem"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Prompt"
 msgstr "İstem"
+
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Prompt {draftNumber}"
+msgstr "İstem {draftNumber}"
 
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Prompt cache hit"
@@ -18299,6 +18340,7 @@ msgstr "{total} içinden {sent} gönderiliyor…"
 msgid "Sends memory snapshots to Sentry that may contain sensitive data."
 msgstr "Hassas veriler içerebilecek bellek anlık görüntülerini Sentry'ye gönderir."
 
+#: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Sent selection to terminal."
 msgstr "Seçim terminale gönderildi."
@@ -19633,6 +19675,10 @@ msgstr "{label} görevini durdur"
 msgid "Stop and move"
 msgstr "Durdur ve taşı"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Stop drawing"
+msgstr "Çizimi bitir"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Stop forwarding"
 msgstr "Yönlendirmeyi durdur"
@@ -20216,6 +20262,7 @@ msgstr "Terminal girişi"
 msgid "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
 msgstr "Terminal girişi başarısız oldu. Girdinin bir kısmı kabuğa ulaşmamış olabilir. Yazmaya devam etmeden önce terminali yeniden açın."
 
+#: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Terminal not ready — added selection to composer."
 msgstr "Terminal hazır değil — seçim Composer'a eklendi."
@@ -22130,6 +22177,10 @@ msgstr "{0} kimlik doğrulaması yapılamıyor."
 msgid "Unable to authenticate {agentLabel}."
 msgstr "{agentLabel} kimlik doğrulaması yapılamıyor."
 
+#: src/renderer/actions/browserCanvasActions.ts
+msgid "Unable to capture this page."
+msgstr "Bu sayfanın görüntüsü alınamadı."
+
 #. placeholder {0}: friendlyError(error)
 #: src/renderer/actions/experimentDecisionActions.ts
 msgid "Unable to compare candidates: {0}"
@@ -23698,6 +23749,10 @@ msgstr "Bu sunucunun sağladıkları"
 #: src/renderer/components/common/FeedbackDialog.tsx
 msgid "What would you like to see?"
 msgstr "Ne görmek istersiniz?"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "What you drew on this page will be lost."
+msgstr "Bu sayfaya çizdikleriniz kaybolacak."
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx

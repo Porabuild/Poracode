@@ -130,6 +130,13 @@ export function ComputerUseChip(props: {
 const ATTACHMENT_THUMB_CSS_PX = 32;
 
 /**
+ * A canvas area's thumb shows the area from its left edge. The default thumbnail
+ * keeps only the center, so scale the whole area instead, with enough pixels
+ * left for a wide one that is cropped to the thumb's width.
+ */
+const AREA_THUMB_OPTIONS = { fit: "contain", resolutionScale: 4 } as const;
+
+/**
  * Attachment thumbnail with environment keyed readiness (R3): a host-held path
  * on an environment resolves through its subscription instead of waiting for
  * an unrelated rerender. Direct/ssh (no readiness) keep the sync URL.
@@ -140,7 +147,7 @@ function AttachmentImage(props: {
   readonly readiness?: RemoteImageReadiness | undefined;
   readonly className: string;
   /** Chips and previews paint at different sizes, so they never share a cached thumbnail. */
-  readonly thumbVariant: "chip" | "preview";
+  readonly thumbVariant: "chip" | "area" | "preview";
   readonly alt: string;
 }) {
   const { attachment, imageUrlForPath, readiness, className, thumbVariant, alt } = props;
@@ -183,6 +190,7 @@ function AttachmentImage(props: {
   // thumbnail so there is no large raster left to rescale.
   const { displaySrc, onLoad, onError } = useDownsampledImageSrc(url, ATTACHMENT_THUMB_CSS_PX, {
     cacheVariant: thumbVariant,
+    ...(thumbVariant === "area" ? AREA_THUMB_OPTIONS : {}),
   });
   // The watched node has to stay mounted. Swapping a skeleton for an <img>
   // rebinds the viewport observer; its first report says the new node is off
@@ -224,17 +232,16 @@ function AttachmentChip(props: {
     imageUrlForPath,
     remoteImageReadiness,
   } = props;
-  const isPicked = !!att.selector;
-  const labelText = isPicked ? att.selector! : att.name;
-  const showLabel = isPicked || !att.isImage || !hideImageName;
-  const tooltip = isPicked
-    ? att.sourceUrl
-      ? `${att.selector}\n${att.sourceUrl}`
-      : att.selector
-    : undefined;
-  const labelClass = isPicked
-    ? "poracode-attachment-chip__name poracode-attachment-chip__selector"
-    : "poracode-attachment-chip__name";
+  /** What the user said or picked about this image, shown instead of its name. */
+  const note = att.prompt ?? att.selector;
+  const labelText = note ?? att.name;
+  const showLabel = !!note || !att.isImage || !hideImageName;
+  const tooltip = note ? [note, att.sourceUrl].filter(Boolean).join("\n") : undefined;
+  const labelClass = att.prompt
+    ? "poracode-attachment-chip__name poracode-attachment-chip__prompt"
+    : att.selector
+      ? "poracode-attachment-chip__name poracode-attachment-chip__selector"
+      : "poracode-attachment-chip__name";
 
   const content = (
     <>
@@ -243,8 +250,12 @@ function AttachmentChip(props: {
           attachment={att}
           imageUrlForPath={imageUrlForPath}
           readiness={remoteImageReadiness}
-          className="poracode-attachment-chip__thumb"
-          thumbVariant="chip"
+          className={
+            att.prompt
+              ? "poracode-attachment-chip__thumb poracode-attachment-chip__thumb--area"
+              : "poracode-attachment-chip__thumb"
+          }
+          thumbVariant={att.prompt ? "area" : "chip"}
           alt={att.name}
         />
       ) : (
@@ -384,13 +395,13 @@ export function AttachmentBar(props: {
   const className =
     layout === "inset"
       ? "poracode-attachment-bar poracode-attachment-bar--inset"
-      : "poracode-attachment-bar";
+      : "poracode-attachment-bar poracode-attachment-bar--flush";
 
   return (
     <div className={className}>
       {leading}
       {attachments.map((att) =>
-        imagesAsPreview && att.isImage && !att.selector ? (
+        imagesAsPreview && att.isImage && !att.selector && !att.prompt ? (
           <ImagePreview
             key={att.id}
             attachment={att}

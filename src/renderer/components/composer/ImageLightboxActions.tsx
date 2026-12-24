@@ -13,14 +13,14 @@ export function ImageLightboxActions({
   image,
   isDisabled = false,
   readPngBytes,
-  onAttach,
+  attach,
 }: {
   image: LightboxImage;
   isDisabled?: boolean;
   /** Reads the image as PNG when that is cheaper than converting its bytes. */
   readPngBytes?: () => Promise<Uint8Array<ArrayBuffer>>;
-  /** Adds an "attach to composer" action that receives the image as a file. */
-  onAttach?: (file: File) => void;
+  /** Adds an action that hands the image, or parts of it, to a composer. */
+  attach?: { readonly label: string; readonly run: () => Promise<void> };
 }) {
   const { t } = useLingui();
   const actionKey = `image:action:${image.previewSrc ?? image.src}`;
@@ -51,10 +51,11 @@ export function ImageLightboxActions({
         } else {
           toast.danger(t`Unable to copy image.`);
         }
-      } else {
+      } else if (action === "save") {
         const data = image.readBytes ? await image.readBytes() : await fetchImageBytes(image.src);
-        if (action === "save") await readBridge().saveImageFile({ data, suggestedName: fileName });
-        else onAttach?.(new File([data], fileName, { type: mime }));
+        await readBridge().saveImageFile({ data, suggestedName: fileName });
+      } else {
+        await attach?.run();
       }
     } catch {
       toast.danger(
@@ -80,7 +81,7 @@ export function ImageLightboxActions({
     <>
       {button("copy", copied ? t`Copied` : t`Copy image`, copied ? Check : Copy)}
       {button("save", t`Save image`, Download)}
-      {onAttach ? button("attach", t`Attach to composer`, Paperclip) : null}
+      {attach ? button("attach", attach.label, Paperclip) : null}
     </>
   );
 }

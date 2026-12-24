@@ -190,6 +190,8 @@ export const MentionInput = forwardRef<
     commandListId?: string;
     commandActiveDescendant?: string;
     submitOnEnter?: boolean;
+    /** Enter submits an empty editor too: an attachment already carries its own prompt. */
+    submitsEmpty?: boolean;
     /**
      * Called before MentionInput's own key handling (after the mention popover
      * absorbs navigation keys). Ctrl/Cmd+Enter is offered before the popover.
@@ -215,6 +217,7 @@ export const MentionInput = forwardRef<
     commandListId,
     commandActiveDescendant,
     submitOnEnter = true,
+    submitsEmpty = false,
     onInterceptKey,
     voiceInputRef,
   } = props;
@@ -1026,7 +1029,11 @@ export const MentionInput = forwardRef<
       if (!editorRef.current) return;
       const segments = serializeToSegments(editorRef.current);
       // An empty editor can still send while dictation is about to fill it.
-      if (flattenSegments(segments).length > 0 || voiceInputRef?.current?.isDictating?.()) {
+      if (
+        submitsEmpty ||
+        flattenSegments(segments).length > 0 ||
+        voiceInputRef?.current?.isDictating?.()
+      ) {
         onSubmit(segments);
       }
       return;

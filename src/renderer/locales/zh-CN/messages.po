@@ -838,6 +838,10 @@ msgstr "{targetLabel} 上的 {projectName} 不是 Git 仓库，因此无法移�
 msgid "{projectName} Settings"
 msgstr "{projectName}设置"
 
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "{promptCount, plural, one {Attach # prompt to composer} other {Attach # prompts to composer}}"
+msgstr "{promptCount, plural, other {将 # 条提示附加到编写器}}"
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{prompts, plural, one {# prompt} other {# prompts}} this week"
 msgstr "本周 {prompts, plural, other {# 条提示}}"
@@ -2528,7 +2532,7 @@ msgstr "附加"
 msgid "Attach side chat"
 msgstr "停靠侧边聊天"
 
-#: src/renderer/components/composer/ImageLightboxActions.tsx
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
 msgid "Attach to composer"
 msgstr "附加到编写器"
 
@@ -2537,6 +2541,7 @@ msgid "Attach to thread"
 msgstr "连接到线程"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
 msgid "Attached browser selection."
 msgstr "已附加浏览器选区。"
 
@@ -6343,6 +6348,10 @@ msgstr "删除文件"
 msgid "Delete memory?"
 msgstr "删除记忆？"
 
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Delete prompt"
+msgstr "删除提示"
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Delete run"
 msgstr "删除运行"
@@ -6453,6 +6462,10 @@ msgstr "描述完成此心跳所需的结果。"
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "Describe what the agent should do"
 msgstr "描述代理应执行的操作"
+
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Describe what to do here"
+msgstr "描述要在此处执行的操作"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
@@ -6811,6 +6824,14 @@ msgstr "放弃 {0}"
 msgid "Discard changes"
 msgstr "放弃更改"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Discard drawing"
+msgstr "放弃绘图"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Discard drawing?"
+msgstr "放弃绘图？"
+
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 msgid "Discard experiment"
@@ -6980,6 +7001,7 @@ msgid "done"
 msgstr "完成"
 
 #. Notification status: thread is done
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
@@ -7122,6 +7144,11 @@ msgstr "拖动即可重新排序；双击进行编辑"
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 msgid "Draggable model"
 msgstr "可拖动的模型"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
+msgid "Draw on page"
+msgstr "在页面上绘图"
 
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "Drawing tools"
@@ -7298,6 +7325,11 @@ msgstr "编辑密码"
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "Edit profile"
 msgstr "编辑资料"
+
+#. placeholder {0}: index + 1
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Edit prompt {0}"
+msgstr "编辑提示 {0}"
 
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
@@ -10345,6 +10377,10 @@ msgstr "保留分支"
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Keep current choice"
 msgstr "保留当前选择"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Keep drawing"
+msgstr "继续绘图"
 
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Keep me on track"
@@ -15361,11 +15397,16 @@ msgstr "正在将此个人资料迁移到专属数据根目录…"
 msgid "prompt"
 msgstr "条提示"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Prompt"
 msgstr "提示"
+
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Prompt {draftNumber}"
+msgstr "提示 {draftNumber}"
 
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Prompt cache hit"
@@ -18298,6 +18339,7 @@ msgstr "正在发送 {sent} / {total}…"
 msgid "Sends memory snapshots to Sentry that may contain sensitive data."
 msgstr "将可能包含敏感数据的内存快照发送到 Sentry。"
 
+#: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Sent selection to terminal."
 msgstr "将选择发送到终端。"
@@ -19632,6 +19674,10 @@ msgstr "停止 {label}"
 msgid "Stop and move"
 msgstr "停止并移动"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Stop drawing"
+msgstr "停止绘图"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Stop forwarding"
 msgstr "停止转发"
@@ -20215,6 +20261,7 @@ msgstr "终端输入"
 msgid "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
 msgstr "终端输入失败。部分输入可能未到达 shell。请重新打开终端后再继续输入。"
 
+#: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Terminal not ready — added selection to composer."
 msgstr "终端未就绪 — 已将所选内容添加到编辑器。"
@@ -22129,6 +22176,10 @@ msgstr "无法验证{0}。"
 msgid "Unable to authenticate {agentLabel}."
 msgstr "无法验证{agentLabel}。"
 
+#: src/renderer/actions/browserCanvasActions.ts
+msgid "Unable to capture this page."
+msgstr "无法截取此页面。"
+
 #. placeholder {0}: friendlyError(error)
 #: src/renderer/actions/experimentDecisionActions.ts
 msgid "Unable to compare candidates: {0}"
@@ -23697,6 +23748,10 @@ msgstr "此服务器提供的功能"
 #: src/renderer/components/common/FeedbackDialog.tsx
 msgid "What would you like to see?"
 msgstr "您希望看到什么？"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "What you drew on this page will be lost."
+msgstr "您在此页面上绘制的内容将会丢失。"
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx

@@ -10,22 +10,32 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { toast } from "@heroui/react";
+import { plural } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import { fetchImageBytes, decodeImageToCanvas, encodeCanvas } from "@/renderer/utils/imageActions";
 import { imageUrlMetadata } from "@/renderer/utils/imageUrlMetadata";
-import { useCurrentComposerImageTarget } from "./composerImageTargets";
+import { useCurrentComposerImageTarget, type ComposerImage } from "./composerImageTargets";
+import { ImageCanvasAreas, type CanvasMargins } from "./ImageCanvasAreas";
 import { CANVAS_COLORS, ImageCanvasToolbar } from "./ImageCanvasToolbar";
 import {
   addCanvasMark,
+  canvasAreaAt,
+  canvasAreaBounds,
+  redoCanvasChange,
+  removeCanvasArea,
+  saveCanvasArea,
+  undoCanvasChange,
+  type CanvasArea,
+  type CanvasHistory,
+} from "./imageCanvasHistory";
+import {
   CANVAS_TEXT_LINE_HEIGHT,
   CANVAS_TEXT_WEIGHT,
   canvasTextFont,
+  cropCanvas,
   layoutCanvasText,
   paintCanvas,
   paintLiveStroke,
-  redoCanvasMark,
-  undoCanvasMark,
-  type CanvasHistory,
   type CanvasMark,
   type CanvasPoint,
   type CanvasTool,
@@ -35,10 +45,12 @@ import type { LightboxImage } from "./lightboxTypes";
 /** Sizes on screen; dividing by the display scale gives the size in image pixels. */
 const STROKE_WIDTH_PX = 4;
 const TEXT_SIZE_PX = 20;
-/** Shorter drags are slips of the pointer, not arrows or rectangles. */
+/** Shorter drags are slips of the pointer, not arrows, rectangles or prompt boxes. */
 const MIN_DRAG_PX = 4;
 /** Small images are enlarged on screen so there is room to draw on them. */
 const MIN_DISPLAY_EDGE_PX = 480;
+/** Height the two bars cover at the lower edge of a page. Same as in ImageCanvasEditor.css. */
+const PAGE_BARS_PX = 96;
 /** iOS Safari's canvas area limit; larger originals are scaled down to it. */
 const MAX_CANVAS_PIXELS = 16_777_216;
 
@@ -62,6 +74,13 @@ interface LiveStroke {
   mark: CanvasMark;
   /** The pen mark's own point list, appended to in place until the stroke ends. */
   points: CanvasPoint[];
+}
+
+/** A prompt box being dragged out. */
+interface LiveArea {
+  pointerId: number;
+  from: CanvasPoint;
+  to: CanvasPoint;
 }
 
 interface TextDraft {
@@ -103,32 +122,51 @@ function measureText(size: number): (text: string) => number {
   return (text) => ctx.measureText(text).width;
 }
 
+/** Drawing on a page where it is, instead of on an image in the lightbox. */
+interface CanvasPage {
+  /**
+   * Screen size of one picture pixel that puts the still exactly over the page.
+   * Without it the still is fitted above the bars.
+   */
+  readonly scale?: number | undefined;
+  readonly onClose: () => void;
+}
+
 /**
- * Canvas mode of the image lightbox: draw and write over one image, then copy,
- * save or attach the result. The original is never changed. The history lives
- * in the lightbox, so leaving canvas mode and coming back keeps the marks.
+ * Canvas mode of the image lightbox and the browser: draw and write over one
+ * image, then copy, save or attach the result. With prompts written on parts of the image,
+ * attaching sends those parts, each with its prompt, instead of the whole. The
+ * original is never changed. The history lives in the surface around, so
+ * leaving canvas mode and coming back keeps the marks.
  */
 export function ImageCanvasEditor(props: {
   image: LightboxImage;
-  composerId: string | undefined;
+  composerId?: string | undefined;
+  /** Takes the images when no composer on screen can. */
+  awayComposer?: ReturnType<typeof useCurrentComposerImageTarget>;
+  page?: CanvasPage;
   history: CanvasHistory;
   onHistoryChange: (history: CanvasHistory) => void;
   onExit: () => void;
   onAttached: () => void;
 }) {
   const { t } = useLingui();
-  const { image, history, onHistoryChange, onExit, onAttached } = props;
-  const attachToComposer = useCurrentComposerImageTarget(props.composerId);
+  const { image, page, history, onHistoryChange, onExit, onAttached } = props;
+  const attachToComposer = useCurrentComposerImageTarget(props.composerId) ?? props.awayComposer;
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement>(null);
   const strokeRef = useRef<LiveStroke | null>(null);
-  const closedTextRef = useRef(false);
+  const liveAreaRef = useRef<LiveArea | null>(null);
+  const liveAreaBoxRef = useRef<HTMLDivElement>(null);
+  const closedDraftRef = useRef(false);
   const [base, setBase] = useState<CanvasBase | null>(null);
   const [stage, setStage] = useState({ width: 0, height: 0 });
   const [tool, setTool] = useState<CanvasTool>("pen");
   const [color, setColor] = useState<string>(CANVAS_COLORS[0].value);
+  // At most one of the two is open: starting either finishes the other.
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null);
+  const [areaDraft, setAreaDraft] = useState<CanvasArea | null>(null);
 
   const failToOpen = useEffectEvent(() => {
     toast.danger(t`Unable to open this image in canvas mode.`);
@@ -189,24 +227,42 @@ export function ImageCanvasEditor(props: {
   }, [base, history.marks]);
 
   const size = base ? { width: base.canvas.width, height: base.canvas.height } : null;
-  const scale = size
-    ? Math.min(
-        stage.width / size.width,
-        stage.height / size.height,
-        Math.max(1, MIN_DISPLAY_EDGE_PX / Math.max(size.width, size.height)),
-      ) || 1
-    : 1;
+  const widthFit = size ? stage.width / size.width : 1;
+  const heightFit = size ? stage.height / size.height : 1;
+  const largest = !size
+    ? 1
+    : page
+      ? // A page keeps its size and scrolls, unless there is room for more.
+        Math.max(page.scale ?? 0, heightFit)
+      : Math.min(heightFit, Math.max(1, MIN_DISPLAY_EDGE_PX / Math.max(size.width, size.height)));
+  const scale = Math.min(widthFit, largest) || 1;
+  const sheet = { width: (size?.width ?? 0) * scale, height: (size?.height ?? 0) * scale };
+  const marginY = (stage.height - sheet.height) / 2;
+  const margins: CanvasMargins = {
+    x: (stage.width - sheet.width) / 2,
+    ...(page?.scale === undefined
+      ? { above: marginY, below: marginY }
+      : { above: 0, below: Math.max(0, 2 * marginY - PAGE_BARS_PX) }),
+  };
   // Never finer than the picture itself, so a stroke looks the same once it is finished.
   const liveScale = Math.min(1, scale * window.devicePixelRatio);
 
-  /** Turns the open text field into a mark. Returns the marks including it. */
-  function commitText(): readonly CanvasMark[] {
-    if (!textDraft) return history.marks;
-    setTextDraft(null);
-    if (textDraft.text.trim() === "") return history.marks;
-    const next = addCanvasMark(history, { kind: "text", color, ...textDraft });
-    onHistoryChange(next);
-    return next.marks;
+  /** Finishes the text or prompt being typed. Returns the history including it. */
+  function commitDraft(): CanvasHistory {
+    let next = history;
+    if (textDraft) {
+      setTextDraft(null);
+      if (textDraft.text.trim() !== "")
+        next = addCanvasMark(history, { kind: "text", color, ...textDraft });
+    }
+    if (areaDraft) {
+      setAreaDraft(null);
+      const prompt = areaDraft.prompt.trim();
+      // A box is only worth keeping with a prompt; an emptied one keeps its last.
+      if (prompt !== "") next = saveCanvasArea(history, { ...areaDraft, prompt });
+    }
+    if (next !== history) onHistoryChange(next);
+    return next;
   }
 
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -215,12 +271,22 @@ export function ImageCanvasEditor(props: {
       return;
     }
     if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+    // Beside a page, a composer or terminal keeps its own undo.
+    if (
+      event.target instanceof Element &&
+      event.target !== document.body &&
+      !event.target.contains(stageRef.current) &&
+      !stageRef.current?.parentElement?.contains(event.target) &&
+      !event.target.closest(TEXT_EDITING_SELECTOR)
+    ) {
+      return;
+    }
     const key = event.key.toLowerCase();
     if (key !== "z" && key !== "y") return;
     event.preventDefault();
-    if (strokeRef.current) return;
+    if (strokeRef.current || liveAreaRef.current) return;
     onHistoryChange(
-      key === "y" || event.shiftKey ? redoCanvasMark(history) : undoCanvasMark(history),
+      key === "y" || event.shiftKey ? redoCanvasChange(history) : undoCanvasChange(history),
     );
   });
   useEffect(() => {
@@ -242,15 +308,23 @@ export function ImageCanvasEditor(props: {
 
   function onPointerDown(event: ReactPointerEvent<HTMLCanvasElement>) {
     if (!event.isPrimary || event.button !== 0) return;
-    // A press outside the open text field finishes it and does nothing else.
-    closedTextRef.current = textDraft !== null;
-    if (textDraft) {
-      commitText();
+    // Beside a page, focus may be in the composer; its keys are for the canvas now.
+    const surface = stageRef.current?.parentElement;
+    if (page && !surface?.contains(document.activeElement)) surface?.focus({ preventScroll: true });
+    // A press outside the open field finishes it and does nothing else.
+    closedDraftRef.current = textDraft !== null || areaDraft !== null;
+    if (closedDraftRef.current) {
+      commitDraft();
       return;
     }
     if (tool === "text") return;
     const points = imagePoints(event.currentTarget, [event]);
     const point = points[0]!;
+    if (tool === "prompt") {
+      event.currentTarget.setPointerCapture(event.pointerId);
+      liveAreaRef.current = { pointerId: event.pointerId, from: point, to: point };
+      return;
+    }
     const width = STROKE_WIDTH_PX / scale;
     const mark: CanvasMark =
       tool === "pen"
@@ -261,7 +335,42 @@ export function ImageCanvasEditor(props: {
     paintLive(mark);
   }
 
+  /** Moves the box's element directly: a drag renders nothing. */
+  function showLiveArea(area: LiveArea | null) {
+    const box = liveAreaBoxRef.current;
+    if (!box) return;
+    const bounds = area && size ? canvasAreaBounds(area.from, area.to, size) : null;
+    box.style.display = bounds ? "block" : "none";
+    if (!bounds) return;
+    box.style.left = `${bounds.x * scale}px`;
+    box.style.top = `${bounds.y * scale}px`;
+    box.style.width = `${bounds.width * scale}px`;
+    box.style.height = `${bounds.height * scale}px`;
+  }
+
+  function endLiveArea(event: ReactPointerEvent<HTMLCanvasElement>, keep: boolean) {
+    const area = liveAreaRef.current;
+    if (!area || area.pointerId !== event.pointerId) return;
+    liveAreaRef.current = null;
+    showLiveArea(null);
+    if (!keep || !size) return;
+    const { from, to } = area;
+    if (Math.hypot(to.x - from.x, to.y - from.y) * scale < MIN_DRAG_PX) {
+      const pressed = canvasAreaAt(history.areas, from);
+      if (pressed) setAreaDraft(pressed);
+      return;
+    }
+    const bounds = canvasAreaBounds(from, to, size);
+    if (bounds) setAreaDraft({ id: crypto.randomUUID(), ...bounds, prompt: "" });
+  }
+
   function onPointerMove(event: ReactPointerEvent<HTMLCanvasElement>) {
+    const area = liveAreaRef.current;
+    if (area?.pointerId === event.pointerId) {
+      area.to = imagePoints(event.currentTarget, [event])[0]!;
+      showLiveArea(area);
+      return;
+    }
     const stroke = strokeRef.current;
     if (!stroke || stroke.pointerId !== event.pointerId) return;
     const { mark } = stroke;
@@ -276,6 +385,7 @@ export function ImageCanvasEditor(props: {
   }
 
   function endStroke(event: ReactPointerEvent<HTMLCanvasElement>, keep: boolean) {
+    endLiveArea(event, keep);
     const stroke = strokeRef.current;
     if (!stroke || stroke.pointerId !== event.pointerId) return;
     strokeRef.current = null;
@@ -288,7 +398,7 @@ export function ImageCanvasEditor(props: {
   }
 
   function onClick(event: ReactMouseEvent<HTMLCanvasElement>) {
-    if (tool !== "text" || closedTextRef.current) return;
+    if (tool !== "text" || closedDraftRef.current) return;
     const point = imagePoints(event.currentTarget, [event])[0]!;
     const textSize = TEXT_SIZE_PX / scale;
     // Center the first line on the pointer.
@@ -300,7 +410,7 @@ export function ImageCanvasEditor(props: {
   function onTextBlur(event: ReactFocusEvent) {
     const next = event.relatedTarget;
     if (next instanceof Element && next.closest(TEXT_EDITING_SELECTOR)) return;
-    commitText();
+    commitDraft();
   }
 
   function onTextKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
@@ -311,24 +421,58 @@ export function ImageCanvasEditor(props: {
     }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      commitText();
+      commitDraft();
     } else if (event.key === "Escape") {
-      // Drops the text only; the lightbox handles Escape at the window.
+      // Drops the text only; the surface around handles Escape at the window.
       event.stopPropagation();
       setTextDraft(null);
     }
   }
 
-  async function readEditedBytes(mime: CanvasBase["mime"]) {
+  /** The picture with everything on it, and the prompts written for its parts. */
+  function finishPicture() {
     const canvas = canvasRef.current;
     if (!base || !canvas) throw new Error("The image is still loading");
-    const marks = commitText();
+    const { marks, areas } = commitDraft();
     // Text committed just now is not on screen until React renders.
     if (marks !== history.marks) paintCanvas(canvas, base.canvas, marks);
-    return encodeCanvas(canvas, mime);
+    return { canvas, areas };
+  }
+
+  async function readEditedBytes(mime: CanvasBase["mime"]) {
+    return encodeCanvas(finishPicture().canvas, mime);
+  }
+
+  async function attach(send: (images: readonly ComposerImage[]) => void) {
+    const { canvas, areas } = finishPicture();
+    const toFile = async (picture: HTMLCanvasElement) =>
+      new File([await encodeCanvas(picture, outputMime)], outputName, { type: outputMime });
+    const images: ComposerImage[] = [];
+    for (const { prompt, ...bounds } of areas) {
+      const crop = cropCanvas(canvas, bounds);
+      try {
+        images.push({
+          file: await toFile(crop),
+          prompt,
+          ...(image.sourceUrl ? { sourceUrl: image.sourceUrl } : {}),
+        });
+      } finally {
+        releaseCanvas(crop);
+      }
+    }
+    if (images.length === 0) images.push({ file: await toFile(canvas) });
+    // Canvas mode was left while the picture was being encoded.
+    if (!stageRef.current) return;
+    onAttached();
+    send(images);
   }
 
   const outputMime = base?.mime ?? "image/png";
+  const outputName = editedImageFileName(image, outputMime);
+  // The prompt being typed is attached too, so it counts already.
+  const isNewPrompt =
+    !!areaDraft?.prompt.trim() && history.areas.every((area) => area.id !== areaDraft.id);
+  const promptCount = history.areas.length + (isNewPrompt ? 1 : 0);
   const textLayout =
     textDraft && size
       ? layoutCanvasText(
@@ -342,12 +486,13 @@ export function ImageCanvasEditor(props: {
 
   return (
     <>
-      <div ref={stageRef} className="poracode-image-canvas__stage">
+      <div
+        ref={stageRef}
+        className="poracode-image-canvas__stage"
+        data-loaded={size !== null || undefined}
+      >
         {size ? (
-          <div
-            className="poracode-image-canvas__sheet"
-            style={{ width: size.width * scale, height: size.height * scale }}
-          >
+          <div className="poracode-image-canvas__sheet" style={sheet}>
             <canvas
               ref={canvasRef}
               className="poracode-image-canvas__surface"
@@ -370,6 +515,31 @@ export function ImageCanvasEditor(props: {
               width={Math.ceil(size.width * liveScale)}
               height={Math.ceil(size.height * liveScale)}
               aria-hidden
+            />
+            <div
+              ref={liveAreaBoxRef}
+              className="poracode-image-canvas__area"
+              style={{ display: "none" }}
+              aria-hidden
+            />
+            <ImageCanvasAreas
+              areas={history.areas}
+              draft={areaDraft}
+              sheet={sheet}
+              margins={margins}
+              scale={scale}
+              isPrompting={tool === "prompt"}
+              onEdit={(area) => {
+                commitDraft();
+                setAreaDraft(area);
+              }}
+              onDraftChange={setAreaDraft}
+              onDone={commitDraft}
+              onCancel={() => setAreaDraft(null)}
+              onDelete={(area) => {
+                setAreaDraft(null);
+                onHistoryChange(removeCanvasArea(history, area.id));
+              }}
             />
             {textDraft && textLayout ? (
               <textarea
@@ -411,26 +581,31 @@ export function ImageCanvasEditor(props: {
           event.stopPropagation();
           setTextDraft(null);
         }}
-        canUndo={history.marks.length > 0}
-        canRedo={history.undone.length > 0}
-        onUndo={() => onHistoryChange(undoCanvasMark(history))}
-        onRedo={() => onHistoryChange(redoCanvasMark(history))}
+        canUndo={history.past.length > 0}
+        canRedo={history.future.length > 0}
+        onUndo={() => onHistoryChange(undoCanvasChange(history))}
+        onRedo={() => onHistoryChange(redoCanvasChange(history))}
         isLoading={!base}
         output={{
           src: image.src,
           alt: image.alt ?? "",
-          fileName: editedImageFileName(image, outputMime),
+          fileName: outputName,
           mime: outputMime,
           readBytes: () => readEditedBytes(outputMime),
         }}
         readOutputPng={() => readEditedBytes("image/png")}
+        {...(page ? { onClose: page.onClose } : {})}
         {...(attachToComposer
           ? {
-              onAttach: (file: File) => {
-                // Canvas mode was left while the picture was being encoded.
-                if (!stageRef.current) return;
-                onAttached();
-                attachToComposer(file);
+              attach: {
+                label:
+                  promptCount > 0
+                    ? t`${plural(promptCount, {
+                        one: "Attach # prompt to composer",
+                        other: "Attach # prompts to composer",
+                      })}`
+                    : t`Attach to composer`,
+                run: () => attach(attachToComposer),
               },
             }
           : {})}

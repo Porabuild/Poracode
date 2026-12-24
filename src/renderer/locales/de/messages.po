@@ -838,6 +838,10 @@ msgstr "{projectName} auf {targetLabel} ist kein Git-Repository, daher kann der 
 msgid "{projectName} Settings"
 msgstr "{projectName}-Einstellungen"
 
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "{promptCount, plural, one {Attach # prompt to composer} other {Attach # prompts to composer}}"
+msgstr "{promptCount, plural, one {# Prompt an Composer anhängen} other {# Prompts an Composer anhängen}}"
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{prompts, plural, one {# prompt} other {# prompts}} this week"
 msgstr "{prompts, plural, one {# Prompt} other {# Prompts}} diese Woche"
@@ -2528,7 +2532,7 @@ msgstr "Anhängen"
 msgid "Attach side chat"
 msgstr "Nebenchat andocken"
 
-#: src/renderer/components/composer/ImageLightboxActions.tsx
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
 msgid "Attach to composer"
 msgstr "An Composer anhängen"
 
@@ -2537,6 +2541,7 @@ msgid "Attach to thread"
 msgstr "An Thread anhängen"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
 msgid "Attached browser selection."
 msgstr "Browserauswahl angehängt."
 
@@ -6343,6 +6348,10 @@ msgstr "Datei löschen"
 msgid "Delete memory?"
 msgstr "Erinnerung löschen?"
 
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Delete prompt"
+msgstr "Prompt löschen"
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Delete run"
 msgstr "Ausführung löschen"
@@ -6453,6 +6462,10 @@ msgstr "Beschreiben Sie das Ergebnis, mit dem dieser Heartbeat abgeschlossen wir
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "Describe what the agent should do"
 msgstr "Beschreibe, was der Agent tun soll"
+
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Describe what to do here"
+msgstr "Beschreibe, was hier geschehen soll"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
@@ -6811,6 +6824,14 @@ msgstr "{0} verwerfen"
 msgid "Discard changes"
 msgstr "Änderungen verwerfen"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Discard drawing"
+msgstr "Zeichnung verwerfen"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Discard drawing?"
+msgstr "Zeichnung verwerfen?"
+
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 msgid "Discard experiment"
@@ -6980,6 +7001,7 @@ msgid "done"
 msgstr "erledigt"
 
 #. Notification status: thread is done
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
@@ -7122,6 +7144,11 @@ msgstr "Zum Neuanordnen ziehen; Doppelklicken Sie zum Bearbeiten"
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 msgid "Draggable model"
 msgstr "Verschiebbares Modell"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
+msgid "Draw on page"
+msgstr "Auf Seite zeichnen"
 
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "Drawing tools"
@@ -7298,6 +7325,11 @@ msgstr "Passwort bearbeiten"
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "Edit profile"
 msgstr "Profil bearbeiten"
+
+#. placeholder {0}: index + 1
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Edit prompt {0}"
+msgstr "Prompt {0} bearbeiten"
 
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
@@ -10345,6 +10377,10 @@ msgstr "Zweig behalten"
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Keep current choice"
 msgstr "Aktuelle Auswahl beibehalten"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Keep drawing"
+msgstr "Weiter zeichnen"
 
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Keep me on track"
@@ -15362,11 +15398,16 @@ msgstr "Dieses Profil wird in das eigene Datenverzeichnis übernommen…"
 msgid "prompt"
 msgstr "Prompt"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Prompt"
 msgstr "Prompt"
+
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Prompt {draftNumber}"
+msgstr "Prompt {draftNumber}"
 
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Prompt cache hit"
@@ -18299,6 +18340,7 @@ msgstr "{sent} von {total} werden gesendet…"
 msgid "Sends memory snapshots to Sentry that may contain sensitive data."
 msgstr "Sendet Speicherabbilder an Sentry, die sensible Daten enthalten können."
 
+#: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Sent selection to terminal."
 msgstr "Auswahl an Terminal gesendet."
@@ -19633,6 +19675,10 @@ msgstr "{label} stoppen"
 msgid "Stop and move"
 msgstr "Stoppen und verschieben"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Stop drawing"
+msgstr "Zeichnen beenden"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Stop forwarding"
 msgstr "Weiterleitung stoppen"
@@ -20216,6 +20262,7 @@ msgstr "Terminaleingabe"
 msgid "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
 msgstr "Terminaleingabe fehlgeschlagen. Einige Eingaben haben die Shell möglicherweise nicht erreicht. Öffne das Terminal erneut, bevor du weitertippst."
 
+#: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Terminal not ready — added selection to composer."
 msgstr "Terminal nicht bereit – Auswahl zum Composer hinzugefügt."
@@ -22130,6 +22177,10 @@ msgstr "{0} konnte nicht authentifiziert werden."
 msgid "Unable to authenticate {agentLabel}."
 msgstr "{agentLabel} konnte nicht authentifiziert werden."
 
+#: src/renderer/actions/browserCanvasActions.ts
+msgid "Unable to capture this page."
+msgstr "Diese Seite konnte nicht aufgenommen werden."
+
 #. placeholder {0}: friendlyError(error)
 #: src/renderer/actions/experimentDecisionActions.ts
 msgid "Unable to compare candidates: {0}"
@@ -23698,6 +23749,10 @@ msgstr "Was dieser Server bereitstellt"
 #: src/renderer/components/common/FeedbackDialog.tsx
 msgid "What would you like to see?"
 msgstr "Was würdest du dir wünschen?"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "What you drew on this page will be lost."
+msgstr "Was du auf dieser Seite gezeichnet hast, geht verloren."
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx

@@ -429,7 +429,7 @@ describe("draft live voice ownership", () => {
     renderComposer();
     const { result, unmount } = renderHook(() => useCurrentComposerImageTarget(undefined));
     const file = new File([new Uint8Array([1])], "mockup-edited.png", { type: "image/png" });
-    act(() => result.current?.(file));
+    act(() => result.current?.([{ file }]));
     expect(await screen.findByRole("button", { name: "Remove Image 1.png" })).toBeVisible();
     unmount();
 

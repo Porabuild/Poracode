@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Brush, ChevronLeft, ChevronRight, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { ImageCanvasEditor } from "./ImageCanvasEditor";
-import { EMPTY_CANVAS_HISTORY, type CanvasHistory } from "./imageCanvasMarks";
+import { EMPTY_CANVAS_HISTORY, type CanvasHistory } from "./imageCanvasHistory";
 import { ImageLightboxActions } from "./ImageLightboxActions";
 import { lightboxBarClass, LightboxBarButton, LightboxBarDivider } from "./ImageLightboxChrome";
 import { floatingGlassSurfaceClass } from "@/renderer/components/layout/floatingGlass";

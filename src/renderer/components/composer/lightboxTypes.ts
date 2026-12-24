@@ -21,6 +21,8 @@ export interface LightboxImage {
   /** Original download name and MIME type, retained when the display URL is opaque. */
   fileName?: string;
   mime?: string;
+  /** Page this picture was captured from; it goes along with prompts written on it. */
+  sourceUrl?: string;
   /** Local or remote workspace path for requesting video playback grants. */
   videoPath?: string;
   /** Project location used to request video media grants. */

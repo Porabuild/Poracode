@@ -1,13 +1,20 @@
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "@/renderer/state/appStore";
-import { useComposerImageTarget, useCurrentComposerImageTarget } from "./composerImageTargets";
+import {
+  useComposerImageTarget,
+  useCurrentComposerImageTarget,
+  useReturningComposerImageTarget,
+  type ComposerImage,
+} from "./composerImageTargets";
 
-const file = new File([new Uint8Array([1])], "edited.png", { type: "image/png" });
+const images = [
+  { file: new File([new Uint8Array([1])], "edited.png", { type: "image/png" }), prompt: "Fix" },
+];
 const initialView = useAppStore.getState().view;
 
 function mountComposer(id: string, enabled = true) {
-  const onAttach = vi.fn<(file: File) => void>();
+  const onAttach = vi.fn<(images: readonly ComposerImage[]) => void>();
   const hook = renderHook(
     (props: { enabled: boolean }) => useComposerImageTarget(id, props.enabled, onAttach),
     { initialProps: { enabled } },
@@ -23,8 +30,8 @@ describe("composer image targets", () => {
   it("uses the opener's composer, never another one while that is busy", () => {
     const opener = mountComposer("a");
     const other = mountComposer("b");
-    currentTarget("a")?.(file);
-    expect(opener.onAttach).toHaveBeenCalledWith(file);
+    currentTarget("a")?.(images);
+    expect(opener.onAttach).toHaveBeenCalledWith(images);
     expect(other.onAttach).not.toHaveBeenCalled();
     opener.rerender({ enabled: false });
     expect(currentTarget("a")).toBeUndefined();
@@ -36,7 +43,7 @@ describe("composer image targets", () => {
     mountComposer("b");
     expect(currentTarget()).toBeUndefined();
     useAppStore.setState({ view: { kind: "draft", projectId: "project-1" } as never });
-    currentTarget()?.(file);
+    currentTarget()?.(images);
     expect(draft.onAttach).toHaveBeenCalledOnce();
   });
 
@@ -44,7 +51,23 @@ describe("composer image targets", () => {
     const old = mountComposer("a");
     const replacement = mountComposer("a");
     old.unmount();
-    currentTarget("a")?.(file);
+    currentTarget("a")?.(images);
     expect(replacement.onAttach).toHaveBeenCalledOnce();
+  });
+
+  it("holds images for a composer that is off screen until it is back and free", () => {
+    const returning = () => renderHook(() => useReturningComposerImageTarget()).result.current;
+    expect(returning()).toBeUndefined();
+    useAppStore.setState({ view: { kind: "draft", projectId: "project-1" } as never });
+    returning()?.(images);
+    returning()?.(images);
+    const busy = mountComposer("draft:project-1", false);
+    const other = mountComposer("b");
+    expect(busy.onAttach).not.toHaveBeenCalled();
+    busy.rerender({ enabled: true });
+    expect(busy.onAttach).toHaveBeenCalledExactlyOnceWith([...images, ...images]);
+    expect(other.onAttach).not.toHaveBeenCalled();
+    busy.unmount();
+    expect(mountComposer("draft:project-1").onAttach).not.toHaveBeenCalled();
   });
 });

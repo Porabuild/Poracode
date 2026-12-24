@@ -6999,6 +6999,11 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   padding-right: 0.85rem;
 }
 
+/* The container around it already sets the spacing. */
+.poracode-attachment-bar--flush {
+  padding-top: 0;
+}
+
 .poracode-attachment-chip {
   position: relative;
   display: inline-flex;
@@ -7036,6 +7041,14 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   flex-shrink: 0;
 }
 
+/* A wide canvas area starts at its left edge: its middle is often blank. */
+.poracode-attachment-chip__thumb--area {
+  width: auto;
+  min-width: 1.6em;
+  max-width: 3.6em;
+  object-position: left center;
+}
+
 .poracode-attachment-chip__icon {
   width: 1.1em;
   height: 1.1em;
@@ -7054,6 +7067,11 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   font-size: 0.85em;
   color: color-mix(in oklab, var(--accent) 65%, var(--foreground));
   max-width: 22rem;
+}
+
+/* A canvas area shows its prompt, which needs more room than a file name. */
+.poracode-attachment-chip:has(> .poracode-attachment-chip__prompt) {
+  max-width: min(20rem, 100%);
 }
 
 .poracode-attachment-chip__delete {

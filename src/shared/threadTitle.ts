@@ -1,3 +1,4 @@
+import { stripCanvasAreaHeaders } from "./canvasAreaPrompt";
 import type { PromptSegment, ThreadTitleCommand } from "./contracts";
 import { inlinePromptSegmentText } from "./promptContent";
 
@@ -6,19 +7,20 @@ import { inlinePromptSegmentText } from "./promptContent";
  * title (`@path` for file mentions, raw text otherwise; attachments dropped).
  * Falls back to the raw prompt when there are no segments or they collapse to
  * nothing. Process-agnostic so the desktop renderer and the remote server
- * derive identical titles for the same start.
+ * derive identical titles for the same start. Canvas areas keep only what the
+ * user wrote; the host needs no copy of that step because the one client that
+ * makes them always sends its title.
  */
 export function titlePromptFromSegments(
   prompt: string,
   segments: readonly PromptSegment[] | undefined,
 ): string {
-  return segments
-    ? segments
-        .filter((segment) => segment.kind !== "attachment")
-        .map(inlinePromptSegmentText)
-        .join("")
-        .trim() || prompt
-    : prompt;
+  if (!segments) return prompt;
+  const text = segments
+    .filter((segment) => segment.kind !== "attachment")
+    .map(inlinePromptSegmentText)
+    .join("");
+  return stripCanvasAreaHeaders(text).trim() || prompt;
 }
 
 /** Normalize whitespace and clamp a prompt to a single-line thread title. */

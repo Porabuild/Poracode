@@ -1,9 +1,11 @@
 import { toast } from "@heroui/react";
+import { useState } from "react";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
-import { useComposerImageTarget } from "./composerImageTargets";
-import { editedImageFileName } from "./ImageCanvasEditor";
+import { useComposerImageTarget, type ComposerImage } from "./composerImageTargets";
+import { editedImageFileName, ImageCanvasEditor } from "./ImageCanvasEditor";
+import { EMPTY_CANVAS_HISTORY, type CanvasHistory } from "./imageCanvasHistory";
 import { ImageLightboxView } from "./ImageLightbox";
 
 const PNG = [0x89, 0x50, 0x4e, 0x47];
@@ -33,7 +35,7 @@ class TestPointerEvent extends MouseEvent {
 const ctx = {
   clearRect: vi.fn<() => void>(),
   setTransform: vi.fn<() => void>(),
-  drawImage: vi.fn<() => void>(),
+  drawImage: vi.fn<(...args: unknown[]) => void>(),
   beginPath: vi.fn<() => void>(),
   moveTo: vi.fn<(x: number, y: number) => void>(),
   lineTo: vi.fn<(x: number, y: number) => void>(),
@@ -104,7 +106,7 @@ afterEach(() => {
   encodedMime = undefined;
 });
 
-function ComposerStub(props: { id: string; onAttach: (file: File) => void }) {
+function ComposerStub(props: { id: string; onAttach: (images: readonly ComposerImage[]) => void }) {
   useComposerImageTarget(props.id, true, props.onAttach);
   return null;
 }
@@ -142,6 +144,15 @@ function drag(canvas: HTMLElement, from: [number, number], to: [number, number])
 }
 
 const button = (name: string) => screen.getByRole("button", { name });
+
+function writePrompt(canvas: HTMLElement, from: [number, number], to: [number, number]) {
+  drag(canvas, from, to);
+  return (value: string) => {
+    const prompt = screen.getByRole("textbox");
+    fireEvent.change(prompt, { target: { value } });
+    fireEvent.keyDown(prompt, { key: "Enter" });
+  };
+}
 
 describe("image canvas mode", () => {
   it("draws in image pixels and copies the drawing", async () => {
@@ -224,7 +235,9 @@ describe("image canvas mode", () => {
 
   it("moves focus into the tools and back to the dialog", async () => {
     await openCanvas();
-    expect(button("Pen")).toHaveFocus();
+    // The click has no pointer events, so React Aria treats it as a screen reader's and
+    // moves focus a frame later.
+    await waitFor(() => expect(button("Pen")).toHaveFocus());
     fireEvent.click(button("Back to preview"));
     expect(button("Close preview")).toHaveFocus();
   });
@@ -329,7 +342,7 @@ describe("image canvas mode", () => {
   });
 
   it("drops an attach when canvas mode is left before the picture is encoded", async () => {
-    const attached = vi.fn<(file: File) => void>();
+    const attached = vi.fn<(images: readonly ComposerImage[]) => void>();
     const { onClose } = await openCanvas({
       composers: <ComposerStub id="thread-a" onAttach={attached} />,
     });
@@ -354,8 +367,8 @@ describe("image canvas mode", () => {
   });
 
   it("attaches the edited copy to the opener's composer and closes", async () => {
-    const attached = vi.fn<(file: File) => void>();
-    const other = vi.fn<(file: File) => void>();
+    const attached = vi.fn<(images: readonly ComposerImage[]) => void>();
+    const other = vi.fn<(images: readonly ComposerImage[]) => void>();
     const { canvas, onClose } = await openCanvas({
       bytes: JPEG,
       composers: (
@@ -368,7 +381,8 @@ describe("image canvas mode", () => {
     drag(canvas, [10, 10], [40, 40]);
     await act(async () => fireEvent.click(button("Attach to composer")));
     await waitFor(() => expect(attached).toHaveBeenCalledOnce());
-    const file = attached.mock.calls[0]![0];
+    const [{ file, prompt }] = attached.mock.calls[0]![0] as [ComposerImage];
+    expect(prompt).toBeUndefined();
     // A photo stays a JPEG.
     expect(encodedMime).toBe("image/jpeg");
     expect(file).toMatchObject({ name: "mockup-edited.jpg", type: "image/jpeg" });
@@ -379,6 +393,156 @@ describe("image canvas mode", () => {
   it("offers no attach action when no composer is open", async () => {
     await openCanvas();
     expect(screen.queryByRole("button", { name: "Attach to composer" })).toBeNull();
+  });
+});
+
+describe("canvas prompts", () => {
+  async function openWithComposer() {
+    const attached = vi.fn<(images: readonly ComposerImage[]) => void>();
+    const opened = await openCanvas({
+      composers: <ComposerStub id="thread-a" onAttach={attached} />,
+    });
+    fireEvent.click(button("Prompt"));
+    return { ...opened, attached };
+  }
+  const field = () => screen.getByRole("textbox");
+
+  it("attaches each area as its own crop with its prompt", async () => {
+    const { canvas, attached, onClose } = await openWithComposer();
+    writePrompt(canvas, [10, 20], [60, 50])("Make this bigger");
+    // The second prompt is still being typed when it is attached.
+    drag(canvas, [100, 100], [150, 120]);
+    fireEvent.change(field(), { target: { value: "Remove this" } });
+    ctx.drawImage.mockClear();
+    await act(async () => fireEvent.click(button("Attach 2 prompts to composer")));
+    await waitFor(() => expect(attached).toHaveBeenCalledOnce());
+    const images = attached.mock.calls[0]![0];
+    expect(images.map((image) => image.prompt)).toEqual(["Make this bigger", "Remove this"]);
+    expect(images[0]!.file).toMatchObject({ name: "mockup-edited.png", type: "image/png" });
+    // Crops come from the painted picture, in image pixels.
+    expect(ctx.drawImage.mock.calls).toEqual([
+      [canvas, -20, -40],
+      [canvas, -200, -200],
+    ]);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("does not repaint the picture for a prompt", async () => {
+    const { canvas } = await openWithComposer();
+    ctx.drawImage.mockClear();
+    writePrompt(canvas, [10, 20], [60, 50])("Fix");
+    expect(button("Edit prompt 1")).toBeInTheDocument();
+    expect(ctx.drawImage).not.toHaveBeenCalled();
+  });
+
+  it("drops a box without a prompt and ignores a click", async () => {
+    const { canvas } = await openWithComposer();
+    writePrompt(canvas, [10, 20], [60, 50])("  ");
+    drag(canvas, [10, 10], [11, 11]);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit prompt 1" })).toBeNull();
+    expect(button("Undo")).toBeDisabled();
+  });
+
+  it("edits, deletes and undoes prompts, and renumbers the rest", async () => {
+    const { canvas } = await openWithComposer();
+    writePrompt(canvas, [10, 20], [60, 50])("First");
+    writePrompt(canvas, [100, 100], [150, 150])("Second");
+
+    // A press inside a box opens its prompt.
+    drag(canvas, [110, 110], [110, 110]);
+    expect(field()).toHaveValue("Second");
+    fireEvent.change(field(), { target: { value: "Changed" } });
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect(button("Edit prompt 2")).toHaveAttribute("title", "Second");
+
+    fireEvent.click(button("Edit prompt 1"));
+    fireEvent.click(button("Delete prompt"));
+    expect(screen.queryByRole("button", { name: "Edit prompt 2" })).toBeNull();
+    expect(button("Edit prompt 1")).toHaveAttribute("title", "Second");
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    expect(button("Edit prompt 1")).toHaveAttribute("title", "First");
+    expect(button("Edit prompt 2")).toHaveAttribute("title", "Second");
+  });
+
+  it("keeps Escape, undo and input method keys in the field", async () => {
+    const { canvas } = await openWithComposer();
+    writePrompt(canvas, [10, 20], [60, 50])("First");
+    drag(canvas, [100, 100], [150, 150]);
+    fireEvent.change(field(), { target: { value: "にほん" } });
+    fireEvent.keyDown(field(), { key: "Escape", isComposing: true });
+    fireEvent.keyDown(field(), { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(field(), { key: "z", metaKey: true });
+    expect(field()).toHaveValue("にほん");
+    expect(button("Edit prompt 1")).toBeInTheDocument();
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    // Only the prompt closed: the canvas is still open.
+    expect(document.querySelector("canvas")).not.toBeNull();
+  });
+
+  it("offers no prompts when no composer can take them", async () => {
+    await openCanvas();
+    expect(button("Prompt")).toBeDisabled();
+  });
+});
+
+describe("drawing on a page", () => {
+  function PageCanvas() {
+    const [history, setHistory] = useState<CanvasHistory>(EMPTY_CANVAS_HISTORY);
+    return (
+      <div role="group" tabIndex={-1}>
+        <ImageCanvasEditor
+          image={{
+            src: "blob:page",
+            sourceUrl: "https://shop.test/cart",
+            readBytes: async () => new Uint8Array(PNG),
+          }}
+          page={{ scale: 0.5, onClose: () => undefined }}
+          history={history}
+          onHistoryChange={setHistory}
+          onExit={() => undefined}
+          onAttached={() => undefined}
+        />
+      </div>
+    );
+  }
+
+  it("sends the page's address along with each prompt", async () => {
+    const attached = vi.fn<(images: readonly ComposerImage[]) => void>();
+    render(
+      <>
+        <ComposerStub id="thread-a" onAttach={attached} />
+        <PageCanvas />
+      </>,
+    );
+    await waitFor(() => expect(document.querySelector("canvas")).not.toBeNull());
+    fireEvent.click(button("Prompt"));
+    writePrompt(document.querySelector("canvas")!, [10, 20], [60, 50])("Fix");
+    await act(async () => fireEvent.click(button("Attach 1 prompt to composer")));
+    await waitFor(() => expect(attached).toHaveBeenCalledOnce());
+    expect(attached.mock.calls[0]![0]).toMatchObject([
+      { prompt: "Fix", sourceUrl: "https://shop.test/cart" },
+    ]);
+  });
+
+  it("shares the keyboard with the composer beside it", async () => {
+    render(
+      <>
+        <div contentEditable role="textbox" tabIndex={0} aria-label="Composer" />
+        <PageCanvas />
+      </>,
+    );
+    await waitFor(() => expect(document.querySelector("canvas")).not.toBeNull());
+    const composer = screen.getByRole("textbox", { name: "Composer" });
+    act(() => composer.focus());
+    drag(document.querySelector("canvas")!, [10, 10], [50, 50]);
+    // Drawing takes the keyboard over, and the composer can take it back.
+    expect(screen.getByRole("group")).toHaveFocus();
+    expect(fireEvent.keyDown(composer, { key: "z", metaKey: true })).toBe(true);
+    expect(button("Undo")).toBeEnabled();
+    expect(fireEvent.keyDown(document.activeElement!, { key: "z", metaKey: true })).toBe(false);
+    expect(button("Undo")).toBeDisabled();
   });
 });
 

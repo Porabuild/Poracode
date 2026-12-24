@@ -5,6 +5,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import {
   ArrowLeft,
   ArrowRight,
+  Brush,
   MousePointerSquareDashed,
   RotateCw,
   Star,
@@ -14,6 +15,7 @@ import { useShallow } from "zustand/shallow";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { readBridge } from "@/renderer/bridge";
 import { runBrowserNavigation, editBrowserPresentation } from "@/renderer/actions/browserActions";
+import { BROWSER_CANVAS_ACTION_KEY } from "@/renderer/actions/browserCanvasActions";
 import { useRendererActionStore } from "@/renderer/state/rendererActionStore";
 import { useBrowserPanelStore, browserActionKey } from "@/renderer/state/browserPanelStore";
 import { panelHeaderIconButtonClass } from "@/renderer/components/layout/sidebarChrome";
@@ -22,12 +24,17 @@ import { BrowserMenu } from "./BrowserMenu";
 import { BrowserOmnibox } from "./BrowserOmnibox";
 
 const toolbarButtonClass = `${panelHeaderIconButtonClass} disabled:pointer-events-none disabled:opacity-35`;
+const activeButtonClass = "bg-[var(--row-active)] text-foreground hover:text-foreground";
 const capsuleButtonClass =
   "flex size-5 shrink-0 items-center justify-center rounded-3xl text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground disabled:pointer-events-none disabled:opacity-35";
 const toolbarDropdownButtonClass = `${panelHeaderIconButtonClass} min-w-0 p-0 data-[disabled]:pointer-events-none data-[disabled]:opacity-35 [--button-bg-hover:transparent] [--button-bg-pressed:transparent]`;
 
 export function BrowserToolbar(props: {
   onPick: () => void;
+  /** Starts or stops drawing on the page. Left out where there is no composer to draw for. */
+  onToggleCanvas?: () => void;
+  /** The page is frozen under a drawing: whatever would change it is off. */
+  drawing?: boolean;
   pickerActive: boolean;
   pickerTargets: PickerThreadTarget[];
   hasPendingPick: boolean;
@@ -36,7 +43,7 @@ export function BrowserToolbar(props: {
   onCancelPendingPick: () => void;
   onMenuPreviewChange: (dataUrl: string | null) => void;
 }) {
-  const { onMenuPreviewChange } = props;
+  const { onMenuPreviewChange, drawing = false } = props;
   const { t } = useLingui();
   const compact = useCompactLayout();
   const { activeTabId, activeTab } = useBrowserPanelStore(
@@ -51,11 +58,13 @@ export function BrowserToolbar(props: {
 
   const disabled = !activeTab;
   const toolbarPending = useRendererActionStore((state) => !!state.pending["browser:toolbar"]);
+  const capturing = useRendererActionStore((state) => !!state.pending[BROWSER_CANVAS_ACTION_KEY]);
   const ownerRevision = useBrowserPanelStore((state) => state.ownerRevision);
   const navigating = useRendererActionStore(
     (state) => !!state.pending[browserActionKey(`browser:navigate:${activeTabId}`, ownerRevision)],
   );
-  const pageDisabled = disabled || activeTab?.internalPage !== undefined;
+  const noPage = disabled || activeTab?.internalPage !== undefined;
+  const pageDisabled = noPage || drawing;
   const bookmarked =
     !!activeTab &&
     !activeTab.internalPage &&
@@ -101,7 +110,7 @@ export function BrowserToolbar(props: {
     props.pickerActive ? "text-foreground hover:text-foreground" : ""
   }`;
   const consoleButtonClass = `${toolbarButtonClass} ${
-    activeTab?.devToolsOpen ? "bg-[var(--row-active)] text-foreground hover:text-foreground" : ""
+    activeTab?.devToolsOpen ? activeButtonClass : ""
   }`;
   const pickerLabel = props.pickerActive ? t`Cancel picker` : t`Pick element`;
 
@@ -215,7 +224,7 @@ export function BrowserToolbar(props: {
           <BrowserOmnibox
             activeTabId={activeTabId}
             activeUrl={activeTab?.url}
-            disabled={disabled}
+            disabled={disabled || drawing}
             onPreviewChange={onMenuPreviewChange}
           />
           {renderBookmarkButton(capsuleButtonClass)}
@@ -287,12 +296,25 @@ export function BrowserToolbar(props: {
             <MousePointerSquareDashed className="size-3.5" />
           </button>
         )}
+        {props.onToggleCanvas ? (
+          <button
+            type="button"
+            className={`${toolbarButtonClass} ${drawing ? activeButtonClass : ""}`}
+            title={t`Draw on page`}
+            aria-label={t`Draw on page`}
+            aria-pressed={drawing}
+            disabled={noPage || capturing || (props.pickerActive && !drawing)}
+            onClick={props.onToggleCanvas}
+          >
+            <Brush className={`size-3.5 ${capturing ? "animate-pulse" : ""}`} />
+          </button>
+        ) : null}
         {compact ? null : (
           <button
             type="button"
             className={consoleButtonClass}
             title={t`Console`}
-            disabled={pageDisabled}
+            disabled={noPage}
             onClick={() => {
               if (activeTabId) {
                 void readBridge()
@@ -309,6 +331,7 @@ export function BrowserToolbar(props: {
           bookmarks={bookmarks}
           onToggleBookmark={onToggleBookmark}
           triggerClassName={toolbarDropdownButtonClass}
+          isDisabled={drawing}
         />
       </div>
       {compact ? (
@@ -316,7 +339,7 @@ export function BrowserToolbar(props: {
           <BrowserOmnibox
             activeTabId={activeTabId}
             activeUrl={activeTab?.url}
-            disabled={disabled}
+            disabled={disabled || drawing}
             onPreviewChange={onMenuPreviewChange}
           />
         </div>

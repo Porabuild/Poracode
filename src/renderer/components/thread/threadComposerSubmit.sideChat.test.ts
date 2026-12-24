@@ -3,7 +3,7 @@ import { waitFor } from "@testing-library/react";
 import { listClientSubmissions } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { settleClientSubmission } from "@/renderer/actions/clientDraftSubmission";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Thread } from "@/shared/contracts";
+import type { PromptSegment, Thread } from "@/shared/contracts";
 import { submitComposerPrompt, type ComposerSubmitContext } from "./threadComposerSubmit";
 
 const mocks = vi.hoisted(() => ({
@@ -68,7 +68,7 @@ function context(): ComposerSubmitContext {
       getAttachments: () => [],
       getDraftAttachments: () => [],
       hasPendingUploads: () => false,
-      toSegments: () => [],
+      toSegments: (typed: PromptSegment[] = []) => [...typed],
       clearAll: vi.fn<() => void>(),
       restore: vi.fn<() => void>(),
     } as never,
@@ -138,8 +138,9 @@ describe("side questions leave the parent runtime untouched", () => {
   });
   it("keeps side routing with nonleading skill chips and attachments", async () => {
     const ctx = context();
-    ctx.attachments.toSegments = () => [
+    ctx.attachments.toSegments = (typed = []) => [
       { kind: "attachment", path: "/fixture/diagram.png", mimeType: "image/png" },
+      ...typed,
     ];
     const skill = {
       kind: "skill",

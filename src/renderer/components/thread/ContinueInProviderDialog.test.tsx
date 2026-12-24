@@ -471,7 +471,7 @@ describe("ContinueInProviderDialog handoff flow", () => {
     });
     const target = renderHook(() => useCurrentComposerImageTarget(`continue:${thread.id}`)).result;
     const file = new File([new Uint8Array([1])], "mockup-edited.png", { type: "image/png" });
-    act(() => target.current?.(file));
+    act(() => target.current?.([{ file }]));
     expect(await screen.findByRole("button", { name: "Remove Image 1.png" })).toBeInTheDocument();
   });
 

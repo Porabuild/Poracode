@@ -146,6 +146,13 @@ vi.mock("@/renderer/actions/providerSwitchActions", () => ({
   switchThreadProviderInPlace: providerSwitchActions.switchThreadProviderInPlace,
 }));
 
+const stageCanvasAreas = vi.hoisted(() =>
+  vi.fn<(thread: unknown, images: readonly unknown[]) => Promise<void>>(),
+);
+vi.mock("@/renderer/actions/canvasAreaActions", () => ({
+  stageCanvasAreasInTerminal: stageCanvasAreas,
+}));
+
 vi.mock("@/renderer/actions/agentLoginActions", () => ({
   runAgentLoginCommand: loginActions.runAgentLoginCommand,
 }));
@@ -2591,6 +2598,45 @@ describe("ThreadComposerSection", () => {
     expect(useComposerInputInbox.getState().itemsByComposer[guiThread.id]).toBeUndefined();
   });
 
+  describe("canvas prompts in a CLI thread", () => {
+    const area = {
+      file: new File([new Uint8Array([1])], "page-edited.png", { type: "image/png" }),
+      prompt: "Make this bigger",
+    };
+    function attachArea() {
+      renderComposer({ thread: terminalThread, agentStatus: claudeTerminalStatus });
+      const target = renderHook(() => useCurrentComposerImageTarget(terminalThread.id)).result;
+      act(() => target.current?.([area]));
+    }
+    beforeEach(() => {
+      stageCanvasAreas.mockReset();
+    });
+    afterEach(() => useSharedSettings.setState({ cliPickerTarget: "ask" }));
+
+    it("go to the terminal when browser picks do", async () => {
+      stageCanvasAreas.mockResolvedValue(undefined);
+      useSharedSettings.setState({ cliPickerTarget: "terminal" });
+      attachArea();
+      await waitFor(() => expect(stageCanvasAreas).toHaveBeenCalledWith(terminalThread, [area]));
+      expect(screen.queryByRole("button", { name: "Remove Image 1.png" })).toBeNull();
+    });
+
+    it("land in the composer when the terminal cannot take them", async () => {
+      stageCanvasAreas.mockRejectedValue(new Error("not ready"));
+      useSharedSettings.setState({ cliPickerTarget: "terminal" });
+      attachArea();
+      expect(await screen.findByRole("button", { name: "Remove Image 1.png" })).toBeInTheDocument();
+      expect(screen.getByText("Make this bigger")).toBeInTheDocument();
+    });
+
+    it("go to the composer when that is where picks go", async () => {
+      useSharedSettings.setState({ cliPickerTarget: "composer" });
+      attachArea();
+      expect(await screen.findByText("Make this bigger")).toBeInTheDocument();
+      expect(stageCanvasAreas).not.toHaveBeenCalled();
+    });
+  });
+
   it("takes an image edited in the lightbox, but not while a submit is in flight", async () => {
     let finishSubmit!: () => void;
     const onSubmitInput = vi.fn<(prompt: string, segments?: unknown) => Promise<void>>(
@@ -2602,7 +2648,7 @@ describe("ThreadComposerSection", () => {
     renderComposer({ onSubmitInput });
     const target = renderHook(() => useCurrentComposerImageTarget(guiThread.id)).result;
     const file = new File([new Uint8Array([1])], "mockup-edited.png", { type: "image/png" });
-    act(() => target.current?.(file));
+    act(() => target.current?.([{ file }]));
     expect(await screen.findByRole("button", { name: "Remove Image 1.png" })).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByText("send")).toHaveAttribute("data-submit-disabled", "false"),
@@ -2613,6 +2659,45 @@ describe("ThreadComposerSection", () => {
     expect(target.current).toBeUndefined();
     await act(async () => finishSubmit());
     await waitFor(() => expect(target.current).toBeDefined());
+  });
+
+  it.each([
+    ["the send button", "Make this bigger", () => fireEvent.click(screen.getByText("send"))],
+    [
+      "Enter",
+      "Make this bigger",
+      () => fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" }),
+    ],
+    ["the send button", undefined, () => fireEvent.click(screen.getByText("send"))],
+  ])("sends an image without typed text once with %s (prompt: %s)", async (_, prompt, send) => {
+    const { onSubmitInput } = renderComposer();
+    const target = renderHook(() => useCurrentComposerImageTarget(guiThread.id)).result;
+    const file = new File([new Uint8Array([1])], "page-edited.png", { type: "image/png" });
+    act(() => target.current?.([{ file, ...(prompt ? { prompt } : {}) }]));
+    await screen.findByRole("button", { name: "Remove Image 1.png" });
+    await waitFor(() =>
+      expect(screen.getByText("send")).toHaveAttribute("data-submit-disabled", "false"),
+    );
+
+    send();
+    await waitFor(() => expect(onSubmitInput).toHaveBeenCalledTimes(1));
+    expect(onSubmitInput.mock.calls[0]?.[1]).not.toContainEqual({ kind: "text", content: "" });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Remove Image 1.png" })).toBeNull(),
+    );
+  });
+
+  it("does not send a plain image on Enter while the editor is empty", async () => {
+    const { onSubmitInput } = renderComposer();
+    const target = renderHook(() => useCurrentComposerImageTarget(guiThread.id)).result;
+    const file = new File([new Uint8Array([1])], "photo.png", { type: "image/png" });
+    act(() => target.current?.([{ file }]));
+    await waitFor(() =>
+      expect(screen.getByText("send")).toHaveAttribute("data-submit-disabled", "false"),
+    );
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    await act(async () => {});
+    expect(onSubmitInput).not.toHaveBeenCalled();
   });
 
   it("switches drafts without remounting the primary GUI composer shell", async () => {

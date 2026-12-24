@@ -837,6 +837,10 @@ msgstr "{targetLabel} 上の {projectName} は Git リポジトリではない�
 msgid "{projectName} Settings"
 msgstr "{projectName}設定"
 
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
+msgid "{promptCount, plural, one {Attach # prompt to composer} other {Attach # prompts to composer}}"
+msgstr "{promptCount, plural, other {#件のプロンプトをコンポーザーに添付}}"
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{prompts, plural, one {# prompt} other {# prompts}} this week"
 msgstr "今週のプロンプト {prompts, plural, other {#件}}"
@@ -2527,7 +2531,7 @@ msgstr "添付する"
 msgid "Attach side chat"
 msgstr "サイドチャットをドッキング"
 
-#: src/renderer/components/composer/ImageLightboxActions.tsx
+#: src/renderer/components/composer/ImageCanvasEditor.tsx
 msgid "Attach to composer"
 msgstr "コンポーザーに添付"
 
@@ -2536,6 +2540,7 @@ msgid "Attach to thread"
 msgstr "スレッドに添付"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
 msgid "Attached browser selection."
 msgstr "ブラウザの選択範囲を添付しました。"
 
@@ -6342,6 +6347,10 @@ msgstr "ファイルの削除"
 msgid "Delete memory?"
 msgstr "メモリを削除しますか？"
 
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Delete prompt"
+msgstr "プロンプトを削除"
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Delete run"
 msgstr "実行を削除"
@@ -6452,6 +6461,10 @@ msgstr "このハートビートを完了する結果を記述します。"
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "Describe what the agent should do"
 msgstr "エージェントに実行してほしい内容を説明してください"
+
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Describe what to do here"
+msgstr "ここで行うことを説明"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
@@ -6810,6 +6823,14 @@ msgstr "{0} を破棄"
 msgid "Discard changes"
 msgstr "変更を破棄"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Discard drawing"
+msgstr "描画を破棄"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Discard drawing?"
+msgstr "描画を破棄しますか?"
+
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 msgid "Discard experiment"
@@ -6979,6 +7000,7 @@ msgid "done"
 msgstr "完了しました"
 
 #. Notification status: thread is done
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
@@ -7121,6 +7143,11 @@ msgstr "ドラッグして並べ替えます。ダブルクリックして編集
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 msgid "Draggable model"
 msgstr "ドラッグ可能なモデル"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserToolbar.tsx
+msgid "Draw on page"
+msgstr "ページに描画"
 
 #: src/renderer/components/composer/ImageCanvasToolbar.tsx
 msgid "Drawing tools"
@@ -7297,6 +7324,11 @@ msgstr "パスワードを編集"
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "Edit profile"
 msgstr "プロフィールを編集"
+
+#. placeholder {0}: index + 1
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Edit prompt {0}"
+msgstr "プロンプト{0}を編集"
 
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueueItem.tsx
@@ -10344,6 +10376,10 @@ msgstr "ブランチを維持する"
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Keep current choice"
 msgstr "現在の選択を維持"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "Keep drawing"
+msgstr "描画を続ける"
 
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Keep me on track"
@@ -15360,11 +15396,16 @@ msgstr "このプロフィールを専用データルートへ移行していま
 msgid "prompt"
 msgstr "件のプロンプト"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Prompt"
 msgstr "プロンプト"
+
+#: src/renderer/components/composer/ImageCanvasAreas.tsx
+msgid "Prompt {draftNumber}"
+msgstr "プロンプト{draftNumber}"
 
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
 msgid "Prompt cache hit"
@@ -18297,6 +18338,7 @@ msgstr "{total} 中 {sent} を送信しています…"
 msgid "Sends memory snapshots to Sentry that may contain sensitive data."
 msgstr "機密データを含む可能性があるメモリスナップショットを Sentry に送信します。"
 
+#: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Sent selection to terminal."
 msgstr "選択内容を端末に送信しました。"
@@ -19631,6 +19673,10 @@ msgstr "{label} を停止"
 msgid "Stop and move"
 msgstr "停止して移動"
 
+#: src/renderer/components/composer/ImageCanvasToolbar.tsx
+msgid "Stop drawing"
+msgstr "描画を終了"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 msgid "Stop forwarding"
 msgstr "転送を停止"
@@ -20214,6 +20260,7 @@ msgstr "ターミナル入力"
 msgid "Terminal input failed. Some input may not have reached the shell. Reopen the terminal before typing again."
 msgstr "ターミナルへの入力に失敗しました。一部の入力がシェルに届いていない可能性があります。入力を続ける前にターミナルを開き直してください。"
 
+#: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Terminal not ready — added selection to composer."
 msgstr "ターミナルの準備ができていません — コンポーザーに選択を追加しました。"
@@ -22128,6 +22175,10 @@ msgstr "{0}を認証できません。"
 msgid "Unable to authenticate {agentLabel}."
 msgstr "{agentLabel}を認証できません。"
 
+#: src/renderer/actions/browserCanvasActions.ts
+msgid "Unable to capture this page."
+msgstr "このページをキャプチャできませんでした。"
+
 #. placeholder {0}: friendlyError(error)
 #: src/renderer/actions/experimentDecisionActions.ts
 msgid "Unable to compare candidates: {0}"
@@ -23696,6 +23747,10 @@ msgstr "このサーバーが提供する機能"
 #: src/renderer/components/common/FeedbackDialog.tsx
 msgid "What would you like to see?"
 msgstr "どのような機能を希望しますか？"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPageCanvas.tsx
+msgid "What you drew on this page will be lost."
+msgstr "このページに描いた内容は失われます。"
 
 #: src/renderer/commands/registry.ts
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx

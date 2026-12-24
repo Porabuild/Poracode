@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { attachmentPromptSegments } from "./canvasAreaPrompt";
 import type { ThreadTitleCommand } from "./contracts";
-import { isSlashCommandPrompt, resolveThreadTitlePrompt } from "./threadTitle";
+import {
+  isSlashCommandPrompt,
+  makeThreadTitle,
+  resolveThreadTitlePrompt,
+  titlePromptFromSegments,
+} from "./threadTitle";
 
 const COMMANDS: readonly ThreadTitleCommand[] = [
   { command: "task", argumentSubcommands: ["amend"], controlArguments: ["stop", "Status"] },
@@ -49,5 +55,29 @@ describe("isSlashCommandPrompt", () => {
     ["a slash command after another word", "path /task", false],
   ])("classifies %s", (_name, prompt, expected) => {
     expect(isSlashCommandPrompt(prompt)).toBe(expected);
+  });
+});
+
+describe("titlePromptFromSegments", () => {
+  const area = (prompt: string) => ({
+    segment: { kind: "attachment", path: "/tmp/area.png" } as const,
+    isImage: true,
+    prompt,
+    sourceUrl: "https://example.com/private?token=1",
+  });
+
+  it("names a thread by the canvas prompts, not their generated headers", () => {
+    const segments = attachmentPromptSegments(
+      [area("Widen this button"), area("Add a price")],
+      [{ kind: "text", content: "Update the page" }],
+    );
+    expect(makeThreadTitle(titlePromptFromSegments("raw", segments))).toBe(
+      "Update the page Widen this button Add a price",
+    );
+  });
+
+  it("names a thread that has only a canvas prompt", () => {
+    const segments = attachmentPromptSegments([area("Widen this button")], []);
+    expect(titlePromptFromSegments("raw", segments)).toBe("Widen this button");
   });
 });

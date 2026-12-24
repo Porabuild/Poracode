@@ -4,6 +4,7 @@ import {
   formatDiffCommentPrompt,
   threadMentionLabel,
 } from "@/shared/promptContent";
+import { stripCanvasAreaHeaders } from "@/shared/canvasAreaPrompt";
 import { stripSelectorPayloads } from "./SelectorBadge";
 
 /**
@@ -26,9 +27,9 @@ export function buildUserPromptText(content: CanonicalContentBlock[]): string {
     .join("");
 }
 
-/** Browser selector payloads dropped and whitespace runs collapsed to single spaces. */
+/** Browser selector payloads and canvas area headers dropped and whitespace runs collapsed to single spaces. */
 export function collapsePromptText(text: string): string {
-  return stripSelectorPayloads(text).replace(/\s+/g, " ");
+  return stripCanvasAreaHeaders(stripSelectorPayloads(text)).replace(/\s+/g, " ");
 }
 
 /**

@@ -1,6 +1,13 @@
-import { act, fireEvent, waitFor } from "@testing-library/react";
+import { toast } from "@heroui/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import {
+  addCanvasMark,
+  EMPTY_CANVAS_HISTORY,
+} from "@/renderer/components/composer/imageCanvasHistory";
+import { useAppStore } from "@/renderer/state/appStore";
+import { useBrowserCanvasStore } from "@/renderer/state/browserCanvasStore";
 import { useBrowserFindStore } from "@/renderer/state/browserFindStore";
 import { useBrowserPanelStore } from "@/renderer/state/browserPanelStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
@@ -22,6 +29,7 @@ const bridge = vi.hoisted(() => ({
 
 const clientCapabilities = vi.hoisted(() => ({ nativeBrowserWebContents: true }));
 const layout = vi.hoisted(() => ({ compact: false }));
+const openCanvas = vi.hoisted(() => vi.fn<() => Promise<void>>());
 
 vi.mock("@/renderer/adaptiveLayout", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/renderer/adaptiveLayout")>()),
@@ -50,10 +58,19 @@ vi.mock("./hooks/useElementPicker", () => ({
 vi.mock("./parts/BrowserToolbar", () => ({
   BrowserToolbar: ({
     onMenuPreviewChange,
+    onToggleCanvas,
+    drawing,
   }: {
     onMenuPreviewChange: (url: string | null) => void;
+    onToggleCanvas?: () => void;
+    drawing?: boolean;
   }) => (
     <div data-testid="browser-toolbar">
+      {onToggleCanvas ? (
+        <button type="button" aria-pressed={drawing} onClick={onToggleCanvas}>
+          Draw
+        </button>
+      ) : null}
       <button
         type="button"
         data-testid="browser-preview"
@@ -77,6 +94,27 @@ vi.mock("./parts/BrowserPasswordsPage", () => ({
   BrowserPasswordsPage: () => <div data-testid="browser-passwords-page" />,
 }));
 
+vi.mock("@/renderer/actions/browserCanvasActions", () => ({ openBrowserCanvas: openCanvas }));
+
+/** The editor has tests of its own; here it stands for a drawing with an open text field. */
+vi.mock("@/renderer/components/composer/ImageCanvasEditor", () => ({
+  ImageCanvasEditor: (props: {
+    awayComposer?: unknown;
+    onAttached: () => void;
+    page: { onClose: () => void };
+  }) => (
+    <div data-testid="page-canvas" data-away={props.awayComposer !== undefined}>
+      <textarea aria-label="Comment" />
+      <button type="button" onClick={props.page.onClose}>
+        Stop
+      </button>
+      <button type="button" onClick={props.onAttached}>
+        Attach
+      </button>
+    </div>
+  ),
+}));
+
 vi.mock("./parts/BrowserImportModal", () => ({
   BrowserImportModal: () => null,
 }));
@@ -85,6 +123,8 @@ vi.mock("@/renderer/bridge", () => ({
   isMac: () => false,
   isWindows: () => false,
   isRemoteSession: () => false,
+  isQuickComposerWindow: () => false,
+  isConversationWindow: () => false,
   readBridge: () => ({
     browserCreateTab: bridge.browserCreateTab,
     browserAttachWebContents: bridge.browserAttachWebContents,
@@ -732,5 +772,167 @@ describe("BrowserPanel", () => {
     fireEvent.click(getByTitle("Move browser back to main window"));
 
     expect(bridge.browserInjectToMain).toHaveBeenCalledOnce();
+  });
+});
+
+describe("drawing on a page", () => {
+  const image = { src: "data:image/png;base64,AA==" };
+  const drawn = addCanvasMark(EMPTY_CANVAS_HISTORY, {
+    kind: "pen",
+    color: "#ef4444",
+    width: 4,
+    points: [{ x: 1, y: 1 }],
+  });
+  const tab = (tabId: string) => ({
+    tabId,
+    url: `https://${tabId}.test`,
+    title: tabId,
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  const store = () => useBrowserCanvasStore.getState();
+  const canvas = () => screen.queryByTestId("page-canvas");
+  const showTab = (activeTabId: string) =>
+    act(() =>
+      useBrowserPanelStore.getState().setState({ tabs: [tab("a"), tab("b")], activeTabId }),
+    );
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    layout.compact = false;
+    clientCapabilities.nativeBrowserWebContents = true;
+    useBrowserCanvasStore.setState({ canvases: {} });
+    useBrowserPanelStore.setState({ hostActiveTabId: null, activationIntent: null });
+    usePanelStore.setState({ browserOverlayOpen: false, mobileUtilityPage: null });
+    showTab("a");
+  });
+
+  it("opens from the toolbar and closes an untouched page at once", () => {
+    render(<BrowserPanel visible />);
+    fireEvent.click(screen.getByRole("button", { name: "Draw" }));
+    expect(openCanvas).toHaveBeenCalledOnce();
+    act(() => store().open("a", { image, displayScale: 1 }));
+    expect(canvas()).toBeInTheDocument();
+    const toggle = screen.getByRole("button", { name: "Draw" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(toggle);
+    expect(canvas()).toBeNull();
+    // The panel keeps the keyboard once the focused tool is gone.
+    expect(screen.getByRole("group", { name: "Browser" })).toHaveFocus();
+  });
+
+  it("asks before a drawing is lost, whichever way it is left", async () => {
+    render(<BrowserPanel visible />);
+    act(() => {
+      store().open("a", { image, displayScale: 1 });
+      store().setHistory("a", drawn);
+    });
+    for (const leave of [
+      () => fireEvent.click(screen.getByRole("button", { name: "Draw" })),
+      () => fireEvent.click(screen.getByRole("button", { name: "Stop" })),
+      () => fireEvent.keyDown(document.body, { key: "Escape" }),
+    ]) {
+      leave();
+      fireEvent.click(await screen.findByRole("button", { name: "Keep drawing" }));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      expect(canvas()).toBeInTheDocument();
+    }
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(await screen.findByRole("button", { name: "Discard drawing" }));
+    expect(canvas()).toBeNull();
+  });
+
+  it("leaves Escape to its own text field and to what is beside the browser", () => {
+    render(
+      <>
+        <input aria-label="Composer" />
+        <BrowserPanel visible />
+      </>,
+    );
+    act(() => store().open("a", { image, displayScale: 1 }));
+    for (const name of ["Comment", "Composer"]) {
+      const field = screen.getByRole("textbox", { name });
+      act(() => field.focus());
+      expect(fireEvent.keyDown(field, { key: "Escape" })).toBe(true);
+      expect(canvas()).toBeInTheDocument();
+    }
+  });
+
+  it("keeps a drawing on its own tab and drops it with the tab", () => {
+    render(<BrowserPanel visible />);
+    act(() => {
+      store().open("a", { image, displayScale: 1 });
+      store().setHistory("a", drawn);
+    });
+    showTab("b");
+    expect(canvas()).toBeNull();
+    showTab("a");
+    expect(canvas()).toBeInTheDocument();
+    expect(store().canvases["a"]!.history).toBe(drawn);
+    // The host is reconnecting: its tabs are not known, which is not the same as closed.
+    act(() => useBrowserPanelStore.getState().resetOwner());
+    expect(store().canvases["a"]).toBeDefined();
+    act(() => useBrowserPanelStore.getState().setState({ tabs: [tab("b")], activeTabId: "b" }));
+    expect(store().canvases).toEqual({});
+  });
+
+  it("keeps the page's shortcuts and bars from changing it unseen", () => {
+    useBrowserPanelStore.setState({ bookmarkBarVisible: true });
+    render(<BrowserPanel visible />);
+    act(() => store().open("a", { image, displayScale: 1 }));
+    const panel = screen.getByRole("group", { name: "Browser" });
+    for (const key of ["r", "f", "p"])
+      expect(fireEvent.keyDown(panel, { key, metaKey: true })).toBe(false);
+    expect(bridge.browserReload).not.toHaveBeenCalled();
+    expect(bridge.browserPrint).not.toHaveBeenCalled();
+    expect(useBrowserFindStore.getState().tabId).toBeNull();
+    expect(screen.getByText(/No bookmarks yet/).closest("[inert]")).not.toBeNull();
+    act(() => store().close("a"));
+    expect(screen.getByText(/No bookmarks yet/).closest("[inert]")).toBeNull();
+  });
+
+  it("is not mounted off screen, hidden, or in a browser window of its own", () => {
+    act(() => store().open("a", { image, displayScale: 1 }));
+    const { rerender } = render(<BrowserPanel visible offscreen />);
+    expect(canvas()).toBeNull();
+    rerender(<BrowserPanel visible={false} />);
+    expect(canvas()).toBeNull();
+    rerender(<BrowserPanel visible surface="window" />);
+    expect(canvas()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Draw" })).toBeNull();
+    rerender(<BrowserPanel visible />);
+    expect(canvas()).toBeInTheDocument();
+  });
+
+  it("confirms attaching only while the browser covers the composer", () => {
+    const success = vi.spyOn(toast, "success").mockReturnValue("toast");
+    render(<BrowserPanel visible />);
+    for (const [browserOverlayOpen, confirmations] of [
+      [false, 0],
+      [true, 1],
+    ] as const) {
+      act(() => {
+        usePanelStore.setState({ browserOverlayOpen });
+        store().open("a", { image, displayScale: 1 });
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+      expect(canvas()).toBeNull();
+      expect(success).toHaveBeenCalledTimes(confirmations);
+    }
+    success.mockRestore();
+  });
+
+  it("goes back to the thread after attaching on a phone, which shows one of the two", () => {
+    layout.compact = true;
+    clientCapabilities.nativeBrowserWebContents = false;
+    useAppStore.setState({ view: { kind: "draft", projectId: "project-1" } as never });
+    usePanelStore.setState({ mobileUtilityPage: "browser" });
+    render(<BrowserPanel visible />);
+    act(() => store().open("a", { image }));
+    expect(canvas()).toHaveAttribute("data-away", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+    expect(canvas()).toBeNull();
+    expect(usePanelStore.getState().mobileUtilityPage).toBeNull();
   });
 });
