@@ -20,17 +20,17 @@ const MAX_PACKET: usize = 2 * 1024 * 1024;
 const MAX_CREDIT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CREDIT_PACKETS: usize = 64;
 const MAX_INPUT: usize = 64 * 1024;
-const IO_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
-struct Credits {
+pub(super) struct Credits {
     bytes: usize,
     packets: usize,
-    closed: bool,
+    pub(super) closed: bool,
     cleaning: bool,
     pending: usize,
     failed: bool,
-    worker_done: bool,
+    pub(super) worker_done: bool,
 }
 
 impl Credits {
@@ -46,7 +46,7 @@ impl Credits {
         true
     }
 
-    fn grant(&mut self, value: &Value) -> Option<()> {
+    pub(super) fn grant(&mut self, value: &Value) -> Option<()> {
         let fields = value.as_object()?;
         if fields.len() != 4 || value["type"] != "device-preview-credit" || value["version"] != 1 {
             return None;
@@ -69,7 +69,7 @@ impl Credits {
         Some(())
     }
 
-    fn take(&mut self, bytes: usize) -> bool {
+    pub(super) fn take(&mut self, bytes: usize) -> bool {
         if bytes == 0 || bytes > MAX_PACKET || self.bytes < bytes || self.packets == 0 {
             return false;
         }
@@ -112,7 +112,7 @@ fn target(raw: &str, serial: &str, token: &str) -> Option<(Url, SocketAddr)> {
     Some((url, SocketAddr::new(ip, port)))
 }
 
-fn client_frame(opcode: u8, data: &[u8]) -> Vec<u8> {
+pub(super) fn client_frame(opcode: u8, data: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(data.len() + 10);
     frame.push(0x80 | opcode);
     match data.len() {
@@ -130,7 +130,7 @@ fn client_frame(opcode: u8, data: &[u8]) -> Vec<u8> {
     frame
 }
 
-fn write_client(stream: &mut Connection, data: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_client(stream: &mut Connection, data: &[u8]) -> std::io::Result<()> {
     let deadline = Instant::now() + IO_TIMEOUT;
     let mut data = data;
     while !data.is_empty() {
@@ -163,7 +163,7 @@ fn write_client(stream: &mut Connection, data: &[u8]) -> std::io::Result<()> {
 }
 
 // Decode one masked client frame without blocking on a partial frame.
-fn next_frame(buffer: &mut Vec<u8>) -> Result<Option<(bool, u8, Vec<u8>)>, ()> {
+pub(super) fn next_frame(buffer: &mut Vec<u8>) -> Result<Option<(bool, u8, Vec<u8>)>, ()> {
     if buffer.len() < 2 {
         return Ok(None);
     }
@@ -199,7 +199,48 @@ fn next_frame(buffer: &mut Vec<u8>) -> Result<Option<(bool, u8, Vec<u8>)>, ()> {
     Ok(Some((fin, opcode, data)))
 }
 
-fn unavailable(client: &mut Connection) {
+/// Opens a websocket to the loopback hub.
+pub(super) fn open_socket(
+    address: SocketAddr,
+    target: &str,
+    token: &str,
+) -> Option<(TcpStream, BufReader<TcpStream>)> {
+    let stream = TcpStream::connect_timeout(&address, IO_TIMEOUT).ok()?;
+    stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
+    let mut writer = stream.try_clone_private().ok()?;
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).ok()?;
+    let ws_key = STANDARD.encode(nonce);
+    let accept = crate::ws::compute_accept(&ws_key);
+    write!(
+        writer,
+        "GET {target} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {token}\r\n\r\n",
+    )
+    .ok()?;
+    let mut reader = BufReader::new(stream);
+    let headers = crate::device_hub::read_handshake_headers(
+        &mut reader,
+        Instant::now() + IO_TIMEOUT,
+        16 * 1024,
+    )
+    .ok()?;
+    crate::device_hub::validate_websocket_handshake(&headers, &accept).ok()?;
+    Some((writer, reader))
+}
+
+pub(super) fn handshake(key: &str) -> String {
+    format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+        crate::ws::compute_accept(key)
+    )
+}
+
+/// Announces the surface that input must name from here on.
+pub(super) fn geometry_message(epoch: Uuid) -> String {
+    json!({"type":"device-preview-geometry","version":1,"epoch":epoch.to_string()}).to_string()
+}
+
+pub(super) fn unavailable(client: &mut Connection) {
     let _ = write_client(
         client,
         b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
@@ -235,27 +276,8 @@ pub(super) fn serve(
         {
             return None;
         }
-        let stream = TcpStream::connect_timeout(&address, IO_TIMEOUT).ok()?;
-        stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
-        let mut writer = stream.try_clone_private().ok()?;
-        let mut nonce = [0; 16];
-        getrandom::fill(&mut nonce).ok()?;
-        let ws_key = STANDARD.encode(nonce);
-        let accept = crate::ws::compute_accept(&ws_key);
-        write!(
-            writer,
-            "GET {}?{} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {token}\r\n\r\n",
-            url.path(),
-            url.query()?
-        ).ok()?;
-        let mut reader = BufReader::new(stream);
-        let headers = crate::device_hub::read_handshake_headers(
-            &mut reader,
-            Instant::now() + IO_TIMEOUT,
-            16 * 1024,
-        )
-        .ok()?;
-        crate::device_hub::validate_websocket_handshake(&headers, &accept).ok()?;
+        let (writer, reader) =
+            open_socket(address, &format!("{}?{}", url.path(), url.query()?), token)?;
         if !managed.verify_identity() {
             return None;
         }
@@ -273,14 +295,9 @@ pub(super) fn serve(
     if client.set_nonblocking(true).is_err() {
         return;
     }
-    let handshake = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
-        crate::ws::compute_accept(key)
-    );
     let epoch = Uuid::new_v4();
-    let geometry =
-        json!({"type":"device-preview-geometry","version":1,"epoch":epoch.to_string()}).to_string();
-    if write_client(&mut client, handshake.as_bytes()).is_err()
+    let geometry = geometry_message(epoch);
+    if write_client(&mut client, handshake(key).as_bytes()).is_err()
         || write_client(&mut client, &client_frame(1, geometry.as_bytes())).is_err()
     {
         let _ = upstream.shutdown(Shutdown::Both);

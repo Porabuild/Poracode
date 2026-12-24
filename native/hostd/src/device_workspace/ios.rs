@@ -13,6 +13,8 @@ use super::{DEVICE_OUTPUT_LIMIT_ERROR, run_device_command_cancellable};
 #[cfg(any(target_os = "macos", test))]
 pub(super) const DUO_DEVICE_TYPE: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
 
+pub(super) const NO_DUO_RUNTIME: &str = "No iPhone Duo runtime is installed. Install the iPhone Duo iOS runtime in Xcode Settings > Components, then try again.";
+
 #[cfg(any(target_os = "macos", test))]
 fn duo_runtime_id(runtimes: &Value) -> Result<Option<&str>, String> {
     let runtimes = runtimes
@@ -22,10 +24,11 @@ fn duo_runtime_id(runtimes: &Value) -> Result<Option<&str>, String> {
     Ok(runtimes.iter().find_map(|runtime| {
         let id = runtime.get("identifier")?.as_str()?;
         let version = id.strip_prefix("com.apple.CoreSimulator.SimRuntime.iOS-")?;
+        // The Duo's runtime also names its hardware: `27-2-iPhone19-4`.
         if version.is_empty()
             || !version
                 .bytes()
-                .all(|byte| byte.is_ascii_digit() || byte == b'-')
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
             || runtime.get("isAvailable").and_then(Value::as_bool) != Some(true)
         {
             return None;
@@ -77,7 +80,7 @@ fn create_duo_with(
     )?;
     let runtimes: Value =
         serde_json::from_slice(&runtimes).map_err(|_| "Invalid simulator runtimes")?;
-    let runtime = duo_runtime_id(&runtimes)?.ok_or("No iPhone Duo runtime is installed")?;
+    let runtime = duo_runtime_id(&runtimes)?.ok_or(NO_DUO_RUNTIME)?;
     authorize()?;
     run(
         &["simctl", "create", "iPhone Duo", DUO_DEVICE_TYPE, runtime],
@@ -201,6 +204,14 @@ mod duo_tests {
             duo_runtime_id(&runtimes),
             Ok(Some("com.apple.CoreSimulator.SimRuntime.iOS-27-1"))
         );
+        assert_eq!(
+            duo_runtime_id(&json!({"runtimes":[
+                {"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4","isAvailable":true,"supportedDeviceTypes":[{"identifier":DUO_DEVICE_TYPE}]}
+            ]})),
+            Ok(Some(
+                "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"
+            ))
+        );
         assert!(duo_runtime_id(&json!({"runtimes":null})).is_err());
         assert_eq!(
             duo_runtime_id(&json!({"runtimes":[
@@ -306,6 +317,8 @@ pub(super) struct IosDisplay {
     pub id: u32,
     pub width: u32,
     pub height: u32,
+    /// The panel that is lit while the device is folded shut.
+    pub outer: bool,
 }
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
@@ -318,9 +331,13 @@ fn parse_active_display(value: &Value) -> Result<IosDisplay, String> {
     if displays.len() < 2 {
         return Err(invalid());
     }
+    let outer = displays
+        .iter()
+        .position(|display| display["primary"] == true)
+        .unwrap_or(0);
     let mut ids = std::collections::HashSet::new();
     let mut active = None;
-    for display in displays {
+    for (index, display) in displays.iter().enumerate() {
         let id = display
             .get("displayId")
             .and_then(Value::as_u64)
@@ -366,7 +383,12 @@ fn parse_active_display(value: &Value) -> Result<IosDisplay, String> {
             if active.is_some() {
                 return Err(invalid());
             }
-            active = Some(IosDisplay { id, width, height });
+            active = Some(IosDisplay {
+                id,
+                width,
+                height,
+                outer: index == outer,
+            });
         }
     }
     active.ok_or_else(invalid)
@@ -408,6 +430,11 @@ pub(super) fn active_display(
         let _ = (udid, cancel);
         Err("iOS displays require macOS".to_owned())
     }
+}
+
+/// idb reports the upright size however the simulator is turned.
+fn same_screen(upright: (u32, u32), seen: (u32, u32)) -> bool {
+    upright == seen || (upright.1, upright.0) == seen
 }
 
 const COMPANION_IDLE: Duration = Duration::from_secs(30);
@@ -598,7 +625,9 @@ impl IosDevice {
                     if current != display || (current.width, current.height) != expected {
                         return Err("stale_frame".to_owned());
                     }
-                } else if display.is_some() || self.screen_geometry(helper, cancel)? != expected {
+                } else if display.is_some()
+                    || !same_screen(self.screen_geometry(helper, cancel)?, expected)
+                {
                     return Err("stale_frame".to_owned());
                 }
             }
@@ -977,9 +1006,13 @@ mod tests {
             IosDisplay {
                 id: 2,
                 width: 900,
-                height: 1200
+                height: 1200,
+                outer: false,
             }
         );
+        let mut primary = displays.clone();
+        primary["result"]["displays"][1]["primary"] = json!(true);
+        assert!(parse_active_display(&primary).unwrap().outer);
         for (index, key, value) in [
             (0, "active", json!(true)),
             (1, "active", json!(false)),
@@ -1000,7 +1033,7 @@ mod tests {
         let authorized = Cell::new(false);
         let tap = json!({"kind":"tap", "x":1.0, "y":0.5});
         assert_eq!(
-            device.input(&tap, Some((200, 100)), None, None, || {
+            device.input(&tap, Some((100, 201)), None, None, || {
                 authorized.set(true);
                 Ok(())
             }),
@@ -1016,6 +1049,11 @@ mod tests {
         assert!(authorized.get());
         let calls = std::fs::read_to_string(directory.path().join("calls")).unwrap();
         assert!(calls.lines().any(|line| line.ends_with("ui tap 99 100")));
+        device
+            .input(&tap, Some((200, 100)), None, None, || Ok(()))
+            .unwrap();
+        let calls = std::fs::read_to_string(directory.path().join("calls")).unwrap();
+        assert!(calls.lines().any(|line| line.ends_with("ui tap 199 50")));
         assert_eq!(
             input_args(
                 &json!({"kind":"swipe","x":0,"y":0,"endX":1,"endY":1,"durationMs":500}),

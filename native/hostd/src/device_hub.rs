@@ -251,6 +251,30 @@ fn perform_http(request: &HttpRequest) -> Reply {
     }
 }
 
+/// Sets a simulator's hinge through the hub at `origin` and returns the
+/// helper's answer.
+#[cfg(target_os = "macos")]
+pub(crate) fn set_hinge(
+    origin: &str,
+    token: &str,
+    device: &str,
+    angle: u16,
+    timeout: Duration,
+) -> Result<Vec<u8>, &'static str> {
+    let request = HingeRequest {
+        operation: "hinge".to_owned(),
+        url: format!(
+            "{}/vendor/serve-sim/helper/ws?device={device}",
+            origin.replacen("http:", "ws:", 1)
+        ),
+        token: token.to_owned(),
+        angle,
+        timeout_ms: u64::try_from(timeout.as_millis()).map_err(|_| "invalid-request")?,
+    };
+    let (url, address, timeout, device) = validate_hinge_request(&request)?;
+    websocket_hinge(&url, address, &request.token, &device, angle, timeout)
+}
+
 fn perform_hinge(request: &HingeRequest) -> Reply {
     let Ok((url, address, timeout, device)) = validate_hinge_request(request) else {
         return error("invalid-request");
