@@ -6,6 +6,7 @@
 //! `&AgentDetectionSpec` with zero `kind == "<provider>"` branches.
 
 use poracode_forge_http::tls_config;
+use poracode_json_fields::JsonFields;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
@@ -4813,7 +4814,9 @@ fn collect_session_files(
 
 fn parse_importable_session_summary(agent_kind: &str, path: &Path) -> Option<Value> {
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
+    // The first lines can hold megabytes of pasted content.
+    let fields = JsonFields::new(["sessionId", "id", "cwd", "message.content", "text"]);
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut line = String::new();
     let mut preview = String::new();
     let mut cwd: Option<String> = None;
@@ -4829,7 +4832,7 @@ fn parse_importable_session_summary(agent_kind: &str, path: &Path) -> Option<Val
             break;
         }
         lines_read += 1;
-        if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
+        if let Ok(val) = fields.parse_str(line.trim()) {
             if let Some(id) = val["sessionId"].as_str().or_else(|| val["id"].as_str())
                 && !id.is_empty()
             {
@@ -4874,9 +4877,17 @@ fn read_transcript_messages(path: &Path) -> Vec<(String, String)> {
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
     };
+    let fields = JsonFields::new([
+        "type",
+        "role",
+        "message.role",
+        "message.content",
+        "content",
+        "text",
+    ]);
     let mut messages = Vec::new();
     for line in text.lines() {
-        let Ok(val) = serde_json::from_str::<Value>(line.trim()) else {
+        let Ok(val) = fields.parse_str(line.trim()) else {
             continue;
         };
         let role = val["type"]
@@ -4973,6 +4984,33 @@ fn iso_from_ms(ms: u128) -> String {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_import_reads_fields_from_large_and_malformed_lines() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("fallback.jsonl");
+        let rows = [
+            json!({"type":"summary","sessionId":"first","snapshot":{"data":"x".repeat(200_000)}}).to_string(),
+            "not json".into(),
+            // A truncated emoji in a field the import does not read.
+            r#"{"type":"user","cwd":"/project","extra":"\ud83d","message":{"role":"user","content":"Hello\nthere"}}"#.into(),
+            json!({"type":"assistant","sessionId":"last","cwd":"/other","message":{"role":"assistant","content":[{"type":"text","text":"parts"}]}}).to_string(),
+            json!({"type":"assistant","message":{"content":"Reply"}}).to_string(),
+        ];
+        fs::write(&path, rows.join("\n")).expect("write transcript");
+
+        let summary = parse_importable_session_summary("agent", &path).expect("summary");
+        assert_eq!(summary["providerSessionId"], "last");
+        assert_eq!(summary["cwd"], "/project");
+        assert_eq!(summary["preview"], "Hello");
+        assert_eq!(
+            read_transcript_messages(&path),
+            [
+                ("user".to_owned(), "Hello\nthere".to_owned()),
+                ("assistant".to_owned(), "Reply".to_owned()),
+            ]
+        );
+    }
 
     #[test]
     fn gemini_startup_reuses_only_compatible_dynamic_inventory() {

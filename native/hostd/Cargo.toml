@@ -60,6 +60,7 @@ tempfile = "3"
 poracode-custody = { path = "../crates/poracode-custody" }
 poracode-framing = { path = "../crates/poracode-framing" }
 poracode-hello = { path = "../crates/poracode-hello" }
+poracode-json-fields = { path = "../crates/poracode-json-fields" }
 poracode-hostdb-writer = { path = "../hostdb-writer" }
 poracode-paths = { path = "../crates/poracode-paths" }
 poracode-supervisor = { path = "../crates/poracode-supervisor" }
