@@ -1687,6 +1687,15 @@ final class RichChatPresentationTests: XCTestCase {
     XCTAssertNil(legacyPresentation.progress)
     XCTAssertNil(legacyPresentation.startedAtMilliseconds)
 
+    let multiline = RemoteBackgroundTaskIdentity(
+      taskId: "multiline",
+      kind: "command",
+      description: "",
+      command: "echo one\n  echo two"
+    )
+    XCTAssertEqual(
+      RichBackgroundTaskPresentation(task: multiline).singleLineLabel, "echo one echo two")
+
     // An unknown/absent category falls back to the legacy kind, never a guess.
     let unknown = RemoteBackgroundTaskIdentity(
       taskId: "u",

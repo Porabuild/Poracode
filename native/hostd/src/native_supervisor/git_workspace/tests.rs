@@ -1271,7 +1271,7 @@ fn watcher_routes_nested_and_shared_paths_until_last_unwatch() {
     }
     let mut actor = WatcherActor::new(
         Arc::new(EventBus::new()),
-        notify::recommended_watcher(|_| {}).unwrap(),
+        TreeWatcher::start(|_| {}).unwrap(),
     );
     let parent = WatchTargetKey::Project("parent".into());
     let child = WatchTargetKey::Project("child".into());
@@ -1335,7 +1335,7 @@ fn watcher_rescan_refreshes_git_paths_without_losing_pending_changes() {
     fs::write(root.join(".git"), format!("gitdir: {}", old_git.display())).unwrap();
     let mut actor = WatcherActor::new(
         Arc::new(EventBus::new()),
-        notify::recommended_watcher(|_| {}).unwrap(),
+        TreeWatcher::start(|_| {}).unwrap(),
     );
     let key = WatchTargetKey::Project("project".into());
     actor.insert_target(key.clone(), "project".into(), None, &root);
@@ -1363,7 +1363,7 @@ fn watcher_repeated_project_watch_preserves_pending_changes() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("repo");
     fs::create_dir(&root).unwrap();
-    let watcher = notify::recommended_watcher(|_| {}).unwrap();
+    let watcher = TreeWatcher::start(|_| {}).unwrap();
     let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
     let key = WatchTargetKey::Project("project".into());
     actor.insert_target(key.clone(), "project".into(), None, &root);
@@ -1390,7 +1390,7 @@ fn git_index_event_refreshes_search_for_force_added_files() {
     fs::write(repo.join(".gitignore"), "hidden.txt\n").unwrap();
     fs::write(repo.join("hidden.txt"), "hidden").unwrap();
     let (svc, bus) = make_service(tmp.path());
-    let mut actor = WatcherActor::new(bus, notify::recommended_watcher(|_| {}).unwrap());
+    let mut actor = WatcherActor::new(bus, TreeWatcher::start(|_| {}).unwrap());
     let (ack, _armed) = mpsc::sync_channel(1);
     actor.handle_command(WatcherCommand::WatchProject {
         project_id: "project".into(),
@@ -1434,7 +1434,7 @@ fn git_index_event_refreshes_search_for_force_added_files() {
 #[test]
 fn watcher_flush_only_visits_pending_targets() {
     let tmp = TempDir::new().unwrap();
-    let watcher = notify::recommended_watcher(|_| {}).unwrap();
+    let watcher = TreeWatcher::start(|_| {}).unwrap();
     let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
     let mut changed = PathBuf::new();
     let mut changed_key = None;
@@ -1485,7 +1485,7 @@ fn watcher_flush_only_visits_pending_targets() {
 fn watcher_event_routing_microbenchmark() {
     let tmp = TempDir::new().unwrap();
     let base = strip_windows_verbatim(&fs::canonicalize(tmp.path()).unwrap());
-    let watcher = notify::recommended_watcher(|_| {}).unwrap();
+    let watcher = TreeWatcher::start(|_| {}).unwrap();
     let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
     let search = SearchCaches::new();
     let mut ignored = Vec::new();
@@ -1538,6 +1538,65 @@ fn watcher_event_routing_microbenchmark() {
 }
 
 #[test]
+fn watcher_reports_a_worktree_inside_a_folder_its_project_ignores() {
+    let tmp = TempDir::new().unwrap();
+    let base = strip_windows_verbatim(&fs::canonicalize(tmp.path()).unwrap());
+    let project = base.join("repo");
+    let worktree = project.join(".poracode/worktrees/topic");
+    fs::create_dir_all(&worktree).unwrap();
+    fs::create_dir_all(project.join("node_modules/pkg")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let watcher = TreeWatcher::start(move |event| {
+        let _ = tx.send(event);
+    })
+    .unwrap();
+    let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
+    actor.insert_target(
+        WatchTargetKey::Project("project".into()),
+        "project".into(),
+        None,
+        &project,
+    );
+    actor.insert_target(
+        WatchTargetKey::Project("topic".into()),
+        "topic".into(),
+        None,
+        &worktree,
+    );
+    assert!(actor.sync_paths());
+
+    fs::write(project.join("node_modules/pkg/index.js"), "ignored").unwrap();
+    let deadline = Instant::now() + HANG_GUARD;
+    let mut handle_until = |path: &Path| {
+        loop {
+            let event: Event = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap()
+                .unwrap();
+            assert!(!event.paths.iter().any(|path| path.ends_with("index.js")));
+            let found = event.paths.iter().any(|seen| seen == path);
+            actor.handle_event(event);
+            if found {
+                break;
+            }
+        }
+    };
+    let folder = worktree.join("src");
+    fs::create_dir(&folder).unwrap();
+    handle_until(&folder);
+    let file = folder.join("main.rs");
+    fs::write(&file, "changed").unwrap();
+    handle_until(&file);
+
+    let pending = |name: &str| {
+        !actor.targets[&WatchTargetKey::Project(name.into())]
+            .pending
+            .is_empty()
+    };
+    assert!(pending("topic"));
+}
+
+#[test]
 fn watcher_batch_worktrees_promote_and_demote_roots() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("repo");
@@ -1545,7 +1604,7 @@ fn watcher_batch_worktrees_promote_and_demote_roots() {
     fs::create_dir_all(&child).unwrap();
     let root = strip_windows_verbatim(&fs::canonicalize(root).unwrap());
     let child = strip_windows_verbatim(&fs::canonicalize(child).unwrap());
-    let watcher = notify::recommended_watcher(|_| {}).unwrap();
+    let watcher = TreeWatcher::start(|_| {}).unwrap();
     let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
     let parent_key = WatchTargetKey::Project("parent".into());
     actor.insert_target(parent_key.clone(), "parent".into(), None, &root);
@@ -1802,7 +1861,7 @@ fn watcher_reattaches_recreated_root_and_releases_it() {
     fs::create_dir(&root).unwrap();
     let root = fs::canonicalize(root).unwrap();
     let (tx, rx) = mpsc::channel();
-    let watcher = notify::recommended_watcher(move |event| {
+    let watcher = TreeWatcher::start(move |event| {
         let _ = tx.send(event);
     })
     .unwrap();
@@ -1851,7 +1910,7 @@ fn watcher_reattaches_recreated_root_and_releases_it() {
 fn watcher_retries_failed_registration_only_while_referenced() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("missing");
-    let watcher = notify::recommended_watcher(|_| {}).unwrap();
+    let watcher = TreeWatcher::start(|_| {}).unwrap();
     let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
     let key = WatchTargetKey::Project("missing".into());
     actor.add_path(&root, &key);
@@ -1873,7 +1932,7 @@ fn a_watch_armed_after_its_caller_gave_up_reports_the_checkout() {
     let tmp = TempDir::new().unwrap();
     init_git_repo(tmp.path());
     for caller_waits in [true, false] {
-        let watcher = notify::recommended_watcher(|_| {}).unwrap();
+        let watcher = TreeWatcher::start(|_| {}).unwrap();
         let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
         let (ack, armed) = mpsc::sync_channel(1);
         let armed = caller_waits.then_some(armed);
@@ -1895,7 +1954,7 @@ fn watcher_rescans_recovered_roots_even_while_another_root_is_missing() {
     fs::create_dir(&root).unwrap();
     let root = strip_windows_verbatim(&fs::canonicalize(root).unwrap());
     let missing = tmp.path().join("missing");
-    let watcher = notify::recommended_watcher(|_| {}).unwrap();
+    let watcher = TreeWatcher::start(|_| {}).unwrap();
     let mut actor = WatcherActor::new(Arc::new(EventBus::new()), watcher);
     let key = WatchTargetKey::Project("project".into());
     actor.insert_target(key.clone(), "project".into(), None, &root);
@@ -2128,12 +2187,13 @@ fn watcher_ignores_noisy_paths_and_emits_nothing_when_idle() {
     #[cfg(target_os = "macos")]
     let sync_events = {
         let (tx, rx) = mpsc::channel();
+        use notify::Watcher as _;
         let mut fence = notify::recommended_watcher(move |event: notify::Result<Event>| {
             let _ = tx.send(event);
         })
         .unwrap();
         fence
-            .watch(tmp.path(), RecursiveMode::NonRecursive)
+            .watch(tmp.path(), notify::RecursiveMode::NonRecursive)
             .unwrap();
         let parent = tmp.path();
         move |marker: &str| {

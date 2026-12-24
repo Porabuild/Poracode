@@ -199,7 +199,7 @@ jobs:
         run: node --test scripts/dev-runtime-watch.test.mjs scripts/dev-launch.test.mjs scripts/vite-lingui-macro-worker.test.mjs
 
       - name: Turbo and test runner regression tests
-        run: node --test scripts/check-changed.test.mjs scripts/local-ci.test.mjs scripts/turbo.test.mjs scripts/heavy-run-gate.test.mjs scripts/native-build-seed.test.mjs scripts/local-test-impact.test.mjs scripts/local-test-leaf.test.mjs scripts/test-local.test.mjs scripts/merge-po-catalogs.test.mjs
+        run: node --test scripts/check-changed.test.mjs scripts/local-ci.test.mjs scripts/turbo.test.mjs scripts/heavy-run-gate.test.mjs scripts/native-build-seed.test.mjs scripts/native-artifact-cache.test.mjs scripts/local-test-impact.test.mjs scripts/local-test-leaf.test.mjs scripts/test-local.test.mjs scripts/merge-po-catalogs.test.mjs
 
       # Native theme and news resources come from the PWA; edits without regeneration
       # must fail here. Needs Bun (set up above).
@@ -235,7 +235,7 @@ jobs:
         run: node --test scripts/native-e2e.test.mjs scripts/native-e2e-signals.test.mjs
 
       - name: Nightly qualification regression tests
-        run: node --test scripts/ci-server-artifact-meta.test.mjs scripts/qualification-http.test.mjs scripts/server-n1-qualification.test.mjs scripts/package-chrome-extension.test.mjs scripts/chrome-extension-worker.test.mjs scripts/ci-change-*.test.mjs scripts/qualify-nightly-pwa.test.mjs scripts/nightly-pwa-workflows.test.mjs scripts/deploy-website-workflow.test.mjs scripts/native-ci-workflows.test.mjs scripts/qualify-release-pwa.test.mjs scripts/server-gate-workflows.test.mjs scripts/prepare-forge-http.test.mjs scripts/verify-server-tarball-contents.test.mjs scripts/prepare-server-native.test.mjs scripts/server-release-install.test.mjs scripts/runtime-closure.test.mjs scripts/generate-runtime-manifest.test.mjs scripts/set-release-version.test.mjs scripts/build-ssh-runtime-archive.test.mjs scripts/poracode-cli-qualification.test.mjs scripts/publish-npm-package.test.mjs packages/poracode-cli/test/launcher.test.mjs scripts/update-test-durations.test.mjs scripts/wait-for-run-artifact.test.mjs scripts/dispatch-npm-publish.test.mjs scripts/build-standalone-archive.test.mjs scripts/install-script.test.mjs scripts/package-managers.test.mjs scripts/installer-qualification.test.mjs
+        run: node --test scripts/ci-server-artifact-meta.test.mjs scripts/qualification-http.test.mjs scripts/server-n1-qualification.test.mjs scripts/package-chrome-extension.test.mjs scripts/chrome-extension-worker.test.mjs scripts/ci-change-*.test.mjs scripts/nightly-pwa-workflows.test.mjs scripts/deploy-website-workflow.test.mjs scripts/native-ci-workflows.test.mjs scripts/qualify-release-pwa.test.mjs scripts/server-gate-workflows.test.mjs scripts/prepare-forge-http.test.mjs scripts/verify-server-tarball-contents.test.mjs scripts/prepare-server-native.test.mjs scripts/server-release-install.test.mjs scripts/runtime-closure.test.mjs scripts/generate-runtime-manifest.test.mjs scripts/set-release-version.test.mjs scripts/build-ssh-runtime-archive.test.mjs scripts/poracode-cli-qualification.test.mjs scripts/publish-npm-package.test.mjs packages/poracode-cli/test/launcher.test.mjs scripts/update-test-durations.test.mjs scripts/wait-for-run-artifact.test.mjs scripts/dispatch-npm-publish.test.mjs scripts/build-standalone-archive.test.mjs scripts/install-script.test.mjs scripts/package-managers.test.mjs scripts/installer-qualification.test.mjs
 
       - name: Desktop CLI packaging and bootstrap regressions
         run: node --test scripts/prepare-desktop-cli.test.mjs
@@ -347,7 +347,7 @@ jobs:
         run: >-
           cargo test --locked -p poracode-framing -p poracode-hello
           -p poracode-custody -p poracode-paths -p poracode-terminal
-          -p poracode-winres
+          -p poracode-winres -p poracode-json-fields -p poracode-watch
 
       - name: Test WSL native helpers
         if: runner.os == 'Linux'
@@ -358,7 +358,8 @@ jobs:
           cargo clippy --locked --all-targets --all-features
           -p poracode-framing -p poracode-hello -p poracode-custody
           -p poracode-paths -p poracode-terminal -p poracode-winres
-          -p poracode-service-launcher -- -D warnings
+          -p poracode-service-launcher -p poracode-json-fields
+          -p poracode-watch -- -D warnings
 
       - name: Test execd
         run: cargo --config execd/.cargo/config.toml test -p poracode-execd --locked

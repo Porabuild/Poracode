@@ -23,6 +23,7 @@ use std::fs::{self, File};
 use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,8 @@ pub const SCANNER_PROTOCOL_VERSION: u64 = 2;
 pub const MAX_REQUEST_BYTES: u64 = 8 * 1024 * 1024;
 /// Bytes hashed from a file prefix to detect in-place rewrites.
 const PREFIX_BYTES: u64 = 256;
+/// Read size for log files. The 8 KiB default costs a system call per few lines.
+const READ_BUFFER_BYTES: u64 = 256 * 1024;
 /// Caps concurrent parser threads so a scan stays bounded on many-core hosts.
 const MAX_SCAN_THREADS: usize = 8;
 
@@ -531,29 +534,32 @@ fn run_tasks(plans: &mut [FilePlan], request: &ScanRequest) -> io::Result<()> {
     if tasks.is_empty() {
         return Ok(());
     }
-    let scan_chunk = |chunk: &mut [&mut FilePlan]| -> io::Result<()> {
-        for plan in chunk {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(MAX_SCAN_THREADS)
+        .min(tasks.len());
+    // Workers take the largest remaining file, so a few huge logs cannot leave
+    // one worker busy while the others are idle.
+    tasks.sort_by_key(|plan| std::cmp::Reverse(plan.file.size));
+    let queue = Mutex::new(tasks.into_iter());
+    let work = || -> io::Result<()> {
+        loop {
+            let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+            let Some(plan) = next else {
+                return Ok(());
+            };
             plan.result = Some(Box::new(process_scan_task(
                 &plan.file,
                 plan.cached.take(),
                 request,
             )?));
         }
-        Ok(())
     };
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(MAX_SCAN_THREADS)
-        .min(tasks.len());
     if threads == 1 {
-        return scan_chunk(&mut tasks);
+        return work();
     }
-    let chunk_size = tasks.len().div_ceil(threads);
     std::thread::scope(|scope| {
-        let handles: Vec<_> = tasks
-            .chunks_mut(chunk_size)
-            .map(|chunk| scope.spawn(move || scan_chunk(chunk)))
-            .collect();
+        let handles: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
         for handle in handles {
             handle
                 .join()
@@ -633,7 +639,10 @@ fn read_file_from(
 ) -> io::Result<FileResult> {
     let mut file = File::open(&info.path)?;
     file.seek(SeekFrom::Start(accumulator.offset))?;
-    let mut reader = BufReader::new(file).take(info.size - accumulator.offset);
+    let remaining = info.size - accumulator.offset;
+    let capacity = remaining.min(READ_BUFFER_BYTES) as usize;
+    let mut reader = BufReader::with_capacity(capacity, file).take(remaining);
+    let parser = fields::RecordParser::new(&request.field_spec);
     let mut line = Vec::new();
     while reader.limit() > 0 {
         line.clear();
@@ -641,10 +650,24 @@ fn read_file_from(
         // per worker. There is no cap on the number of records or file size.
         const MAX_LINE_BYTES: u64 = 16 * 1024 * 1024;
         let before = reader.limit();
-        let read = (&mut reader)
-            .take(MAX_LINE_BYTES)
-            .read_until(b'\n', &mut line)?;
-        let record = if line.last() != Some(&b'\n') && read as u64 == MAX_LINE_BYTES {
+        // Most lines sit whole in the read buffer and are parsed in place.
+        let buffer = reader.fill_buf()?;
+        let buffered = memchr::memchr(b'\n', buffer)
+            .map(|newline| (newline + 1, parser.parse_line(&buffer[..=newline])));
+        let read = match &buffered {
+            Some((length, _)) => {
+                reader.consume(*length);
+                *length
+            }
+            None => (&mut reader)
+                .take(MAX_LINE_BYTES)
+                .read_until(b'\n', &mut line)?,
+        };
+        let record = if let Some((_, record)) = buffered {
+            accumulator.bytes_read += read as u64;
+            accumulator.offset += read as u64;
+            record
+        } else if line.last() != Some(&b'\n') && read as u64 == MAX_LINE_BYTES {
             line = Vec::new();
             // Consume the remainder without retaining the line. An incomplete
             // tail is retried at the same offset on the next scan.
@@ -675,7 +698,7 @@ fn read_file_from(
             let file = reader.get_mut();
             file.seek(SeekFrom::Start(accumulator.offset))?;
             let mut stream = file.take(length);
-            let parsed = fields::parse_record_stream(&mut stream, &request.field_spec);
+            let parsed = parser.parse_stream(&mut stream);
             if let Err(error) = &parsed
                 && error.is_io()
             {
@@ -703,12 +726,7 @@ fn read_file_from(
             }
             accumulator.bytes_read += read as u64;
             accumulator.offset += read as u64;
-            std::str::from_utf8(&line)
-                .ok()
-                .map(str::trim)
-                .filter(|text| text.starts_with('{'))
-                .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                .and_then(|value| fields::parse_record(&value, &request.field_spec))
+            parser.parse_line(&line)
         };
         let Some(record) = record else {
             continue;

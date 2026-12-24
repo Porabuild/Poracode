@@ -4,13 +4,19 @@ import { useEffect, type ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "@/renderer/i18n/i18n";
 import { useSidebarOverlayStore } from "@/renderer/state/sidebarOverlayStore";
+import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { OverlayShell } from "@/renderer/components/layout/OverlayShell";
 import { AppShell } from "./AppShell";
 
 vi.mock("@/renderer/bridge", () => ({ isMac: () => false, isWindows: () => false }));
+const panelMock = vi.hoisted(() => ({ open: true }));
 vi.mock("./parts/usePanelVisibility", () => ({
-  usePanelVisibility: () => ({ rightPanelOpen: true, gitPanelOpen: true, sidePanelOpen: true }),
+  usePanelVisibility: () => ({
+    rightPanelOpen: panelMock.open,
+    gitPanelOpen: panelMock.open,
+    sidePanelOpen: panelMock.open,
+  }),
 }));
 vi.mock("./parts/useSidebarOverlay", () => ({
   SIDEBAR_COLLAPSED_WIDTH: 48,
@@ -290,4 +296,38 @@ it("scopes reclaimed drag strip and full-height sidebar divider to reclaimed hea
   expect(container.querySelector(".poracode-sidebar-aside")?.className).toContain("border-r");
   expect(container.querySelector(".poracode-sidebar-body")?.className).not.toContain("border-r");
   expect(container.querySelector(".poracode-content-drag-region")).not.toBeNull();
+});
+
+it("reopens a narrow overlay without motion when a thread switch opens it", () => {
+  useAppStore.setState({ view: { kind: "draft", projectId: "project-1" }, focusedPaneId: null });
+  panelMock.open = false;
+  const { rerender } = render(shell(<div>Panel content</div>));
+  panelMock.open = true;
+  act(() => {
+    useAppStore.setState({ view: { kind: "thread", panes: ["thread-1"] } });
+    rerender(shell(<div>Panel content</div>));
+  });
+  const aside = screen.getByText("Panel content").closest("aside");
+  expect(aside).toHaveClass("fixed", "translate-x-0");
+  expect(aside?.style.transitionDuration).toBe("0ms");
+});
+
+it.each([
+  { cause: "a thread switch", switches: true, duration: "0ms, 0ms, 0ms, 0ms, 200ms" },
+  { cause: "the user", switches: false, duration: "150ms, 150ms, 150ms, 150ms, 200ms" },
+])("closes the panel in $duration when $cause closes it", ({ switches, duration }) => {
+  useSidebarOverlayStore.setState({ shellWidth: 1500 });
+  useAppStore.setState({ view: { kind: "thread", panes: ["thread-1"] }, focusedPaneId: null });
+  const { rerender } = render(shell(<div>Panel content</div>));
+  const aside = screen.getByText("Panel content").closest("aside");
+  try {
+    act(() => {
+      panelMock.open = false;
+      if (switches) useAppStore.setState({ view: { kind: "draft", projectId: "project-1" } });
+      rerender(shell(<div>Panel content</div>));
+    });
+    expect(aside?.style.transitionDuration).toBe(duration);
+  } finally {
+    panelMock.open = true;
+  }
 });

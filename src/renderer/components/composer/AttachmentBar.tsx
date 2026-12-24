@@ -139,9 +139,11 @@ function AttachmentImage(props: {
   readonly imageUrlForPath?: ((path: string) => string) | undefined;
   readonly readiness?: RemoteImageReadiness | undefined;
   readonly className: string;
+  /** Chips and previews paint at different sizes, so they never share a cached thumbnail. */
+  readonly thumbVariant: "chip" | "preview";
   readonly alt: string;
 }) {
-  const { attachment, imageUrlForPath, readiness, className, alt } = props;
+  const { attachment, imageUrlForPath, readiness, className, thumbVariant, alt } = props;
   const sourceAuthority = useAttachmentImageAuthority(attachment.source?.remoteServerId);
   const needsPathLookup = attachment.isImage && attachment.previewUrl === undefined;
   const isDraftAsset = needsPathLookup && isClientDraftAsset(attachment.path);
@@ -179,7 +181,9 @@ function AttachmentImage(props: {
   // repaints (a turn's working indicator), an async decode is re-rastered
   // low-quality, then sharp. Decode synchronously and paint a device-pixel
   // thumbnail so there is no large raster left to rescale.
-  const { displaySrc, onLoad } = useDownsampledImageSrc(url, ATTACHMENT_THUMB_CSS_PX);
+  const { displaySrc, onLoad, onError } = useDownsampledImageSrc(url, ATTACHMENT_THUMB_CSS_PX, {
+    cacheVariant: thumbVariant,
+  });
   // The watched node has to stay mounted. Swapping a skeleton for an <img>
   // rebinds the viewport observer; its first report says the new node is off
   // screen, the fetch is dropped, and the placeholder comes back. That cycle
@@ -193,6 +197,7 @@ function AttachmentImage(props: {
         decoding="sync"
         draggable={false}
         onLoad={onLoad}
+        onError={onError}
         {...(url ? { src: displaySrc } : { "aria-hidden": true })}
       />
       {url ? null : <Skeleton className="absolute inset-0" role="img" aria-label={alt} />}
@@ -239,6 +244,7 @@ function AttachmentChip(props: {
           imageUrlForPath={imageUrlForPath}
           readiness={remoteImageReadiness}
           className="poracode-attachment-chip__thumb"
+          thumbVariant="chip"
           alt={att.name}
         />
       ) : (
@@ -322,6 +328,7 @@ function ImagePreview(props: {
       imageUrlForPath={imageUrlForPath}
       readiness={remoteImageReadiness}
       className="poracode-attachment-image-preview__img"
+      thumbVariant="preview"
       alt={att.name}
     />
   );

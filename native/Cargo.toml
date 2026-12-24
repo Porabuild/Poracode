@@ -20,11 +20,13 @@ members = [
   "crates/poracode-forge-http",
   "crates/poracode-framing",
   "crates/poracode-hello",
+  "crates/poracode-json-fields",
   "crates/poracode-custody",
   "crates/poracode-paths",
   "crates/poracode-supervisor",
   "crates/poracode-hook-contract",
   "crates/poracode-terminal",
+  "crates/poracode-watch",
   "crates/poracode-winres",
 ]
 # The PTY owner links Windows system libraries and is built explicitly on
@@ -48,11 +50,13 @@ default-members = [
   "crates/poracode-forge-http",
   "crates/poracode-framing",
   "crates/poracode-hello",
+  "crates/poracode-json-fields",
   "crates/poracode-custody",
   "crates/poracode-paths",
   "crates/poracode-supervisor",
   "crates/poracode-hook-contract",
   "crates/poracode-terminal",
+  "crates/poracode-watch",
   "crates/poracode-winres",
 ]
 
@@ -65,6 +69,9 @@ publish = false
 
 [workspace.dependencies]
 base64 = "0.23"
+# zlib-rs is pure Rust and picks SIMD at run time. Its level 1 output is up to
+# 30% larger than miniz_oxide's, so the fastest level to use is 2.
+flate2 = { version = "1", features = ["zlib-rs"] }
 hex = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"] }
 sha2 = "0.11"
@@ -107,6 +114,15 @@ strip = "debuginfo"
 
 [profile.release.package.poracode-usage-scanner]
 # JSONL parsing is the hot path; size-optimized code measurably slows it.
+opt-level = 3
+
+[profile.release.package.zlib-rs]
+# Live WebSocket messages are compressed one by one; "s" makes that 12-30% slower.
+opt-level = 3
+
+[profile.release.package.libsqlite3-sys]
+# Bundled SQLite is C, so this sets the C compiler's level. Writing messages and
+# indexing them for search take about 10% less CPU, for 0.6 MB per binary.
 opt-level = 3
 
 # The two previously rustc-built Windows launchers retain their optimization

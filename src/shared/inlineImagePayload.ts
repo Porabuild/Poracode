@@ -1,3 +1,5 @@
+import { isImagePath } from "./promptContent";
+
 /** Smaller images cost less to send inline than to resolve through a reference. */
 export const INLINE_IMAGE_REF_MIN_BYTES = 8 * 1024;
 
@@ -99,7 +101,10 @@ export function normalizeAttachmentImagePath(rawPath: string): string | null {
   let value = rawPath.trim();
   if (value.length === 0) return null;
   if (/^poracode-local:\/\/local(?=\/)/i.test(value)) {
-    value = decodeUriComponentSafe(value.slice("poracode-local://local".length));
+    // The query is display only (see `localImageRevision`); a literal "?" is encoded.
+    value = value.slice("poracode-local://local".length).replace(/\?.*$/s, "");
+    value = decodeUriComponentSafe(value);
+    value = value.replace(/^\/([A-Za-z]:[\\/])/, "$1");
   } else if (/^file:\/\//i.test(value)) {
     value = value.replace(/^file:\/\//i, "");
     if (/^localhost\//i.test(value)) value = value.slice("localhost".length);
@@ -206,6 +211,13 @@ export function extractToolCallTargetPaths(payload: unknown): string[] {
   return paths;
 }
 
+/** True when a tool call reads/views image files and nothing else. */
+export function isImageFileReadPayload(payload: unknown): boolean {
+  if (!isReadOrViewImageToolPayload(payload)) return false;
+  const targets = extractToolCallTargetPaths(payload);
+  return targets.length > 0 && targets.every((target) => isImagePath(target));
+}
+
 /**
  * True when a tool call is only reading/viewing image(s) that the user already
  * attached to the conversation. Such calls stay as normal collapsed tool rows
@@ -216,27 +228,30 @@ export function isUserAttachmentImageReadPayload(
   payload: unknown,
   userAttachmentPaths?: ReadonlySet<string>,
 ): boolean {
-  if (!isReadOrViewImageToolPayload(payload)) return false;
-  const targets = extractToolCallTargetPaths(payload);
-  if (targets.length === 0) return false;
-  const normalizedTargets: string[] = [];
-  for (const target of targets) {
+  return (
+    readImageTargetPaths(payload)?.every(
+      (path) => PORACODE_ATTACHMENT_PATH_RE.test(path) || userAttachmentPaths?.has(path) === true,
+    ) === true
+  );
+}
+
+/**
+ * Normalized paths a read/view call targets, or null when it is not one or a
+ * target is not a local path. When both absolute paths (e.g. `locations`) and
+ * relative aliases (e.g. `args.path = "./Image 1.png"`) appear on the same call,
+ * only the authoritative absolute paths are returned.
+ */
+export function readImageTargetPaths(payload: unknown): readonly string[] | null {
+  if (!isReadOrViewImageToolPayload(payload)) return null;
+  const paths: string[] = [];
+  for (const target of extractToolCallTargetPaths(payload)) {
     const normalized = normalizeAttachmentImagePath(target);
-    if (!normalized) return false;
-    normalizedTargets.push(normalized);
+    if (!normalized) return null;
+    paths.push(normalized);
   }
-  // When both absolute paths (e.g. `locations`) and relative aliases (e.g.
-  // `args.path = "./Image 1.png"`) appear on the same call, judge by the
-  // authoritative absolute paths.
-  const absoluteTargets = normalizedTargets.filter(isAbsoluteNormalizedPath);
-  const candidates = absoluteTargets.length > 0 ? absoluteTargets : normalizedTargets;
-  for (const normalized of candidates) {
-    const isAttachment =
-      PORACODE_ATTACHMENT_PATH_RE.test(normalized) ||
-      (userAttachmentPaths !== undefined && userAttachmentPaths.has(normalized));
-    if (!isAttachment) return false;
-  }
-  return candidates.length > 0;
+  if (paths.length === 0) return null;
+  const absolute = paths.filter(isAbsoluteNormalizedPath);
+  return absolute.length > 0 ? absolute : paths;
 }
 
 export function inlineImagePayloadRenders(

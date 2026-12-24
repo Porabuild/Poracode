@@ -14,6 +14,14 @@ const SCAN_BYTES: usize = 64 * 1024;
 
 use poracode_hostdb_writer::stdio::HostReply;
 
+/// Where earlier web clients lived. Bookmarks, installed apps and old pairing
+/// links still open them; they belong at the root now.
+pub(crate) fn is_legacy_client_path(path: &str) -> bool {
+    matches!(path, "/app" | "/desktop" | "/mobile.html" | "/pair")
+        || path.starts_with("/desktop/")
+        || path.starts_with("/app/")
+}
+
 /// Only unmatched, admitted reads are eligible. Never send a missing asset,
 /// authentication path or reserved API endpoint to the SPA document.
 pub fn route(params: &Value, mut reply: Value) -> HostReply {
@@ -22,10 +30,7 @@ pub fn route(params: &Value, mut reply: Value) -> HostReply {
     if !matches!(method, "GET" | "HEAD") {
         return HostReply::Ready(reply);
     }
-    if matches!(path, "/app" | "/desktop" | "/mobile.html" | "/pair")
-        || path.starts_with("/desktop/")
-        || path.starts_with("/app/")
-    {
+    if is_legacy_client_path(path) {
         reply["redirect"] = json!(method == "GET");
         return HostReply::Ready(reply);
     }

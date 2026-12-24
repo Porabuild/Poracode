@@ -251,6 +251,43 @@ describe("downsampleLoadedImage", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it("skips an abandoned tile without waiting for an idle turn", async () => {
+    const create = stubCreateImageBitmap();
+    const idle = vi.fn<typeof requestIdleCallback>();
+    vi.stubGlobal("requestIdleCallback", idle);
+    try {
+      await expect(
+        downsampleLoadedImage(loadedImage(), { isWanted: () => false }),
+      ).resolves.toBeNull();
+      expect(idle).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("waits for idle time and skips a tile abandoned during the wait", async () => {
+    const create = stubCreateImageBitmap();
+    let runIdle!: () => void;
+    const idle = vi.fn<(callback: () => void) => number>((callback) => {
+      runIdle = callback;
+      return 1;
+    });
+    vi.stubGlobal("requestIdleCallback", idle);
+    try {
+      let wanted = true;
+      const result = downsampleLoadedImage(loadedImage(), { isWanted: () => wanted });
+      await vi.waitFor(() => expect(idle).toHaveBeenCalledOnce());
+      expect(create).not.toHaveBeenCalled();
+      wanted = false;
+      runIdle();
+      await expect(result).resolves.toBeNull();
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("emits a blob URL for a high-res raster", async () => {
     const originalOffscreen = globalThis.OffscreenCanvas;
     Reflect.deleteProperty(globalThis, "OffscreenCanvas");

@@ -17,7 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64.workspace = true
-flate2 = "1"
+flate2.workspace = true
 regex = "1"
 rusqlite = { workspace = true, features = ["blob"] }
 # ECMAScript Number-to-String, so persisted JSON matches JSON.stringify bytes.
@@ -35,7 +35,7 @@ uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 
 [dev-dependencies]
-rusqlite = { workspace = true, features = ["functions"] }
+rusqlite = { workspace = true, features = ["functions", "trace"] }
 tempfile = "3"
 
 [build-dependencies]

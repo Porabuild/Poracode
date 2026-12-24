@@ -11,6 +11,9 @@ use serde_json::Value;
 
 use super::{claude_import, codex_import, gemini_import};
 
+/// The first lines of a transcript can hold megabytes of pasted content.
+const READ_BUFFER_BYTES: usize = 64 * 1024;
+
 type Titles = fn(account_dir: &Path) -> HashMap<String, String>;
 type AccountDir = fn(profile_home: Option<&Path>, user_home: &Path) -> PathBuf;
 
@@ -111,7 +114,7 @@ pub(crate) fn read_lines(path: &Path, max_bytes: u64) -> Lines {
         .and_then(|file| file.metadata().ok())
         .is_some_and(|meta| meta.len() > max_bytes);
     Lines {
-        reader: file.map(|file| BufReader::new(file.take(max_bytes))),
+        reader: file.map(|file| BufReader::with_capacity(READ_BUFFER_BYTES, file.take(max_bytes))),
         truncates,
     }
 }

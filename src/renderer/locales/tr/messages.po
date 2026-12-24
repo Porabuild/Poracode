@@ -977,6 +977,7 @@ msgstr "+{0}"
 msgid "+{0} more"
 msgstr "+{0} daha"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 #: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
@@ -1829,8 +1830,8 @@ msgstr "Tur durulduktan sonra (90 sn)"
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "Agent"
 msgstr "Temsilci"
@@ -2799,6 +2800,7 @@ msgid "Background process restarted"
 msgstr "Arka plan işlemi yeniden başlatıldı"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 msgid "Background task"
 msgstr "Arka plan görevi"
 
@@ -4551,6 +4553,7 @@ msgid "Combine with {name} ({machines})"
 msgstr "{name} ile birleştir ({machines})"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Command"
 msgstr "Komut"
@@ -10445,7 +10448,7 @@ msgstr "Son bağlantı: bilinmiyor"
 msgid "Last evaluation:"
 msgstr "Son değerlendirme:"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/TaskElapsed.tsx
 msgid "Last progress {elapsed} ago"
 msgstr "Son ilerleme {elapsed} önce"
 
@@ -11943,7 +11946,7 @@ msgstr "Modlar"
 msgid "Modified"
 msgstr "Değiştirildi"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 msgid "Monitor"
 msgstr "İzleyici"
 
@@ -14065,7 +14068,7 @@ msgstr "Kuruluş (isteğe bağlı)"
 
 #: src/renderer/components/plugins/pluginCategories.ts
 #: src/renderer/components/plugins/PluginMarketplace.tsx
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredCustomValues.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
@@ -17384,11 +17387,12 @@ msgstr "çalışıyor"
 msgid "Running"
 msgstr "Çalışıyor"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadBackgroundTaskIndicator.tsx
 msgid "Running background tasks: {count}"
 msgstr "Çalışan arka plan görevleri: {count}"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/TaskElapsed.tsx
 msgid "Running for {elapsed}"
 msgstr "{elapsed} süredir çalışıyor"
 
@@ -21825,7 +21829,7 @@ msgstr "Devam eden çok fazla uzak istek var. Birazdan yeniden deneyin."
 msgid "Too many visuals in this message. Showing source only."
 msgstr "Bu mesajda çok fazla görsel var. Yalnızca kaynak gösteriliyor."
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 msgid "Tool"
 msgstr "Araç"
 
@@ -23705,8 +23709,8 @@ msgstr "Chrome'da zaten açık olan sayfalar ve oturumlarla çalışın."
 msgid "Worked for {elapsed}"
 msgstr "{elapsed} boyunca çalıştı"
 
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Workflow"
 msgstr "İş akışı"
 

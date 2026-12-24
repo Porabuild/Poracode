@@ -14,10 +14,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use notify::{
-    Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
-};
-use poracode_paths::watch::{git_noise, ignored_tree};
+use notify::{Event, EventKind};
+use poracode_paths::watch::ignored_tree;
+use poracode_watch::{TreeWatcher, git_event_noise};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -462,6 +461,8 @@ type BeforeWorktreeRemove = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 mod live;
 
 mod checkpoints;
+mod dirty_set;
+pub(super) use dirty_set::read_dirty_set;
 mod exec;
 mod experiments;
 mod files;

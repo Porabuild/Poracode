@@ -74,6 +74,7 @@ impl ThreadSessionService {
         let thread_id = req_str(payload, "threadId")?;
         self.stop_pending_start(thread_id);
         let _ = self.retire_thread_runtime(thread_id)?;
+        self.inner.crew_edits.forget(thread_id);
         Ok(())
     }
 

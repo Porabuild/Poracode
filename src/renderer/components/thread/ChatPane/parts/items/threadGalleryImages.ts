@@ -1,16 +1,11 @@
 import { extractMarkdownGalleryImages } from "./threadGalleryMarkdownImages";
 export { extractMarkdownGalleryImages } from "./threadGalleryMarkdownImages";
 import { GalleryImageReadiness, galleryImageResource } from "./threadGalleryImageReadiness";
+import { normalizeAttachmentImagePath } from "@/shared/inlineImagePayload";
+import { localImageCoordinate } from "@/shared/localImageRevision";
 import { assistantDisplayText } from "@/shared/assistantMessageText";
 import type { MessageItemPayload, ToolCallPayload } from "@/shared/contracts";
-import {
-  fileNameFromPath,
-  isImagePath,
-  mimeForPath,
-  resolveLocalFileUrlPath,
-} from "@/shared/promptContent";
-import { getProjectFsPath } from "@/shared/wsl";
-import { resolveProjectLocation } from "@/shared/worktree";
+import { fileNameFromPath, isImagePath, mimeForPath } from "@/shared/promptContent";
 import type { RemoteImageRefValue } from "@/shared/remote";
 import { readBridge } from "@/renderer/bridge";
 import {
@@ -30,16 +25,14 @@ import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
 import { attachmentImageUrl } from "@/renderer/components/composer/useAttachments";
 import { isClientDraftAsset } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import type { LightboxImage } from "@/renderer/components/composer/ImageLightbox";
-import {
-  resolveThreadMarkdownImageRoots,
-  threadHostHomeDir,
-} from "@/renderer/components/thread/threadMarkdownImageRoots";
+import { threadMarkdownRoots } from "@/renderer/components/thread/threadMarkdownImageRoots";
 import { resolveThreadImageAuthority } from "@/renderer/components/thread/threadImageAuthority";
 import {
   collectUserAttachmentImagePaths,
   imageViewSourceFromImageBlock,
   resolveImageViewSources,
 } from "./imageViewSource";
+import { collectEmbeddedImageReads, isEmbeddedFileUnloadable } from "./embeddedImageReads";
 
 /** Renderable thread image for galleries, mosaics, and the fullscreen lightbox. */
 export type ThreadGalleryImage = LightboxImage;
@@ -96,6 +89,14 @@ export function collectThreadGallery(
   const readiness = new GalleryImageReadiness();
   const seen = new Set<string>();
   const userAttachmentPaths = collectUserAttachmentImagePaths(items);
+  const embeddedReads = collectEmbeddedImageReads(items, resolvers);
+  const unresolvedPaths = new Set<string>();
+  // Answers whose embedded file is known to be gone: the stored read stands in.
+  const unloadablePaths = new Set<string>();
+  for (const [readId, { path, messageIds }] of embeddedReads) {
+    if (!isEmbeddedFileUnloadable(readId)) continue;
+    for (const messageId of messageIds) unloadablePaths.add(`${messageId}\0${path}`);
+  }
 
   const push = (image: ThreadGalleryImage | null | undefined) => {
     if (!image || (!image.src && !image.resource)) return;
@@ -145,10 +146,22 @@ export function collectThreadGallery(
       // advances and the parsed destination is no longer a streaming tail.
       if (item.state === "completed") {
         const text = assistantDisplayText(item);
-        const markdown = extractMarkdownGalleryImages(text, resolvers, (url, src) =>
-          readiness.recordLocalUrl(url, src, resolvers.localImagePathForUrl),
+        const markdown = extractMarkdownGalleryImages(
+          text,
+          resolvers,
+          (url, src) => {
+            readiness.recordLocalUrl(url, src, resolvers.localImagePathForUrl);
+            const path = src ? null : normalizeAttachmentImagePath(url);
+            if (path) unresolvedPaths.add(path);
+          },
+          item.id,
         );
-        for (let j = markdown.length - 1; j >= 0; j--) push(markdown[j]);
+        for (let j = markdown.length - 1; j >= 0; j--) {
+          const image = markdown[j];
+          const path = image && unloadablePaths.size > 0 && normalizeAttachmentImagePath(image.src);
+          if (path && unloadablePaths.has(`${item.id}\0${path}`)) continue;
+          push(image);
+        }
       }
     } else if (
       item.type === "image_view" ||
@@ -159,6 +172,12 @@ export function collectThreadGallery(
       // An errored tool call renders the generic accordion, never an image
       // card (mirrors `ImageView`'s render decision).
       if (readToolStatus(item.payload) === "error") continue;
+      // The answer embeds this picture, so list it once. Keep the stored copy
+      // while the embedded file has nothing to show (e.g. a deleted worktree).
+      const embedded = embeddedReads.get(item.id);
+      if (embedded && !unresolvedPaths.has(embedded.path) && !isEmbeddedFileUnloadable(item.id)) {
+        continue;
+      }
       const sources = resolveImageViewSources(
         item.payload as ToolCallPayload | undefined,
         resolvers.remoteImageRefUrl,
@@ -294,29 +313,14 @@ export function buildGalleryResolversFromState(
   if (authority.kind === "managed") resolvers.remoteLocalImageUrl = (url) => url;
   const project = thread ? state.projects?.find((p) => p.id === thread.projectId) : undefined;
   if (project && thread) {
-    const projectLocation = resolveProjectLocation(project.location, thread.worktreePath);
-    resolvers.projectRoot = getProjectFsPath(projectLocation);
+    const { projectLocation, projectRoot, extraRoots } = threadMarkdownRoots(thread, project);
+    resolvers.projectRoot = projectRoot;
     if (remoteServerId !== undefined) {
-      resolvers.localImagePathForUrl = (url) =>
-        resolveLocalFileUrlPath(url, projectLocation.kind === "windows" ? "win32" : "linux");
-      resolvers.remoteLocalImageUrl = (url: string) => {
-        const platform =
-          projectLocation.kind === "windows"
-            ? ("win32" as NodeJS.Platform)
-            : ("linux" as NodeJS.Platform);
-        const imagePath = resolveLocalFileUrlPath(url, platform);
-        return authority.localImageUrl(imagePath);
-      };
+      const pathForUrl = (url: string) =>
+        localImageCoordinate(url, projectLocation.kind === "windows" ? "win32" : "linux");
+      resolvers.localImagePathForUrl = pathForUrl;
+      resolvers.remoteLocalImageUrl = (url) => authority.localImageUrl(pathForUrl(url));
     }
-    const homeDir = threadHostHomeDir(thread);
-    const extraRoots = resolveThreadMarkdownImageRoots({
-      agentKind: thread.agentKind,
-      ...(thread.sessionRef?.providerSessionId
-        ? { sessionId: thread.sessionRef.providerSessionId }
-        : {}),
-      projectLocation,
-      ...(homeDir ? { homeDir } : {}),
-    });
     if (extraRoots) resolvers.extraRoots = extraRoots;
   }
   // Collection runs during render and click-time reads. Use pure snapshots for
@@ -331,7 +335,7 @@ export function buildGalleryResolversFromState(
         resolvers.localImagePathForUrl ??
         (authority.kind === "bridge"
           ? resolveRemoteBridgeLocalImagePath
-          : (url: string) => resolveLocalFileUrlPath(url, readBridge().platform));
+          : (url: string) => localImageCoordinate(url, readBridge().platform));
       resolvers.imageUrlForPath = readiness.resolvePath;
       resolvers.localImagePathForUrl = pathForUrl;
       resolvers.remoteLocalImageUrl = (url) => readiness.resolvePath(pathForUrl(url));

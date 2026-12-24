@@ -4,8 +4,13 @@
 use super::*;
 use std::borrow::Cow;
 
-/// A larger image gets no inline preview.
-const MAX_INLINE_IMAGE_BYTES: u64 = 512 * 1024;
+/// A picture up to this size goes to the transcript as it is; about 4 MiB once
+/// encoded.
+const MAX_INLINE_IMAGE_BYTES: usize = 3 * 1024 * 1024;
+/// Formats that are not forwarded past a small size.
+const MAX_INLINE_OTHER_BYTES: usize = 512 * 1024;
+/// A larger PNG or JPEG is scaled down, up to this size on disk.
+const MAX_PREVIEW_SOURCE_BYTES: u64 = 20 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct CodexItemState {
@@ -394,17 +399,46 @@ pub(super) fn codex_image_preview(item: &Value, wsl_distro: Option<&str>) -> Opt
         None => path.to_owned(),
     };
     let metadata = std::fs::metadata(&host_path).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_INLINE_IMAGE_BYTES {
+    if !metadata.is_file() || metadata.len() > MAX_PREVIEW_SOURCE_BYTES {
         return None;
     }
     let mut bytes = Vec::new();
     std::fs::File::open(&host_path)
         .ok()?
-        .take(MAX_INLINE_IMAGE_BYTES + 1)
+        .take(MAX_PREVIEW_SOURCE_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    (!bytes.is_empty() && bytes.len() as u64 <= MAX_INLINE_IMAGE_BYTES)
-        .then(|| format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+    let limit = match mime {
+        "image/bmp" | "image/svg+xml" => MAX_INLINE_OTHER_BYTES,
+        _ => MAX_INLINE_IMAGE_BYTES,
+    };
+    if bytes.is_empty() || bytes.len() as u64 > MAX_PREVIEW_SOURCE_BYTES {
+        return None;
+    }
+    if bytes.len() <= limit {
+        return Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
+    }
+    let jpeg = scaled_preview(&bytes, MAX_INLINE_IMAGE_BYTES)?;
+    Some(format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)))
+}
+
+/// A PNG or JPEG as a JPEG of at most `limit` bytes, at the largest size that
+/// fits.
+fn scaled_preview(bytes: &[u8], limit: usize) -> Option<Vec<u8>> {
+    let image = crate::local_image_thumb::decode_still(bytes).ok()?;
+    let mut edge = image.width().max(image.height()).min(4096);
+    for _ in 0..4 {
+        let scaled = image.thumbnail(edge, edge).into_rgb8();
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+            .encode_image(&scaled)
+            .ok()?;
+        if jpeg.len() <= limit {
+            return Some(jpeg);
+        }
+        edge = edge * 2 / 3;
+    }
+    None
 }
 
 pub(super) fn is_attachment_path(path: &str) -> bool {
@@ -417,4 +451,44 @@ pub(super) fn is_attachment_path(path: &str) -> bool {
             && window[1] == "attachments"
             && !window[2].is_empty()
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_larger_picture_still_gets_a_preview() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let preview =
+            |path: &Path| codex_image_preview(&json!({"type":"imageView", "path":path}), None);
+        let small = dir.path().join("shot.png");
+        std::fs::write(&small, vec![7; 1024 * 1024]).expect("picture");
+        let kept = preview(&small).expect("kept as it is");
+        assert!(kept.starts_with("data:image/png;base64,BwcH"));
+
+        // Noise, so the PNG stays above the size that is forwarded.
+        let mut seed = 1_u32;
+        let noise = image::RgbImage::from_fn(1200, 1000, |_, _| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            image::Rgb([seed as u8, (seed >> 8) as u8, (seed >> 16) as u8])
+        });
+        let large = dir.path().join("large.png");
+        noise.save(&large).expect("picture");
+        assert!(std::fs::metadata(&large).expect("size").len() > 3 * 1024 * 1024);
+        let scaled = preview(&large).expect("scaled down");
+        let encoded = scaled
+            .strip_prefix("data:image/jpeg;base64,")
+            .expect("JPEG");
+        assert!(STANDARD.decode(encoded).expect("base64").len() <= MAX_INLINE_IMAGE_BYTES);
+
+        let huge = dir.path().join("huge.png");
+        std::fs::File::create(&huge)
+            .and_then(|file| file.set_len(MAX_PREVIEW_SOURCE_BYTES + 1))
+            .expect("picture");
+        assert_eq!(preview(&huge), None);
+    }
 }

@@ -75,8 +75,11 @@ if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !==
   });
 }
 
-if (typeof window !== "undefined" && !window.matchMedia) {
+// Replace jsdom's own matchMedia, which evaluates queries against a fixed
+// 1024 x 768 desktop screen. Suites choose their layout by overriding this stub.
+if (typeof window !== "undefined") {
   Object.defineProperty(window, "matchMedia", {
+    configurable: true,
     writable: true,
     value: (query: string) => ({
       matches: query.includes("dark"),

@@ -282,6 +282,23 @@ fn muse_outdated(mode: MuseMode) -> relaunch::Outdated {
     })
 }
 
+/// Why a session could not start. `muse serve` states a remedy in its exit
+/// code when it quits instead of answering.
+fn muse_start_error(exit: Option<i32>, error: &impl std::fmt::Display) -> String {
+    let why = match exit {
+        None | Some(0) => return error.to_string(),
+        Some(1) => "It stopped on an internal error.",
+        Some(2) => "It rejected its launch arguments. Update Muse.",
+        Some(3) => {
+            "It could not load its configuration or credentials. Check the Muse sign-in and settings."
+        }
+        Some(4) => "Another Muse process holds this session.",
+        Some(5) => "This Muse version cannot serve chats. Update Muse.",
+        Some(code) => return format!("Muse exited unexpectedly (code {code})."),
+    };
+    format!("Muse exited before the session started. {why}")
+}
+
 pub(super) fn open_muse_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
@@ -347,8 +364,10 @@ fn open_muse_process(
             read_only,
         )
         .map_err(|err| {
+            // Read before closing, which would end a running host itself.
+            let exit = writer_for_handle.exit_code();
             let _ = writer_for_handle.close();
-            err.to_string()
+            muse_start_error(exit, &err)
         })?;
     let takes_mcp = initialized
         .granted_capabilities
@@ -409,8 +428,9 @@ fn open_muse_process(
         client.start_session(&req)
     }
     .map_err(|err| {
+        let exit = writer_for_handle.exit_code();
         let _ = writer_for_handle.close();
-        err.to_string()
+        muse_start_error(exit, &err)
     })?;
 
     client.reader_mut().deadline = None;

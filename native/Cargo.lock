@@ -2497,7 +2497,7 @@ version = "0.1.0"
 
 [[package]]
 name = "poracode-git-helper"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "git2",
  "gix-config",
@@ -2571,6 +2571,7 @@ dependencies = [
  "poracode-paths",
  "poracode-supervisor",
  "poracode-terminal",
+ "poracode-watch",
  "poracode-winres",
  "regex",
  "rusqlite",
@@ -2617,6 +2618,14 @@ dependencies = [
  "tempfile",
  "unicode-normalization",
  "uuid",
+]
+
+[[package]]
+name = "poracode-json-fields"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2693,10 +2702,21 @@ dependencies = [
 name = "poracode-usage-scanner"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "mimalloc",
+ "poracode-json-fields",
  "poracode-winres",
  "serde",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "poracode-watch"
+version = "0.1.0"
+dependencies = [
+ "notify",
+ "poracode-paths",
  "tempfile",
 ]
 
@@ -2719,6 +2739,7 @@ dependencies = [
  "notify",
  "poracode-hook-contract",
  "poracode-paths",
+ "poracode-watch",
  "serde",
  "serde_json",
  "tokio",

@@ -28,6 +28,8 @@ export function AsideSlot(props: {
   /** Overlay slide-in state: false = off-screen right, true = on-screen. */
   overlayReady?: boolean;
   overlayTop?: string;
+  /** Skip the open/close motion, for changes caused by switching threads. */
+  instant?: boolean;
 }) {
   const {
     children,
@@ -43,6 +45,7 @@ export function AsideSlot(props: {
     overlay = false,
     overlayReady = false,
     overlayTop = "0px",
+    instant = false,
   } = props;
 
   const isHorizontal = orientation === "horizontal";
@@ -77,7 +80,7 @@ export function AsideSlot(props: {
   // During an active drag, useResizablePanels writes transitionDuration: 0ms directly
   // to the panel element so per-frame width/height updates aren't smoothed.
   const dockedFadeDuration = isOpen ? "300ms" : "200ms";
-  const dockedSizeDuration = !isOpen && lastOpenOverlay ? "0ms" : "150ms";
+  const dockedSizeDuration = instant || (!isOpen && lastOpenOverlay) ? "0ms" : "150ms";
 
   let asideClassName: string;
   let asideStyle: CSSProperties;
@@ -94,7 +97,7 @@ export function AsideSlot(props: {
       paddingTop: overlayTop,
       width: targetWidth,
       minWidth: targetWidth,
-      transitionDuration: isOpen && !overlayReady ? "0ms" : "300ms",
+      transitionDuration: instant || (isOpen && !overlayReady) ? "0ms" : "300ms",
     };
   } else {
     // The background layer (this <aside>) stays fully opaque while the panel
@@ -135,7 +138,7 @@ export function AsideSlot(props: {
   const contentVisible = overlay ? overlayReady : isOpen;
   const [openingSettled, setOpeningSettled] = useState(false);
   if (!contentVisible && openingSettled) setOpeningSettled(false);
-  const opening = contentVisible && !openingSettled;
+  const opening = contentVisible && !openingSettled && !instant;
   useEffect(() => {
     if (!opening) return;
     // A panel can mount at its final size or stop receiving transition events
@@ -158,11 +161,13 @@ export function AsideSlot(props: {
     ...(isHorizontal ? { height: targetHeight } : { width: targetWidth }),
     opacity: contentVisible ? 1 : 0,
     ...(overlay
-      ? { transition: `opacity ${contentFadeDuration} ${contentFadeEase}` }
+      ? { transition: instant ? "none" : `opacity ${contentFadeDuration} ${contentFadeEase}` }
       : {
-          animation: `${
-            contentVisible ? "poracode-panel-content-in" : "poracode-panel-content-out"
-          } ${contentFadeDuration} ${contentFadeEase}`,
+          animation: instant
+            ? "none"
+            : `${
+                contentVisible ? "poracode-panel-content-in" : "poracode-panel-content-out"
+              } ${contentFadeDuration} ${contentFadeEase}`,
         }),
     willChange: "opacity",
   };

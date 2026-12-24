@@ -7,6 +7,7 @@ function renderSlot(overrides: {
   overlay?: boolean;
   overlayReady?: boolean;
   isOpen?: boolean;
+  instant?: boolean;
   onResizeStart?: () => void;
 }) {
   const onResizeStart = overrides.onResizeStart ?? vi.fn<() => void>();
@@ -21,6 +22,7 @@ function renderSlot(overrides: {
       panelInnerRef={createRef<HTMLDivElement>()}
       ariaLabel="Resize terminal panel"
       overlay={overrides.overlay ?? false}
+      instant={overrides.instant ?? false}
       overlayReady={overrides.overlayReady ?? overrides.overlay ?? false}
     >
       <div>panel body</div>
@@ -72,6 +74,13 @@ describe("AsideSlot", () => {
     expect(screen.getByText("panel body").closest("aside")?.style.transitionDuration).toBe(
       state.duration,
     );
+  });
+
+  it("closes without motion when instant", () => {
+    renderSlot({ isOpen: false, instant: true });
+    const content = screen.getByText("panel body").parentElement;
+    expect(content?.style.animation).toContain("none");
+    expect(content?.closest("aside")?.style.transitionDuration).toBe("0ms, 0ms, 0ms, 0ms, 200ms");
   });
 
   it("marks horizontal panels with data-aside-orientation=horizontal", () => {

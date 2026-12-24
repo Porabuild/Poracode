@@ -104,6 +104,9 @@ const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Total wall-clock budget for reading one request head plus body. Per-read
 /// socket timeouts alone let a slow-drip peer keep a handler forever.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
+/// For output that a client is waiting on. Level 1 of the zlib-rs backend is
+/// faster still, but its output is up to 30% larger.
+pub(crate) const LIVE_COMPRESSION: flate2::Compression = flate2::Compression::new(2);
 
 /// Longest the rest of a refused request is read and dropped.
 const REFUSED_DRAIN_DEADLINE: Duration = Duration::from_secs(2);
@@ -1530,7 +1533,7 @@ fn finalize_http_response(request: &Request, response: &mut Response) {
         && !has_content_encoding
         && accepts_gzip(request.header("accept-encoding"))
     {
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), LIVE_COMPRESSION);
         if encoder.write_all(&response.body).is_ok()
             && let Ok(compressed) = encoder.finish()
             && compressed.len() < response.body.len()
@@ -4563,6 +4566,22 @@ fn now_iso() -> String {
 }
 
 fn static_response(web: &StaticWeb, request: &Request) -> Response {
+    if request.method == "GET" && crate::managed_static::is_legacy_client_path(&request.path) {
+        let query = request
+            .raw_target
+            .split_once('?')
+            .map_or("", |(_, query)| query);
+        let search = if query.is_empty() { "" } else { "?" };
+        return Response {
+            status: 308,
+            content_type: "text/plain; charset=utf-8".to_owned(),
+            body: Vec::new(),
+            file: None,
+            content_length: None,
+            cache_control: None,
+            headers: vec![("location".to_owned(), format!("/{search}{query}"))],
+        };
+    }
     let outcome = web.serve(
         &request.method,
         &request.path,

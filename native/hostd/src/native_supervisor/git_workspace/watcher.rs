@@ -195,7 +195,7 @@ pub(super) fn watch_route(path: &Path) -> PathBuf {
 
 pub(super) struct WatcherActor {
     pub(super) events: Arc<EventBus>,
-    pub(super) watcher: RecommendedWatcher,
+    pub(super) watcher: TreeWatcher,
     pub(super) targets: HashMap<WatchTargetKey, WatchedTarget>,
     pub(super) path_refs: HashMap<PathBuf, usize>,
     pub(super) routes: HashMap<PathBuf, Vec<WatchTargetKey>>,
@@ -209,7 +209,7 @@ pub(super) struct WatcherActor {
 }
 
 impl WatcherActor {
-    pub(super) fn new(events: Arc<EventBus>, watcher: RecommendedWatcher) -> Self {
+    pub(super) fn new(events: Arc<EventBus>, watcher: TreeWatcher) -> Self {
         Self {
             events,
             watcher,
@@ -290,6 +290,12 @@ impl WatcherActor {
 
     pub(super) fn sync_paths(&mut self) -> bool {
         self.paths_dirty = false;
+        // A worktree can sit in a folder its project ignores, so the watcher
+        // needs every root, including the ones a registered parent covers.
+        let roots = self.path_refs.keys().map(PathBuf::as_path);
+        if self.watcher.set_roots(roots).is_err() {
+            self.rebuild = true;
+        }
         // Roots are canonical and stripped of Windows verbatim prefixes at insertion.
         #[cfg(windows)]
         let folded: HashSet<PathBuf> = self
@@ -331,7 +337,7 @@ impl WatcherActor {
         let added: Vec<PathBuf> = desired.difference(&self.registered).cloned().collect();
         let mut registered_any = false;
         for path in added {
-            if path.is_dir() && self.watcher.watch(&path, RecursiveMode::Recursive).is_ok() {
+            if path.is_dir() && self.watcher.watch(&path).is_ok() {
                 self.registered.insert(path);
                 registered_any = true;
             } else {
@@ -580,7 +586,7 @@ impl WatcherActor {
         if matches!(event.kind, EventKind::Access(_)) && !event.need_rescan() {
             return;
         }
-        if event.need_rescan() {
+        if event.need_rescan() || self.watcher.follow(&event).is_err() {
             self.mark_all_rescan();
             return;
         }
@@ -628,7 +634,7 @@ impl WatcherActor {
                         if target.git_dirs.is_empty() || git_rel == "commondir" {
                             refresh_keys.push(target.key.clone());
                         }
-                        if !git_noise(git_rel) {
+                        if !git_event_noise(&event, git_rel) {
                             dirty.push((target.key.clone(), WatchScope::Git));
                         }
                     } else if !ignored_tree(&name) {
@@ -649,7 +655,7 @@ impl WatcherActor {
                     if index > 0 && git_rel.starts_with("worktrees/") {
                         continue;
                     }
-                    if git_noise(&git_rel) {
+                    if git_event_noise(&event, &git_rel) {
                         continue;
                     }
                     if git_rel == "commondir" {
@@ -1021,10 +1027,9 @@ impl WatcherCoordinator {
         let event_tx = tx.clone();
         let overflow = Arc::new(AtomicU8::new(0));
         let event_overflow = Arc::clone(&overflow);
-        let Ok(watcher) = RecommendedWatcher::new(
-            move |event| publish_notify_event(&event_tx, &event_overflow, event),
-            NotifyConfig::default().with_follow_symlinks(false),
-        ) else {
+        let Ok(watcher) = TreeWatcher::start(move |event| {
+            publish_notify_event(&event_tx, &event_overflow, event);
+        }) else {
             return None;
         };
 
@@ -1210,7 +1215,7 @@ impl WatcherCoordinator {
 
     pub(super) fn run_loop(
         self: Arc<Self>,
-        watcher: RecommendedWatcher,
+        watcher: TreeWatcher,
         rx: Receiver<WatcherInput>,
         overflow: Arc<AtomicU8>,
     ) {

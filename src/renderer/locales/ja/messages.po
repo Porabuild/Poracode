@@ -976,6 +976,7 @@ msgstr "+{0}"
 msgid "+{0} more"
 msgstr "他 +{0} 件"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 #: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
@@ -1828,8 +1829,8 @@ msgstr "ターンが落ち着いてから (90 秒)"
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "Agent"
 msgstr "エージェント"
@@ -2798,6 +2799,7 @@ msgid "Background process restarted"
 msgstr "バックグラウンドプロセスが再起動されました"
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 msgid "Background task"
 msgstr "バックグラウンドタスク"
 
@@ -4550,6 +4552,7 @@ msgid "Combine with {name} ({machines})"
 msgstr "{name} と統合 ({machines})"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Command"
 msgstr "コマンド"
@@ -10444,7 +10447,7 @@ msgstr "最終接続: 不明"
 msgid "Last evaluation:"
 msgstr "前回の評価:"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/TaskElapsed.tsx
 msgid "Last progress {elapsed} ago"
 msgstr "最後の進捗報告は{elapsed}前"
 
@@ -11941,7 +11944,7 @@ msgstr "モード"
 msgid "Modified"
 msgstr "変更"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 msgid "Monitor"
 msgstr "モニター"
 
@@ -14063,7 +14066,7 @@ msgstr "組織（省略可）"
 
 #: src/renderer/components/plugins/pluginCategories.ts
 #: src/renderer/components/plugins/PluginMarketplace.tsx
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredCustomValues.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
@@ -17382,11 +17385,12 @@ msgstr "実行中"
 msgid "Running"
 msgstr "実行中"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadBackgroundTaskIndicator.tsx
 msgid "Running background tasks: {count}"
 msgstr "実行中のバックグラウンドタスク: {count}"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/TaskElapsed.tsx
 msgid "Running for {elapsed}"
 msgstr "実行時間：{elapsed}"
 
@@ -21823,7 +21827,7 @@ msgstr "実行中のリモートリクエストが多すぎます。しばらく
 msgid "Too many visuals in this message. Showing source only."
 msgstr "このメッセージのビジュアルが多すぎます。ソースのみ表示しています。"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 msgid "Tool"
 msgstr "ツール"
 
@@ -23703,8 +23707,8 @@ msgstr "すでに Chrome で開いているページやサインイン済みセ�
 msgid "Worked for {elapsed}"
 msgstr "{elapsed}稼働しました"
 
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Workflow"
 msgstr "ワークフロー"
 

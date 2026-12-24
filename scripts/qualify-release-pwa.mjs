@@ -5,12 +5,11 @@ import { fileURLToPath } from "node:url";
 /**
  * Production-PWA publication gate (V4 §1h B2). `release-pwa.yml` used to
  * publish on manual dispatch with no qualification, so an unqualified SHA
- * could reach app.poracode.com. This mirrors the nightly gate
- * (`qualify-nightly-pwa.mjs`): CI and Native CI must both have a successful
+ * could reach app.poracode.com. CI and Native CI must both have a successful
  * trusted run — including their required-gate jobs — at the exact SHA being
  * published, and the SHA must still be the dispatch branch's head at publish
- * time. Unlike the nightly alias (master-only), the branch is the dispatch
- * ref, so release branches qualify against their own heads.
+ * time. The branch is the dispatch ref, so release branches qualify against
+ * their own heads.
  */
 
 const REPOSITORY = "Porabuild/Poracode";

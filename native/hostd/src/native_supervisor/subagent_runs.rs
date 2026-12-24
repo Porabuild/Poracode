@@ -238,6 +238,8 @@ pub struct SubagentRuns {
     executor: Arc<ProviderExecutor>,
     /// Parents whose agent stops waiting for a tool call before the host does.
     blocking_call_caps: Mutex<HashMap<String, Duration>>,
+    /// Runs ever started, by parent.
+    started: Mutex<HashMap<String, u64>>,
 }
 
 impl SubagentRuns {
@@ -253,6 +255,7 @@ impl SubagentRuns {
             }),
             executor,
             blocking_call_caps: Mutex::default(),
+            started: Mutex::default(),
         }
     }
 
@@ -321,6 +324,7 @@ impl SubagentRuns {
             .registry
             .register(parent, &run_id, &child_id, &label)
             .map_err(|e| e.to_string())?;
+        *lock(&self.started).entry(parent.to_owned()).or_default() += 1;
         lock(&self.shared.records).insert(
             &self.shared.registry,
             &run_id,
@@ -458,6 +462,19 @@ impl SubagentRuns {
 
     pub(crate) fn registry(&self) -> &SubagentRegistry {
         &self.shared.registry
+    }
+
+    /// How many runs of `parent` are working, and how many it ever started.
+    pub(crate) fn activity(&self, parent: &str) -> (usize, u64) {
+        let started = lock(&self.started).get(parent).copied().unwrap_or(0);
+        let active = self
+            .shared
+            .registry
+            .summaries_for_parent(parent)
+            .iter()
+            .filter(|run| !run.status.is_terminal())
+            .count();
+        (active, started)
     }
 
     /// Where an owned run stands, with what is kept about it.

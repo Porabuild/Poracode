@@ -24,8 +24,8 @@ import {
   type RemoteRuntimeItemsPageRequest,
 } from "@/shared/remote";
 import { setRemoteLocalImageResolver } from "@/shared/localImageDisplay";
+import { localImageCoordinate } from "@/shared/localImageRevision";
 import { setRemoteImageRefResolver } from "@/shared/imageRefDisplay";
-import { resolveLocalFileUrlPath } from "@/shared/promptContent";
 import {
   RemoteEnvironmentImageCache,
   type RemoteEnvironmentImageBytes,
@@ -217,12 +217,8 @@ function remoteLocalImageUrl(client: RemoteDesktopClient, url: string): string {
 
 /** Pure path decode using the current paired host's existing filesystem rules. */
 export function resolveRemoteBridgeLocalImagePath(url: string): string {
-  return hostPlatform ? resolveLocalFileUrlPath(url, hostPlatform) : decodeLocalFileUrlPath(url);
-}
-
-function decodeLocalFileUrlPath(url: string): string {
-  const raw = decodeURIComponent(new URL(url).pathname);
-  return /^\/[A-Za-z]:/.test(raw) ? raw.slice(1) : raw;
+  // The win32 rule strips "/" only before a drive letter, so it also fits an unknown host.
+  return localImageCoordinate(url, hostPlatform ?? "win32");
 }
 
 function waitForClient(): Promise<RemoteDesktopClient> {

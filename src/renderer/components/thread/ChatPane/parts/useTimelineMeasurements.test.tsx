@@ -171,6 +171,50 @@ describe("timeline measurement lifecycle", () => {
     f.snapshot();
     expect(readTimelineMeasurements("t", "500:18px")).toEqual([]);
   });
+  it("does not save the expandable row of an image the answer embeds", () => {
+    const png =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const read = (id: string, path: string) => ({
+      id,
+      type: "dynamic_tool_call" as const,
+      state: "completed" as const,
+      streams: {},
+      payload: { name: "Read", args: { file_path: path }, status: "success", images: [png] },
+    });
+    const answer = {
+      id: "stable",
+      type: "assistant_message" as const,
+      state: "completed" as const,
+      streams: { assistant_text: "![Shown](/w/shown.png)" },
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { t: ["other", "shown", "stable"] },
+      runtimeItemsByIdByThread: {
+        t: {
+          other: read("other", "/w/other.png"),
+          shown: read("shown", "/w/shown.png"),
+          stable: answer,
+        },
+      },
+      runtimeStructuralVersionByThread: { t: 1 },
+    });
+    const sizes = new Map([
+      ["other", 300],
+      ["shown", 400],
+      ["stable", 184],
+    ]);
+    const pane = fixture(700, "14px", sizes);
+    pane.rerender(700, "14px", [
+      { kind: "item", id: "other" },
+      { kind: "item", id: "shown" },
+      { kind: "item", id: "stable" },
+    ]);
+    pane.snapshot();
+    const saved = JSON.stringify(readTimelineMeasurements("t", "700:14px"));
+    expect(saved).toContain("other");
+    expect(saved).not.toContain("shown");
+  });
+
   it("clears the previous snapshot when its stable item is no longer present", () => {
     const f = fixture(500);
     f.snapshot();

@@ -36,6 +36,7 @@ use uuid::Uuid;
 mod lifecycle;
 mod reconnect;
 mod recovery;
+mod stderr_tail;
 mod survivors;
 mod transport;
 use reconnect::connection;
@@ -263,6 +264,10 @@ pub struct ExecdStartParams {
     /// Pipe mode only: join stderr to stdout. An executor that predates the
     /// capability keeps discarding stderr.
     pub merge_stderr: bool,
+    /// Pipe mode only: keep the newest stderr for
+    /// [`ExecdExecutionHandle::take_stderr_tail`]. An executor that predates the
+    /// capability keeps discarding it, and `merge_stderr` wins over this.
+    pub tail_stderr: bool,
     pub status_rules: Option<Vec<Value>>,
     pub auto_response_rules: Option<Vec<Value>>,
 }
@@ -283,6 +288,7 @@ impl ExecdStartParams {
             rows: 30,
             mode: StartMode::Pty,
             merge_stderr: false,
+            tail_stderr: false,
             status_rules: None,
             auto_response_rules: None,
         }
@@ -290,9 +296,17 @@ impl ExecdStartParams {
 }
 
 /// The wire name of a start mode. Executors reject a mode they do not know.
-fn start_mode_name(params: &ExecdStartParams, merges_stderr: bool) -> &'static str {
-    if params.mode == StartMode::Pipe && params.merge_stderr && merges_stderr {
+fn start_mode_name(
+    params: &ExecdStartParams,
+    merges_stderr: bool,
+    tails_stderr: bool,
+) -> &'static str {
+    if params.mode != StartMode::Pipe {
+        params.mode.as_str()
+    } else if params.merge_stderr && merges_stderr {
         "pipe-merged"
+    } else if params.tail_stderr && !params.merge_stderr && tails_stderr {
+        "pipe-tail"
     } else {
         params.mode.as_str()
     }
@@ -651,6 +665,7 @@ pub struct DirectProcessExecution {
     mode: StartMode,
     state: Arc<(Mutex<DirectInner>, Condvar)>,
     worker_handles: Mutex<Vec<JoinHandle<()>>>,
+    stderr: Option<stderr_tail::StderrRing>,
 }
 
 impl DirectProcessExecution {
@@ -1041,6 +1056,7 @@ impl DirectProcessExecution {
                 mode: StartMode::Pty,
                 state: Arc::clone(&state),
                 worker_handles: Mutex::new(Vec::new()),
+                stderr: None,
             });
 
             let child_exited = Arc::new(AtomicBool::new(false));
@@ -1189,7 +1205,7 @@ impl DirectProcessExecution {
                 .envs(&params.env)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(if params.merge_stderr {
+                .stderr(if params.merge_stderr || params.tail_stderr {
                     Stdio::piped()
                 } else {
                     Stdio::null()
@@ -1208,7 +1224,14 @@ impl DirectProcessExecution {
             let pid = child.id();
             let stdin = child.stdin.take();
             let stdout = child.stdout.take();
-            let stderr = child.stderr.take();
+            let mut stderr = child.stderr.take();
+            let kept_stderr =
+                (params.tail_stderr && !params.merge_stderr).then(stderr_tail::StderrRing::default);
+            if let Some(ring) = &kept_stderr
+                && let Some(errors) = stderr.take()
+            {
+                ring.drain(errors);
+            }
             #[cfg(unix)]
             let writer_file = stdin.map(|s| {
                 use std::os::unix::io::{FromRawFd, IntoRawFd};
@@ -1236,6 +1259,7 @@ impl DirectProcessExecution {
                 mode: StartMode::Pipe,
                 state: Arc::clone(&state),
                 worker_handles: Mutex::new(Vec::new()),
+                stderr: kept_stderr,
             });
 
             let cursor = Arc::new(Mutex::new(0u64));
@@ -1293,6 +1317,8 @@ impl DirectProcessExecution {
         stream_generation_id: String,
         callbacks: ExecutionCallbacks,
     ) -> Result<Arc<Self>, String> {
+        let keeps_stderr =
+            params.mode == StartMode::Pipe && params.tail_stderr && !params.merge_stderr;
         let mut cmd = Command::new(&params.command);
         cmd.args(&params.args)
             .current_dir(&params.cwd)
@@ -1300,11 +1326,13 @@ impl DirectProcessExecution {
             .envs(&params.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(if params.mode == StartMode::Pipe && !params.merge_stderr {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            });
+            .stderr(
+                if params.mode == StartMode::Pipe && !params.merge_stderr && !keeps_stderr {
+                    Stdio::null()
+                } else {
+                    Stdio::piped()
+                },
+            );
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1316,7 +1344,13 @@ impl DirectProcessExecution {
         let pid = child.id();
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
+        let mut stderr = child.stderr.take();
+        let kept_stderr = keeps_stderr.then(stderr_tail::StderrRing::default);
+        if let Some(ring) = &kept_stderr
+            && let Some(errors) = stderr.take()
+        {
+            ring.drain(errors);
+        }
         let state = Arc::new((
             Mutex::new(DirectInner {
                 pid: Some(pid),
@@ -1334,6 +1368,7 @@ impl DirectProcessExecution {
             mode: params.mode,
             state: Arc::clone(&state),
             worker_handles: Mutex::new(Vec::new()),
+            stderr: kept_stderr,
         });
         let cursor = Arc::new(Mutex::new(0u64));
         let mut reader_handles = Vec::new();
@@ -1573,6 +1608,8 @@ struct ExecdManagedExecution {
     retired: AtomicBool,
     close_requested: AtomicBool,
     retired_cv: (Mutex<Option<bool>>, Condvar),
+    /// Set only for a launch that asked the executor to keep stderr.
+    stderr: Option<stderr_tail::StderrReplies>,
 }
 
 impl ExecdManagedExecution {
@@ -1718,6 +1755,9 @@ impl ExecdManagedExecution {
     }
 
     fn mark_retired(&self) {
+        if let Some(replies) = &self.stderr {
+            replies.cancel();
+        }
         self.retired.store(true, Ordering::Release);
         let mut guard = lock_unpoisoned(&self.retired_cv.0);
         *guard = Some(true);
@@ -1725,6 +1765,9 @@ impl ExecdManagedExecution {
     }
 
     fn mark_retirement_unconfirmed(&self) {
+        if let Some(replies) = &self.stderr {
+            replies.cancel();
+        }
         let mut guard = lock_unpoisoned(&self.retired_cv.0);
         self.close_requested.store(true, Ordering::Release);
         if guard.is_none() {
@@ -1816,6 +1859,7 @@ struct ExecdConnection {
     admission_order: Mutex<()>,
     pipe_custody: AtomicBool,
     merges_stderr: AtomicBool,
+    tails_stderr: AtomicBool,
     cmd_tx: Mutex<Option<tokio::sync::mpsc::Sender<IoCommand>>>,
     queue_budget: Arc<Semaphore>,
     stop_writer: tokio::sync::Notify,
@@ -2317,6 +2361,15 @@ impl ExecdConnection {
                     return Ok(());
                 }
                 "renewed" => return Ok(()),
+                "stderr" => {
+                    let execution = lock_unpoisoned(&self.executions)
+                        .get(&key)
+                        .map(|slot| Arc::clone(&slot.execution));
+                    if let Some(replies) = execution.as_ref().and_then(|e| e.stderr.as_ref()) {
+                        replies.deliver(value);
+                    }
+                    return Ok(());
+                }
                 "error" => {
                     let code = value.get("code").and_then(Value::as_str).unwrap_or("");
                     let detail = value
@@ -2829,6 +2882,11 @@ impl ExecdClient {
                     )
                 };
                 let stream_generation_id = Uuid::new_v4().to_string();
+                let mode_name = start_mode_name(
+                    &params,
+                    conn.merges_stderr.load(Ordering::Acquire),
+                    conn.tails_stderr.load(Ordering::Acquire),
+                );
                 let managed = Arc::new(ExecdManagedExecution {
                     client: Arc::clone(conn),
                     operation_id: execution_generation_id.clone(),
@@ -2850,6 +2908,7 @@ impl ExecdClient {
                     retired: AtomicBool::new(false),
                     close_requested: AtomicBool::new(false),
                     retired_cv: (Mutex::new(None), Condvar::new()),
+                    stderr: (mode_name == "pipe-tail").then(Default::default),
                 });
 
                 let (start_tx, start_rx) = mpsc::channel();
@@ -2887,7 +2946,7 @@ impl ExecdClient {
                     "env": sanitized_env,
                     "cols": params.cols.clamp(1, 32_767),
                     "rows": params.rows.clamp(1, 32_767),
-                    "mode": start_mode_name(&params, conn.merges_stderr.load(Ordering::Acquire)),
+                    "mode": mode_name,
                 });
                 if let Some(obj) = frame.as_object_mut() {
                     if let Some(status_rules) = params.status_rules {
@@ -3011,6 +3070,7 @@ impl ExecdClient {
             retired: AtomicBool::new(false),
             close_requested: AtomicBool::new(false),
             retired_cv: (Mutex::new(None), Condvar::new()),
+            stderr: None,
         });
 
         let (tx, rx) = mpsc::channel();
@@ -3609,6 +3669,7 @@ fn establish_pipe_connection(
         admission_order: Mutex::new(()),
         pipe_custody: AtomicBool::new(false),
         merges_stderr: AtomicBool::new(false),
+        tails_stderr: AtomicBool::new(false),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(Some(cmd_tx)),
@@ -3836,6 +3897,8 @@ async fn run_execd_io_loop(
         .store(supports("pipe-custody-v1"), Ordering::Release);
     conn.merges_stderr
         .store(supports("pipe-stderr-merge-v1"), Ordering::Release);
+    conn.tails_stderr
+        .store(supports("pipe-stderr-tail-v1"), Ordering::Release);
 
     // 2. Compute clientProof and send `connect`.
     let client_nonce = match random_hex(24) {

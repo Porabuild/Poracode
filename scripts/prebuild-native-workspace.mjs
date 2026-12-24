@@ -11,13 +11,12 @@ import {
   NATIVE_HELPER_TARGETS,
   builtBinary,
   cargoBuildEnv,
-  cargoTargetDirectory,
+  cargoWorkspace,
   copyBuiltBinary,
   helperBinaries,
-  hostdScriptInputs,
+  helperFingerprint,
   isMain,
   nativeCargoEnv,
-  nativeSourceFingerprint,
   recordFreshness,
   resolveCargoProfile,
   run,
@@ -259,14 +258,13 @@ export function stagePrebuiltBinaries({
   stageTargetId,
   profile,
   targetDirectory,
+  packages,
   macHostArchOnly = false,
 }) {
   if (!stageTargetId) {
     throw new Error("--stage-target-id is required with --stage-from");
   }
   const sourceDir = resolve(repoRoot, stageFrom);
-  const nativeRoot = join(repoRoot, "native");
-  const prepareDriverPath = join(repoRoot, "scripts", "lib", "native-helper-prepare.mjs");
   const ext = stageTargetId.startsWith("win32-") ? ".exe" : "";
 
   for (const spec of specs) {
@@ -277,15 +275,13 @@ export function stagePrebuiltBinaries({
         throw new Error(`Missing or empty prebuilt binary ${source}`);
       }
     }
-    const fingerprint = nativeSourceFingerprint(
-      nativeRoot,
-      [
-        prepareDriverPath,
-        join(repoRoot, "scripts", `${spec.scriptName}.mjs`),
-        ...(spec.packageName === "poracode-hostd" ? hostdScriptInputs(repoRoot) : []),
-      ],
+    const fingerprint = helperFingerprint({
+      repoRoot,
+      scriptName: spec.scriptName,
+      binaryName: spec.binaryName,
       targetDirectory,
-    );
+      packages,
+    });
     for (const fileName of files) {
       const destination = join(repoRoot, spec.resourcesRelDir, stageTargetId, fileName);
       copyBuiltBinary(join(sourceDir, fileName), destination);
@@ -304,7 +300,7 @@ export function runPrebuild(options, { repoRoot = defaultRepoRoot, env = process
     ? resolveCargoProfile(options.profile, { PORACODE_NATIVE_CARGO_PROFILE: options.profile })
     : resolveCargoProfile("release", env);
   const nativeRoot = join(repoRoot, "native");
-  const targetDirectory = cargoTargetDirectory(nativeRoot);
+  const { targetDirectory, packages } = cargoWorkspace(nativeRoot);
 
   if (options.stageFrom) {
     stagePrebuiltBinaries({
@@ -314,6 +310,7 @@ export function runPrebuild(options, { repoRoot = defaultRepoRoot, env = process
       stageTargetId: options.stageTargetId,
       profile,
       targetDirectory,
+      packages,
     });
     return;
   }
@@ -371,6 +368,7 @@ export function runPrebuild(options, { repoRoot = defaultRepoRoot, env = process
                 : NATIVE_HELPER_TARGETS[platform].find((target) => target.triple === triple)?.id,
             profile,
             targetDirectory,
+            packages,
             macHostArchOnly: platform === "mac",
           });
         }
