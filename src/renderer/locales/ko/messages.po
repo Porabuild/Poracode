@@ -977,6 +977,7 @@ msgstr "+{0}"
 msgid "+{0} more"
 msgstr "+{0}개 더"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 #: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
@@ -1829,8 +1830,8 @@ msgstr "턴이 끝난 뒤 (90초)"
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "Agent"
 msgstr "에이전트"
@@ -2799,6 +2800,7 @@ msgid "Background process restarted"
 msgstr "백그라운드 프로세스가 다시 시작되었습니다."
 
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 msgid "Background task"
 msgstr "백그라운드 작업"
 
@@ -4551,6 +4553,7 @@ msgid "Combine with {name} ({machines})"
 msgstr "{name}와(과) 합치기 ({machines})"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Command"
 msgstr "명령"
@@ -10443,7 +10446,7 @@ msgstr "마지막 연결: 알 수 없음"
 msgid "Last evaluation:"
 msgstr "마지막 평가:"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/TaskElapsed.tsx
 msgid "Last progress {elapsed} ago"
 msgstr "마지막 진행 보고: {elapsed} 전"
 
@@ -11940,7 +11943,7 @@ msgstr "모드"
 msgid "Modified"
 msgstr "수정됨"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 msgid "Monitor"
 msgstr "모니터"
 
@@ -14062,7 +14065,7 @@ msgstr "조직(선택 사항)"
 
 #: src/renderer/components/plugins/pluginCategories.ts
 #: src/renderer/components/plugins/PluginMarketplace.tsx
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredCustomValues.tsx
 #: src/renderer/views/ProfileOverlay/parts/costBreakdown.ts
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
@@ -17381,11 +17384,12 @@ msgstr "실행 중"
 msgid "Running"
 msgstr "실행 중"
 
+#: src/renderer/components/thread/ThreadBackgroundTasksPreview.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SortableThreadItem/parts/ThreadBackgroundTaskIndicator.tsx
 msgid "Running background tasks: {count}"
 msgstr "실행 중인 백그라운드 작업: {count}"
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/TaskElapsed.tsx
 msgid "Running for {elapsed}"
 msgstr "{elapsed} 동안 실행 중"
 
@@ -21822,7 +21826,7 @@ msgstr "진행 중인 원격 요청이 너무 많습니다. 잠시 후 다시 �
 msgid "Too many visuals in this message. Showing source only."
 msgstr "이 메시지에 시각화가 너무 많습니다. 소스만 표시합니다."
 
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 msgid "Tool"
 msgstr "도구"
 
@@ -23699,8 +23703,8 @@ msgstr "Chrome에 이미 열려 있는 페이지와 로그인 세션으로 작�
 msgid "Worked for {elapsed}"
 msgstr "{elapsed} 동안 작업함"
 
+#: src/renderer/components/thread/backgroundTaskPresentation.ts
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
-#: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Workflow"
 msgstr "워크플로"
 

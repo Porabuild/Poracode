@@ -369,6 +369,45 @@ describe("SortableThreadItem", () => {
     },
   );
 
+  it("lists the running tasks when the indicator is hovered", async () => {
+    getStatusToneMock.mockReturnValue("active");
+    useAppStore.setState({
+      runtimeBackgroundTasksByThread: {
+        "thread-1": [
+          {
+            taskId: "server",
+            kind: "command",
+            description: "Admin server",
+            command: "bun run dev",
+            startedAt: Date.now() - 65_000,
+          },
+          { taskId: "watcher", kind: "other", category: "monitor", description: "Watch files" },
+        ],
+      },
+    });
+    render(
+      <SortableThreadItem
+        thread={makeThread()}
+        threadIndex={1}
+        project={project}
+        showWorktreeBadge={false}
+        editingThreadId={null}
+        setEditingThreadId={vi.fn<(id: string | null) => void>()}
+        group="project-entries:project-1"
+      />,
+    );
+    const icon = screen.getByRole("img", { name: "Running background tasks: 2" });
+    fireEvent.pointerMove(document.body, { pointerType: "mouse" });
+    fireEvent.pointerEnter(icon.parentElement!, { pointerType: "mouse" });
+
+    const card = await screen.findByRole("tooltip");
+    expect(card).toHaveTextContent("Admin server");
+    expect(card).toHaveTextContent("bun run dev");
+    expect(card).toHaveTextContent(/Command·1m/);
+    expect(card).toHaveTextContent("Watch files");
+    expect(card).toHaveTextContent("Monitor");
+  });
+
   it("shows the draft dot after the title when the thread has an unsent draft", () => {
     useThreadHasDraftMock.mockReturnValue(true);
 
