@@ -158,6 +158,36 @@ const DB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// events that still cannot be saved are recorded as a history gap.
 const RUNTIME_WRITE_RETRY_DELAYS_MS: [u64; 4] = [50, 100, 200, 400];
 
+/// No further attempt starts after this long. On a loaded machine every wait
+/// overruns, and the chat stands still until the write is settled.
+const RUNTIME_WRITE_RETRY_LIMIT: std::time::Duration = std::time::Duration::from_millis(1_500);
+
+/// The pauses of one runtime write.
+struct RuntimeWriteRetries {
+    started: std::time::Instant,
+    delays: std::slice::Iter<'static, u64>,
+}
+
+impl RuntimeWriteRetries {
+    fn new() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            delays: RUNTIME_WRITE_RETRY_DELAYS_MS.iter(),
+        }
+    }
+
+    fn next(&mut self) -> Option<std::time::Duration> {
+        self.after(self.started.elapsed())
+    }
+
+    fn after(&mut self, elapsed: std::time::Duration) -> Option<std::time::Duration> {
+        (elapsed < RUNTIME_WRITE_RETRY_LIMIT)
+            .then(|| self.delays.next())
+            .flatten()
+            .map(|delay| std::time::Duration::from_millis(*delay))
+    }
+}
+
 /// SQLite result codes that another attempt can clear.
 fn passing_write_failure(code: &str) -> bool {
     [
@@ -603,11 +633,11 @@ impl EmbeddedDb {
 
     /// Touch each durable thread before admitting its first event in this boot.
     pub(crate) fn touch_runtime_thread(&self, thread_id: &str) -> Result<(), String> {
-        let mut delays = RUNTIME_WRITE_RETRY_DELAYS_MS.iter();
+        let mut retries = RuntimeWriteRetries::new();
         loop {
             match self.try_touch_runtime_thread(thread_id) {
-                Err(error) if passing_write_failure(&error.code) => match delays.next() {
-                    Some(delay) => std::thread::sleep(std::time::Duration::from_millis(*delay)),
+                Err(error) if passing_write_failure(&error.code) => match retries.next() {
+                    Some(delay) => std::thread::sleep(delay),
                     None => return Err(error.message),
                 },
                 result => return result.map_err(|error| error.message),
@@ -2348,7 +2378,7 @@ impl EmbeddedDb {
             return Err("thread id must be a non-empty string".to_owned());
         }
         let usage_times = runtime_usage::usage_times(events, crate::auth::now_ms());
-        let mut delays = RUNTIME_WRITE_RETRY_DELAYS_MS.iter();
+        let mut retries = RuntimeWriteRetries::new();
         let mut conn = self.lock();
         let applied = loop {
             let mut passing = false;
@@ -2405,12 +2435,12 @@ impl EmbeddedDb {
             if applied.is_err()
                 && passing
                 && conn.is_autocommit()
-                && let Some(delay) = delays.next()
+                && let Some(delay) = retries.next()
             {
                 // Release readers while waiting. The publisher still holds its
                 // admission lock, so later events cannot overtake this batch.
                 drop(conn);
-                std::thread::sleep(std::time::Duration::from_millis(*delay));
+                std::thread::sleep(delay);
                 conn = self.lock();
                 continue;
             }

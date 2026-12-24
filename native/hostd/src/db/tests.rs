@@ -2082,6 +2082,15 @@ fn a_passing_lock_does_not_cost_runtime_history() {
 }
 
 #[test]
+fn runtime_write_retries_end_on_a_slow_machine() {
+    let ms = std::time::Duration::from_millis;
+    let mut retries = RuntimeWriteRetries::new();
+    assert_eq!(retries.after(ms(250)), Some(ms(50)));
+    assert_eq!(retries.after(ms(1_499)), Some(ms(100)));
+    assert_eq!(retries.after(ms(1_500)), None);
+}
+
+#[test]
 fn initial_runtime_touch_under_external_lock_is_bounded() {
     let dir = tempfile::tempdir().expect("lock fixture");
     let path = dir.path().join("host.sqlite");

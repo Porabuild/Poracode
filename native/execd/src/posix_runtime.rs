@@ -1348,6 +1348,15 @@ fn same_launch(a: &Execution, b: &Execution) -> bool {
 fn same_live(a: &Execution, b: &Execution) -> bool {
     same_execution(a, b) && a.stream_id.eq_ignore_ascii_case(&b.stream_id)
 }
+/// Whether a request names this ended execution. A host that connects after a
+/// crash knows the launch and its lease from the inventory, but not the stream.
+fn same_final(a: &Execution, b: &Execution) -> bool {
+    if crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION {
+        same_execution(a, b)
+    } else {
+        same_launch(a, b)
+    }
+}
 fn launch_refusal(recorded: bool) -> Value {
     // Only a committed refusal can release the host's pending claim.
     let detail = if recorded {
@@ -2112,8 +2121,7 @@ impl Daemon {
                             .release(controller.retained.acknowledge(committed_high_water_byte));
                     }
                 } else if let Some(record) = self.finals.get_mut(&key)
-                    && same_launch(&record.execution, &execution)
-                    && (!v6 || same_live(&record.execution, &execution))
+                    && same_final(&record.execution, &execution)
                 {
                     if v6 && committed_high_water_byte > record.output.from {
                         let high = committed_high_water_byte.min(record.output.to);
@@ -2137,10 +2145,7 @@ impl Daemon {
             } => {
                 let key = execution.generation_id.to_ascii_lowercase();
                 if let Some(record) = self.finals.get(&key)
-                    && same_launch(&record.execution, &execution)
-                    && (crate::protocol::protocol_version()
-                        != crate::protocol::INVENTORY_PROTOCOL_VERSION
-                        || same_live(&record.execution, &execution))
+                    && same_final(&record.execution, &execution)
                 {
                     let position = committed_high_water_byte.max(record.output.from);
                     if position < record.output.to {
