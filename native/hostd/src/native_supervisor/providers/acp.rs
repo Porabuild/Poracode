@@ -1061,6 +1061,7 @@ fn open_acp_process(
     let hide_update = acp_profiles::hide_update(provider);
     let empty_response_error = acp_profiles::empty_response_error(provider);
     let usage_profile = acp_profiles::usage(provider);
+    let metadata_usage = acp_profiles::metadata_usage(provider);
     let provider_usd = acp_profiles::provider_usd(provider);
     let mut fresh_usage = config.resume_session_id.is_none();
     let mut handler = HostAcpHandler {
@@ -1635,14 +1636,21 @@ fn open_acp_process(
                             |err| matches!(err, AcpClientError::Io(_) | AcpClientError::Closed),
                             AcpClientError::InvalidMessage,
                             |sample| {
-                                let sample = match sample {
-                                    SteerSample::Prompt(prompt) => &prompt.usage,
-                                    SteerSample::Buffered(response) => &response["usage"],
+                                let (sample, meta) = match sample {
+                                    SteerSample::Prompt(prompt) => (&prompt.usage, &prompt.meta),
+                                    SteerSample::Buffered(response) => {
+                                        (&response["usage"], &response["_meta"])
+                                    }
                                 };
+                                let per_call = metadata_usage.and_then(|read| read(meta));
                                 let key = (sample_index > 0)
                                     .then(|| format!("{turn_id}:steer-{sample_index}"));
                                 let prompt = acp_usage::Prompt {
-                                    profile: usage_profile,
+                                    profile: if per_call.is_some() {
+                                        acp_usage::PromptUsage::PerCall
+                                    } else {
+                                        usage_profile
+                                    },
                                     session: &worker_sid,
                                     thread: &worker_thread_id,
                                     turn: &turn_id,
@@ -1650,7 +1658,11 @@ fn open_acp_process(
                                     sample_key: key.as_deref(),
                                     provider_usd,
                                 };
-                                if prompt.emit(sample, worker_sink.as_ref(), fresh_usage) {
+                                if prompt.emit(
+                                    per_call.as_ref().unwrap_or(sample),
+                                    worker_sink.as_ref(),
+                                    fresh_usage,
+                                ) {
                                     fresh_usage = false;
                                 }
                                 sample_index += 1;

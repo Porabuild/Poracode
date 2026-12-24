@@ -222,6 +222,9 @@ pub struct PromptResponse {
     /// Optional token counts. A malformed sample must not invalidate the turn.
     #[serde(default)]
     pub usage: Value,
+    /// Optional provider-specific response metadata.
+    #[serde(default, rename = "_meta")]
+    pub meta: Value,
 }
 
 /// One variable in a stdio MCP server environment.
@@ -2135,6 +2138,33 @@ mod tests {
                 {"type": "sse", "name": "events", "url": "https://example.test/sse", "headers": []},
             ])
         );
+    }
+
+    #[test]
+    fn session_resume_preserves_required_empty_mcp_arrays() {
+        let mut client = scripted(&[json!({"jsonrpc":"2.0","id":1,"result":{}})]);
+        let servers = [
+            McpServer::stdio("local", "tool", vec![]),
+            McpServer::Http {
+                name: "remote".to_owned(),
+                url: "https://example.test/mcp".to_owned(),
+                headers: vec![],
+            },
+            McpServer::Sse {
+                name: "events".to_owned(),
+                url: "https://example.test/sse".to_owned(),
+                headers: vec![],
+            },
+        ];
+        client
+            .session_resume("existing", "/work/project", &servers, &mut |_| {})
+            .expect("session/resume");
+        let requests = written_messages(client.writer());
+        let sent = &requests[0]["params"]["mcpServers"];
+        assert_eq!(sent[0]["args"], json!([]));
+        assert_eq!(sent[0]["env"], json!([]));
+        assert_eq!(sent[1]["headers"], json!([]));
+        assert_eq!(sent[2]["headers"], json!([]));
     }
 
     #[test]

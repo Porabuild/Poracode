@@ -27,10 +27,13 @@ lines.on('line', (line) => {
       sources: [{ url: 'https://example.com/a' }] } } });
     call('a', { title: 'spawn_subagent', status: 'in_progress',
       rawInput: { description: 'Scout', background: true } });
-    update({ sessionUpdate: 'subagent_spawned', child_session_id: 'c1', description: 'Scout' });
+    const extended = update => send({method: '_x.ai/session_notification', params: {sessionId: 's1', update}});
+    extended({ sessionUpdate: 'subagent_spawned', child_session_id: 'c1', description: 'Scout' });
     end('a', { rawOutput: 'started' });
-    send({ id, result: { stopReason: 'end_turn' } });
-    setTimeout(() => update({ sessionUpdate: 'subagent_finished', child_session_id: 'c1',
+    send({ id, result: { stopReason: 'end_turn', _meta: {usage: {
+      inputTokens: 10, outputTokens: 5, totalTokens: 15, cacheCreationTokens: 2, costUsdTicks: 5000000000
+    }} } });
+    setTimeout(() => extended({ sessionUpdate: 'subagent_finished', child_session_id: 'c1',
       status: 'completed', output: 'Found it' }), 200);
   }
 });
@@ -150,6 +153,15 @@ fn a_background_sub_agent_reports_into_its_row_after_the_turn() {
             .unwrap_or_else(|| panic!("no {name}: {events:?}"))
             .clone()
     };
+    let usage: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "usage.spent")
+        .collect();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0]["usage"]["counterKind"], "per-call");
+    assert_eq!(usage[0]["usage"]["tokens"]["cacheWrite"], 2);
+    assert_eq!(usage[0]["usage"]["cost"]["amount"], 0.5);
+    assert!(!events.iter().any(|e| e["type"] == "context.updated"));
     let search = row("Web search");
     assert_eq!(search["itemType"], "web_search", "{search}");
     assert!(

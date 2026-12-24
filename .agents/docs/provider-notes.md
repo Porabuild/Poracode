@@ -234,7 +234,17 @@ runtime variant and a new thread cannot pick it in the composer. Saved `sdk:`
 sessions and launches whose config already selects `runtimeVariant: "sdk"` run in
 the sidecar. The SDK-only-install default is also missing.
 
-- **Unified CLI qualification.** The stable installer selected unified CLI
+- **Grok Build ACP 1.0.116.** The stable Windows x64 CLI (build
+  `d45bc0d81417`) accepts protocol 1. Live Rust host checks covered an
+  attached text file, recall after reopening the same session, cancellation
+  during streaming, and child grouping after resume. Send empty MCP arrays
+  explicitly. Select Fast only when
+  the model list includes its sibling. The CLI reports per-prompt consumption
+  in `_meta.usage` and sends subagent lifecycle events through
+  `_x.ai/session_notification`. Concurrent prompts during a live subagent
+  run produced separate turns. Keep interrupt-and-drain for steering until
+  same-turn delivery is verified. This qualification excludes macOS and WSL.
+- **Earlier unified CLI qualification.** The stable installer selected unified CLI
   `2.0.9` (build `a43f92cc35ed`, reported public version `1.0.100`). The
   macOS arm64 artifact matched the published SHA-256. Native macOS and Windows
   x64 probes confirmed the unified version and ACP protocol 1 initialization via
