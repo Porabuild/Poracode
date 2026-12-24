@@ -330,7 +330,12 @@ impl ComputerUseVisionStore {
                                 .image
                                 .as_deref()
                                 .is_none_or(is_valid_vision_image_data_url);
-                            if valid_image {
+                            // An unchanged picture keeps its state, so watchers
+                            // are not sent it again.
+                            let unchanged = frame.image.is_some()
+                                && frame.image == entry.state.image
+                                && (frame.target.is_none() || frame.target == entry.state.target);
+                            if valid_image && !unchanged {
                                 if let Some(image) = frame.image {
                                     entry.state.image = Some(image);
                                 }
@@ -1770,6 +1775,30 @@ mod tests {
         // Idle expiry after 5 minutes
         now.fetch_add(5 * 60_000 + 1, Ordering::SeqCst);
         assert!(store.read("t1", true, false).is_none());
+    }
+
+    #[test]
+    fn vision_store_reports_an_unchanged_picture_once() {
+        let now = Arc::new(AtomicU64::new(10_000));
+        let clock = Arc::clone(&now);
+        let store = Arc::new(ComputerUseVisionStore::with_clock(Arc::new(move || {
+            clock.load(Ordering::SeqCst)
+        })));
+        let image = Arc::new(Mutex::new("data:image/jpeg;base64,b25l".to_owned()));
+        let shown = Arc::clone(&image);
+        let capture: VisionCaptureFn = Arc::new(move || {
+            Some(VisionFrame {
+                image: Some(shown.lock().unwrap().clone()),
+                target: None,
+            })
+        });
+        drop(store.begin("t", "click", None, Some(capture)));
+        let first = store.read("t", true, true);
+        now.fetch_add(100, Ordering::SeqCst);
+        assert_eq!(store.read("t", true, true), first);
+        *image.lock().unwrap() = "data:image/jpeg;base64,dHdv".to_owned();
+        now.fetch_add(100, Ordering::SeqCst);
+        assert_ne!(store.read("t", true, true), first);
     }
 
     #[test]

@@ -58,6 +58,19 @@ describe("AgentVisionService", () => {
     await expect(reading).resolves.toMatchObject({ toolName: "type", image });
   });
 
+  it("reports an unchanged picture once", async () => {
+    vi.useFakeTimers();
+    let image = "data:image/jpeg;base64,b25l";
+    const vision = new AgentVisionService();
+    vision.begin("thread", "browser", "click", { capture: async () => ({ image }) });
+    const first = await vision.read("thread", true, true);
+    vi.advanceTimersByTime(100);
+    await expect(vision.read("thread", true, true)).resolves.toBe(first);
+    image = "data:image/jpeg;base64,dHdv";
+    vi.advanceTimersByTime(100);
+    await expect(vision.read("thread", true, true)).resolves.toMatchObject({ image });
+  });
+
   it("does not carry a frame past the idle expiry", async () => {
     vi.useFakeTimers();
     const vision = new AgentVisionService();

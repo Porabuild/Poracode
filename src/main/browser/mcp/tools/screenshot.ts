@@ -145,22 +145,25 @@ function screenshotResultFromNativeImage(
   let current = image;
   let format = options.format;
   let quality = options.quality;
-  let bytes = encodeNativeImage(current, format, quality);
   let size = current.getSize();
   let downscaled = false;
+  // Fit the dimensions first: encoding the full-size image would be wasted.
+  const longest = Math.max(size.width, size.height);
+  if (longest > options.maxDimension) {
+    const scale = options.maxDimension / longest;
+    current = current.resize({
+      width: Math.max(1, Math.floor(size.width * scale)),
+      height: Math.max(1, Math.floor(size.height * scale)),
+    });
+    size = current.getSize();
+    downscaled = true;
+  }
+  let bytes = encodeNativeImage(current, format, quality);
   let usedFallback = false;
 
-  while (
-    (bytes.length > options.maxBytes ||
-      size.width > options.maxDimension ||
-      size.height > options.maxDimension) &&
-    size.width > 1 &&
-    size.height > 1
-  ) {
-    const byteScale =
-      bytes.length > options.maxBytes ? Math.sqrt(options.maxBytes / bytes.length) * 0.92 : 1;
-    const dimensionScale = Math.min(1, options.maxDimension / Math.max(size.width, size.height));
-    const scale = Math.max(0.25, Math.min(0.9, byteScale, dimensionScale));
+  while (bytes.length > options.maxBytes && size.width > 1 && size.height > 1) {
+    const byteScale = Math.sqrt(options.maxBytes / bytes.length) * 0.92;
+    const scale = Math.max(0.25, Math.min(0.9, byteScale));
     const width = Math.max(1, Math.floor(size.width * scale));
     const height = Math.max(1, Math.floor(size.height * scale));
     if (width === size.width && height === size.height) break;
@@ -237,7 +240,14 @@ export async function runScreenshotTool(
   ctx: ToolContext,
   payload: Record<string, unknown>,
   /** The live preview repeats many times a second and shows the agent cursor. */
-  { keepCursor = false }: { keepCursor?: boolean } = {},
+  {
+    keepCursor = false,
+    viewportOnly = false,
+  }: {
+    keepCursor?: boolean;
+    /** Return null instead of rendering the whole page of an unpainted tab. */
+    viewportOnly?: boolean;
+  } = {},
 ): Promise<unknown> {
   ctx.signal?.throwIfAborted();
   const { tab } = await requireTab(ctx, payload);
@@ -323,6 +333,7 @@ export async function runScreenshotTool(
           "viewport screenshot",
         );
         if (img) return screenshotResultFromNativeImage(img, screenshotOptions);
+        if (viewportOnly) return null;
         // null → tab is off-screen/headless; fall through to the CDP path.
         headlessFallback = true;
       }

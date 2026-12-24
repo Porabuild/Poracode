@@ -8,6 +8,7 @@ import type {
   RemoteBrowserState,
 } from "@/shared/remote";
 import type { BrowserPanelManager, BrowserTab } from "@/shared/host/browser/types";
+import { subscribeTabScreencast, type ScreencastFrame } from "@/main/browser-host/tabScreencast";
 
 /** Error surfaced to remote clients as an HTTP status plus a JSON error body. */
 class RemoteHttpError extends Error {
@@ -80,14 +81,8 @@ const KEY_DEFINITIONS: Record<
   "arrow-left": { key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 },
   "arrow-right": { key: "ArrowRight", code: "ArrowRight", keyCode: 39 },
 };
-/** JPEG quality / bounds tuned for LAN streaming: ~30-80 KB per frame. */
-const SCREENCAST_PARAMS = {
-  format: "jpeg",
-  quality: 60,
-  maxWidth: 1280,
-  maxHeight: 1280,
-  everyNthFrame: 1,
-} as const;
+/** Bound tuned for LAN streaming: ~30-80 KB per frame. */
+const SCREENCAST_MAX_SIZE = 1280;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -385,21 +380,13 @@ async function startMirrorSession(
   const wc = tab.webContents;
   let stopped = false;
 
-  const unsubscribeFrames = cdp.on("Page.screencastFrame", (params) => {
-    const frame = params as {
-      data?: unknown;
-      sessionId?: unknown;
-      metadata?: Record<string, unknown>;
-    };
-    // Ack first — Chromium pauses the screencast until the frame is acked.
-    if (typeof frame.sessionId === "number") {
-      void cdp.send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => {});
-    }
-    if (typeof frame.data !== "string" || frame.data.length === 0) return;
-    const metadata = frame.metadata ?? {};
+  let unsubscribeFrames: (() => void) | undefined;
+
+  const onFrame = ({ data, metadata }: ScreencastFrame) => {
+    if (stopped) return;
     callbacks.onFrame({
       tabId: tab.tabId,
-      data: frame.data,
+      data,
       metadata: {
         deviceWidth: toNumber(metadata.deviceWidth),
         deviceHeight: toNumber(metadata.deviceHeight),
@@ -409,7 +396,7 @@ async function startMirrorSession(
         scrollOffsetY: toNumber(metadata.scrollOffsetY),
       },
     });
-  });
+  };
 
   const onDestroyed = () => stop(true);
   wc.once("destroyed", onDestroyed);
@@ -417,24 +404,25 @@ async function startMirrorSession(
   function stop(ended: boolean): void {
     if (stopped) return;
     stopped = true;
-    unsubscribeFrames();
+    unsubscribeFrames?.();
     try {
       wc.removeListener("destroyed", onDestroyed);
     } catch {}
-    if (!ended && tab.isAttached() && cdp.isAttached()) {
-      void cdp.send("Page.stopScreencast").catch(() => {});
-    }
     if (ended) callbacks.onEnded();
   }
 
   try {
-    await cdp.send("Page.startScreencast", { ...SCREENCAST_PARAMS });
+    unsubscribeFrames = await subscribeTabScreencast(cdp, {
+      maxSize: SCREENCAST_MAX_SIZE,
+      onFrame,
+    });
+    // The tab can be destroyed while the screencast starts.
+    if (stopped) unsubscribeFrames();
   } catch (error) {
     // startScreencast rejected before we returned a session, so `stop` is never
-    // wired up and the frame + 'destroyed' listeners (and the attached CDP
-    // session) would leak, accumulating on every retry. Unregister them and
-    // detach CDP before rethrowing.
-    unsubscribeFrames();
+    // wired up and the 'destroyed' listener (and the attached CDP session)
+    // would leak, accumulating on every retry. Unregister it and detach CDP
+    // before rethrowing.
     try {
       wc.removeListener("destroyed", onDestroyed);
     } catch {}

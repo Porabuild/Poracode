@@ -92,6 +92,8 @@ describe("BrowserMcpIngress", () => {
       },
       cdp: {
         attach: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+        isAttached: () => true,
+        on: () => () => {},
         send,
       },
     };

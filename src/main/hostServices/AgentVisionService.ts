@@ -117,6 +117,13 @@ export class AgentVisionService {
           .then((frame) => {
             if (this.entries.get(threadId) !== entry || entry.state !== observedState || !frame)
               return;
+            // An unchanged picture keeps its state, so watchers are not sent it again.
+            if (
+              frame.image !== undefined &&
+              frame.image === entry.state.image &&
+              (frame.target ?? entry.state.target) === entry.state.target
+            )
+              return;
             const state = agentVisionSchema.safeParse({
               ...entry.state,
               ...frame,
