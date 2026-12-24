@@ -950,3 +950,145 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
 
     native.clean_shutdown();
 }
+
+#[cfg(unix)]
+#[test]
+fn quitting_while_an_agent_is_probed_leaves_no_agent_process() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("desktop-root");
+    let home = root.join("home");
+    let pid_file = tmp.path().join("agent.pid");
+    let bin = home.join(".opencode2/node_modules/@opencode/cli/bin/opencode.exe");
+    std::fs::create_dir_all(bin.parent().expect("bin dir")).expect("mkdir bin");
+    // A server that never announces itself, like one still starting up.
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 2.99.0 ;;\nserve) echo $$ > '{0}.new'; mv '{0}.new' '{0}'; exec sleep 60 ;;\nesac\n",
+            pid_file.display()
+        ),
+    )
+    .expect("write agent");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod agent");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+        .args(["--desktop-ipc", "--root"])
+        .arg(&root)
+        .arg("--exit-on-stdin-eof")
+        .env("HOME", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("PORACODE_MOCK_AGENTS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn desktop-ipc hostd");
+    let stdin = child.stdin.take();
+    let ready: Value = serde_json::from_str(
+        &line_reader(child.stdout.take().expect("stdout"))
+            .recv_timeout(Duration::from_secs(30))
+            .expect("desktop-ipc ready line"),
+    )
+    .expect("ready json");
+    let ipc = &ready["desktopIpc"];
+    let addr: SocketAddr = format!(
+        "{}:{}",
+        ipc["host"].as_str().expect("ipc host"),
+        ipc["port"].as_u64().expect("ipc port")
+    )
+    .parse()
+    .expect("ipc addr");
+    let running = RunningProcess {
+        child,
+        stdin,
+        ready,
+    };
+    let mut client = DesktopIpcClient::connect_tcp(
+        addr,
+        "host",
+        "supervisor",
+        running.ready["desktopIpc"]["token"].as_str(),
+    )
+    .expect("connect desktop ipc");
+    desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::Initialize {
+            id: "init".into(),
+            payload: BackendHostInitializePayload {
+                base_dir: root.to_string_lossy().into_owned(),
+                db_path: root.join("state.sqlite").to_string_lossy().into_owned(),
+                supervisor: SupervisorInitConfig {
+                    app_version: "2.0.0".into(),
+                    is_dev: true,
+                    supervisor_path: root.join("none.cjs").to_string_lossy().into_owned(),
+                    wsl_helpers_dir: root.join("wsl").to_string_lossy().into_owned(),
+                    bundled_skills_dir: None,
+                    bundled_plugins_dir: None,
+                    secret_storage_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=".into(),
+                    prefer_ui_responsiveness: Some(true),
+                },
+                desktop: Some(DesktopInitConfig {
+                    channel: "stable".into(),
+                    settings_path: root.join("settings.json").to_string_lossy().into_owned(),
+                    local_control: None,
+                    dev_server_url: None,
+                    data_fence_path: None,
+                    environment_assets: None,
+                    host_capabilities: None,
+                    computer_use: None,
+                }),
+            },
+        },
+    )
+    .expect("initialize");
+    desktop_request_reply(
+        &mut client,
+        &BackendHostRequest::StartSupervisor {
+            id: "start".into(),
+            extra_env: Default::default(),
+        },
+    )
+    .expect("start supervisor");
+    client
+        .send_request(&BackendHostRequest::CallSupervisor {
+            id: "probe".into(),
+            payload: SupervisorRequest {
+                id: "probe".into(),
+                type_: "probeSelectedAgent".into(),
+                payload: json!({ "version": 1, "agentKind": "opencode" }),
+            },
+        })
+        .expect("probe the agent");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let agent = loop {
+        if let Ok(pid) = std::fs::read_to_string(&pid_file) {
+            break pid.trim().to_owned();
+        }
+        assert!(Instant::now() < deadline, "the agent server never started");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let alive = || {
+        Command::new("kill")
+            .args(["-0", &agent])
+            .stderr(Stdio::null())
+            .status()
+            .expect("kill -0")
+            .success()
+    };
+    assert!(alive());
+
+    running.shutdown();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let survived = alive();
+    if survived {
+        let _ = Command::new("kill").args(["-9", &agent]).status();
+    }
+    assert!(!survived, "the probed agent outlived the host");
+}

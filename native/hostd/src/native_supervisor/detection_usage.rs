@@ -1416,11 +1416,16 @@ impl DetectionUsageService {
         self
     }
 
-    pub fn clean_shutdown(&self) {
+    /// Abandon agent discovery, so a probe that is cut short is not recorded.
+    pub(super) fn begin_shutdown(&self) {
         self.discovery_cancelled.store(true, Ordering::Release);
         self.discovery_epoch.fetch_add(1, Ordering::SeqCst);
         self.refresh_epoch.fetch_add(1, Ordering::SeqCst);
         self.probe_slots.wake_waiters();
+    }
+
+    pub fn clean_shutdown(&self) {
+        self.begin_shutdown();
         self.usage.clean_shutdown();
         if let Ok(mut ops) = self.acp_auth_ops.lock() {
             for (_, (_, flag)) in ops.drain() {

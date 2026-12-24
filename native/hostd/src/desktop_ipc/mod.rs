@@ -113,6 +113,7 @@ pub struct DesktopHostRouter {
     memory_hook: Option<Arc<dyn MemoryCommandHook>>,
     browser_sink: Option<Arc<dyn BrowserEventSink>>,
     on_initialize: Option<OnInitializeHook>,
+    on_begin_dispose: Option<Arc<dyn Fn() + Send + Sync>>,
     on_drain: Option<Arc<dyn Fn() + Send + Sync>>,
     on_dispose: Option<Arc<dyn Fn() + Send + Sync>>,
     enable_event_bridge: bool,
@@ -143,6 +144,7 @@ impl DesktopHostRouter {
             memory_hook: None,
             browser_sink: None,
             on_initialize: None,
+            on_begin_dispose: None,
             on_drain: None,
             on_dispose: None,
             enable_event_bridge: false,
@@ -160,6 +162,13 @@ impl DesktopHostRouter {
     /// Forward `EventBus` native events and native thread-activity deltas over desktop IPC.
     pub fn with_event_bridge(mut self) -> Self {
         self.enable_event_bridge = true;
+        self
+    }
+
+    /// Register a callback that ends slow work before shutdown waits for the
+    /// requests still running. It can run more than once.
+    pub fn with_on_begin_dispose(mut self, callback: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_begin_dispose = Some(callback);
         self
     }
 
@@ -557,6 +566,9 @@ impl DesktopIpcRequestHandler for DesktopHostRouter {
         self.managed_ssh.begin_shutdown();
         if let Some(hook) = &self.memory_hook {
             hook.cancel();
+        }
+        if let Some(callback) = &self.on_begin_dispose {
+            callback();
         }
     }
 
