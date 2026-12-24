@@ -39,17 +39,16 @@ impl ThreadCommands<'_> {
     pub fn edit(&self, thread_id: &str, change: Value) -> Outcome<()> {
         let kind = change["kind"].as_str().unwrap_or("");
         let finishes = kind == "set-done" && change["done"] == true;
-        if finishes || kind == "archive" {
+        let closes = finishes || kind == "archive";
+        if closes {
             experiment_guard::refuse_candidates(self.db, [thread_id])?;
-        }
-        if finishes {
-            self.close_thread(thread_id);
         }
         if !self.edit_row(thread_id, change.clone())? {
             return Err(thread_not_found());
         }
+        // Stopping an agent can take a while. Clients see the change first.
         self.publish_changed(&[thread_id]);
-        if kind == "archive" {
+        if closes {
             self.close_thread(thread_id);
         }
         Ok(())
@@ -182,12 +181,22 @@ impl ThreadCommands<'_> {
         }
     }
 
-    fn publish_changed(&self, thread_ids: &[&str]) {
-        self.events.publish(json!({
-            "type": "remote-threads-changed",
-            "threadIds": thread_ids,
-        }));
+    fn publish_changed<Id: serde::Serialize>(&self, thread_ids: &[Id]) {
+        publish_threads_changed(self.events, thread_ids, false);
     }
+}
+
+/// `deleted` lets clients drop the rows without reading the catalog again.
+pub(crate) fn publish_threads_changed<Id: serde::Serialize>(
+    events: &EventBus,
+    thread_ids: &[Id],
+    deleted: bool,
+) {
+    let mut event = json!({ "type": "remote-threads-changed", "threadIds": thread_ids });
+    if deleted {
+        event["deleted"] = json!(true);
+    }
+    events.publish(event);
 }
 
 fn thread_not_found() -> CommandError {

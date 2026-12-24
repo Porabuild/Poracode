@@ -196,6 +196,7 @@ fn handle_thread_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
                 .unwrap_or_default();
             for thread in &mut threads {
                 strip_null_keys(thread);
+                db.removals().overlay(thread);
             }
             super::session::apply_session_config(
                 &super::session::session_config_entries(ctx),

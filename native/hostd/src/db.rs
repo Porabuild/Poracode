@@ -2732,6 +2732,17 @@ impl EmbeddedDb {
         }))
     }
 
+    /// Names the threads being removed in a catalog read's projection.
+    fn with_pending_removals<'a>(&self, params: &'a Value) -> std::borrow::Cow<'a, Value> {
+        let pending = self.removals.pending_threads();
+        if pending.is_empty() {
+            return std::borrow::Cow::Borrowed(params);
+        }
+        let mut params = params.clone();
+        params["projection"]["pendingRemovalIds"] = json!(pending);
+        std::borrow::Cow::Owned(params)
+    }
+
     pub fn catalog_thread_page_with_git(
         &self,
         params: &Value,
@@ -2740,7 +2751,7 @@ impl EmbeddedDb {
         let conn = self.lock();
         poracode_hostdb_writer::reader::read_catalog_thread_page_with_git(
             &conn,
-            params,
+            &self.with_pending_removals(params),
             Some(git_for_ids),
         )
     }
@@ -2753,7 +2764,7 @@ impl EmbeddedDb {
         let conn = self.lock();
         poracode_hostdb_writer::reader::read_catalog_shell_with_git(
             &conn,
-            params,
+            &self.with_pending_removals(params),
             Some(git_for_ids),
         )
     }

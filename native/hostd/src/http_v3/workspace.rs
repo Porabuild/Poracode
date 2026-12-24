@@ -3311,7 +3311,7 @@ fn handle_project_command(
         ctx.call_supervisor_opt(method, payload)
             .map(|reply| reply.map_err(V3Response::into_command_error))
     };
-    let commands = ProjectCommands::new(db, &supervisor);
+    let commands = ProjectCommands::new(db, ctx.events, &supervisor);
     let result = match commands.run(&body) {
         Ok(result) => result,
         Err(error) => {

@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
+use serde_json::{Value, json};
+
 #[derive(Default)]
 pub(crate) struct Removals {
     state: Mutex<State>,
@@ -16,6 +18,8 @@ struct State {
     projects: HashMap<String, usize>,
     threads: HashMap<String, usize>,
     preparing: HashMap<String, usize>,
+    /// Threads that go away with their project.
+    hidden: HashMap<String, usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -23,6 +27,7 @@ enum Kind {
     Project,
     Thread,
     Preparing,
+    Hidden,
 }
 
 impl State {
@@ -31,7 +36,12 @@ impl State {
             Kind::Project => &mut self.projects,
             Kind::Thread => &mut self.threads,
             Kind::Preparing => &mut self.preparing,
+            Kind::Hidden => &mut self.hidden,
         }
+    }
+
+    fn hides(&self, thread_id: &str) -> bool {
+        self.threads.contains_key(thread_id) || self.hidden.contains_key(thread_id)
     }
 }
 
@@ -81,6 +91,32 @@ impl Removals {
             return None;
         }
         Some(self.claim(&mut state, Kind::Thread, ids.to_vec()))
+    }
+
+    /// The threads being removed. Clients see them as archived until their
+    /// rows are gone, or until the removal fails and they come back.
+    pub(crate) fn pending_threads(&self) -> Vec<String> {
+        let state = self.lock();
+        let ids = state.threads.keys().chain(state.hidden.keys());
+        ids.cloned().collect()
+    }
+
+    /// Hides the threads of a project that is being removed. The project's own
+    /// claim already keeps them from starting.
+    pub(crate) fn hide_threads(&self, ids: &[String]) -> Claim<'_> {
+        self.claim(&mut self.lock(), Kind::Hidden, ids.to_vec())
+    }
+
+    /// Shows a thread row as archived while the thread is being removed. The
+    /// catalog reader does the same for `pendingRemovalIds`.
+    pub(crate) fn overlay(&self, thread: &mut Value) {
+        let removing = thread["id"]
+            .as_str()
+            .is_some_and(|id| self.lock().hides(id));
+        if removing && thread["archived"] != true {
+            thread["archived"] = json!(true);
+            thread["archivedAt"] = thread["updatedAt"].clone();
+        }
     }
 
     /// Returns once the worktrees already being prepared for the project exist,
