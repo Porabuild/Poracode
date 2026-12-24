@@ -139,8 +139,17 @@ export function SidebarThreadRow(props: {
   setEditingThreadId: (id: string | null) => void;
   /** Trailing project label for cross-project (flat) lists. */
   projectTag?: React.ReactNode;
+  /** Extra space above, setting the first unpinned row apart from the pinned ones. */
+  gapBefore?: boolean;
 }) {
-  const { row, project, editingThreadId, setEditingThreadId, projectTag } = props;
+  const {
+    row,
+    project,
+    editingThreadId,
+    setEditingThreadId,
+    projectTag,
+    gapBefore = false,
+  } = props;
 
   if (row.kind === "thread") {
     const item = (
@@ -155,6 +164,7 @@ export function SidebarThreadRow(props: {
         editingThreadId={editingThreadId}
         setEditingThreadId={setEditingThreadId}
         group={row.group}
+        gapBefore={gapBefore}
         {...(row.sortDisabled !== undefined ? { sortDisabled: row.sortDisabled } : {})}
         {...(projectTag !== undefined ? { projectTag } : {})}
       />
@@ -177,7 +187,9 @@ export function SidebarThreadRow(props: {
   }
 
   return (
-    <div className={row.kind === "section-label" ? "w-full pt-1 pb-0.5" : "w-full pb-0.5"}>
+    <div
+      className={`w-full pb-0.5 ${row.kind === "section-label" ? "pt-1" : gapBefore ? "pt-4" : ""}`}
+    >
       {row.kind === "worktree-group" ? (
         <SidebarWorktreeGroup
           group={row.group}

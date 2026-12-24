@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { Thread, ThreadStatus } from "@/shared/contracts";
-import { buildSidebarProjectRows, type SidebarRow } from "./sidebarProjectRows";
+import { buildSidebarProjectRows, pinnedGapIndex, type SidebarRow } from "./sidebarProjectRows";
 
 const RECENT = "2026-10-20T12:00:00.000Z";
 
@@ -120,6 +120,53 @@ describe("buildSidebarProjectRows", () => {
         expectedThread(threads[8]!, 9),
         { hiddenCount: 5, key: "see-more", kind: "see-more" },
       ]);
+    });
+
+    it("places the pinned gap after a whole pinned group", () => {
+      const rowsFor = (projectThreads: Thread[]) =>
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads,
+          collapsedWorktrees: { "/wt": false },
+          sortMode: "updated",
+          visibleLimit: 10,
+        });
+      const group = [
+        makeThread({ id: "g1", starred: true, worktreePath: "/wt", worktreeBranch: "b" }),
+        makeThread({ id: "g2", worktreePath: "/wt", worktreeBranch: "b" }),
+      ];
+      const rows = rowsFor([...group, makeThread({ id: "other" })]);
+      const index = pinnedGapIndex(rows);
+      expect(index).toBe(3);
+      expect(rows[index!]).toMatchObject({ kind: "thread", thread: { id: "other" } });
+      expect(pinnedGapIndex(rowsFor(group))).toBeNull();
+      expect(pinnedGapIndex(rowsFor([makeThread({ id: "other" })]))).toBeNull();
+    });
+
+    it("counts an experiment's candidates as pinned together in manual order", () => {
+      const experimentCandidateOrder = new Map([
+        ["c0", 0],
+        ["c1", 1],
+      ]);
+      const gapThreadId = (pinnedCandidate: string) => {
+        const rows = buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: [
+            makeThread({ id: "c0", groupId: "exp", starred: pinnedCandidate === "c0" }),
+            makeThread({ id: "c1", groupId: "exp", starred: pinnedCandidate === "c1" }),
+            makeThread({ id: "pinned", starred: true }),
+            makeThread({ id: "other" }),
+          ],
+          collapsedWorktrees: {},
+          sortMode: "manual",
+          visibleLimit: 10,
+          experimentCandidateOrder,
+        });
+        const row = rows[pinnedGapIndex(rows, experimentCandidateOrder) ?? -1];
+        return row?.kind === "thread" ? row.thread.id : null;
+      };
+      expect(gapThreadId("c0")).toBe("other");
+      expect(gapThreadId("c1")).toBe("other");
     });
 
     it("keeps actively-running threads visible past the limit", () => {

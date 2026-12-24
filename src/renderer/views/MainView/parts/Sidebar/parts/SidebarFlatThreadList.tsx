@@ -28,6 +28,7 @@ import { SidebarProjectFilter } from "./SidebarProjectFilter";
 import {
   buildSidebarProjectRows,
   FLAT_THREAD_LIST_ID,
+  pinnedGapIndex,
   SIDEBAR_FLAT_THREAD_LIST_PAGE_SIZE,
   type SidebarRow,
 } from "./sidebarProjectRows";
@@ -135,6 +136,7 @@ export function SidebarFlatThreadList(props: { sortMode: ThreadSortMode }) {
   // label the builder emits, and every row after it belongs to Done.
   const doneStart = rows.findIndex((row) => row.kind === "section-label");
   const listRows = doneStart === -1 ? rows : rows.slice(0, doneStart);
+  const gapIndex = pinnedGapIndex(listRows, experimentCandidateOrder);
   const doneHeader = doneStart === -1 ? undefined : rows[doneStart];
   const doneRows = doneStart === -1 ? [] : rows.slice(doneStart + 1);
   const doneViewportRef = useDoneViewportReveal(
@@ -196,7 +198,7 @@ export function SidebarFlatThreadList(props: { sortMode: ThreadSortMode }) {
     ]),
   );
 
-  const renderRow = (row: SidebarRow) => {
+  const renderRow = (row: SidebarRow, gapBefore = false) => {
     if (row.kind === "see-more") {
       const scope = row.section === "done" ? FLAT_DONE_SCOPE : FLAT_THREAD_LIST_ID;
       return (
@@ -226,6 +228,7 @@ export function SidebarFlatThreadList(props: { sortMode: ThreadSortMode }) {
         project={project}
         editingThreadId={editingThreadId}
         setEditingThreadId={setEditingThreadId}
+        gapBefore={gapBefore}
         {...(projectTag !== undefined ? { projectTag } : {})}
       />
     );
@@ -253,7 +256,7 @@ export function SidebarFlatThreadList(props: { sortMode: ThreadSortMode }) {
       )}
 
       <div ref={setScrollContainer} className={sidebarBodyScrollClass()} style={scrollFadeStyle}>
-        <div>{listRows.map(renderRow)}</div>
+        <div>{listRows.map((row, index) => renderRow(row, index === gapIndex))}</div>
       </div>
 
       {doneHeader ? (

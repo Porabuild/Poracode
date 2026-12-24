@@ -66,7 +66,7 @@
     <string name="failed_load_projects">Không thể tải dự án</string>
     <string name="no_open_threads">Không có luồng nào mở</string>
     <string name="untitled_thread">Luồng không tiêu đề</string>
-    <string name="starred">đã gắn sao</string>
+    <string name="starred">Đã ghim</string>
     <string name="project_expanded">đã mở rộng</string>
     <string name="project_collapsed">đã thu gọn</string>
     <string name="project_content_description">Dự án %1$s, %2$s</string>

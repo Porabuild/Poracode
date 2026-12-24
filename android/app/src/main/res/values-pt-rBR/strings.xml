@@ -66,7 +66,7 @@
     <string name="failed_load_projects">Falha ao carregar projetos</string>
     <string name="no_open_threads">Nenhuma conversa aberta</string>
     <string name="untitled_thread">Conversa sem título</string>
-    <string name="starred">com estrela</string>
+    <string name="starred">Fixado</string>
     <string name="project_expanded">expandido</string>
     <string name="project_collapsed">recolhido</string>
     <string name="project_content_description">Projeto %1$s, %2$s</string>

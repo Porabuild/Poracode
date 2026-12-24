@@ -313,7 +313,7 @@ enum HomeStrings {
   }
 
   static var starred: String {
-    String(localized: "home.thread.starred", defaultValue: "Starred")
+    String(localized: "home.thread.starred", defaultValue: "Pinned")
   }
 
   static var unsentDraft: String {

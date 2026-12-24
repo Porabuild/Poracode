@@ -66,7 +66,7 @@
     <string name="failed_load_projects">Не удалось загрузить проекты</string>
     <string name="no_open_threads">Нет открытых потоков</string>
     <string name="untitled_thread">Поток без названия</string>
-    <string name="starred">в избранном</string>
+    <string name="starred">Закреплён</string>
     <string name="project_expanded">развёрнут</string>
     <string name="project_collapsed">свёрнут</string>
     <string name="project_content_description">Проект %1$s, %2$s</string>

@@ -58,6 +58,20 @@ class HomeThreadListPresentationTest {
     }
 
     @Test
+    fun `gap sits before the first unpinned entry only when both kinds are listed`() {
+        val project = project("project", "Poracode")
+        val pinned = item(connection(1), "MacBook", project, thread("pin", "Pin", null).copy(starred = true))
+        val other = item(connection(1), "MacBook", project, thread("other", "Other", null))
+        fun gap(vararg items: HostPresentation.UnifiedThreadItem) =
+            HomeThreadListPresentation.pinnedGapEntryId(HomeThreadListPresentation.entries(items.toList()))
+
+        assertEquals(other.id, gap(pinned, other))
+        assertEquals(null, gap(pinned))
+        assertEquals(null, gap(other))
+        assertEquals(null, gap())
+    }
+
+    @Test
     fun `same worktree path does not merge across hosts or projects`() {
         val firstProject = project("first", "First")
         val secondProject = project("second", "Second")

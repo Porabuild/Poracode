@@ -1,4 +1,4 @@
-import { Archive, CircleCheck, FolderOpen, GitFork, Star, Trash2 } from "lucide-react";
+import { Archive, CircleCheck, FolderOpen, GitFork, Pin, Trash2 } from "lucide-react";
 import { Tooltip } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import type { Thread } from "@/shared/contracts";
@@ -113,7 +113,7 @@ function ThreadItemPanelActions(props: ThreadItemSuffixProps & { mobileControls?
   return (
     <>
       {thread.starred ? (
-        <Star className="size-3 shrink-0 fill-current" aria-label={t`Pinned`} />
+        <Pin className="size-3 shrink-0 fill-current" aria-label={t`Pinned`} />
       ) : null}
       {!props.mobileControls && showFiles ? (
         <SidebarPanelDragButton

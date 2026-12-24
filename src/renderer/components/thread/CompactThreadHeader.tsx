@@ -11,9 +11,10 @@ import {
   MonitorUp,
   NotebookPen,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   SquareTerminal,
-  Star,
   Trash2,
 } from "lucide-react";
 import type { Project, Thread } from "@/shared/contracts";
@@ -178,7 +179,7 @@ function CompactThreadActions(props: {
               onPress={() => run(() => toggleMarkThreadDone(thread.id))}
             />
             <SidebarButton
-              icon={<Star className="size-4" />}
+              icon={thread.starred ? <PinOff className="size-4" /> : <Pin className="size-4" />}
               label={thread.starred ? t`Unpin` : t`Pin to top`}
               onPress={() => run(() => toggleStarThread(thread.id))}
             />

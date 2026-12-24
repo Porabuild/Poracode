@@ -239,7 +239,7 @@ internal fun HomeThreadRow(
                 }
                 if (thread.isStarred) {
                     Icon(
-                        PoracodeIcons.Star,
+                        PoracodeIcons.Pin,
                         contentDescription = stringResource(R.string.starred),
                         tint = colors.muted,
                         modifier = Modifier.size(11.dp),

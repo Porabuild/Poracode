@@ -14,7 +14,7 @@ import { useSidebarUiStore, useThreadListLimit } from "@/renderer/state/sidebarU
 import { useWorkspaceThreadFilter } from "@/renderer/state/workspaceSelectors";
 import { useExperimentCandidateOrder } from "@/renderer/state/experimentStore";
 import { NewThreadButton } from "./NewThreadButton";
-import { buildSidebarProjectRows } from "./sidebarProjectRows";
+import { buildSidebarProjectRows, pinnedGapIndex } from "./sidebarProjectRows";
 import type { ThreadSortMode } from "./sortMode";
 import { SeeMoreThreadsButton, SidebarThreadRow } from "./SidebarThreadRow";
 import { SidebarDoneRows } from "./SidebarDoneRows";
@@ -50,7 +50,8 @@ export function SidebarProjectThreadList(props: { project: Project; sortMode: Th
     ...(experimentCandidateOrder.size > 0 ? { experimentCandidateOrder } : {}),
   });
   const doneStart = rows.findIndex((row) => row.kind === "section-label");
-  const renderRow = (row: (typeof rows)[number]) =>
+  const gapIndex = pinnedGapIndex(rows, experimentCandidateOrder);
+  const renderRow = (row: (typeof rows)[number], gapBefore = false) =>
     row.kind === "see-more" ? (
       <SeeMoreThreadsButton key={row.key} onPress={() => revealMoreThreads(project.id)} />
     ) : (
@@ -60,6 +61,7 @@ export function SidebarProjectThreadList(props: { project: Project; sortMode: Th
         project={project}
         editingThreadId={editingThreadId}
         setEditingThreadId={setEditingThreadId}
+        gapBefore={gapBefore}
       />
     );
 
@@ -76,7 +78,9 @@ export function SidebarProjectThreadList(props: { project: Project; sortMode: Th
       />
 
       <div>
-        {(doneStart === -1 ? rows : rows.slice(0, doneStart + 1)).map(renderRow)}
+        {(doneStart === -1 ? rows : rows.slice(0, doneStart + 1)).map((row, index) =>
+          renderRow(row, index === gapIndex),
+        )}
         {doneStart !== -1 ? (
           <SidebarDoneRows rows={rows.slice(doneStart + 1)} renderRow={renderRow} />
         ) : null}

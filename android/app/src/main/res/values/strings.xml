@@ -69,7 +69,7 @@
     <string name="failed_load_projects">Failed to load projects</string>
     <string name="no_open_threads">No open threads</string>
     <string name="untitled_thread">Untitled thread</string>
-    <string name="starred">starred</string>
+    <string name="starred">pinned</string>
     <string name="project_expanded">expanded</string>
     <string name="project_collapsed">collapsed</string>
     <string name="project_content_description">Project %1$s, %2$s</string>

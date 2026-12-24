@@ -523,6 +523,24 @@ final class UnifiedThreadPresentationTests: XCTestCase {
     XCTAssertEqual(withoutFinished.collapsedStatusTone, .working)
   }
 
+  func testPinnedGapSitsBeforeFirstUnpinnedEntryOnlyWhenBothKindsAreListed() {
+    let connection = ClientConnectionID()
+    let project = project(id: "project", name: "Poracode")
+    var pinnedThread = thread(id: "pin", title: "Pin", worktreePath: nil, status: "idle")
+    pinnedThread.starred = true
+    let pinned = HomeThreadListEntry.thread(
+      item(connection: connection, hostName: "MacBook", project: project, thread: pinnedThread))
+    let other = HomeThreadListEntry.thread(
+      item(
+        connection: connection, hostName: "MacBook", project: project,
+        thread: thread(id: "other", title: "Other", worktreePath: nil, status: "idle")))
+
+    XCTAssertEqual(HomeThreadListPresentation.pinnedGapEntryID(in: [pinned, other]), other.id)
+    XCTAssertNil(HomeThreadListPresentation.pinnedGapEntryID(in: [pinned]))
+    XCTAssertNil(HomeThreadListPresentation.pinnedGapEntryID(in: [other]))
+    XCTAssertNil(HomeThreadListPresentation.pinnedGapEntryID(in: []))
+  }
+
   func testHomePresentationGroupsProviderHandoffsAfterWorktreePass() {
     let connection = ClientConnectionID()
     let rootProject = project(id: "project", name: "Poracode")
