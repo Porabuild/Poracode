@@ -15,17 +15,28 @@ import {
   resolveSmokeCargoTargetDir,
   smokeRuntimeDependencyRoots,
 } from "./smoke-runtime-build.mjs";
+import { hostdScriptInputs } from "../../../../scripts/lib/native-helper-prepare.mjs";
 import {
   prepareSmokeRuntime,
   removeSmokeRuntime,
   smokeElectronLaunch,
   smokeRuntimeEnvironment,
+  SMOKE_SOURCE_PATHS,
   validateSmokeNativeDependencies,
   verifyReusableSmokeRuntime,
   verifySmokeRuntime,
 } from "./poracode-smoke-runtime.mjs";
 
 const execute = promisify(execFile);
+
+void test("the snapshot carries every file the Rust host compiles in", () => {
+  const missing = hostdScriptInputs("")
+    .map((path) => path.split("\\").join("/"))
+    .filter(
+      (path) => !SMOKE_SOURCE_PATHS.some((root) => path === root || path.startsWith(`${root}/`)),
+    );
+  assert.deepEqual(missing, []);
+});
 
 void test("production renderer mode builds minified PROD assets and the app env drops Vitest", () => {
   const production = rendererViteBuildOptions({ appRoot: "/session/runtime", rendererProd: true });

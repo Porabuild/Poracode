@@ -5,6 +5,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { hostdScriptInputs } from "../../../../scripts/lib/native-helper-prepare.mjs";
 import { resolveSmokeRendererMode, SMOKE_RENDERER_MODES } from "./smoke-runner-cli.mjs";
 import {
   assertWithin,
@@ -15,13 +16,12 @@ import {
 } from "./smoke-runtime-files.mjs";
 
 const execute = promisify(execFile);
-const SOURCE_PATHS = [
+export const SMOKE_SOURCE_PATHS = [
   "src",
   "packages",
   "resources",
   "build",
   "native",
-  "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json",
   "scripts",
   "package.json",
   "bun.lock",
@@ -34,6 +34,8 @@ const SOURCE_PATHS = [
   "index.html",
   "public",
   ".agents/skills/interactive-testing",
+  // Files outside `native/` that the Rust host compiles in.
+  ...hostdScriptInputs("").map((path) => path.split("\\").join("/")),
 ];
 
 /** Test files never reach the built app, so editing one does not make a session stale. */
@@ -112,7 +114,7 @@ export async function prepareSmokeRuntime({
 async function sourceFiles(repoRoot) {
   const { stdout: listed } = await execute(
     "git",
-    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...SOURCE_PATHS],
+    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...SMOKE_SOURCE_PATHS],
     { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 },
   );
   return new Set(listed.split("\0").filter((name) => name && !TEST_FILE_RE.test(name)));
@@ -140,7 +142,7 @@ async function snapshotSource(repoRoot, appRoot) {
   }
   const [{ stdout: sha }, { stdout: status }, fingerprint] = await Promise.all([
     execute("git", ["rev-parse", "HEAD"], { cwd: repoRoot }),
-    execute("git", ["status", "--porcelain=v1", "--", ...SOURCE_PATHS], { cwd: repoRoot }),
+    execute("git", ["status", "--porcelain=v1", "--", ...SMOKE_SOURCE_PATHS], { cwd: repoRoot }),
     hashTree(appRoot, new Set(), files),
   ]);
   return { revision: sha.trim(), dirty: status.length > 0, ...fingerprint };
