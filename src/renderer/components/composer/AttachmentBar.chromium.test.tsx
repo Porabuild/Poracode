@@ -50,8 +50,9 @@ async function renderThumb(size: readonly [number, number], kind: Kind) {
     />,
   );
   const image = container.querySelector<HTMLImageElement>(".poracode-attachment-chip__thumb")!;
-  // The full picture is swapped for a small copy once it has loaded.
-  await waitFor(() => expect(image.src).toMatch(/^blob:/));
+  // The full picture is swapped for a small copy made in idle time. Without any, on a
+  // busy machine, our queue starts after 0.5 s and Chromium's encoder after another 1 s.
+  await waitFor(() => expect(image.src).toMatch(/^blob:/), { timeout: 5000 });
   await waitFor(() => expect(image.complete && image.naturalWidth > 0).toBe(true));
   return { image, box: image.getBoundingClientRect() };
 }
