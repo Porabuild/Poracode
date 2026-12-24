@@ -11,7 +11,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::Engine as _;
 use poracode_forge_http::tls_config;
 use poracode_supervisor::skills_scanner::{SKILL_FILE_NAME, frontmatter_fields};
 use serde::{Deserialize, Serialize};
@@ -24,6 +23,7 @@ use crate::native_supervisor::git_workspace::exec_git_untrusted;
 use crate::native_supervisor::mcp::McpService;
 
 pub(super) mod accounts;
+mod artwork;
 mod catalog_sources;
 mod compat;
 mod import;
@@ -38,6 +38,7 @@ mod prompt;
 mod roots;
 mod toggle;
 
+use artwork::package_artwork;
 use roots::Environment;
 
 pub(crate) const MAX_SKILL_FILE_BYTES: u64 = 1024 * 1024;
@@ -1117,55 +1118,6 @@ impl SkillsPluginsService {
     }
 
     // --- Plugin Accounts ---
-}
-
-const MAX_ARTWORK_BYTES: u64 = 256 * 1024;
-const ARTWORK_PX: u32 = 64;
-
-/// The first picture the package's manifest names that is a PNG or JPEG inside
-/// the package, as a small PNG.
-fn package_artwork(root: &Path) -> Option<String> {
-    let manifest = compat::MANIFEST_PATHS
-        .iter()
-        .map(|path| root.join(path))
-        .find(|path| path.is_file())?;
-    let manifest: Value = serde_json::from_slice(&read_bounded(&manifest).ok()??).ok()?;
-    let root = root.canonicalize().ok()?;
-    [
-        &manifest["extensions"]["com.poracode.client"]["icon"],
-        &manifest["interface"]["logo"],
-        &manifest["interface"]["composerIcon"],
-        &manifest["icon"],
-    ]
-    .into_iter()
-    .filter_map(Value::as_str)
-    .find_map(|declared| artwork_data_url(&root, declared))
-}
-
-fn artwork_data_url(root: &Path, declared: &str) -> Option<String> {
-    let file = root.join(declared).canonicalize().ok()?;
-    if !file.starts_with(root) || !file.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(&file)
-        .ok()?
-        .take(MAX_ARTWORK_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_ARTWORK_BYTES {
-        return None;
-    }
-    let mut image = crate::local_image_thumb::decode_still(&bytes).ok()?;
-    if image.width() > ARTWORK_PX || image.height() > ARTWORK_PX {
-        image = image.thumbnail(ARTWORK_PX, ARTWORK_PX);
-    }
-    let mut png = std::io::Cursor::new(Vec::new());
-    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
-    Some(format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
-    ))
 }
 
 /// The start of a file, up to one byte past the size limit.

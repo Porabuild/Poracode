@@ -2068,7 +2068,16 @@ impl DetectionUsageService {
             });
 
         let install_path = if env_kind == "wsl" {
-            None
+            #[cfg(windows)]
+            let resolved = match (wsl_distro.as_deref(), executable_path.as_deref()) {
+                (Some(distro), Some(path)) => resolve_wsl_install_path(path, &|script| {
+                    wsl_detection::run_wsl_script(distro, script)
+                }),
+                _ => None,
+            };
+            #[cfg(not(windows))]
+            let resolved = None;
+            resolved
         } else {
             executable_path
                 .as_deref()
@@ -4291,6 +4300,24 @@ pub(super) fn iso_from_ms(ms: u128) -> String {
     let m = mp + if mp < 10 { 3 } else { -9 };
     let year = y + if m <= 2 { 1 } else { 0 };
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
+}
+
+/// `command -v` often yields an npm or brew symlink; lock the installation it
+/// targets. The script runs through `wsl.exe --exec`, never `--`, which would
+/// re-parse the path through the distro's shell. Like Node, a failed lookup
+/// keeps the path as given.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn resolve_wsl_install_path(
+    executable_path: &str,
+    run: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let script = format!(
+        "readlink -f -- {}",
+        wsl_detection::quote_posix_sh(executable_path)
+    );
+    run(&script)
+        .map(|out| out.trim().to_owned())
+        .filter(|out| !out.is_empty() && out != executable_path)
 }
 
 #[cfg(test)]

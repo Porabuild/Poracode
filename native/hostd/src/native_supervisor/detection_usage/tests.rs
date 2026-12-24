@@ -2185,3 +2185,28 @@ fn a_seeded_inventory_shows_until_the_session_has_its_own() {
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0]["kind"], "codex");
 }
+
+#[test]
+fn wsl_install_path_follows_the_symlink_with_a_quoted_readlink() {
+    let seen = std::cell::RefCell::new(String::new());
+    let resolved = resolve_wsl_install_path("/home/a b/.npm/bin/it's", &|script| {
+        *seen.borrow_mut() = script.to_owned();
+        Some("/usr/lib/node_modules/x/bin.js\n".to_owned())
+    });
+    assert_eq!(resolved.as_deref(), Some("/usr/lib/node_modules/x/bin.js"));
+    assert!(seen.borrow().starts_with("readlink -f -- '"));
+    assert!(!seen.borrow().contains("a b/.npm/bin/it's"));
+}
+
+#[test]
+fn wsl_install_path_is_empty_when_lookup_fails_or_is_unchanged() {
+    assert_eq!(resolve_wsl_install_path("/usr/bin/x", &|_| None), None);
+    assert_eq!(
+        resolve_wsl_install_path("/usr/bin/x", &|_| Some("\n".into())),
+        None
+    );
+    assert_eq!(
+        resolve_wsl_install_path("/usr/bin/x", &|_| Some("/usr/bin/x\n".into())),
+        None
+    );
+}
