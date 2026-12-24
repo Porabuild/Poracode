@@ -30,7 +30,7 @@ void test("links declared workspaces to the current snapshot when installed link
     await linkBuildDependencies(repo, app);
     assert.equal(
       await realpath(join(app, "node_modules", "@fixture", "pkg")),
-      join(app, "packages", "fixture"),
+      await realpath(join(app, "packages", "fixture")),
     );
   } finally {
     await rm(root, { recursive: true, force: true });

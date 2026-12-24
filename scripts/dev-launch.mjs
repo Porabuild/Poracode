@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { watchRuntime } from "./dev-runtime-watch.mjs";
+import { agentStatusSeedEnv } from "./lib/agent-status-seed.mjs";
 import { CommandSupervisor } from "./native-dev-lib.mjs";
 import { resolveDevServerPort } from "./dev-server-port.mjs";
 import { sweepStaleSupervisors } from "./sweepStaleSupervisors.mjs";
@@ -13,6 +14,7 @@ const root = process.cwd();
 const commands = new CommandSupervisor();
 const env = {
   ...process.env,
+  ...agentStatusSeedEnv(),
   VITE_DEV_SERVER_URL:
     process.env.PORACODE_DEV_APP_URL ?? `http://127.0.0.1:${resolveDevServerPort()}`,
 };

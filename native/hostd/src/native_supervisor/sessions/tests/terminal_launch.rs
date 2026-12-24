@@ -798,6 +798,20 @@ fn a_mock_session_starts_no_agent_process() {
         );
         assert!(host.sessions().get(presentation).is_none());
     }
+    // Rewriting skills can list the provider's plugins through its CLI.
+    let skill = json!([{
+        "kind": "skill", "name": "shipped",
+        "path": dir.path().join("skills/shipped/SKILL.md").to_string_lossy(),
+    }]);
+    let kept = host.thread_sessions().launch_skill_segments(
+        "terminal",
+        "codex",
+        &json!({ "kind": "posix", "path": dir.path().to_string_lossy() }),
+        &json!({}),
+        true,
+        Some(skill.clone()),
+    );
+    assert_eq!(kept, Some(skill));
 
     let dispatcher = Arc::new(
         ProviderRuntimeDispatcher::from_manifests(vec![AcpProviderManifest {
