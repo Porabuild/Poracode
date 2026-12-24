@@ -92,6 +92,19 @@ fn default_host_label() -> String {
             return trimmed.to_owned();
         }
     }
+    #[cfg(unix)]
+    {
+        let mut name = [0u8; 256];
+        // SAFETY: the buffer is writable for exactly the supplied size.
+        if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } == 0
+            && let Some(name) = std::ffi::CStr::from_bytes_until_nul(&name)
+                .ok()
+                .and_then(|name| name.to_str().ok())
+                .filter(|name| !name.is_empty())
+        {
+            return name.to_owned();
+        }
+    }
     "This device".to_owned()
 }
 

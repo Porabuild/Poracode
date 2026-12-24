@@ -57,6 +57,18 @@ const HANDLED_METHODS: &[&str] = &[
     "refreshPlugins",
 ];
 
+/// Same list as `RECOMMENDED_PLUGIN_CATALOGS`. Nothing is fetched until the user
+/// refreshes one.
+const RECOMMENDED_CATALOGS: [(&str, &str); 4] = [
+    (
+        "Claude",
+        "https://github.com/anthropics/claude-plugins-official.git",
+    ),
+    ("Codex", "https://github.com/openai/plugins.git"),
+    ("Cursor", "https://github.com/cursor/plugins.git"),
+    ("ZCode", "https://github.com/zai-org/zcode-plugins.git"),
+];
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredCatalogSnapshot {
@@ -74,15 +86,6 @@ struct StoredCatalogSnapshot {
 struct PluginCatalogStore {
     version: u32,
     catalogs: Vec<StoredCatalogSnapshot>,
-}
-
-impl Default for PluginCatalogStore {
-    fn default() -> Self {
-        Self {
-            version: PLUGIN_CATALOG_STORE_VERSION,
-            catalogs: Vec::new(),
-        }
-    }
 }
 
 pub(super) struct TrustedPluginMcp {
@@ -968,13 +971,47 @@ impl SkillsPluginsService {
         Ok(root)
     }
 
+    fn add_recommended_catalogs(&self, catalogs: &mut Vec<StoredCatalogSnapshot>) {
+        for (name, url) in RECOMMENDED_CATALOGS {
+            if catalogs
+                .iter()
+                .any(|known| known.source["type"] == "git" && known.source["url"] == url)
+            {
+                continue;
+            }
+            let digest: String = Sha256::digest(url)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let id = format!(
+                "{}-{}-4{}-8{}-{}",
+                &digest[..8],
+                &digest[8..12],
+                &digest[13..16],
+                &digest[17..20],
+                &digest[20..32]
+            );
+            let root = self.base_dir.join("plugin-catalogs").join(&id);
+            catalogs.push(StoredCatalogSnapshot {
+                id,
+                name: name.to_owned(),
+                source: json!({ "type": "git", "url": url }),
+                root: root.to_string_lossy().into_owned(),
+                revision: String::new(),
+                refreshed_at: 0,
+                entries: Vec::new(),
+            });
+        }
+    }
+
     fn read_catalog_store(&self) -> Result<PluginCatalogStore, String> {
         let path = self.base_dir.join("plugin-catalogs.json");
-        let Ok(text) = fs::read_to_string(&path) else {
-            return Ok(PluginCatalogStore::default());
+        let raw: Value = match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|e| format!("Plugin catalog store is invalid: {e}"))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({ "version": 1 }),
+            Err(_) => return Err("Cannot read the plugin catalog store.".to_owned()),
         };
-        let raw: Value = serde_json::from_str(&text)
-            .map_err(|e| format!("Plugin catalog store is invalid: {e}"))?;
         let ver = raw["version"].as_u64().unwrap_or(0);
         if ver != 1 && ver != 2 && ver != u64::from(PLUGIN_CATALOG_STORE_VERSION) {
             return Err(format!(
@@ -989,6 +1026,10 @@ impl SkillsPluginsService {
                     .collect()
             })
             .unwrap_or_default();
+        // A later version keeps the catalogs the user removed out of the list.
+        if ver == 1 {
+            self.add_recommended_catalogs(&mut catalogs);
+        }
         for catalog in &mut catalogs {
             for entry in &mut catalog.entries {
                 catalog_sources::normalize_stored(entry);
@@ -1797,7 +1838,10 @@ fn trusted_bundled_dir(
             return None;
         }
     }
-    path.canonicalize().ok()
+    // Clients show these paths and open folders by them.
+    path.canonicalize()
+        .ok()
+        .map(|path| super::git_workspace::strip_windows_verbatim(&path))
 }
 
 fn compute_skill_digest(root: &Path) -> Result<String, String> {

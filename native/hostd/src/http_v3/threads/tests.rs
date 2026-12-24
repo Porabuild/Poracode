@@ -597,7 +597,7 @@ fn history_caps_cursor_detail_and_thread_commands_conform_to_remote_v3() {
         "cmd-reord-1".to_owned(),
     ));
     let reorder_body = serde_json::to_vec(&json!({
-        "kind": "reorder",
+        "kind": "reorder", "threadIds": ["t2"],
         "projectId": "p1",
         "targetThreadId": "t1",
         "placement": "before"
@@ -659,7 +659,7 @@ fn history_caps_cursor_detail_and_thread_commands_conform_to_remote_v3() {
             path: "/api/threads/t2/command",
             query: &[],
             headers: &restricted,
-            body: br#"{"kind":"import-session"}"#,
+            body: br#"{"kind":"import-session","projectId":"p1","agentKind":"test","model":"m","title":"T","path":"/x","providerSessionId":"s"}"#,
         },
         &ctx,
     )

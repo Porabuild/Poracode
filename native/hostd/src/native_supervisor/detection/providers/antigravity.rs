@@ -39,7 +39,7 @@ const DEFAULT_EFFORT_SLUGS: &[&str] = &["low", "medium", "high", "xhigh", "max"]
 const EFFORT_ORDER: &[&str] = &["Low", "Medium", "High", "XHigh", "Max"];
 const ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION: (u32, u32, u32) = (1, 5, 4);
 // Verified with 1.6.2. Older CLIs may treat an unknown command as a prompt.
-const LOGIN_STATUS_MIN_VERSION: (u32, u32, u32) = (1, 6, 2);
+pub(crate) const LOGIN_STATUS_MIN_VERSION: (u32, u32, u32) = (1, 6, 2);
 const LOGIN_STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 const CLI_PROFILE_DIR: &str = ".gemini/antigravity-cli";
 

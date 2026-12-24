@@ -997,7 +997,8 @@ impl EmbeddedDb {
         projects_locked(&conn)
     }
 
-    /// Canonical filesystem paths of every registered project.
+    /// Canonical filesystem paths of every registered project except Home, which
+    /// would make the user's whole home directory scannable.
     ///
     /// The skills endpoint authorizes an explicit `?root=` against these: only
     /// the host's `<base_dir>/skills` tree and a registered project's own tree
@@ -1008,11 +1009,11 @@ impl EmbeddedDb {
         let mut stmt = conn
             .prepare(
                 "SELECT location_path FROM projects \
-                 WHERE location_path IS NOT NULL AND location_path <> ''",
+                 WHERE location_path IS NOT NULL AND location_path <> '' AND id <> ?1",
             )
             .map_err(|error| error.to_string())?;
         let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([HOME_PROJECT_ID], |row| row.get::<_, String>(0))
             .map_err(|error| error.to_string())?;
         let mut paths = Vec::new();
         for row in rows {

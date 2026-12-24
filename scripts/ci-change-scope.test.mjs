@@ -552,6 +552,7 @@ void test("host service source and preparation changes run only the host service
     "src/shared/sshRemoteScripts.ts",
     "src/shared/remote/protocol/core.ts",
     "protocol/remote/v3/fixtures/client-tool-presentation-catalog.json",
+    "protocol/remote/v3/generated/ir.json",
   ]) {
     const scope = classifyChanges([path]);
     assert.equal(scope.hostServices, true, path);

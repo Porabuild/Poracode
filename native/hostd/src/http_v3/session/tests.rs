@@ -765,7 +765,7 @@ fn memory_catalog_refuses_stale_and_misscoped_edits() {
     for (change, status, code) in [
         (json!({"projectId": "other"}), 409, "memory_scope_conflict"),
         (
-            json!({"scope": "global", "projectId": null, "category": "preference"}),
+            json!({"scope": "global", "projectId": null, "category": "feedback"}),
             409,
             "memory_scope_conflict",
         ),
@@ -785,6 +785,9 @@ fn memory_catalog_refuses_stale_and_misscoped_edits() {
         let mut stale = edit.clone();
         for (key, value) in change.as_object().expect("change") {
             stale[key.as_str()] = value.clone();
+        }
+        if stale["id"].is_null() {
+            stale.as_object_mut().expect("entry").remove("id");
         }
         let (got, body) = save(&stale);
         assert_eq!(
@@ -1107,8 +1110,7 @@ fn memory_catalog_reads_include_the_same_repository_from_another_clone() {
         ),
     ];
     let call = |action: &str| {
-        // A client's idea of the repository is not the host's.
-        let body = json!({"action": action, "projectId": "p", "repoKey": "github.com/other/repo"});
+        let body = json!({"action": action, "projectId": "p"});
         let body = serde_json::to_vec(&body).expect("body");
         let response = dispatch_v3_api(
             &V3Request {

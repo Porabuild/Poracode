@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use poracode_supervisor::skills_scanner::SKILL_FILE_NAME;
 use serde_json::{Value, json};
 
-use super::super::skill_entries::{DISABLED_DIR, Installed, SkillEntry, stage};
+use super::super::skill_entries::{Installed, SkillEntry, disabled_roots, stage};
 use super::roots::Origin;
 use super::{
     Environment, SkillsPluginsService, copy_dir_safely, plugin_link_or_reparse,
@@ -143,10 +143,10 @@ impl SkillsPluginsService {
             .canonicalize()
             .map_err(|e| format!("Cannot resolve skill source: {e}"))?;
         let resolved_root = resolve_existing(&root);
-        for destination in [
-            resolved_root.join(&name),
-            resolved_root.join(DISABLED_DIR).join(&name),
-        ] {
+        for destination in std::iter::once(resolved_root.clone())
+            .chain(disabled_roots(&resolved_root))
+            .map(|folder| folder.join(&name))
+        {
             // A link there is only unhooked, so what it points at is safe.
             let destination = match destination.symlink_metadata() {
                 Ok(meta) if !plugin_link_or_reparse(&meta) => resolve_existing(&destination),

@@ -6,12 +6,37 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
-pub(super) const DISABLED_DIR: &str = ".disabled";
+/// Earlier nightlies kept disabled skills in a folder inside the skill root.
+const NIGHTLY_DISABLED_DIR: &str = ".disabled";
+
+/// What the stable app adds to a skill root to name the folder beside it.
+pub(super) const DISABLED_SUFFIX: &str = ".poracode-disabled";
+
+/// Disabled skills sit beside their root, where the stable app also looks.
+pub(super) fn disabled_root(root: &Path) -> PathBuf {
+    let mut name = root.file_name().unwrap_or_default().to_owned();
+    name.push(DISABLED_SUFFIX);
+    root.with_file_name(name)
+}
+
+/// Every folder that can hold the disabled skills of `root`.
+pub(super) fn disabled_roots(root: &Path) -> [PathBuf; 2] {
+    [disabled_root(root), root.join(NIGHTLY_DISABLED_DIR)]
+}
+
+/// Whether the user switched the skill `name` of `root` off.
+pub(super) fn is_switched_off(root: &Path, name: &std::ffi::OsStr) -> bool {
+    disabled_roots(root)
+        .iter()
+        .any(|folder| occupied(&folder.join(name)))
+}
 
 /// A skill folder, or a link to one, directly inside a skill root.
 pub(super) struct SkillEntry {
     root: PathBuf,
     name: std::ffi::OsString,
+    /// Where the skill goes, or already is, while it is off.
+    off: PathBuf,
     pub(super) disabled: bool,
 }
 
@@ -22,10 +47,14 @@ impl SkillEntry {
         let parent = path.parent()?.canonicalize().ok()?;
         let name = path.file_name()?.to_owned();
         let root = root.canonicalize().ok()?;
-        let disabled = parent == root.join(DISABLED_DIR);
+        let off = disabled_roots(&root)
+            .into_iter()
+            .find(|folder| folder.canonicalize().is_ok_and(|folder| folder == parent));
+        let disabled = off.is_some();
         // `.disabled`, a provider's own `.system` and staging folders are not skills.
         let hidden = name.as_encoded_bytes().starts_with(b".");
-        ((disabled || parent == root) && !hidden).then_some(Self {
+        ((disabled || parent == root) && !hidden).then(|| Self {
+            off: off.unwrap_or_else(|| disabled_root(&root)),
             root,
             name,
             disabled,
@@ -42,7 +71,7 @@ impl SkillEntry {
 
     pub(super) fn location(&self, disabled: bool) -> PathBuf {
         if disabled {
-            self.root.join(DISABLED_DIR).join(&self.name)
+            self.off.join(&self.name)
         } else {
             self.root.join(&self.name)
         }
@@ -53,7 +82,7 @@ impl SkillEntry {
             return Ok(());
         }
         let target = self.location(!enabled);
-        if occupied(&target) {
+        if occupied(&target) || (!enabled && is_switched_off(&self.root, &self.name)) {
             return Err(format!(
                 "A skill named {} already exists in the destination.",
                 self.name.to_string_lossy()
@@ -66,22 +95,23 @@ impl SkillEntry {
             .map_err(|e| format!("Failed moving skill: {e}"))
     }
 
-    /// Moves the entry into or out of `.disabled`. A relative link is written
-    /// anew, because its target counts from the folder the link is in.
+    /// Moves the entry on or off. A relative link leaving the nightly folder is
+    /// written anew, because its target counts from the folder the link is in.
     pub(super) fn relocate(&self, disabled: bool) -> std::io::Result<()> {
         let (from, to) = (self.location(!disabled), self.location(disabled));
         let Some(target) = fs::read_link(&from)
             .ok()
-            .filter(|target| target.is_relative())
+            .filter(|target| target.is_relative() && self.off.starts_with(&self.root))
         else {
             return fs::rename(from, to);
         };
         let target = if disabled {
             Path::new("..").join(target)
         } else {
-            target
-                .strip_prefix("..")
-                .map_or_else(|_| Path::new(DISABLED_DIR).join(&target), Path::to_path_buf)
+            target.strip_prefix("..").map_or_else(
+                |_| Path::new(NIGHTLY_DISABLED_DIR).join(&target),
+                Path::to_path_buf,
+            )
         };
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, &to)?;
@@ -115,7 +145,7 @@ pub(super) fn install(
 /// removes what was built.
 pub(super) struct Staged {
     destination: PathBuf,
-    disabled: PathBuf,
+    disabled: [PathBuf; 2],
     staged: PathBuf,
 }
 
@@ -132,8 +162,8 @@ pub(super) fn stage(
     build: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Staged, String> {
     let destination = root.join(name);
-    let disabled = root.join(DISABLED_DIR).join(name);
-    if !replace && (occupied(&destination) || occupied(&disabled)) {
+    let disabled = disabled_roots(root).map(|folder| folder.join(name));
+    if !replace && (occupied(&destination) || disabled.iter().any(|path| occupied(path))) {
         return Err(format!(
             "Destination skill already exists: {}",
             destination.display()
@@ -155,8 +185,8 @@ impl Staged {
             destination: self.destination.clone(),
             backups: Vec::new(),
         };
-        let swapped = [&self.destination, &self.disabled]
-            .into_iter()
+        let swapped = std::iter::once(&self.destination)
+            .chain(&self.disabled)
             .filter(|path| occupied(path))
             .try_for_each(|original| {
                 let backup =
@@ -278,11 +308,11 @@ mod tests {
         assert_eq!(body(&source), "source");
         assert!(!occupied(&root.join("x")));
 
-        let disabled = SkillEntry::find(&root.join(".disabled/x"), &root).unwrap();
+        let disabled = SkillEntry::find(&disabled_root(&root).join("x"), &root).unwrap();
         assert!(disabled.disabled);
         disabled.delete().unwrap();
         assert_eq!(body(&source), "source");
-        assert!(!occupied(&root.join(".disabled/x")));
+        assert!(!is_switched_off(&root, "x".as_ref()));
         // The link was never an entry of the root that holds its source.
         assert!(SkillEntry::find(&root.join("x"), &dir.path().join("agents")).is_none());
     }

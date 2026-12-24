@@ -1807,7 +1807,9 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
     assert!(body["runtimeSummariesByThread"].is_object(), "{body}");
     assert!(body["gitSummariesByThread"].is_object(), "{body}");
     assert!(body["updatedAt"].is_string(), "{body}");
-    assert_eq!(body["projects"].as_array().expect("projects").len(), 1);
+    let projects = body["projects"].as_array().expect("projects");
+    assert_eq!(projects.len(), 2, "{body}");
+    assert_eq!(projects[1]["name"], "Home", "{body}");
     assert_eq!(body["threads"].as_array().expect("threads").len(), 1);
 
     // There is no unversioned search that scans raw transcript payloads.

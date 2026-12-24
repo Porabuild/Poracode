@@ -9,6 +9,9 @@ use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::binary_exec::{command_for_binary, run_command_with_timeout};
 use crate::native_supervisor::detection::binary::{extract_semver_like, parse_semver_triplet};
+use crate::native_supervisor::detection::providers::antigravity::{
+    LOGIN_STATUS_MIN_VERSION, parse_antigravity_model_variants_output,
+};
 
 use super::super::ring_layouts::rings_from_candidate_lists;
 use super::grok_sdk;
@@ -2173,7 +2176,13 @@ fn refresh_native_antigravity(ctx: &CollectorContext) -> Value {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
     if !cfg!(target_os = "macos") {
-        return antigravity_print_report(&bin, ctx.now_ms).unwrap_or_else(unavailable);
+        return match antigravity_print_report(&bin, ctx.now_ms) {
+            PrintReport::Quota(snapshot) => snapshot,
+            PrintReport::SignedOut => {
+                simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None)
+            }
+            PrintReport::Unavailable => unavailable(),
+        };
     }
     // Old versions may interpret unknown subcommands as user prompts.
     let help = command_for_binary(&bin, &["--help".to_owned()]);
@@ -2232,26 +2241,55 @@ fn quiet_antigravity_probe(cmd: &mut std::process::Command, dir: &std::path::Pat
     Some(())
 }
 
+#[derive(Debug, PartialEq)]
+enum PrintReport {
+    Quota(Value),
+    SignedOut,
+    Unavailable,
+}
+
 /// `agy -p /usage`, the report Windows and Linux have. Its version is checked
-/// first.
-fn antigravity_print_report(bin: &std::path::Path, now_ms: u64) -> Option<Value> {
-    let dir = tempfile::tempdir().ok()?;
-    let read = |args: &[&str], seconds: u64| {
+/// first, then the sign-in: a signed-out CLI answers a prompt by opening its
+/// sign-in page, and on Windows nothing in the environment stops that.
+fn antigravity_print_report(bin: &std::path::Path, now_ms: u64) -> PrintReport {
+    let Ok(dir) = tempfile::tempdir() else {
+        return PrintReport::Unavailable;
+    };
+    let run = |args: &[&str], seconds: u64| {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         let mut cmd = command_for_binary(bin, &args);
         quiet_antigravity_probe(&mut cmd, dir.path())?;
-        let out = run_command_with_timeout(cmd, Duration::from_secs(seconds)).ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        run_command_with_timeout(cmd, Duration::from_secs(seconds)).ok()
     };
-    if !reports_antigravity_usage(&read(&["--version"], 5)?) {
-        return None;
+    let read = |args: &[&str], seconds: u64| {
+        run(args, seconds)
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let Some(version) = read(&["--version"], 5).filter(|v| reports_antigravity_usage(v)) else {
+        return PrintReport::Unavailable;
+    };
+    if antigravity_reports_login(&version) {
+        match run(&["login", "--status"], 10).and_then(|out| out.status.code()) {
+            Some(0) => {}
+            Some(1) => return PrintReport::SignedOut,
+            _ => return PrintReport::Unavailable,
+        }
+    } else if read(&["models"], 15).is_none_or(|printed| {
+        // A signed-out CLI lists no models.
+        parse_antigravity_model_variants_output(&printed, &[]).is_empty()
+    }) {
+        return PrintReport::Unavailable;
     }
-    parse_antigravity_print(
-        &read(&["-p", "/usage", "--output-format", "json"], 30)?,
-        now_ms,
-    )
+    read(&["-p", "/usage", "--output-format", "json"], 30)
+        .and_then(|printed| parse_antigravity_print(&printed, now_ms))
+        .map_or(PrintReport::Unavailable, PrintReport::Quota)
+}
+
+fn antigravity_reports_login(version: &str) -> bool {
+    extract_semver_like(version)
+        .and_then(|version| parse_semver_triplet(&version))
+        .is_some_and(|version| version >= LOGIN_STATUS_MIN_VERSION)
 }
 
 /// An older CLI sends `/usage` to the model as a prompt.
@@ -3236,14 +3274,14 @@ mod antigravity_cli_tests {
         let (name, body) = (
             "agy.cmd",
             format!(
-                "@echo off\r\necho %*>>\"%~dp0asked\"\r\nif \"%~1\"==\"--version\" (echo {version}) else (type \"%~dp0report.json\")\r\n"
+                "@echo off\r\necho %*>>\"%~dp0asked\"\r\nif \"%~1\"==\"--version\" (echo {version}) else if \"%~1\"==\"login\" (if exist \"%~dp0signed-out\" exit /b 1) else (type \"%~dp0report.json\")\r\n"
             ),
         );
         #[cfg(not(windows))]
         let (name, body) = (
             "agy",
             format!(
-                "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$*\" >> \"$here/asked\"\nif [ \"$1\" = --version ]; then echo {version}; else cat \"$here/report.json\"; fi\n"
+                "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$*\" >> \"$here/asked\"\nif [ \"$1\" = --version ]; then echo {version}; elif [ \"$1\" = login ]; then test ! -e \"$here/signed-out\"; else cat \"$here/report.json\"; fi\n"
             ),
         );
         let path = dir.join(name);
@@ -3254,6 +3292,25 @@ mod antigravity_cli_tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("mode");
         }
         path
+    }
+
+    /// Asking a signed-out CLI for its quota opens a sign-in page.
+    #[test]
+    fn a_signed_out_cli_is_not_asked_for_its_quota() {
+        let dir = tempfile::tempdir().expect("fixture");
+        fs::write(dir.path().join("signed-out"), "").expect("state");
+        fs::write(dir.path().join("report.json"), "").expect("report");
+        for (version, expected) in [
+            ("99.0.0", PrintReport::SignedOut),
+            ("1.1.11", PrintReport::Unavailable),
+        ] {
+            assert_eq!(
+                antigravity_print_report(&cli(dir.path(), version), 7),
+                expected
+            );
+        }
+        let asked = fs::read_to_string(dir.path().join("asked")).expect("calls");
+        assert!(!asked.contains("/usage"), "{asked}");
     }
 
     #[test]
@@ -3269,11 +3326,15 @@ mod antigravity_cli_tests {
         let asked = || fs::read_to_string(dir.path().join("asked")).expect("calls");
 
         let old = cli(dir.path(), "1.1.10");
-        assert_eq!(antigravity_print_report(&old, 7), None);
+        assert_eq!(antigravity_print_report(&old, 7), PrintReport::Unavailable);
         assert!(!asked().contains("/usage"), "{}", asked());
 
-        let new = cli(dir.path(), "1.5.32");
-        let snapshot = antigravity_print_report(&new, 7).expect("quota");
+        let new = cli(dir.path(), "1.6.2");
+        let snapshot = match antigravity_print_report(&new, 7) {
+            PrintReport::Quota(snapshot) => Some(snapshot),
+            _ => None,
+        }
+        .expect("quota");
         assert_eq!(snapshot["status"], "ok");
         assert_eq!(
             snapshot["windows"],
@@ -3287,7 +3348,7 @@ mod antigravity_cli_tests {
 
         let answer = json!({"status":"SUCCESS", "response":"I can help with usage."});
         fs::write(dir.path().join("report.json"), answer.to_string()).expect("report");
-        assert_eq!(antigravity_print_report(&new, 7), None);
+        assert_eq!(antigravity_print_report(&new, 7), PrintReport::Unavailable);
     }
 }
 

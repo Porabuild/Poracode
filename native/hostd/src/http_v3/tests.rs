@@ -419,7 +419,11 @@ fn runtime_routes_admit_only_explicit_launches_and_reopen_the_saved_owner() {
     )
     .unwrap();
     db.execute_op("upsert_thread",&json!({"thread":{"id":"t","projectId":"p","title":"Draft","agentKind":"test","config":{"model":"m","runtimeVariant":"one"},"status":"inactive","attention":"none","presentationMode":"gui","createdAt":"2026-01-01","updatedAt":"2026-01-01"},"sortOrder":1})).unwrap();
-    let request = json!({"threadId":"t","agentKind":"test","config":{"runtimeVariant":"one","model":"m"},"projectLocation":loc,"projectId":"p","prompt":""});
+    let request = json!({"threadId":"t","initialSize":{"cols":80,"rows":24},"agentKind":"test","config":{"runtimeVariant":"one","model":"m"},"projectLocation":loc,"projectId":"p","prompt":""});
+    let crew = |version: u8| {
+        json!({"version":version,"policy":"crew-only","roles":[
+            {"id":"r","label":"R","selection":{"agentKind":"test","model":"m"}}]})
+    };
     for (plain, versioned, op) in [
         (
             "/api/threads/start",
@@ -451,9 +455,9 @@ fn runtime_routes_admit_only_explicit_launches_and_reopen_the_saved_owner() {
             _ => json!({"procedure":op,"payload":payload}),
         };
         for config in [
-            json!({"runtimeVariant":"one"}),
-            json!({"crew":{"version":2}}),
-            json!({"crew":{"version":3}}),
+            json!({"model":"m","runtimeVariant":"one"}),
+            json!({"model":"m","crew":crew(2)}),
+            json!({"model":"m","crew":crew(3)}),
         ] {
             let mut explicit = request.clone();
             explicit["config"] = config;
@@ -465,9 +469,9 @@ fn runtime_routes_admit_only_explicit_launches_and_reopen_the_saved_owner() {
             );
         }
         for config in [
-            json!({}),
-            json!({"crew":{"version":1}}),
-            json!({"crew":{"version":4}}),
+            json!({"model":"m"}),
+            json!({"model":"m","crew":crew(1)}),
+            json!({"model":"m","crew":{"version":4}}),
         ] {
             let mut legacy = request.clone();
             legacy["config"] = config;
@@ -481,7 +485,8 @@ fn runtime_routes_admit_only_explicit_launches_and_reopen_the_saved_owner() {
         if matches!(op, "start" | "ensureThreadRunning") {
             let mut other_session = request.clone();
             other_session["ensureRunning"] = json!(true);
-            other_session["sessionRef"] = json!({"providerSessionId":"not-owned"});
+            other_session["sessionRef"] =
+                json!({"providerSessionId":"not-owned","discoveredAt":"2026-01-01"});
             let (status, error) = post(versioned, wrap(other_session));
             assert_eq!(status, 409, "{error}");
             assert_eq!(error["error"]["code"], "unsupported_runtime_selection");
@@ -579,14 +584,16 @@ fn every_start_route_answers_a_launch_that_never_ran_as_a_definite_refusal() {
         "agentKind":"missing-provider","config":{"model":"default"},"presentationMode":"terminal"});
     let (status, created) = post("/api/threads/t/command", create, "draft");
     assert_eq!(status, 200, "{created}");
-    let launch = json!({"threadId":"t","projectLocation":location,"agentKind":"missing-provider",
+    let launch = json!({"threadId":"t","initialSize":{"cols":80,"rows":24},"projectLocation":location,"agentKind":"missing-provider",
         "config":{"model":"default"},"presentationMode":"terminal","prompt":"hello"});
 
     let mut new_thread = launch.clone();
     new_thread["kind"] = json!("start");
     new_thread["projectId"] = json!("p");
     let procedure = json!({"procedure":"startThread","payload":launch});
-    let reopen = json!({"threadId":"t","ensureRunning":true});
+    let mut reopen = launch.clone();
+    reopen["prompt"] = json!("");
+    reopen["ensureRunning"] = json!(true);
     for (path, body, id) in [
         ("/api/threads/start", launch.clone(), "a"),
         ("/api/threads/t/command", new_thread, "b"),
@@ -683,7 +690,7 @@ fn paired_thread_receipts_distinguish_refused_input_from_uncertain_delivery() {
         "agentKind":"missing-provider","config":{"model":"default"},"presentationMode":"gui"});
     let (status, created) = post("/api/threads/unloaded/command", create, "draft", true);
     assert_eq!(status, 200, "{created}");
-    let launch = json!({"threadId":"unloaded","projectLocation":location,
+    let launch = json!({"threadId":"unloaded","initialSize":{"cols":80,"rows":24},"projectLocation":location,
         "agentKind":"missing-provider","config":{"model":"default"},"presentationMode":"gui","prompt":"hello"});
     let (status, error) = post("/api/threads/start", launch.clone(), "launch", true);
     assert_eq!(status, 422, "{error}");
@@ -765,7 +772,7 @@ fn project_commands_bind_receipts_and_never_announce_an_unreadable_catalog() {
                 (REMOTE_COMMAND_ID_HEADER.to_owned(), id.to_owned()),
             ],
             body: &serde_json::to_vec(&json!({"kind":"set-draft-config","projectId":"p",
-                "lastDraftConfig":{"agentKind":"sample","config":{"model":model}}}))
+                "lastDraftConfig":{"agentKind":"sample","model":model}}))
             .unwrap(),
         };
         let response = dispatch_v3_api(&request, &ctx).unwrap();
@@ -1395,4 +1402,36 @@ fn live_option_pickers_overlay_only_their_own_providers_row() {
     );
     assert!(rows[1].get("sessionConfigOptions").is_none());
     assert!(rows[2].get("sessionConfigOptions").is_none());
+}
+
+#[test]
+fn the_automation_reads_show_unread_runs_unless_asked_otherwise() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).unwrap();
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = EventBus::new();
+    let ctx = test_ctx(&db, &auth, &events);
+    let token = mint_token(&auth, &OPERATOR_SCOPES);
+    for path in ["/api/automations", "/api/schedules/inbox"] {
+        let read = |query: &[(String, String)]| {
+            let request = V3Request {
+                method: "GET",
+                path,
+                query,
+                headers: &[
+                    ("authorization".to_owned(), format!("Bearer {token}")),
+                    (
+                        REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                        crate::REMOTE_PROTOCOL_VERSION.to_string(),
+                    ),
+                ],
+                body: b"",
+            };
+            dispatch_v3_api(&request, &ctx).unwrap()
+        };
+        let plain = read(&[]);
+        assert_eq!(plain.status, 200, "{path}");
+        let unread = read(&[("filter".to_owned(), "unread".to_owned())]);
+        assert_eq!(plain.body, unread.body, "{path}");
+    }
 }

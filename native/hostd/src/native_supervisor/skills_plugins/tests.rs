@@ -377,7 +377,7 @@ fn scans_toggles_disabled_and_deletes_skills() {
     assert_eq!(found["valid"], true);
     assert_eq!(found["mutable"], true);
 
-    // Disable moves it into .disabled/my-skill
+    // Disable moves it beside the skill folder
     let abs = found["absolutePath"].as_str().unwrap().to_owned();
     svc.dispatch(
         "setSkillEnabled",
@@ -385,7 +385,12 @@ fn scans_toggles_disabled_and_deletes_skills() {
     )
     .expect("disable skill");
     assert!(!skill_dir.exists());
-    assert!(skills_root.join(".disabled/my-skill/SKILL.md").is_file());
+    assert!(
+        skills_root
+            .with_file_name("skills.poracode-disabled")
+            .join("my-skill/SKILL.md")
+            .is_file()
+    );
 
     let scan2 = svc.dispatch("scanSkills", &json!({})).expect("scan2");
     let found2 = scan2["skills"]
@@ -508,6 +513,11 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
 
     // Only the packaged host layout or an explicit absolute path is trusted.
     let tmp = tempfile::tempdir().expect("tempdir");
+    let plain = |path: &Path| {
+        crate::native_supervisor::git_workspace::strip_windows_verbatim(
+            &path.canonicalize().expect("plugins"),
+        )
+    };
     let staged_root = tmp.path().join("resources");
     let staged_plugins = staged_root.join("plugins");
     let staged_exe = staged_root.join("hostd/darwin-universal/poracode-hostd");
@@ -515,7 +525,7 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
     fs::create_dir_all(staged_exe.parent().unwrap()).unwrap();
     assert_eq!(
         trusted_bundled_dir(Some(&staged_exe), None, "plugins"),
-        Some(staged_plugins.canonicalize().expect("plugins"))
+        Some(plain(&staged_plugins))
     );
     let bundle = tmp.path().join("Poracode.app/Contents/Resources");
     let bundle_plugins = bundle.join("plugins");
@@ -523,7 +533,7 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
     fs::create_dir_all(&bundle_plugins).unwrap();
     assert_eq!(
         trusted_bundled_dir(Some(&bundle_exe), None, "plugins"),
-        cfg!(target_os = "macos").then(|| bundle_plugins.canonicalize().unwrap())
+        cfg!(target_os = "macos").then(|| plain(&bundle_plugins))
     );
 
     let bin_exe = staged_root.join("bin/poracode-hostd");
@@ -531,7 +541,7 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
     assert_eq!(trusted_bundled_dir(Some(&bin_exe), None, "plugins"), None);
     assert_eq!(
         trusted_bundled_dir(None, Some(&staged_plugins), "plugins"),
-        Some(staged_plugins.canonicalize().expect("plugins"))
+        Some(plain(&staged_plugins))
     );
 
     let cwd_root = tmp.path().join("cwd-repo");
@@ -963,6 +973,24 @@ fn a_scan_for_one_agent_lists_the_folders_that_agent_reads() {
 }
 
 #[test]
+fn a_project_skill_is_labelled_with_its_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = SkillsPluginsService::new(dir.path().join("data"), Arc::new(EventBus::new()));
+    let project = dir.path().join("my-app");
+    write_skill(&project.join(".agents/skills"), "local", "");
+    write_skill(&dir.path().join("data/home/.agents/skills"), "shared", "");
+    let kind = if cfg!(windows) { "windows" } else { "posix" };
+    let scan = svc
+        .dispatch(
+            "scanSkills",
+            &json!({"projectLocation": {"kind": kind, "path": project.to_string_lossy()}}),
+        )
+        .unwrap();
+    assert_eq!(named(&scan, "local").unwrap()["scopeLabel"], "my-app");
+    assert_eq!(named(&scan, "shared").unwrap()["scopeLabel"], "Global");
+}
+
+#[test]
 fn qwen_skills_follow_the_home_its_cli_reads() {
     let dir = tempfile::tempdir().unwrap();
     let mut svc = SkillsPluginsService::new(dir.path().join("data"), Arc::new(EventBus::new()));
@@ -1200,6 +1228,36 @@ fn a_catalog_stored_with_raw_sources_is_read_in_todays_shape() {
     );
     // Reading leaves the file for the next change to rewrite.
     assert_eq!(fs::read_to_string(&path).expect("store"), stored);
+}
+
+#[test]
+fn the_recommended_catalogs_are_offered_until_the_user_changes_the_list() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = SkillsPluginsService::new(dir.path().to_owned(), Arc::new(EventBus::new()));
+    let names = || -> Vec<String> {
+        let listed = service
+            .dispatch("pluginCatalog", &json!({ "action": "list" }))
+            .expect("list");
+        let catalogs = listed["catalogs"].as_array().expect("catalogs");
+        catalogs
+            .iter()
+            .map(|catalog| catalog["name"].as_str().expect("name").to_owned())
+            .collect()
+    };
+    assert_eq!(names(), ["Claude", "Codex", "Cursor", "ZCode"]);
+
+    let path = dir.path().join("plugin-catalogs.json");
+    let mut stored = json!({ "version": 1, "catalogs": [{
+        "id": Uuid::new_v4().to_string(), "name": "Mine", "root": "", "revision": "r",
+        "source": { "type": "git", "url": "https://github.com/openai/plugins.git" },
+        "refreshedAt": 1, "entries": [],
+    }]});
+    fs::write(&path, stored.to_string()).expect("store");
+    assert_eq!(names(), ["Mine", "Claude", "Cursor", "ZCode"]);
+
+    stored["version"] = json!(PLUGIN_CATALOG_STORE_VERSION);
+    fs::write(&path, stored.to_string()).expect("store");
+    assert_eq!(names(), ["Mine"]);
 }
 
 #[test]

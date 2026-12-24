@@ -1061,6 +1061,7 @@ fn session_read_only_caller_is_blocked_from_external_media_unregistered_projects
 
     let ext_body = serde_json::to_vec(&json!({
         "access": "external",
+        "projectLocation": { "kind": "posix", "path": secret_dir.to_string_lossy() },
         "path": secret_dir.join("tone.wav").to_string_lossy(),
     }))
     .expect("ext body");

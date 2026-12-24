@@ -12,6 +12,7 @@
 mod agent_profiles;
 pub mod devices_env;
 mod presentation;
+mod request_schema;
 pub(crate) use presentation::mcp_server_name;
 pub(crate) mod public_errors;
 pub mod session;
@@ -2034,6 +2035,10 @@ pub(crate) fn has_untrusted_launch_overrides(method: &str, payload: &Value) -> b
 /// Enforces route matching, bearer auth + scope checks, and
 /// `x-poracode-protocol-version` generation checks before dispatching to the
 /// group handler. Returns `None` when `(method, path)` is not in [`V3_ROUTES`].
+fn malformed_request() -> V3Response {
+    V3Response::error(400, "invalid_request", "Request payload is invalid.")
+}
+
 pub fn dispatch_v3_api(request: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> Option<V3Response> {
     let (route, params) = match_route(request.method, request.path)?;
 
@@ -2099,6 +2104,31 @@ pub fn dispatch_v3_api(request: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
             detail,
         );
     }
+
+    // A default the contract fills in replaces the body the handler reads.
+    let mut checked = Vec::new();
+    if request.method != "GET" && !request.body.is_empty() {
+        let mut body = match request.json_body() {
+            Ok(body) => body,
+            // Uploads are not JSON; the other handlers report a bad body.
+            Err(_) => Value::Null,
+        };
+        if !body.is_null() {
+            match request_schema::check_route(route.id, &params, &mut body) {
+                Ok(true) => checked = body.to_string().into_bytes(),
+                Ok(false) => {}
+                Err(request_schema::Malformed) => return Some(malformed_request()),
+            }
+        }
+    }
+    let request = &V3Request {
+        body: if checked.is_empty() {
+            request.body
+        } else {
+            &checked
+        },
+        ..*request
+    };
 
     let response = match route.group {
         RouteGroup::Session => session::handle(

@@ -2430,6 +2430,10 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     // The bus must exist before the bridge connects so the push-event pump
     // and every WebSocket subscriber share one event log.
     let events = Arc::new(EventBus::new());
+    // No client is connected yet, so nobody needs the event.
+    if let Err(error) = db.ensure_home_project(&EventBus::new()) {
+        eprintln!("poracode-hostd: could not create the Home project: {error}");
+    }
     let serve_execd = supervisor_options.is_none().then(|| {
         build_execd_client(
             &root,
