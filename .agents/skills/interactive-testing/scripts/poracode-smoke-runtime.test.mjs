@@ -150,6 +150,8 @@ void test("a lazy supervisor restart keeps session A's compiled revision after c
       );
     }
     await verifyReusableSmokeRuntime(a, { root: rootA, repoRoot });
+    await writeFile(join(repoRoot, "src", "revision.test.ts"), "tests are not part of a session");
+    await verifyReusableSmokeRuntime(a, { root: rootA, repoRoot });
     await assert.rejects(
       verifyReusableSmokeRuntime(a, { root: rootA, repoRoot, rendererViteHMR: true }),
       /renderer mode differs/,
@@ -242,6 +244,8 @@ void test("CLI resources precede declarations and generated-worker resources fol
   const repoRoot = join(temporary, "checkout");
   const appRoot = join(temporary, "runtime");
   const originalCwd = process.cwd();
+  const previousGate = process.env.PORACODE_HEAVY_GATE_DISABLE;
+  process.env.PORACODE_HEAVY_GATE_DISABLE = "1"; // Fixture work must not queue behind real builds.
   try {
     const bundler = join(repoRoot, "node_modules", "tsdown");
     await mkdir(bundler, { recursive: true });
@@ -260,13 +264,21 @@ void test("CLI resources precede declarations and generated-worker resources fol
       import path from "node:path";
       export async function build({cwd,outDir}) {
         if(process.platform==="win32") {
-          const steps=JSON.parse(await fs.readFile(path.join(cwd,"resources","prepared.json"),"utf8"));
+          const steps=(await fs.readFile(path.join(cwd,"resources","prepared.log"),"utf8")).split("\\n");
           assert.ok(steps.includes("prepare-pty-job-owner.mjs"));
           assert.ok(steps.includes("prepare-service-launcher.mjs"));
           assert.ok(!steps.includes("prepare-wsl-helpers.mjs"));
         }
         await fs.mkdir(outDir,{recursive:true});
         await fs.writeFile(path.join(outDir,"mcpProbeWorker.mjs"),"built");
+        await fs.writeFile(
+          path.join(outDir,"main.cjs"),
+          'require("node:fs");require("electron");require("lazy-native");',
+        );
+        await fs.writeFile(
+          path.join(outDir,"host.ssh-runtime-manifest.json"),
+          JSON.stringify({dependencies:["ssh-only"]}),
+        );
         return {bundles:[{chunks:[],async [Symbol.asyncDispose](){}}]};
       }
     `,
@@ -307,14 +319,14 @@ void test("CLI resources precede declarations and generated-worker resources fol
               buildDir: process.env.CARGO_BUILD_BUILD_DIR,
               profile: process.env.PORACODE_NATIVE_CARGO_PROFILE,
               skipClean: process.env.PORACODE_NATIVE_SKIP_CLEAN,
+              seedRoot: process.env.PORACODE_NATIVE_SEED_ROOT,
             }),
           );
         }
-        const file=path.join(process.cwd(),"resources","prepared.json");
+        // Helpers run beside the bundler, so each script appends its own line.
+        const file=path.join(process.cwd(),"resources","prepared.log");
         fs.mkdirSync(path.dirname(file),{recursive:true});
-        const steps=fs.existsSync(file)?JSON.parse(fs.readFileSync(file)):[];
-        steps.push(${JSON.stringify(name)});
-        fs.writeFileSync(file,JSON.stringify(steps));
+        fs.appendFileSync(file,${JSON.stringify(`${name}\n`)});
       `,
       );
     const result = await buildSmokeRuntime({
@@ -323,9 +335,9 @@ void test("CLI resources precede declarations and generated-worker resources fol
       rendererViteHMR: true,
       optimizedHelpers: false,
     });
-    assert.deepEqual(result.dependencies, ["electron"]);
-    const prepared = JSON.parse(
-      await readFile(join(appRoot, "resources", "prepared.json"), "utf8"),
+    assert.deepEqual(result.dependencies, ["electron", "lazy-native", "ssh-only"]);
+    const prepared = (await readFile(join(appRoot, "resources", "prepared.log"), "utf8")).split(
+      "\n",
     );
     for (const name of [
       "prepare-wsl-helpers.mjs",
@@ -373,12 +385,69 @@ void test("CLI resources precede declarations and generated-worker resources fol
     assert.equal(resolveSmokeCargoTargetDir(repoRoot, {}), hostdEnv.buildDir);
     assert.equal(hostdEnv.profile, "ci-release");
     assert.equal(hostdEnv.skipClean, "1");
+    assert.equal(hostdEnv.seedRoot, join(repoRoot, "native"));
     assert.equal(
       resolveSmokeCargoTargetDir(repoRoot, { CARGO_TARGET_DIR: join(temporary, "shared-target") }),
       join(temporary, "shared-target"),
     );
   } finally {
     process.chdir(originalCwd);
+    if (previousGate === undefined) delete process.env.PORACODE_HEAVY_GATE_DISABLE;
+    else process.env.PORACODE_HEAVY_GATE_DISABLE = previousGate;
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+void test("a bundling failure is reported only after running helpers have stopped", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "poracode-bundle-failure-"));
+  const repoRoot = join(temporary, "checkout");
+  const appRoot = join(temporary, "runtime");
+  const originalCwd = process.cwd();
+  const previousGate = process.env.PORACODE_HEAVY_GATE_DISABLE;
+  process.env.PORACODE_HEAVY_GATE_DISABLE = "1";
+  try {
+    const bundler = join(repoRoot, "node_modules", "tsdown");
+    await mkdir(bundler, { recursive: true });
+    await mkdir(join(appRoot, "scripts"), { recursive: true });
+    for (const root of [repoRoot, appRoot])
+      await writeFile(join(root, "package.json"), '{"name":"fixture","type":"module"}');
+    await writeFile(
+      join(bundler, "package.json"),
+      '{"name":"tsdown","type":"module","exports":"./index.mjs"}',
+    );
+    await writeFile(
+      join(bundler, "index.mjs"),
+      'export async function build() { throw new Error("bundle error"); }',
+    );
+    const started = join(appRoot, "helper-started");
+    const finished = join(appRoot, "helper-finished");
+    for (const name of [
+      "prepare-pty-job-owner.mjs",
+      "prepare-service-launcher.mjs",
+      "prepare-execd.mjs",
+    ])
+      await writeFile(join(appRoot, "scripts", name), "");
+    await writeFile(
+      join(appRoot, "scripts", "prepare-git-helper.mjs"),
+      `
+      import fs from "node:fs";
+      fs.writeFileSync(${JSON.stringify(started)}, "");
+      setTimeout(() => {
+        fs.writeFileSync(${JSON.stringify(finished)}, "");
+        process.exit(1);
+      }, 500);
+    `,
+    );
+    await assert.rejects(
+      buildSmokeRuntime({ repoRoot, appRoot, rendererViteHMR: true, optimizedHelpers: false }),
+      /bundle error/,
+    );
+    await readFile(started);
+    await readFile(finished);
+  } finally {
+    process.chdir(originalCwd);
+    if (previousGate === undefined) delete process.env.PORACODE_HEAVY_GATE_DISABLE;
+    else process.env.PORACODE_HEAVY_GATE_DISABLE = previousGate;
     await rm(temporary, { recursive: true, force: true });
   }
 });
@@ -585,11 +654,16 @@ void test("copies dependency versions and native files so a checkout dependency 
       'module.exports=require("node:fs").readFileSync(require("node:path").join(__dirname,"native.bin"),"utf8");',
     );
     await writeFile(join(nativeRoot, "native.bin"), "native-A");
-    // A createRequire-based lazy dependency does not appear in bundle imports.
-    const dependencies = smokeRuntimeDependencyRoots(
-      { dependencies: { "fixture-native": "1.0.0" } },
-      [],
+    // A createRequire-based lazy dependency appears only as a call in the bundle.
+    await mkdir(join(appRoot, "dist", "main"), { recursive: true });
+    await writeFile(
+      join(appRoot, "dist", "main", "main.cjs"),
+      'const load = () => require("fixture-native");',
     );
+    const dependencies = (await smokeRuntimeDependencyRoots(appRoot)).filter(
+      (name) => name !== "electron",
+    );
+    assert.deepEqual(dependencies, ["fixture-native"]);
     await copyRuntimeDependencies(repoRoot, appRoot, dependencies);
     await writeFile(join(nativeRoot, "native.bin"), "native-B");
     const result = await execute(

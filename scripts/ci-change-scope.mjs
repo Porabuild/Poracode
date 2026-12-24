@@ -12,7 +12,7 @@ const KNOWN_PATH =
 const JS_TOOLCHAIN_PATH =
   /^(?:package\.json|bun\.lock|bunfig\.toml|patches\/|vitest\.config\.ts|scripts\/renderer-fast-test-files\.(?:mjs|d\.mts)$|\.github\/actions\/setup-bun\/)/u;
 const RUST_SHARED_BUILD_PATH =
-  /^(?:native\/(?!quality\/)(?:[^/]+$|\.cargo\/|crates\/|[^/]+\/(?:Cargo\.toml$|\.cargo\/))|scripts\/lib\/native-helper-prepare\.mjs$)/u;
+  /^(?:native\/(?!quality\/)(?:[^/]+$|\.cargo\/|crates\/|[^/]+\/(?:Cargo\.toml$|\.cargo\/))|scripts\/lib\/native-(?:helper-prepare|artifact-cache)\.mjs$)/u;
 const RUST_HELPER_PATH =
   /^(?:native\/(?:computer-use-helper|execd|locked-computer-use|pty-job-owner|server-service-launcher|wslfs|wslexec)\/|scripts\/(?:prepare-computer-use-helper|prepare-execd|prepare-locked-computer-use|locked-computer-use-installer)|src\/build\/nativeLauncherIdentity\.ts$|src\/shared\/(?:contracts\/execd(?:Artifact)?|execdArtifact)\.ts$|\.github\/workflows\/ci\.yml$)/u;
 const MCP_RELAY_PATH =

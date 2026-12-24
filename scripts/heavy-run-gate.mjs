@@ -8,7 +8,7 @@
  *
  * Lanes:
  * - `"heavy"` (default, 1 slot via `PORACODE_HEAVY_GATE_SLOTS`): Vitest suites,
- *   Cargo/native helper builds, smoke runtime builds, browser tests, native
+ *   Cargo/native helper builds, browser tests, native
  *   foundation, and local CI. A second run is admitted when the machine has
  *   the cores and free memory for it (see `createSpareSlot`); otherwise one
  *   uncontended job at a time finishes faster than two that page. Setting
@@ -16,7 +16,8 @@
  * - `"fast"` (1 slot via `PORACODE_FAST_GATE_SLOTS`): quick static checks
  *   (`fmt:check`, `lint`, `typecheck`, changed-file `rustfmt`) that run in
  *   1–3s and must never wait behind a multi-minute test or Cargo build, while
- *   still serializing multi-core `bun check` runs against each other.
+ *   still serializing multi-core `bun check` runs against each other. Smoke
+ *   sessions bundle here too: that takes seconds, not minutes.
  *
  * - Heavy slots live under `<lock-root>/slot-<n>` and fast slots live under
  *   `<lock-root>/fast/slot-<n>`. `<lock-root>` defaults to

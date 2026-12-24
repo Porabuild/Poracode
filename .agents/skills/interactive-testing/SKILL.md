@@ -42,7 +42,7 @@ changes.
    (`scripts/poracode-integration-smoke.mjs plan --scope changed`), then start or
    reuse one managed session with `--launch-only`. Do not start a second cold
    runtime for this validation while the first root is still on disk; that
-   copy is another ~2.6 GB.
+   copy is another ~1.2 GB.
 5. Reset driven state, stop only the process launched for this run, copy cited
    evidence into `tmp/`, delete that session directory, check for unexpected
    git changes, and report.
@@ -236,7 +236,7 @@ assertion or omit a gate to make the run green.
   `poracode-cdp.mjs stop`.
 - Delete the session directory this run created once its processes are gone,
   including when the run failed or you abandoned it. A frozen runtime is about
-  2.6 GB; leaving those roots filled `~/.poracode-smoke` into the hundreds of
+  1.2 GB; leaving those roots filled `~/.poracode-smoke` into the hundreds of
   gigabytes. Copy `smoke-report.json` and any screenshot you will cite into
   `tmp/` first (those files are small). Then remove only that root — the
   directory passed as `--root`, or the parent of the `session.json` the

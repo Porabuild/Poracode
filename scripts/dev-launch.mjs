@@ -22,13 +22,30 @@ let stoppingApp;
 let runtime;
 let closed = false;
 
-function run(script, args = []) {
+// Preparation can queue behind other worktrees' Rust builds before it compiles.
+const HELPER_TIMEOUT_MS = 30 * 60_000;
+
+function run(script, args = [], timeoutMs = 10 * 60_000) {
   return commands.run(process.execPath, [resolve(root, script), ...args], {
     cwd: root,
     env,
     label: script,
-    timeoutMs: 10 * 60_000,
+    timeoutMs,
   });
+}
+
+/** Helpers that Electron needs at startup but the runtime bundles do not. */
+async function prepareHelpers() {
+  const wslHelpers = async () => {
+    if (process.platform !== "win32") return;
+    await run("scripts/prepare-wslfs.mjs", ["--require", "--dev"], HELPER_TIMEOUT_MS);
+    await run("scripts/prepare-wslexec.mjs", ["--require", "--dev"], HELPER_TIMEOUT_MS);
+    // Optional, and the host looks for it on each request, so Electron does not wait.
+    run("scripts/prepare-forge-http.mjs", ["--build-in-wsl"], HELPER_TIMEOUT_MS).catch((error) => {
+      if (!closed) console.warn(error.message);
+    });
+  };
+  await Promise.all([run("scripts/prepare-dev-helpers.mjs", [], HELPER_TIMEOUT_MS), wslHelpers()]);
 }
 
 async function stopApp() {
@@ -78,30 +95,30 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
 try {
   sweepStaleSupervisors();
   await run("scripts/ensure-native-deps.mjs", ["--electron-native"]);
-  await run("scripts/prepare-hostd.mjs", ["--host-only", "--require"]);
-  await run("scripts/prepare-hostdb-writer.mjs", ["--host-only", "--require"]);
-  await run("scripts/prepare-pty-job-owner.mjs", ["--if-supported", "--host-only"]);
-  await run("scripts/prepare-execd.mjs", ["--if-supported", "--host-only"]);
-  if (process.platform === "win32") {
-    await run("scripts/prepare-wslfs.mjs", ["--require"]);
-    await run("scripts/prepare-wslexec.mjs", ["--require"]);
-    await run("scripts/prepare-forge-http.mjs", ["--build-in-wsl"]);
-  }
-  await run("scripts/prepare-computer-use-helper.mjs", ["--host-only", "--dev"]);
-  await run("scripts/prepare-mcp-relay.mjs", ["--host-only"]);
-  await run("scripts/prepare-chrome-native-host.mjs", ["--host-only", "--dev", "--require"]);
-  await run("scripts/prepare-git-helper.mjs", ["--host-only"]);
-  await run("scripts/prepare-hook.mjs", ["--host-only", "--dev", "--require"]);
-  await run("scripts/prepare-usage-scanner.mjs", ["--host-only", "--dev", "--require"]);
+  // Each runtime bundle records these two launchers, so they must exist first.
+  await run(
+    "scripts/prepare-pty-job-owner.mjs",
+    ["--if-supported", "--host-only"],
+    HELPER_TIMEOUT_MS,
+  );
+  await run("scripts/prepare-execd.mjs", ["--if-supported", "--host-only"], HELPER_TIMEOUT_MS);
   if (!closed) {
+    const helpers = prepareHelpers();
+    // Awaited together with the runtime below, which reports the failure.
+    const helpersReady = helpers.then(
+      () => true,
+      () => false,
+    );
     runtime = await watchRuntime({
       root,
       beforePublish: stopApp,
       onPublished: async ({ isCurrent }) => {
-        await run("scripts/prepare-wsl-helpers.mjs");
-        await run("scripts/prepare-agent-plugins.mjs");
-        await run("scripts/wait-dev-server.mjs");
-        if (!isCurrent() || closed) return;
+        await Promise.all([
+          run("scripts/prepare-wsl-helpers.mjs"),
+          run("scripts/prepare-agent-plugins.mjs"),
+          run("scripts/wait-dev-server.mjs"),
+        ]);
+        if (!(await helpersReady) || !isCurrent() || closed) return;
         const child = spawn(
           require("electron"),
           [
@@ -130,7 +147,7 @@ try {
       },
     });
     if (closed) await runtime.close();
-    else await runtime.ready;
+    else await Promise.all([helpers, runtime.ready]);
   }
 } catch (error) {
   if (!closed) {

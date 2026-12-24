@@ -34,13 +34,17 @@ unchanged). A cold renderer transform can take about a minute on a busy Windows
 checkout. `state: "starting"` still owns the launch, so wait for `READY` or a
 concrete failure instead of starting another app.
 
-Native helper compilation uses a session-owned Cargo target directory.
-Installed production dependencies (including lazy `createRequire` paths) are
-copied and validated with the staged `ensure-native-deps.mjs --electron-native`
+Native helpers build in the checkout's own `native/target/smoke`, or are copied
+from the shared build cache when their sources have not changed
+([native-helpers.md](../../../docs/native-helpers.md)). Packages that the compiled
+main process loads, found with the scan packaging uses, are copied with their
+dependencies and validated with the staged `ensure-native-deps.mjs --electron-native`
 before the artifact hash is recorded. Managed launches clear inherited
 helper/plugin/native-module overrides so those paths cannot silently select a
 checkout artifact. Session staging creates temporary build links and replaces
-them with copied runtime dependencies before launch.
+them with copied runtime dependencies before launch. Test files are not part of
+the snapshot. `timings` in `runtime-manifest.json` records each step in ms; a
+launch with unchanged helpers takes about half a minute.
 
 ## Detached launches
 
@@ -64,7 +68,7 @@ infer failure from that exit code. `stop` allows 60 seconds by default;
 
 A successful stop removes `runtime/` and leaves the rest of the session
 directory (profile, fixture, artifacts). A failed or killed teardown leaves the
-frozen runtime, about 2.6 GB. After cited evidence is copied to `tmp/`, delete
+frozen runtime, about 1.2 GB. After cited evidence is copied to `tmp/`, delete
 that session root once its owner PID is gone. See
 [Safety and teardown](../SKILL.md#safety-and-teardown).
 
