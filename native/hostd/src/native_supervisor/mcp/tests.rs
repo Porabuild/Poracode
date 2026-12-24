@@ -1,6 +1,9 @@
+use std::fs;
+
 use super::*;
 use crate::socket::PrivateClone as _;
 
+mod native_setup;
 mod oauth;
 
 fn test_service() -> (tempfile::TempDir, McpService) {

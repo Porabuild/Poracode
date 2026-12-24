@@ -213,11 +213,63 @@ pub(super) fn muse_approval_change(
     Ok(Some(muse_approval_mode(next)))
 }
 
+const CONSENT_REVOKED: &str = "Muse model training was turned off, so this message was not sent to the process running in contributor mode. Send it again to continue in Standard mode.";
+
+fn refuse_muse_turn(mapper: &mut CanonicalTurnMapper, sink: &dyn ProviderEventSink, turn_id: &str) {
+    mapper.emit_error(sink, CONSENT_REVOKED);
+    mapper.emit_turn_completed(sink, turn_id, "failed");
+}
+
+/// Whether the user currently allows Muse model training.
+fn muse_consent(config: &ProviderSessionConfig) -> impl Fn() -> bool + Send + Sync + use<> {
+    let live = config.live_agent_settings.clone();
+    let launched = config.extra["agentSettings"]["allowModelTraining"] == true;
+    move || {
+        live.as_ref()
+            .map_or(launched, |read| read()["allowModelTraining"] == true)
+    }
+}
+
+/// Contributor mode is fixed for the life of a `muse serve`, so a turn whose
+/// model and consent call for the other mode needs a new process.
+fn muse_outdated(mode: MuseMode) -> relaunch::Outdated {
+    Arc::new(move |launched, turn| {
+        let model = turn
+            .and_then(|turn| turn["model"].as_str())
+            .filter(|model| !model.is_empty());
+        let wanted = MuseMode::for_model(
+            model.or(launched.model.as_deref()).unwrap_or_default(),
+            muse_consent(launched)(),
+        );
+        (wanted != mode).then(|| {
+            let mut next = launched.clone();
+            if let Some(model) = model {
+                next.model = Some(model.to_owned());
+            }
+            next
+        })
+    })
+}
+
 pub(super) fn open_muse_session(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+    let process = open_muse_process(execd, config, Arc::clone(&sink))?;
+    let execd = Arc::clone(execd);
+    Ok(Arc::new(relaunch::Relaunching::new(
+        process,
+        config.clone(),
+        Box::new(move |config| open_muse_process(&execd, config, Arc::clone(&sink))),
+    )))
+}
+
+fn open_muse_process(
+    execd: &Arc<ExecdClient>,
+    config: &ProviderSessionConfig,
+    sink: Arc<dyn ProviderEventSink>,
+) -> Result<relaunch::Launched, String> {
     let command = config
         .command_override
         .as_deref()
@@ -228,8 +280,8 @@ pub(super) fn open_muse_session(
         .clone()
         .unwrap_or_else(|| muse_serve_args(config.approval_mode.as_deref()));
     // Only the consent setting opts a thread in, never an inherited variable.
-    let opted_in = config.extra["agentSettings"]["allowModelTraining"] == true;
-    let mode = MuseMode::for_model(config.model.as_deref().unwrap_or_default(), opted_in);
+    let consent = muse_consent(config);
+    let mode = MuseMode::for_model(config.model.as_deref().unwrap_or_default(), consent());
     let extra_env = muse_session_env(mode);
 
     let pipe = spawn_pipe_for_config(execd, "muse", command, args, config, extra_env)?;
@@ -405,6 +457,11 @@ pub(super) fn open_muse_session(
     let worker_cancel = Arc::clone(&cancel_requested);
     let worker_muse_turn = Arc::clone(&active_muse_turn_id);
     let worker_policy = config.approval_mode.clone();
+    let withdrawn = Arc::new(AtomicBool::new(false));
+    let worker_withdrawn = Arc::clone(&withdrawn);
+    let worker_writer = writer_for_handle.clone();
+    let consent = Arc::new(consent);
+    let worker_consent = Arc::clone(&consent);
     let effort = Arc::new(Mutex::new(config.reasoning_effort.clone()));
     let worker_effort = Arc::clone(&effort);
     let goal_tracking = Arc::new(AtomicBool::new(false));
@@ -421,6 +478,9 @@ pub(super) fn open_muse_session(
         .spawn(move || {
             let mut completed_turns = VecDeque::new();
             let mut policy = worker_policy;
+            // A contributor process takes no turn once consent is off.
+            let revoked = || mode.is_contributor() && !worker_consent();
+            let mut withdraw = false;
             while let Ok(cmd) = rx.recv() {
                 match cmd {
                     WorkerCommand::Prompt {
@@ -430,6 +490,12 @@ pub(super) fn open_muse_session(
                         ..
                     } => {
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                        // Consent went off after the session chose this process.
+                        if revoked() {
+                            refuse_muse_turn(&mut mapper, worker_sink.as_ref(), &turn_id);
+                            withdraw = true;
+                            break;
+                        }
                         children.resumed();
                         if let Some(turn_config) = turn_config {
                             let model = turn_config["model"].as_str().filter(|v| !v.is_empty());
@@ -437,7 +503,7 @@ pub(super) fn open_muse_session(
                             // The mode is fixed for the life of the process.
                             let applied = model
                                 .map_or(Ok(()), |model| {
-                                    if MuseMode::for_model(model, opted_in) != mode {
+                                    if MuseMode::for_model(model, worker_consent()) != mode {
                                         return Err("Muse contributor mode changed for this model. Restart the thread to apply it.".to_owned());
                                     }
                                     client
@@ -582,6 +648,11 @@ pub(super) fn open_muse_session(
                         if !client.has_buffered_input() && !pipe_has_data(&pipe_core) {
                             continue;
                         }
+                        // Muse can start a turn itself, such as a goal's next one.
+                        if revoked() {
+                            withdraw = true;
+                            break;
+                        }
                         let mut started = None;
                         let mut completed = None;
                         let mut on_event = |event: &MuseEvent| match event {
@@ -676,6 +747,11 @@ pub(super) fn open_muse_session(
                     }
                     WorkerCommand::Close => break,
                 }
+                // Turned off during the turn: stop before Muse continues on its own.
+                if revoked() {
+                    withdraw = true;
+                    break;
+                }
                 if client.has_buffered_input() || pipe_has_data(&pipe_core) {
                     wake_pipe_worker(&pipe_tx, &pipe_pending);
                 }
@@ -684,6 +760,23 @@ pub(super) fn open_muse_session(
             children.close();
             view.items.release_background(&mut mapper);
             mapper.close_open_items(worker_sink.as_ref(), true);
+            if withdraw {
+                // Not an exit of the session: the next turn starts a new process.
+                worker_exited.store(true, Ordering::Release);
+                worker_withdrawn.store(true, Ordering::Release);
+                let _ = worker_writer.close();
+                // A turn queued before this was decided still has to end.
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        WorkerCommand::Prompt { turn_id, .. } => {
+                            mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
+                            refuse_muse_turn(&mut mapper, worker_sink.as_ref(), &turn_id);
+                        }
+                        WorkerCommand::Close => break,
+                        _ => {}
+                    }
+                }
+            }
             emit_session_exited_once(
                 &worker_exited,
                 worker_sink.as_ref(),
@@ -700,6 +793,9 @@ pub(super) fn open_muse_session(
     let goal_session_id = muse_session_id.clone();
     let goal_waiters = Arc::clone(&muse_oob_waiters);
     let goal_fn: GoalSessionFn = Box::new(move |action, objective| {
+        if mode.is_contributor() && !consent() {
+            return Err(CONSENT_REVOKED.to_owned());
+        }
         let (method, params) = muse_goal_request(&goal_session_id, action, objective)?;
         goal_tracking.store(true, Ordering::Release);
         let request_id = format!("poracode-goal-{}", Uuid::new_v4());
@@ -752,7 +848,7 @@ pub(super) fn open_muse_session(
     });
 
     let interrupt_muse_turn = Arc::clone(&active_muse_turn_id);
-    Ok(Arc::new(StdioSessionHandle {
+    let session = Arc::new(StdioSessionHandle {
         codex_turns: None,
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
@@ -786,7 +882,12 @@ pub(super) fn open_muse_session(
         exited_emitted,
         sink,
         on_close_hook: None,
-    }))
+    });
+    Ok(relaunch::Launched {
+        session,
+        outdated: muse_outdated(mode),
+        withdrawn,
+    })
 }
 
 pub(super) fn map_muse_goal(

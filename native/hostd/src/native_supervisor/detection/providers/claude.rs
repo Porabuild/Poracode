@@ -24,7 +24,20 @@ pub const CLAUDE_OPUS_46_MODEL_ID: &str = "claude-opus-4-6";
 pub const CLAUDE_SONNET_5_MODEL_ID: &str = "claude-sonnet-5";
 pub const CLAUDE_HAIKU_MODEL_ID: &str = "haiku";
 
-const CLAUDE_FAST_MODE_DISABLED_MSG: &str = "Fast mode has been disabled by your organization";
+/// What to tell the user when the CLI says Fast mode cannot serve them. The
+/// probe never asks for Fast, so `fast_mode_state` is `off` for everyone, and
+/// reasons such as `sdk_opt_in_required`, `pending` or `network_error` pass
+/// once a session asks for it or retries.
+fn fast_mode_block(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "preference" | "model_not_allowed" => "Fast mode has been disabled by your organization",
+        "free" => "Fast mode requires a paid subscription",
+        "extra_usage_disabled" => "Fast mode requires extra usage to be enabled",
+        "not_first_party" => "Fast mode is not available on this provider",
+        "disabled_by_env" => "Fast mode is disabled by an environment variable",
+        _ => return None,
+    })
+}
 
 const BUILTIN_MODELS: &[(&str, &str)] = &[
     (CLAUDE_FABLE_51_MODEL_ID, "Fable 5.1"),
@@ -39,7 +52,7 @@ const BUILTIN_MODELS: &[(&str, &str)] = &[
 
 const PREMIUM_EFFORT_TIERS: &[&str] = &["low", "medium", "high", "xHigh", "max"];
 const OPUS_46_EFFORT_TIERS: &[&str] = &["low", "medium", "high", "max"];
-const LONG_CONTEXT_SIZES: &[&str] = &["400k", "1m"];
+pub(super) const LONG_CONTEXT_SIZES: &[&str] = &["400k", "1m"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaudeFamily {
@@ -253,7 +266,7 @@ pub fn claude_context_managed_model_id(raw: &str) -> Option<String> {
     None
 }
 
-fn is_external_long_context_model(id: &str) -> bool {
+pub(super) fn is_external_long_context_model(id: &str) -> bool {
     id.ends_with("[1m]") || id.ends_with("[1M]")
 }
 
@@ -666,6 +679,22 @@ fn build_claude_provider_metadata(account: &Value) -> Option<Value> {
     (!meta.is_empty()).then_some(Value::Object(meta))
 }
 
+/// What the reply to `initialize` says about models, commands and Fast mode.
+fn apply_init_capabilities(caps: &mut ProbedCapabilities, init: &Value, version: Option<&str>) {
+    if let Some(sdk_models) = init["models"].as_array()
+        && let Some(sdk_caps) = claude_capabilities_from_sdk_models(sdk_models, version)
+    {
+        *caps = sdk_caps;
+    }
+    if let Some(cmds) = init["commands"].as_array() {
+        caps.slash_commands = Some(map_claude_commands(cmds));
+    }
+    caps.fast_disabled_reason = init["fast_mode_disabled_reason"]
+        .as_str()
+        .and_then(fast_mode_block)
+        .map(str::to_owned);
+}
+
 fn probe_claude_stream_init(bin: &Path, env: &BTreeMap<String, String>) -> Option<Value> {
     let args = [
         "-p",
@@ -729,21 +758,7 @@ pub fn probe_claude(
     if let Some(exe) = bin {
         if let Some(init_msg) = probe_claude_stream_init(exe, &env) {
             let init_res = &init_msg["response"]["response"];
-            if let Some(sdk_models) = init_res["models"].as_array()
-                && let Some(sdk_caps) = claude_capabilities_from_sdk_models(sdk_models, version)
-            {
-                caps = sdk_caps;
-            }
-            if let Some(cmds) = init_res["commands"].as_array() {
-                caps.slash_commands = Some(map_claude_commands(cmds));
-            }
-            if init_res["fast_mode_state"].as_str() == Some("off")
-                || init_res["fast_mode_disabled_reason"]
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty())
-            {
-                caps.fast_disabled_reason = Some(CLAUDE_FAST_MODE_DISABLED_MSG.to_owned());
-            }
+            apply_init_capabilities(&mut caps, init_res, version);
             if init_res.get("account").is_some_and(Value::is_object) {
                 provider_metadata = build_claude_provider_metadata(&init_res["account"]);
                 if provider_metadata.is_some() {
@@ -895,5 +910,137 @@ mod tests {
                 .iter()
                 .any(|m| m["id"] == CLAUDE_SONNET_5_MODEL_ID)
         );
+    }
+
+    fn fast_disabled(reply: &Value) -> Option<String> {
+        let mut caps = claude_base_capabilities(Some("2.1.300"));
+        apply_init_capabilities(&mut caps, reply, Some("2.1.300"));
+        caps.fast_disabled_reason
+    }
+
+    #[test]
+    fn fast_stays_available_when_the_probe_has_not_asked_for_it() {
+        assert_eq!(fast_disabled(&json!({"fast_mode_state":"off"})), None);
+        for reason in ["sdk_opt_in_required", "pending", "network_error", "unknown"] {
+            let reply = json!({"fast_mode_state":"off", "fast_mode_disabled_reason":reason});
+            assert_eq!(fast_disabled(&reply), None, "{reason}");
+        }
+        assert_eq!(fast_disabled(&json!({"fast_mode_state":"on"})), None);
+    }
+
+    #[test]
+    fn fast_is_disabled_with_the_cause_the_cli_names() {
+        let reply =
+            |reason: &str| json!({"fast_mode_state":"off", "fast_mode_disabled_reason":reason});
+        for (reason, shown) in [
+            ("preference", "disabled by your organization"),
+            ("model_not_allowed", "disabled by your organization"),
+            ("free", "paid subscription"),
+            ("extra_usage_disabled", "extra usage"),
+            ("not_first_party", "this provider"),
+            ("disabled_by_env", "environment variable"),
+        ] {
+            let message = fast_disabled(&reply(reason)).expect("disabled");
+            assert!(message.contains(shown), "{reason}: {message}");
+        }
+    }
+
+    /// The status of the profile `config` after a probe that found the built-ins.
+    fn profile_status(config: Value) -> Value {
+        use super::super::{apply_profile_capabilities, parse_configured_agent_instances};
+        let settings = json!({"agentInstances":{"glm":{"driver":"claude", "config":config}}});
+        let instance = parse_configured_agent_instances(&settings).remove(0);
+        let mut status = json!({"capabilities":{}});
+        crate::native_supervisor::detection::capabilities::apply_status_overlay(
+            &mut status,
+            ProviderStatusOverlay {
+                capabilities: claude_base_capabilities(None),
+                ..ProviderStatusOverlay::default()
+            },
+        );
+        apply_profile_capabilities(&mut status, &instance);
+        status["capabilities"].take()
+    }
+
+    fn ids(models: &Value) -> Vec<&str> {
+        models
+            .as_array()
+            .expect("models")
+            .iter()
+            .filter_map(|model| model["id"].as_str())
+            .collect()
+    }
+
+    #[test]
+    fn profile_models_are_appended_once_with_their_labels() {
+        let base = profile_status(json!({"configDir":"~/p"}));
+        let caps = profile_status(json!({"configDir":"~/p", "models":[
+            {"id":"glm-5.2", "label":"GLM 5.2"},
+            {"id":"glm-4.5-air"},
+            {"id":"claude-sonnet-5", "label":"Sonnet (custom)"},
+            {"id":"glm-5.2", "label":"GLM duplicate"},
+        ]}));
+        let mut expected = ids(&base["models"]);
+        expected.extend(["glm-5.2", "glm-4.5-air"]);
+        assert_eq!(ids(&caps["models"]), expected);
+        let label = |id: &str| {
+            let models = caps["models"].as_array().expect("models");
+            models
+                .iter()
+                .find(|model| model["id"] == id)
+                .expect("model")["label"]
+                .clone()
+        };
+        assert_eq!(label("glm-5.2"), "GLM 5.2");
+        assert_eq!(label("glm-4.5-air"), "glm-4.5-air");
+        assert_eq!(label("claude-sonnet-5"), "Sonnet (custom)");
+        assert_eq!(caps["modelEfforts"], base["modelEfforts"]);
+        assert_eq!(caps["modelContextSizes"], base["modelContextSizes"]);
+    }
+
+    #[test]
+    fn a_profile_effort_list_narrows_the_levels_and_moves_the_default() {
+        let caps = profile_status(json!({"configDir":"~/p", "efforts":["high","max"]}));
+        assert_eq!(caps["efforts"], json!(["high", "max"]));
+        assert_eq!(caps["defaultEffort"], "high");
+        assert_eq!(caps["workflowModels"], json!([]));
+        assert_eq!(
+            caps["modelEfforts"]["claude-opus-5"],
+            json!(["high", "max"])
+        );
+
+        let base = profile_status(json!({"configDir":"~/p"}));
+        let caps = profile_status(json!({"configDir":"~/p", "efforts":["max","ultracode"]}));
+        assert_eq!(caps["efforts"], json!(["max"]));
+        assert_eq!(caps["defaultEffort"], "max");
+        assert_eq!(caps["workflowModels"], base["workflowModels"]);
+
+        // A list with no known level keeps the built-in ones.
+        let caps = profile_status(json!({"configDir":"~/p", "efforts":["bogus","nope"]}));
+        assert_eq!(caps["efforts"], base["efforts"]);
+        assert_eq!(caps["defaultEffort"], base["defaultEffort"]);
+    }
+
+    #[test]
+    fn a_profile_sets_its_default_and_per_model_efforts() {
+        let caps = profile_status(json!({"configDir":"~/p",
+            "models":[{"id":"k3[1m]", "label":"Kimi K3"}],
+            "efforts":["low","high","max","ultracode"], "defaultEffort":"max",
+            "modelEfforts":{"k3[1m]":["low","high","max","ultracode"]}}));
+        assert_eq!(caps["defaultEffort"], "max");
+        assert_eq!(
+            caps["modelEfforts"]["k3[1m]"],
+            json!(["low", "high", "max"])
+        );
+        assert_eq!(caps["modelContextSizes"]["k3[1m]"], json!(["400k", "1m"]));
+        let workflow = caps["workflowModels"].as_array().expect("workflow models");
+        assert!(workflow.contains(&json!("k3[1m]")));
+        assert!(workflow.contains(&json!("claude-opus-5")));
+
+        let caps = profile_status(json!({"configDir":"~/p",
+            "modelEfforts":{"claude-opus-5":["low","high"]}}));
+        let workflow = caps["workflowModels"].as_array().expect("workflow models");
+        assert!(!workflow.contains(&json!("claude-opus-5")));
+        assert!(workflow.contains(&json!("claude-fable-5-1")));
     }
 }

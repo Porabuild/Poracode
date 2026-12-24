@@ -2104,3 +2104,21 @@ fn only_an_agent_held_to_reading_offers_a_read_only_workspace() {
         );
     }
 }
+
+#[test]
+fn a_probed_profile_offers_the_models_its_settings_add() {
+    let settings = json!({"agentInstances":{"glm":{"driver":"claude", "label":"GLM",
+        "config":{"configDir":"~/p", "models":[{"id":"glm-5.2", "label":"GLM 5.2"}]}}}});
+    let instance =
+        crate::native_supervisor::detection::providers::parse_configured_agent_instances(&settings)
+            .remove(0);
+    let mut status = json!({"capabilities":{}});
+    apply_probe_overlay(
+        &mut status,
+        ProviderStatusOverlay::default(),
+        Some(&instance),
+    );
+    assert_eq!(status["kind"], json!(instance.kind));
+    let models = status["capabilities"]["models"].as_array().unwrap();
+    assert!(models.contains(&json!({"id":"glm-5.2", "label":"GLM 5.2"})));
+}

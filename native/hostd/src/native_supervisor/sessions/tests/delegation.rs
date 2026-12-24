@@ -143,6 +143,26 @@ fn a_saved_key_never_reaches_a_child_in_its_settings() {
 }
 
 #[test]
+fn a_child_reads_training_consent_from_the_current_settings() {
+    let h = Harness::new(Vec::new());
+    let consent = |allowed: bool| {
+        h.db.update_shared_settings(
+            &json!({"agentSettings":{"muse":{"allowModelTraining":allowed}}}),
+            None,
+            &h.events,
+        )
+        .expect("settings");
+    };
+    consent(true);
+    let location = json!({"kind":"posix","path":"/tmp"});
+    let launch = child(&h, &parent("codex", full_codex(), location), "muse").expect("child");
+    let live = launch.config.live_agent_settings.expect("live settings");
+    assert_eq!(live()["allowModelTraining"], true);
+    consent(false);
+    assert_eq!(live()["allowModelTraining"], false);
+}
+
+#[test]
 fn a_childs_request_waits_in_the_parent_and_never_reaches_the_parents_agent() {
     let h = Harness::new(Vec::new());
     h.service

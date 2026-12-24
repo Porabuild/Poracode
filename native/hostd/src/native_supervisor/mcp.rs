@@ -5,7 +5,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
-use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -29,6 +28,7 @@ const MAX_CONFIG_BYTES: usize = 4 * 1024 * 1024;
 mod apps;
 pub(super) mod client;
 mod discovery;
+pub(super) mod native_setup;
 mod oauth_flow;
 mod oauth_relay;
 mod oauth_store;
@@ -214,35 +214,6 @@ struct ActiveAuthOp {
     flow_id: Option<String>,
 }
 
-struct NativeMcpSetupSpec {
-    agent_kind: &'static str,
-    rel_config_path: &'static [&'static str],
-    container_key: &'static str,
-}
-
-const NATIVE_MCP_SETUP_SPECS: &[NativeMcpSetupSpec] = &[
-    NativeMcpSetupSpec {
-        agent_kind: "claude",
-        rel_config_path: &[".claude.json"],
-        container_key: "mcpServers",
-    },
-    NativeMcpSetupSpec {
-        agent_kind: "gemini",
-        rel_config_path: &[".gemini", "settings.json"],
-        container_key: "mcpServers",
-    },
-    NativeMcpSetupSpec {
-        agent_kind: "cursor",
-        rel_config_path: &[".cursor", "mcp.json"],
-        container_key: "mcpServers",
-    },
-    NativeMcpSetupSpec {
-        agent_kind: "opencode",
-        rel_config_path: &[".config", "opencode", "opencode.json"],
-        container_key: "mcp",
-    },
-];
-
 pub struct McpService {
     base_dir: PathBuf,
     secrets: Arc<SecretKeyring>,
@@ -260,6 +231,7 @@ pub struct McpService {
     app_sessions: Arc<Mutex<McpAppSessionStore>>,
     app_routes: Arc<apps::McpAppRoutes>,
     shutdown: Arc<AtomicBool>,
+    native_setup_lock: Mutex<()>,
 }
 
 impl McpService {
@@ -297,6 +269,7 @@ impl McpService {
             auth_completed: Mutex::new(HashMap::new()),
             app_sessions,
             shutdown: Arc::new(AtomicBool::new(false)),
+            native_setup_lock: Mutex::default(),
         }
     }
 
@@ -1510,211 +1483,6 @@ impl McpService {
         self.app_sessions
             .lock()
             .map_err(|_| "MCP App session lock poisoned".to_owned())
-    }
-
-    // ── Native MCP Setup ───────────────────────────────────────────────
-
-    fn get_native_mcp_setup(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let Some(spec) = NATIVE_MCP_SETUP_SPECS
-            .iter()
-            .find(|s| s.agent_kind == agent_kind)
-        else {
-            return Ok(json!({
-                "supported": false,
-                "candidates": [],
-                "installedNames": [],
-                "modifiedNames": [],
-            }));
-        };
-        let Some(home) = user_home_dir() else {
-            return Ok(json!({
-                "supported": false,
-                "candidates": [],
-                "installedNames": [],
-                "modifiedNames": [],
-            }));
-        };
-        let mut config_path = home;
-        for seg in spec.rel_config_path {
-            config_path.push(seg);
-        }
-
-        let ownership_path = self
-            .base_dir
-            .join(format!("native-mcp-owned-{agent_kind}.json"));
-        let owned: Vec<String> = fs::read_to_string(&ownership_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-            .unwrap_or_default();
-
-        let existing_entries: Map<String, Value> = match fs::read_to_string(&config_path) {
-            Ok(raw) => match serde_json::from_str::<Value>(&raw) {
-                Ok(v) => v[spec.container_key]
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-                Err(_) => {
-                    return Ok(json!({
-                        "supported": true,
-                        "configPath": config_path.to_string_lossy(),
-                        "issue": "invalid-config",
-                        "candidates": [],
-                        "installedNames": [],
-                        "modifiedNames": [],
-                    }));
-                }
-            },
-            Err(_) => Map::new(),
-        };
-
-        let servers = self.read_saved_mcp_servers();
-        let revision_input = format!(
-            "{}:{}",
-            serde_json::to_string(&existing_entries).unwrap_or_default(),
-            serde_json::to_string(&servers).unwrap_or_default()
-        );
-        let revision = sha256_hex(revision_input.as_bytes());
-        let candidates: Vec<Value> = servers
-            .iter()
-            .filter_map(|srv| {
-                let id = srv["id"].as_str()?;
-                let name = srv["name"].as_str()?;
-                let enabled = srv["enabled"].as_bool().unwrap_or(true);
-                let target = match srv["transport"]["type"].as_str() {
-                    Some("stdio") => srv["transport"]["command"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_owned(),
-                    _ => srv["transport"]["url"].as_str().unwrap_or("").to_owned(),
-                };
-                let is_owned = owned.iter().any(|o| o == name);
-                let conflict = existing_entries.contains_key(name) && !is_owned;
-                Some(json!({
-                    "id": id,
-                    "name": name,
-                    "target": target,
-                    "eligible": enabled && name != "__proto__",
-                    "conflict": conflict,
-                    "installed": is_owned,
-                }))
-            })
-            .collect();
-        let installed_names: Vec<String> = owned
-            .into_iter()
-            .filter(|name| existing_entries.contains_key(name))
-            .collect();
-
-        Ok(json!({
-            "supported": true,
-            "configPath": config_path.to_string_lossy(),
-            "revision": revision,
-            "candidates": candidates,
-            "installedNames": installed_names,
-            "modifiedNames": [],
-        }))
-    }
-
-    fn apply_native_mcp_setup(&self, params: &Value) -> Result<Value, String> {
-        let agent_kind = params["agentKind"]
-            .as_str()
-            .ok_or_else(|| "agentKind is required".to_owned())?;
-        let revision = params["revision"]
-            .as_str()
-            .ok_or_else(|| "revision is required".to_owned())?;
-        let current = self.get_native_mcp_setup(params)?;
-        if current["supported"].as_bool() != Some(true) {
-            return Err("Native MCP setup is unavailable".to_owned());
-        }
-        if current["revision"].as_str() != Some(revision) {
-            return Err(
-                "Native MCP setup changed or is unavailable; refresh before retrying".to_owned(),
-            );
-        }
-        let spec = NATIVE_MCP_SETUP_SPECS
-            .iter()
-            .find(|s| s.agent_kind == agent_kind)
-            .ok_or_else(|| "Native MCP setup is unavailable".to_owned())?;
-        let config_path = PathBuf::from(
-            current["configPath"]
-                .as_str()
-                .ok_or_else(|| "Missing configPath".to_owned())?,
-        );
-        let unreadable = || {
-            format!(
-                "{} could not be read, so it was not changed.",
-                config_path.display()
-            )
-        };
-        let mut root_doc: Value = match fs::read_to_string(&config_path) {
-            Ok(text) if text.trim().is_empty() => json!({}),
-            Ok(text) => serde_json::from_str(&text).map_err(|_| unreadable())?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
-            Err(_) => return Err(unreadable()),
-        };
-        if !root_doc.is_object() {
-            return Err(unreadable());
-        }
-        let servers = self.read_saved_mcp_servers();
-        let install_ids: Vec<&str> = params["installIds"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-            .unwrap_or_default();
-        let remove_names: Vec<&str> = params["removeNames"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-            .unwrap_or_default();
-
-        let ownership_path = self
-            .base_dir
-            .join(format!("native-mcp-owned-{agent_kind}.json"));
-        let mut owned: Vec<String> = fs::read_to_string(&ownership_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-            .unwrap_or_default();
-
-        if let Some(root_obj) = root_doc.as_object_mut() {
-            let entries = root_obj
-                .entry(spec.container_key)
-                .or_insert_with(|| Value::Object(Map::new()));
-            if let Some(map) = entries.as_object_mut() {
-                for id in install_ids {
-                    if let Some(srv) = servers.iter().find(|s| s["id"].as_str() == Some(id))
-                        && let Some(name) = srv["name"].as_str()
-                    {
-                        let mut transport = srv["transport"].clone();
-                        self.open_transport_secrets(&mut transport)?;
-                        map.insert(name.to_owned(), transport);
-                        if !owned.iter().any(|o| o == name) {
-                            owned.push(name.to_owned());
-                        }
-                    }
-                }
-                for name in remove_names {
-                    map.remove(name);
-                    owned.retain(|o| o != name);
-                }
-            }
-        }
-        if let Some(parent) = config_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let encoded = serde_json::to_string_pretty(&root_doc).map_err(|e| e.to_string())?;
-        fs::write(&config_path, encoded)
-            .map_err(|e| format!("Failed writing native MCP config: {e}"))?;
-        if let Some(parent) = ownership_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let owned_json = serde_json::to_string(&owned).map_err(|e| e.to_string())?;
-        fs::write(&ownership_path, owned_json).map_err(|e| e.to_string())?;
-
-        self.events.publish(json!({
-            "type": "native-mcp-setup-changed",
-            "agentKind": agent_kind,
-        }));
-        self.get_native_mcp_setup(params)
     }
 
     pub fn with_settings(

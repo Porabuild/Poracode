@@ -1368,6 +1368,10 @@ impl DetectionUsageService {
         HANDLED_METHODS.contains(&method)
     }
 
+    pub(super) fn disable_usage_collection(&self) {
+        self.usage.disable_collection();
+    }
+
     pub fn with_settings(
         mut self,
         settings: Arc<crate::settings_authority::SettingsAuthority>,
@@ -1901,6 +1905,11 @@ impl DetectionUsageService {
             registry_url: &self.acp_registry_url,
             search_path_override: self.search_path_override.as_deref(),
             skip_warm_probe: self.acp_skip_warm_probe,
+            launch_guard: if Self::is_mock_agents_mode() {
+                super::launch_guard::LaunchGuard::REFUSE
+            } else {
+                super::launch_guard::LaunchGuard::default()
+            },
             close_sessions: self
                 .session_closer
                 .as_deref()
@@ -2245,7 +2254,8 @@ impl DetectionUsageService {
         kinds: &BTreeSet<String>,
         wsl_distro: Option<&str>,
     ) -> Vec<Value> {
-        let Some(distro) = wsl_distro else {
+        // Mock agents are never probed, and this probe runs the installed CLI.
+        let Some(distro) = wsl_distro.filter(|_| !Self::is_mock_agents_mode()) else {
             return Vec::new();
         };
         let specs: Vec<&AgentDetectionSpec> = AGENT_DETECTION_SPECS
@@ -3811,6 +3821,9 @@ fn apply_probe_overlay(
 ) {
     apply_status_overlay(status, overlay);
     apply_terminal_login_env(status);
+    if let Some(inst) = instance {
+        super::detection::providers::apply_profile_capabilities(status, inst);
+    }
     if let Some(inst) = instance
         && let Some(status_obj) = status.as_object_mut()
     {

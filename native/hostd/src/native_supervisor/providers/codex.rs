@@ -495,8 +495,12 @@ pub(super) fn codex_item_payload(kind: &str, source: &Value, completed: bool) ->
             };
             let mut payload =
                 json!({"path":path.unwrap_or_default(), "changeKind":kind, "status":status});
-            if let Some(changes) = source.get("changes").filter(|v| v.is_array()) {
-                payload[if completed { "result" } else { "args" }] = changes.clone();
+            if let Some(changes) = changes {
+                if let Some(summary) = codex_diff_summary(changes) {
+                    payload["diffSummary"] = summary;
+                }
+                // The diff view reads the changes from an object.
+                payload[if completed { "result" } else { "args" }] = json!({"changes": changes});
             }
             payload
         }
@@ -608,6 +612,9 @@ pub(super) fn codex_typed_item(
     if let Some((id, _, _)) = mapper.codex_typed_items.get(provider_id) {
         return id.clone();
     }
+    if let Some(row) = mapper.codex_items.stopped_row(provider_id) {
+        return row.clone();
+    }
     let id = format!("codex-item-{}", Uuid::new_v4());
     sink.on_runtime_event(json!({
         "type":"item.started", "threadId":mapper.thread_id, "itemId":id,
@@ -627,7 +634,8 @@ pub(super) fn codex_typed_delta(
     stream: &str,
     delta: &str,
 ) {
-    if delta.is_empty() {
+    // Late output must not reopen a command that a failed turn closed.
+    if delta.is_empty() || mapper.codex_items.stopped_row(provider_id).is_some() {
         return;
     }
     let id = codex_typed_item(mapper, sink, provider_id, kind, &Value::Null);
@@ -647,14 +655,17 @@ pub(super) fn codex_typed_complete(
     kind: &'static str,
     source: &Value,
 ) {
+    if let Some(row) = mapper.codex_items.finish(provider_id) {
+        finish_stopped_command(&mapper.thread_id, sink, &row, source);
+        return;
+    }
     codex_typed_item(mapper, sink, provider_id, kind, source);
     if let Some((id, _, seen)) = mapper.codex_typed_items.remove(provider_id) {
         let fallback = match kind {
             "assistant_message" => codex_message_text(source).map(|text| ("assistant_text", text)),
-            "command_execution" => source["aggregatedOutput"]
-                .as_str()
-                .or_else(|| source["formattedOutput"].as_str())
-                .map(|text| ("command_output", text)),
+            "command_execution" => {
+                codex_command_output(source).map(|text| ("command_output", text))
+            }
             _ => None,
         };
         if !seen
@@ -1746,6 +1757,8 @@ pub(super) fn open_codex_session(
                 }
             }
             requests.cancel_all();
+            sub_agents.end_session(worker_sink.as_ref());
+            mapper.end_codex_session(worker_sink.as_ref());
             emit_session_exited_once(
                 &worker_exited,
                 worker_sink.as_ref(),

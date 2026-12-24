@@ -19,6 +19,11 @@ pub(super) struct CodexItemState {
     pub(super) reply_pending: bool,
     /// The latest turn and the commands it ran.
     commands: (String, HashSet<String>),
+    /// Commands whose rows outlived a turn.
+    background: HashSet<String>,
+    /// Commands a failed turn closed, by item id, with the row that their own
+    /// completion still updates.
+    stopped: HashMap<String, String>,
 }
 
 impl CodexItemState {
@@ -35,6 +40,97 @@ impl CodexItemState {
         }
         std::mem::take(&mut self.commands.1)
     }
+
+    /// The row of a command that a failed turn closed.
+    pub(super) fn stopped_row(&self, item_id: &str) -> Option<&String> {
+        self.stopped.get(item_id)
+    }
+
+    /// Forgets a finished item, returning the row of a command closed earlier.
+    pub(super) fn finish(&mut self, item_id: &str) -> Option<String> {
+        self.background.remove(item_id);
+        self.stopped.remove(item_id)
+    }
+}
+
+impl CanonicalTurnMapper {
+    /// Settles the typed rows a turn left open. A command can keep running after
+    /// its turn, so it keeps its row: it stays open through a clean turn, and
+    /// one a failed turn stops shows the failure until its completion arrives.
+    pub(super) fn settle_codex_items(&mut self, sink: &dyn ProviderEventSink, failed: bool) {
+        let state = &mut self.codex_items;
+        let thread_id = &self.thread_id;
+        let status = if failed { "error" } else { "success" };
+        self.codex_typed_items.retain(|item_id, (row, kind, _)| {
+            if *kind == "command_execution" {
+                if !failed || state.background.contains(item_id) {
+                    state.background.insert(item_id.clone());
+                    return true;
+                }
+                state.stopped.insert(item_id.clone(), row.clone());
+            }
+            sink.on_runtime_event(json!({"type":"item.completed", "threadId":thread_id,
+                    "itemId":row, "payload":{"status":status}}));
+            false
+        });
+    }
+
+    /// Closes what is still open when the session ends: nothing reports on a
+    /// background command after that.
+    pub(super) fn end_codex_session(&mut self, sink: &dyn ProviderEventSink) {
+        self.codex_items.background.clear();
+        self.close_open_items(sink, true);
+        self.codex_items.stopped.clear();
+    }
+}
+
+/// Reports how a command that a failed turn closed actually ended. Its late
+/// output was not shown, so the whole output replaces what was streamed.
+pub(super) fn finish_stopped_command(
+    thread_id: &str,
+    sink: &dyn ProviderEventSink,
+    row: &str,
+    source: &Value,
+) {
+    if let Some(output) = codex_command_output(source).filter(|output| !output.is_empty()) {
+        sink.on_runtime_event(json!({"type":"content.delta", "threadId":thread_id,
+            "itemId":row, "stream":"command_output", "delta":output, "replace":true}));
+    }
+    sink.on_runtime_event(
+        json!({"type":"item.completed", "threadId":thread_id, "itemId":row,
+        "payload":codex_item_payload("command_execution", source, true)}),
+    );
+}
+
+/// The whole output a finished command reports.
+pub(super) fn codex_command_output(source: &Value) -> Option<&str> {
+    source["aggregatedOutput"]
+        .as_str()
+        .or_else(|| source["formattedOutput"].as_str())
+}
+
+/// The added and removed lines of a file change. An added file reports its
+/// content instead of a patch, so each of its lines counts as added.
+pub(super) fn codex_diff_summary(changes: &[Value]) -> Option<Value> {
+    let (mut added, mut removed, mut counted) = (0_usize, 0_usize, false);
+    for change in changes {
+        let Some(diff) = change["diff"].as_str().filter(|diff| !diff.is_empty()) else {
+            continue;
+        };
+        counted = true;
+        if change["kind"]["type"] == "add" {
+            added += diff.split_terminator('\n').count();
+            continue;
+        }
+        for line in diff.lines() {
+            if line.starts_with("+++") || line.starts_with("---") {
+                continue;
+            }
+            added += usize::from(line.starts_with('+'));
+            removed += usize::from(line.starts_with('-'));
+        }
+    }
+    counted.then(|| json!({"added":added, "removed":removed}))
 }
 
 /// The questions on an agent message as the shared reply form, with the text to

@@ -1,6 +1,7 @@
 //! Turns and requests that another thread or app controls.
 
 use super::*;
+use crate::native_supervisor::request_forms::build_app_thread_reply;
 
 impl ThreadSessionService {
     // -----------------------------------------------------------------------
@@ -504,69 +505,4 @@ impl ThreadSessionService {
         }
         Ok(())
     }
-}
-
-pub(super) fn build_app_thread_reply(
-    request_payload: &Value,
-    reply: &Value,
-) -> Result<Value, String> {
-    let kind = req_str(reply, "kind")?;
-    let details = request_payload.get("details");
-    let is_form = details.and_then(|d| d.get("mode")).and_then(Value::as_str) == Some("form");
-    if is_form {
-        return match kind {
-            "dismiss" => Ok(json!({ "action": "decline" })),
-            "form" => {
-                let values = reply
-                    .get("values")
-                    .filter(|v| v.is_object())
-                    .cloned()
-                    .ok_or_else(|| "values must be an object".to_owned())?;
-                Ok(json!({
-                    "action": "accept",
-                    "content": values,
-                }))
-            }
-            _ => Err("This request requires a structured form reply.".to_owned()),
-        };
-    }
-
-    let is_questions = details
-        .and_then(|d| d.get("questions"))
-        .and_then(Value::as_array)
-        .is_some();
-    if is_questions {
-        return match kind {
-            "dismiss" => Ok(json!({ "action": "cancel" })),
-            "questions" => {
-                let answers = reply
-                    .get("answers")
-                    .filter(|v| v.is_object())
-                    .cloned()
-                    .ok_or_else(|| "answers must be an object".to_owned())?;
-                Ok(json!({ "answers": answers }))
-            }
-            _ => Err("This request requires answers by question ID.".to_owned()),
-        };
-    }
-
-    if kind != "options" {
-        return Err("Choose an option from the pending request.".to_owned());
-    }
-    let option_ids = reply
-        .get("optionIds")
-        .and_then(Value::as_array)
-        .filter(|arr| !arr.is_empty())
-        .ok_or_else(|| "optionIds must be a non-empty array".to_owned())?;
-    let first = option_ids
-        .first()
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "optionIds entries must be non-empty strings".to_owned())?;
-    let mut out = Map::new();
-    out.insert("optionId".to_owned(), json!(first));
-    if option_ids.len() > 1 {
-        out.insert("optionIds".to_owned(), Value::Array(option_ids.clone()));
-    }
-    Ok(Value::Object(out))
 }

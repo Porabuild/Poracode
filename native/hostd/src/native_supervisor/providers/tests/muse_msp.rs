@@ -33,7 +33,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   if (method === 'initialize') {
     io.reply({ serverInfo: { name: 'muse', version: '1' }, schema: { version: 1 } });
   } else if (method === 'model/list') io.reply({ models: [], providerId: '' });
-  else if (method === 'session/start') io.reply({ session: { sessionId: 's1' } });
+  else if (method === 'session/start' || method === 'session/resume')
+    io.reply({ session: { sessionId: 's1' } });
   else if (method !== undefined && id !== undefined) io.reply({});
 });
 const beginTurn = (io, turnId = 'turn-1') => {
@@ -474,14 +475,16 @@ fn contributor_mode_follows_the_consent_setting() {
     let (mode, start) = launched(&opted_in);
     assert_eq!(mode, "1");
     assert!(start.contains("muse-spark-1.3-contributor"), "{start}");
+    // A model without a contributor variant needs a Standard process.
     opted_in
         .session
         .start_turn("one", "hi", Some(&json!({"model":"muse-ember-1.0"})))
         .expect("enqueue");
-    assert_eq!(opted_in.events.turn_ended("one"), "failed");
+    assert_eq!(opted_in.events.turn_ended("one"), "completed");
+    assert_eq!(opted_in.process_modes(), ["1", "0"]);
     assert_eq!(
-        opted_in.events.of_type("error")["message"],
-        "Muse contributor mode changed for this model. Restart the thread to apply it."
+        opted_in.params("session/resume")["modelId"],
+        "muse-ember-1.0"
     );
 
     let declined = muse_host(TURNS, |config| {
@@ -493,6 +496,242 @@ fn contributor_mode_follows_the_consent_setting() {
     let (mode, start) = launched(&declined);
     assert_eq!(mode, "0");
     assert!(!start.contains("-contributor"), "{start}");
+}
+
+/// Records the contributor mode of the process that receives each turn or goal
+/// control. `HOLD` keeps a turn open until `.done` appears; a `.done` file also
+/// makes an idle process start a turn of its own.
+const CONSENT: &str = r#"
+const record = (kind) =>
+  fs.appendFileSync(trace, JSON.stringify({ [kind]: process.env.MUSE_CONTRIBUTOR_MODE }) + '\n');
+const when = (run) => {
+  const poll = setInterval(() => {
+    if (!fs.existsSync(__filename + '.done')) return;
+    clearInterval(poll);
+    run();
+  }, 20);
+};
+function handle({ method, params }, io) {
+  if (method === 'goal/resume') {
+    record('goal');
+    io.reply({});
+    return true;
+  }
+  if (method !== 'turn/start') return false;
+  record('turn');
+  beginTurn(io);
+  const text = JSON.stringify(params);
+  if (text.includes('HOLD')) when(() => completeTurn(io));
+  else completeTurn(io);
+  if (text.includes('SELF'))
+    when(() => {
+      io.notify('turn/started', { turnId: 'self-1' });
+      completeTurn(io, 'self-1');
+    });
+  return true;
+}
+"#;
+
+/// The host's consent setting, as the running session reads it.
+#[derive(Clone, Default)]
+struct Consent {
+    off: Arc<AtomicBool>,
+    /// How often the session's worker has read the setting.
+    worker_reads: Arc<AtomicUsize>,
+    /// Whether one of those reads was off.
+    seen_off: Arc<AtomicBool>,
+    /// Off for the worker only: it changed after the turn was queued.
+    worker_only: bool,
+}
+
+impl Consent {
+    fn configure(&self, config: &mut ProviderSessionConfig) {
+        let consent = self.clone();
+        config.model = Some("muse-spark-1.3-contributor".to_owned());
+        config.extra = json!({"agentSettings":{"allowModelTraining":true}});
+        config.live_agent_settings = Some(Arc::new(move || {
+            let worker = thread::current()
+                .name()
+                .is_some_and(|name| name.starts_with("provider-muse-"));
+            let off = consent.off.load(Ordering::Acquire) && (worker || !consent.worker_only);
+            if worker {
+                consent.worker_reads.fetch_add(1, Ordering::AcqRel);
+                if off {
+                    consent.seen_off.store(true, Ordering::Release);
+                }
+            }
+            json!({"allowModelTraining": !off})
+        }));
+    }
+
+    fn set(&self, allowed: bool) {
+        self.off.store(!allowed, Ordering::Release);
+    }
+
+    /// The worker reads once before a turn and once after it, so two reads
+    /// after one turn mean it is idle again.
+    fn wait_idle_after_one_turn(&self) {
+        wait_until("an idle worker", || {
+            self.worker_reads.load(Ordering::Acquire) >= 2
+        });
+    }
+
+    fn wait_seen_off(&self) {
+        wait_until("the worker to see the opt-out", || {
+            self.seen_off.load(Ordering::Acquire)
+        });
+    }
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !done() {
+        assert!(Instant::now() < deadline, "no {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+impl MuseHost {
+    /// The mode each `muse serve` was started in.
+    fn process_modes(&self) -> Vec<String> {
+        self.recorded("env")
+    }
+
+    fn recorded(&self, kind: &str) -> Vec<String> {
+        self.received()
+            .iter()
+            .filter_map(|line| line[kind].as_str().map(str::to_owned))
+            .collect()
+    }
+}
+
+fn consent_host(consent: &Consent) -> MuseHost {
+    muse_host(CONSENT, |config| consent.configure(config))
+}
+
+#[test]
+fn a_turn_after_opting_out_never_reaches_the_contributor_process() {
+    let consent = Consent::default();
+    let muse = consent_host(&consent);
+    muse.start("one", "hello");
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+
+    consent.set(false);
+    muse.start("two", "again");
+    assert_eq!(muse.events.turn_ended("two"), "completed");
+
+    assert_eq!(muse.recorded("turn"), ["1", "0"]);
+    assert_eq!(muse.process_modes(), ["1", "0"]);
+    let resume = muse.params("session/resume");
+    assert_eq!(resume["sessionId"], "s1");
+    assert_eq!(resume["modelId"], "muse-spark-1.3");
+    assert!(
+        muse.events
+            .all()
+            .iter()
+            .all(|event| event["type"] != "session.exited")
+    );
+}
+
+#[test]
+fn a_steer_after_opting_out_waits_for_the_next_turn() {
+    let consent = Consent::default();
+    let muse = consent_host(&consent);
+    muse.start("one", "HOLD");
+    muse.wait_received("turn/start", |line| line["method"] == "turn/start");
+    consent.set(false);
+    assert!(muse.session.needs_relaunch(&json!({})));
+    muse.session
+        .steer_turn("one", "more", Some(&json!({})))
+        .expect_err("a steer is new input to the contributor process");
+    assert!(
+        muse.received()
+            .iter()
+            .all(|line| line["method"] != "turn/steer")
+    );
+    muse.finish_child();
+    muse.events.turn_ended("one");
+}
+
+#[test]
+fn opting_out_during_a_turn_stops_the_contributor_process_after_it() {
+    let consent = Consent::default();
+    let muse = consent_host(&consent);
+    muse.start("one", "HOLD");
+    muse.wait_received("turn/start", |line| line["method"] == "turn/start");
+    consent.set(false);
+    muse.finish_child();
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    consent.wait_seen_off();
+
+    // Opted in again: only a stopped process needs replacing.
+    consent.set(true);
+    wait_until("a stopped process", || {
+        muse.session.needs_relaunch(&json!({}))
+    });
+    muse.start("two", "again");
+    assert_eq!(muse.events.turn_ended("two"), "completed");
+    assert_eq!(muse.process_modes(), ["1", "1"]);
+    assert!(
+        muse.events
+            .all()
+            .iter()
+            .all(|event| event["type"] != "session.exited")
+    );
+}
+
+#[test]
+fn a_turn_the_contributor_process_starts_after_opting_out_stops_it() {
+    let consent = Consent::default();
+    let muse = consent_host(&consent);
+    muse.start("one", "SELF");
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    consent.wait_idle_after_one_turn();
+    consent.set(false);
+    muse.finish_child();
+    consent.wait_seen_off();
+
+    muse.start("two", "again");
+    assert_eq!(muse.events.turn_ended("two"), "completed");
+    assert_eq!(muse.recorded("turn"), ["1", "0"]);
+    assert!(
+        muse.events
+            .all()
+            .iter()
+            .all(|event| event["turnId"] != "self-1")
+    );
+}
+
+#[test]
+fn a_turn_queued_as_consent_goes_off_is_refused() {
+    let consent = Consent {
+        worker_only: true,
+        ..Consent::default()
+    };
+    consent.set(false);
+    let muse = consent_host(&consent);
+    muse.start("one", "hello");
+    assert_eq!(muse.events.turn_ended("one"), "failed");
+    let error = muse.events.of_type("error");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("training was turned off")),
+        "{error}"
+    );
+    assert!(muse.recorded("turn").is_empty());
+}
+
+#[test]
+fn a_goal_resumed_after_opting_out_runs_in_standard_mode() {
+    let consent = Consent::default();
+    let muse = consent_host(&consent);
+    consent.set(false);
+    muse.session
+        .control_goal("resume", None)
+        .expect("goal support")
+        .expect("resumed");
+    assert_eq!(muse.recorded("goal"), ["0"]);
 }
 
 #[test]

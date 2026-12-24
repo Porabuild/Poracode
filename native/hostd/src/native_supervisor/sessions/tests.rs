@@ -252,6 +252,29 @@ fn chat_sessions_get_their_own_agent_settings_for_this_machine() {
 }
 
 #[test]
+fn a_running_session_reads_training_consent_from_the_current_settings() {
+    let h = Harness::new(vec![]);
+    let consent = |allowed: bool| {
+        h.db.update_shared_settings(
+            &json!({"agentSettings":{"muse":{"allowModelTraining":allowed}}}),
+            None,
+            &h.events,
+        )
+        .expect("settings");
+    };
+    consent(true);
+    h.service
+        .dispatch("startThread", &gui_start_payload("thread", "muse", "hello"))
+        .expect("start");
+    let config = h.backend.opened_configs().remove(0);
+    let live = config.live_agent_settings.expect("live settings");
+    assert_eq!(live()["allowModelTraining"], true);
+    consent(false);
+    assert_eq!(live()["allowModelTraining"], false);
+    assert_eq!(config.extra["agentSettings"]["allowModelTraining"], true);
+}
+
+#[test]
 fn a_sessions_slash_commands_reach_the_thread_state() {
     let h = Harness::new(vec![]);
     h.service
@@ -4341,4 +4364,39 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     let ping = json!({"jsonrpc":"2.0","id":3,"method":"ping"});
     assert_eq!(post(Some(&session), ping).0, 404);
     assert_eq!(mcp.active_app_session_count(), 0);
+}
+
+#[test]
+fn another_thread_answers_a_nested_form() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    h.service
+        .dispatch("startThread", &gui_start_payload("t-ask", "mock-acp", "hi"))
+        .expect("start thread");
+    let handle = h.backend.latest_handle();
+    handle.sink.on_runtime_event(json!({
+        "type": "request.opened",
+        "requestId": "ask-1",
+        "requestType": "tool_user_input",
+        "payload": {"summary": "Which?", "details": {"userInputForm": {"questions": [
+            {"id": "q1", "question": "Which?", "options": [{"label": "Red"}]}
+        ]}}},
+    }));
+    let request = |input: Value| {
+        h.service
+            .dispatch("appThreadRequests", &json!({"version": 1, "input": input}))
+    };
+    let listed = request(json!({"action": "list", "threadId": "t-ask"})).expect("list");
+    let token = listed["requests"][0]["requestToken"].clone();
+    let reply = |answer: &str| {
+        request(
+            json!({"action": "reply", "threadId": "t-ask", "requestId": "ask-1",
+            "requestToken": token,
+            "reply": {"kind": "questions", "answers": {"q1": answer}}}),
+        )
+    };
+    reply("Green").expect_err("an option that was not offered");
+    reply("Red").expect("reply");
+    assert!(handle.calls().iter().any(|call| matches!(call,
+        RecordedCall::RespondServerRequest { request_id, response }
+            if request_id == "ask-1" && *response == json!({"answers": {"q1": "Red"}}))));
 }

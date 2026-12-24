@@ -920,13 +920,37 @@ pub(super) fn open_acp_session(
     }
     let execd = Arc::clone(execd);
     let manifest = manifest.cloned();
-    Ok(Arc::new(bypass_relaunch::BypassRelaunch::new(
+    let launched = |session| relaunch::Launched {
         session,
+        outdated: Arc::new(bypass_change),
+        withdrawn: Arc::new(AtomicBool::new(false)),
+    };
+    Ok(Arc::new(relaunch::Relaunching::new(
+        launched(session),
         config.clone(),
         Box::new(move |config| {
             open_acp_process(&execd, lane, manifest.as_ref(), config, Arc::clone(&sink))
+                .map(launched)
         }),
     )))
+}
+
+/// A permission level fixed by launch flags: the launch a turn asking for the
+/// other level needs.
+fn bypass_change(
+    launched: &ProviderSessionConfig,
+    turn: Option<&Value>,
+) -> Option<ProviderSessionConfig> {
+    let policy = turn?["approvalPolicy"]
+        .as_str()
+        .filter(|policy| !policy.is_empty())?;
+    let changed = acp_modes::is_full_bypass_policy(Some(policy))
+        != acp_modes::is_full_bypass_policy(launched.approval_mode.as_deref());
+    changed.then(|| {
+        let mut next = launched.clone();
+        next.approval_mode = Some(policy.to_owned());
+        next
+    })
 }
 
 /// The provider behind a session, without the profile it may run under.

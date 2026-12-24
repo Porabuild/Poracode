@@ -61,7 +61,9 @@ use poracode_hostd::local_image::LocalImages;
 use poracode_hostd::managed_upload::Uploads;
 use poracode_hostd::native_supervisor::NativeSupervisor;
 use poracode_hostd::native_supervisor::execd_client::{ExecdClient, ExecdClientConfig};
+use poracode_hostd::native_supervisor::launch_guard::LaunchGuard;
 use poracode_hostd::native_supervisor::sidecar_host::{SidecarHostConfig, SidecarManager};
+use poracode_hostd::native_supervisor::usage::collection_enabled_from_env;
 use poracode_hostd::ownership::{
     CustodyGuard, DataFence, DelegatedCustody, OwnerLease, ensure_host_root_manifest,
 };
@@ -2038,8 +2040,12 @@ fn build_native_supervisor(
         dispatcher.map(Arc::clone),
         Some(sidecar_cfg),
         Some(Arc::clone(settings)),
+        LaunchGuard::from_env(),
     ));
     supervisor.use_user_worktree_folder();
+    if !collection_enabled_from_env() {
+        supervisor.disable_usage_collection();
+    }
     supervisor.repair_user_hooks(root);
     supervisor
 }

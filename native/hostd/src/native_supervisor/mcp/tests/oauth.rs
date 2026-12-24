@@ -1,5 +1,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::fs;
+
 use super::*;
 
 type Request = (String, HashMap<String, String>, String);

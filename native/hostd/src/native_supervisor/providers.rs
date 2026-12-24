@@ -79,12 +79,12 @@ mod antigravity_acp_shape;
 mod antigravity_background;
 mod antigravity_child_rows;
 mod antigravity_dock;
+mod antigravity_native_mcp;
 mod antigravity_reader;
 mod antigravity_subagents;
 mod antigravity_task_reports;
 mod antigravity_transcript;
 mod antigravity_turn_hold;
-mod bypass_relaunch;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
 pub(crate) use codex_bundled_sidecars::{browser_skill_args, override_args, overrides_in};
@@ -147,13 +147,16 @@ mod devin_profile;
 mod devin_steering;
 mod devin_view;
 mod fx_account;
+mod fx_native_mcp;
 mod gemini_account;
 mod gemini_import;
 mod gemini_profile;
 mod grok_acp;
 mod grok_acp_shape;
+mod grok_native_mcp;
 pub(crate) mod grok_profile;
 mod kimi_account;
+mod kimi_native_mcp;
 mod kimi_trust;
 mod line_diff;
 mod mcp_config;
@@ -162,10 +165,12 @@ mod muse;
 mod muse_child_rows;
 mod muse_commands;
 mod muse_items;
+mod muse_native_mcp;
 mod muse_requests;
 mod muse_subagent_log;
 mod muse_subagent_monitor;
 mod muse_subagents;
+pub(crate) mod native_mcp_support;
 pub(crate) mod one_shot;
 mod opencode;
 mod opencode_account;
@@ -186,6 +191,7 @@ mod pipe_io;
 pub(crate) mod profile_launch;
 mod qwen_acp_shape;
 mod qwen_acp_tasks;
+mod relaunch;
 mod request_broker;
 mod sdk_runtime;
 mod session_follow;
@@ -206,8 +212,8 @@ use canonical_mapper::*;
 use claude_stream::*;
 pub(crate) use codex::*;
 use codex_items::{
-    CodexItemState, codex_advisory, codex_compaction, codex_image_preview, codex_reply_form,
-    complete_codex_turn,
+    CodexItemState, codex_advisory, codex_command_output, codex_compaction, codex_diff_summary,
+    codex_image_preview, codex_reply_form, complete_codex_turn, finish_stopped_command,
 };
 pub(crate) use codex_launch::*;
 use codex_requests::CodexRequests;
@@ -471,6 +477,10 @@ pub fn default_class1_acp_manifests() -> Vec<AcpProviderManifest> {
 // Public ProviderExecutor contract
 // ---------------------------------------------------------------------------
 
+/// `agentSettings.<provider>` as the host holds them now. A process that fixed
+/// a choice at launch asks again before it takes another turn.
+pub(crate) type LiveAgentSettings = Arc<dyn Fn() -> Value + Send + Sync>;
+
 /// Configuration for opening a structured provider session via [`ProviderExecutor`].
 #[derive(Clone)]
 pub struct ProviderSessionConfig {
@@ -512,6 +522,8 @@ pub struct ProviderSessionConfig {
     /// MCP servers forwarded to ACP sessions when supported.
     pub mcp_servers: Vec<McpServer>,
     pub(crate) user_mcp_servers: Vec<UserMcpServer>,
+    /// `None` without host settings: `extra["agentSettings"]` then stands.
+    pub(crate) live_agent_settings: Option<LiveAgentSettings>,
     /// Additional provider-neutral launch metadata forwarded from the session config.
     pub extra: Value,
     /// Client name advertised during protocol handshakes.
@@ -549,6 +561,7 @@ impl ProviderSessionConfig {
             reasoning_effort: None,
             mcp_servers: Vec::new(),
             user_mcp_servers: Vec::new(),
+            live_agent_settings: None,
             extra: Value::Null,
             client_name: "poracode".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -805,6 +818,7 @@ pub struct ProviderExecutor {
     one_shots: Mutex<Vec<(String, Weak<AtomicBool>)>>,
     /// The editor's diagnostics, for the agents that ask the host for them.
     diagnostics: Option<super::lsp::diagnostics::Source>,
+    launch_guard: super::launch_guard::LaunchGuard,
     disposed: AtomicBool,
 }
 
@@ -822,8 +836,20 @@ impl ProviderExecutor {
             active_sessions: Mutex::new(Vec::new()),
             one_shots: Mutex::new(Vec::new()),
             diagnostics: None,
+            launch_guard: super::launch_guard::LaunchGuard::default(),
             disposed: AtomicBool::new(false),
         }
+    }
+
+    /// Refuse agent processes as `guard` says.
+    #[must_use]
+    pub(crate) fn with_launch_guard(mut self, guard: super::launch_guard::LaunchGuard) -> Self {
+        self.launch_guard = guard;
+        self
+    }
+
+    pub(crate) fn launch_guard(&self) -> super::launch_guard::LaunchGuard {
+        self.launch_guard
     }
 
     /// Serve sessions' diagnostics requests from `source`.
@@ -866,6 +892,7 @@ impl ProviderExecutor {
         if config.cwd.trim().is_empty() {
             return Err("cwd must not be empty".to_owned());
         }
+        self.launch_guard.check("thread-structured")?;
 
         let plan = self
             .dispatcher
@@ -940,6 +967,7 @@ impl ProviderExecutor {
         if cancel_flag.load(Ordering::Acquire) {
             return Err("one-shot prompt cancelled before start".to_owned());
         }
+        self.launch_guard.check("one-shot")?;
         let plan = self
             .dispatcher
             .resolve(&request.kind)

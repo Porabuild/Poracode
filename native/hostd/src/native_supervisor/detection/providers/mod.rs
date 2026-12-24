@@ -4,6 +4,7 @@
 pub mod acp_providers;
 pub mod antigravity;
 pub mod claude;
+mod claude_profile_capabilities;
 pub mod cli_providers;
 pub mod codex;
 mod commandcode_update;
@@ -137,6 +138,16 @@ pub(crate) fn native_release_urls(
     match kind {
         "grok" => acp_providers::grok_release_urls(status, default),
         _ => Some(default),
+    }
+}
+
+/// Adds what a profile's own settings declare to a probed status.
+pub(crate) fn apply_profile_capabilities(status: &mut Value, instance: &ConfiguredAgentInstance) {
+    if instance.driver == "claude" {
+        claude_profile_capabilities::apply(
+            &mut status["capabilities"],
+            &instance.claude_profile_config,
+        );
     }
 }
 
@@ -506,7 +517,11 @@ fn parse_single_agent_instance(
         claude_profile_config: if driver == "claude" {
             serde_json::json!({
                 "configDir": cfg.and_then(|c| c.get("configDir")),
-                "local": cfg.and_then(|c| c.get("local"))
+                "local": cfg.and_then(|c| c.get("local")),
+                "models": cfg.and_then(|c| c.get("models")),
+                "efforts": cfg.and_then(|c| c.get("efforts")),
+                "defaultEffort": cfg.and_then(|c| c.get("defaultEffort")),
+                "modelEfforts": cfg.and_then(|c| c.get("modelEfforts"))
             })
         } else {
             Value::Null

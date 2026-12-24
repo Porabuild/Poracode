@@ -124,7 +124,8 @@ fn goals_context_and_live_requests_are_read() {
         json!({"action": "live_requests", "threadId": "t"}),
     )
     .unwrap();
-    assert_eq!(requests["requests"], json!([{"requestId": "r"}]));
+    assert_eq!(requests["requests"][0]["requestId"], "r");
+    assert_eq!(requests["requests"][0]["responseMode"], "options");
     let usage = call(
         "thread_context",
         json!({"action": "usage", "threadId": "t"}),

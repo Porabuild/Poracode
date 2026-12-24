@@ -193,6 +193,10 @@ trait ProviderBackend: Send + Sync {
         config: ProviderSessionConfig,
         sink: Arc<dyn ProviderEventSink>,
     ) -> Result<Arc<dyn ProviderSessionHandle>, String>;
+    /// Asked before a terminal agent starts; [`Self::open_session`] asks itself.
+    fn launch_guard(&self) -> super::launch_guard::LaunchGuard {
+        super::launch_guard::LaunchGuard::default()
+    }
 }
 
 impl ProviderBackend for ProviderExecutor {
@@ -210,6 +214,10 @@ impl ProviderBackend for ProviderExecutor {
         sink: Arc<dyn ProviderEventSink>,
     ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
         ProviderExecutor::open_session(self, config, sink)
+    }
+
+    fn launch_guard(&self) -> super::launch_guard::LaunchGuard {
+        ProviderExecutor::launch_guard(self)
     }
 }
 

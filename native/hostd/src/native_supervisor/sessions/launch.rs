@@ -581,6 +581,8 @@ impl ThreadSessionService {
                 )
             }
             PresentationMode::Terminal => {
+                // Before anything below can run the CLI or end a live session.
+                self.inner.backend.launch_guard().check("thread-pty")?;
                 let resolved_plan = launch_plan.ok();
                 let provider = resolved_plan
                     .as_ref()
@@ -838,6 +840,10 @@ impl ThreadSessionService {
         }
 
         let lane = launch_plan.lane;
+        let live_agent_settings = self.live_agent_settings(
+            &agent_label,
+            super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config),
+        );
         let mut extra = build_provider_extra(payload, &config);
         extra["localClaude"] = json!(local_claude);
         extra["agentSettings"] = super::launch_profile::without_secrets(agent_settings);
@@ -870,6 +876,7 @@ impl ThreadSessionService {
                 .map(str::to_owned),
             mcp_servers,
             user_mcp_servers,
+            live_agent_settings: Some(live_agent_settings),
             extra,
             client_name: "poracode".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),

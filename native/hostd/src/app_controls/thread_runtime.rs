@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::host::{arg, object, refuse_self, text};
 use super::thread_launch::launch_segments;
 use super::*;
+use crate::native_supervisor::request_forms::describe_request;
 
 /// `MAX_GOAL_OBJECTIVE_LENGTH` and the checkpoint key limit of `thread.ts`.
 const GOAL_MAX_CHARS: u64 = 4_000;
@@ -260,11 +261,17 @@ impl AppControlsMcpServer {
                 "tokenUsage": self.read_op("read_token_usage", json!({ "threadId": id }))?,
             })),
             "live_requests" => {
-                let mut result = self.call_supervisor(
+                let result = self.call_supervisor(
                     "appThreadRequests",
                     json!({ "version": 1, "input": { "action": "list", "threadId": id } }),
                 )?;
-                Ok(json!({ "threadId": id, "requests": result["requests"].take() }))
+                let requests: Vec<Value> = result["requests"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(describe_request)
+                    .collect();
+                Ok(json!({ "threadId": id, "requests": requests }))
             }
             "reply" => self.guarded("appThreadRequests", json!({ "version": 1, "input": args })),
             "cancel" => {

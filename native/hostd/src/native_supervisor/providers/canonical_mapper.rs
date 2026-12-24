@@ -568,12 +568,7 @@ impl CanonicalTurnMapper {
                 json!({"type":"item.completed","threadId":self.thread_id,"itemId":item_id}),
             );
         }
-        for (_, (item_id, _, _)) in self.codex_typed_items.drain() {
-            sink.on_runtime_event(json!({
-                "type": "item.completed", "threadId": self.thread_id,
-                "itemId": item_id, "payload": { "status": status },
-            }));
-        }
+        self.settle_codex_items(sink, failed);
         for (_, (item_id, name)) in self.open_tools.drain() {
             sink.on_runtime_event(json!({
                 "type": "item.completed",
