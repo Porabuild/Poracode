@@ -7567,8 +7567,20 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
    titlebar-area-x > 0 and titlebar-area-width = 100vw - left_inset, so inset
    resolves to 0px and min(inset, ...) stays 0px. Subtracting 4px pairs with each
    top-row container's existing px-2 (8px) padding to match overlayHeaderStyle's
-   exact inset + 4px alignment. */
-[data-right-window-chrome] {
+   exact inset + 4px alignment.
+
+   Declare these only on the elements that read them, never on the shell: the
+   values depend on the viewport width, so every window-resize step would restyle
+   every descendant that inherits them. Registering them as <length> does not
+   prevent that. */
+[data-right-window-chrome]
+  :is(
+    .poracode-right-panel-nav,
+    .poracode-right-window-controls-pad,
+    .poracode-thread-header-inner,
+    [data-draft-compact-header],
+    [data-placeholder-header]
+  ) {
   --poracode-right-window-controls-inset: max(
     0px,
     calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))
