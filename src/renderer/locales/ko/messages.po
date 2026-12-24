@@ -6020,6 +6020,7 @@ msgstr "맞춤"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "사용자 지정 자동 새로 고침 간격(분). 기본값을 사용하려면 비워 두세요."
 
+#: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
 msgstr "사용자 지정 색상"

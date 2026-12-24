@@ -6020,6 +6020,7 @@ msgstr "Niestandardowe"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "Niestandardowy interwał automatycznego odświeżania w minutach. Wyczyść, aby użyć domyślnego."
 
+#: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
 msgstr "Kolor własny"

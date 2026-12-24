@@ -146,7 +146,10 @@ export function ImageLightboxView(props: {
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Tab") {
+      if (e.target instanceof Element && e.target.closest('[data-slot="color-picker-popover"]')) {
+        // The canvas color picker opens outside the dialog and handles its own keys.
+        return;
+      } else if (e.key === "Tab") {
         trapDialogTab(e, dialogRef.current);
       } else if (canvas) {
         if (e.key === "Escape") exitCanvasOnEscape();

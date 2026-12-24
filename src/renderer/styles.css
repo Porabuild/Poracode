@@ -7283,6 +7283,7 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
 .poracode-image-lightbox__footer-controls {
   display: flex;
   flex-wrap: wrap;
+  max-width: 100%;
   align-items: stretch;
   justify-content: center;
   gap: 0.5rem;
@@ -7366,6 +7367,7 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   width: 1.75rem;
   min-width: 0;
   height: 1.75rem;

@@ -6020,6 +6020,7 @@ msgstr "定制"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "自定义自动刷新间隔（分钟）。清空以使用默认值。"
 
+#: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
 msgstr "自定义颜色"

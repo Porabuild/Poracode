@@ -60,6 +60,7 @@ describe("image canvas layout", () => {
     expect(actions!.height).toBe(36);
     expect(actions!.top).toBe(tools!.top);
     expect(actions!.left).toBeGreaterThan(tools!.right);
+    expect(screen.getByRole("button", { name: "Pen" }).getBoundingClientRect().width).toBe(28);
   });
 
   it.each([
@@ -82,12 +83,65 @@ describe("image canvas layout", () => {
     const [tools, actions] = bars().map((bar) => bar.getBoundingClientRect());
     expect(actions!.top).toBeGreaterThanOrEqual(tools!.bottom);
     for (const bar of [tools!, actions!]) {
-      expect(bar.left).toBeGreaterThanOrEqual(0);
-      expect(bar.right).toBeLessThanOrEqual(360);
+      expect(bar.left).toBeGreaterThanOrEqual(8);
+      expect(bar.right).toBeLessThanOrEqual(352);
       expect(bar.bottom).toBeLessThanOrEqual(740);
     }
     const stage = canvas.closest(".poracode-image-canvas__stage")!.getBoundingClientRect();
     expect(stage.bottom).toBeLessThanOrEqual(tools!.top);
+  });
+
+  it("recolors open text from the custom color picker and keeps it open", async () => {
+    await setViewport(1280, 800);
+    const canvas = await openCanvas();
+    fireEvent.click(screen.getByRole("button", { name: "Text" }));
+    const box = canvas.getBoundingClientRect();
+    fireEvent.click(canvas, { clientX: box.left + 100, clientY: box.top + 100 });
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), { target: { value: "Note" } });
+
+    const { userEvent } = (await import("vitest/browser")) as unknown as {
+      userEvent: {
+        click: (element: Element) => Promise<void>;
+        fill: (element: Element, text: string) => Promise<void>;
+        keyboard: (keys: string) => Promise<void>;
+      };
+    };
+    await userEvent.click(screen.getByRole("button", { name: "Custom color" }));
+    const popover = await waitFor(() => {
+      const element = document.querySelector('[data-slot="color-picker-popover"]');
+      if (!element) throw new Error("The picker has not opened");
+      return element;
+    });
+    // Above the lightbox, and Tab stays inside it.
+    const { left, top } = popover.getBoundingClientRect();
+    expect(popover.contains(document.elementFromPoint(left + 20, top + 20))).toBe(true);
+    await userEvent.keyboard("{Tab}");
+    expect(popover.contains(document.activeElement)).toBe(true);
+
+    await userEvent.fill(popover.querySelector('input[type="text"]')!, "#a855f7");
+    await userEvent.keyboard("{Enter}");
+    const text = document.querySelector<HTMLTextAreaElement>(".poracode-image-canvas__text")!;
+    await waitFor(() => expect(getComputedStyle(text).color).toBe("rgb(168, 85, 247)"));
+    expect(text.value).toBe("Note");
+
+    // Escape closes the picker alone. Leaving the trigger then finishes the text.
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(document.querySelector('[data-slot="color-picker-popover"]')).toBeNull(),
+    );
+    const trigger = screen.getByRole("button", { name: "Custom color" });
+    expect(trigger).toHaveAttribute("aria-pressed", "true");
+    expect(document.querySelector(".poracode-image-canvas__text")).not.toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }).parentElement!);
+    act(() => trigger.blur());
+    await waitFor(() => expect(document.querySelector(".poracode-image-canvas__text")).toBeNull());
+    expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled();
+
+    // A preset, then the custom color again.
+    fireEvent.click(screen.getByRole("button", { name: "Blue" }));
+    expect(trigger).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-pressed", "true");
   });
 
   it("draws finished text on the lines it was typed on", async () => {

@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -40,6 +41,15 @@ const MIN_DRAG_PX = 4;
 const MIN_DISPLAY_EDGE_PX = 480;
 /** iOS Safari's canvas area limit; larger originals are scaled down to it. */
 const MAX_CANVAS_PIXELS = 16_777_216;
+
+/** Focus moving between these keeps the text being typed open. */
+const TEXT_EDITING_SELECTOR =
+  '.poracode-image-canvas__text, [data-slot="color-picker-trigger"], [data-slot="color-picker-popover"]';
+
+/** At module level, so a render (each step of a color drag) does not take focus back. */
+function focusTextField(field: HTMLTextAreaElement | null): void {
+  field?.focus({ preventScroll: true });
+}
 
 interface CanvasBase {
   canvas: HTMLCanvasElement;
@@ -200,8 +210,10 @@ export function ImageCanvasEditor(props: {
   }
 
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    // The open text field keeps its own undo.
-    if (event.target instanceof HTMLTextAreaElement) return;
+    // The open text field and the picker's hex field keep their own undo.
+    if (event.target instanceof Element && event.target.matches('textarea, input[type="text"]')) {
+      return;
+    }
     if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
     const key = event.key.toLowerCase();
     if (key !== "z" && key !== "y") return;
@@ -284,6 +296,13 @@ export function ImageCanvasEditor(props: {
     setTextDraft({ at: { x: point.x, y }, size: textSize, text: "" });
   }
 
+  /** Leaving the text field finishes the text, unless it is to pick its color. */
+  function onTextBlur(event: ReactFocusEvent) {
+    const next = event.relatedTarget;
+    if (next instanceof Element && next.closest(TEXT_EDITING_SELECTOR)) return;
+    commitText();
+  }
+
   function onTextKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     // Keys of an input method (229 where `isComposing` is unset) belong to it, Escape included.
     if (event.nativeEvent.isComposing || event.keyCode === 229) {
@@ -354,7 +373,7 @@ export function ImageCanvasEditor(props: {
             />
             {textDraft && textLayout ? (
               <textarea
-                ref={(field) => field?.focus({ preventScroll: true })}
+                ref={focusTextField}
                 className="poracode-image-canvas__text"
                 aria-label={t`Text`}
                 rows={textLayout.lines.length}
@@ -362,7 +381,7 @@ export function ImageCanvasEditor(props: {
                 value={textDraft.text}
                 onChange={(event) => setTextDraft({ ...textDraft, text: event.target.value })}
                 onKeyDown={onTextKeyDown}
-                onBlur={() => commitText()}
+                onBlur={onTextBlur}
                 style={{
                   left: textLayout.x * scale,
                   top: textLayout.y * scale,
@@ -386,6 +405,12 @@ export function ImageCanvasEditor(props: {
         onToolChange={setTool}
         color={color}
         onColorChange={setColor}
+        onPickerBlur={onTextBlur}
+        onPickerKeyDown={(event) => {
+          if (event.key !== "Escape" || !textDraft) return;
+          event.stopPropagation();
+          setTextDraft(null);
+        }}
         canUndo={history.marks.length > 0}
         canRedo={history.undone.length > 0}
         onUndo={() => onHistoryChange(undoCanvasMark(history))}

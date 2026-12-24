@@ -1,6 +1,8 @@
+import type { FocusEvent, KeyboardEvent } from "react";
 import { msg } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import { MoveUpRight, Pencil, Redo2, Square, Type, Undo2, type LucideIcon } from "lucide-react";
+import { ImageCanvasCustomColor } from "./ImageCanvasCustomColor";
 import { ImageLightboxActions } from "./ImageLightboxActions";
 import { lightboxBarClass, LightboxBarButton, LightboxBarDivider } from "./ImageLightboxChrome";
 import type { CanvasTool } from "./imageCanvasMarks";
@@ -28,6 +30,9 @@ export function ImageCanvasToolbar(props: {
   onToolChange: (tool: CanvasTool) => void;
   color: string;
   onColorChange: (color: string) => void;
+  /** Events of the color picker, which works on text that is still being typed. */
+  onPickerBlur: (event: FocusEvent) => void;
+  onPickerKeyDown: (event: KeyboardEvent) => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -67,6 +72,17 @@ export function ImageCanvasToolbar(props: {
               style={{ color: color.value }}
             />
           ))}
+          <div // eslint-disable-line jsx-a11y/no-static-element-interactions -- not a control: it only observes the picker, whose popover's React events pass through here too
+            className="contents"
+            onBlur={props.onPickerBlur}
+            onKeyDown={props.onPickerKeyDown}
+          >
+            <ImageCanvasCustomColor
+              color={props.color}
+              isActive={CANVAS_COLORS.every((color) => color.value !== props.color)}
+              onColorChange={props.onColorChange}
+            />
+          </div>
         </div>
         <div className={lightboxBarClass}>
           <LightboxBarButton

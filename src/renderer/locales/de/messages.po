@@ -6020,6 +6020,7 @@ msgstr "Benutzerdefiniert"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "Benutzerdefiniertes Intervall für die automatische Aktualisierung in Minuten. Zum Verwenden des Standards leeren."
 
+#: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
 msgstr "Eigene Farbe"

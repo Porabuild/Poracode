@@ -6019,6 +6019,7 @@ msgstr "カスタム"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "カスタム自動更新間隔（分）。デフォルトを使う場合は空にします。"
 
+#: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
 msgstr "カスタムカラー"

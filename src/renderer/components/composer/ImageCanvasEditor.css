@@ -70,7 +70,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  /* The seven swatches give way first where the bar does not fit. */
   width: 1.5rem;
+  min-width: 1.25rem;
   height: 1.75rem;
   padding: 0;
   border: 0;
@@ -88,6 +90,10 @@
   box-shadow: 0 0 0 1px var(--hairline-strong);
 }
 
+.poracode-image-canvas__color--any::before {
+  background: conic-gradient(from 180deg, #ef4444, #facc15, #22c55e, #3b82f6, #a855f7, #ef4444);
+}
+
 .poracode-image-canvas__color[aria-pressed="true"]::before {
   box-shadow:
     0 0 0 2px var(--composer-surface),
@@ -95,10 +101,15 @@
 }
 
 /* The two bars stack in the narrowest desktop windows. */
-@media (max-width: 32rem) {
+@media (max-width: 34rem) {
   .poracode-image-canvas__stage {
     inset: 3rem 1rem 7rem;
   }
+}
+
+html[data-compact-layout] .poracode-image-lightbox__bar[role="toolbar"] {
+  gap: 0;
+  max-width: 100%;
 }
 
 /* The two bars stack on phones, so the stage leaves room for both. */

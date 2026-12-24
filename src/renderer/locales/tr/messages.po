@@ -6020,6 +6020,7 @@ msgstr "Özel"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "Dakika cinsinden özel otomatik yenileme aralığı. Varsayılanı kullanmak için temizleyin."
 
+#: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
 msgstr "Özel renk"

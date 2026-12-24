@@ -6020,6 +6020,7 @@ msgstr "Tùy chỉnh"
 msgid "Custom auto-refresh interval in minutes. Clear to use default."
 msgstr "Khoảng thời gian tự động làm mới tùy chỉnh theo phút. Xóa để dùng mặc định."
 
+#: src/renderer/components/composer/ImageCanvasCustomColor.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconSources.tsx
 msgid "Custom color"
 msgstr "Màu tùy chỉnh"
