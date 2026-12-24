@@ -59,27 +59,37 @@ pub fn append(root: &Path, params: &Value) -> Result<Value, String> {
 /// The synchronous fatal drain keeps its chunk contract in `append`.
 pub fn append_events(root: &Path, params: &Value) -> Result<Value, String> {
     let events = params["events"].as_array().ok_or("missing audit events")?;
-    if events.is_empty() || events.len() > 20_000 {
-        return Err("invalid audit event batch".into());
-    }
-    let mut chunk = Vec::new();
-    for event in events {
-        if !valid_event(event) {
-            return Err("invalid audit event".into());
-        }
-        serde_json::to_writer(&mut chunk, event).map_err(|err| err.to_string())?;
-        chunk.push(b'\n');
-        if chunk.len() > 12 * 1024 * 1024 {
-            return Err("audit event batch is too large".into());
-        }
-    }
     let limit = params["maxBytes"].as_u64().ok_or("missing audit limit")?;
     let generations = params["maxFiles"]
         .as_u64()
         .filter(|n| (1..=100).contains(n))
         .ok_or("invalid audit retention")?;
-    write_chunk(root, &chunk, limit, generations).map_err(|err| err.to_string())?;
+    append_batch(root, events, limit, generations).map_err(|err| err.to_string())?;
     Ok(Value::Null)
+}
+
+/// `WouldBlock` means another process held the trail and nothing was written.
+pub(crate) fn append_batch(
+    root: &Path,
+    events: &[Value],
+    limit: u64,
+    generations: u64,
+) -> io::Result<()> {
+    if events.is_empty() || events.len() > 20_000 {
+        return Err(io::Error::other("invalid audit event batch"));
+    }
+    let mut chunk = Vec::new();
+    for event in events {
+        if !valid_event(event) {
+            return Err(io::Error::other("invalid audit event"));
+        }
+        serde_json::to_writer(&mut chunk, event)?;
+        chunk.push(b'\n');
+        if chunk.len() > 12 * 1024 * 1024 {
+            return Err(io::Error::other("audit event batch is too large"));
+        }
+    }
+    write_chunk(root, &chunk, limit, generations)
 }
 
 fn valid_chunk(chunk: &str) -> bool {
@@ -93,20 +103,35 @@ fn valid_event(event: &Value) -> bool {
     event["v"] == 1 && event["kind"].is_string() && event["at"].is_string()
 }
 
-fn write_chunk(root: &Path, chunk: &[u8], limit: u64, generations: u64) -> io::Result<()> {
+/// Exclusive use of the audit trail, shared with every process of this root.
+pub(crate) struct AuditLock(File);
+
+impl Drop for AuditLock {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a child forked meanwhile inherits it
+        // and would keep the lock until it execs.
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) fn lock_audit(root: &Path) -> io::Result<AuditLock> {
     fs::create_dir_all(root)?;
     let guard = private_append(&root.join(".remote-audit.lock"))?;
     // A stalled external writer must not block the host control channel indefinitely.
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
     loop {
         match guard.try_lock() {
-            Ok(()) => break,
+            Ok(()) => return Ok(AuditLock(guard)),
             Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
             Err(err) => return Err(err.into()),
         }
     }
+}
+
+fn write_chunk(root: &Path, chunk: &[u8], limit: u64, generations: u64) -> io::Result<()> {
+    let _guard = lock_audit(root)?;
     let path = root.join("remote-audit.jsonl");
     let mut file = private_append(&path)?;
     file.write_all(chunk)?;
@@ -181,6 +206,17 @@ mod tests {
         assert!(!root.join("remote-audit.jsonl.3").exists());
         Ok(())
     }
+
+    #[test]
+    fn a_finished_write_frees_the_lock_for_copies_of_its_handle() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let guard = lock_audit(dir.path())?;
+        // A process forked during the write holds such a copy until it execs.
+        let _inherited = guard.0.try_clone()?;
+        drop(guard);
+        write_chunk(dir.path(), b"next", 1024, 2)
+    }
+
     #[cfg(unix)]
     #[test]
     fn refuses_redirected_audit_files() -> io::Result<()> {
