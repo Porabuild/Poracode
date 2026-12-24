@@ -220,10 +220,15 @@ export async function pinnedScroller(container: HTMLElement): Promise<HTMLElemen
   });
 }
 
-/** Scroll like a reader, then report the first visible row and its offset. */
-export async function readFrom(container: HTMLElement, element: HTMLElement, top: number) {
+/** Scroll like a reader, then report the first visible row and its offset `wait` frames later. */
+export async function readFrom(
+  container: HTMLElement,
+  element: HTMLElement,
+  top: number,
+  wait?: number,
+) {
   await scrollReader(element, top);
-  await frames();
+  await frames(wait);
   const row = firstVisibleRow(container, element);
   return { id: row.dataset.row!, offset: rowOffset(row, element) };
 }

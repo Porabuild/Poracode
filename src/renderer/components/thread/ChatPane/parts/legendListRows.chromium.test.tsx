@@ -62,21 +62,25 @@ describe("rows that resize around a reader", () => {
     expect(layoutProblems(container, element, next)).toEqual([]);
   });
 
-  it("does not move the reader while the tail streams in small steps", async () => {
-    let rows = makeRows(200);
-    const { container, rerender } = render(<Transcript rows={rows} />);
-    const element = await pinnedScroller(container);
-    const reader = await readFrom(container, element, Math.floor(element.scrollHeight / 2));
-    const top = element.scrollTop;
+  // About 100 ms after a jump LegendList measures the rows above the reader and
+  // moves scrollTop to match, so what must hold still is the reader's row.
+  it.each([1, 3, 6, 20])(
+    "does not move the reader while the tail streams in small steps %i frames after a jump",
+    async (wait) => {
+      let rows = makeRows(200);
+      const { container, rerender } = render(<Transcript rows={rows} />);
+      const element = await pinnedScroller(container);
+      const middle = Math.floor(element.scrollHeight / 2);
+      const reader = await readFrom(container, element, middle, wait);
 
-    for (let step = 0; step < 20; step += 1) {
-      rows = grownTail(rows, 24);
-      rerender(<Transcript rows={rows} />);
-      await frames(1);
-      expect(Math.abs(element.scrollTop - top)).toBeLessThanOrEqual(1);
-    }
-    expect(driftOf(container, element, reader)).toBeLessThanOrEqual(1);
-  });
+      for (let step = 0; step < 20; step += 1) {
+        rows = grownTail(rows, 24);
+        rerender(<Transcript rows={rows} />);
+        await frames(1);
+        expect(driftOf(container, element, reader)).toBeLessThanOrEqual(1);
+      }
+    },
+  );
 });
 
 describe("rows that leave and return", () => {
