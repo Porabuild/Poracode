@@ -325,6 +325,7 @@ describe("AttachmentBar", () => {
 
     expect(container.firstElementChild).toHaveClass("poracode-attachment-bar");
     expect(container.firstElementChild).not.toHaveClass("poracode-attachment-bar--inset");
+    expect(container.firstElementChild).toHaveClass("poracode-attachment-bar--flush");
   });
 
   it("opens PDF attachments in the preview", () => {

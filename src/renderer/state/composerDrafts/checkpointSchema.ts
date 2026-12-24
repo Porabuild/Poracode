@@ -14,6 +14,7 @@ export const draftContentSchema = z
         isImage: z.boolean(),
         selector: z.string().optional(),
         sourceUrl: z.string().optional(),
+        prompt: z.string().optional(),
         source: z
           .object({ remoteServerId: z.string().optional(), path: z.string().optional() })
           .optional(),
@@ -30,6 +31,7 @@ export const draftContentSchema = z
       ...(attachment.mimeType !== undefined ? { mimeType: attachment.mimeType } : {}),
       ...(attachment.selector !== undefined ? { selector: attachment.selector } : {}),
       ...(attachment.sourceUrl !== undefined ? { sourceUrl: attachment.sourceUrl } : {}),
+      ...(attachment.prompt !== undefined ? { prompt: attachment.prompt } : {}),
       ...(attachment.source !== undefined
         ? {
             source: {

@@ -190,7 +190,8 @@ client's. They need a session token bound to the thread and the Devices plugin
 on. The lease ends with its thread, with the host, or after a lifetime without
 use. No tool folds a device: the Rust host has no fold input.
 
-Window placement, pane focus, and local draft editing are client actions.
+Window placement, pane focus, and local draft editing are client actions. So is
+the image canvas, with its page captures and comments: it only fills a draft.
 
 Telemetry consent (`privacy` in shared settings) is deliberately user-only:
 `update_settings` refuses the key so an agent can never grant or revoke

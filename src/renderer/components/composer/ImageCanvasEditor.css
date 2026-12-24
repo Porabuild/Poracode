@@ -66,6 +66,136 @@
   resize: none;
 }
 
+/* A part of the picture that has its own prompt. The light edge sets the accent off from
+   pages of a similar color. */
+.poracode-image-canvas__area {
+  position: absolute;
+  border: 1.5px solid var(--accent);
+  border-radius: var(--radius-4xl);
+  background: color-mix(in oklab, var(--accent) 8%, transparent);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.55),
+    0 2px 8px rgba(0, 0, 0, 0.16);
+  pointer-events: none;
+}
+
+/* The box being dragged out and the one whose prompt is open. */
+.poracode-image-canvas__area:is([aria-hidden], [data-active]) {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.55),
+    0 0 0 4px color-mix(in oklab, var(--accent) 30%, transparent);
+}
+
+/* The popover surface with a small shadow: its usual one would shade the page around. */
+.poracode-image-canvas__area-label,
+.poracode-image-canvas__prompt {
+  box-shadow:
+    0 0 0 1px var(--hairline-strong),
+    0 2px 8px rgba(0, 0, 0, 0.18);
+}
+
+.poracode-image-canvas__area-label {
+  position: absolute;
+  /* Over every box, not only its own. */
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.5rem;
+  padding: 0 0.5rem 0 0.25rem;
+  border: 0;
+  color: var(--foreground);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.5rem;
+  pointer-events: none;
+  cursor: var(--interactive-cursor);
+}
+
+.poracode-image-canvas__area-label[data-pressable],
+.poracode-image-canvas__area-label .poracode-image-canvas__area-number {
+  pointer-events: auto;
+}
+
+.poracode-image-canvas__area-number {
+  position: relative;
+  flex: none;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.25rem;
+  border-radius: 0.5rem;
+  background: var(--accent);
+  color: var(--accent-foreground);
+  font-size: 0.625rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1rem;
+  text-align: center;
+}
+
+.poracode-image-canvas__area-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Reads as a small composer: one field and one accent button that finishes it. */
+.poracode-image-canvas__prompt {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.125rem;
+  padding: 0.375rem;
+  color: var(--foreground);
+}
+
+.poracode-image-canvas__prompt .poracode-image-canvas__area-number {
+  align-self: flex-start;
+  margin: 0.375rem 0.125rem 0 0.25rem;
+}
+
+.poracode-image-canvas__prompt .poracode-image-lightbox__bar-button[data-primary] {
+  margin-left: 0.125rem;
+  border-radius: var(--radius-4xl);
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.poracode-image-canvas__prompt
+  .poracode-image-lightbox__bar-button[data-primary]:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--accent) 88%, var(--foreground));
+  color: var(--accent-foreground);
+}
+
+.poracode-image-canvas__prompt .poracode-image-lightbox__bar-button[data-primary]:disabled {
+  background: color-mix(in oklab, var(--foreground) 10%, transparent);
+  color: var(--muted);
+  opacity: 1;
+}
+
+.poracode-image-canvas__prompt-field {
+  field-sizing: content;
+  flex: 1;
+  min-width: 0;
+  max-height: 7rem;
+  padding: 0.25rem 0.375rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+  outline: none;
+  resize: none;
+}
+
+.poracode-image-canvas__prompt-field::placeholder {
+  color: var(--field-placeholder);
+}
+
 .poracode-image-canvas__color {
   display: flex;
   align-items: center;
@@ -112,8 +242,101 @@ html[data-compact-layout] .poracode-image-lightbox__bar[role="toolbar"] {
   max-width: 100%;
 }
 
+/* Five tools and seven swatches share a phone's width. They stay as tall as a finger needs. */
+html[data-compact-layout]
+  .poracode-image-lightbox__bar[role="toolbar"]
+  .poracode-image-lightbox__bar-button {
+  flex: 0 1 auto;
+  width: 2.75rem;
+  min-width: 2rem;
+}
+
+/* A finger needs a larger target than the badge itself, and iOS zooms into smaller type. */
+html[data-compact-layout] .poracode-image-canvas__area-number::after {
+  content: "";
+  position: absolute;
+  inset: -0.625rem;
+}
+
+html[data-compact-layout] .poracode-image-canvas__prompt-field {
+  font-size: 1rem;
+}
+
 /* The two bars stack on phones, so the stage leaves room for both. */
 html[data-compact-layout] .poracode-image-canvas__stage {
   inset: calc(var(--m-top-safe-inset, env(safe-area-inset-top)) + 3.5rem) 0.75rem
     calc(env(safe-area-inset-bottom) + 8.5rem);
+}
+
+/* Drawing on a browser page (BrowserPageCanvas): the still lies where the page is, above the
+   controls of an emulated device. */
+.poracode-page-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  container-type: inline-size;
+  outline: none;
+}
+
+.poracode-page-canvas[data-picture] .poracode-image-canvas__stage {
+  display: block;
+  inset: 0;
+  color: var(--muted);
+}
+
+/* Until the still is painted the page itself shows, so nothing flashes. */
+.poracode-page-canvas[data-picture] .poracode-image-canvas__stage[data-loaded] {
+  background: var(--content-background);
+}
+
+/* The part of the page under the bars scrolls into view. Room as in PAGE_BARS_PX. */
+.poracode-page-canvas[data-picture="in-place"] .poracode-image-canvas__stage {
+  overflow: hidden auto;
+  padding-bottom: 96px;
+  scroll-padding-bottom: 96px;
+  scrollbar-width: none;
+}
+
+.poracode-page-canvas[data-picture="fitted"] .poracode-image-canvas__stage {
+  display: flex;
+  bottom: 6rem;
+}
+
+.poracode-page-canvas .poracode-image-canvas__sheet {
+  margin-inline: auto;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.poracode-page-canvas .poracode-image-canvas__surface,
+.poracode-page-canvas .poracode-image-canvas__live {
+  border-radius: 0;
+}
+
+.poracode-page-canvas[data-picture] .poracode-image-lightbox__footer {
+  bottom: 0.5rem;
+  width: max-content;
+  max-width: calc(100% - 1rem);
+  padding-inline: 0;
+}
+
+/* The narrowest panels. */
+@container (max-width: 24rem) {
+  .poracode-page-canvas[data-picture] .poracode-image-lightbox__bar[role="toolbar"] {
+    gap: 0;
+    max-width: 100%;
+  }
+
+  .poracode-page-canvas[data-picture]
+    .poracode-image-lightbox__bar[role="toolbar"]
+    .poracode-image-lightbox__bar-button {
+    flex-shrink: 1;
+  }
+}
+
+/* Two rows of finger-sized buttons. */
+html[data-compact-layout]
+  .poracode-page-canvas[data-picture="fitted"]
+  .poracode-image-canvas__stage {
+  bottom: 8rem;
 }

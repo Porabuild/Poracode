@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { toast } from "@heroui/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { canvasAreaText } from "@/shared/canvasAreaPrompt";
 import { ThreadFollowUpQueue } from "./ThreadFollowUpQueue";
 import {
   useThreadFollowUpQueue,
@@ -56,6 +57,20 @@ describe("ThreadFollowUpQueue", () => {
     expect(screen.getByRole("textbox")).toBeDisabled();
     view.rerender(<ThreadFollowUpEditor {...props} pending={false} />);
     expect(screen.getByRole("textbox")).toHaveFocus();
+  });
+
+  it("previews a canvas prompt without its generated header", () => {
+    const prompt = canvasAreaText(
+      { prompt: "Make this bigger", sourceUrl: "https://shop.test/cart" },
+      { index: 1, total: 1 },
+    );
+    render(
+      <ThreadFollowUpQueue
+        threadId="thread"
+        queue={{ items: [{ id: "area", prompt, stagedAt: 1 }], paused: false }}
+      />,
+    );
+    expect(screen.getByText("Make this bigger")).toBeInTheDocument();
   });
 
   it("cancels only the chosen item through the bridge", async () => {

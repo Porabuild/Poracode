@@ -17,17 +17,20 @@ export function LightboxBarButton(props: {
   pressed?: boolean;
   isDisabled?: boolean;
   isPending?: boolean;
+  /** The one action that finishes the task at hand, in the accent color. */
+  isPrimary?: boolean;
   /** Takes focus when it mounts. */
   autoFocus?: boolean;
 }) {
   const { label, icon: Icon, onPress, pressed, isDisabled = false, isPending = false } = props;
-  const { autoFocus = false } = props;
+  const { autoFocus = false, isPrimary = false } = props;
   return (
     <Tooltip>
       <Button
         isIconOnly
         variant="ghost"
         className="poracode-image-lightbox__bar-button"
+        data-primary={isPrimary || undefined}
         aria-label={label}
         {...(pressed === undefined ? {} : { "aria-pressed": pressed })}
         isDisabled={isDisabled}

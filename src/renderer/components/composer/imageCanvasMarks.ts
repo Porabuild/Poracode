@@ -4,7 +4,7 @@ export interface CanvasPoint {
   readonly y: number;
 }
 
-export type CanvasTool = "pen" | "arrow" | "rectangle" | "text";
+export type CanvasTool = "pen" | "arrow" | "rectangle" | "text" | "prompt";
 
 export type CanvasMark =
   | {
@@ -27,27 +27,6 @@ export type CanvasMark =
       readonly at: CanvasPoint;
       readonly text: string;
     };
-
-export interface CanvasHistory {
-  readonly marks: readonly CanvasMark[];
-  readonly undone: readonly CanvasMark[];
-}
-
-export const EMPTY_CANVAS_HISTORY: CanvasHistory = { marks: [], undone: [] };
-
-export function addCanvasMark(history: CanvasHistory, mark: CanvasMark): CanvasHistory {
-  return { marks: [...history.marks, mark], undone: [] };
-}
-
-export function undoCanvasMark(history: CanvasHistory): CanvasHistory {
-  const last = history.marks.at(-1);
-  return last ? { marks: history.marks.slice(0, -1), undone: [...history.undone, last] } : history;
-}
-
-export function redoCanvasMark(history: CanvasHistory): CanvasHistory {
-  const next = history.undone.at(-1);
-  return next ? { marks: [...history.marks, next], undone: history.undone.slice(0, -1) } : history;
-}
 
 export const CANVAS_TEXT_LINE_HEIGHT = 1.25;
 export const CANVAS_TEXT_WEIGHT = 600;
@@ -216,4 +195,18 @@ export function paintLiveStroke(
   const scale = canvas.width / imageWidth;
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   drawCanvasMark(ctx, stroke);
+}
+
+/** Copies one part of a painted picture. */
+export function cropCanvas(
+  picture: HTMLCanvasElement,
+  area: CanvasPoint & { readonly width: number; readonly height: number },
+): HTMLCanvasElement {
+  const crop = document.createElement("canvas");
+  crop.width = area.width;
+  crop.height = area.height;
+  const ctx = crop.getContext("2d");
+  if (!ctx) throw new Error("Canvas is unavailable");
+  ctx.drawImage(picture, -area.x, -area.y);
+  return crop;
 }

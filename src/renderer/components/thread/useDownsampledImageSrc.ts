@@ -27,10 +27,11 @@ export function useDownsampledImageSrc(
       : 1;
   const dpr = (window.devicePixelRatio || 1) * scale;
   const fit = options.fit === "contain" ? "contain" : "cover";
+  const align = options.align === "start" ? "start" : "center";
   // Results are keyed to the full request so a stale bitmap can never swap
-  // into a tile whose source, size, fit, or resolution changed mid-flight.
+  // into a tile whose source, size, crop, or resolution changed mid-flight.
   const variant = options.cacheVariant ? `|${options.cacheVariant}` : "";
-  const request = `${cssPx}|${fit}|${scale}|${window.devicePixelRatio || 1}${variant}`;
+  const request = `${cssPx}|${fit}|${align}|${scale}|${window.devicePixelRatio || 1}${variant}`;
   const localThumb = localImageThumbUrl(src, cssPx * dpr);
   const requestRef = useRef({ src, request });
   // A thumbnail finished on an earlier visit paints on the first render.
@@ -58,6 +59,7 @@ export function useDownsampledImageSrc(
     const img = event.currentTarget;
     void downsampleLoadedImage(img, {
       fit,
+      align,
       resolutionScale: scale,
       // A tile hidden with its panel stays connected and never loads again, so
       // only a removed tile may skip its thumbnail.

@@ -1,42 +1,9 @@
 import { describe, expect, it } from "vitest";
-import {
-  addCanvasMark,
-  EMPTY_CANVAS_HISTORY,
-  layoutCanvasText,
-  redoCanvasMark,
-  undoCanvasMark,
-  type CanvasMark,
-} from "./imageCanvasMarks";
+import { layoutCanvasText } from "./imageCanvasMarks";
 
-const mark = (color: string): CanvasMark => ({
-  kind: "pen",
-  color,
-  width: 4,
-  points: [{ x: 0, y: 0 }],
-});
 /** Every character is 10px wide. */
 const measure = (text: string) => text.length * 10;
 const image = { width: 200, height: 100 };
-
-describe("canvas history", () => {
-  it("undoes and redoes marks in order", () => {
-    const drawn = addCanvasMark(addCanvasMark(EMPTY_CANVAS_HISTORY, mark("a")), mark("b"));
-    const undone = undoCanvasMark(drawn);
-    expect(undone.marks).toEqual([mark("a")]);
-    expect(redoCanvasMark(undone)).toEqual(drawn);
-  });
-
-  it("forgets undone marks once something new is drawn", () => {
-    const undone = undoCanvasMark(addCanvasMark(EMPTY_CANVAS_HISTORY, mark("a")));
-    const next = addCanvasMark(undone, mark("b"));
-    expect(redoCanvasMark(next)).toBe(next);
-  });
-
-  it("leaves an empty history alone", () => {
-    expect(undoCanvasMark(EMPTY_CANVAS_HISTORY)).toBe(EMPTY_CANVAS_HISTORY);
-    expect(redoCanvasMark(EMPTY_CANVAS_HISTORY)).toBe(EMPTY_CANVAS_HISTORY);
-  });
-});
 
 describe("layoutCanvasText", () => {
   it("wraps at the image's right edge", () => {

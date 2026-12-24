@@ -193,7 +193,7 @@ describe("DownsampledThumb", () => {
 
   it("keeps an evicted thumbnail alive until its tile unmounts", () => {
     const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-    storeImageThumb("https://x.test/shot.png", "96|cover|1|1", "blob:thumb");
+    storeImageThumb("https://x.test/shot.png", "96|cover|center|1|1", "blob:thumb");
     const { unmount } = render(
       <DownsampledThumb src="https://x.test/shot.png" alt="shot" cssPx={96} />,
     );
@@ -204,7 +204,7 @@ describe("DownsampledThumb", () => {
   });
 
   it("falls back to the original when a cached thumbnail no longer loads", () => {
-    storeImageThumb("https://x.test/shot.png", "96|cover|1|1", "blob:gone");
+    storeImageThumb("https://x.test/shot.png", "96|cover|center|1|1", "blob:gone");
     const { container } = render(
       <DownsampledThumb src="https://x.test/shot.png" alt="shot" cssPx={96} />,
     );

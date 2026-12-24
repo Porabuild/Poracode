@@ -64,6 +64,7 @@ import { ComposerVoiceInput } from "@/renderer/components/composer/ComposerVoice
 import type { VoiceInputHandle } from "@/renderer/components/composer/VoiceInputButton";
 import { useDictationSubmit } from "@/renderer/components/composer/useDictationSubmit";
 import { getComputerUseScope } from "@/renderer/components/composer/computerUseScope";
+import type { CanvasAreaPrompt } from "@/shared/canvasAreaPrompt";
 import { useBrowserAttachInbox } from "@/renderer/state/browserAttachInbox";
 import { useBrowserAttachInboxDrain } from "./useBrowserAttachInboxDrain";
 import {
@@ -284,15 +285,15 @@ export function ThreadDraftComposerArea(props: {
     cancelDraftVoice();
     attachments.addPicked(input);
   });
-  function attachImage(file: File) {
+  function attachImage(file: File, area?: Partial<CanvasAreaPrompt>) {
     cancelDraftVoice();
     void draftVoice
-      .trackOperation(() => attachments.addClipboardImage(file))
+      .trackOperation(() => attachments.addClipboardImage(file, area))
       .catch((error: unknown) => toast.danger(friendlyError(error)));
   }
   // Sending clears the composer, so it takes no images until that settles.
-  useComposerImageTarget(inboxKey, !isSubmitting, (file) => {
-    attachImage(file);
+  useComposerImageTarget(inboxKey, !isSubmitting, (images) => {
+    for (const { file, ...area } of images) attachImage(file, area);
     if (!compactLayout) requestAnimationFrame(() => mentionRef.current?.focus());
   });
   const initialPendingWorktreeSelection = props.isolatedDraft
@@ -777,7 +778,7 @@ export function ThreadDraftComposerArea(props: {
   }
 
   async function submitSegments(
-    allSegments: PromptSegment[],
+    typedSegments: PromptSegment[],
     fallbackPrompt = "",
     voiceThreadId?: string,
   ) {
@@ -786,26 +787,28 @@ export function ThreadDraftComposerArea(props: {
     if (!voiceThreadId) cancelDraftVoice();
     if (hostUpdateRestarting) return;
     if (experimentMode) {
-      void runExperiment(allSegments, fallbackPrompt);
+      void runExperiment(attachments.toSegments(typedSegments), fallbackPrompt);
       return;
     }
     const boundSegments = bindLeadingSkillUnlessLocalAction(
-      allSegments,
+      typedSegments,
       availableCommands,
       slashLookupContext,
     );
-    const currentSegments = rebindSkillSegments(
+    const readySegments = rebindSkillSegments(
       boundSegments,
       availableCommands,
       (name) => t`Use the ${name} skill.`,
     );
+    const currentSegments = attachments.toSegments(readySegments);
     const flatPrompt = flattenSegments(currentSegments) || fallbackPrompt.trim();
     if (!hasSendablePromptContent(flatPrompt, currentSegments) && !voiceThreadId) {
       return;
     }
+    // Only what was typed is a command; a canvas prompt attached to it is not its argument.
     const localAction = resolveLocalActionUnlessSkill(
-      currentSegments,
-      flatPrompt,
+      readySegments,
+      flattenSegments(readySegments) || fallbackPrompt.trim(),
       slashLookupContext,
     );
     if (localAction?.kind === "set-mode") {
@@ -1506,6 +1509,7 @@ export function ThreadDraftComposerArea(props: {
           <MentionInput
             ref={mentionRef}
             voiceInputRef={voiceInputRef}
+            submitsEmpty={attachments.attachments.some((attachment) => attachment.prompt)}
             autoFocus={autoFocus} // eslint-disable-line jsx-a11y/no-autofocus -- caller controls whether this surface should take focus on mount
             compact={props.compact ?? false}
             // The PWA surfaces this draft as the home screen's compact composer
@@ -1535,12 +1539,12 @@ export function ThreadDraftComposerArea(props: {
             threadMentions={threadMentions}
             crewMentions={crewMentions}
             onMcpMentionSelect={onMcpMentionSelect}
-            onPasteImage={attachImage}
+            onPasteImage={(file) => attachImage(file)}
             onSubmit={(segments) =>
               dictation.submitAfterDictation((afterDictation) => {
                 const latest = mentionRef.current?.serializeSegments() ?? segments;
                 const submit = afterDictation ? submitSegmentsRef.current : submitSegments;
-                void submit?.([...attachments.toSegments(), ...latest]);
+                void submit?.(latest);
               }, !sendBlocked)
             }
             onInterceptKey={(e) => {
@@ -1646,7 +1650,7 @@ export function ThreadDraftComposerArea(props: {
             const segments = mentionRef.current?.serializeSegments() ?? [];
             const submit = afterDictation ? submitSegmentsRef.current : submitSegments;
             void submit?.(
-              [...attachments.toSegments(), ...segments],
+              segments,
               // A transcript that found no speech must not fall back to text
               // that is not in the editor.
               afterDictation ? "" : promptRef.current,

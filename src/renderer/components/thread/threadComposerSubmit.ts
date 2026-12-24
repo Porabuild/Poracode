@@ -120,7 +120,6 @@ export function submitComposerPrompt(
 ): Promise<void> | void {
   const { thread, agentStatus, attachments, mentionRef, usesTerminalPresentation } = ctx;
   const currentAttachments = attachments.getDraftAttachments();
-  const attachmentSegments = attachments.toSegments();
   // The `lc-selector` fence is parsed only by the GUI chat SelectorBadge; a
   // terminal-native agent reads raw text, so submit a plain sentence instead.
   const selectorSegments: PromptSegment[] = currentAttachments
@@ -144,7 +143,7 @@ export function submitComposerPrompt(
   const boundSegments = ctx.resumesInterruptedTurn
     ? segments
     : bindLeadingSkillUnlessLocalAction(segments, ctx.availableCommands, slashLookupContext);
-  const allSegments = [...attachmentSegments, ...selectorSegments, ...boundSegments];
+  const allSegments = attachments.toSegments([...selectorSegments, ...boundSegments]);
   const flat = flattenSegments(allSegments);
   // Route side questions before approval denial, queueing or steering. The
   // parent may be working (or still connecting) and must remain untouched.
@@ -188,7 +187,7 @@ export function submitComposerPrompt(
         ownerId: thread.id,
         target: thread,
         content: { segments, attachments: attachments.getDraftAttachments() },
-        segments: [...attachmentSegments, ...selectorSegments, ...questionSegments],
+        segments: attachments.toSegments([...selectorSegments, ...questionSegments]),
         intent: "side-chat",
         configuration: { config: thread.config },
       });
@@ -302,7 +301,12 @@ export function submitComposerPrompt(
   };
   const localAction = ctx.resumesInterruptedTurn
     ? null
-    : resolveLocalActionUnlessSkill(allSegments, flat, slashLookupContext);
+    : // Only what was typed is a command; a canvas prompt attached to it is not its argument.
+      resolveLocalActionUnlessSkill(
+        boundSegments,
+        flattenSegments(boundSegments),
+        slashLookupContext,
+      );
   if (localAction?.kind === "set-mode") {
     changeThreadConfig(thread.id, { ...thread.config, mode: localAction.mode });
     mentionRef.current?.clear();
@@ -346,8 +350,10 @@ export function submitComposerPrompt(
   const restoreSubmittedComposer = () => {
     mentionRef.current?.restoreFromSegments(submittedInputSegments);
     if (ctx.focusAfterClear !== false) mentionRef.current?.focus();
-    ctx.setPrompt(flat);
-    ctx.setHasContent(flat.length > 0);
+    // The attachments come back on their own, so their generated text stays out.
+    const typed = flattenSegments(submittedInputSegments);
+    ctx.setPrompt(typed);
+    ctx.setHasContent(typed.length > 0);
     if (submittedAttachments.length > 0) {
       attachments.restore(submittedAttachments);
     }

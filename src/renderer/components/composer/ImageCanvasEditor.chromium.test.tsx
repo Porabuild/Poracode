@@ -87,8 +87,117 @@ describe("image canvas layout", () => {
       expect(bar.right).toBeLessThanOrEqual(352);
       expect(bar.bottom).toBeLessThanOrEqual(740);
     }
+    // Every tool and color is inside its bar, not only the bar on screen.
+    for (const control of bars()[0]!.querySelectorAll("button")) {
+      const { left, right } = control.getBoundingClientRect();
+      expect(left).toBeGreaterThanOrEqual(tools!.left);
+      expect(right).toBeLessThanOrEqual(tools!.right);
+    }
+    expect(screen.getByRole("button", { name: "Pen" }).getBoundingClientRect().height).toBe(44);
     const stage = canvas.closest(".poracode-image-canvas__stage")!.getBoundingClientRect();
     expect(stage.bottom).toBeLessThanOrEqual(tools!.top);
+  });
+
+  it.each([
+    { width: 1280, height: 800, compact: false },
+    { width: 420, height: 640, compact: false },
+    { width: 360, height: 740, compact: true },
+  ])(
+    "keeps a long prompt on screen for boxes at every edge at $width px",
+    async ({ width, height, compact }) => {
+      if (compact) document.documentElement.setAttribute("data-compact-layout", "");
+      await setViewport(width, height);
+      const canvas = await openCanvas(tallImage);
+      fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
+      const box = canvas.getBoundingClientRect();
+      const footer = document.querySelector(".poracode-image-lightbox__footer")!;
+      const at = (x: number, y: number) => ({
+        clientX: box.left + box.width * x,
+        clientY: box.top + box.height * y,
+        button: 0,
+        pointerId: 1,
+        isPrimary: true,
+      });
+      // Synthetic pointers cannot be captured.
+      canvas.setPointerCapture = () => undefined;
+      for (const [from, to] of [
+        [at(0, 0), at(0.2, 0.1)],
+        [at(0.8, 0.9), at(1, 1)],
+        [at(0, 0), at(1, 1)],
+      ] as const) {
+        act(() => {
+          canvas.dispatchEvent(new PointerEvent("pointerdown", { ...from, bubbles: true }));
+          canvas.dispatchEvent(new PointerEvent("pointermove", { ...to, bubbles: true }));
+        });
+        // The box follows the drag before anything renders.
+        const live = document.querySelector<HTMLElement>(
+          ".poracode-image-canvas__area[aria-hidden]",
+        )!;
+        expect(live.getBoundingClientRect().width).toBeGreaterThan(5);
+        act(() => {
+          canvas.dispatchEvent(new PointerEvent("pointerup", { ...to, bubbles: true }));
+        });
+        const field = screen.getByRole("textbox");
+        expect(field).toHaveFocus();
+        const oneLine = field.getBoundingClientRect().height;
+        fireEvent.change(field, { target: { value: "Make this bigger and bolder. ".repeat(20) } });
+        expect(field.getBoundingClientRect().height).toBeGreaterThan(oneLine);
+        const prompt = field.parentElement!.getBoundingClientRect();
+        expect(prompt.left).toBeGreaterThanOrEqual(0);
+        expect(prompt.right).toBeLessThanOrEqual(width);
+        expect(prompt.top).toBeGreaterThanOrEqual(0);
+        expect(prompt.bottom).toBeLessThanOrEqual(footer.getBoundingClientRect().top);
+        fireEvent.keyDown(field, { key: "Escape" });
+      }
+    },
+  );
+
+  it("shows each comment on its box, inside the stage, without blocking the pen", async () => {
+    await setViewport(1280, 800);
+    const canvas = await openCanvas();
+    canvas.setPointerCapture = () => undefined;
+    const box = canvas.getBoundingClientRect();
+    const at = (x: number, y: number) => ({
+      clientX: box.left + box.width * x,
+      clientY: box.top + box.height * y,
+      button: 0,
+      pointerId: 1,
+      isPrimary: true,
+      bubbles: true,
+    });
+    const long = "Make this bigger and bolder. ".repeat(20);
+    fireEvent.click(screen.getByRole("button", { name: "Prompt" }));
+    for (const [from, to, prompt] of [
+      [at(0.1, 0.2), at(0.6, 0.4), "Widen this button"],
+      [at(0.1, 0.6), at(0.14, 0.7), "Add a price"],
+      [at(0.7, 0.6), at(0.99, 0.8), long],
+    ] as const) {
+      act(() => {
+        canvas.dispatchEvent(new PointerEvent("pointerdown", from));
+        canvas.dispatchEvent(new PointerEvent("pointermove", to));
+        canvas.dispatchEvent(new PointerEvent("pointerup", to));
+      });
+      const field = screen.getByRole("textbox");
+      fireEvent.change(field, { target: { value: prompt } });
+      fireEvent.keyDown(field, { key: "Enter" });
+    }
+    const comments = [
+      ...document.querySelectorAll<HTMLElement>(".poracode-image-canvas__area-text"),
+    ];
+    expect(comments.map((comment) => comment.scrollWidth > comment.clientWidth)).toEqual([
+      false,
+      false,
+      true,
+    ]);
+    const stage = canvas.closest(".poracode-image-canvas__stage")!.getBoundingClientRect();
+    expect(comments[2]!.getBoundingClientRect().right).toBeLessThanOrEqual(stage.right);
+
+    const text = comments[0]!.getBoundingClientRect();
+    const hit = () => document.elementFromPoint(text.left + 10, text.top + 10);
+    const label = screen.getByRole("button", { name: "Edit prompt 1" });
+    expect(label.contains(hit())).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Pen" }));
+    expect(hit()).toBe(canvas);
   });
 
   it("recolors open text from the custom color picker and keeps it open", async () => {

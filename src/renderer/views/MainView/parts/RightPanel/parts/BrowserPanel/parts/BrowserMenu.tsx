@@ -42,6 +42,7 @@ export function BrowserMenu(props: {
   bookmarks: BrowserBookmarkInfo[];
   onToggleBookmark: () => void;
   triggerClassName: string;
+  isDisabled?: boolean;
 }) {
   const { activeTab, bookmarks } = props;
   const { t } = useLingui();
@@ -167,7 +168,7 @@ export function BrowserMenu(props: {
         size="sm"
         variant="ghost"
         className={props.triggerClassName}
-        isDisabled={toolbarPending}
+        isDisabled={toolbarPending || (props.isDisabled ?? false)}
         isPending={toolbarPending}
       >
         <MoreHorizontal className="size-3.5" />

@@ -2,6 +2,7 @@ import { useSortable } from "@dnd-kit/react/sortable";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { Pencil, Trash2, GripVertical } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
+import { stripCanvasAreaHeaders } from "@/shared/canvasAreaPrompt";
 import type { PendingSteerState } from "@/shared/contracts";
 import { Button } from "@/renderer/components/common";
 import { readBridge } from "@/renderer/bridge";
@@ -71,7 +72,7 @@ export function ThreadFollowUpQueueItem({
   // `prompt` is the canonical flattened text and already excludes attachment
   // segments. Structured segments remain attached for the eventual dispatch,
   // but their filesystem paths must not leak into the queue preview.
-  const preview = item.prompt.trim();
+  const preview = stripCanvasAreaHeaders(item.prompt).trim();
   return (
     <li
       ref={rowRef}

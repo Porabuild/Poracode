@@ -6,6 +6,7 @@ import {
   mimeForPath,
   skillSegmentFromSlashCommand,
 } from "@/shared/promptContent";
+import { foldCanvasAreas } from "@/shared/canvasAreaPrompt";
 import type { DraftContent } from "@/renderer/state/slices/types";
 
 // Keep a reverted prompt until its thread editor is mounted and ready.
@@ -31,7 +32,8 @@ export function revertedPromptToDraft(
   commands: readonly AgentSlashCommand[],
 ): DraftContent {
   const draft: DraftContent = { segments: [], attachments: [] };
-  for (const block of content) {
+  const folded = foldCanvasAreas(content);
+  for (const block of folded.content) {
     switch (block.kind) {
       case "text":
         if (block.text) draft.segments.push({ kind: "text", content: block.text });
@@ -75,6 +77,7 @@ export function revertedPromptToDraft(
             name,
             isImage: isImagePath(block.path, mimeType),
             ...(mimeType ? { mimeType } : {}),
+            ...folded.areas.get(block),
           });
         }
         break;

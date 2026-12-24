@@ -12,6 +12,7 @@ import { useLingui } from "@lingui/react/macro";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import type { CanonicalContentBlock, MessageItemPayload } from "@/shared/contracts";
 import { AttachmentBar } from "@/renderer/components/composer/AttachmentBar";
+import { foldCanvasAreas } from "@/shared/canvasAreaPrompt";
 import { openAttachmentLightbox } from "@/renderer/components/composer/ImageLightbox";
 import { attachmentImageUrl } from "@/renderer/components/composer/useAttachments";
 import { openPdfPreview } from "@/renderer/components/pdf/openPdfPreview";
@@ -106,14 +107,17 @@ export const UserMessage = memo(function UserMessage({
   const hasVisualOverflowRef = useRef(false);
   const hasMeasuredRef = useRef(false);
   const payload = getRuntimeItemPayload<MessageItemPayload>(item, "user_message");
-  const content = payload?.content ?? [];
+  const sentContent = payload?.content ?? [];
+  // A canvas area shows its prompt on its image, not in the message's text.
+  const { content, areas } = foldCanvasAreas(sentContent);
   const rawText = buildUserPromptText(content);
+  const copyText = areas.size > 0 ? buildUserPromptText(sentContent) : rawText;
   const { slashCommand, body } = extractLeadingSlashCommand(rawText);
   const text = body;
   const inlinePieces = inlinePiecesFromContent(content);
   const hasInlineContent = hasChipPiece(inlinePieces);
   const attachments = enrichWithSelectorPayloads(
-    buildUserPromptAttachments(content),
+    buildUserPromptAttachments(content, areas),
     extractSelectorPayloads(rawText),
   );
 
@@ -220,7 +224,7 @@ export const UserMessage = memo(function UserMessage({
     compact
       ? () =>
           openUserMessageActions({
-            text: rawText,
+            text: copyText,
             requestRevert: checkpointRevert
               ? () => checkpointRevert.onRequestRevert(checkpointRevert.itemId)
               : null,
@@ -265,45 +269,43 @@ export const UserMessage = memo(function UserMessage({
     >
       <div className="min-w-0 space-y-1.5 leading-snug">
         {attachments.length > 0 ? (
-          <div className="-mt-1">
-            <AttachmentBar
-              attachments={attachments}
-              layout="flush"
-              imagesAsPreview
-              {...(imageUrlForPath ? { imageUrlForPath } : {})}
-              {...(hostHeldAttachmentImages && actions?.remoteImageReadiness
-                ? { remoteImageReadiness: actions.remoteImageReadiness }
-                : {})}
-              onPreviewImage={(att) => {
-                // Prefer the thread-wide gallery so prev/next walks the whole
-                // history (resolved click-time, no extra subscription); fall
-                // back to this message's attachments when the gallery cannot
-                // resolve the same URL (e.g. ephemeral preview).
-                const gallery = getThreadGalleryImages(threadId);
-                if (gallery.length > 1 && !isClientDraftAsset(att.path)) {
-                  const src =
-                    (hostHeldAttachmentImages
-                      ? actions?.remoteImageReadiness?.resolvePath(att.path)
-                      : undefined) || attachmentImageUrl(att, imageUrlForPath);
-                  if (src && gallery.some((img) => img.src === src)) {
-                    openThreadGallery(gallery, src, 0, threadId);
-                    return;
-                  }
+          <AttachmentBar
+            attachments={attachments}
+            layout="flush"
+            imagesAsPreview
+            {...(imageUrlForPath ? { imageUrlForPath } : {})}
+            {...(hostHeldAttachmentImages && actions?.remoteImageReadiness
+              ? { remoteImageReadiness: actions.remoteImageReadiness }
+              : {})}
+            onPreviewImage={(att) => {
+              // Prefer the thread-wide gallery so prev/next walks the whole
+              // history (resolved click-time, no extra subscription); fall
+              // back to this message's attachments when the gallery cannot
+              // resolve the same URL (e.g. ephemeral preview).
+              const gallery = getThreadGalleryImages(threadId);
+              if (gallery.length > 1 && !isClientDraftAsset(att.path)) {
+                const src =
+                  (hostHeldAttachmentImages
+                    ? actions?.remoteImageReadiness?.resolvePath(att.path)
+                    : undefined) || attachmentImageUrl(att, imageUrlForPath);
+                if (src && gallery.some((img) => img.src === src)) {
+                  openThreadGallery(gallery, src, 0, threadId);
+                  return;
                 }
-                const imageAttachments = attachments.filter((a) => a.isImage);
-                const idx = imageAttachments.findIndex((a) => a.id === att.id);
-                if (idx >= 0)
-                  openAttachmentLightbox(
-                    imageAttachments,
-                    idx,
-                    imageUrlForPath,
-                    hostHeldAttachmentImages ? actions?.remoteImageReadiness : undefined,
-                    threadId,
-                  );
-              }}
-              onPreviewPdf={(att) => openPdfPreview(att)}
-            />
-          </div>
+              }
+              const imageAttachments = attachments.filter((a) => a.isImage);
+              const idx = imageAttachments.findIndex((a) => a.id === att.id);
+              if (idx >= 0)
+                openAttachmentLightbox(
+                  imageAttachments,
+                  idx,
+                  imageUrlForPath,
+                  hostHeldAttachmentImages ? actions?.remoteImageReadiness : undefined,
+                  threadId,
+                );
+            }}
+            onPreviewPdf={(att) => openPdfPreview(att)}
+          />
         ) : null}
         {bodyContent !== null ? (
           <div ref={bodyRef} data-user-message-content="true" className={bodyClass}>
@@ -353,7 +355,7 @@ export const UserMessage = memo(function UserMessage({
               onRequestRevert={checkpointRevert.onRequestRevert}
             />
           ) : null}
-          <CopyTextButton text={rawText} label={t`Copy message`} />
+          <CopyTextButton text={copyText} label={t`Copy message`} />
         </div>
       ) : null}
     </Surface>
@@ -500,7 +502,7 @@ function enrichWithSelectorPayloads(
   let nextUnmatchedIdx = 0;
   return attachments.map((a) => {
     if (!a.isImage) return a;
-    if (a.selector) return a;
+    if (a.selector || a.prompt) return a;
     const byMatch = byName.get(a.name);
     if (byMatch?.selector) {
       return {
@@ -530,7 +532,10 @@ function attachmentDisplayName(path: string, name?: string): string {
     : attachmentFileName(path);
 }
 
-function buildUserPromptAttachments(content: CanonicalContentBlock[]): Attachment[] {
+function buildUserPromptAttachments(
+  content: CanonicalContentBlock[],
+  areas: ReturnType<typeof foldCanvasAreas>["areas"],
+): Attachment[] {
   return content.flatMap((block, index): Attachment[] => {
     if (block.kind === "image" && block.source === "attachment" && block.path) {
       return [
@@ -540,6 +545,7 @@ function buildUserPromptAttachments(content: CanonicalContentBlock[]): Attachmen
           name: attachmentDisplayName(block.path, block.name),
           mimeType: block.mimeType,
           isImage: true,
+          ...areas.get(block),
         },
       ];
     }
@@ -552,6 +558,7 @@ function buildUserPromptAttachments(content: CanonicalContentBlock[]): Attachmen
           name: attachmentDisplayName(block.path, block.name),
           ...(block.mimeType ? { mimeType: block.mimeType } : {}),
           isImage,
+          ...areas.get(block),
         },
       ];
     }

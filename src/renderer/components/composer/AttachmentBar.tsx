@@ -183,6 +183,8 @@ function AttachmentImage(props: {
   // thumbnail so there is no large raster left to rescale.
   const { displaySrc, onLoad, onError } = useDownsampledImageSrc(url, ATTACHMENT_THUMB_CSS_PX, {
     cacheVariant: thumbVariant,
+    // Like the chip's `object-position`: the middle of a long capture is often blank.
+    ...(thumbVariant === "chip" ? { align: "start" } : {}),
   });
   // The watched node has to stay mounted. Swapping a skeleton for an <img>
   // rebinds the viewport observer; its first report says the new node is off
@@ -224,17 +226,16 @@ function AttachmentChip(props: {
     imageUrlForPath,
     remoteImageReadiness,
   } = props;
-  const isPicked = !!att.selector;
-  const labelText = isPicked ? att.selector! : att.name;
-  const showLabel = isPicked || !att.isImage || !hideImageName;
-  const tooltip = isPicked
-    ? att.sourceUrl
-      ? `${att.selector}\n${att.sourceUrl}`
-      : att.selector
-    : undefined;
-  const labelClass = isPicked
-    ? "poracode-attachment-chip__name poracode-attachment-chip__selector"
-    : "poracode-attachment-chip__name";
+  /** What the user said or picked about this image, shown instead of its name. */
+  const note = att.prompt ?? att.selector;
+  const labelText = note ?? att.name;
+  const showLabel = !!note || !att.isImage || !hideImageName;
+  const tooltip = note ? [note, att.sourceUrl].filter(Boolean).join("\n") : undefined;
+  const labelClass = att.prompt
+    ? "poracode-attachment-chip__name poracode-attachment-chip__prompt"
+    : att.selector
+      ? "poracode-attachment-chip__name poracode-attachment-chip__selector"
+      : "poracode-attachment-chip__name";
 
   const content = (
     <>
@@ -384,13 +385,13 @@ export function AttachmentBar(props: {
   const className =
     layout === "inset"
       ? "poracode-attachment-bar poracode-attachment-bar--inset"
-      : "poracode-attachment-bar";
+      : "poracode-attachment-bar poracode-attachment-bar--flush";
 
   return (
     <div className={className}>
       {leading}
       {attachments.map((att) =>
-        imagesAsPreview && att.isImage && !att.selector ? (
+        imagesAsPreview && att.isImage && !att.selector && !att.prompt ? (
           <ImagePreview
             key={att.id}
             attachment={att}

@@ -1,5 +1,6 @@
 import { Loader2, Send, X } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
+import { stripCanvasAreaHeaders } from "@/shared/canvasAreaPrompt";
 import type { PendingSteerState } from "@/shared/contracts";
 import { inlinePromptSegmentText } from "@/shared/promptContent";
 import {
@@ -26,10 +27,10 @@ export function ThreadPendingSteerStrip(props: ThreadPendingSteerStripProps) {
   const { t } = useLingui();
   // Segment-carrying steers preview from the original display segments — the
   // provider prompt inlines mention instructions the user never typed.
-  const preview = (
+  const preview = stripCanvasAreaHeaders(
     pending.segments && pending.segments.length > 0
       ? pending.segments.map(inlinePromptSegmentText).join("")
-      : pending.prompt
+      : pending.prompt,
   ).trim();
   return (
     <ThreadDockSection placement="composer" collapsed={false}>

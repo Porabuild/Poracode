@@ -1,7 +1,17 @@
-import type { FocusEvent, KeyboardEvent } from "react";
+import type { ComponentProps, FocusEvent, KeyboardEvent } from "react";
 import { msg } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
-import { MoveUpRight, Pencil, Redo2, Square, Type, Undo2, type LucideIcon } from "lucide-react";
+import {
+  MessageSquarePlus,
+  MoveUpRight,
+  Pencil,
+  Redo2,
+  Square,
+  Type,
+  Undo2,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { ImageCanvasCustomColor } from "./ImageCanvasCustomColor";
 import { ImageLightboxActions } from "./ImageLightboxActions";
 import { lightboxBarClass, LightboxBarButton, LightboxBarDivider } from "./ImageLightboxChrome";
@@ -23,6 +33,7 @@ const TOOLS = [
   { id: "arrow", label: msg`Arrow`, icon: MoveUpRight },
   { id: "rectangle", label: msg`Rectangle`, icon: Square },
   { id: "text", label: msg`Text`, icon: Type },
+  { id: "prompt", label: msg`Prompt`, icon: MessageSquarePlus },
 ] as const satisfies readonly { id: CanvasTool; label: unknown; icon: LucideIcon }[];
 
 export function ImageCanvasToolbar(props: {
@@ -41,7 +52,10 @@ export function ImageCanvasToolbar(props: {
   output: LightboxImage;
   readOutputPng: () => Promise<Uint8Array<ArrayBuffer>>;
   isLoading: boolean;
-  onAttach?: (file: File) => void;
+  /** Left out when no composer can take the picture; prompts then have nowhere to go. */
+  attach?: ComponentProps<typeof ImageLightboxActions>["attach"];
+  /** Set where the canvas has no close button of its own around it. */
+  onClose?: () => void;
 }) {
   const { t } = useLingui();
   return (
@@ -54,7 +68,8 @@ export function ImageCanvasToolbar(props: {
               label={t(tool.label)}
               icon={tool.icon}
               pressed={props.tool === tool.id}
-              autoFocus={tool.id === "pen"} // eslint-disable-line jsx-a11y/no-autofocus -- the button that opened canvas mode is gone, so focus moves here
+              isDisabled={tool.id === "prompt" && !props.attach}
+              autoFocus={tool.id === "pen" && !props.onClose} // eslint-disable-line jsx-a11y/no-autofocus -- in the lightbox the button that opened canvas mode is gone, so focus moves here
               onPress={() => props.onToolChange(tool.id)}
             />
           ))}
@@ -102,8 +117,14 @@ export function ImageCanvasToolbar(props: {
             image={props.output}
             isDisabled={props.isLoading}
             readPngBytes={props.readOutputPng}
-            {...(props.onAttach ? { onAttach: props.onAttach } : {})}
+            {...(props.attach ? { attach: props.attach } : {})}
           />
+          {props.onClose ? (
+            <>
+              <LightboxBarDivider />
+              <LightboxBarButton label={t`Stop drawing`} icon={X} onPress={props.onClose} />
+            </>
+          ) : null}
         </div>
       </div>
     </div>

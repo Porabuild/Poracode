@@ -18,8 +18,10 @@ import {
   runBrowserNavigation,
   printBrowserTab,
 } from "@/renderer/actions/browserActions";
+import { openBrowserCanvas } from "@/renderer/actions/browserCanvasActions";
 import { hasMacWindowChrome } from "@/renderer/components/layout/windowChrome";
 import { hasClientCapability } from "@/renderer/clientRuntime";
+import { useBrowserCanvasStore } from "@/renderer/state/browserCanvasStore";
 import { useBrowserPanelStore } from "@/renderer/state/browserPanelStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import {
@@ -35,6 +37,7 @@ import { RemoteBrowserMirror } from "./RemoteBrowserMirror";
 import { extractBrowserToWindow, injectBrowserToMain } from "./browserWindowActions";
 import { useElementPicker } from "./hooks/useElementPicker";
 
+import { BrowserPageCanvas } from "./parts/BrowserPageCanvas";
 import { BrowserTabWebview } from "./parts/BrowserTabWebview";
 import { BrowserDownloadsPage } from "./parts/BrowserDownloadsPage";
 import { BrowserPasswordsPage } from "./parts/BrowserPasswordsPage";
@@ -45,7 +48,12 @@ import { useBrowserFindStore } from "@/renderer/state/browserFindStore";
 
 const DEFAULT_HOME = "https://duckduckgo.com";
 
-export function BrowserPanel(props: { visible: boolean; surface?: "main" | "window" }) {
+export function BrowserPanel(props: {
+  visible: boolean;
+  /** Painted off screen for an agent, so nothing here may take keys from the user. */
+  offscreen?: boolean;
+  surface?: "main" | "window";
+}) {
   const { t } = useLingui();
   const movingWindow = useRendererActionStore((state) => !!state.pending["browser:window"]);
   const compact = useCompactLayout();
@@ -64,6 +72,13 @@ export function BrowserPanel(props: { visible: boolean; surface?: "main" | "wind
   const isWindowSurface = props.surface === "window";
   const nativeBrowserWebContents = hasClientCapability("nativeBrowserWebContents");
   const visible = props.visible || browserOverlayOpen || isWindowSurface;
+  // A browser window of its own has no composer to draw for.
+  const pageCanvas = useBrowserCanvasStore((s) =>
+    activeTabId && visible && !props.offscreen && !isWindowSurface
+      ? s.canvases[activeTabId]
+      : undefined,
+  );
+  const drawing = pageCanvas !== undefined;
   const [menuPreviewDataUrl, setMenuPreviewDataUrl] = useState<string | null>(null);
   const {
     pickerActive,
@@ -81,6 +96,15 @@ export function BrowserPanel(props: { visible: boolean; surface?: "main" | "wind
     if (browserOverlayOpen || isWindowSurface) rootRef.current?.focus({ preventScroll: true });
   }, [browserOverlayOpen, isWindowSurface]);
 
+  // The focused drawing tool goes away with the drawing.
+  useEffect(() => {
+    if (!drawing) return;
+    const root = rootRef.current;
+    return () => {
+      if (document.activeElement === document.body) root?.focus({ preventScroll: true });
+    };
+  }, [drawing]);
+
   const createTab = useCallback(() => {
     createBrowserTab(DEFAULT_HOME);
   }, []);
@@ -94,25 +118,24 @@ export function BrowserPanel(props: { visible: boolean; surface?: "main" | "wind
     if (!el) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!activeTabId || activeTab?.internalPage) return;
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === "f" &&
-        nativeBrowserWebContents
-      ) {
+      if (drawing) {
+        // These act on the page, which is out of reach under the drawing.
+        const changesPage =
+          isPageShortcut(event, "f") ||
+          isPageShortcut(event, "p") ||
+          isBrowserReloadShortcut(event);
+        if (!changesPage) return;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (isPageShortcut(event, "f") && nativeBrowserWebContents) {
         event.preventDefault();
         event.stopPropagation();
         useBrowserFindStore.getState().open(activeTabId);
         return;
       }
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === "p" &&
-        nativeBrowserWebContents
-      ) {
+      if (isPageShortcut(event, "p") && nativeBrowserWebContents) {
         event.preventDefault();
         event.stopPropagation();
         void printBrowserTab(activeTabId);
@@ -130,7 +153,7 @@ export function BrowserPanel(props: { visible: boolean; surface?: "main" | "wind
     };
     el.addEventListener("keydown", handleKeyDown);
     return () => el.removeEventListener("keydown", handleKeyDown);
-  }, [activeTabId, activeTab?.internalPage, nativeBrowserWebContents]);
+  }, [activeTabId, activeTab?.internalPage, drawing, nativeBrowserWebContents]);
 
   const onPick = useCallback(() => {
     void startPicker();
@@ -174,6 +197,16 @@ export function BrowserPanel(props: { visible: boolean; surface?: "main" | "wind
   const toolbar = (
     <BrowserToolbar
       onPick={onPick}
+      {...(isWindowSurface
+        ? {}
+        : {
+            onToggleCanvas: () => {
+              if (drawing && activeTabId)
+                useBrowserCanvasStore.getState().requestClose(activeTabId);
+              else void openBrowserCanvas();
+            },
+          })}
+      drawing={drawing}
       pickerActive={pickerActive}
       pickerTargets={threadTargets}
       hasPendingPick={pendingPickerAttachment !== null}
@@ -190,6 +223,8 @@ export function BrowserPanel(props: { visible: boolean; surface?: "main" | "wind
     />
   );
   const tabStrip = hasWindowHeader ? null : <BrowserTabStrip onCreateTab={createTab} />;
+  // While drawing, these would change the page unseen.
+  const pageBarProps = { inert: drawing, className: drawing ? "shrink-0 opacity-35" : "contents" };
   return (
     <div
       ref={rootRef}
@@ -284,8 +319,10 @@ export function BrowserPanel(props: { visible: boolean; surface?: "main" | "wind
       ) : null}
       {compact ? null : toolbar}
       {compact ? null : tabStrip}
-      {compact ? null : <BrowserBookmarkBar />}
-      {nativeBrowserWebContents ? <BrowserDeviceToolbar /> : null}
+      <div {...pageBarProps}>
+        {compact ? null : <BrowserBookmarkBar />}
+        {nativeBrowserWebContents ? <BrowserDeviceToolbar /> : null}
+      </div>
       <div
         className={`relative flex-1 overflow-hidden bg-[var(--content-background)] ${
           !browserOverlayOpen && !isWindowSurface && !compact
@@ -303,13 +340,18 @@ export function BrowserPanel(props: { visible: boolean; surface?: "main" | "wind
                 initialSrc={tab.url}
                 {...(tab.deviceEmulation ? { emulation: tab.deviceEmulation } : {})}
                 visible={visible && tab.tabId === activeTabId}
+                covered={drawing && tab.tabId === activeTabId}
                 {...(menuPreviewDataUrl && tab.tabId === activeTabId
                   ? { previewDataUrl: menuPreviewDataUrl }
                   : {})}
               />
             ))
         ) : (
-          <RemoteBrowserMirror activeTabId={activeTabId} visible={visible && !menuPreviewDataUrl} />
+          <RemoteBrowserMirror
+            activeTabId={activeTabId}
+            visible={visible && !menuPreviewDataUrl}
+            covered={drawing}
+          />
         )}
         {nativeBrowserWebContents && activeTab?.internalPage === "downloads" ? (
           <div className="absolute inset-0">
@@ -329,6 +371,9 @@ export function BrowserPanel(props: { visible: boolean; surface?: "main" | "wind
             className="pointer-events-none absolute inset-0 size-full object-cover object-left-top"
           />
         ) : null}
+        {pageCanvas && activeTabId ? (
+          <BrowserPageCanvas key={activeTabId} tabId={activeTabId} canvas={pageCanvas} />
+        ) : null}
         {!hasActiveTab ? (
           <div className="absolute inset-0">
             <BrowserEmptyState onCreateTab={createTab} />
@@ -338,7 +383,9 @@ export function BrowserPanel(props: { visible: boolean; surface?: "main" | "wind
       {compact ? (
         <div className="poracode-mobile-browser-chrome" data-mobile-browser-chrome="">
           {tabStrip}
-          <BrowserBookmarkBar />
+          <div {...pageBarProps}>
+            <BrowserBookmarkBar />
+          </div>
           {toolbar}
         </div>
       ) : null}
@@ -430,6 +477,11 @@ function BrowserDeviceCodeButton() {
       </Tooltip.Content>
     </Tooltip>
   );
+}
+
+function isPageShortcut(event: KeyboardEvent, key: string): boolean {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return false;
+  return event.key.toLowerCase() === key;
 }
 
 function isBrowserReloadShortcut(event: KeyboardEvent): boolean {
