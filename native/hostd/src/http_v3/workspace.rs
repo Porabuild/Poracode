@@ -1188,6 +1188,7 @@ fn forward_env_media(
         hyper::body::Bytes::new(),
         None,
         Some(&identity),
+        (ctx.http_base_url, ctx.ws_base_url),
     );
     let header = |name: &str| {
         let mut values = probe

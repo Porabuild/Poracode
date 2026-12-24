@@ -135,7 +135,8 @@ pub struct AgentDetectionSpec {
     pub hook_plugin_bundled_version: &'static str,
     pub supports_one_shot: bool,
     /// Delegated runs may use the one-shot command while no chat runtime of
-    /// this agent is ready.
+    /// this agent is ready. Every delegated run is a chat session for now, so
+    /// no agent declares it.
     pub delegates_one_shot: bool,
     pub supports_resume: bool,
     /// Longest a blocking host MCP tool call may stay open before this
@@ -656,7 +657,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
         supports_one_shot: true,
-        delegates_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",

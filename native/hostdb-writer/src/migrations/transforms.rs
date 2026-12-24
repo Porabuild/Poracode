@@ -511,7 +511,7 @@ fn antigravity_variant(model: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// `(model, effort?)` mirroring `normalizePersistedAntigravityModelSelection`.
-fn normalize_persisted_antigravity(
+pub fn normalize_persisted_antigravity(
     model: &str,
     effort: Option<&str>,
     acp_origin: bool,
@@ -2413,6 +2413,22 @@ fn rehome_project_watches(
                 != 0;
         let prefer_duplicate =
             !canonical_active && (duplicate_active || (!canonical_enabled && duplicate_enabled));
+        // The losing row is deleted below: never discard a selection a newer
+        // app wrote.
+        let loser = if prefer_duplicate {
+            &canonical
+        } else {
+            &duplicate
+        };
+        if let Some(raw) = loser.get("config").and_then(Value::as_str) {
+            let config: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+            if config
+                .get("selectionBinding")
+                .is_some_and(|binding| !crate::reader::is_recognized_selection_binding(binding))
+            {
+                return Err(crate::reader::UNSUPPORTED_SELECTION.to_owned());
+            }
+        }
         if prefer_duplicate {
             conn.execute(
                 "DELETE FROM pr_watches WHERE project_id = ? AND pr_number = ?",
@@ -3858,5 +3874,32 @@ mod tests {
                 .kind,
             ImageKind::RawSvg
         );
+    }
+
+    #[test]
+    fn a_project_merge_keeps_a_watch_selection_from_a_newer_app() -> Result<(), String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        crate::migrations::migrate_on_connection(&conn)?;
+        conn.execute_batch(
+            r#"INSERT INTO projects (id, name, location_kind, location_path, created_at)
+             VALUES ('keep', 'P', 'posix', '/tmp/p', '2026-01-01'),
+                    ('drop', 'P', 'posix', '/tmp/p', '2026-01-02');
+             INSERT INTO pr_watches (project_id, pr_number, head_branch, config)
+             VALUES ('keep', 7, 'topic', '{"model":"m"}'),
+                    ('drop', 7, 'topic', '{"model":"m","selectionBinding":{"version":2}}');"#,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let refused = super::rehome_project_watches(&conn, "drop", "keep");
+
+        assert_eq!(
+            refused,
+            Err(crate::reader::UNSUPPORTED_SELECTION.to_owned())
+        );
+        let watches: i64 = conn
+            .query_row("SELECT count(*) FROM pr_watches", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(watches, 2);
+        Ok(())
     }
 }

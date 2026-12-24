@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::*;
 use crate::events::EventBus;
 use crate::native_supervisor::crossagent_ranking;
-use crate::native_supervisor::crossagent_workflow::{Launch, UNSUPPORTED, Workflows};
+use crate::native_supervisor::crossagent_workflow::{self, Launch, UNSUPPORTED, Workflows};
 use crate::native_supervisor::execd_client::{ExecdClient, ExecdClientConfig};
 use crate::native_supervisor::providers::child_access::Access;
 use crate::native_supervisor::providers::{
@@ -136,6 +136,7 @@ fn start(
             retry_any: request.retry_any,
             resumed: request.resume.is_some(),
             spec: request.spec.clone(),
+            admit: None,
             emit: Box::new(|_| {}),
         },
     )
@@ -539,4 +540,81 @@ fn a_saved_route_is_stored_listed_ranked_and_removed() {
         fixture.ok("list_routing_preferences", json!({}), None),
         json!([])
     );
+}
+
+#[test]
+fn a_cancelled_workflow_keeps_its_files_until_its_worker_has_stopped() {
+    use std::sync::mpsc;
+
+    let fixture = Fixture::new();
+    let stages = || {
+        let args = json!({"provider":"codex",
+            "tasks":[{"id":"a","prompt":"stay open","write_scope":["src"]}]});
+        crossagent_workflow::plan(args.as_object().expect("args"), &catalog, None).expect("plan")
+    };
+    // Holds the worker after it is cancelled and before it closes its session.
+    let (stopping_tx, stopping) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = Arc::new(std::sync::Mutex::new(released));
+    let (dir, runs) = (Arc::clone(&fixture.dir), Arc::clone(&fixture.runs));
+    let launch: Launch = Box::new(move |request| {
+        let (stopping, released) = (stopping_tx.clone(), Arc::clone(&released));
+        runs.spawn(
+            "lead",
+            Arc::default(),
+            RunRequest {
+                label: request.label.clone(),
+                attempts: vec![attempt(
+                    &dir,
+                    request.prompt("m"),
+                    request.targets[0].clone(),
+                    None,
+                )],
+                retry_any: false,
+                resumed: false,
+                spec: request.spec.clone(),
+                admit: None,
+                emit: Box::new(move |event| {
+                    if event["type"] == "item.completed" && event["itemId"] != "msg-1" {
+                        let _ = stopping.send(());
+                        let _ = released
+                            .lock()
+                            .expect("released")
+                            .recv_timeout(std::time::Duration::from_secs(20));
+                    }
+                }),
+            },
+        )
+    });
+    let revoked = Arc::new(AtomicBool::new(false));
+    let id = fixture
+        .workflows
+        .start("lead", stages(), Arc::clone(&revoked), launch)
+        .expect("start");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !fixture.received().contains("turn/start") {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    revoked.store(true, Ordering::Release);
+    stopping
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("worker stopping");
+    let status = fixture.workflows.status("lead", &id).expect("status");
+    assert_eq!(status["status"], "cancelled");
+    let again = || {
+        fixture.workflows.start(
+            "lead",
+            stages(),
+            Arc::default(),
+            Box::new(|_| Err("no".into())),
+        )
+    };
+    let refused = again().expect_err("still owned");
+    assert!(refused.contains("overlaps write ownership"), "{refused}");
+
+    release.send(()).expect("release");
+    // Cancelling again waits for the worker to be gone.
+    fixture.workflows.cancel("lead", &id).expect("cancel");
+    again().expect("free");
 }

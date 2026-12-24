@@ -746,6 +746,78 @@ fn sync_pr_watch_agent_updates_project_watches_and_allows_zero_matches() {
 }
 
 #[test]
+fn a_model_selection_from_a_newer_app_is_not_overwritten() {
+    use poracode_hostdb_writer::reader::UNSUPPORTED_SELECTION;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db");
+    let bus = EventBus::new();
+    db.upsert_project(
+        &json!({
+            "id": "p",
+            "name": "P",
+            "location": { "kind": "posix", "path": "/tmp/p" },
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &bus,
+    )
+    .expect("project");
+    let due = "2026-01-01T00:00:00.000Z";
+    let task = json!({
+        "id": "s", "name": "Task", "prompt": "Run", "agentKind": "codex",
+        "config": { "model": "old" }, "recurrence": { "kind": "interval", "everyMinutes": 60 },
+        "enabled": false, "nextRunAt": null, "createdAt": due, "updatedAt": due
+    });
+    db.upsert_schedule(&task, &bus).expect("schedule");
+    let watch = |number: i64| {
+        json!({
+            "projectId": "p", "prNumber": number, "headBranch": "topic",
+            "watchEnabled": false, "autoMerge": false,
+            "agentKind": "codex", "config": { "model": "old" }
+        })
+    };
+    db.upsert_pr_watch(&watch(1), &bus).expect("first watch");
+    db.upsert_pr_watch(&watch(2), &bus).expect("second watch");
+
+    // What a newer app leaves behind before a downgrade.
+    let newer = r#"{"model":"m","selectionBinding":{"version":2}}"#;
+    for sql in [
+        "UPDATE scheduled_tasks SET config = ?1",
+        "UPDATE pr_watches SET config = ?1 WHERE pr_number = 1",
+    ] {
+        db.lock().execute(sql, [newer]).expect("newer selection");
+    }
+    let stored = |table: &str, filter: &str| -> String {
+        db.lock()
+            .query_row(
+                &format!("SELECT config FROM {table} WHERE {filter}"),
+                [],
+                |row| row.get(0),
+            )
+            .expect("stored config")
+    };
+
+    for refused in [
+        db.upsert_schedule(&task, &bus),
+        db.upsert_pr_watch(&watch(1), &bus),
+        db.save_pr_watch(&watch(1), None, &bus),
+    ] {
+        assert_eq!(refused.expect_err("refused"), UNSUPPORTED_SELECTION);
+    }
+    let changed = db
+        .sync_pr_watch_agent("p", "claude", &json!({ "model": "new" }), &bus)
+        .expect("sync");
+
+    assert_eq!(changed, 1, "the readable watch still syncs");
+    assert_eq!(stored("scheduled_tasks", "id = 's'"), newer);
+    assert_eq!(stored("pr_watches", "pr_number = 1"), newer);
+    assert_eq!(
+        db.pr_watch("p", 1).expect("kept watch")["lastError"],
+        UNSUPPORTED_SELECTION
+    );
+}
+
+#[test]
 fn item_row_view_populates_parsed_payload_and_streams() {
     let legacy_view = item_row_view(json!({
         "item_id": "item-1",

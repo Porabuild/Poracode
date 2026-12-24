@@ -5,6 +5,7 @@ import {
   isSidecarWslRelayPath,
   parseSidecarWslLocation,
   SIDECAR_CANCELLED_STOP_REASON,
+  SIDECAR_FORCE_STOP_ACTION,
   type SidecarCancelRequest,
   type SidecarEndSessionRequest,
   type SidecarCreateRevertAnchorRequest,
@@ -685,6 +686,12 @@ export function createProductionSidecarDriver(
     async invokeSessionAction(request: SidecarInvokeSessionActionRequest): Promise<unknown> {
       const session = sessions.get(request.sessionId);
       const handle = session && !session.disposed ? session.handle : null;
+      if (request.actionId === SIDECAR_FORCE_STOP_ACTION) {
+        // Closes the turn and stops work that can outlive the provider process.
+        handle?.forceCompleteTurn?.();
+        const warning = await handle?.forcedStopWarning?.();
+        return warning && session ? { warning: diagnosticText(session, warning) } : {};
+      }
       if (!handle?.invokeSessionAction) {
         throw new Error(msg("thread.sessionActionUnavailable"));
       }

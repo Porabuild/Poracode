@@ -310,6 +310,29 @@ impl SubagentRegistry {
         Ok(())
     }
 
+    /// Replace `len` bytes of a live run's transcript that end `from_end`
+    /// bytes before its end, as far as they are still retained.
+    pub fn replace_transcript(
+        &self,
+        run_id: &str,
+        from_end: usize,
+        len: usize,
+        replacement: &str,
+    ) -> Result<(), SubagentError> {
+        let mut state = self.lock();
+        let Some(run) = state.runs.get_mut(run_id) else {
+            return Err(SubagentError::UnknownRun(run_id.to_owned()));
+        };
+        if run.status != SubagentRunStatus::Running {
+            return Err(SubagentError::RunNotActive(run_id.to_owned()));
+        }
+        splice_tail(&mut run.transcript_tail, from_end, len, replacement);
+        if trim_tail(&mut run.transcript_tail, self.limits.max_transcript_chars) {
+            run.transcript_truncated = true;
+        }
+        Ok(())
+    }
+
     /// Mark a run terminal, freeze its transcript tail, and prune this
     /// parent's settled runs beyond the retention cap. Idempotent once the
     /// run is terminal.
@@ -480,6 +503,17 @@ fn prune_settled(state: &mut RegistryState, parent_thread_id: &str, max_retained
     for (_, _, run_id) in settled.into_iter().take(remove) {
         state.runs.remove(&run_id);
     }
+}
+
+/// Replace `len` bytes of `text` that end `from_end` bytes before its end. `text`
+/// may have lost its start since they were written; what is left of them goes.
+pub fn splice_tail(text: &mut String, from_end: usize, len: usize, replacement: &str) {
+    let end = text.floor_char_boundary(text.len().saturating_sub(from_end));
+    if end == 0 {
+        return;
+    }
+    let start = text.floor_char_boundary(end.saturating_sub(len));
+    text.replace_range(start..end, replacement);
 }
 
 /// Trim `text` to its trailing `max_units` UTF-16 code units. Returns whether

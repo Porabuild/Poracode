@@ -65,6 +65,7 @@ use logins::HostLogin;
 use mappers::*;
 pub use remote::*;
 pub(super) use review::lifecycle_events;
+pub(super) use review::{HEAD_CHANGED, REVIEW_HEAD_CHANGED};
 pub(in crate::native_supervisor) use review_guide::ReviewGuideWriter;
 use review_guide::ReviewGuides;
 pub(in crate::native_supervisor) use runtime::*;

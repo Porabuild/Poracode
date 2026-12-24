@@ -852,6 +852,8 @@ struct MockSessionState {
     steer_keeps_message: bool,
     needs_relaunch: bool,
     stop_retires_session: bool,
+    /// What a Stop's close could not confirm.
+    stop_warning: Option<String>,
     reports_settled_status: bool,
     revert_anchor: Option<Value>,
     actions: Vec<Value>,
@@ -871,6 +873,7 @@ impl Default for MockSessionState {
             steer_keeps_message: false,
             needs_relaunch: false,
             stop_retires_session: false,
+            stop_warning: None,
             reports_settled_status: false,
             revert_anchor: Some(json!({ "turn": 2 })),
             actions: vec![
@@ -969,6 +972,14 @@ impl ProviderSessionHandle for MockProviderHandle {
 
     fn stop_retires_session(&self) -> bool {
         lock_unpoisoned(&self.state).stop_retires_session
+    }
+
+    fn close_stopped(&self, unconfirmed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
+        let warning = lock_unpoisoned(&self.state).stop_warning.clone();
+        if let Some(warning) = warning {
+            unconfirmed(warning);
+        }
+        self.close()
     }
 
     fn settle_open_rows(&self) {
@@ -1187,6 +1198,7 @@ impl ProviderBackend for MockBackend {
                 steer_keeps_message: st.steer_keeps_message,
                 needs_relaunch: st.needs_relaunch,
                 stop_retires_session: st.stop_retires_session,
+                stop_warning: st.stop_warning.clone(),
                 reports_settled_status: st.reports_settled_status,
                 revert_anchor: st.revert_anchor.clone(),
                 actions: st.actions.clone(),
@@ -1268,6 +1280,34 @@ fn concurrent_agent_admission_respects_limit_and_releases() {
         drop(first);
         assert!(harness.service.admit_agent_start("second", "").is_ok());
     });
+}
+
+#[test]
+fn delegated_children_count_toward_the_agent_session_limit() {
+    let harness = Harness::new(Vec::new());
+    harness
+        .db
+        .update_shared_settings(
+            &json!({"hostResourceAdmission": {"maxActiveAgentSessions": 2}}),
+            None,
+            &harness.events,
+        )
+        .expect("settings");
+    let thread = harness
+        .service
+        .admit_agent_start("thread", "")
+        .expect("thread");
+    let child = harness.service.admit_delegated("child").expect("child");
+    let refused = harness.service.admit_delegated("other").err();
+    assert_eq!(
+        refused.as_deref(),
+        Some("host_resource_busy: Active agent session limit (2) reached.")
+    );
+    assert!(harness.service.admit_agent_start("next", "").is_err());
+    assert_eq!(harness.service.agent_usage(), (1, 1));
+    drop(child);
+    assert!(harness.service.admit_delegated("other").is_ok());
+    drop(thread);
 }
 
 impl Harness {

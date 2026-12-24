@@ -30,6 +30,10 @@ pub(crate) struct Attempt {
     pub(crate) agent: Target,
 }
 
+type AdmitFn = dyn Fn(&str) -> Result<Box<dyn Send>, String> + Send;
+/// Admits the child with this thread id, returning what holds its place.
+pub(crate) type Admit = Box<AdmitFn>;
+
 /// What the caller asked a run to do, and where its events go.
 pub(crate) struct RunRequest {
     pub(crate) label: String,
@@ -40,6 +44,8 @@ pub(crate) struct RunRequest {
     /// The run continues an earlier one's session.
     pub(crate) resumed: bool,
     pub(crate) spec: RunSpec,
+    /// Takes each attempt's place among the host's agent sessions.
+    pub(crate) admit: Option<Admit>,
     /// Delivers an event to the parent thread.
     pub(crate) emit: Box<dyn Fn(Value) + Send>,
 }
@@ -65,6 +71,8 @@ pub(super) fn wsl_distro(location: &Value, config: &Value) -> Option<String> {
     selected.map(str::to_owned)
 }
 
+const OTHER_SESSION: &str = "Subagent resumed a different session; follow-up was not sent";
+
 struct RunState {
     outcome: Option<SubagentRunStatus>,
     start_gate: Arc<Mutex<()>>,
@@ -89,6 +97,8 @@ struct RunState {
     session: Option<String>,
     agent: Option<Target>,
     label: String,
+    /// The finished run whose session this one took over.
+    continues: Option<(String, Finished)>,
 }
 
 impl RunState {
@@ -111,6 +121,7 @@ impl RunState {
             session: None,
             agent: None,
             label: String::new(),
+            continues: None,
         }
     }
 
@@ -132,7 +143,9 @@ struct Shared {
     registry: Arc<SubagentRegistry>,
     live: Mutex<HashMap<String, RunState>>,
     finished: Mutex<HashMap<String, Finished>>,
-    /// Locked after `live` when both are needed.
+    /// Sessions taken from `finished` for a continuation that has no run yet.
+    lent: Mutex<HashMap<String, Finished>>,
+    /// Locked after `live` and `finished` when both are needed.
     records: Mutex<record::Records>,
     changed: Condvar,
     stopping: AtomicBool,
@@ -140,6 +153,33 @@ struct Shared {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The message and text of a final-display hook's rewrite of streamed text.
+/// The text is empty when the hook suppressed the message.
+fn rewritten_text(event: &Value) -> Option<(&str, String)> {
+    let payload = &event["payload"];
+    if event["type"] != "item.updated" || payload["displayAuthoritative"] != true {
+        return None;
+    }
+    let texts: Vec<&str> = payload["content"]
+        .as_array()?
+        .iter()
+        .filter(|block| block["kind"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    if texts.is_empty() {
+        return None;
+    }
+    let mut text = texts
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.trim().is_empty() {
+        text.clear();
+    }
+    Some((event["itemId"].as_str()?, text))
 }
 
 struct RunSink {
@@ -196,6 +236,26 @@ impl ProviderEventSink for RunSink {
         {
             record.append(event["itemId"].as_str(), delta);
         }
+        if let Some((item, text)) = rewritten_text(&event)
+            && let Some(record) = lock(&self.shared.records).get_mut(&self.run_id)
+        {
+            let registry = &self.shared.registry;
+            match record.rewrite(item, &text) {
+                Some(edits) => {
+                    for edit in edits {
+                        let _ = registry.replace_transcript(
+                            &self.run_id,
+                            edit.from_end,
+                            edit.len,
+                            edit.text,
+                        );
+                    }
+                }
+                None => {
+                    let _ = registry.append_transcript(&self.run_id, &text);
+                }
+            }
+        }
         if event["type"] == "error"
             && let Some(message) = event["message"].as_str()
             && let Some(record) = lock(&self.shared.records).get_mut(&self.run_id)
@@ -249,6 +309,7 @@ impl SubagentRuns {
                 registry,
                 live: Mutex::new(HashMap::new()),
                 finished: Mutex::new(HashMap::new()),
+                lent: Mutex::default(),
                 records: Mutex::default(),
                 changed: Condvar::new(),
                 stopping: AtomicBool::new(false),
@@ -289,6 +350,7 @@ impl SubagentRuns {
             retry_any,
             resumed,
             spec,
+            admit,
             emit,
         } = request;
         let invalid = |attempt: &Attempt| {
@@ -338,6 +400,14 @@ impl SubagentRuns {
                 retry_any,
             ),
         );
+        if resumed && let Some(session) = &first.launch.config.resume_session_id {
+            let mut lent = lock(&self.shared.lent);
+            let from = lent
+                .iter()
+                .find(|(_, run)| run.parent == parent && run.session == *session)
+                .map(|(id, _)| id.clone());
+            state.continues = from.and_then(|id| lent.remove_entry(&id));
+        }
         live.insert(run_id.clone(), state);
         let shared = Arc::clone(&self.shared);
         let executor = Arc::clone(&self.executor);
@@ -354,6 +424,7 @@ impl SubagentRuns {
                         executor: &executor,
                         id: &worker_id,
                         revoked: &revoked,
+                        admit: admit.as_deref(),
                         emit: &emit,
                     };
                     if !worker.run(attempt, &mut tile, next.as_deref(), retry_any) {
@@ -504,6 +575,11 @@ impl SubagentRuns {
 
     /// Note which run picked up an earlier one's session.
     pub(crate) fn mark_continued(&self, id: &str, next: &str) {
+        let finished = lock(&self.shared.finished);
+        // The follow-up already failed and gave the session back.
+        if finished.contains_key(id) {
+            return;
+        }
         if let Some(record) = lock(&self.shared.records).get_mut(id) {
             record.continued_by = Some(next.to_owned());
         }
@@ -601,6 +677,7 @@ struct Worker<'a> {
     executor: &'a ProviderExecutor,
     id: &'a str,
     revoked: &'a AtomicBool,
+    admit: Option<&'a AdmitFn>,
     emit: &'a dyn Fn(Value),
 }
 
@@ -651,8 +728,17 @@ impl Worker<'_> {
                     .get(self.id)
                     .is_some_and(|run| run.outcome.is_none())
         };
+        let resume = config.resume_session_id.clone();
+        // Held until the child's session is closed.
+        let mut slot = None;
         let opened = if wanted() {
-            self.executor.open_session(config, sink.clone())
+            self.admit
+                .map(|admit| admit(&config.thread_id))
+                .transpose()
+                .and_then(|admitted| {
+                    slot = admitted;
+                    self.executor.open_session(config, sink.clone())
+                })
         } else {
             Err("Delegation revoked.".into())
         };
@@ -667,6 +753,8 @@ impl Worker<'_> {
                     let _gate = lock(&gate);
                     if !wanted() {
                         sink.finish(SubagentRunStatus::Cancelled);
+                    } else if self.lost_session(resume.as_deref()) {
+                        self.fail(&sink, OTHER_SESSION);
                     } else {
                         match handle.start_turn(self.id, &prompt, Some(&turn)) {
                             Ok(()) => {
@@ -691,16 +779,10 @@ impl Worker<'_> {
                 Some(handle)
             }
             Err(error) => {
-                let _ = self.shared.registry.append_transcript(self.id, &error);
-                if let Some(record) = lock(&self.shared.records).get_mut(self.id) {
-                    record.note(&error);
-                    record.failed_with(&error);
+                if self.revoked.load(Ordering::Acquire) {
+                    sink.finish(SubagentRunStatus::Cancelled);
                 }
-                sink.finish(if self.revoked.load(Ordering::Acquire) {
-                    SubagentRunStatus::Cancelled
-                } else {
-                    SubagentRunStatus::Failed
-                });
+                self.fail(&sink, &error);
                 None
             }
         };
@@ -719,6 +801,7 @@ impl Worker<'_> {
         if let Some(handle) = handle {
             self.close(&*handle);
         }
+        drop(slot);
         let mut live = lock(&self.shared.live);
         let Some(run) = live.get_mut(self.id) else {
             return false;
@@ -742,6 +825,27 @@ impl Worker<'_> {
             }
         }
         true
+    }
+
+    /// Whether the agent opened another session than the one to continue, so
+    /// it does not know what came before.
+    fn lost_session(&self, resume: Option<&str>) -> bool {
+        resume.is_some_and(|resume| {
+            lock(&self.shared.live)
+                .get(self.id)
+                .and_then(|run| run.session.as_deref())
+                .is_some_and(|session| session != resume)
+        })
+    }
+
+    /// End an attempt the agent never received.
+    fn fail(&self, sink: &RunSink, error: &str) {
+        let _ = self.shared.registry.append_transcript(self.id, error);
+        if let Some(record) = lock(&self.shared.records).get_mut(self.id) {
+            record.note(error);
+            record.failed_with(error);
+        }
+        sink.finish(SubagentRunStatus::Failed);
     }
 
     /// Closing can join the provider event reader, so never close from a
@@ -907,6 +1011,19 @@ fn finish_worker(shared: &Shared, id: &str) {
         .and_then(|run| run.outcome)
         .unwrap_or(SubagentRunStatus::Failed);
     let _ = shared.registry.settle(id, status);
+    // A follow-up that never reached the agent leaves the session to try again.
+    if status == SubagentRunStatus::Failed
+        && let Some((from, earlier)) = run.as_ref().and_then(|run| run.continues.clone())
+        && !lock(&shared.records)
+            .get(id)
+            .is_some_and(RunRecord::was_dispatched)
+    {
+        let mut finished = lock(&shared.finished);
+        if let Some(record) = lock(&shared.records).get_mut(&from) {
+            record.continued_by = None;
+            finished.insert(from, earlier);
+        }
+    }
     if status == SubagentRunStatus::Completed
         && let Some(run) = run
         && let (Some(session), Some(agent)) = (run.session, run.agent)
@@ -979,6 +1096,7 @@ mod tests {
                 RunState::new("parent", Access::Ask, Arc::new(AtomicBool::new(false))),
             )])),
             finished: Mutex::new(HashMap::new()),
+            lent: Mutex::default(),
             records: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
@@ -1029,6 +1147,7 @@ mod tests {
                 ),
             ])),
             finished: Mutex::new(HashMap::new()),
+            lent: Mutex::default(),
             records: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
@@ -1054,6 +1173,7 @@ mod tests {
                 ("other".into(), state("b", Access::Full)),
             ])),
             finished: Mutex::new(HashMap::new()),
+            lent: Mutex::default(),
             records: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
@@ -1098,6 +1218,7 @@ mod tests {
             registry,
             live: Mutex::new(HashMap::from([("run".into(), state)])),
             finished: Mutex::new(HashMap::new()),
+            lent: Mutex::default(),
             records: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),
@@ -1137,6 +1258,7 @@ mod tests {
                 RunState::new("parent", Access::Ask, Arc::new(AtomicBool::new(false))),
             )])),
             finished: Mutex::new(HashMap::new()),
+            lent: Mutex::default(),
             records: Mutex::default(),
             changed: Condvar::new(),
             stopping: AtomicBool::new(false),

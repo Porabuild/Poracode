@@ -806,6 +806,12 @@ pub trait ProviderSessionHandle: Send + Sync {
         false
     }
 
+    /// Close a session that an explicit Stop retires. `unconfirmed` is told
+    /// about work that could not be confirmed stopped, possibly later.
+    fn close_stopped(&self, _unconfirmed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
+        self.close()
+    }
+
     /// Deliver a native mid-turn steer when the provider runtime supports it.
     fn steer_turn(
         &self,

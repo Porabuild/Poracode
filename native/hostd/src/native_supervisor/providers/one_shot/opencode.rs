@@ -14,5 +14,6 @@ pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
     read_only_workspace: false,
     resume: None,
     detached: false,
+    retries_any_failure: true,
     run: OneShotRun::Server(super::super::opencode::generate_once),
 };

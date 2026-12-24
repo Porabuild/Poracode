@@ -893,7 +893,7 @@ impl GenerationService {
             },
             vec![
                 PromptAttempt::new("full", full_prompt),
-                PromptAttempt::new("files-only", files_only_prompt),
+                PromptAttempt::smaller("files-only", files_only_prompt),
             ],
             &cancel_flag,
             COMMIT_MESSAGE_TIMEOUT,
@@ -1006,7 +1006,7 @@ impl GenerationService {
             },
             vec![
                 PromptAttempt::new("full", full_prompt),
-                PromptAttempt::new("files-only", files_only_prompt),
+                PromptAttempt::smaller("files-only", files_only_prompt),
             ],
             &cancel_flag,
             PR_SUMMARY_TIMEOUT,
@@ -1464,6 +1464,10 @@ struct PromptAttempt {
     prompt: String,
     /// The saved session to ask, instead of a fresh run.
     resume: Option<String>,
+    /// This prompt leaves material out, so it only stands in for one that was
+    /// too big to send. Another failure has to reach the user: an answer
+    /// written without the diff would look like any other.
+    only_if_oversized: bool,
 }
 
 impl PromptAttempt {
@@ -1472,8 +1476,29 @@ impl PromptAttempt {
             level,
             prompt,
             resume: None,
+            only_if_oversized: false,
         }
     }
+
+    fn smaller(level: &'static str, prompt: String) -> Self {
+        Self {
+            only_if_oversized: true,
+            ..Self::new(level, prompt)
+        }
+    }
+}
+
+/// Whether a run failed because the command line could not carry the prompt:
+/// the launch's own budget, or the system refusing to start the process
+/// (`E2BIG` on Unix, `ERROR_FILENAME_EXCED_RANGE` on Windows).
+fn is_prompt_too_long(error: &str) -> bool {
+    let os_error = if cfg!(windows) {
+        "(os error 206)"
+    } else {
+        "(os error 7)"
+    };
+    error == super::providers::one_shot::PROMPT_TOO_LONG
+        || (error.starts_with("Failed to spawn process:") && error.ends_with(os_error))
 }
 
 fn run_one_shot_with_fallback(
@@ -1491,7 +1516,7 @@ fn run_one_shot_with_fallback(
         if cancel_flag.load(Ordering::Acquire) {
             return Err("Generation request was cancelled.".to_owned());
         }
-        let has_next = idx + 1 < attempts.len();
+        let next = attempts.get(idx + 1);
         request.prompt.clone_from(&attempt.prompt);
         request.resume.clone_from(&attempt.resume);
         match runner.run_one_shot(&request, Arc::clone(cancel_flag), timeout) {
@@ -1505,7 +1530,12 @@ fn run_one_shot_with_fallback(
                 } else {
                     err
                 };
-                if !has_next {
+                let may_retry = next.is_some_and(|next| {
+                    !next.only_if_oversized
+                        || is_prompt_too_long(&last_error)
+                        || super::providers::one_shot::retries_any_failure(&request.kind)
+                });
+                if !may_retry {
                     return Err(last_error);
                 }
             }
@@ -2949,6 +2979,62 @@ mod tests {
             *lock_unpoisoned(&runner.efforts),
             vec![Some("high".to_owned()); 2]
         );
+    }
+
+    #[test]
+    fn a_commit_message_drops_the_diff_only_when_the_prompt_cannot_be_sent() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).expect("repo dir");
+        let location = ProjectLocation::Posix {
+            path: repo.to_string_lossy().into_owned(),
+        };
+        run_git_command(&location, &["init", "-q"]).expect("git init");
+        std::fs::write(repo.join("new.txt"), "secret sauce\n").expect("file");
+
+        let generate = |kind: &str, failure: &str| {
+            let failure = failure.to_owned();
+            let runner = ScriptedRunner::new(move |_, _, _, prompt, _, _| {
+                if prompt.contains("secret sauce") {
+                    Err(failure.clone())
+                } else {
+                    Ok("chore: add a file".to_owned())
+                }
+            });
+            let data = tempfile::tempdir().expect("data");
+            let (service, _) = make_test_service(Arc::clone(&runner), data.path(), 4);
+            let result = service.dispatch(
+                "generateCommitMessage",
+                &json!({
+                    "projectLocation": { "kind": "posix", "path": repo.to_string_lossy() },
+                    "agentKind": kind,
+                }),
+            );
+            (result, runner.recorded_prompts().len())
+        };
+
+        for failure in ["Agent timed out", "You are not signed in."] {
+            let (result, runs) = generate("codex", failure);
+            assert_eq!(result.expect_err("the failure reaches the user"), failure);
+            assert_eq!(runs, 1);
+        }
+        let refused = if cfg!(windows) {
+            "Failed to spawn process: The filename or extension is too long. (os error 206)"
+        } else {
+            "Failed to spawn process: Argument list too long (os error 7)"
+        };
+        for failure in [super::super::providers::one_shot::PROMPT_TOO_LONG, refused] {
+            let (result, runs) = generate("codex", failure);
+            assert_eq!(
+                result.expect("files-only run")["message"],
+                "chore: add a file"
+            );
+            assert_eq!(runs, 2);
+        }
+        // An agent with no command line to overflow tries smaller after anything.
+        let (result, runs) = generate("opencode", "Agent timed out");
+        result.expect("files-only run");
+        assert_eq!(runs, 2);
     }
 
     #[test]

@@ -239,7 +239,11 @@ impl GitWorkspaceService {
                     worktree_root,
                     worktree_omit_repo_dir,
                 )?,
-                _ => return Err("A branch name or worktree path is required.".to_owned()),
+                _ => {
+                    return Err(
+                        "Cannot create a default worktree path without a branch name".to_owned(),
+                    );
+                }
             },
         };
         ensure_worktree_parent_exists(&location, &resolved_path)?;
@@ -358,12 +362,28 @@ impl GitWorkspaceService {
                         if let Err(meta_err) =
                             self.write_worktree_source_branch_strict(&location, b, sb)
                         {
-                            let _ = exec_git(
+                            // The wording is the message catalog's
+                            // `experiment.worktree.sourceMetadataRollbackFailed`.
+                            let mut left = Vec::new();
+                            if let Err(error) = exec_git(
                                 &location,
                                 &["worktree", "remove", "--force", &resolved_path],
-                            );
-                            let _ = self.delete_branch_with_prune_retry(&location, b, true);
-                            return Err(meta_err);
+                            ) {
+                                left.push(format!("worktree at {resolved_path}: {error}"));
+                            }
+                            if let Err(error) =
+                                self.delete_branch_with_prune_retry(&location, b, true)
+                            {
+                                left.push(format!("branch {b}: {error}"));
+                            }
+                            return Err(if left.is_empty() {
+                                meta_err
+                            } else {
+                                format!(
+                                    "Failed to record frozen source metadata: {meta_err}. Rollback left {}",
+                                    left.join("; ")
+                                )
+                            });
                         }
                     } else {
                         let _ = self.write_worktree_source_branch_strict(&location, b, sb);

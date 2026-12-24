@@ -3312,6 +3312,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                     Err(response) => return environment_parent_error(response),
                 }
             };
+            let (parent_http, parent_ws) = state.descriptor_urls();
             return crate::environment_proxy::proxy_http_request(
                 base_dir,
                 Some(&state.environments),
@@ -3321,6 +3322,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                 request.body.clone(),
                 child_authorization,
                 media_identity.as_ref(),
+                (&parent_http, &parent_ws),
             )
             .into();
         }

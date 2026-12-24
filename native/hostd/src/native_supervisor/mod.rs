@@ -781,6 +781,7 @@ impl NativeSupervisor {
         for (request, attempts) in requests.iter().zip(prepared) {
             let sessions = Arc::downgrade(&self.sessions_service);
             let thread_id = parent.thread_id.clone();
+            let admission = Arc::downgrade(&self.sessions_service);
             let spawned = self.subagent_runs.spawn(
                 &parent.thread_id,
                 Arc::clone(&parent.revoked),
@@ -790,6 +791,12 @@ impl NativeSupervisor {
                     retry_any: request.retry_any,
                     resumed: request.resume.is_some(),
                     spec: request.spec.clone(),
+                    admit: Some(Box::new(move |child_id: &str| {
+                        let sessions = admission
+                            .upgrade()
+                            .ok_or("Thread session service has shut down.")?;
+                        Ok(Box::new(sessions.admit_delegated(child_id)?) as Box<dyn Send>)
+                    })),
                     emit: Box::new(move |event| {
                         if let Some(sessions) = sessions.upgrade() {
                             sessions.emit_delegated(&thread_id, event);

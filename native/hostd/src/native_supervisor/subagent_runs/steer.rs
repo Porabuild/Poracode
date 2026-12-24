@@ -80,11 +80,14 @@ impl SubagentRuns {
     pub(crate) fn take_finished(&self, parent: &str, id: &str) -> Option<Finished> {
         let mut finished = lock(&self.shared.finished);
         finished.get(id).filter(|run| run.parent == parent)?;
-        finished.remove(id)
+        let run = finished.remove(id)?;
+        lock(&self.shared.lent).insert(id.to_owned(), run.clone());
+        Some(run)
     }
 
     /// Give back a session whose continuation did not start.
     pub(crate) fn restore_finished(&self, id: &str, run: Finished) {
+        lock(&self.shared.lent).remove(id);
         lock(&self.shared.finished).insert(id.to_owned(), run);
     }
 }

@@ -326,3 +326,22 @@ fn a_response_over_the_size_limit_is_an_error_not_a_shorter_diff() {
         "Source host request failed. Check its connection and login."
     );
 }
+
+#[test]
+fn a_stale_bitbucket_comment_edit_speaks_the_message_catalog() {
+    let project = Project::new(
+        BITBUCKET,
+        vec![reply(json!({ "content": { "raw": "edited elsewhere" } }))],
+    );
+
+    let refused = project.call(
+        "forgeEditPrComment",
+        json!({ "prNumber": 7, "commentId": "1", "body": "mine", "expectedBody": "old" }),
+    );
+
+    assert_eq!(
+        refused,
+        Err("This comment changed while you were editing it. Refresh before saving.".to_owned())
+    );
+    assert!(project.writes().is_empty());
+}

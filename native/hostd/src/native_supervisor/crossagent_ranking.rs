@@ -659,9 +659,9 @@ mod tests {
         assert_eq!(top(&settings, &["review"])["source"], "built-in");
     }
 
-    /// Its chat runtime is missing, so only the command itself could run.
+    /// Its chat runtime is missing, and a delegated run is a chat session.
     #[test]
-    fn only_a_provider_that_allows_it_is_offered_through_its_one_shot_command() {
+    fn an_agent_without_a_ready_chat_runtime_is_not_offered_as_a_helper() {
         let offered = |kind: &str| {
             let mut status = statuses().remove(0);
             status["kind"] = json!(kind);
@@ -672,7 +672,7 @@ mod tests {
                 .map(|candidate| candidate.execution)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(offered("antigravity"), ["one-shot"]);
+        assert!(offered("antigravity").is_empty());
         assert!(offered("grok").is_empty());
     }
 

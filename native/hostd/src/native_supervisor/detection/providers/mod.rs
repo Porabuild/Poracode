@@ -234,6 +234,30 @@ pub struct StatusCachePolicy {
     pub retired_kinds: &'static [&'static str],
 }
 
+/// A provider kind that settings written by an old app can still name.
+pub struct RetiredSettingsKind {
+    pub kind: &'static str,
+    /// The provider that took its settings over.
+    pub successor: &'static str,
+    /// The ACP registry install that was retired with it.
+    pub registry_id: &'static str,
+    /// Its `(model, effort)` as the successor spells them.
+    pub normalize_model: fn(&str, Option<&str>) -> (String, Option<String>),
+}
+
+pub const RETIRED_SETTINGS_KINDS: &[RetiredSettingsKind] = &[RetiredSettingsKind {
+    kind: "acp-generic:antigravity-acp",
+    successor: "antigravity",
+    registry_id: "antigravity-acp",
+    normalize_model: antigravity_acp_model,
+}];
+
+fn antigravity_acp_model(model: &str, effort: Option<&str>) -> (String, Option<String>) {
+    poracode_hostdb_writer::migrations::transforms::normalize_persisted_antigravity(
+        model, effort, true,
+    )
+}
+
 pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     StatusCachePolicy {
         kind: "acp-generic",

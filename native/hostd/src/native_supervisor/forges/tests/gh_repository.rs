@@ -206,7 +206,10 @@ fn an_unreadable_repository_answer_stops_the_request() {
             }),
         )
         .unwrap_err();
-    assert!(error.contains("unreadable"), "{error}");
+    assert_eq!(
+        error,
+        "The source host returned an invalid response. Update the integration or open the review on its source host."
+    );
     assert!(gh_calls(&runtime).iter().all(|call| call.args[0] != "pr"));
 }
 

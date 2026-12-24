@@ -16,6 +16,7 @@ import {
   type SidecarLoopResult,
   type SidecarPromptConfig,
   type SidecarTurnContext,
+  SIDECAR_FORCE_STOP_ACTION,
 } from "./sidecarEntry";
 import { createProductionSidecarDriver } from "./productionDriver";
 
@@ -462,6 +463,37 @@ describe("createProductionSidecarDriver", () => {
     });
     harness.close();
     await harness.loop;
+  });
+
+  it("force-completes a stopped session and returns what stayed unconfirmed", async () => {
+    const forceCompleteTurn = vi.fn<() => void>();
+    const forcedStopWarning = vi
+      .fn<() => Promise<string | undefined>>()
+      .mockResolvedValueOnce("Background work may still be running.")
+      .mockResolvedValueOnce(undefined);
+    const fake = makeFakeHandle({ forceCompleteTurn, forcedStopWarning });
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const driver = createProductionSidecarDriver();
+    await driver.startSession({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    const stop = () =>
+      driver.invokeSessionAction!({
+        type: "invoke_session_action",
+        rpcId: "stop",
+        sessionId: "s",
+        actionId: SIDECAR_FORCE_STOP_ACTION,
+        payload: {},
+      });
+    await expect(stop()).resolves.toEqual({ warning: "Background work may still be running." });
+    await expect(stop()).resolves.toEqual({});
+    expect(forceCompleteTurn).toHaveBeenCalledTimes(2);
+    expect(fake.dispose).not.toHaveBeenCalled();
+    await driver.shutdown?.();
   });
 
   it("releases only the ended session and reuses its capacity", async () => {

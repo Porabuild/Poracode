@@ -27,6 +27,8 @@ const MAX_SETTLED: usize = 50;
 const MAX_WRITE_SCOPE: usize = 64;
 /// How often a scheduler or waiter looks again when nothing wakes it.
 const TICK: Duration = Duration::from_millis(200);
+/// How long a cancel waits for its workers to stop before answering.
+const STOP_WAIT: Duration = Duration::from_secs(10);
 const BLOCKED: &str = "A dependency did not produce a safe completed report";
 const NO_REPORT: &str = "Run did not produce a safe completed compact report";
 /// Options the call passes to tasks that do not set their own.
@@ -106,6 +108,8 @@ impl Outcome {
 struct Task {
     stage: Stage,
     status: Status,
+    /// Its worker is being started.
+    launching: bool,
     run_id: Option<String>,
     result: Option<Value>,
     error: Option<String>,
@@ -166,9 +170,10 @@ impl Workflows {
         let id = uuid::Uuid::new_v4().to_string();
         {
             let mut state = self.lock();
+            // A cancelled workflow stays active until its workers have stopped.
             let active: Vec<&Workflow> = state
                 .iter()
-                .filter(|w| w.parent == parent && w.status == Outcome::Running)
+                .filter(|w| w.parent == parent && (w.status == Outcome::Running || self.holds(w)))
                 .collect();
             if active.len() >= MAX_ACTIVE {
                 return Err(format!(
@@ -176,7 +181,11 @@ impl Workflows {
                 ));
             }
             for workflow in active {
-                for existing in workflow.tasks.iter().filter(|task| task.status.open()) {
+                for existing in workflow
+                    .tasks
+                    .iter()
+                    .filter(|task| self.owns_files(parent, task))
+                {
                     for stage in &stages {
                         if overlap(&existing.stage.spec, &stage.spec) {
                             return Err(format!(
@@ -196,6 +205,7 @@ impl Workflows {
                     .map(|stage| Task {
                         stage,
                         status: Status::Queued,
+                        launching: false,
                         run_id: None,
                         result: None,
                         error: None,
@@ -251,6 +261,7 @@ impl Workflows {
             };
             let running = workflow.status == Outcome::Running;
             let task = &mut workflow.tasks[index];
+            task.launching = false;
             match started {
                 Ok(run_id) => {
                     task.run_id = Some(run_id.clone());
@@ -284,7 +295,7 @@ impl Workflows {
             } else {
                 Outcome::Blocked
             };
-            evict(&mut state, &parent);
+            self.evict(&mut state, &parent);
         }
         drop(state);
         self.changed.notify_all();
@@ -381,8 +392,44 @@ impl Workflows {
         }
         for (index, _) in &ready {
             workflow.tasks[*index].status = Status::Running;
+            workflow.tasks[*index].launching = true;
         }
         ready
+    }
+
+    /// Whether a task's files may still be written by it or its worker.
+    fn owns_files(&self, parent: &str, task: &Task) -> bool {
+        task.status.open()
+            || task.launching
+            || (task.status == Status::Cancelled
+                && task.run_id.as_ref().is_some_and(|run| {
+                    self.runs
+                        .state(parent, run)
+                        .is_some_and(|(status, _)| !status.is_terminal())
+                }))
+    }
+
+    fn holds(&self, workflow: &Workflow) -> bool {
+        workflow
+            .tasks
+            .iter()
+            .any(|task| self.owns_files(&workflow.parent, task))
+    }
+
+    /// Keep each parent's newest settled workflows.
+    fn evict(&self, state: &mut Vec<Workflow>, parent: &str) {
+        let settled =
+            |w: &Workflow| w.parent == parent && w.status != Outcome::Running && !self.holds(w);
+        let mut drop_count = state
+            .iter()
+            .filter(|w| settled(w))
+            .count()
+            .saturating_sub(MAX_SETTLED);
+        state.retain(|workflow| {
+            let evicted = drop_count > 0 && settled(workflow);
+            drop_count -= usize::from(evicted);
+            !evicted
+        });
     }
 
     fn stop(&self, id: &str) {
@@ -391,13 +438,14 @@ impl Workflows {
             let Some(workflow) = state.iter_mut().find(|workflow| workflow.id == id) else {
                 return;
             };
-            if workflow.status != Outcome::Running {
+            if !matches!(workflow.status, Outcome::Running | Outcome::Cancelled) {
                 return;
             }
             workflow.status = Outcome::Cancelled;
             let mut runs = Vec::new();
             for task in &mut workflow.tasks {
-                if task.status == Status::Running {
+                // Cancelling again retries a worker that could not be closed.
+                if matches!(task.status, Status::Running | Status::Cancelled) {
                     runs.extend(task.run_id.clone());
                 }
                 if task.status.open() {
@@ -405,7 +453,7 @@ impl Workflows {
                 }
             }
             let parent = workflow.parent.clone();
-            evict(&mut state, &parent);
+            self.evict(&mut state, &parent);
             (parent, runs)
         };
         for run in runs {
@@ -509,23 +557,15 @@ impl Workflows {
     pub(crate) fn cancel(&self, parent: &str, id: &str) -> Result<Value, String> {
         Self::owned(&self.lock(), parent, id)?;
         self.stop(id);
+        // The files are free once this returns, unless a worker will not stop.
+        let deadline = Instant::now() + STOP_WAIT;
+        while Instant::now() < deadline
+            && Self::owned(&self.lock(), parent, id).is_ok_and(|workflow| self.holds(workflow))
+        {
+            self.runs.wait_change(TICK);
+        }
         self.status(parent, id)
     }
-}
-
-/// Keep each parent's newest settled workflows.
-fn evict(state: &mut Vec<Workflow>, parent: &str) {
-    let settled = state
-        .iter()
-        .filter(|w| w.parent == parent && w.status != Outcome::Running)
-        .count();
-    let mut drop_count = settled.saturating_sub(MAX_SETTLED);
-    state.retain(|workflow| {
-        let evicted =
-            drop_count > 0 && workflow.parent == parent && workflow.status != Outcome::Running;
-        drop_count -= usize::from(evicted);
-        !evicted
-    });
 }
 
 /// Block every queued task behind one that did not complete.
