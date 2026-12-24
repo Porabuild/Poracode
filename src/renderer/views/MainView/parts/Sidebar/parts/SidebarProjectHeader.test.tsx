@@ -5,6 +5,7 @@ import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import type { Project } from "@/shared/contracts";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
+import { revealRightPanelTab } from "@/renderer/state/panelFocusScope";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import type { RemoteServerRecord } from "@/renderer/state/remoteServers/types";
@@ -171,6 +172,7 @@ describe("SidebarProjectHeader", () => {
         rootLabel: project.name,
       },
     });
+    revealRightPanelTab("files");
 
     renderHeader();
 

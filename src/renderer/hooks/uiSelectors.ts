@@ -19,6 +19,7 @@ import { createArrayKeyedMap } from "@/renderer/state/derivations";
 import type { PendingLaunchProviderSwitch } from "@/renderer/state/slices/launchSlice";
 import { isDraftContentNonEmpty } from "@/renderer/state/slices/types";
 import { isTerminalTabInScope, useDevTerminalStore } from "@/renderer/state/devTerminalStore";
+import { useIsRightPanelHiddenForFocus } from "@/renderer/state/panelFocusScope";
 import { usePanelStore, type RightPanelTab } from "@/renderer/state/panelStore";
 import { resolveHostFileAccess } from "@/renderer/state/hostFileAccess";
 import { remoteOwner } from "@/renderer/state/remoteProjection";
@@ -199,14 +200,16 @@ function isPanelTabOnScreen(
   panel: ReturnType<typeof usePanelStore.getState>,
   terminalPosition: "right" | "bottom",
   tab: RightPanelTab,
+  sidePanelHidden: boolean,
 ): boolean {
-  if (panel.rightPanelSplit?.tab === tab) return true;
+  if (!sidePanelHidden && panel.rightPanelSplit?.tab === tab) return true;
   if (
     terminalPosition === "bottom" &&
     (panel.bottomPanelDocks.left === tab || panel.bottomPanelDocks.right === tab)
   ) {
     return true;
   }
+  if (sidePanelHidden && !(tab === "terminal" && terminalPosition === "bottom")) return false;
   if (tab === "terminal") return !isTerminalEclipsedOnRight(terminalPosition, panel.rightPanelTab);
   if (tab === "git") return !isGitPanelEclipsed(terminalPosition, panel.rightPanelTab);
   return panel.rightPanelTab === tab;
@@ -215,7 +218,8 @@ function isPanelTabOnScreen(
 /** Primitive subscription so a sidebar row re-renders only when its own tab's visibility flips. */
 function usePanelTabOnScreen(tab: RightPanelTab): boolean {
   const terminalPosition = useSharedSettings((s) => s.terminalPosition);
-  return usePanelStore((s) => isPanelTabOnScreen(s, terminalPosition, tab));
+  const hidden = useIsRightPanelHiddenForFocus();
+  return usePanelStore((s) => isPanelTabOnScreen(s, terminalPosition, tab, hidden));
 }
 
 export function useIsProjectTerminalActive(projectId: string): boolean {

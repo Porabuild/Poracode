@@ -1,6 +1,7 @@
 import { useSideChatPanelStore } from "@/renderer/components/thread/SideChat/sideChatPanelStore";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { useBottomDockedTabs } from "@/renderer/state/panelDockSelectors";
+import { useForeignPanelContent } from "@/renderer/state/panelFocusScope";
 import { usePanelStore, type RightPanelTab } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useAppStore } from "@/renderer/state/appStore";
@@ -89,8 +90,9 @@ export function usePanelVisibility() {
     informationalDocksPanelOpen || (threadDocksPanelOpen && hasMediaOrArtifacts);
 
   const isTerminalRight = terminalPosition === "right";
-  const gitPanelOpen = !!gitReviewContext && gitReviewAsPanel;
-  const filesPanelOpen = filesPanelContext !== null;
+  const foreign = useForeignPanelContent();
+  const gitPanelOpen = !!gitReviewContext && gitReviewAsPanel && !foreign.git;
+  const filesPanelOpen = filesPanelContext !== null && !foreign.files;
   const subAgentItemExists = useAppStore((state) =>
     subAgentPanelContext
       ? state.runtimeItemsByIdByThread[subAgentPanelContext.threadId]?.[
@@ -109,23 +111,25 @@ export function usePanelVisibility() {
   // Git stays on screen after the terminal is closed.
   const hasBottomDocks = bottomDocks.left !== null || bottomDocks.right !== null;
   const rightPanelOpen = isTerminalRight
-    ? devTerminalOpen ||
-      gitPanelOpen ||
-      filesPanelOpen ||
-      docksPanelOpen ||
-      scopedSubAgentPanelOpen ||
-      sideChatPanelOpen ||
-      browserPanelOpen ||
-      usagePanelOpen ||
-      notesPanelOpen ||
-      devicesPanelOpen ||
-      portsPanelOpen
+    ? !foreign.hidden &&
+      ((devTerminalOpen && !foreign.terminal) ||
+        gitPanelOpen ||
+        filesPanelOpen ||
+        docksPanelOpen ||
+        scopedSubAgentPanelOpen ||
+        sideChatPanelOpen ||
+        browserPanelOpen ||
+        usagePanelOpen ||
+        notesPanelOpen ||
+        devicesPanelOpen ||
+        portsPanelOpen)
     : bottomTerminalOpen || hasBottomDocks;
   // A bottom-docked tab must not keep the right aside open on its own — it is
   // already rendered in the bottom row.
   const isDocked = (tab: RightPanelTab) => bottomDocks.left === tab || bottomDocks.right === tab;
   const sideGitPanelOpen =
     !isTerminalRight &&
+    !foreign.hidden &&
     ((gitPanelOpen && !isDocked("git")) ||
       (filesPanelOpen && !isDocked("files")) ||
       docksPanelOpen ||
