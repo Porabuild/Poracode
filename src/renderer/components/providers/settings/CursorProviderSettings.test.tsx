@@ -911,6 +911,7 @@ describe("CursorProviderSettings", () => {
       name: "Update Grok Build SDK to v1.5.3",
     });
     expect(pendingButton).toHaveAttribute("data-pending");
+    expect(pendingButton).toHaveTextContent("Updating");
     fireEvent.click(pendingButton);
     expect(runAgentInstallCommandMock).toHaveBeenCalledTimes(1);
 

@@ -63,6 +63,16 @@ export function unsignedInteractiveRuntimes(status: AgentStatus): AgentRuntimeVa
   });
 }
 
+/**
+ * Whether a runtime with its own credentials (an API key) already works. The
+ * provider's ordinary login is then optional rather than required.
+ */
+export function hasSignedInIndependentRuntime(status: AgentStatus): boolean {
+  return installedRuntimeVariants(status).some(
+    (variant) => variant.authUsesProviderLogin === false && variant.authState === "authenticated",
+  );
+}
+
 function rootNeedsInteractiveLogin(status: AgentStatus): boolean {
   if (status.authState === "missing") return true;
   return (

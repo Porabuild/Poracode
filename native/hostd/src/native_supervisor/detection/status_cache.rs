@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::native_supervisor::detection::providers::PROVIDER_STATUS_CACHE_POLICIES;
 
-pub const STATUS_CACHE_VERSION: u32 = 98;
+pub const STATUS_CACHE_VERSION: u32 = 99;
 pub const MIN_COMPAT_STATUS_CACHE_VERSION: u32 = 67;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -334,8 +334,17 @@ mod tests {
             assert!(is_status_cache_entry_compatible(kind, STATUS_CACHE_VERSION));
         }
         assert!(is_status_cache_entry_compatible("opencode", 94));
-        assert!(is_status_cache_entry_compatible("antigravity", 95));
         assert!(is_status_cache_entry_compatible("copilot", 95));
+    }
+
+    #[test]
+    fn rechecks_antigravity_runtime_versions_from_v98() {
+        assert!(!is_status_cache_entry_compatible("antigravity", 98));
+        assert!(is_status_cache_entry_compatible(
+            "antigravity",
+            STATUS_CACHE_VERSION
+        ));
+        assert!(is_status_cache_entry_compatible("claude", 98));
     }
 
     #[test]
