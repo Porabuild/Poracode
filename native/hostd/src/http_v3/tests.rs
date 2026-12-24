@@ -44,7 +44,7 @@ pub(super) fn test_ctx<'a>(
     }
 }
 
-fn mint_token(auth: &AuthStore, scopes: &[&str]) -> String {
+pub(super) fn mint_token(auth: &AuthStore, scopes: &[&str]) -> String {
     let (pairing, _, _) = auth
         .mint_pairing_with_options(
             crate::auth::PairingOptions {
@@ -284,6 +284,74 @@ fn chunked_attachment_upload_advertises_host_limits_and_acknowledges_cancel() {
         post(&format!("/api/files/attachment-uploads/{id}/cancel"), &[]),
         json!({"ok":true})
     );
+}
+
+#[test]
+fn clients_get_the_answers_they_act_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&dir.path().join("auth.json"));
+    let events = EventBus::new();
+    let uploads = std::sync::Mutex::new(crate::managed_upload::Uploads::default());
+    let mut ctx = test_ctx(&db, &auth, &events);
+    ctx.base_dir = Some(dir.path());
+    ctx.uploads = Some(&uploads);
+    let token = mint_token(&auth, &OPERATOR_SCOPES);
+    let send = |method: &str, path: &str, body: &[u8]| {
+        let response = dispatch_v3_api(
+            &V3Request {
+                method,
+                path,
+                query: &[],
+                headers: &[
+                    ("authorization".to_owned(), format!("Bearer {token}")),
+                    (
+                        REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                        crate::REMOTE_PROTOCOL_VERSION.to_string(),
+                    ),
+                ],
+                body,
+            },
+            &ctx,
+        )
+        .expect("route");
+        let body: Value = serde_json::from_slice(&response.body).expect("json");
+        (response.status, body)
+    };
+    for (path, body, status, code) in [
+        (
+            "/api/files/attachment-uploads",
+            br#"{"threadId":"t","name":"a","size":2147483649}"#.as_slice(),
+            413,
+            "attachment_too_large",
+        ),
+        (
+            "/api/files/attachment-uploads",
+            b"{}",
+            400,
+            "invalid_attachment",
+        ),
+        (
+            "/api/v1/thread-runtime/start",
+            b"{}",
+            400,
+            "thread_runtime_selection_unsupported",
+        ),
+        ("/api/threads/start", b"{}", 400, "invalid_request"),
+    ] {
+        let (got, reply) = send("POST", path, body);
+        assert_eq!(
+            (got, reply["error"]["code"].as_str()),
+            (status, Some(code)),
+            "{path}"
+        );
+    }
+
+    // A host with nothing saved still says how it behaves.
+    let settings = send("GET", "/api/settings", b"").1["settings"].take();
+    assert_eq!(settings["autoMarkDoneOnPrMerge"], true);
+    assert_eq!(settings["autoArchiveDoneAfterDays"], 3);
+    assert_eq!(settings["searchExclude"]["**/node_modules"], true);
 }
 
 #[test]

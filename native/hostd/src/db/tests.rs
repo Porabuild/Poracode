@@ -137,7 +137,7 @@ fn history_reads_preserve_items_and_turn_aliases() {
     assert!(db.thread_items("missing").expect("items lookup").is_none());
     assert!(db.thread_turns("missing").expect("turns lookup").is_none());
     assert!(
-        db.thread_history_items_page("missing", 1, None)
+        db.thread_history_items_page("missing", 1, None, None)
             .expect("item page lookup")
             .is_none()
     );
@@ -160,7 +160,7 @@ fn history_reads_preserve_items_and_turn_aliases() {
     let turns = db.thread_turns("t").expect("turns").expect("thread");
     let history = db.thread_history("t").expect("history").expect("thread");
     let page = db
-        .thread_history_items_page("t", 1, None)
+        .thread_history_items_page("t", 1, None, None)
         .expect("page")
         .expect("thread");
     let turn_page = db
@@ -899,7 +899,7 @@ fn session_import_rolls_back_a_failed_suffix_and_keeps_a_completed_replay() {
     drop(db);
     let db = EmbeddedDb::open(&path).expect("reopen database");
     assert_eq!(
-        db.thread_history_items_page("t", 500, None)
+        db.thread_history_items_page("t", 500, None, None)
             .expect("read imported history")
             .expect("imported thread")["items"]
             .as_array()
@@ -2406,19 +2406,19 @@ fn large_read_shrinks_sqlite_memory_without_error() {
         .expect("present");
     assert_eq!(history["items"].as_array().map(Vec::len), Some(2));
     let page = db
-        .thread_history_items_page("t-large", 10, None)
+        .thread_history_items_page("t-large", 10, None, None)
         .expect("page")
         .expect("present");
     assert_eq!(page["items"].as_array().map(Vec::len), Some(2));
     let first = db
-        .thread_history_items_page("t-large", 1, None)
+        .thread_history_items_page("t-large", 1, None, None)
         .expect("first page")
         .expect("present");
     assert_eq!(first["items"].as_array().map(Vec::len), Some(1));
     assert_eq!(first["hasMore"], true);
     let before = first["nextCursor"].as_i64().expect("cursor");
     let second = db
-        .thread_history_items_page("t-large", 1, Some(before))
+        .thread_history_items_page("t-large", 1, Some(before), None)
         .expect("second page")
         .expect("present");
     assert_eq!(second["items"].as_array().map(Vec::len), Some(1));

@@ -1312,32 +1312,8 @@ fn handle_profile_identity(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
 // Profiles can be sparse. Apply the required remoteSettingsSchema defaults only
 // to the response so reads and unrelated patches never persist missing keys.
 fn remote_settings(raw: &Value) -> Value {
-    let mut settings = json!({
-        "agentSettings": {},
-        "hiddenModels": {},
-        "disabledAgents": [],
-        "providerOrder": [],
-        "conflictResolverPresentationMode": "gui",
-        "wslConflictResolverPresentationMode": "gui",
-        "worktreeStorageMode": "global",
-        "worktreeBasePath": "",
-        "wslWorktreeBasePath": "",
-        "prAutomationDefault": "off",
-        "prMergeMethod": "squash",
-    });
-    for prefix in [
-        "titleGen",
-        "commitGen",
-        "conflictResolver",
-        "wslTitleGen",
-        "wslCommitGen",
-        "wslConflictResolver",
-    ] {
-        settings[format!("{prefix}Provider")] = json!("auto");
-        settings[format!("{prefix}Model")] = json!("");
-        settings[format!("{prefix}Effort")] = json!("");
-        settings[format!("{prefix}Fast")] = json!(false);
-    }
+    let mut settings: Value =
+        serde_json::from_str(include_str!("../remote_settings_defaults.json")).unwrap_or_default();
     if let (Value::Object(out), Value::Object(stored)) = (
         &mut settings,
         crate::settings_authority::remote_settings_view(raw),

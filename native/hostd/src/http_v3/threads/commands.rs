@@ -645,16 +645,11 @@ pub(super) fn handle_thread_command(
             run_thread_command(ctx, db, |commands| commands.remove_threads(&request))
         }
         "set-group" | "clear-group" => {
-            let group = if kind == "clear-group" {
-                None
-            } else {
-                match body["groupId"].as_str().filter(|id| !id.is_empty()) {
-                    Some(id) => Some((id, body["groupName"].as_str())),
-                    None => {
-                        return V3Response::error(400, "invalid_request", "groupId is required.");
-                    }
-                }
-            };
+            // Without an id the thread leaves its group.
+            let group = body["groupId"]
+                .as_str()
+                .filter(|id| kind == "set-group" && !id.is_empty())
+                .map(|id| (id, body["groupName"].as_str()));
             run_thread_command(ctx, db, |commands| commands.set_group(thread_id, group))
         }
         "set-worktree" => {

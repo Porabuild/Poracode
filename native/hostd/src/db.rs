@@ -2803,50 +2803,24 @@ impl EmbeddedDb {
         thread_id: &str,
         limit: usize,
         before_position: Option<i64>,
+        timeline_entries: Option<i64>,
     ) -> Result<Option<Value>, String> {
-        let conn = self.lock();
-        if !thread_exists_locked(&conn, thread_id)? {
+        if !self.thread_exists(thread_id) {
             return Ok(None);
         }
-        let limit = limit.clamp(1, 500);
-        let fetch_limit = (limit as i64 + 1).to_string();
-        let (mut rows, estimated_bytes, has_more) = match before_position {
-            Some(before) => {
-                let before_text = before.to_string();
-                query_page_with_bytes(
-                    &conn,
-                    "SELECT * FROM thread_runtime_items WHERE thread_id = ? AND position < ? \
-                     ORDER BY position DESC LIMIT ?",
-                    &[thread_id, before_text.as_str(), fetch_limit.as_str()],
-                    limit,
-                )?
-            }
-            None => query_page_with_bytes(
-                &conn,
-                "SELECT * FROM thread_runtime_items WHERE thread_id = ? \
-                 ORDER BY position DESC LIMIT ?",
-                &[thread_id, fetch_limit.as_str()],
-                limit,
-            )?,
-        };
-        rows.reverse();
-        let estimated_bytes =
-            estimated_bytes.saturating_add(load_item_streams(&conn, thread_id, &mut rows)?);
-        let items: Vec<Value> = rows.into_iter().map(item_row_view).collect();
-        shrink_sqlite_memory_locked(&conn, estimated_bytes);
-        drop(conn);
-        trim_allocator_after_large_read(estimated_bytes);
-        let next_cursor = if has_more {
-            items.first().and_then(|item| item.get("position").cloned())
-        } else {
-            None
-        };
-        Ok(Some(Value::Object(Map::from_iter([
-            ("threadId".to_owned(), Value::from(thread_id)),
-            ("items".to_owned(), Value::Array(items)),
-            ("hasMore".to_owned(), Value::from(has_more)),
-            ("nextCursor".to_owned(), next_cursor.unwrap_or(Value::Null)),
-        ]))))
+        let mut input = json!({ "threadId": thread_id, "limit": limit.clamp(1, 500) });
+        if let Some(before) = before_position {
+            input["beforePosition"] = Value::from(before);
+        }
+        if let Some(entries) = timeline_entries {
+            input["targetTimelineEntryCount"] = Value::from(entries);
+        }
+        let mut page = self
+            .execute_op("read_thread_runtime_page", &input)
+            .map_err(|error| error.message)?;
+        page["threadId"] = Value::from(thread_id);
+        page["hasMore"] = Value::from(!page["nextCursor"].is_null());
+        Ok(Some(page))
     }
 
     /// One runtime item by id. Distinguishes a missing thread from a missing

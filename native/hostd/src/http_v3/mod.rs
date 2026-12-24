@@ -2107,7 +2107,10 @@ pub fn dispatch_v3_api(request: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
 
     // A default the contract fills in replaces the body the handler reads.
     let mut checked = Vec::new();
-    if request.method != "GET" && !request.body.is_empty() {
+    if request.method != "GET"
+        && !request.body.is_empty()
+        && !request_schema::CHECKED_BY_HANDLER.contains(&route.id)
+    {
         let mut body = match request.json_body() {
             Ok(body) => body,
             // Uploads are not JSON; the other handlers report a bad body.
@@ -2117,7 +2120,12 @@ pub fn dispatch_v3_api(request: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
             match request_schema::check_route(route.id, &params, &mut body) {
                 Ok(true) => checked = body.to_string().into_bytes(),
                 Ok(false) => {}
-                Err(request_schema::Malformed) => return Some(malformed_request()),
+                Err(request_schema::Malformed) => {
+                    // Clients act on this answer, so it comes first.
+                    let selection = (route.id == "thread-runtime-start")
+                        .then(|| require_runtime_route(Some(&body), true).err());
+                    return Some(selection.flatten().unwrap_or_else(malformed_request));
+                }
             }
         }
     }

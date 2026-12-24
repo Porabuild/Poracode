@@ -10,6 +10,11 @@ use serde_json::{Map, Value};
 // From `build.rs`: sorted `(id, JSON schema)` pairs, and the settings reply.
 include!(concat!(env!("OUT_DIR"), "/contract_schemas.rs"));
 
+/// Routes whose handler refuses a malformed body with a code clients act on,
+/// such as `attachment_too_large`.
+pub(super) const CHECKED_BY_HANDLER: &[&str] =
+    &["attachment-upload-create", "cross-host-read-relay-register"];
+
 #[derive(Debug, PartialEq)]
 pub(super) struct Malformed;
 

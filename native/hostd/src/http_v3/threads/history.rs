@@ -500,22 +500,14 @@ pub(super) fn handle_history_items(
             Err(err) => V3Response::error(400, &err.code, &err.message),
         };
     }
-    let limit_usize = usize::try_from(limit).unwrap_or(50);
-    match db.thread_history_items_page(thread_id, limit_usize, before) {
-        Ok(Some(mut val)) => {
-            if let Some(items) = val.get_mut("items").and_then(Value::as_array_mut) {
-                for item in items {
-                    if let Some(fields) = item.as_object_mut() {
-                        fields.retain(|_, v| !v.is_null());
-                    }
-                }
+    let entries = req.query_i64("targetTimelineEntryCount");
+    let limit = usize::try_from(limit).unwrap_or(50);
+    match db.thread_history_items_page(thread_id, limit, before, entries) {
+        Ok(Some(mut page)) => {
+            if let Some(notice) = runtime_notice {
+                page["runtimeNotice"] = notice;
             }
-            if let Some(notice) = runtime_notice
-                && let Some(obj) = val.as_object_mut()
-            {
-                obj.insert("runtimeNotice".to_owned(), notice);
-            }
-            V3Response::json(200, val)
+            V3Response::json(200, page)
         }
         Ok(None) => V3Response::error(404, "thread_not_found", "Thread not found."),
         Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
