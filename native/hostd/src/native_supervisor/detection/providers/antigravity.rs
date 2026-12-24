@@ -38,8 +38,8 @@ pub(crate) fn orchestrator_planner(model_id: &str) -> Option<OrchestratorPlanner
 const DEFAULT_EFFORT_SLUGS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const EFFORT_ORDER: &[&str] = &["Low", "Medium", "High", "XHigh", "Max"];
 const ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION: (u32, u32, u32) = (1, 5, 4);
-// Verified with 1.6.2. Older CLIs may treat an unknown command as a prompt.
-pub(crate) const LOGIN_STATUS_MIN_VERSION: (u32, u32, u32) = (1, 6, 2);
+// `agy login --status` first shipped in 1.5.28. Older CLIs may treat an unknown command as a prompt.
+pub(crate) const LOGIN_STATUS_MIN_VERSION: (u32, u32, u32) = (1, 5, 28);
 const LOGIN_STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 const CLI_PROFILE_DIR: &str = ".gemini/antigravity-cli";
 
@@ -1218,6 +1218,34 @@ mod tests {
                 .is_none()
         );
         assert!(!dir.path().join("invoked").exists());
+    }
+
+    #[test]
+    fn asks_for_the_sign_in_state_from_the_first_cli_that_has_the_command() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join(CLI_PROFILE_DIR)).expect("CLI profile");
+        let binary = dir
+            .path()
+            .join(if cfg!(windows) { "agy.cmd" } else { "agy" });
+        #[cfg(windows)]
+        std::fs::write(&binary, "@echo off\r\nexit /b 0\r\n").expect("fake agy");
+        #[cfg(unix)]
+        crate::test_script::write_executable(&binary, "#!/bin/sh\nexit 0\n");
+        for (version, state, login) in [
+            ("1.5.27", "unknown", "agy"),
+            ("1.5.28", "authenticated", "agy login"),
+            ("1.6.1", "authenticated", "agy login"),
+        ] {
+            let status = probe_with_auth_context(
+                Some(&binary),
+                Some(version),
+                false,
+                Some(dir.path()),
+                None,
+            );
+            assert_eq!(status.auth_state.as_deref(), Some(state), "{version}");
+            assert_eq!(status.login_command.as_deref(), Some(login), "{version}");
+        }
     }
 
     #[test]
