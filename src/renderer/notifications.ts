@@ -129,14 +129,7 @@ function showToastNotification(
   };
 
   const toastId = toast[variant](title, {
-    actionProps: withToastBodyPress(
-      {
-        children: i18n._(msg`Open`),
-        onPress: open,
-        variant: "secondary",
-      },
-      open,
-    ),
+    actionProps: withToastBodyPress({}, open),
     description,
     timeout: 6000,
   });

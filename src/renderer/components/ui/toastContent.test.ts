@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   SHORT_DESCRIPTION_MAX_CHARS,
+  getErrorToastCopyText,
   getToastActionLabel,
   getToastBodyPress,
   hasToastDescription,
@@ -75,6 +76,17 @@ describe("isCopyToastAction", () => {
     expect(isCopyToastAction(undefined, "copy")).toBe(true);
     expect(isCopyToastAction({ children: "Open" }, "Open")).toBe(false);
     expect(isCopyToastAction(undefined, undefined)).toBe(false);
+  });
+});
+
+describe("getErrorToastCopyText", () => {
+  it("joins the text parts of error toasts and ignores everything else", () => {
+    expect(getErrorToastCopyText("danger", "Push failed", "remote: rejected\nerror")).toBe(
+      "Push failed\n\nremote: rejected\nerror",
+    );
+    expect(getErrorToastCopyText("danger", ["node title"], "details")).toBe("details");
+    expect(getErrorToastCopyText("danger", " ", undefined)).toBeUndefined();
+    expect(getErrorToastCopyText("warning", "Careful", "details")).toBeUndefined();
   });
 });
 

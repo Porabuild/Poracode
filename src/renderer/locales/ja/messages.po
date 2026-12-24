@@ -5181,6 +5181,7 @@ msgstr "Cookie"
 #: src/renderer/components/thread/ChatPane/parts/items/ImageCard.tsx
 #: src/renderer/components/thread/ChatPane/UserMessageActionsSheet.tsx
 #: src/renderer/components/thread/CopyValueButton.tsx
+#: src/renderer/components/ui/AppToastProvider.tsx
 #: src/renderer/RendererCrashScreen.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
@@ -13537,7 +13538,6 @@ msgstr "このプルリクエストでは自分のコメントのみ編集でき
 #: src/renderer/components/newsLine/useAnnouncementItems.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 #: src/renderer/components/ui/AppToastProvider.tsx
-#: src/renderer/notifications.ts
 #: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
@@ -22283,11 +22283,8 @@ msgid "Unable to update {0} hooks."
 msgstr "{0}フックを更新できません。"
 
 #. placeholder {0}: agent.label
-#. placeholder {0}: agentStatus.label
 #. placeholder {1}: detail.slice(0, 240)
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
-#: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
-#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 msgid "Unable to update {0}: {1}"
 msgstr "{0}を更新できません:{1}"
 
@@ -22310,10 +22307,14 @@ msgstr "{agentLabel}({envName}) を更新できません:{detailText}"
 msgid "Unable to update {agentLabel} ({envName})."
 msgstr "{agentLabel}({envName}) を更新できません。"
 
+#: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to update {agentLabel}: {detailText}"
 msgstr "{agentLabel}を更新できません:{detailText}"
 
+#: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/useAgentEnvironmentControllers.ts
 msgid "Unable to update {agentLabel}."

@@ -478,10 +478,9 @@ export function useAgentRowActions(input: AgentRowActionsInput) {
           }
           return;
         }
-        const detail = localizeCatalogMessage(result.output?.trim() ?? "");
-        const detailText = detail ? detail.slice(0, 240) : "";
+        const detailText = localizeCatalogMessage(result.output?.trim() ?? "");
         toast.danger(
-          detail
+          detailText
             ? envName
               ? t`Unable to update ${agentLabel} (${envName}): ${detailText}`
               : t`Unable to update ${agentLabel}: ${detailText}`
