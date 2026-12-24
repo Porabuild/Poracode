@@ -75,8 +75,8 @@ describe("Streamdown block-only splitter compatibility", () => {
     };
     const appRequire = createRequire(import.meta.url);
     const streamdownRequire = createRequire(realpathSync("node_modules/streamdown/package.json"));
-    expect(streamdownPackage.version).toBe("2.7.1");
-    expect(markedPackage.version).toBe("18.2.0");
+    expect(streamdownPackage.version).toBe("2.8.3");
+    expect(markedPackage.version).toBe("18.4.2");
     expect(realpathSync(appRequire.resolve("streamdown-marked"))).toBe(
       realpathSync(streamdownRequire.resolve("marked")),
     );
