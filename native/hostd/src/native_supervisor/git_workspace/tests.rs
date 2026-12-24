@@ -2827,24 +2827,19 @@ fn read_untracked_insertions_streams_text_binary_and_large_files() {
         path: tmp.path().to_string_lossy().into_owned(),
         remote_server_id: None,
     };
-    let root_fs = tmp.path().to_string_lossy().into_owned();
+    let root = svc.contained_root(&loc).ok();
+    let root = root.as_ref();
 
     // Empty file -> 0 insertions
     fs::write(tmp.path().join("empty.txt"), b"").unwrap();
-    assert_eq!(
-        svc.read_untracked_insertions(&loc, &root_fs, "empty.txt"),
-        0
-    );
+    assert_eq!(svc.read_untracked_insertions(&loc, root, "empty.txt"), 0);
 
     // Trailing newline and non-trailing newline across >8 KiB chunks
     fs::write(tmp.path().join("two.txt"), "a\nb\n").unwrap();
-    assert_eq!(svc.read_untracked_insertions(&loc, &root_fs, "two.txt"), 2);
+    assert_eq!(svc.read_untracked_insertions(&loc, root, "two.txt"), 2);
 
     fs::write(tmp.path().join("no_eol.txt"), "a\nb\nc").unwrap();
-    assert_eq!(
-        svc.read_untracked_insertions(&loc, &root_fs, "no_eol.txt"),
-        3
-    );
+    assert_eq!(svc.read_untracked_insertions(&loc, root, "no_eol.txt"), 3);
 
     // Multi-chunk text file (> 16 KiB)
     let mut big_text = String::new();
@@ -2853,7 +2848,7 @@ fn read_untracked_insertions_streams_text_binary_and_large_files() {
     }
     fs::write(tmp.path().join("multi_chunk.txt"), &big_text).unwrap();
     assert_eq!(
-        svc.read_untracked_insertions(&loc, &root_fs, "multi_chunk.txt"),
+        svc.read_untracked_insertions(&loc, root, "multi_chunk.txt"),
         1000
     );
 
@@ -2862,13 +2857,13 @@ fn read_untracked_insertions_streams_text_binary_and_large_files() {
     bin.push(0);
     bin.extend_from_slice(b"line3\n");
     fs::write(tmp.path().join("bin.dat"), &bin).unwrap();
-    assert_eq!(svc.read_untracked_insertions(&loc, &root_fs, "bin.dat"), 0);
+    assert_eq!(svc.read_untracked_insertions(&loc, root, "bin.dat"), 0);
 
     // Large file exceeding MAX_UNTRACKED_LINE_COUNT_BYTES -> skipped (0)
     let oversized = vec![b'x'; MAX_UNTRACKED_LINE_COUNT_BYTES + 128];
     fs::write(tmp.path().join("oversized.txt"), &oversized).unwrap();
     assert_eq!(
-        svc.read_untracked_insertions(&loc, &root_fs, "oversized.txt"),
+        svc.read_untracked_insertions(&loc, root, "oversized.txt"),
         0
     );
     // Also verify direct helper caps at custom max_bytes
