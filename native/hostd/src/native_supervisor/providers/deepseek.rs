@@ -1,6 +1,23 @@
 //! DeepSeek launch policy and settings.
 
+use super::acp_modes::{ModeProfile, Posture, STANDARD};
 use super::*;
+
+/// A thread that states no approval policy is Trusted, the default this agent
+/// declares. A stated policy is taken as it is.
+pub(super) const MODES: ModeProfile = ModeProfile {
+    resolve: |posture, available| (STANDARD.resolve)(&trusted_unless_stated(posture), available),
+    host_approves: |posture, available| {
+        (STANDARD.host_approves)(&trusted_unless_stated(posture), available)
+    },
+};
+
+fn trusted_unless_stated<'a>(posture: &Posture<'a>) -> Posture<'a> {
+    Posture {
+        policy: posture.policy.or(Some("bypassPermissions")),
+        ..*posture
+    }
+}
 
 pub(super) const DEEPSEEK_SESSION_POLICY: &str = r#"import { readFileSync } from "node:fs";
 export const name = "poracode-session-policy";

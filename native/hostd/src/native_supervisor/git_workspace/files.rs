@@ -36,6 +36,19 @@ pub(crate) fn is_media_or_pdf_path(path: &str) -> bool {
     )
 }
 
+/// A missing entry, by its project-relative path. Clients recognize `ENOENT`.
+fn not_found(rel: &str) -> String {
+    format!("ENOENT: No such file or directory: {rel}")
+}
+
+/// A project folder that is itself gone is another failure, not a missing entry.
+fn missing_entry(error: ResolveError, location: &ProjectLocation, rel: &str) -> String {
+    match error {
+        ResolveError::Missing(_) if Path::new(&location.fs_path()).is_dir() => not_found(rel),
+        other => other.into(),
+    }
+}
+
 pub(super) fn metadata_mtime_ms(meta: &fs::Metadata) -> f64 {
     meta.modified()
         .ok()
@@ -257,14 +270,18 @@ impl GitWorkspaceService {
         }
 
         let (canonical_root, target_dir, dirents, links) = if location.is_wsl() {
-            let listed = self.list_distro_directory(&location, &directory_path)?;
+            let listed = self
+                .list_distro_directory(&location, &directory_path)
+                .map_err(|error| missing_entry(error, &location, &directory_path))?;
             // Links come from the distribution, so no root is compared here.
             (None, listed.path, listed.entries, listed.links)
         } else {
             let root_path = PathBuf::from(location.fs_path());
             let canonical_root = fs::canonicalize(&root_path)
                 .map_err(|err| format!("Failed to resolve project root: {err}"))?;
-            let target_dir = resolve_contained_existing_path(&root_path, &directory_path)?;
+            let (_, target_dir) = self
+                .resolve_project_entry(&location, &directory_path)
+                .map_err(|error| missing_entry(error, &location, &directory_path))?;
             let dirents = fs::read_dir(&target_dir)
                 .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
                 .map_err(|err| {
@@ -430,7 +447,9 @@ impl GitWorkspaceService {
         let location: ProjectLocation = parse_field(payload, "projectLocation")?;
         let raw_path = required_str(payload, "path")?;
         let rel = normalize_project_relative_path(raw_path)?;
-        let (_, full) = self.resolve_project_entry(&location, &rel)?;
+        let (_, full) = self
+            .resolve_project_entry(&location, &rel)
+            .map_err(|error| missing_entry(error, &location, &rel))?;
         read_text_file_payload(&full, Some(&rel), true)
     }
 
@@ -496,7 +515,9 @@ impl GitWorkspaceService {
             .ok_or_else(|| "baseModifiedAtMs is required".to_owned())?;
 
         let rel = normalize_project_relative_path(raw_path)?;
-        let (_, full) = self.resolve_project_entry(&location, &rel)?;
+        let (_, full) = self
+            .resolve_project_entry(&location, &rel)
+            .map_err(|error| missing_entry(error, &location, &rel))?;
         self.write_editor_file_native(&full, content, base_modified_at_ms, Some(&location))
     }
 
@@ -555,16 +576,22 @@ impl GitWorkspaceService {
             fs::create_dir_all(parent)
                 .map_err(|err| format!("Failed to create parent directories: {err}"))?;
         }
-        if entry_type == "directory" {
+        let created = if entry_type == "directory" {
             fs::create_dir(&full_path)
-                .map_err(|err| format!("Failed to create directory {rel}: {err}"))?;
         } else {
             fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&full_path)
-                .map_err(|err| format!("Failed to create file {rel}: {err}"))?;
-        }
+                .map(drop)
+        };
+        created.map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("An entry already exists at {rel}.")
+            } else {
+                format!("Failed to create {entry_type} {rel}: {err}")
+            }
+        })?;
         self.invalidate_caches_for_location(&location);
         Ok(Value::Null)
     }
@@ -618,6 +645,11 @@ impl GitWorkspaceService {
         let src_path = self.mutation_path(&root, &rel, true)?;
         let dst_path = self.mutation_path(&root, &next_rel, false)?;
         Self::assert_entry_missing(&dst_path, &next_rel)?;
+        if fs::symlink_metadata(&src_path)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(not_found(&rel));
+        }
         Self::move_entry_no_replace(&src_path, &dst_path)?;
         self.invalidate_caches_for_location(&location);
         Ok(Value::Null)
@@ -654,8 +686,13 @@ impl GitWorkspaceService {
         let dst_path = self.mutation_path(&root, &next_rel, false)?;
         Self::assert_entry_missing(&dst_path, &next_rel)?;
 
-        let meta =
-            fs::metadata(&src_path).map_err(|err| format!("Failed to inspect {rel}: {err}"))?;
+        let meta = fs::metadata(&src_path).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                not_found(&rel)
+            } else {
+                format!("Failed to inspect {rel}: {err}")
+            }
+        })?;
         if meta.is_dir() && (next_parent == rel || next_parent.starts_with(&format!("{rel}/"))) {
             return Err("Folders cannot be moved into themselves.".to_owned());
         }
@@ -673,8 +710,13 @@ impl GitWorkspaceService {
             return Err("The project root cannot be deleted.".to_owned());
         }
         let full_path = self.mutation_path(&self.contained_root(&location)?, &rel, true)?;
-        let meta = fs::symlink_metadata(&full_path)
-            .map_err(|err| format!("Failed to inspect {rel}: {err}"))?;
+        let meta = fs::symlink_metadata(&full_path).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                not_found(&rel)
+            } else {
+                format!("Failed to inspect {rel}: {err}")
+            }
+        })?;
         if meta.is_dir() {
             fs::remove_dir_all(&full_path)
                 .map_err(|err| format!("Failed to delete directory {rel}: {err}"))?;

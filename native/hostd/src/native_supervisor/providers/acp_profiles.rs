@@ -152,6 +152,7 @@ pub(super) fn launch_env(id: &str, policy: Option<&str>) -> super::BTreeMap<Stri
 pub(super) fn modes(manifest_id: &str) -> ModeProfile {
     match manifest_id {
         "commandcode" => super::commandcode_acp::MODES,
+        "deepseek" => super::deepseek::MODES,
         "fx" => super::fx_acp::MODES,
         "kimi" => super::kimi_acp::MODES,
         _ => STANDARD,
@@ -620,6 +621,25 @@ mod tests {
     fn resolve(provider: &str, config: &serde_json::Value, available: &[&str]) -> Option<String> {
         let available: Vec<_> = available.iter().map(|id| (*id).to_owned()).collect();
         (modes(provider).resolve)(&Posture::of_turn(Some(config), None), &available)
+    }
+
+    #[test]
+    fn an_unstated_policy_is_trusted_only_for_the_agent_that_declares_it() {
+        let approves = |provider: &str, turn: serde_json::Value, launch: Option<&str>| {
+            (modes(provider).host_approves)(&Posture::of_turn(Some(&turn), launch), &[])
+        };
+        assert!(approves("deepseek", json!({}), None));
+        assert!(approves("deepseek", json!({"approvalPolicy": ""}), None));
+        assert!(!approves("qwen", json!({}), None));
+        for stated in ["default", "auto-review", "on-request"] {
+            assert!(!approves(
+                "deepseek",
+                json!({"approvalPolicy": stated}),
+                None
+            ));
+            assert!(!approves("deepseek", json!({}), Some(stated)));
+        }
+        assert!(!approves("deepseek", json!({"mode": "plan"}), None));
     }
 
     #[test]

@@ -158,7 +158,7 @@ impl ForgeService {
             return Err(GH_UNAUTHENTICATED.to_owned());
         }
         Err(if stderr.is_empty() {
-            format!("{program} failed")
+            command_failed(program)
         } else {
             stderr.to_owned()
         })

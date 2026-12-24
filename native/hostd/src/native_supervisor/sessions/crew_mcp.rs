@@ -58,6 +58,27 @@ impl ThreadSessionInner {
     }
 }
 
+impl ThreadSessionService {
+    /// Whether a chat thread not yet started could lead a crew here. An agent
+    /// with no detected status counts as able to: a move is never blocked on
+    /// what is not known.
+    pub(crate) fn can_lead_crew(&self, agent_kind: &str, location: &Value) -> bool {
+        let Some(mut capabilities) =
+            super::terminal_status::detected_capabilities(&self.inner, agent_kind, location)
+        else {
+            return true;
+        };
+        let chat = capabilities["presentationCapabilities"]["gui"].clone();
+        if let (Some(all), Value::Object(chat)) = (capabilities.as_object_mut(), chat) {
+            all.extend(chat);
+        }
+        let (provider_id, _) = split_provider_instance_parts(agent_kind);
+        let declared = super::super::detection_usage::find_detection_spec(provider_id)
+            .map(|spec| (spec.mcp_scope_gui, spec.mcp_scope_terminal));
+        can_lead(&capabilities, declared, PresentationMode::Gui)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

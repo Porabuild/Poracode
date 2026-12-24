@@ -12,6 +12,9 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::V3Response;
+use crate::native_supervisor::git_admission::{
+    DEFAULT_ADMISSION_WAIT_TIMEOUT_MS, DEFAULT_CHECKOUT_WAIT_TIMEOUT_MS,
+};
 
 /// The fixed sentence for a code whose message carries internal detail.
 fn public_message(status: u16, code: &str) -> Option<&'static str> {
@@ -43,6 +46,32 @@ fn public_message(status: u16, code: &str) -> Option<&'static str> {
         "project_conflict" => "The project could not be saved. Reload it and try again.",
         _ => return None,
     })
+}
+
+/// How long a client should wait before repeating a refusal that passes, in
+/// seconds: the hints the Node host sent.
+fn retry_after_seconds(status: u16, code: &str, detail: &str) -> Option<u64> {
+    match (status, code) {
+        (429, "host_resource_busy")
+        | (503, "persistence_contaminated" | "persistence_unavailable") => Some(1),
+        (
+            503,
+            "git_admission_queue_full" | "git_admission_wait_timeout" | "git_admission_cancelled",
+        ) => {
+            // As long as the scheduler itself would wait for a place.
+            let waited = detail
+                .split_once("timed out after ")
+                .and_then(|(_, rest)| rest.split_once("ms"))
+                .and_then(|(ms, _)| ms.parse::<u64>().ok());
+            let ms = waited.unwrap_or(if detail.contains("(class checkout,") {
+                DEFAULT_CHECKOUT_WAIT_TIMEOUT_MS
+            } else {
+                DEFAULT_ADMISSION_WAIT_TIMEOUT_MS
+            });
+            Some(ms.div_ceil(1_000).max(1))
+        }
+        _ => None,
+    }
 }
 
 /// Why GitHub could not be read or written, when the failure is one a client can
@@ -86,8 +115,46 @@ static GITHUB_FAILURES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     .collect()
 });
 
+/// A project file action the host refused, in a sentence that holds nothing but
+/// its own words and a path inside the project.
+fn is_file_refusal(detail: &str) -> bool {
+    const SENTENCES: [&str; 14] = [
+        "Name cannot be empty.",
+        "Name cannot contain path separators.",
+        "Invalid name.",
+        "Invalid path.",
+        "Invalid null byte in path.",
+        "Path traversal is not allowed.",
+        "Path escapes the project root.",
+        "The path could not be verified inside the project.",
+        "Symbolic links are not allowed for project mutations.",
+        "A new entry must have a path.",
+        "The project root cannot be renamed.",
+        "The project root cannot be moved.",
+        "The project root cannot be deleted.",
+        "Folders cannot be moved into themselves.",
+    ];
+    SENTENCES.contains(&detail)
+        || detail
+            .strip_prefix("An entry already exists at ")
+            .and_then(|rest| rest.strip_suffix('.'))
+            .or_else(|| detail.strip_prefix("ENOENT: No such file or directory: "))
+            .is_some_and(is_project_relative)
+}
+
+/// Whether `path` cannot name anything outside the project: not absolute on any
+/// platform, no parent step, and nothing that could carry more text.
+fn is_project_relative(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 1_024
+        && !path.starts_with('/')
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| part != "..")
+}
+
 /// Replace internal detail in an error response, keeping status and code.
-pub(crate) fn withhold_internal_detail(route: &str, response: V3Response) -> V3Response {
+pub(crate) fn withhold_internal_detail(route: &str, mut response: V3Response) -> V3Response {
     if response.status < 400 || response.file.is_some() {
         return response;
     }
@@ -98,6 +165,11 @@ pub(crate) fn withhold_internal_detail(route: &str, response: V3Response) -> V3R
         return response;
     };
     let detail = body["error"]["message"].as_str().unwrap_or_default();
+    if let Some(seconds) = retry_after_seconds(response.status, code, detail) {
+        response
+            .headers
+            .push(("Retry-After".to_owned(), seconds.to_string()));
+    }
     let Some(public) = public_message(response.status, code) else {
         let shown = without_credentials(detail, &CREDENTIALS[..CREDENTIALS.len().min(2)]);
         return if shown == detail {
@@ -106,7 +178,9 @@ pub(crate) fn withhold_internal_detail(route: &str, response: V3Response) -> V3R
             with_message(response, body, &shown)
         };
     };
-    if detail == public {
+    let refused =
+        matches!(code, "supervisor_bridge_error" | "supervisor_error") && is_file_refusal(detail);
+    if detail == public || refused {
         return response;
     }
     eprintln!(

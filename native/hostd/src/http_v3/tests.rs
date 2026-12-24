@@ -1552,3 +1552,67 @@ fn the_automation_reads_show_unread_runs_unless_asked_otherwise() {
         assert_eq!(plain.body, unread.body, "{path}");
     }
 }
+
+#[test]
+fn busy_refusals_are_worded_for_clients_and_say_when_to_retry() {
+    let answer = |response| public_errors::withhold_internal_detail("test", response);
+    let retry_after = |response: &V3Response| {
+        response
+            .headers
+            .iter()
+            .find(|(name, _)| name == "Retry-After")
+            .map(|(_, value)| value.clone())
+    };
+
+    let busy = answer(map_supervisor_reply_error(
+        "startThread",
+        "host_resource_busy: Active agent session limit (2) reached.",
+    ));
+    assert_eq!(busy.status, 429);
+    let body: Value = serde_json::from_slice(&busy.body).unwrap();
+    assert_eq!(body["error"]["code"], "host_resource_busy");
+    assert_eq!(
+        body["error"]["message"],
+        "Active agent session limit (2) reached."
+    );
+    assert_eq!(retry_after(&busy).as_deref(), Some("1"));
+
+    for (message, seconds) in [
+        (
+            "git_admission_queue_full: Git process admission queue is full (class short, units 1).",
+            "10",
+        ),
+        (
+            "git_admission_queue_full: Git process admission queue is full (class checkout, units 1).",
+            "60",
+        ),
+        (
+            "git_admission_wait_timeout: Git process admission timed out after 60000ms (class long, units 1).",
+            "60",
+        ),
+    ] {
+        let refused = answer(map_supervisor_reply_error("gitFetch", message));
+        assert_eq!(refused.status, 503);
+        assert_eq!(
+            refused.error_message().as_deref(),
+            Some("Git work is temporarily unavailable. Retry the operation.")
+        );
+        assert_eq!(retry_after(&refused).as_deref(), Some(seconds), "{message}");
+    }
+
+    for code in ["persistence_contaminated", "persistence_unavailable"] {
+        let refused = answer(V3Response::error(
+            503,
+            code,
+            "Runtime history is unavailable.",
+        ));
+        assert_eq!(retry_after(&refused).as_deref(), Some("1"), "{code}");
+    }
+    // Waiting does not repair these.
+    for response in [
+        V3Response::error(429, "host_resource_policy_unavailable", "No policy."),
+        V3Response::error(409, "runtime_history_notice_unsupported", "Unsupported."),
+    ] {
+        assert_eq!(retry_after(&answer(response)), None);
+    }
+}

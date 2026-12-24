@@ -3517,3 +3517,118 @@ fn rev_parse(dir: &Path, rev: &str) -> String {
         .expect("git command failed to spawn");
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
+
+#[test]
+fn a_failed_git_command_speaks_the_message_catalog() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    let location: ProjectLocation = serde_json::from_value(posix_loc(&repo)).unwrap();
+
+    let error = exec_git(&location, &["rev-parse", "--verify", "no-such-ref"]).unwrap_err();
+
+    assert!(error.starts_with("Git rev-parse failed: fatal:"), "{error}");
+    let catalog = include_str!("../../../../../src/shared/messages.ts");
+    assert!(catalog.contains("Git {command} failed: {detail}"));
+}
+
+#[test]
+fn a_refused_file_action_says_why_without_naming_a_host_path() {
+    use crate::http_v3::{V3Response, public_errors::withhold_internal_detail};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = dir.path().join("project");
+    fs::create_dir_all(project.join("taken")).expect("folder");
+    fs::write(project.join("note.txt"), "note").expect("note");
+    let svc = GitWorkspaceService::new(dir.path().join("data"), Arc::new(EventBus::new()), |_| {
+        Ok(())
+    });
+    let kind = if cfg!(windows) { "windows" } else { "posix" };
+    let location = json!({"kind": kind, "path": project.to_string_lossy()});
+    let shown = |detail: &str| {
+        withhold_internal_detail(
+            "test",
+            V3Response::error(502, "supervisor_bridge_error", detail),
+        )
+    };
+    let refusal = |method: &str, mut payload: Value| {
+        payload["projectLocation"] = location.clone();
+        let error = svc.dispatch(method, &payload).expect_err(method);
+        let response = shown(&error);
+        assert_eq!(response.status, 502);
+        response.error_message().expect("message")
+    };
+
+    let exists = "An entry already exists at note.txt.";
+    let create =
+        |path: &str, kind: &str| refusal("createProjectEntry", json!({"path": path, "type": kind}));
+    assert_eq!(create("note.txt", "file"), exists);
+    assert_eq!(create("note.txt", "directory"), exists);
+    assert_eq!(
+        create("taken", "directory"),
+        "An entry already exists at taken."
+    );
+
+    let rename = |path: &str, next: &str| {
+        refusal(
+            "renameProjectEntry",
+            json!({"path": path, "nextName": next}),
+        )
+    };
+    assert_eq!(rename("taken", "note.txt"), exists);
+    assert_eq!(
+        rename("note.txt", "a/b"),
+        "Name cannot contain path separators."
+    );
+    assert_eq!(rename("note.txt", " "), "Name cannot be empty.");
+    assert_eq!(rename("note.txt", ".."), "Invalid name.");
+
+    let gone = "ENOENT: No such file or directory: taken/gone.txt";
+    assert_eq!(rename("taken/gone.txt", "other.txt"), gone);
+    for (method, mut payload) in [
+        ("readProjectFile", json!({})),
+        (
+            "writeProjectFile",
+            json!({"content": "x", "baseModifiedAtMs": 1.0}),
+        ),
+        ("deleteProjectEntry", json!({})),
+        ("moveProjectEntry", json!({"nextParentPath": ""})),
+    ] {
+        payload["path"] = json!("taken/gone.txt");
+        assert_eq!(refusal(method, payload), gone, "{method}");
+    }
+    assert_eq!(
+        refusal(
+            "listProjectTree",
+            json!({"directoryPath": "taken/gone.txt"})
+        ),
+        gone
+    );
+    assert_eq!(
+        refusal("readProjectFile", json!({"path": "../outside"})),
+        "Path traversal is not allowed."
+    );
+
+    for sentence in [
+        "Symbolic links are not allowed for project mutations.",
+        "Path escapes the project root.",
+    ] {
+        assert_eq!(shown(sentence).error_message().as_deref(), Some(sentence));
+    }
+    let outside = dir.path().join("secret").to_string_lossy().into_owned();
+    for hidden in [
+        format!("Failed to create file a: {outside} is locked"),
+        format!("An entry already exists at {outside}."),
+        format!("ENOENT: No such file or directory: {outside}"),
+        "ENOENT: No such file or directory: ../secret".to_owned(),
+        "An entry already exists at /home/secret.".to_owned(),
+        "Path escapes the project root. /home/secret".to_owned(),
+    ] {
+        assert_eq!(
+            shown(&hidden).error_message().as_deref(),
+            Some("The supervisor request failed."),
+            "{hidden}"
+        );
+    }
+}

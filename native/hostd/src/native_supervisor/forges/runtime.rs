@@ -165,6 +165,17 @@ pub(in crate::native_supervisor) enum RunError {
     Failed(String),
 }
 
+/// The message catalog's words for a source control tool that failed. It
+/// carries none of the tool's output, which can hold credentials.
+pub(in crate::native_supervisor) const COMMAND_FAILED: &str =
+    "Source control command {command} failed. Check its installation and host login.";
+pub(in crate::native_supervisor) const WSL_UNAVAILABLE: &str =
+    "WSL bridge unavailable for source control.";
+
+pub(in crate::native_supervisor) fn command_failed(program: &str) -> String {
+    COMMAND_FAILED.replace("{command}", program)
+}
+
 pub(in crate::native_supervisor) trait ForgeRuntime:
     Send + Sync
 {
@@ -233,7 +244,13 @@ fn finish(command: std::process::Command, invocation: &Invocation) -> Result<Too
         &invocation.input,
         MAX_OUTPUT_BYTES,
     )
-    .map_err(|error| RunError::Failed(format!("{}: {error}", invocation.program)))?;
+    .map_err(|error| {
+        eprintln!(
+            "poracode-hostd: {} did not run: {error}",
+            invocation.program
+        );
+        RunError::Failed(command_failed(&invocation.program))
+    })?;
     Ok(ToolOutput {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -334,9 +351,7 @@ impl ForgeRuntime for SystemRuntime {
             Place::Host(cwd) => self.run_host(cwd, invocation),
             Place::Wsl { distro, cwd } => {
                 if !cfg!(windows) {
-                    return Err(RunError::Failed(
-                        "WSL projects are only supported on Windows".to_owned(),
-                    ));
+                    return Err(RunError::Failed(WSL_UNAVAILABLE.to_owned()));
                 }
                 let (args, env) = wsl_launch(
                     distro,

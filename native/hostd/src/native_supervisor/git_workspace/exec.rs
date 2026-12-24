@@ -189,6 +189,18 @@ pub(super) fn run_command_bounded<'a>(
     Ok((status, stdout, stderr))
 }
 
+/// The message catalog's summary of a failed Git command.
+pub(super) const GIT_COMMAND_FAILED: &str = "Git {command} failed: {detail}";
+
+impl GitCommandError {
+    fn summarized(mut self, command: &str) -> Self {
+        self.message = GIT_COMMAND_FAILED
+            .replace("{command}", command)
+            .replace("{detail}", &self.message);
+        self
+    }
+}
+
 pub(super) fn exec_git_detailed(
     location: &ProjectLocation,
     args: &[&str],
@@ -243,7 +255,7 @@ pub(super) fn exec_git_detailed(
                     })
                     .flatten();
                 if let Some(done) = connected {
-                    done?
+                    done.map_err(|error| error.summarized(&subcommand))?
                 } else {
                     // Windows does not pass variables on to Linux processes.
                     let command = std::iter::once("env".to_owned())
@@ -263,7 +275,8 @@ pub(super) fn exec_git_detailed(
                         opts.stdin_input,
                         limit,
                         opts.max_buffer,
-                    )?
+                    )
+                    .map_err(|error| error.summarized(&subcommand))?
                 }
             }
             #[cfg(not(windows))]
@@ -298,7 +311,8 @@ pub(super) fn exec_git_detailed(
                 opts.stdin_input,
                 limit,
                 opts.max_buffer,
-            )?
+            )
+            .map_err(|error| error.summarized(&subcommand))?
         }
     };
 
@@ -322,12 +336,13 @@ pub(super) fn exec_git_detailed(
         format!("git {subcommand} terminated by signal")
     };
     Err(GitCommandError {
-        command: subcommand,
+        command: subcommand.clone(),
         code: status.code(),
         stdout,
         stderr,
         message: detail,
-    })
+    }
+    .summarized(&subcommand))
 }
 
 const UNTRUSTED_GIT_TIMEOUT: Duration = Duration::from_secs(120);
