@@ -1341,7 +1341,7 @@ msgstr "Accepter les modifications entrantes"
 msgid "Accessibility inspector"
 msgstr "Inspecteur d’accessibilité"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Account"
 msgstr "Compte"
 
@@ -1362,7 +1362,7 @@ msgstr "Libellé du compte"
 msgid "Account label for {0}"
 msgstr "Libellé du compte pour {0}"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Account options"
 msgstr "Options de compte"
 
@@ -4074,8 +4074,11 @@ msgstr "Effacer l'objectif"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/SidebarUsageVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Clear search"
@@ -10850,7 +10853,7 @@ msgstr "Charger les notes enregistrées"
 msgid "Loading"
 msgstr "Chargement"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Loading accounts…"
 msgstr "Chargement des comptes…"
 
@@ -11008,6 +11011,7 @@ msgstr "Chargement :"
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrReadOnlyNotice.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
@@ -12809,7 +12813,7 @@ msgid "No default one-shot model configured for {provider}"
 msgstr "Aucun modèle ponctuel par défaut n'est configuré pour {provider}"
 
 #: src/renderer/components/skills/SkillsManager.tsx
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "No description"
 msgstr "Pas de description"
 
@@ -12863,7 +12867,7 @@ msgstr "Aucun fichier ne correspond à \"{0}\"."
 msgid "No free branch name is left for {branch}."
 msgstr "Aucun nom de branche libre ne reste pour {branch}."
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "No GitHub CLI accounts found. Sign in with <0>gh auth login</0>, or <1>paste a clone URL</1>."
 msgstr "Aucun compte GitHub CLI trouvé. Connectez-vous avec <0>gh auth login</0> ou <1>collez une URL de clonage</1>."
 
@@ -12925,7 +12929,9 @@ msgstr "Aucune compétence de la place de marché ne correspond à ces filtres."
 msgid "No matches for “{query}”."
 msgstr "Aucune correspondance pour « {query} »."
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 msgid "No matches."
 msgstr "Aucune correspondance."
 
@@ -13139,7 +13145,7 @@ msgstr "Aucun environnement distant n’est encore connecté."
 msgid "No repositories"
 msgstr "Aucun dépôt"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "No repositories found."
 msgstr "Aucun dépôt trouvé."
 
@@ -16676,6 +16682,10 @@ msgid "Repository pre-receive hook is blocking the merge."
 msgstr "Le hook de pré-réception du dépôt bloque la fusion."
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+msgid "Repository source"
+msgstr "Source du dépôt"
+
+#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Repository URL"
@@ -17012,6 +17022,7 @@ msgstr "Uniquement l’utilisation conservée sur cet hôte."
 #: src/renderer/views/SettingsOverlay/parts/PluginsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/windowApps/ThreadWindowApp.tsx
 msgid "Retry"
@@ -18042,11 +18053,11 @@ msgstr "Rechercher des pull requests"
 msgid "Search recent chats"
 msgstr "Rechercher des discussions récentes"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Search repositories"
 msgstr "Rechercher des dépôts"
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Search repositories…"
 msgstr "Rechercher des dépôts…"
 
@@ -18093,6 +18104,11 @@ msgstr "Rechercher des compétences..."
 #: src/renderer/commands/registry.ts
 msgid "Search the current view"
 msgstr "Rechercher dans la vue actuelle"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
+msgid "Search this folder"
+msgstr "Rechercher dans ce dossier"
 
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Search threads, commands, settings, and files…"
@@ -18206,7 +18222,7 @@ msgstr "Sélectionnez un dépôt."
 msgid "Select a workflow to see its runs."
 msgstr "Sélectionnez un workflow pour voir ses exécutions."
 
-#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+#: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Select account"
 msgstr "Sélectionnez un compte"
 
@@ -23979,6 +23995,10 @@ msgstr "Arbre de travail propre"
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
 msgid "Working…"
 msgstr "En cours…"
+
+#: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
+msgid "Works with HTTPS and SSH URLs from any Git host."
+msgstr "Fonctionne avec les URL HTTPS et SSH de n’importe quel hébergeur Git."
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
