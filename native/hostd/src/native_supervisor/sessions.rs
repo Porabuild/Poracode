@@ -143,6 +143,8 @@ const DEFAULT_TERMINAL_COLS: u16 = 120;
 const DEFAULT_TERMINAL_ROWS: u16 = 30;
 const MAX_TERMINAL_ROWS: u16 = 200;
 const MAX_CONTROLLED_EXECUTIONS: usize = 128;
+/// Finished executions still answer a repeated cancel, up to this many.
+const MAX_RETIRED_EXECUTIONS: usize = 1024;
 const MAX_GOAL_OBJECTIVE_LENGTH: usize = 4000;
 const MAX_OFFER_SDP_BYTES: usize = 64_000;
 const SUBAGENT_VIEWER_LEASE_MS: u64 = 90_000;
@@ -498,6 +500,8 @@ struct SessionsState {
     /// runtime is retired.
     companions: HashMap<String, (ExecutionGeneration, Arc<TerminalCompanion>)>,
     controlled_executions: HashMap<String, ControlledExecution>,
+    /// Finished operations, oldest first.
+    retired_executions: VecDeque<String>,
     controlled_owners: HashMap<String, String>,
     reservations: HashMap<String, ExecutionReservation>,
     subagents: SubagentSubscriptionState,
@@ -1145,6 +1149,7 @@ impl ThreadSessionService {
             guard.retained_terminals.clear();
             companions = std::mem::take(&mut guard.companions);
             guard.controlled_executions.clear();
+            guard.retired_executions.clear();
             guard.controlled_owners.clear();
             guard.subagents.subscribed.clear();
             guard.subagents.viewers.clear();

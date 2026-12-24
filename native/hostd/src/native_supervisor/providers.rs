@@ -87,7 +87,7 @@ mod antigravity_turn_hold;
 mod bypass_relaunch;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
-pub(crate) use codex_bundled_sidecars::browser_skill_args;
+pub(crate) use codex_bundled_sidecars::{browser_skill_args, override_args, overrides_in};
 mod codex_usage;
 mod codex_voice_transcript;
 mod commandcode_acp;

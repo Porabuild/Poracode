@@ -3076,6 +3076,36 @@ fn server_requests_app_thread_requests_and_controlled_execution() {
 }
 
 #[test]
+fn finished_runs_free_their_reservation() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    let reserve = |action: &str, operation: &str, thread: &str| {
+        h.service.dispatch(
+            "reserveThreadExecution",
+            &json!({"version": 1, "action": action, "operationId": operation, "threadId": thread}),
+        )
+    };
+    for run in 0..200 {
+        let (operation, thread) = (format!("op-{run}"), format!("t-{run}"));
+        reserve("prepare", &operation, &thread).expect("a finished run holds no slot");
+        reserve("cancel", &operation, &thread).expect("cancel");
+    }
+    // A finished operation still answers a repeated cancel and is never reused.
+    assert_eq!(
+        reserve("cancel", "op-0", "t-0").expect("repeated cancel")["confirmed"],
+        true
+    );
+    assert!(reserve("prepare", "op-0", "t-0").is_err());
+    for run in 0..128 {
+        reserve("prepare", &format!("live-{run}"), &format!("l-{run}")).expect("live run");
+    }
+    assert!(
+        reserve("prepare", "live-128", "l-128")
+            .expect_err("the limit on live runs stands")
+            .contains("Too many reserved")
+    );
+}
+
+#[test]
 fn browser_grant_follows_thread_policy_and_is_released_on_opt_out() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;

@@ -19,14 +19,36 @@ pub(super) fn overrides(
     cwd: &Path,
     servers: &[UserMcpServer],
 ) -> Option<Value> {
-    let home = codex_home(env, cwd)?;
+    overrides_in(&codex_home(env, cwd)?, cwd, servers)
+}
+
+/// The same for a Codex home and project folder given as paths the host can
+/// open, such as those of a WSL distribution.
+pub(crate) fn overrides_in(
+    home: &Path,
+    project: &Path,
+    servers: &[UserMcpServer],
+) -> Option<Value> {
     detect(
         &[
             home.join("config.toml"),
-            cwd.join(".codex").join("config.toml"),
+            project.join(".codex").join("config.toml"),
         ],
         servers.iter().any(|server| server.name == "node_repl"),
     )
+}
+
+/// The overrides as `-c` arguments, for a launch with no thread config.
+pub(crate) fn override_args(overrides: &Value) -> Vec<String> {
+    let keys = overrides.as_object().into_iter().flat_map(|map| map.keys());
+    keys.flat_map(|key| {
+        let key = match key.strip_prefix("plugins.") {
+            Some(plugin) => format!("plugins.\"{plugin}\""),
+            None => key.clone(),
+        };
+        ["-c".to_owned(), format!("{key}.enabled=false")]
+    })
+    .collect()
 }
 
 fn codex_home(env: &BTreeMap<String, String>, cwd: &Path) -> Option<PathBuf> {

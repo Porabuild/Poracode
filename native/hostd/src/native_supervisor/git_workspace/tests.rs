@@ -3230,3 +3230,9 @@ fn a_project_snapshot_reports_pull_request_availability_from_the_remote() {
     // Needs no `gh`.
     assert_eq!(available(), json!(true));
 }
+
+#[test]
+fn a_long_fetch_error_is_cut_between_characters() {
+    let cut = super::parse::redact_fetch_problem_message(&"é".repeat(501).replacen('é', "aé", 1));
+    assert!(cut.len() <= 1000 && cut.ends_with('é'));
+}

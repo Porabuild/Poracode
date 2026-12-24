@@ -18,6 +18,14 @@ use super::{MAX_PROXY_RESPONSE_BYTES, PROXY_IO_TIMEOUT, is_hop_by_hop, upstream_
 static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, ()>> = OnceLock::new();
 static ACTIVE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
+/// Poracode's own request headers a child may see. The others carry this host's
+/// credentials and relay routing.
+const CHILD_REQUEST_HEADERS: [&str; 3] = [
+    "x-poracode-protocol-version",
+    "x-poracode-command-id",
+    "x-poracode-project-command-result",
+];
+
 fn unreachable() -> V3Response {
     V3Response::error(
         502,
@@ -51,7 +59,8 @@ fn request_headers(
                 | "content-length"
         ) || is_hop_by_hop(&lower)
             || connection.contains(&lower)
-            || (lower.starts_with("x-poracode-") && lower != "x-poracode-protocol-version")
+            || (lower.starts_with("x-poracode-")
+                && !CHILD_REQUEST_HEADERS.contains(&lower.as_str()))
         {
             continue;
         }
@@ -112,7 +121,7 @@ async fn perform(
         return unreachable();
     };
     let status = response.status().as_u16();
-    if (300..400).contains(&status) {
+    if matches!(status, 301 | 302 | 303 | 307 | 308) {
         return V3Response::error(
             502,
             "environment_proxy_redirect_refused",
@@ -896,6 +905,23 @@ mod tests {
     }
 
     #[test]
+    fn an_unchanged_child_answer_passes_through() {
+        let (base, socket, worker) =
+            fixture(b"HTTP/1.1 304 Not Modified\r\nETag: \"a\"\r\nConnection: close\r\n\r\n");
+        let response = exchange(
+            socket,
+            "GET",
+            &format!("{base}/api/test"),
+            &[("If-None-Match".into(), "\"a\"".into())],
+            Bytes::new(),
+            None,
+        );
+        let request = worker.join().expect("worker").to_ascii_lowercase();
+        assert!(request.contains("if-none-match: \"a\"\r\n"));
+        assert_eq!(response.status, 304);
+    }
+
+    #[test]
     fn strips_parent_credentials_and_preserves_child_protocol_and_media_expiry() {
         let (base, socket, worker) = fixture(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\nx-poracode-media-expires-at: 123\r\nSet-Cookie: hidden=1\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\nok");
         let headers = vec![
@@ -906,6 +932,9 @@ mod tests {
                 "parent-secret".into(),
             ),
             ("X-Poracode-Protocol-Version".into(), "3".into()),
+            ("X-Poracode-Command-Id".into(), "command-1".into()),
+            ("X-Poracode-Project-Command-Result".into(), "bounded".into()),
+            ("X-Poracode-Relay-Request".into(), "relay-secret".into()),
             ("Connection".into(), "x-private".into()),
             ("X-Private".into(), "secret".into()),
         ];
@@ -921,7 +950,10 @@ mod tests {
         assert!(request.starts_with("get /api/test?q=1 http/1.1\r\n"));
         assert!(request.contains("authorization: bearer child\r\n"));
         assert!(request.contains("x-poracode-protocol-version: 3\r\n"));
+        assert!(request.contains("x-poracode-command-id: command-1\r\n"));
+        assert!(request.contains("x-poracode-project-command-result: bounded\r\n"));
         for secret in [
+            "relay-secret",
             "bearer parent",
             "parent=secret",
             "parent-secret",

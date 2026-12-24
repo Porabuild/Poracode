@@ -43,6 +43,9 @@ struct FileMediaTicket {
     name: String,
     session_id: String,
     expires_ms: u64,
+    /// The project the file was opened from, and whether the session may use
+    /// the host's home folder as one. An external file has none.
+    project: Option<(Value, bool)>,
     /// The file the grant was minted for.
     version: FileVersion,
     /// Revoked on release and with the session, cutting streams in flight.
@@ -63,6 +66,16 @@ fn file_version(meta: &std::fs::Metadata) -> FileVersion {
     #[cfg(not(any(unix, windows)))]
     let identity = 0;
     (meta.len(), meta.modified().ok(), identity)
+}
+
+impl FileMediaTicket {
+    /// A grant ends with the registration of the project it was opened from.
+    fn authorize_project(&self, ctx: &V3DispatchContext<'_>) -> Result<(), V3Response> {
+        let Some((location, include_home)) = &self.project else {
+            return Ok(());
+        };
+        authorize_registered_location(ctx, location, *include_home).map(|_| ())
+    }
 }
 
 fn media_file_changed() -> V3Response {
@@ -750,6 +763,12 @@ fn handle_file_media_ticket(
         return V3Response::error(404, "file_not_found", "File not found.");
     };
     let version = file_version(&meta);
+    let project = (body["access"] != "external").then(|| {
+        (
+            body["projectLocation"].clone(),
+            can_manage_host_files(session),
+        )
+    });
     let lifetime = ForwardLifetime::new(0, None);
     let mut deadline_ms = expires_ms;
     if let Some(auth) = ctx.auth
@@ -788,6 +807,7 @@ fn handle_file_media_ticket(
             name,
             session_id,
             expires_ms,
+            project,
             version,
             lifetime,
             stream_deadline: Arc::new(AtomicU64::new(deadline_ms)),
@@ -852,6 +872,9 @@ fn handle_file_media_renew(
         existing
     };
 
+    if let Err(resp) = entry_snapshot.authorize_project(ctx) {
+        return resp;
+    }
     let (size_bytes, modified_at_ms) =
         match validate_regular_media_file(&entry_snapshot.canonical_path) {
             Ok(meta) => meta,
@@ -1271,6 +1294,9 @@ fn handle_file_media(
         existing
     };
 
+    if let Err(resp) = entry.authorize_project(ctx) {
+        return resp;
+    }
     if let Err(resp) = validate_regular_media_file(&entry.canonical_path) {
         return resp;
     }

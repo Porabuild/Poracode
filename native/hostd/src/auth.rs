@@ -246,10 +246,9 @@ struct ReplayGrace {
 
 struct AuthState {
     file: PersistedFile,
-    managed: bool,
     /// Failed durable revocations remain in the persisted-shaped state for
     /// management retries, but their credentials are denied in this owner.
-    managed_denied_sessions: HashSet<String>,
+    denied_sessions: HashSet<String>,
     tickets: HashMap<String, WsTicket>,
     environment_tickets: HashMap<String, EnvironmentWsTicket>,
     /// Presented refresh hash -> untouched successor pair.
@@ -362,7 +361,7 @@ impl AuthStore {
     /// Open the store at `path`, loading any persisted state. A missing or
     /// unparseable file starts empty (the TS reader's behavior).
     pub fn open(path: &Path) -> Self {
-        Self::from_file(path, read_file(path), false)
+        Self::from_file(path, read_file(path))
     }
 
     pub(crate) fn open_managed(path: &Path) -> Result<Self, String> {
@@ -373,16 +372,15 @@ impl AuthStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => PersistedFile::default(),
             Err(error) => return Err(format!("Cannot read stored remote sessions: {error}")),
         };
-        Ok(Self::from_file(path, file, true))
+        Ok(Self::from_file(path, file))
     }
 
-    fn from_file(path: &Path, file: PersistedFile, managed: bool) -> Self {
+    fn from_file(path: &Path, file: PersistedFile) -> Self {
         AuthStore {
             path: path.to_path_buf(),
             state: std::sync::Mutex::new(AuthState {
                 file,
-                managed,
-                managed_denied_sessions: HashSet::new(),
+                denied_sessions: HashSet::new(),
                 tickets: HashMap::new(),
                 environment_tickets: HashMap::new(),
                 refresh_replay_grace: HashMap::new(),
@@ -485,7 +483,7 @@ impl AuthStore {
     }
 
     fn is_managed_denied(state: &AuthState, session_id: &str) -> bool {
-        state.managed && state.managed_denied_sessions.contains(session_id)
+        state.denied_sessions.contains(session_id)
     }
 
     /// Close one presented hash's replay grace and its successor index entry.
@@ -1261,12 +1259,14 @@ impl AuthStore {
     /// tickets, rotated entries, and replay graces. Returns `Ok(true)` only
     /// when the session existed and the revocation reached disk, `Ok(false)`
     /// when a session with this id was already absent, and an error when the
-    /// write failed; a failed write restores the prior in-memory state so a
-    /// retry can still revoke.
+    /// write failed; a failed write keeps the session listed but denies it, so
+    /// the device is cut off and a retry can still save the revocation.
     ///
     /// Open WebSockets of the session are closed as well.
     pub fn revoke_session(&self, session_id: &str) -> Result<bool, AuthError> {
-        let revoked = self.revoke_stored_session(session_id)?;
+        let revoked = self.revoke_stored_session(session_id).inspect_err(|_| {
+            crate::ws::revoke_ws_session(&self.connections, session_id);
+        })?;
         if revoked {
             self.audit.record(
                 "revoke",
@@ -1313,12 +1313,11 @@ impl AuthStore {
             state.tickets = prior_tickets;
             state.refresh_replay_grace = prior_grace;
             state.replay_grace_by_successor_token = prior_successors;
-            if state.managed {
-                state.managed_denied_sessions.insert(session_id.to_owned());
-            }
+            // The device loses access now; the kept row lets a retry save it.
+            state.denied_sessions.insert(session_id.to_owned());
             return Err(error);
         }
-        state.managed_denied_sessions.remove(session_id);
+        state.denied_sessions.remove(session_id);
         Ok(true)
     }
 

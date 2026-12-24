@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::native_supervisor::binary_exec::hidden_command;
 use crate::native_supervisor::hook_plugins::{HookFile, UserHooks};
+use crate::native_supervisor::providers::UserMcpServer;
 use crate::native_supervisor::wsl_launch::WslTarget;
 
 mod antigravity;
@@ -17,6 +18,7 @@ pub(crate) use commandcode::is_project_directory;
 mod attach;
 mod claude;
 mod codex;
+pub(crate) use codex::codex_sidecar_overrides;
 mod commandcode;
 mod companion;
 mod composer;
@@ -59,6 +61,8 @@ pub(crate) struct TerminalLaunchRequest<'a> {
     pub(crate) cli_version: &'a dyn Fn() -> Option<String>,
     /// The launch carries the host's own `browser` tools.
     pub(crate) browser_tools: bool,
+    /// The user's saved MCP servers this launch adds.
+    pub(crate) user_servers: &'a [UserMcpServer],
     /// A profile already fixed the model (a local endpoint).
     pub(crate) model_pinned: bool,
     /// Status hooks are attached, so their settings carry the session flags.

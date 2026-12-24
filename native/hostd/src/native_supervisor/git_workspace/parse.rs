@@ -581,9 +581,7 @@ pub(super) fn redact_fetch_problem_message(raw: &str) -> String {
         }
         cleaned.push_str(token);
     }
-    if cleaned.len() > 1000 {
-        cleaned.truncate(1000);
-    }
+    cleaned.truncate(cleaned.floor_char_boundary(1000));
     cleaned
 }
 

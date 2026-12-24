@@ -1240,8 +1240,17 @@ pub(super) fn open_codex_session(
     if restricted && (!config.mcp_servers.is_empty() || !config.user_mcp_servers.is_empty()) {
         return Err("Restricted Codex sessions cannot use MCP servers.".into());
     }
-    let sidecar_config = if restricted || config.wsl.is_some() {
+    let sidecar_config = if restricted {
         None
+    } else if let Some(target) = &config.wsl {
+        let scope = super::terminal::SessionScope {
+            cwd: target.cwd.clone(),
+            command: command.to_owned(),
+            env: codex_wsl_env(&config.env)?,
+            wsl: true,
+            distro: super::terminal::Distro::resolve(&target.distro),
+        };
+        super::terminal::codex_sidecar_overrides(&scope, &config.user_mcp_servers)
     } else {
         codex_bundled_sidecars::overrides(
             &config.env,

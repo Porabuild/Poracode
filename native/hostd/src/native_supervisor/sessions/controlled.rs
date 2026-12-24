@@ -413,7 +413,12 @@ impl ThreadSessionService {
         if guard.sessions.contains_key(thread_id) {
             return Err(format!("Thread {thread_id} already has a live session."));
         }
-        if guard.controlled_executions.len() >= MAX_CONTROLLED_EXECUTIONS {
+        let reserved = guard
+            .controlled_executions
+            .values()
+            .filter(|exec| !exec.confirmed)
+            .count();
+        if reserved >= MAX_CONTROLLED_EXECUTIONS {
             return Err(
                 "Too many reserved thread executions. Cancel unused executions before preparing another."
                     .to_owned(),
@@ -471,6 +476,13 @@ impl ThreadSessionService {
             let mut guard = lock_unpoisoned(&self.inner.state);
             if let Some(exec) = guard.controlled_executions.get_mut(operation_id) {
                 exec.confirmed = true;
+            }
+            guard.retired_executions.push_back(operation_id.to_owned());
+            if guard.retired_executions.len() > MAX_RETIRED_EXECUTIONS
+                && let Some(oldest) = guard.retired_executions.pop_front()
+            {
+                guard.controlled_executions.remove(&oldest);
+                guard.reservations.remove(&oldest);
             }
             if guard.controlled_owners.get(&thread_id).map(String::as_str) == Some(operation_id) {
                 guard.controlled_owners.remove(&thread_id);

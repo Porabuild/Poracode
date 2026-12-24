@@ -15,8 +15,8 @@ use super::{
 use crate::native_supervisor::binary_exec;
 use crate::native_supervisor::hook_plugins::HookFile;
 use crate::native_supervisor::providers::{
-    browser_skill_args, codex_agent_setting_args, codex_context_tokens, codex_supports_goals,
-    codex_wsl_env,
+    UserMcpServer, browser_skill_args, codex_agent_setting_args, codex_context_tokens,
+    codex_supports_goals, codex_wsl_env, override_args, overrides_in,
 };
 use crate::native_supervisor::terminal_mcp;
 use crate::native_supervisor::wsl_launch::WslTarget;
@@ -106,6 +106,9 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
         request.agent_settings,
         request.cli_version,
     ));
+    if let Some(overrides) = codex_sidecar_overrides(request.scope, request.user_servers) {
+        launch.options.extend(override_args(&overrides));
+    }
     if request.browser_tools && !request.scope.wsl {
         launch.options.extend(browser_skill_args(
             &request.scope.env,
@@ -113,6 +116,19 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
         ));
     }
     launch
+}
+
+/// Turns off the desktop-control plugins the Codex app adds to the CLI's own
+/// configuration. A distribution that cannot be read is left as it is.
+pub(crate) fn codex_sidecar_overrides(
+    scope: &SessionScope,
+    servers: &[UserMcpServer],
+) -> Option<serde_json::Value> {
+    if scope.wsl && scope.distro.is_none() {
+        return None;
+    }
+    let home = scope.dir("CODEX_HOME", ".codex")?;
+    overrides_in(&home, &scope.host_cwd(), servers)
 }
 
 /// Rollouts live in `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`.
