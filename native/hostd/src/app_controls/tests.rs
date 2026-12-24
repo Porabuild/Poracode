@@ -843,6 +843,25 @@ fn settings_authority_blocks_remote_access_exposure_changes() {
     }
 }
 
+#[test]
+fn settings_mark_an_agent_written_dock_order_as_chosen() {
+    let (_dir, mcp) = test_mcp();
+    mcp.settings
+        .update_settings(&json!({ "themeMode": "dark" }), None)
+        .expect("unrelated write");
+    assert_eq!(
+        mcp.settings.read_field("threadDocksOrderCustomized"),
+        Ok(Value::Null)
+    );
+    mcp.settings
+        .update_settings(&json!({ "threadDocksOrder": ["images", "changes"] }), None)
+        .expect("order write");
+    assert_eq!(
+        mcp.settings.read_field("threadDocksOrderCustomized"),
+        Ok(json!(true))
+    );
+}
+
 /// The supervisor requests a fake received, in order.
 pub(super) type Calls = Arc<Mutex<Vec<(String, Value)>>>;
 
