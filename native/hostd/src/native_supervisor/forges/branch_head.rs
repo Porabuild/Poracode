@@ -28,7 +28,7 @@ impl ForgeService {
         let params = json!({ "projectLocation": location });
         let mut repo = self.locate_repo(&params).ok()??;
         if repo.forge == ForgeKind::GitHub {
-            self.pin_gh_repository(&mut repo).ok()?;
+            repo = self.pick_gh_account(repo).ok()?;
         }
         Some((repo.host, repo.repository))
     }

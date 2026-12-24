@@ -500,18 +500,18 @@ impl<'a> V3DispatchContext<'a> {
                             "thread_read_unavailable",
                             &refused.into_message(),
                         ),
-                        ThreadCommandError::Other(msg) => map_supervisor_reply_error(&msg),
+                        ThreadCommandError::Other(msg) => map_supervisor_reply_error(method, &msg),
                     },
                 );
             }
             if let Some(outcome) = native.try_dispatch(method, &payload) {
-                return outcome.map_err(|msg| map_supervisor_reply_error(&msg));
+                return outcome.map_err(|msg| map_supervisor_reply_error(method, &msg));
             }
         }
         let bridge = self.require_supervisor()?;
         bridge
             .request(method, payload)
-            .map_err(map_supervisor_error)
+            .map_err(|err| map_supervisor_error(method, err))
     }
 
     /// Invoke an Electron main-process `native-request` when attached (desktop mode).
@@ -552,12 +552,12 @@ impl<'a> V3DispatchContext<'a> {
         if let Some(native) = self.native_supervisor
             && let Some(outcome) = native.try_dispatch(method, &payload)
         {
-            return Some(outcome.map_err(|msg| map_supervisor_reply_error(&msg)));
+            return Some(outcome.map_err(|msg| map_supervisor_reply_error(method, &msg)));
         }
         self.supervisor_bridge.map(|bridge| {
             bridge
                 .request(method, payload)
-                .map_err(map_supervisor_error)
+                .map_err(|err| map_supervisor_error(method, err))
         })
     }
 
@@ -576,7 +576,7 @@ impl<'a> V3DispatchContext<'a> {
 
 const FILE_SAVE_CONFLICT_MESSAGE: &str = "The file changed on disk. Reload it before saving.";
 
-fn map_supervisor_reply_error(msg: &str) -> V3Response {
+fn map_supervisor_reply_error(method: &str, msg: &str) -> V3Response {
     if msg == FILE_SAVE_CONFLICT_MESSAGE {
         return V3Response::error(409, "file_save_conflict", msg);
     }
@@ -595,12 +595,21 @@ fn map_supervisor_reply_error(msg: &str) -> V3Response {
             return V3Response::error(status, code, msg);
         }
     }
+    if (method.starts_with("gh") || method.starts_with("forge"))
+        && let Some(reason) = public_errors::github_failure(msg)
+    {
+        eprintln!(
+            "[poracode-hostd] {method} failed: {}",
+            public_errors::loggable(msg)
+        );
+        return V3Response::error(502, "github_request_failed", &reason);
+    }
     V3Response::error(502, "supervisor_bridge_error", msg)
 }
 
-fn map_supervisor_error(err: SupervisorBridgeError) -> V3Response {
+fn map_supervisor_error(method: &str, err: SupervisorBridgeError) -> V3Response {
     match err {
-        SupervisorBridgeError::Reply(msg) => map_supervisor_reply_error(&msg),
+        SupervisorBridgeError::Reply(msg) => map_supervisor_reply_error(method, &msg),
         other => V3Response::error(
             502,
             "supervisor_bridge_error",

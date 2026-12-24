@@ -11,12 +11,15 @@ struct GhRepository {
     host: String,
     /// `owner/name`.
     repository: String,
+    /// Whether the asking account can push to it.
+    writable: bool,
 }
 
 impl ForgeService {
     /// Replace the remote-derived repository with the one `gh` would use in the
-    /// checkout. A selected account's `gh_env` must already be bound.
-    pub(super) fn pin_gh_repository(&self, repo: &mut ResolvedRepo) -> Result<(), String> {
+    /// checkout, and say whether the account can write to it. A selected
+    /// account's `gh_env` must already be bound.
+    pub(super) fn pin_gh_repository(&self, repo: &mut ResolvedRepo) -> Result<bool, String> {
         let found = self.gh_repository(repo)?;
         // Automatic fixes push to `origin`, which proves nothing about another repository.
         if repo.host != found.host || !repo.repository.eq_ignore_ascii_case(&found.repository) {
@@ -27,7 +30,7 @@ impl ForgeService {
         if let Some(account) = &mut repo.account {
             account.host = repo.host.clone();
         }
-        Ok(())
+        Ok(found.writable)
     }
 
     fn gh_repository(&self, repo: &ResolvedRepo) -> Result<GhRepository, String> {
@@ -36,27 +39,40 @@ impl ForgeService {
             "gh-repository\0{:?}\0{login}\0{}\0{}",
             repo.place, repo.host, repo.repository
         );
-        if let Some((host, repository)) = self
-            .accounts
-            .get(&key)
-            .as_deref()
-            .and_then(|known| known.split_once('\n'))
+        if let Some(known) = self.accounts.get(&key)
+            && let [host, repository, writable] = known.split('\n').collect::<Vec<_>>()[..]
         {
             return Ok(GhRepository {
                 host: host.to_owned(),
                 repository: repository.to_owned(),
+                writable: writable == "true",
             });
         }
 
-        let mut invocation =
-            Invocation::new("gh", &["repo", "view", "--json", "nameWithOwner,url"]);
+        let mut invocation = Invocation::new(
+            "gh",
+            &[
+                "repo",
+                "view",
+                "--json",
+                "nameWithOwner,url,viewerPermission",
+            ],
+        );
         // An inherited `GH_REPO` would answer in place of the checkout.
         invocation.env = vec![("GH_REPO".to_owned(), String::new())];
-        if let Some(account) = &repo.account
-            && let Some(selected) = self.account_repository(repo, &gh_host(&account.host)?)?
-        {
-            invocation.env = repo.gh_env.clone();
-            invocation.env.push(("GH_REPO".to_owned(), selected));
+        if let Some(account) = &repo.account {
+            let selected = self.account_repository(repo, &gh_host(&account.host)?)?;
+            // `GH_HOST` would hide a remote on another host, which is refused below.
+            let hidden = selected.is_none().then_some("GH_HOST");
+            invocation.env.extend(
+                repo.gh_env
+                    .iter()
+                    .filter(|(key, _)| Some(key.as_str()) != hidden)
+                    .cloned(),
+            );
+            if let Some(selected) = selected {
+                invocation.env.push(("GH_REPO".to_owned(), selected));
+            }
         }
         let output = self.run_tool(&repo.place, &invocation)?;
         let found = parse_repository(&output).ok_or_else(|| RESPONSE_INVALID.to_owned())?;
@@ -65,8 +81,10 @@ impl ForgeService {
         {
             return Err(HOST_MISMATCH.to_owned());
         }
-        self.accounts
-            .put(key, format!("{}\n{}", found.host, found.repository));
+        self.accounts.put(
+            key,
+            format!("{}\n{}\n{}", found.host, found.repository, found.writable),
+        );
         Ok(found)
     }
 
@@ -163,7 +181,8 @@ impl ForgeService {
     }
 }
 
-/// The reply of `gh repo view --json nameWithOwner,url`.
+/// The reply of `gh repo view --json nameWithOwner,url`, with the account's
+/// role when that was asked for.
 fn parse_repository(output: &str) -> Option<GhRepository> {
     let reply: Value = serde_json::from_str(output).ok()?;
     let url = Url::parse(reply["url"].as_str()?).ok()?;
@@ -186,5 +205,9 @@ fn parse_repository(output: &str) -> Option<GhRepository> {
     Some(GhRepository {
         host: url.origin().ascii_serialization(),
         repository: repository.to_owned(),
+        writable: matches!(
+            reply["viewerPermission"].as_str(),
+            Some("ADMIN" | "MAINTAIN" | "WRITE")
+        ),
     })
 }

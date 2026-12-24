@@ -48,7 +48,7 @@ impl ForgeService {
         let mut invocation = gh_invocation(&repo, &[]);
         invocation.args = args;
         invocation.timeout = UPLOAD_TIMEOUT;
-        self.run_tool(&repo.place, &invocation)?;
+        self.run_gh_invocation(&repo, &invocation)?;
         Ok(Value::Null)
     }
 

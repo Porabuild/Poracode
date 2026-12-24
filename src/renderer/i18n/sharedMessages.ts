@@ -334,6 +334,14 @@ export const SHARED_MESSAGE_DESCRIPTORS: Record<MessageKey, MessageDescriptor> =
     message:
       'The GitHub account "{login}" belongs to {host}, which does not match this project\'s GitHub remote.',
   }),
+  "github.noAccountAccess": msg({
+    message:
+      'None of the signed-in GitHub accounts can access {repository}. Run "gh auth login" with an account that can, or check the remote.',
+  }),
+  "github.rateLimited": msg({ message: "GitHub's rate limit was reached. Try again later." }),
+  "github.repositoryNotVisible": msg({
+    message: "The current GitHub account can't access {repository}, or it doesn't exist.",
+  }),
   "git.switch.dirtyWorktree": msg({
     message: "Cannot switch branches — commit or stash your changes first",
   }),

@@ -26,6 +26,8 @@ export interface WorktreeSourceInfo {
 
 interface GitState {
   githubPollingProblems: Record<string, GithubPollingProblem | null>;
+  /** Why a branch's last PR lookup failed, keyed by `buildBranchNamePrKey`. */
+  prLookupErrors: Record<string, string>;
   statuses: Record<string, GitStatusResult>;
   worktreeStatuses: Record<string, GitStatusResult>;
   worktrees: Record<string, GitWorktreeInfo[]>;
@@ -52,6 +54,7 @@ interface GitProjectSnapshot {
 
 interface GitActions {
   setGithubPollingProblem: (projectId: string, problem: GithubPollingProblem | null) => void;
+  setPrLookupError: (branchKey: string, error: string | null) => void;
   setStatus: (projectId: string, status: GitStatusResult) => void;
   /** Apply an aggregate published by a remote host without deriving totals from cached file rows. */
   setRemoteStatusSummary: (projectId: string, status: GitStatusResult) => void;
@@ -603,6 +606,14 @@ export const useGitStore = create<GitState & GitActions>()((set, get) => ({
       githubPollingProblems: { ...state.githubPollingProblems, [projectId]: problem },
     }));
   },
+  prLookupErrors: {},
+  setPrLookupError: (branchKey, error) => {
+    if ((get().prLookupErrors[branchKey] ?? null) === error) return;
+    set((state) => {
+      const { [branchKey]: _, ...rest } = state.prLookupErrors;
+      return { prLookupErrors: error === null ? rest : { ...rest, [branchKey]: error } };
+    });
+  },
   statuses: initialPersisted.statuses ?? {},
   worktreeStatuses: initialPersisted.worktreeStatuses ?? {},
   worktrees: initialPersisted.worktrees ?? {},
@@ -982,6 +993,7 @@ export const useGitStore = create<GitState & GitActions>()((set, get) => ({
 export function resetGitStoreCache(): void {
   useGitStore.setState({
     githubPollingProblems: {},
+    prLookupErrors: {},
     statuses: {},
     worktreeStatuses: {},
     worktrees: {},

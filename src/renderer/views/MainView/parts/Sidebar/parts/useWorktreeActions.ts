@@ -1,6 +1,7 @@
 import { useShallow } from "zustand/shallow";
 import { msg } from "@lingui/core/macro";
 import { i18n } from "@/renderer/i18n/i18n";
+import { isPrLookupBlocked } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { deriveSyncAction, type SyncAction } from "@/renderer/actions/gitCommandRunner";
 import { isPrActive } from "@/renderer/utils/prStatus";
@@ -160,7 +161,8 @@ export function deriveWorktreeActionVisibility(
     sourceAhead: sourceInfo?.sourceAhead ?? 0,
     ahead,
     behind,
-    showCreatePr: ghOk && !activePr && isPushed,
+    showCreatePr:
+      ghOk && !activePr && isPushed && !isPrLookupBlocked(s, projectId, wtStatus?.branch),
     showOpenPr: ghOk && Boolean(activePr),
     prNumber: activePr?.number,
     prUrl: activePr?.url,
