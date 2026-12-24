@@ -47,6 +47,7 @@ import {
 import { cycleRecentThread } from "@/renderer/actions/recentThreadCycle";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
+import { revealRightPanelTab } from "@/renderer/state/panelFocusScope";
 import { useGlobalTerminalStore } from "@/renderer/state/globalTerminalStore";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -734,6 +735,7 @@ function runTerminalCommand(args: unknown): void {
   if (useSharedSettings.getState().autoShowTerminalPanel) {
     if (worktreePath) terminal.openWorktreePanel(active.project.id, worktreePath);
     else terminal.openPanel(active.project.id);
+    revealRightPanelTab("terminal");
   }
   terminal.setActiveTab(tab.id);
 
