@@ -52,6 +52,7 @@ import {
   readBackgroundTaskResultId,
   recordBackgroundTaskToolMetadata,
 } from "./backgroundTasks";
+import { bashEditDiffEvents } from "./bashEditDiff";
 import { toolPayload } from "./toolPayload";
 import { createClaudeUsageSpentEvent, readClaudeAssistantSpendTokens } from "./usageSpent";
 import { workflowFromToolUseResult } from "./workflowOutput";
@@ -546,6 +547,9 @@ function mapClaudeSdkMessageInner(
   if (message.type === "user") {
     const content = (message.message as { content?: unknown }).content;
     if (!Array.isArray(content)) return events;
+    const toolResultCount = content.filter(
+      (block) => (block as { type?: unknown } | null)?.type === "tool_result",
+    ).length;
     for (const block of content) {
       if (!block || typeof block !== "object") continue;
       const obj = block as Record<string, unknown>;
@@ -655,6 +659,17 @@ function mapClaudeSdkMessageInner(
             : toolPayload(tool, isError ? "error" : "success"),
       });
       events.push({ type: "item.completed", threadId: state.threadId, itemId: tool.itemId });
+      // `tool_use_result` is per message, so it only identifies a lone result.
+      if (tool.itemType === "command_execution" && toolResultCount === 1) {
+        events.push(
+          ...bashEditDiffEvents(
+            state,
+            tool,
+            mcpResult,
+            (message as { tool_result_meta?: unknown }).tool_result_meta,
+          ),
+        );
+      }
       state.toolItemsById.delete(toolUseId);
       state.subAgentChildToolItemIds?.delete(toolUseId);
       for (const [idx, value] of state.toolItemsByIndex) {

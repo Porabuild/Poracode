@@ -346,6 +346,27 @@ function sdkTaskNotification(
 }
 
 describe("ClaudeSdkSession", () => {
+  it("asks the CLI to report the files its shell commands change", async () => {
+    const fake = createFakeQuery();
+    const getSettings = vi.fn<() => Promise<unknown>>().mockResolvedValue({ effective: {} });
+    Object.assign(fake.runtime, { getSettings });
+    mockSdk.query.mockReturnValue(fake.runtime);
+    const session = await ClaudeSdkSession.createSidecar({
+      threadId: "thread-shell-edit-diff",
+      projectLocation,
+      config,
+      presentationMode: "gui",
+    });
+    try {
+      await session.openThread(config);
+      await vi.waitFor(() =>
+        expect(fake.runtime.applyFlagSettings).toHaveBeenCalledWith({ bashEditDiffEnabled: true }),
+      );
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it("spawns with the managed MCP servers, so one that cannot connect never fails the turn", async () => {
     const fake = createFakeQuery();
     const setMcpServers = vi.fn<() => Promise<unknown>>();
