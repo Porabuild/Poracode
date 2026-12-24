@@ -117,7 +117,16 @@ impl ForgeService {
     ) -> Result<String, String> {
         let mut invocation = gh_invocation(repo, args);
         invocation.input = stdin_bytes.to_vec();
-        let result = self.run_tool(&repo.place, &invocation);
+        self.run_gh_invocation(repo, &invocation)
+    }
+
+    /// Run a [`gh_invocation`]. An account that lost its access is not used again.
+    pub(super) fn run_gh_invocation(
+        &self,
+        repo: &ResolvedRepo,
+        invocation: &Invocation,
+    ) -> Result<String, String> {
+        let result = self.run_tool(&repo.place, invocation);
         if let Err(error) = &result
             && is_access_lost(error)
         {

@@ -214,7 +214,7 @@ impl ForgeService {
     ) -> Result<String, String> {
         let mut invocation = gh_invocation(repo, &[]);
         invocation.args = graphql_args(query, variables);
-        self.run_tool(&repo.place, &invocation)
+        self.run_gh_invocation(repo, &invocation)
     }
 
     /// The values of a paginated query, one for each node `filter` selects.
@@ -238,7 +238,7 @@ impl ForgeService {
         invocation
             .args
             .extend(["--paginate", "--jq", filter].map(str::to_owned));
-        let output = self.run_tool(&repo.place, &invocation)?;
+        let output = self.run_gh_invocation(repo, &invocation)?;
         serde_json::Deserializer::from_str(&output)
             .into_iter::<Value>()
             .collect::<Result<_, _>>()
@@ -494,7 +494,7 @@ impl ForgeService {
             });
         let stdout = match pending {
             Some(output) => output.stdout,
-            None => match self.run_tool(&repo.place, &invocation) {
+            None => match self.run_gh_invocation(repo, &invocation) {
                 Ok(stdout) => stdout,
                 Err(error) if error.contains("no checks reported on the") => {
                     return Ok(json!({ "checks": [] }));
@@ -531,7 +531,7 @@ impl ForgeService {
         let mut invocation = gh_invocation(repo, &[]);
         invocation.args = graphql_args(&query, &[("-f", &id), ("-F", "body=@-")]);
         invocation.input = body.as_bytes().to_vec();
-        self.run_tool(&repo.place, &invocation).map(drop)
+        self.run_gh_invocation(repo, &invocation).map(drop)
     }
 
     pub(super) fn gh_react(

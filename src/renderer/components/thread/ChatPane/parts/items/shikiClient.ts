@@ -1,4 +1,5 @@
 import type { HighlighterCore, ShikiTransformer } from "shiki/core";
+import { diagramCellClass, isBoxDiagram, splitDiagramRuns } from "./diagramCells";
 import type { HighlightLanguage } from "./languageDetect";
 
 /**
@@ -115,6 +116,8 @@ export function highlightLoadedCode(
   text: string,
   lang: string,
   theme: ShikiTheme,
+  /** Lay out box diagrams on a cell grid; needs the chat fence styles. */
+  diagram = false,
 ): LoadedHighlightResult | null {
   // Resolve immediately even before the engine/grammar loads: an oversized
   // body must never trigger a synchronous tokenization pass.
@@ -127,7 +130,10 @@ export function highlightLoadedCode(
         lang,
         theme,
         mergeSameStyleTokens: true,
-        transformers: [transparentBgTransformer],
+        transformers:
+          diagram && isBoxDiagram(text)
+            ? [transparentBgTransformer, diagramCellTransformer]
+            : [transparentBgTransformer],
       }),
     };
   } catch {
@@ -188,5 +194,28 @@ export const transparentBgTransformer: ShikiTransformer = {
     const next = style.replace(/background-color\s*:[^;]+;?/g, "").trim();
     if (next.length > 0) node.properties.style = next;
     else delete node.properties.style;
+  },
+};
+
+/** Pin fallback glyphs inside highlighted tokens to the diagram's cell grid. */
+const diagramCellTransformer: ShikiTransformer = {
+  name: "lc-diagram-cells",
+  span(node) {
+    node.children = node.children.flatMap((child): typeof node.children =>
+      child.type !== "text"
+        ? [child]
+        : splitDiagramRuns(child.value).map((run) =>
+            typeof run === "string"
+              ? { type: "text" as const, value: run }
+              : {
+                  type: "element" as const,
+                  tagName: "span",
+                  properties: {
+                    class: diagramCellClass(run),
+                  },
+                  children: [{ type: "text" as const, value: run.text }],
+                },
+          ),
+    );
   },
 };

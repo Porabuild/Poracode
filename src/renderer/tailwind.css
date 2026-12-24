@@ -4,10 +4,13 @@
 @import "katex/dist/katex.min.css";
 @import "./styles.css";
 @import "./components/common/mobileModals.css";
+@import "./components/composer/ImageCanvasEditor.css";
 
 @source "./**/*.{ts,tsx}";
 @source not "./**/*.{test,spec}.{ts,tsx}";
 @source "../../index.html";
+/* Direction-aware utilities from Streamdown's own markup, which is not scanned. */
+@source inline("ms-1 ps-4 start-4 end-0 end-2 end-4");
 
 /* Override HeroUI's 2px focus-ring utilities after @heroui/styles/utilities.
    Direct declarations (fewer than HeroUI's expanded @apply blocks) ensure

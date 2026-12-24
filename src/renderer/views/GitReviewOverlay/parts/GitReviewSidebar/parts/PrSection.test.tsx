@@ -1,10 +1,11 @@
-import type { ReactNode } from "react";
+import { createContext, use, type ReactNode } from "react";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrData, PrDetails, PrWatch } from "@/shared/contracts";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { PrActions } from "./PrActions";
 import { PrSection } from "./PrSection";
 
 const prWatchControls = vi.hoisted(() => vi.fn<(props: unknown) => void>());
@@ -25,6 +26,7 @@ vi.mock("./PrWatchControls", () => ({
 }));
 
 vi.mock("@heroui/react", () => {
+  const MenuAction = createContext<((key: string) => void) | undefined>(undefined);
   function Wrapper(props: { children?: ReactNode }) {
     return <>{props.children}</>;
   }
@@ -33,10 +35,18 @@ vi.mock("@heroui/react", () => {
     children?: ReactNode | ((state: { isPending: boolean }) => ReactNode);
     isDisabled?: boolean;
     isPending?: boolean;
+    "aria-label"?: string;
+    "aria-busy"?: boolean;
     onPress?: () => void;
   }) {
     return (
-      <button type="button" disabled={props.isDisabled} onClick={props.onPress}>
+      <button
+        type="button"
+        aria-label={props["aria-label"]}
+        aria-busy={props["aria-busy"]}
+        disabled={props.isDisabled}
+        onClick={props.onPress}
+      >
         {typeof props.children === "function"
           ? props.children({ isPending: props.isPending ?? false })
           : props.children}
@@ -47,8 +57,22 @@ vi.mock("@heroui/react", () => {
   const ButtonGroup = Object.assign(Wrapper, { Separator: () => null });
   const Dropdown = Object.assign(Wrapper, {
     Popover: Wrapper,
-    Menu: Wrapper,
-    Item: Wrapper,
+    Menu: (props: { children?: ReactNode; onAction?: (key: string) => void }) => (
+      <MenuAction.Provider value={props.onAction}>{props.children}</MenuAction.Provider>
+    ),
+    Item: (props: { children?: ReactNode; id: string; isDisabled?: boolean }) => {
+      const onAction = use(MenuAction);
+      return (
+        <button
+          type="button"
+          role="menuitem"
+          disabled={props.isDisabled}
+          onClick={() => onAction?.(props.id)}
+        >
+          {props.children}
+        </button>
+      );
+    },
   });
   const Tooltip = Object.assign(Wrapper, {
     Trigger: Wrapper,
@@ -127,7 +151,22 @@ const baseProps = {
   ),
   handleClosePr: vi.fn<() => Promise<void>>(async () => undefined),
   handleMarkPrReady: vi.fn<() => Promise<void>>(async () => undefined),
+  handleEnqueuePr: vi.fn<() => Promise<void>>(async () => undefined),
+  handleDequeuePr: vi.fn<() => Promise<void>>(async () => undefined),
+  handleUpdatePrBranch: vi.fn<(rebase?: boolean) => Promise<void>>(async () => undefined),
+  handleRestack: vi.fn<() => void>(),
+  handleMergeStack: vi.fn<() => Promise<void>>(async () => undefined),
 };
+
+/** The panel's arrangement: status on top, next step in the footer. */
+function PrPanel(props: Partial<Parameters<typeof PrSection>[0]>) {
+  return (
+    <>
+      <PrSection {...baseProps} {...props} footerOwnsNextStep />
+      <PrActions {...baseProps} {...props} />
+    </>
+  );
+}
 
 describe("PrSection", () => {
   beforeEach(() => {
@@ -214,7 +253,7 @@ describe("PrSection", () => {
       },
     });
 
-    render(<PrSection {...baseProps} />);
+    render(<PrPanel />);
 
     const indicator = screen
       .getByText("#42 - Improve PR summary")
@@ -235,7 +274,7 @@ describe("PrSection", () => {
     });
     useGitStore.getState().setPrDetails(`${projectId}#${pr.number}`, details);
 
-    render(<PrSection {...baseProps} />);
+    render(<PrPanel />);
 
     const indicator = screen
       .getByText("#42 - Improve PR summary")
@@ -264,7 +303,7 @@ describe("PrSection", () => {
       },
     });
 
-    render(<PrSection {...baseProps} />);
+    render(<PrPanel />);
 
     const indicator = screen
       .getByText("#42 - Improve PR summary")
@@ -290,7 +329,7 @@ describe("PrSection", () => {
       },
     });
 
-    render(<PrSection {...baseProps} />);
+    render(<PrPanel />);
 
     expect(screen.getAllByText("Awaiting review").length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "Merge PR: Squash" })).toBeDisabled();
@@ -309,7 +348,7 @@ describe("PrSection", () => {
       },
     });
 
-    render(<PrSection {...baseProps} />);
+    render(<PrPanel />);
 
     const indicator = screen
       .getByText("#42 - Improve PR summary")
@@ -333,7 +372,7 @@ describe("PrSection", () => {
       },
     });
 
-    render(<PrSection {...baseProps} />);
+    render(<PrPanel />);
 
     expect(screen.getAllByText("Merging is blocked").length).toBeGreaterThan(0);
     expect(
@@ -354,7 +393,7 @@ describe("PrSection", () => {
       },
     });
 
-    render(<PrSection {...baseProps} />);
+    render(<PrPanel />);
 
     expect(screen.getAllByText("Checks pending").every(hasWarningText)).toBe(true);
     expect(screen.queryByText("Awaiting review")).not.toBeInTheDocument();
@@ -363,10 +402,197 @@ describe("PrSection", () => {
 
   it("uses the selected merge method for the primary merge action", () => {
     useSharedSettings.setState({ prMergeMethod: "merge" });
-    render(<PrSection {...baseProps} />);
+    render(<PrPanel />);
 
     fireEvent.click(screen.getByRole("button", { name: "Merge PR: Commit" }));
 
     expect(baseProps.handleMergePr).toHaveBeenCalledWith("merge", false);
+  });
+
+  it("moves the next step into the row menu while the footer is busy with another step", () => {
+    render(<PrSection {...baseProps} />);
+    expect(screen.getByText("Merge PR: Squash")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Merge PR: Squash" })).not.toBeInTheDocument();
+  });
+
+  it("offers the branch update first when the base moved ahead", () => {
+    useGitStore.setState({
+      prData: { [prKey]: { ...pr, checksStatus: "SUCCESS", mergeStateStatus: "BEHIND" } },
+    });
+    render(<PrPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Update branch" }));
+    expect(baseProps.handleUpdatePrBranch).toHaveBeenCalledWith(false);
+  });
+});
+
+describe("stacked pull requests", () => {
+  const source = {
+    forge: "github",
+    host: "https://github.com",
+    repository: "example/poracode",
+    remote: "origin",
+    capabilities: {
+      mergeMethods: ["squash"],
+      reviewDecisions: ["approve"],
+      draft: true,
+      reopen: true,
+      updateBranch: true,
+      rebaseBranch: true,
+      edit: true,
+      checks: true,
+      reviewThreads: true,
+      expectedHeadMerge: true,
+      autoMerge: true,
+      autoFix: true,
+      adminMerge: true,
+      mergeQueue: true,
+      stacks: true,
+      stackActions: true,
+    },
+  } satisfies NonNullable<PrData["source"]>;
+  const layer = (number: number, base: string, state: PrData["state"] = "open") => ({
+    number,
+    headBranch: `layer-${number}`,
+    baseBranch: base,
+    headSha: `sha-${number}`,
+    title: `Layer ${number}`,
+    state,
+  });
+  const showStack = (layers: ReturnType<typeof layer>[], prOverrides: Partial<PrData> = {}) =>
+    useGitStore.setState({
+      prData: { [prKey]: { ...pr, checksStatus: "SUCCESS", source, ...prOverrides } },
+      prDetails: {},
+      prStacks: { [`${projectId}#42`]: { kind: "derived", base: "main", layers } },
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useSharedSettings.setState({ prMergeMethod: "squash" });
+  });
+
+  it("merges through the current layer and leaves the layers above it alone", () => {
+    showStack([layer(41, "main"), layer(42, "layer-41"), layer(43, "layer-42")]);
+    render(<PrPanel />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Merge 2 PRs" }));
+
+    expect(baseProps.handleMergeStack).toHaveBeenCalledWith(
+      [
+        { number: 41, headBranch: "layer-41", headSha: "sha-41" },
+        { number: 42, headBranch: "layer-42", headSha: "sha-42" },
+      ],
+      "squash",
+      undefined,
+    );
+  });
+
+  it("lists the layers newest first above the base branch", () => {
+    showStack([layer(41, "main"), layer(42, "layer-41"), layer(43, "layer-42")]);
+    render(<PrPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Stack 2/3" }));
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "#43Layer 43",
+      "#42Layer 42",
+      "#41Layer 41",
+      "main",
+    ]);
+  });
+
+  it("asks for a restack once the layer below has merged", () => {
+    showStack([layer(41, "main", "merged"), layer(42, "layer-41"), layer(43, "layer-42")]);
+    render(<PrPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Restack 2 PRs" }));
+    expect(baseProps.handleRestack).toHaveBeenCalledWith([
+      { number: 42, headBranch: "layer-42", headSha: "sha-42" },
+      { number: 43, headBranch: "layer-43", headSha: "sha-43" },
+    ]);
+  });
+
+  it("explains a stack blocked by a lower draft", () => {
+    showStack([layer(41, "main", "draft"), layer(42, "layer-41")]);
+    render(<PrPanel />);
+    expect(screen.getByRole("button", { name: "Merge 2 PRs" })).toBeDisabled();
+    expect(screen.getByText("Lower layers include a draft PR.")).toBeInTheDocument();
+  });
+
+  it("shows no footer step while queued and keeps removal in the row menu", () => {
+    useGitStore.setState({
+      prData: { [prKey]: { ...pr, source, isInMergeQueue: true, isMergeQueueEnabled: true } },
+      prStacks: {},
+    });
+    const view = render(<PrPanel />);
+    expect(screen.queryByRole("button", { name: /Merge PR/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove from merge queue" }));
+    expect(baseProps.handleDequeuePr).toHaveBeenCalledOnce();
+
+    const menu = () => screen.getByRole("button", { name: "Pull request options" });
+    expect(menu()).toHaveAttribute("aria-busy", "false");
+    view.rerender(<PrPanel prLoading pendingAction="dequeue" />);
+    expect(menu()).toHaveAttribute("aria-busy", "true");
+  });
+
+  it("keeps marking a draft ready reachable while its stack needs a restack", () => {
+    showStack([layer(41, "main", "merged"), layer(42, "layer-41", "draft")], { state: "draft" });
+    render(<PrPanel />);
+    expect(screen.getByRole("button", { name: "Restack" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Ready for Review" }));
+    expect(baseProps.handleMarkPrReady).toHaveBeenCalledOnce();
+  });
+
+  it("merges one layer alone from the menu", () => {
+    showStack([layer(41, "main"), layer(42, "layer-41")]);
+    render(<PrPanel />);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Merge PR: Squash" }));
+    expect(baseProps.handleMergePr).toHaveBeenCalledWith("squash", false);
+  });
+
+  it("applies a branch protection bypass to the current layer only", () => {
+    showStack([layer(41, "main"), layer(42, "layer-41")], { mergeStateStatus: "BLOCKED" });
+    render(<PrPanel bypass onBypassChange={() => undefined} />);
+    fireEvent.click(screen.getByRole("button", { name: "Merge PR: Squash" }));
+    expect(baseProps.handleMergePr).toHaveBeenCalledWith("squash", true);
+    expect(baseProps.handleMergeStack).not.toHaveBeenCalled();
+  });
+
+  it("drops the bypass once nothing blocks the merge", () => {
+    showStack([layer(41, "main"), layer(42, "layer-41")]);
+    render(<PrPanel bypass onBypassChange={() => undefined} />);
+    expect(screen.getByRole("button", { name: "Merge 2 PRs" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Merge PR: Squash" }));
+    expect(baseProps.handleMergePr).toHaveBeenCalledWith("squash", false);
+  });
+
+  it("queues a stack whose checks are still running only when the branch has a queue", () => {
+    const layers = [layer(41, "main"), layer(42, "layer-41")];
+    const pending = { checksStatus: "PENDING", mergeStateStatus: "BLOCKED" } as const;
+    showStack(layers, { ...pending, isMergeQueueEnabled: true });
+    const view = render(<PrPanel />);
+    expect(screen.getByRole("button", { name: "Merge 2 PRs" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add to merge queue" }));
+    expect(baseProps.handleEnqueuePr).toHaveBeenCalledOnce();
+    view.unmount();
+
+    showStack(layers, pending);
+    render(<PrPanel />);
+    expect(screen.getByRole("button", { name: "Merge 2 PRs" })).toBeDisabled();
+  });
+
+  it("treats a pull request into a shared branch as unstacked", () => {
+    showStack([{ ...layer(41, "main", "merged"), headBranch: "develop" }, layer(42, "develop")]);
+    render(<PrPanel />);
+    expect(screen.queryByRole("button", { name: /^Stack / })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Merge PR: Squash" })).toBeEnabled();
+    expect(screen.queryByText(/Restack/)).not.toBeInTheDocument();
+  });
+
+  it("reloads the stack together with the pull request", () => {
+    showStack([layer(41, "main"), layer(42, "layer-41")]);
+    const onRefreshPr = vi.fn<() => Promise<void>>(async () => undefined);
+    const onRefreshStack = vi.fn<() => void>();
+    render(<PrPanel onRefreshPr={onRefreshPr} onRefreshStack={onRefreshStack} />);
+    onRefreshPr.mockClear();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Refresh" }));
+    expect(onRefreshPr).toHaveBeenCalledOnce();
+    expect(onRefreshStack).toHaveBeenCalledOnce();
   });
 });

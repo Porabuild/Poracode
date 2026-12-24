@@ -846,6 +846,70 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   animation: poracode-bot-working-antenna 1.6s ease-in-out infinite;
 }
 
+/* Sidebar background-task pulse line: a bright copy of the icon is revealed by
+   a window moving left to right. The window and its content translate in
+   opposite directions, so the copy stays aligned with the dim base icon and
+   only compositor transforms animate. Half-pixel steps look continuous at this
+   size and skip redundant frames on high-refresh displays. */
+@keyframes poracode-background-task-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  70%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes poracode-background-task-sweep-content {
+  0% {
+    transform: translateX(100%);
+  }
+  70%,
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+.poracode-background-task-icon {
+  position: relative;
+  display: inline-flex;
+}
+
+.poracode-background-task-icon > svg {
+  opacity: 0.7;
+}
+
+.poracode-background-task-icon__sweep {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  animation: poracode-background-task-sweep 2s steps(48) infinite;
+}
+
+.poracode-background-task-icon__sweep > svg {
+  animation: poracode-background-task-sweep-content 2s steps(48) infinite;
+}
+
+/* Both layers pause together, so the bright copy stays aligned. */
+html[data-app-hidden] .poracode-background-task-icon__sweep,
+html[data-app-unfocused] .poracode-background-task-icon__sweep,
+html[data-app-hidden] .poracode-background-task-icon__sweep > svg,
+html[data-app-unfocused] .poracode-background-task-icon__sweep > svg {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .poracode-background-task-icon > svg {
+    opacity: 1;
+  }
+
+  .poracode-background-task-icon__sweep {
+    display: none;
+  }
+}
+
 /* Shiki output (tool-call / file_change accordion bodies). The wrapper
    provides the scroll/font sizing; the inner <pre class="shiki"> needs to
    inherit those and shed Shiki's default block styling so it lines up with
@@ -911,7 +975,7 @@ html[data-compact-layout] .lc-toast-region.toast-region--bottom-end {
   --lc-toast-swipe-opacity: 1;
 
   /* Our renderer wraps HeroUI's indicator/content slots in its own compact rows,
-     so keep a flex container instead of HeroUI 3.2.7's padded slot grid. */
+     so keep a flex container instead of HeroUI 3.2.9's padded slot grid. */
   display: flex;
   padding: 0;
   border-radius: 10px;
@@ -1336,7 +1400,7 @@ html[data-coarse-input] .lc-toast__title--reserve-2 {
   }
 }
 
-/* Keep anchored HeroUI popovers inside the viewport. HeroUI 3.2.7 clamps
+/* Keep anchored HeroUI popovers inside the viewport. HeroUI 3.2.9 clamps
    .dropdown__popover but leaves .popover, .select__popover, and
    .combo-box__popover unbounded, so long items or virtualized lists can
    stretch past the window edge. Layered in components so per-popover
@@ -1969,6 +2033,14 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
        near-white default (~0.94) so these controls separate from the panel in
        light themes (~1.35:1 vs page) instead of vanishing into it. */
     --default: oklch(0.86 0.004 286);
+    /* HeroUI fills tab tracks and secondary fields from --fill. Keep them on
+       the same stepped neutral as the other controls. */
+    --fill: var(--default);
+    --fill-hover: var(--default-hover);
+    /* Fields already draw their own edge, so HeroUI's 1px ring would double it. */
+    --field-shadow:
+      0 2px 4px 0 rgba(0, 0, 0, 0.04), 0 1px 2px 0 rgba(0, 0, 0, 0.06),
+      0 0 1px 0 rgba(0, 0, 0, 0.06);
     --accent: #5f6cd9;
     --accent-foreground: var(--snow);
     --success: oklch(0.45 0.16 150);
@@ -2033,6 +2105,9 @@ html[data-compact-layout] .tabs__list-container.form-tablist:not(.form-tablist-i
     --muted: oklch(0.7 0.01 255);
     --scrollbar: #3a3a48;
     --default: #242429;
+    --fill: var(--default);
+    --fill-hover: var(--default-hover);
+    --field-shadow: 0 0 0 0 transparent inset;
     --accent: #8892ef;
     --accent-foreground: #0a0a12;
     --danger: oklch(0.64 0.2 24.63);
@@ -3246,7 +3321,6 @@ html[data-compact-layout]
     .m-project-actions__scroll,
     .m-pr-scroll,
     .poracode-subagent-list-content,
-    .m-mobile-workspace .m-git-review-scroll,
     .m-mobile-workspace
       .m-project-tree--touch:not([data-has-toolbar])
       .poracode-project-tree-scroll,
@@ -3255,6 +3329,29 @@ html[data-compact-layout]
   ) {
   padding-top: calc(var(--m-page-header-safe-zone) + 0.5rem);
   scroll-padding-top: var(--m-page-header-safe-zone);
+}
+
+/* Branch and pull request status sit above the file list, so the column (not
+   the list) clears the floating page header. */
+html[data-compact-layout] .m-git-review-column {
+  padding-top: calc(var(--m-page-header-safe-zone) + 0.25rem);
+}
+
+/* The open stack would push the commit box under the phone keyboard. */
+html[data-visual-keyboard-open] .m-git-stack-layers {
+  display: none;
+}
+
+/* Keep the inline stack toggle small while giving touch a full-size target. */
+html[data-coarse-input] .m-git-stack-toggle {
+  position: relative;
+  z-index: 1;
+}
+
+html[data-coarse-input] .m-git-stack-toggle::after {
+  position: absolute;
+  inset: -0.625rem -0.5rem;
+  content: "";
 }
 
 html[data-compact-layout] .poracode-chat-find-bar {
@@ -3372,9 +3469,10 @@ html[data-compact-layout] .m-mobile-workspace__tabs {
   pointer-events: auto;
 }
 
-html[data-compact-layout] .m-mobile-workspace .m-git-review-scroll {
+/* The column's last row is the next-step button, so the whole column stays
+   above the floating Files/Git switcher. */
+html[data-compact-layout] .m-mobile-workspace .m-git-review-column {
   padding-bottom: var(--m-floating-dock-clearance);
-  scroll-padding-bottom: var(--m-floating-dock-clearance);
 }
 
 /* Pull-request detail: the whole review is one scroll, and the bottom row (Ask,
@@ -6840,6 +6938,13 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   background: var(--prompt-chip-hover);
 }
 
+/* A pull request title can be a full sentence; keep the badge to part of a line.
+   The cap is a plain length on the label: the inline-block tooltip wrapper ignores
+   percentages when it sizes itself, which would leave a gap after the badge. */
+.poracode-inline-path-chip--pull-request .poracode-inline-path-chip__name {
+  max-width: 28em;
+}
+
 .poracode-inline-path-chip--inert {
   cursor: default;
   opacity: 0.7;
@@ -7045,6 +7150,9 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   position: fixed;
   inset: 0;
   z-index: 9999;
+  /* The chrome floats over a near-black backdrop in every theme, which a thinner
+     glass would let through as a muddy tint. */
+  --floating-chrome-surface: color-mix(in oklab, var(--composer-surface) 94%, transparent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -7148,51 +7256,40 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   transition: none;
 }
 
-.poracode-image-lightbox__close {
+.poracode-image-lightbox__close,
+.poracode-image-lightbox__nav {
   position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--radius-4xl);
+  color: var(--muted);
+  cursor: var(--interactive-cursor);
+  transition: color 150ms;
+  z-index: 2;
+}
+
+.poracode-image-lightbox__close {
   top: calc(env(titlebar-area-height, 32px) + 1rem);
   right: max(
     1.5rem,
     calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 1rem)
   );
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.12);
-  color: white;
-  cursor: var(--interactive-cursor);
-  transition: background 150ms;
-  z-index: 2;
 }
 
 .poracode-image-lightbox__close:hover {
-  background: rgba(255, 255, 255, 0.22);
+  color: var(--foreground);
 }
 
 .poracode-image-lightbox__nav {
-  position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.75rem;
-  height: 2.75rem;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.1);
-  color: white;
-  cursor: var(--interactive-cursor);
-  transition: background 150ms;
-  z-index: 2;
 }
 
 .poracode-image-lightbox__nav:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.22);
+  color: var(--foreground);
 }
 
 /* At the first or last image there is nothing to page to. */
@@ -7218,25 +7315,28 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   flex-direction: column;
   align-items: center;
   gap: 0.5rem;
+  /* Centering by `left: 50%` would otherwise wrap the bars at half the window. */
+  width: max-content;
   max-width: calc(100vw - 2rem);
   z-index: 2;
 }
 
 .poracode-image-lightbox__footer-controls {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+  align-items: stretch;
+  justify-content: center;
   gap: 0.5rem;
 }
 
 .poracode-image-lightbox__strip {
   display: flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: 0.25rem;
   max-width: min(44rem, calc(100vw - 2rem));
-  padding: 0.35rem 0.45rem;
-  border-radius: 0.875rem;
-  background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(10px);
+  padding: 0.25rem;
+  border-radius: var(--radius-4xl);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -7253,16 +7353,15 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   width: 3.25rem;
   height: 2.375rem;
   padding: 0;
-  border: 2px solid transparent;
-  border-radius: 0.45rem;
-  background: rgba(255, 255, 255, 0.08);
+  border: 1.5px solid transparent;
+  border-radius: var(--radius-2xl);
+  background: var(--row-hover);
   overflow: hidden;
   opacity: 0.58;
   cursor: var(--interactive-cursor);
   transition:
     opacity 140ms ease,
-    border-color 140ms ease,
-    transform 140ms ease;
+    border-color 140ms ease;
 }
 
 .poracode-image-lightbox__thumb:hover,
@@ -7271,9 +7370,8 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
 }
 
 .poracode-image-lightbox__thumb--active {
-  border-color: rgba(255, 255, 255, 0.95);
+  border-color: var(--foreground);
   opacity: 1;
-  transform: scale(1.06);
 }
 
 .poracode-image-lightbox__thumb-image {
@@ -7285,48 +7383,56 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   pointer-events: none;
 }
 
-.poracode-image-lightbox__zoom,
-.poracode-image-lightbox__counter,
-.poracode-image-lightbox__status {
+/* Footer bar, 36px tall: the find bar's geometry on the shared floating glass. */
+.poracode-image-lightbox__bar {
   display: flex;
   align-items: center;
-  padding: 0.3rem 0.75rem;
-  border-radius: 1rem;
-  background: rgba(0, 0, 0, 0.5);
-  color: rgba(255, 255, 255, 0.8);
-  font-size: 0.8125rem;
+  gap: 0.125rem;
+  min-height: 2.25rem;
+  /* 28px buttons + 6px + the 2px hairline. */
+  padding: 3px 0.25rem;
+  border-radius: var(--radius-4xl);
+  color: var(--muted);
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
   user-select: none;
 }
 
-.poracode-image-lightbox__zoom {
-  gap: 0.25rem;
-  padding: 0.2rem 0.35rem;
-}
-
+.poracode-image-lightbox__counter,
 .poracode-image-lightbox__status {
   gap: 0.375rem;
-  min-height: 2rem;
-  padding-block: 0.2rem;
+  padding-inline: 0.625rem;
 }
 
-.poracode-image-lightbox__zoom-button {
+.poracode-image-lightbox__bar-button {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   width: 1.75rem;
+  min-width: 0;
   height: 1.75rem;
   border: 0;
-  border-radius: 50%;
-  color: white;
+  border-radius: var(--radius-2xl);
+  background: transparent;
+  color: var(--muted);
   cursor: var(--interactive-cursor);
-  transition: background 150ms;
+  transition:
+    background 150ms,
+    color 150ms;
 }
 
-.poracode-image-lightbox__zoom-button:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.16);
+.poracode-image-lightbox__bar-button:hover:not(:disabled) {
+  background: var(--row-hover);
+  color: var(--foreground);
 }
 
-.poracode-image-lightbox__zoom-button:disabled {
+.poracode-image-lightbox__bar-button[aria-pressed="true"]:not(:disabled) {
+  background: var(--row-active);
+  color: var(--foreground);
+}
+
+.poracode-image-lightbox__bar-button:disabled {
   opacity: 0.35;
   cursor: default;
 }
@@ -7406,18 +7512,8 @@ html[data-compact-layout] .poracode-image-lightbox__image {
 html[data-compact-layout] .poracode-image-lightbox__close {
   top: calc(var(--m-top-safe-inset, env(safe-area-inset-top)) + 0.5rem);
   right: 0.75rem;
-  background: rgba(255, 255, 255, 0.16);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-}
-
-html[data-compact-layout] .poracode-image-lightbox__nav {
-  width: 2.25rem;
-  height: 2.25rem;
-  background: rgba(0, 0, 0, 0.45);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  width: 2.5rem;
+  height: 2.5rem;
 }
 
 html[data-compact-layout] .poracode-image-lightbox__nav--prev {
@@ -7437,21 +7533,16 @@ html[data-compact-layout] .poracode-image-lightbox__footer {
 
 html[data-compact-layout] .poracode-image-lightbox__strip {
   max-width: 100%;
-  gap: 0.5rem;
-  padding: 0.375rem 0.5rem;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.08);
+  gap: 0.375rem;
 }
 
 html[data-compact-layout] .poracode-image-lightbox__thumb {
   width: 3.5rem;
   height: 2.75rem;
-  border: 1.5px solid rgba(255, 255, 255, 0.22);
   opacity: 0.82;
 }
 
 html[data-compact-layout] .poracode-image-lightbox__thumb--active {
-  border: 2px solid rgba(255, 255, 255, 0.95);
   opacity: 1;
 }
 
@@ -7804,7 +7895,11 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
    position (:nth-child) + :empty, not the data-line-*-num attributes. The
    number column is shared with the hunk "expand" cells (.diff-line-hunk-action,
    a different class that also forces ~90px); in this auto-layout table the
-   widest cell wins the column, so both must shrink together.
+   widest cell wins the column, so both must shrink together. Neither gets a
+   fixed width: the column fits the largest line number the diff shows, with
+   room for at least 3 digits so code lines up across most files. Wrapped
+   diffs use a fixed-layout table that ignores content, so they switch to auto
+   layout too (their text breaks anywhere, so it still cannot overflow).
 
    Gated on @supports selector(:has(*)) so engines without :has() keep the
    default gutter — no regression, just no improvement. */
@@ -7833,11 +7928,19 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
     @variant compact-diff-gutter {
       .diff-line-num,
       .diff-line-hunk-action {
-        width: 48px !important;
-        min-width: 48px !important;
+        width: 1% !important;
+        min-width: 0 !important;
         max-width: none !important;
-        padding-left: 4px !important;
+        padding-left: 6px !important;
         padding-right: 6px !important;
+      }
+
+      .unified-diff-table {
+        table-layout: auto !important;
+      }
+
+      .diff-line-num > div > span {
+        min-width: 3ch;
       }
 
       /* Drop the 10px spacer between the old/new numbers. */
@@ -8122,6 +8225,32 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
   font: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* Box-drawing diagrams: tight rows let vertical borders meet, and glyphs drawn
+   by fallback fonts occupy whole character cells so borders stay aligned. */
+.lc-chat-markdown .lc-chat-code-fence[data-diagram="true"] pre {
+  line-height: 1.2;
+}
+.lc-diagram-cell {
+  --lc-cell-scale: 1;
+  display: inline-block;
+  /* `ch` follows this element's own font size, so undo the icon scale. */
+  width: calc(1ch / var(--lc-cell-scale));
+  font-size: calc(1em * var(--lc-cell-scale));
+  line-height: 1;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.lc-diagram-cell-wide {
+  width: calc(2ch / var(--lc-cell-scale));
+}
+/* Emoji fonts draw past the text's cap height; bring icons down to it. */
+.lc-diagram-cell-icon {
+  --lc-cell-scale: 0.8;
+  text-align: center;
+}
+.lc-diagram-cell-icon:not(.lc-diagram-cell-wide) {
+  font-variant-emoji: text;
 }
 /* Only the fence body scrolls when wrapping is off; the toolbar pinned over
    its top-right corner and the page stay fixed. The card reserves no header

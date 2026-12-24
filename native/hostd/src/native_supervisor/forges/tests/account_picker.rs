@@ -1,5 +1,7 @@
 //! Which account acts on a repository when several are signed in.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::super::account_picker::login_in_alias;
 use super::*;
 
@@ -16,8 +18,10 @@ enum Access {
     Hidden,
     Fails(&'static str),
     SignedOut,
+    /// It works, but `gh auth status` timed out on it.
+    Unlisted(&'static str),
 }
-use Access::{Fails, Hidden, Role, SignedOut};
+use Access::{Fails, Hidden, Role, SignedOut, Unlisted};
 
 const WRITE: Access = Role("WRITE");
 const READ: Access = Role("READ");
@@ -29,22 +33,14 @@ struct World {
     runtime: Arc<FakeRuntime>,
     /// The first is the active one.
     accounts: Accounts,
+    /// Whether the active one comes from `GH_TOKEN`.
+    env_token: Arc<AtomicBool>,
+    has_pull_request: Arc<AtomicBool>,
     _dir: tempfile::TempDir,
 }
 
 fn by(login: &str) -> Option<String> {
     Some(login.to_owned())
-}
-
-fn token_of(invocation: &Invocation) -> Option<&str> {
-    let token = invocation
-        .env
-        .iter()
-        .rev()
-        .find(|(key, _)| key == "GH_TOKEN");
-    token
-        .map(|(_, token)| token.as_str())
-        .filter(|t| !t.is_empty())
 }
 
 fn world(remote: &'static str, accounts: &[(&'static str, Access)]) -> World {
@@ -58,6 +54,10 @@ fn world_with_env_token(
 ) -> World {
     let accounts: Accounts = Arc::new(Mutex::new(accounts.to_vec()));
     let known = Arc::clone(&accounts);
+    let env_token = Arc::new(AtomicBool::new(env_token));
+    let from_env = Arc::clone(&env_token);
+    let has_pull_request = Arc::new(AtomicBool::new(false));
+    let listed = Arc::clone(&has_pull_request);
     let (service, runtime, dir) = fake_gh(move |_, invocation| {
         let accounts = known.lock().unwrap().clone();
         let args: Vec<&str> = invocation.args.iter().map(String::as_str).collect();
@@ -80,8 +80,12 @@ fn world_with_env_token(
                         text += &format!(
                             "  X Failed to log in to github.com account {login} (keyring)\n"
                         );
+                    } else if matches!(access, Unlisted(_)) {
+                        text += &format!(
+                            "  X Timeout trying to log in to github.com account {login} (keyring)\n"
+                        );
                     } else {
-                        let source = if env_token && index == 0 {
+                        let source = if from_env.load(Ordering::Relaxed) && index == 0 {
                             "GH_TOKEN"
                         } else {
                             "keyring"
@@ -104,13 +108,19 @@ fn world_with_env_token(
             }
             (_, ["api", "user", ..]) => ok(&format!("{actor}\n")),
             (_, ["repo", "view", ..]) => match access {
-                Role(role) => ok(&format!(
+                Role(role) | Unlisted(role) => ok(&format!(
                     r#"{{"nameWithOwner":"acme/app","url":"https://github.com/acme/app","viewerPermission":"{role}"}}"#
                 )),
                 Hidden => fail(1, NOT_FOUND),
                 Fails(error) => fail(1, error),
                 SignedOut => fail(1, "HTTP 401: Bad credentials"),
             },
+            (_, ["api", path, ..]) if path.contains("/stacks") => {
+                fail(1, "HTTP 403: Resource not accessible")
+            }
+            (_, ["pr", "list", ..]) if listed.load(Ordering::Relaxed) => ok(
+                r#"[{"number":7,"headRefName":"topic","headRefOid":"abc","baseRefName":"main","state":"OPEN","title":"T","url":"https://github.com/acme/app/pull/7"}]"#,
+            ),
             (_, ["pr", "create", ..]) => ok("https://github.com/acme/app/pull/7\n"),
             (_, ["pr", "view", ..]) => ok(r#"{"number":7,"state":"OPEN"}"#),
             (_, ["workflow" | "pr", ..]) if access == Hidden => fail(1, NOT_FOUND),
@@ -121,6 +131,8 @@ fn world_with_env_token(
         service,
         runtime,
         accounts,
+        env_token,
+        has_pull_request,
         _dir: dir,
     }
 }
@@ -218,13 +230,12 @@ fn an_alias_names_signed_in_logins_only() {
     for alias in ["github.com", "github.com-stranger", "github.com-notbob", ""] {
         assert_eq!(named(alias), None, "{alias}");
     }
-    let host = |url| super::super::remote::ssh_remote_host(url);
+    let host = |url| parse_forge_remote(url, "origin").unwrap().host;
     assert_eq!(
         host("git@github.com-SDSLeon:a/b.git"),
-        Some("github.com-SDSLeon")
+        "https://github.com-SDSLeon"
     );
-    assert_eq!(host("ssh://git@Alias:22/a/b.git"), Some("Alias"));
-    assert_eq!(host("https://github.com/a/b.git"), None);
+    assert_eq!(host("ssh://git@Alias:22/a/b.git"), "https://Alias");
 }
 
 #[test]
@@ -285,6 +296,7 @@ fn a_write_acts_as_the_account_of_the_lookup() {
     world.call(REVIEWS, json!({})).unwrap();
     // Neither an expired answer nor a new role changes who acts next.
     world.service.picker.expire();
+    world.service.accounts.clear();
     world.set("me", WRITE);
     world.create().unwrap();
     assert_eq!(world.actors(&["pr", "list"]), [by("work")]);
@@ -387,4 +399,66 @@ fn one_account_costs_one_more_call_than_before_and_only_once() {
     }
     let world = world(PLAIN, &[("me", Hidden)]);
     assert_eq!(world.call(REVIEWS, json!({})).unwrap_err(), NOT_FOUND);
+}
+
+#[test]
+fn a_write_follows_the_latest_lookup_and_not_an_older_answer() {
+    let world = world(PLAIN, &[("me", READ), ("work", WRITE)]);
+    world.call(REVIEWS, json!({})).unwrap();
+    // The user then sets a token for this checkout.
+    world.service.picker.expire();
+    world.service.accounts.clear();
+    world.env_token.store(true, Ordering::Relaxed);
+    world.call(REVIEWS, json!({})).unwrap();
+    world.create().unwrap();
+    assert_eq!(world.actors(&["pr", "list"]), [by("work"), None]);
+    assert_eq!(world.actors(&["pr", "create"]), [None]);
+}
+
+#[test]
+fn an_account_switch_is_noticed_when_choosing_again() {
+    let world = world(PLAIN, &[("me", READ), ("work", WRITE)]);
+    world.call(REVIEWS, json!({})).unwrap();
+    // `gh auth switch --user work`.
+    world.accounts.lock().unwrap().swap(0, 1);
+    world.service.accounts.clear();
+    world.call(REVIEWS, json!({ "retry": true })).unwrap();
+    assert_eq!(world.actors(&["pr", "list"]), [by("work"), by("work")]);
+}
+
+#[test]
+fn an_active_account_that_could_not_be_listed_is_not_replaced() {
+    let world = world(
+        PLAIN,
+        &[("me", Unlisted("WRITE")), ("work", WRITE), ("third", WRITE)],
+    );
+    world.call(REVIEWS, json!({})).unwrap();
+    assert_eq!(world.actors(&["pr", "list"]), [None]);
+}
+
+#[test]
+fn a_stack_merge_keeps_its_account_after_a_step_is_refused() {
+    let world = world(PLAIN, &[("me", READ), ("work", WRITE)]);
+    world.call(REVIEWS, json!({})).unwrap();
+    world.set("me", WRITE);
+    world.service.accounts.clear();
+    world.runtime.calls.lock().unwrap().clear();
+    world.has_pull_request.store(true, Ordering::Relaxed);
+    let layers = json!([{ "number": 7, "headBranch": "topic", "headSha": "abc" }]);
+    let stack = json!({ "prNumber": 7, "stackNumber": 3, "expectedLayers": layers });
+    // GitHub refuses the stack request, so the layers are merged one by one.
+    let _ = world.call("forgeMergePrStack", stack);
+    assert!(world.actors(&["pr"]).len() > 1);
+    assert!(
+        world
+            .actors(&[])
+            .iter()
+            .all(|actor| *actor == by("work") || actor.is_none())
+    );
+    assert!(
+        world
+            .actors(&["pr"])
+            .iter()
+            .all(|actor| *actor == by("work"))
+    );
 }

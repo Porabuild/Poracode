@@ -29,6 +29,7 @@ import {
 } from "./ThreadDetailsDocks";
 import { useCloseRailCard } from "./ThreadToolRailButton";
 import { useThreadContextSummary, useThreadDocksPanelAvailable } from "./useThreadDocksSummary";
+import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 
 type TooltipPlacement = ComponentProps<typeof Tooltip.Content>["placement"];
 
@@ -121,11 +122,7 @@ export function ThreadInfoPreview(props: { threadId: string; interactive?: boole
 
   function openPullRequest(item: ThreadWorkspacePullRequestItem) {
     if (projectId && item.projectId === projectId && item.number > 0) {
-      usePanelStore.getState().setPrReviewContext({
-        projectId,
-        ...(worktreePath ? { worktreePath } : {}),
-        prNumber: item.number,
-      });
+      openPullRequestReview({ projectId, worktreePath, prNumber: item.number });
       closeCard();
       return;
     }
@@ -172,6 +169,7 @@ export function ThreadInfoPreview(props: { threadId: string; interactive?: boole
                       state={item.state}
                       isDraft={item.isDraft}
                       isInMergeQueue={isQueued}
+                      tone={tone}
                       size={12}
                     />
                     <span className="min-w-0 flex-1 truncate">{titleText}</span>

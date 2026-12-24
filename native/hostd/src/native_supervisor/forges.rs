@@ -85,6 +85,7 @@ const POLL_BACKOFF_BASE_SECS: u64 = 30;
 const POLL_BACKOFF_MAX_SECS: u64 = 300;
 
 const ALL_HANDLED_METHODS: &[&str] = &[
+    "containDistroProjectFiles",
     "ghCheckAvailable",
     "ghListAccounts",
     "ghListRepos",
@@ -323,6 +324,7 @@ impl ForgeService {
             self.picker.hold_for_write(&place);
         }
         match method {
+            "containDistroProjectFiles" => self.contain_distro_project_files(params),
             "ghCheckAvailable" => self.gh_check_available(params),
             "ghListAccounts" => self.gh_list_accounts(params),
             "ghListRepos" => self.gh_list_repos(params),
@@ -482,6 +484,11 @@ impl ForgeService {
             })?
             .clone();
 
+        let over_ssh = remote_output
+            .lines()
+            .filter_map(parse_git_remote_fetch_line)
+            .any(|(name, url)| name == selected.remote && is_ssh_remote(&url));
+
         let requested = requested_account(params)?;
         // A public host names its forge; only others depend on what is configured.
         let unknown = known_forge(&selected.host).is_none();
@@ -503,11 +510,7 @@ impl ForgeService {
             .transpose()?;
         if let (Some(account), Some(wanted)) = (&requested, &requested_host) {
             // An unknown SSH host can be an alias of the account's.
-            let may_be_alias = unknown
-                && remote_output
-                    .lines()
-                    .filter_map(parse_git_remote_fetch_line)
-                    .any(|(name, url)| name == selected.remote && is_ssh_remote(&url));
+            let may_be_alias = unknown && over_ssh;
             let configured = matching
                 .iter()
                 .any(|login| &login.host == wanted && login.forge.as_str() == account.forge);
@@ -582,11 +585,7 @@ impl ForgeService {
             false
         };
 
-        let ssh_host = remote_output
-            .lines()
-            .filter_map(parse_git_remote_fetch_line)
-            .find(|(name, _)| *name == selected.remote)
-            .and_then(|(_, url)| ssh_remote_host(&url).map(str::to_owned));
+        let ssh_host = over_ssh.then(|| selected.host.trim_start_matches("https://").to_owned());
 
         Ok(Some(ResolvedRepo {
             forge,

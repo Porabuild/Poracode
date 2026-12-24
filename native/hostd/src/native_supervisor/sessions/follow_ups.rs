@@ -137,7 +137,7 @@ impl ThreadSessionService {
             .ok_or_else(|| "prompt must be a string".to_owned())?;
         let segments = payload.get("segments").filter(|v| v.is_array()).cloned();
         validate_sendable_input(prompt, segments.as_ref())?;
-        let config = payload
+        let mut config = payload
             .get("config")
             .filter(|v| v.is_object())
             .cloned()
@@ -155,6 +155,7 @@ impl ThreadSessionService {
                 return Err("Pending steer is only supported for GUI threads.".to_owned());
             }
             session.require_mention_tools(segments.as_ref())?;
+            config = crew_mcp::with_crew_tools(config, session.leads_crews);
             session.update_config(&config);
             let handle = session
                 .structured_handle
@@ -280,7 +281,7 @@ impl ThreadSessionService {
             .ok_or_else(|| "prompt must be a string".to_owned())?;
         let segments = payload.get("segments").filter(|v| v.is_array()).cloned();
         validate_sendable_input(prompt, segments.as_ref())?;
-        let config = payload
+        let mut config = payload
             .get("config")
             .filter(|v| v.is_object())
             .cloned()
@@ -298,6 +299,7 @@ impl ThreadSessionService {
                     return Err("Follow-up queue is only supported for GUI threads.".to_owned());
                 }
                 session.require_mention_tools(segments.as_ref())?;
+                config = crew_mcp::with_crew_tools(config, session.leads_crews);
                 session.status
             };
             let queue = guard

@@ -1341,7 +1341,7 @@ pub fn ensure_conversation_search_generation(conn: &Connection) -> Result<(), St
     if generation == CONVERSATION_SEARCH_GENERATION {
         return assert_conversation_search_ready(conn);
     }
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let tx = super::write_transaction(conn)?;
     let current = conversation_search_generation(&tx)?;
     let Some(current) = current else {
         return Err("Conversation search index metadata is missing.".to_string());

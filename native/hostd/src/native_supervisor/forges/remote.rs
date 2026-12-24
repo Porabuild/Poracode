@@ -51,20 +51,6 @@ pub(super) fn is_ssh_remote(url: &str) -> bool {
     url.starts_with("ssh://") || !url.contains("://")
 }
 
-/// The host of an SSH remote as written: aliases are case-sensitive.
-pub(super) fn ssh_remote_host(url: &str) -> Option<&str> {
-    if !is_ssh_remote(url) {
-        return None;
-    }
-    let authority = match url.strip_prefix("ssh://") {
-        Some(rest) => rest.split('/').next()?,
-        None => url.split_once(':')?.0,
-    };
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = host.split_once(':').map_or(host, |(host, _)| host);
-    (!host.is_empty()).then_some(host)
-}
-
 pub fn known_forge(host: &str) -> Option<ForgeKind> {
     let url = Url::parse(host).ok()?;
     let name = url.host_str()?;

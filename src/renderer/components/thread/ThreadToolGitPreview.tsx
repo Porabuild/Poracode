@@ -21,7 +21,6 @@ import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { StartTruncatedText } from "@/renderer/components/common/StartTruncatedText";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
-import { usePanelStore } from "@/renderer/state/panelStore";
 import { useThread } from "@/renderer/state/useThread";
 import {
   gitReviewActionStoreKey,
@@ -53,6 +52,7 @@ import {
   type ThreadToolPreviewRow,
 } from "./ThreadToolPreviewCard";
 import { useCloseRailCard } from "./ThreadToolRailButton";
+import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 
 const MAX_CHANGED_FILE_LINES = 3;
 const MAX_LINKED_PR_LINES = 3;
@@ -194,11 +194,7 @@ export function GitToolPreview(props: {
 
   function openLinkedPr(link: ThreadPullRequestLink) {
     if (link.projectId === projectId && link.number > 0) {
-      usePanelStore.getState().setPrReviewContext({
-        projectId,
-        ...(worktreePath ? { worktreePath } : {}),
-        prNumber: link.number,
-      });
+      openPullRequestReview({ projectId, worktreePath, prNumber: link.number });
       closeCard();
       return;
     }
@@ -366,6 +362,7 @@ export function GitToolPreview(props: {
                       state={state}
                       isDraft={link.isDraft}
                       isInMergeQueue={isQueued}
+                      tone={linkTone}
                       size={12}
                     />
                     <span className="min-w-0 flex-1 truncate">{titleText}</span>

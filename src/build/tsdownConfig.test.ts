@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 interface BuildEntryConfig {
   readonly entry?: Record<string, string>;
+  readonly format?: string;
+  readonly hash?: boolean | "content";
   readonly minify?: boolean | { readonly compress?: { readonly dropConsole?: boolean } };
 }
 
@@ -41,4 +43,12 @@ describe("production host bundles keep their logs", () => {
     expect(main).toBeDefined();
     expect(dropsConsole(main!)).toBe(true);
   });
+});
+
+it("names shared chunks by content, since the CommonJS bundles write to one directory", async () => {
+  // Bundles tree-shake a shared chunk differently. With tsdown's default name,
+  // the main bundle replaced the server's copy and dropped an export it calls.
+  const bundles = (await loadProductionConfig()).filter(({ format }) => format === "cjs");
+  expect(bundles.length).toBeGreaterThan(1);
+  expect(bundles.filter(({ hash }) => hash !== "content").map(({ entry }) => entry)).toEqual([]);
 });

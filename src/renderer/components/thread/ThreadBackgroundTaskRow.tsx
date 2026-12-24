@@ -1,21 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Tooltip, useMediaQuery } from "@heroui/react";
-import {
-  Activity,
-  Bot,
-  Check,
-  ChevronRight,
-  CircleAlert,
-  CircleSlash,
-  Radio,
-  Square,
-  Terminal,
-  Workflow,
-  Wrench,
-  X,
-  type LucideIcon,
-} from "lucide-react";
-import { msg } from "@lingui/core/macro";
+import { Check, ChevronRight, CircleAlert, CircleSlash, Square, X } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import type { BackgroundTask, BackgroundTaskOutput } from "@/shared/contracts";
 import type { ThreadDocksPlacement } from "@/shared/settings";
@@ -36,31 +21,13 @@ import {
   useCachedFinishedBackgroundTaskOutput,
   useThreadBackgroundTaskOutput,
 } from "./useThreadBackgroundTaskOutput";
+import {
+  BACKGROUND_TASK_CATEGORY_ICONS,
+  BACKGROUND_TASK_CATEGORY_LABELS,
+  backgroundTaskCategory,
+} from "./backgroundTaskPresentation";
+import { TaskElapsed } from "./TaskElapsed";
 import { ThreadDockIconButton } from "./ThreadDockUI";
-
-type TaskCategory = NonNullable<BackgroundTask["category"]> | "other";
-
-const CATEGORY_ICONS: Record<TaskCategory, LucideIcon> = {
-  command: Terminal,
-  monitor: Radio,
-  tool: Wrench,
-  agent: Bot,
-  workflow: Workflow,
-  other: Activity,
-};
-
-const CATEGORY_LABELS = {
-  command: msg`Command`,
-  monitor: msg`Monitor`,
-  tool: msg`Tool`,
-  agent: msg`Agent`,
-  workflow: msg`Workflow`,
-  other: msg`Other`,
-} as const;
-
-function taskCategory(task: BackgroundTask): TaskCategory {
-  return task.category ?? (task.kind === "command" ? "command" : "other");
-}
 
 export interface FinishedTaskRowInfo {
   id?: string | undefined;
@@ -97,9 +64,9 @@ export function ThreadBackgroundTaskRow({
   }>({ identity: stopIdentity, stopping: false });
   const stopping = stopState.identity === stopIdentity ? stopState.stopping : false;
   const error = stopState.identity === stopIdentity ? stopState.error : undefined;
-  const category = taskCategory(task);
-  const CategoryIcon = CATEGORY_ICONS[category];
-  const categoryLabel = t(CATEGORY_LABELS[category]);
+  const category = backgroundTaskCategory(task);
+  const CategoryIcon = BACKGROUND_TASK_CATEGORY_ICONS[category];
+  const categoryLabel = t(BACKGROUND_TASK_CATEGORY_LABELS[category]);
   const command = task.command?.trim();
   const description = task.description.trim();
   const label = description || command || t`Background task`;
@@ -488,35 +455,5 @@ function FrozenTaskElapsed({
     >
       {elapsed}
     </span>
-  );
-}
-
-function TaskElapsed({
-  startedAt,
-  progress = false,
-  className = "text-[0.85em]",
-}: {
-  startedAt: number;
-  progress?: boolean;
-  className?: string;
-}) {
-  const { t } = useLingui();
-  const ref = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    const update = () => {
-      if (!ref.current) return;
-      const elapsed = formatElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-      ref.current.textContent = progress ? t`Last progress ${elapsed} ago` : elapsed;
-      ref.current.title = progress ? "" : t`Running for ${elapsed}`;
-    };
-    update();
-    const timer = setInterval(update, 1000);
-    return () => clearInterval(timer);
-  }, [startedAt, progress, t]);
-  return (
-    <span
-      ref={ref}
-      className={`shrink-0 text-muted [font-variant-numeric:tabular-nums] ${className}`}
-    />
   );
 }

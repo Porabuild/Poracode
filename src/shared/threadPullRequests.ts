@@ -91,6 +91,7 @@ function rowTone(link: ThreadPullRequestLink): ThreadPrVisualTone {
   }
   if (
     link.checksStatus === "FAILURE" ||
+    link.reviewDecision === "CHANGES_REQUESTED" ||
     link.mergeable === "CONFLICTING" ||
     link.mergeStateStatus === "DIRTY"
   ) {

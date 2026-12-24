@@ -42,7 +42,7 @@ describe("LinkPrModal", () => {
         onOpenChange={onOpenChange}
         project={project}
         repository="owner/repo"
-        availablePullRequests={[sampleSummary]}
+        linkable={{ pullRequests: [sampleSummary], loading: false, error: null }}
         linkedNumbers={new Set()}
         onLink={onLink}
       />,
@@ -75,7 +75,7 @@ describe("LinkPrModal", () => {
         onOpenChange={onOpenChange}
         project={project}
         repository="owner/repo"
-        availablePullRequests={[]}
+        linkable={{ pullRequests: [], loading: false, error: null }}
         linkedNumbers={new Set()}
         onLink={onLink}
       />,

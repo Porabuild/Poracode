@@ -2,6 +2,7 @@
 import { act, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { useRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useRealAnimationFrames } from "@/renderer/testUtils/realAnimationFrames";
 import { setTouchCapableOverrideForTests } from "./pointerModality";
 import { resetComposerKeyboardMemoryForTests, useComposerKeyboard } from "./useComposerKeyboard";
 
@@ -99,6 +100,8 @@ async function waitForTwoFrames(): Promise<void> {
 }
 
 describe("useComposerKeyboard", () => {
+  useRealAnimationFrames();
+
   beforeEach(() => {
     keyboardMock.offset = 0;
     keyboardMock.liftOffset = undefined;

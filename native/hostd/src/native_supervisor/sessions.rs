@@ -58,6 +58,8 @@ mod activity;
 pub(crate) mod child_launch;
 pub(crate) mod child_mcp;
 mod controlled;
+mod crew_edits;
+mod crew_mcp;
 mod delegated;
 mod failed_start;
 mod follow_ups;
@@ -316,6 +318,8 @@ struct LiveThreadSession {
     /// Held so the saved servers' loopback routes last as long as the session.
     app_routes: Option<super::mcp::AppRouteLease>,
     disabled_built_in_mcp_servers: Vec<String>,
+    /// Gets Crossagents whenever its settings name a crew.
+    leads_crews: bool,
     disabled_built_in_mcp_tools: HashMap<String, Vec<String>>,
     wsl_launch: bool,
     wsl_distro: Option<String>,
@@ -653,6 +657,8 @@ struct ThreadSessionInner {
     started_threads: Mutex<HashSet<String>>,
     /// The crew each thread's lead was last told of.
     crew_briefs: super::crossagent_crew::brief::CrewBriefs,
+    /// Leads that edited project files and have not been reminded yet.
+    crew_edits: crew_edits::CrewEdits,
     runtime: Arc<runtime_events::RuntimePublisher>,
     backend: Arc<dyn ProviderBackend>,
     mcp: Mutex<Option<Arc<super::mcp::McpService>>>,
@@ -804,6 +810,7 @@ impl ThreadSessionService {
     ) -> Self {
         let inner = Arc::new(ThreadSessionInner {
             crew_briefs: Default::default(),
+            crew_edits: Default::default(),
             runtime_routing: Mutex::new(()),
             started_threads: Mutex::new(HashSet::new()),
             runtime: runtime_events::RuntimePublisher::new(db.clone(), events.clone()),
@@ -839,6 +846,16 @@ impl ThreadSessionService {
     /// Attach or replace the host's [`ComputerUseService`].
     pub fn set_computer_use(&self, service: Option<Arc<ComputerUseService>>) {
         *lock_unpoisoned(&self.inner.computer_use) = service;
+    }
+
+    /// Count the runs a lead delegated, to tell their edits from its own.
+    pub(super) fn set_delegated_runs(&self, runs: Arc<super::subagent_runs::SubagentRuns>) {
+        self.inner
+            .crew_edits
+            .set_members(Box::new(move |thread_id| {
+                let (active, started) = runs.activity(thread_id);
+                crew_edits::Activity { active, started }
+            }));
     }
 
     pub(super) fn set_app_controls(&self, server: Arc<AppControlsMcpServer>) {

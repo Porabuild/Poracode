@@ -9,6 +9,7 @@ import {
   renderInPrDetail,
   TEST_CACHE_KEY,
 } from "../testing/prDetailTestScope";
+import { resetPrTextDrafts } from "../parts/prTextDraftStore";
 import { ActivityComposer } from "./ActivityComposer";
 import { ActivityFeed } from "./ActivityFeed";
 
@@ -186,6 +187,7 @@ describe("ActivityFeed", () => {
 
 describe("ActivityComposer", () => {
   beforeEach(() => {
+    resetPrTextDrafts();
     mocks.post.mockReset();
     mocks.post.mockImplementation(({ body }) =>
       Promise.resolve(comment("new", "viewer", "2026-07-09T00:00:00Z", body)),
@@ -211,7 +213,9 @@ describe("ActivityComposer", () => {
   it("cannot post while the review is read-only", () => {
     renderInPrDetail(<ActivityComposer />, { readOnly: true }, { details });
 
-    expect(screen.getByRole("textbox", { name: "Write a comment" })).toBeDisabled();
+    const field = screen.getByRole("textbox", { name: "Write a comment" });
+    fireEvent.change(field, { target: { value: "Typed while reloading" } });
+    expect(field).toHaveValue("Typed while reloading");
     expect(screen.getByRole("button", { name: "Comment" })).toBeDisabled();
     expect(mocks.post).not.toHaveBeenCalled();
   });

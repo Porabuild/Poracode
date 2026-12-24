@@ -62,15 +62,16 @@ pub(super) fn hide_update(id: &str) -> fn(&SessionUpdateKind, bool) -> bool {
     }
 }
 
+/// Names why a turn ended with no reply. It reads the end of the agent's
+/// stderr, empty when there is none, and answers with the app's own words: the
+/// text it reads is never shown.
+pub(super) type EmptyResponseError = fn(stderr: &str) -> &'static str;
+
 /// Agents that can silently return end_turn on a model or sign-in error.
-pub(super) fn empty_response_error(id: &str) -> Option<&'static str> {
+pub(super) fn empty_response_error(id: &str) -> Option<EmptyResponseError> {
     match id {
-        "gemini" => Some(
-            "Gemini ended the turn without returning a response. Check authentication or quota and try again.",
-        ),
-        "kimi" => Some(
-            "Kimi Code ended the turn without returning a response. Restart the thread and try again.",
-        ),
+        "gemini" => Some(super::gemini_acp::empty_response_error),
+        "kimi" => Some(super::kimi_acp::empty_response_error),
         _ => None,
     }
 }
@@ -331,6 +332,12 @@ pub(super) fn prepare_workspace(provider_id: &str) -> Option<fn(&super::Provider
         "kimi" => Some(super::kimi_trust::trust_for_session),
         _ => None,
     }
+}
+
+/// Agents whose image support, as advertised, is that of another route than the
+/// selected one: their images go as file links.
+pub(super) fn links_image_attachments(provider_id: &str) -> bool {
+    provider_id == "deepseek"
 }
 
 /// Whether the agent can read a file only when it is inside the project.

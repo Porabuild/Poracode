@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { GitActionPhase } from "@/renderer/state/gitReviewActionStore";
 import { renderWithI18n } from "@/renderer/testUtils/i18n";
@@ -70,11 +70,16 @@ vi.mock("@/renderer/components/common", () => ({
 
 const branchList: readonly GitBranchInfo[] = [];
 
-function renderModal(actionPhase: GitActionPhase | null, prLoading = false): void {
+function renderModal(
+  actionPhase: GitActionPhase | null,
+  prLoading = false,
+  handleCreatePr = vi.fn<() => Promise<boolean>>(),
+) {
+  const onOpenChange = vi.fn<(open: boolean) => void>();
   renderWithI18n(
     <CreatePrModal
       isOpen
-      onOpenChange={vi.fn<(open: boolean) => void>()}
+      onOpenChange={onOpenChange}
       effectiveBranch="feature/worktree"
       defaultTargetBranch="main"
       prTitle=""
@@ -88,13 +93,30 @@ function renderModal(actionPhase: GitActionPhase | null, prLoading = false): voi
       actionPhase={actionPhase}
       canGenerateMessage
       branchList={branchList}
-      handleCreatePr={vi.fn<() => Promise<void>>()}
+      handleCreatePr={handleCreatePr}
       handleGeneratePrSummary={vi.fn<() => Promise<void>>()}
     />,
   );
+  return { onOpenChange };
 }
 
 describe("CreatePrModal operation status", () => {
+  it.each([
+    { created: false, closes: 0 },
+    { created: true, closes: 1 },
+  ])("closes only once the pull request exists ($created)", async ({ created, closes }) => {
+    const { onOpenChange } = renderModal(
+      null,
+      false,
+      vi.fn<() => Promise<boolean>>().mockResolvedValue(created),
+    );
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Create PR" })[0]!);
+    await act(async () => {});
+
+    expect(onOpenChange).toHaveBeenCalledTimes(closes);
+  });
+
   it("labels the create button with the active phase", () => {
     renderModal("generating-pr-summary", true);
 

@@ -266,6 +266,22 @@ pub(super) struct SidecarAccount {
 }
 
 impl SidecarAccount {
+    /// The settings of a sidecar that takes no host environment, carrying the
+    /// key that `env` holds. `None` when `env` holds anything else.
+    pub(super) fn key_as_settings(
+        &self,
+        env: &BTreeMap<String, String>,
+        settings: Option<&Value>,
+    ) -> Option<Value> {
+        let key = env.get(self.key_env).filter(|_| env.len() == 1)?;
+        let mut settings = settings
+            .filter(|value| value.is_object())
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        settings["sdkApiKey"] = Value::String(key.clone());
+        Some(settings)
+    }
+
     pub(super) fn saved_key<'a>(&self, settings: &'a Value) -> Option<&'a str> {
         self.key_settings
             .iter()

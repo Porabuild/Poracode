@@ -2,6 +2,7 @@
 use super::POLL;
 use super::input::InputChunk;
 use crate::protocol::Request;
+use crate::stderr_tail::{MAX_STDERR_TAIL_BYTES, StderrTail};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -188,6 +189,43 @@ pub(super) fn output_thread(
         }
     })
 }
+/// Drains a child's stderr into the tail the host may ask for. Dropping it
+/// cancels the read without waiting, so another holder of the pipe delays
+/// nothing.
+pub(super) struct StderrWorker {
+    thread: Option<JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl StderrWorker {
+    pub(super) fn spawn(mut input: File, tail: StderrTail) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = thread::spawn(move || {
+            let mut buffer = [0; MAX_STDERR_TAIL_BYTES];
+            while !stopped.load(Ordering::Acquire) {
+                match input.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => tail.push(&buffer[..n]),
+                }
+            }
+        });
+        Self {
+            thread: Some(thread),
+            stop,
+        }
+    }
+}
+
+impl Drop for StderrWorker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = &self.thread {
+            cancel(thread);
+        }
+    }
+}
+
 pub(super) fn input_thread(
     mut output: File,
     rx: mpsc::Receiver<InputChunk>,

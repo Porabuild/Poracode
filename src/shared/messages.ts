@@ -537,11 +537,6 @@ const errorPatterns: Array<{
     key: "github.repositoryNotVisible",
     params: (raw) => ({ repository: raw.match(/can't access (\S+), or/)?.[1] ?? "" }),
   },
-  { test: /^GitHub's rate limit was reached\. Try again later\.$/, key: "github.rateLimited" },
-  {
-    test: /^Source host request failed\. Check its connection and login\.$/,
-    key: "forge.networkFailed",
-  },
   {
     test: /Could not resolve to a Repository with the name '[^']+'/,
     key: "github.repositoryNotVisible",

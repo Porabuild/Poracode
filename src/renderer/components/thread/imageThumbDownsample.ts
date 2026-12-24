@@ -19,6 +19,25 @@ export interface ImageThumbOptions {
   resolutionScale?: number;
 }
 
+interface DownsampleOptions extends ImageThumbOptions {
+  /** Checked when queued work reaches its turn, so abandoned tiles cost nothing. */
+  isWanted?: () => boolean;
+}
+
+/** Longest a visible tile waits for idle time before its thumbnail is built anyway. */
+const IDLE_TIMEOUT_MS = 500;
+
+/** Bitmap work blocks the main thread, so keep it out of a mount or thread switch. */
+function whenIdle(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window.requestIdleCallback !== "function") {
+      window.setTimeout(resolve, 0);
+      return;
+    }
+    window.requestIdleCallback(() => resolve(), { timeout: IDLE_TIMEOUT_MS });
+  });
+}
+
 const DOWNSAMPLE_CONCURRENCY = 2;
 
 let running = 0;
@@ -222,7 +241,7 @@ function validResolutionScale(value: number | undefined): number {
  */
 export async function downsampleLoadedImage(
   img: HTMLImageElement,
-  options: ImageThumbOptions = {},
+  options: DownsampleOptions = {},
 ): Promise<string | null> {
   if (typeof createImageBitmap !== "function") return null;
   const src = img.currentSrc || img.src;
@@ -249,6 +268,11 @@ export async function downsampleLoadedImage(
   }
 
   return enqueueDownsample(async () => {
+    const isAbandoned = () => options.isWanted?.() === false;
+    // Checked first too, so abandoned tiles never hold the queue for an idle turn.
+    if (isAbandoned()) return null;
+    await whenIdle();
+    if (isAbandoned()) return null;
     try {
       const cropped = await createImageBitmap(img, crop.sx, crop.sy, crop.sw, crop.sh);
       try {

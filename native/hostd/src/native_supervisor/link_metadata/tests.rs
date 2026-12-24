@@ -119,3 +119,30 @@ fn link_metadata_parser_extracts_og_and_title_tags() {
     assert_eq!(title.as_deref(), Some("OG — Title"));
     assert_eq!(desc.as_deref(), Some("Desc 'here'"));
 }
+
+#[test]
+fn only_github_pull_request_descriptions_are_unescaped_twice() {
+    let html = r#"<meta property="og:description" content="Summary
+
+The &amp;quot;Changes&amp;quot; group">"#;
+    let (_, once) = parse_link_metadata(html);
+    let once = once.expect("description");
+    assert_eq!(once, "Summary The &quot;Changes&quot; group");
+    assert_eq!(
+        clean_metadata_text(&once, 600).as_deref(),
+        Some("Summary The \"Changes\" group")
+    );
+    for (url, twice) in [
+        ("https://github.com/o/r/pull/1", true),
+        ("https://github.com/o/r/pull/1/files", true),
+        ("https://github.com/o/r/issues/1", false),
+        ("https://github.com/o/r", false),
+        ("https://example.test/o/r/pull/1", false),
+    ] {
+        assert_eq!(
+            is_github_pull_request(&Url::parse(url).expect("url")),
+            twice,
+            "{url}"
+        );
+    }
+}

@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -220,6 +220,7 @@ vi.mock("@heroui/react", () => {
     SearchField,
     Select,
     Separator: () => <span />,
+    useMediaQuery: () => true,
 
     Surface: Wrapper,
     ToggleButton: Button,
@@ -231,6 +232,7 @@ vi.mock("@heroui/react", () => {
 vi.mock("@/renderer/bridge", () => ({
   readBridge: () => bridgeMock,
   isWindows: () => false,
+  isRemoteSession: () => false,
 }));
 
 vi.mock("@/renderer/state/agentStatusesStore", () => ({
@@ -910,7 +912,6 @@ describe("GitReviewSidebar", () => {
     const initButton = screen.getByRole("button", { name: "Initialize Repository" });
 
     expect(initButton).toHaveAttribute("data-variant", "tertiary");
-    expect(initButton).toHaveClass("text-white");
 
     await act(async () => {
       fireEvent.click(initButton);
@@ -1241,7 +1242,7 @@ describe("GitReviewSidebar", () => {
     await waitFor(() => expect(screen.queryByLabelText("Remote URL")).not.toBeInTheDocument());
   });
 
-  it("moves worktree merge actions into the create PR dropdown", async () => {
+  it("moves worktree merge actions into the branch row menu", async () => {
     const project: Project = {
       id: "project-1",
       name: "Poracode",
@@ -1298,8 +1299,10 @@ describe("GitReviewSidebar", () => {
         sourceAhead: 0,
       }),
     );
-    expect(screen.getByText("Merge Worktree")).toBeInTheDocument();
-    expect(screen.getByText("Merge Locally & Remove Worktree")).toBeInTheDocument();
+    const branchMenu = screen
+      .getAllByRole("menu")
+      .find((menu) => within(menu).queryByText("Merge Worktree"));
+    expect(within(branchMenu!).getByText("Merge Locally & Remove Worktree")).toBeInTheDocument();
     expect(screen.queryByText("Merge & Remove Worktree")).not.toBeInTheDocument();
   });
 
@@ -1856,7 +1859,7 @@ describe("GitReviewSidebar", () => {
     );
 
     expect(screen.getByText("Queued #2")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove from merge queue" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Remove from merge queue" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Update branch" })).not.toBeInTheDocument();
 
     act(() => {

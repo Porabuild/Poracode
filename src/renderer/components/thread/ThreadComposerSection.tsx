@@ -49,6 +49,7 @@ import {
   providerOwnsMcpConfig,
 } from "../composer/composerMcpServers";
 import { openAttachmentLightbox } from "../composer/ImageLightbox";
+import { useComposerImageTarget } from "../composer/composerImageTargets";
 import {
   pluginLabelsForMcpServers,
   pluginMentionsForAvailableMcp,
@@ -1043,6 +1044,19 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     useRevertedPromptStore.getState().consume(thread.id);
     useAppStore.getState().requestComposerFocus(thread.id);
   });
+  function attachImage(file: File) {
+    void attachments
+      .addClipboardImage(file)
+      .catch((error: unknown) => toast.danger(friendlyError(error)));
+  }
+  // Sending clears the composer, so it takes no images until that settles.
+  useComposerImageTarget(thread.id, editorMounted && !isSubmitting, (file) => {
+    attachImage(file);
+    if (compactLayout) return;
+    // A collapsed terminal composer would hide the new attachment.
+    setComposerCollapsed(false);
+    useAppStore.getState().requestComposerFocus(thread.id);
+  });
   const pendingComposerInputs = useComposerInputInbox((s) => s.itemsByComposer[thread.id]);
   const fallbackComposerInboxKey = thread.worktreePath
     ? worktreeComposerInboxKey(thread.projectId, thread.worktreePath)
@@ -1432,6 +1446,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                               idx,
                               attachmentImageUrlForPath,
                               remoteImageReadiness,
+                              thread.id,
                             );
                           }
                         }}
@@ -1496,11 +1511,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                             canSubmit,
                           )
                         }
-                        onPasteImage={(file: File) => {
-                          void attachments
-                            .addClipboardImage(file)
-                            .catch((error: unknown) => toast.danger(friendlyError(error)));
-                        }}
+                        onPasteImage={attachImage}
                         onInterceptKey={(e) => {
                           if (!usesTerminalPresentation && e.key === "Enter") {
                             if (e.nativeEvent.isComposing || e.keyCode === 229) return true;

@@ -1,5 +1,5 @@
 import type { ProjectLocation } from "@/shared/contracts";
-import { resolveLocalFileUrlPath } from "@/shared/promptContent";
+import { localImageCoordinate } from "@/shared/localImageRevision";
 import type { RemoteImageReadiness } from "@/renderer/state/remoteServers/environmentSessions";
 import type { ChatPaneActions } from "./chatPaneActionsContext";
 
@@ -34,7 +34,7 @@ export function createMarkdownLocalImageAuthority({
     const platform = projectLocation?.kind === "windows" ? "win32" : "linux";
     const pathForUrl = (url: string): string | undefined => {
       try {
-        return remote.pathForUrl ? remote.pathForUrl(url) : resolveLocalFileUrlPath(url, platform);
+        return remote.pathForUrl ? remote.pathForUrl(url) : localImageCoordinate(url, platform);
       } catch {
         return undefined;
       }

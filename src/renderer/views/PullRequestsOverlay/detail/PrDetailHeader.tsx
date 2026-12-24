@@ -1,5 +1,5 @@
 import { Copy, ExternalLink, MoreHorizontal, RefreshCw } from "lucide-react";
-import { Button, Dropdown, Label } from "@heroui/react";
+import { Button, Dropdown, Label, Tooltip } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import { PixelLoader } from "@/renderer/components/common";
 import { usePrState } from "@/renderer/state/gitSelectors";
@@ -40,24 +40,30 @@ export function PrDetailHeader() {
         ) : null}
         {url ? (
           <div className="poracode-overlay-header__controls flex items-center">
-            <Button
-              isIconOnly
-              size="sm"
-              variant="ghost"
-              aria-label={t`Copy link`}
-              onPress={copyLink}
-            >
-              <Copy className="size-3.5" />
-            </Button>
-            <Button
-              isIconOnly
-              size="sm"
-              variant="ghost"
-              aria-label={t`Open on source host`}
-              onPress={openExternal}
-            >
-              <ExternalLink className="size-3.5" />
-            </Button>
+            <Tooltip delay={300}>
+              <Button
+                isIconOnly
+                size="sm"
+                variant="ghost"
+                aria-label={t`Copy link`}
+                onPress={copyLink}
+              >
+                <Copy className="size-3.5" />
+              </Button>
+              <Tooltip.Content>{t`Copy link`}</Tooltip.Content>
+            </Tooltip>
+            <Tooltip delay={300}>
+              <Button
+                isIconOnly
+                size="sm"
+                variant="ghost"
+                aria-label={t`Open on source host`}
+                onPress={openExternal}
+              >
+                <ExternalLink className="size-3.5" />
+              </Button>
+              <Tooltip.Content>{t`Open on source host`}</Tooltip.Content>
+            </Tooltip>
           </div>
         ) : null}
       </div>

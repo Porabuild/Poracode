@@ -22,7 +22,7 @@ import {
   sidebarGroupHeaderRowClass,
 } from "@/renderer/components/layout/sidebarChrome";
 import { useBrowserReviewOnline } from "@/renderer/browser/offlineReviewCache";
-import { resolvePrStacks } from "@/shared/prStacks";
+import { resolvePrStacks, isolatePrStack } from "@/shared/prStacks";
 import { PrListRow } from "./PrListRow";
 import { PrCompactListBar } from "./PrCompactListBar";
 import { PrFilterMenu } from "./PrListMenus";
@@ -137,21 +137,22 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
         ...(entry.summary.pr.stack ? { stack: entry.summary.pr.stack } : {}),
       })),
     );
-    for (const stack of stacks) {
-      if (stack.layers.length < 2) continue;
-      stack.layers.forEach((layer, index) => {
+    for (const chain of stacks) {
+      for (const layer of chain.layers) {
+        const stack = isolatePrStack(chain, layer.number);
+        if (!stack) continue;
         const entry = repoEntries.find((item) => item.summary.pr.number === layer.number);
         if (entry) {
           const entryKey = pullRequestEntryKey(entry);
           const existing = stackPositions.get(entryKey);
           if (!existing || stack.layers.length > existing.size) {
             stackPositions.set(entryKey, {
-              position: index + 1,
+              position: stack.layers.indexOf(layer) + 1,
               size: stack.layers.length,
             });
           }
         }
-      });
+      }
     }
   }
 
@@ -380,7 +381,13 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
             <GitPullRequest className="mx-auto mb-2 size-6" aria-hidden />
             <p className="text-xs font-medium text-foreground">
               {data.projects.length === 0 ? (
-                <Trans>Add a project to see pull requests.</Trans>
+                data.hasProjects ? (
+                  <Trans>No reachable projects in this workspace.</Trans>
+                ) : (
+                  <Trans>Add a project to see pull requests.</Trans>
+                )
+              ) : data.entries.length === 0 && data.failures.length > 0 ? (
+                <Trans>Could not load pull requests.</Trans>
               ) : data.entries.length === 0 && data.failures.length === 0 ? (
                 <Trans>No pull requests found.</Trans>
               ) : (

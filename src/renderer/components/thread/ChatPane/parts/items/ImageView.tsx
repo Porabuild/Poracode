@@ -4,10 +4,17 @@ import type { ToolCallPayload } from "@/shared/contracts";
 import { useAppStore } from "@/renderer/state/appStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { useChatPaneActions } from "../../chatPaneActionsContext";
-import { selectThreadUserAttachmentImagePaths } from "../../chatPaneSelectors";
+import {
+  selectThreadEmbeddedImageReads,
+  selectThreadUserAttachmentImagePaths,
+} from "../../chatPaneSelectors";
 import { chatMessageSurfaceClass } from "./chatMessageSurface";
 import { ImageMosaic } from "./ImageMosaic";
-import { EMPTY_USER_ATTACHMENT_PATHS, resolveImageViewSources } from "./imageViewSource";
+import {
+  EMPTY_USER_ATTACHMENT_PATHS,
+  resolveImageViewSources,
+  type ImageViewSource,
+} from "./imageViewSource";
 import { ToolCall } from "./ToolCall";
 import { readMcpAppResource } from "@/shared/mcpAppResources";
 import { InlineVisual } from "./InlineVisual";
@@ -19,6 +26,7 @@ interface ImageViewProps {
   item: RuntimeChatItem;
   threadId?: string;
 }
+const NO_SOURCES: readonly ImageViewSource[] = [];
 const EMPTY_APP_ARGUMENTS: Record<string, unknown> = {};
 
 /**
@@ -32,8 +40,8 @@ const EMPTY_APP_ARGUMENTS: Record<string, unknown> = {};
  * subscription (`RemoteImageCard`) without waiting for unrelated store events.
  *
  * Falls back to the generic {@link ToolCall} row whenever the payload has no
- * renderable image (still running, errored, a user-attachment read, or a
- * non-image "image" tool), so progress and error states still surface normally.
+ * renderable image (still running, errored, a user-attachment read, a read the
+ * answer embeds, or a non-image "image" tool), so progress and error states still surface normally.
  */
 export const ImageView = memo(function ImageView({ item, threadId }: ImageViewProps) {
   const payload = item.payload as ToolCallPayload | undefined;
@@ -45,17 +53,24 @@ export const ImageView = memo(function ImageView({ item, threadId }: ImageViewPr
       ? selectThreadUserAttachmentImagePaths(state, attachmentThreadId)
       : EMPTY_USER_ATTACHMENT_PATHS,
   );
+  const isEmbeddedInAnswer = useAppStore((state) =>
+    attachmentThreadId
+      ? selectThreadEmbeddedImageReads(state, attachmentThreadId).has(item.id)
+      : false,
+  );
   // Keep `sources` referentially stable so `RemoteImageCard` does not resubscribe
   // its host-held image readiness listener on unrelated renders.
   const refUrl = readiness?.resolveRef ?? actions?.remoteImageRefUrl;
   const pendingAsPlaceholder = readiness !== undefined;
   const sources = useMemo(
     () =>
-      resolveImageViewSources(payload, refUrl, {
-        pendingAsPlaceholder,
-        userAttachmentPaths,
-      }),
-    [payload, refUrl, pendingAsPlaceholder, userAttachmentPaths],
+      isEmbeddedInAnswer
+        ? NO_SOURCES
+        : resolveImageViewSources(payload, refUrl, {
+            pendingAsPlaceholder,
+            userAttachmentPaths,
+          }),
+    [isEmbeddedInAnswer, payload, refUrl, pendingAsPlaceholder, userAttachmentPaths],
   );
 
   const appResource =

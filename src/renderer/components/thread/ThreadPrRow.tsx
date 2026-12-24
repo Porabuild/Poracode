@@ -5,10 +5,10 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { PrData, PrMergeQueueEntry, PrMergeQueueRemoval, PrState } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import {
-  ContextMenuSurface,
   dismissOpenContextMenus,
   type ContextMenuEntry,
 } from "@/renderer/components/common/ContextMenu";
+import { ResponsiveContextMenuSurface } from "@/renderer/components/common/ResponsiveContextMenuSurface";
 import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 import {
@@ -20,6 +20,8 @@ import {
   PR_TONE_TEXT_CLASS,
   type PrCheckTone,
 } from "@/renderer/utils/prStatus";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import { useLongPress } from "@/renderer/hooks/useLongPress";
 
 export interface ThreadPrRowItem {
   projectId: string;
@@ -72,6 +74,7 @@ export function ThreadPrRow({
   showChecksRatio = false,
 }: ThreadPrRowProps) {
   const { t } = useLingui();
+  const compact = useCompactLayout();
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
 
   const isQueued = item.isInMergeQueue && item.state === "open";
@@ -93,6 +96,8 @@ export function ThreadPrRow({
     item.state === "open" &&
     item.checksTotal !== undefined &&
     item.checksTotal > 0;
+  // The colour of the icon alone cannot say why a pull request is stuck.
+  const needsAttention = item.state === "open" && tone === "danger" && !hasChecksRatio;
   const checksToneClass = PR_CHECK_TONE_TEXT_CLASS[item.checksTone ?? "neutral"];
   const removalReason = normalizeMergeQueueRemovalReason(item.mergeQueueRemoval?.reason);
   const removalText =
@@ -150,6 +155,15 @@ export function ThreadPrRow({
     );
   }
 
+  const longPressHandlers = useLongPress(
+    compact
+      ? () => {
+          dismissOpenContextMenus();
+          setMenuPosition({ x: 0, y: 0 });
+        }
+      : null,
+  );
+
   function handleContextMenu(event: MouseEvent<HTMLButtonElement>) {
     event.preventDefault();
     event.stopPropagation();
@@ -165,7 +179,10 @@ export function ThreadPrRow({
     } else if (key === "dequeue" && onDequeue) {
       void Promise.resolve(onDequeue()).catch((err: unknown) => toast.danger(friendlyError(err)));
     } else if (key === "copy" && item.url) {
-      void navigator.clipboard?.writeText(item.url);
+      void navigator.clipboard.writeText(item.url).then(
+        () => toast.success(t`Link copied`),
+        () => toast.danger(t`Could not copy to the clipboard.`),
+      );
     } else if (key === "external" && item.url) {
       openExternalWithFeedback(item.url);
     } else if (key === "unlink" && onUnlink) {
@@ -179,6 +196,7 @@ export function ThreadPrRow({
         type="button"
         onClick={onOpen}
         onContextMenu={handleContextMenu}
+        {...longPressHandlers}
         className={`group/pr flex w-full items-start gap-2 rounded-3xl px-2 py-1.5 text-left text-xs transition-colors outline-none ${
           menuPosition !== null
             ? "bg-[var(--row-hover)]"
@@ -189,6 +207,7 @@ export function ThreadPrRow({
           state={item.state}
           isDraft={item.isDraft}
           isInMergeQueue={isQueued}
+          tone={tone}
           size={14}
           className="mt-0.5 shrink-0"
         />
@@ -207,7 +226,7 @@ export function ThreadPrRow({
                     <Trans>Queued</Trans>
                   )}
                 </span>
-              ) : isNonOpenOrDraft ? (
+              ) : isNonOpenOrDraft || needsAttention ? (
                 <span className={`shrink-0 font-medium ${PR_TONE_TEXT_CLASS[tone]}`}>
                   {t(PR_STATUS_LABEL[phrase])}
                 </span>
@@ -229,6 +248,7 @@ export function ThreadPrRow({
               ) : showStatusWhenNoDiff &&
                 !isQueued &&
                 !isNonOpenOrDraft &&
+                !needsAttention &&
                 item.state === "open" &&
                 !hasChecksRatio &&
                 phrase !== "open" ? (
@@ -254,8 +274,9 @@ export function ThreadPrRow({
           ) : null}
         </span>
       </button>
-      <ContextMenuSurface
+      <ResponsiveContextMenuSurface
         position={menuPosition}
+        label={item.title || t`Pull request #${item.number}`}
         items={menuItems}
         onAction={handleMenuAction}
         onClose={() => setMenuPosition(null)}

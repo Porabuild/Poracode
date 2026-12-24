@@ -476,21 +476,21 @@ fn turn_outcome(
     stop_reason: &str,
     activity: bool,
     cancelled: bool,
-    empty_error: Option<&'static str>,
+    empty_error: Option<impl FnOnce() -> &'static str>,
 ) -> Result<&'static str, &'static str> {
     if stop_reason == "end_turn"
         && !activity
         && !cancelled
         && let Some(message) = empty_error
     {
-        return Err(message);
+        return Err(message());
     }
     Ok(acp_stop_reason_to_turn_state(stop_reason))
 }
 
 #[test]
 fn silent_completion_only_fails_for_an_uninterrupted_turn_with_an_error_policy() {
-    let policy = Some("no response");
+    let policy: Option<fn() -> &'static str> = Some(|| "no response");
     assert_eq!(
         turn_outcome("end_turn", false, false, policy),
         Err("no response")
@@ -504,7 +504,7 @@ fn silent_completion_only_fails_for_an_uninterrupted_turn_with_an_error_policy()
         Ok("completed")
     );
     assert_eq!(
-        turn_outcome("end_turn", false, false, None),
+        turn_outcome("end_turn", false, false, None::<fn() -> &'static str>),
         Ok("completed")
     );
     assert_eq!(
@@ -1206,10 +1206,14 @@ fn open_acp_process(
             .filter(|(key, _)| !config.env.contains_key(*key))
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
     );
-    let pipe = spawn_pipe_for_config(execd, "acp", &command, args, config, env)?;
+    let empty_response_error = acp_profiles::empty_response_error(provider);
+    let mut params = pipe_params_for_config("acp", &command, args, config, env)?;
+    params.tail_stderr = empty_response_error.is_some();
+    let pipe = ExecdPipeIo::open(execd, params)?;
     let (mut reader, writer) = pipe.split();
     reader.wake = acp_profiles::reply_poll(provider);
     let writer_for_handle = writer.clone();
+    let agent_stderr = writer.clone();
 
     let mut backend = match lane {
         RuntimeLane::Acp => AcpBackend::Generic(AcpClient::new(reader, writer)),
@@ -1235,7 +1239,6 @@ fn open_acp_process(
         let _ = reply_writer.write_line(line);
     });
     let hide_update = acp_profiles::hide_update(provider);
-    let empty_response_error = acp_profiles::empty_response_error(provider);
     let usage_profile = acp_profiles::usage(provider);
     let metadata_usage = acp_profiles::metadata_usage(provider);
     let provider_usd = acp_profiles::provider_usd(provider);
@@ -1377,7 +1380,10 @@ fn open_acp_process(
     let toggle_binding = acp_profiles::fast_binding(provider);
     let mut selected_toggles = None;
 
-    let prompt_capabilities = init.agent_capabilities.prompt_capabilities.clone();
+    let mut prompt_capabilities = init.agent_capabilities.prompt_capabilities.clone();
+    if acp_profiles::links_image_attachments(provider) {
+        prompt_capabilities.image = false;
+    }
     let prompt_cwd = config.cwd.clone();
     let prompt_wsl = config.wsl.clone();
     // Only for a project on this filesystem: a distribution's paths are its own.
@@ -1862,6 +1868,10 @@ fn open_acp_process(
                             &prompt_capabilities,
                             workspace_only,
                         );
+                        // Stderr from before this turn says nothing about it.
+                        if empty_response_error.is_some() {
+                            agent_stderr.clear_stderr_tail();
+                        }
                         let result = backend.send_prompt_with_handler(
                             &worker_sid,
                             &content,
@@ -1954,7 +1964,14 @@ fn open_acp_process(
                                     stop_reason,
                                     had_activity,
                                     stopped,
-                                    empty_response_error,
+                                    // An unanswered take reads as no stderr,
+                                    // which is the general message.
+                                    empty_response_error.map(|explain| {
+                                        let stderr = &agent_stderr;
+                                        move || {
+                                            explain(&stderr.take_stderr_tail().unwrap_or_default())
+                                        }
+                                    }),
                                 )
                                 .unwrap_or_else(|message| {
                                     mapper.emit_error(worker_sink.as_ref(), message);

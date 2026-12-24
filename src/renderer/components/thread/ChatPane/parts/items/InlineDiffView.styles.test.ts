@@ -18,7 +18,7 @@ describe("compact diff gutter variant", () => {
 
   it("applies the variant to the diff line-number rules", () => {
     expect(styles).toMatch(
-      /\.diff-view-wrapper\s*\{\s*@variant compact-diff-gutter\s*\{\s*\.diff-line-num,\s*\.diff-line-hunk-action\s*\{\s*width: 48px !important;/,
+      /\.diff-view-wrapper\s*\{\s*@variant compact-diff-gutter\s*\{\s*\.diff-line-num,\s*\.diff-line-hunk-action\s*\{\s*width: 1% !important;/,
     );
   });
 });

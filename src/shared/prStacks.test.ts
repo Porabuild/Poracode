@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { computeStackMergeScope, findStackForPr, resolvePrStacks } from "./prStacks";
+import {
+  computeStackMergeScope,
+  findStackForPr,
+  isolatePrStack,
+  resolvePrStacks,
+  stackNeedsRestack,
+  stackRestackPins,
+} from "./prStacks";
 
 describe("prStacks", () => {
   it("groups derived branch-chain stacks bottom-to-top", () => {
@@ -182,5 +189,78 @@ describe("prStacks", () => {
 
     expect(scope.blocker).toBeNull();
     expect(scope.layers.map((layer) => layer.number)).toEqual([1, 3]);
+  });
+
+  describe("restack", () => {
+    const layer = (
+      number: number,
+      baseBranch: string,
+      state: "open" | "merged" | "draft" = "open",
+    ) => ({ number, headBranch: `b${number}`, baseBranch, headSha: `sha${number}`, state });
+    const stack = (...layers: ReturnType<typeof layer>[]) => ({
+      kind: "derived",
+      base: "main",
+      layers,
+    });
+
+    it("is needed only while an open layer targets a merged layer's branch", () => {
+      expect(stackNeedsRestack(stack(layer(1, "main"), layer(2, "b1")))).toBe(false);
+      expect(stackNeedsRestack(stack(layer(1, "main", "merged"), layer(2, "b1")))).toBe(true);
+      expect(stackNeedsRestack(stack(layer(1, "main", "merged"), layer(2, "main")))).toBe(false);
+    });
+
+    it("pins every open layer or none", () => {
+      const layers = [layer(1, "main", "merged"), layer(2, "b1"), layer(3, "b2", "draft")];
+      expect(stackRestackPins(stack(...layers)).map((pin) => pin.number)).toEqual([2, 3]);
+      const { headSha: _headSha, ...unpinned } = layer(3, "b2");
+      expect(
+        stackRestackPins({ kind: "derived", base: "main", layers: [layer(2, "main"), unpinned] }),
+      ).toEqual([]);
+    });
+  });
+
+  describe("isolatePrStack", () => {
+    const layer = (
+      number: number,
+      headBranch: string,
+      baseBranch: string,
+      state: "open" | "merged" = "open",
+    ) => ({ number, headBranch, baseBranch, state });
+    const numbers = (kind: string, layers: ReturnType<typeof layer>[], prNumber: number) =>
+      isolatePrStack({ kind, base: "main", layers }, prNumber)?.layers.map((item) => item.number);
+
+    it("keeps a real chain whole", () => {
+      const layers = [layer(1, "a", "main"), layer(2, "b", "a"), layer(3, "c", "b")];
+      expect(numbers("derived", layers, 2)).toEqual([1, 2, 3]);
+    });
+
+    it("does not stack a feature on the release that merges its base branch", () => {
+      for (const state of ["open", "merged"] as const) {
+        const layers = [layer(1, "develop", "main", state), layer(2, "feature", "develop")];
+        expect(numbers("derived", layers, 2)).toBeUndefined();
+      }
+    });
+
+    it("does not stack features on a back-merge from the default branch", () => {
+      const layers = [layer(1, "main", "develop"), layer(2, "feature", "main")];
+      expect(numbers("derived", layers, 2)).toBeUndefined();
+    });
+
+    it("keeps only the chain that sits above a shared branch", () => {
+      const layers = [
+        layer(1, "develop", "main"),
+        layer(2, "a", "develop"),
+        layer(3, "other", "develop"),
+        layer(4, "b", "a"),
+      ];
+      expect(numbers("derived", layers, 4)).toEqual([2, 4]);
+      expect(isolatePrStack({ kind: "derived", base: "main", layers }, 4)?.base).toBe("develop");
+      expect(numbers("derived", layers, 3)).toBeUndefined();
+    });
+
+    it("trusts a stack the host reported itself", () => {
+      const layers = [layer(1, "develop", "main"), layer(2, "feature", "develop")];
+      expect(numbers("native", layers, 2)).toEqual([1, 2]);
+    });
   });
 });

@@ -96,8 +96,10 @@ credentials under `HOME`.
 
 - **Mock** sandboxes `HOME`/`APPDATA`, uses a mock keychain, and sets
   `PORACODE_MOCK_AGENTS=1`, so thread launches, one-shots, and provider
-  sign-in/out fail with "Agent launch refused". Providers showing "Not found" in
-  mock mode is expected; never diagnose a real detection issue from it.
+  sign-in/out fail with "Agent launch refused". Mock mode never looks for a CLI.
+  A launched session lists the agents the installed app last saved, without
+  accounts or paths. The scenario suite starts with none. Never diagnose a real
+  detection issue from mock mode.
 - **Real** keeps the real `HOME` so authenticated providers detect as in the
   shipped app. Verify provider-dependent surfaces here. Detection runs
   `command -v <binary>` with `cwd` set to the home directory, so a CLI that is on

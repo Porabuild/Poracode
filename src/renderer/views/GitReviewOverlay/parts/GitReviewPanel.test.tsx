@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,7 +39,27 @@ vi.mock("@/renderer/views/MainView/parts/AppShell/AppShell", async () => {
 });
 
 vi.mock("./GitReviewSidebar/GitReviewSidebar", () => ({
-  GitReviewSidebar: () => <div data-testid="git-review-sidebar" />,
+  GitReviewSidebar: (props: {
+    renderBranchRow?: (controls: { sync: ReactNode; worktreeActions: [] }) => ReactNode;
+  }) => (
+    <div data-testid="git-review-sidebar">
+      {props.renderBranchRow?.({ sync: <span>sync-slot</span>, worktreeActions: [] })}
+    </div>
+  ),
+}));
+vi.mock("./GitReviewSidebar/parts/PanelMenu", () => ({
+  PanelMenu: (props: {
+    label: string;
+    groups: { id: string; label: string; onAction: () => void }[][];
+  }) => (
+    <div aria-label={props.label} role="menu">
+      {props.groups.flat().map((action) => (
+        <button key={action.id} type="button" role="menuitem" onClick={action.onAction}>
+          {action.label}
+        </button>
+      ))}
+    </div>
+  ),
 }));
 vi.mock("./GitReviewTouchMenus", () => ({
   GitReviewTouchMenus: (props: { children: ReactNode }) => (
@@ -174,6 +194,38 @@ describe("GitReviewPanel", () => {
       screen.getByTestId("git-review-sidebar"),
     );
     expect(screen.queryByText("main")).not.toBeInTheDocument();
+  });
+
+  it("keeps the branch, its sync state and the panel actions in one row", async () => {
+    const project: Project = {
+      id: "project",
+      name: "Repo",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      location: { kind: "posix", path: "/repo" },
+    };
+    const onRemove = vi.fn<() => void>();
+    bridgeMock.getGitStatus.mockResolvedValue(cleanStatus);
+    useGitStore.getState().setWorktreeStatus("/repo-wt", cleanStatus);
+    render(
+      <GitReviewPanel
+        project={project}
+        locationOverride={{ kind: "posix", path: "/repo-wt" }}
+        statusKey="/repo-wt"
+        worktreePath="/repo-wt"
+        onRemove={onRemove}
+        onClose={() => undefined}
+        onExpandToOverlay={() => undefined}
+      />,
+    );
+
+    expect(screen.getAllByText("main").length).toBeGreaterThan(0);
+    expect(screen.getByText("sync-slot")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Wrap lines" }));
+    expect(screen.getByRole("menuitem", { name: "No wrap" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+    expect(onRemove).toHaveBeenCalledOnce();
+    expect(screen.getByRole("menuitem", { name: "Refresh" })).toBeInTheDocument();
+    await waitFor(() => expect(bridgeMock.getGitStatus).toHaveBeenCalled());
   });
 
   it("hydrates visible compact Changes independently of stale desktop docks and utility navigation", async () => {

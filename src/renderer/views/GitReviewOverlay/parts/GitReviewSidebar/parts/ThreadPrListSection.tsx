@@ -9,9 +9,9 @@ import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { ThreadPrRow } from "@/renderer/components/thread/ThreadPrRow";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
-import { usePanelStore } from "@/renderer/state/panelStore";
 import { useGitReviewSectionPadX } from "../gitReviewPadXContext";
 import { GitReviewSection } from "./GitReviewSection";
+import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 
 export interface ThreadPrListSectionProps {
   projectId: string;
@@ -71,11 +71,7 @@ export function ThreadPrListSection({
 
   function openReview(link: ThreadPullRequestLink) {
     if (link.projectId === projectId) {
-      usePanelStore.getState().setPrReviewContext({
-        projectId,
-        ...(worktreePath ? { worktreePath } : {}),
-        prNumber: link.number,
-      });
+      openPullRequestReview({ projectId, worktreePath, prNumber: link.number });
       return;
     }
     if (link.url) openExternalWithFeedback(link.url);

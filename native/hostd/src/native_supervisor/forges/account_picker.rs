@@ -46,21 +46,32 @@ struct SignedIn {
     complete: bool,
 }
 
+impl SignedIn {
+    /// Whether some host leaves a choice between accounts.
+    fn offers_choice(&self) -> bool {
+        let mut hosts = BTreeSet::new();
+        self.accounts
+            .iter()
+            .filter_map(|account| account["host"].as_str())
+            .any(|host| !hosts.insert(host) && !self.env_hosts.iter().any(|env| env == host))
+    }
+}
+
 /// Holds logins and never tokens.
 #[derive(Default)]
 pub(super) struct AccountPicker {
-    picks: Mutex<HashMap<String, Remembered>>,
-    signed_in: Mutex<HashMap<String, (Instant, SignedIn)>>,
+    picks: Mutex<HashMap<Place, Remembered>>,
+    signed_in: Mutex<HashMap<Place, (Instant, SignedIn)>>,
 }
 
 impl AccountPicker {
-    fn picks(&self) -> std::sync::MutexGuard<'_, HashMap<String, Remembered>> {
+    fn picks(&self) -> std::sync::MutexGuard<'_, HashMap<Place, Remembered>> {
         self.picks.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn remembered(&self, place: &Place, remote: &str) -> Option<Pick> {
         self.picks()
-            .get(&format!("{place:?}"))
+            .get(place)
             .filter(|known| known.remote == remote && known.at.elapsed() < known.ttl)
             .map(|known| known.pick.clone())
     }
@@ -70,7 +81,7 @@ impl AccountPicker {
         picks.retain(|_, known| known.at.elapsed() < FORGET_AFTER);
         let at = Instant::now();
         picks.insert(
-            format!("{place:?}"),
+            place.clone(),
             Remembered {
                 remote,
                 pick,
@@ -82,17 +93,22 @@ impl AccountPicker {
 
     /// Choose again on the next request.
     pub(super) fn forget(&self, place: &Place) {
-        self.picks().remove(&format!("{place:?}"));
+        self.picks().remove(place);
     }
 
     /// A write acts as the account its lookup used, even if that answer has
     /// expired since.
     pub(super) fn hold_for_write(&self, place: &Place) {
-        let key = format!("{place:?}");
         let mut picks = self.picks();
-        match picks.get_mut(&key) {
-            Some(known) if matches!(known.pick, Pick::Account { .. }) => known.at = Instant::now(),
-            _ => drop(picks.remove(&key)),
+        match picks.get_mut(place) {
+            Some(known)
+                if matches!(known.pick, Pick::Account { .. })
+                    && known.at.elapsed() < FORGET_AFTER =>
+            {
+                known.at = Instant::now();
+                known.ttl = SETTLED_TTL;
+            }
+            _ => drop(picks.remove(place)),
         }
     }
 
@@ -228,10 +244,14 @@ impl ForgeService {
                 accounts.push((login, account["active"] == true));
             }
         }
-        if accounts.len() < 2 || signed_in.env_hosts.contains(&host) {
+        // `gh` can fail to check the account it acts as; it still acts as it.
+        let unlisted = unseen.is_none() && !accounts.iter().any(|(_, active)| *active);
+        if accounts.len() < 2 || unlisted || signed_in.env_hosts.contains(&host) {
             if let Some(error) = unseen {
                 return Err(error);
             }
+            // A write must follow this answer, not one that expired before it.
+            self.picker.forget(&located.place);
             self.bind_account(&mut default)?;
             return Ok(default);
         }
@@ -285,6 +305,7 @@ impl ForgeService {
         if active {
             // Named by its own token, so `gh auth switch` cannot change who acts.
             let Ok(env) = self.gh_account_env(&repo.place, &origin, login) else {
+                self.picker.forget(&located.place);
                 self.bind_account(&mut repo)?;
                 return Ok(repo);
             };
@@ -318,7 +339,9 @@ impl ForgeService {
         Ok((repo, writes))
     }
 
-    /// The accounts `gh` is signed in to. Asking checks each one online.
+    /// The accounts `gh` is signed in to. Asking checks each one online, so
+    /// the list is reused while it leaves no choice; a choice needs to know
+    /// which account is active now.
     fn gh_signed_in(&self, place: &Place, fresh: bool) -> SignedIn {
         let cache = || {
             self.picker
@@ -333,9 +356,9 @@ impl ForgeService {
                 UNSETTLED_TTL
             }
         };
-        let key = format!("{place:?}");
         if !fresh
-            && let Some((at, known)) = cache().get(&key)
+            && let Some((at, known)) = cache().get(place)
+            && !known.offers_choice()
             && at.elapsed() < ttl(known)
         {
             return known.clone();
@@ -354,7 +377,7 @@ impl ForgeService {
         };
         let mut known = cache();
         known.retain(|_, (at, known)| at.elapsed() < ttl(known));
-        known.insert(key, (Instant::now(), found.clone()));
+        known.insert(place.clone(), (Instant::now(), found.clone()));
         found
     }
 
@@ -382,6 +405,19 @@ impl ForgeService {
             None => named,
         }
     }
+}
+
+/// `params` for the later steps of a request that `repo` was resolved for, so
+/// they act as the same account even if the answer is dropped meanwhile.
+pub(super) fn as_same_account(params: &Value, repo: &ResolvedRepo) -> Value {
+    let mut params = params.clone();
+    // Without a token of its own, `gh` acts as itself and has nothing to name.
+    if !repo.gh_env.is_empty()
+        && let Some(account) = &repo.account
+    {
+        params["forgeAccount"] = json!(account);
+    }
+    params
 }
 
 fn gh_account_ref(host: &str, login: &str) -> ForgeAccountRef {

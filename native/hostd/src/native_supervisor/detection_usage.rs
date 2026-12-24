@@ -45,10 +45,13 @@ use crate::events::EventBus;
 
 mod accounts;
 mod model_providers;
+mod status_seed;
 mod update_run;
 #[cfg(any(windows, test))]
 mod wsl_detection;
 use update_run::UpdateTarget;
+#[cfg(any(windows, test))]
+pub(super) use wsl_detection::quote_posix_sh;
 #[cfg(windows)]
 pub(super) use wsl_detection::{login_path_prefix, run_wsl_script};
 
@@ -1383,6 +1386,9 @@ impl DetectionUsageService {
                 .store(decoded.from_cache, Ordering::Release);
             *guard = (decoded.windows, decoded.wsl);
         }
+        if let Some(path) = status_seed::seed_path(|name| std::env::var(name).ok()) {
+            self.seed_statuses(&path, Self::is_mock_agents_mode());
+        }
     }
 
     pub fn handles_method(&self, method: &str) -> bool {
@@ -1680,6 +1686,13 @@ impl DetectionUsageService {
             false,
             Some(&StartupVersions::remembered(&self.base_dir)),
         );
+        if Self::is_mock_agents_mode() {
+            let accepted = self
+                .accepted_statuses
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            status_seed::restore_mock_agent(&mut status, &accepted.0);
+        }
         apply_agent_settings(spec.kind, &mut status, shared_settings);
         status
     }
@@ -2006,6 +2019,9 @@ impl DetectionUsageService {
         let Some(spec) = base_detection_spec(agent_kind) else {
             return Ok(build_unsupported_update_result());
         };
+        if Self::is_mock_agents_mode() {
+            return Err("Agent updates are unavailable while mock agents are enabled.".to_owned());
+        }
         let env_kind =
             params["envKind"]
                 .as_str()
@@ -2633,8 +2649,9 @@ impl DetectionUsageService {
         let manage = package_support(agent_kind)
             .ok_or_else(|| "This provider does not support package management.".to_owned())?;
         let target = AgentTarget::from_env(&params["env"])?;
-        if !matches!(action, "list" | "check") {
-            Self::refuse_account_change_in_mock_mode()?;
+        // Listing runs the provider's CLI too.
+        if Self::is_mock_agents_mode() {
+            return Err("Agent packages are unavailable while mock agents are enabled.".to_owned());
         }
         let latest = |name: &str| self.fetch_npm_latest_version(name);
         let packages = manage(&target, action, params["target"].as_str(), &latest)?;
@@ -3455,6 +3472,10 @@ fn run_native_discovery_sweep(
                                 break;
                             }
                             let mut status = status;
+                            // A mock sweep finds no CLI, so it keeps the agents it started with.
+                            if is_mock && !disabled_agents.contains(target.kind()) {
+                                status_seed::restore_mock_agent(&mut status, &publication_guard.0);
+                            }
                             if let Some(spec) = target.spec() {
                                 apply_agent_settings(spec.kind, &mut status, &shared_settings);
                             }

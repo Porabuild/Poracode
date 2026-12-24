@@ -51,6 +51,7 @@ export function GitHubActionsDispatchPopover(props: {
   projectId: string;
   isOpen: boolean;
   isDefinitionLoading: boolean;
+  definitionError: string | null;
   isPending: boolean;
   trigger?: ReactNode;
   onOpenChange: (open: boolean) => void;
@@ -69,16 +70,17 @@ export function GitHubActionsDispatchPopover(props: {
   // rather than in an effect, so opening the popover for another workflow
   // never paints one frame with the previous workflow's inputs.
   const [prevDefinition, setPrevDefinition] = useState(props.definition);
+  const [defaultBranch, setDefaultBranch] = useState(props.definition?.defaultBranch);
   if (prevDefinition !== props.definition) {
     setPrevDefinition(props.definition);
-    if (!props.definition) {
-      setRef("");
-      setValues({});
-      setMissing([]);
-    } else {
+    setMissing([]);
+    // Without a definition the chosen branch stays, so another one can be picked.
+    if (props.definition) {
       setRef(props.definition.ref);
+      setDefaultBranch(props.definition.defaultBranch);
       setValues(defaultInputValues(props.definition));
-      setMissing([]);
+    } else {
+      setValues({});
     }
   }
 
@@ -114,51 +116,63 @@ export function GitHubActionsDispatchPopover(props: {
       {!mobile ? (
         <div className="border-b border-[var(--hairline)] px-4 py-3">
           <p className="text-sm font-semibold text-foreground">{t`Run ${props.workflow.name}`}</p>
-          <p className="mt-1 text-xs text-muted">
-            <Trans>Use workflow from</Trans>
-          </p>
+          {defaultBranch !== undefined ? (
+            <p className="mt-1 text-xs text-muted">
+              <Trans>Use workflow from</Trans>
+            </p>
+          ) : null}
         </div>
       ) : null}
       <div
         className={`${mobile ? "min-h-0 flex-1" : "max-h-[min(520px,70vh)]"} space-y-4 overflow-y-auto px-4 py-4`}
       >
-        {mobile ? (
+        {mobile && defaultBranch !== undefined ? (
           <p className="text-xs text-muted">
             <Trans>Use workflow from</Trans>
           </p>
         ) : null}
-        {props.isDefinitionLoading || !props.definition ? (
+        {defaultBranch !== undefined ? (
+          <BranchSelector
+            projectId={props.projectId}
+            currentBranch={defaultBranch}
+            value={ref}
+            selectionOnly
+            hideWorktreeToggle
+            popoverPlacement="bottom"
+            className="w-full"
+            trigger={
+              <Button
+                fullWidth
+                variant="secondary"
+                className="justify-start px-3"
+                aria-label={t`Branch or tag`}
+              >
+                <GitBranch className="size-3.5 text-muted" />
+                <span className="min-w-0 flex-1 truncate text-left">{ref}</span>
+                <ChevronDown className="size-3.5 text-muted" />
+              </Button>
+            }
+            onSelect={({ branch }) => {
+              setRef(branch);
+              props.onRefChange(branch);
+            }}
+          />
+        ) : null}
+        {props.isDefinitionLoading ? (
           <div className="flex items-center gap-2 py-5 text-xs text-muted">
             <LoaderCircle className="size-4 animate-spin" />
             <Trans>Loading workflow inputs</Trans>
           </div>
+        ) : !props.definition ? (
+          <p role="alert" className="text-xs text-danger">
+            {props.definitionError ?? <Trans>Could not load the workflow inputs.</Trans>}
+          </p>
+        ) : !props.definition.dispatchable ? (
+          <p role="status" className="text-xs text-warning">
+            <Trans>This workflow cannot be started manually.</Trans>
+          </p>
         ) : (
           <>
-            <BranchSelector
-              projectId={props.projectId}
-              currentBranch={props.definition.defaultBranch}
-              value={ref}
-              selectionOnly
-              hideWorktreeToggle
-              popoverPlacement="bottom"
-              className="w-full"
-              trigger={
-                <Button
-                  fullWidth
-                  variant="secondary"
-                  className="justify-start px-3"
-                  aria-label={t`Branch or tag`}
-                >
-                  <GitBranch className="size-3.5 text-muted" />
-                  <span className="min-w-0 flex-1 truncate text-left">{ref}</span>
-                  <ChevronDown className="size-3.5 text-muted" />
-                </Button>
-              }
-              onSelect={({ branch }) => {
-                setRef(branch);
-                props.onRefChange(branch);
-              }}
-            />
             {props.definition.inputs.map((input) =>
               input.type === "boolean" ? (
                 <Checkbox
@@ -239,7 +253,7 @@ export function GitHubActionsDispatchPopover(props: {
         <Button
           variant="primary"
           isPending={props.isPending}
-          isDisabled={props.isDefinitionLoading || !props.definition}
+          isDisabled={props.isDefinitionLoading || !props.definition?.dispatchable}
           onPress={() => void runWorkflow()}
         >
           {({ isPending }) => (

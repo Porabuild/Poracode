@@ -4,6 +4,8 @@ import { z } from "zod";
 // package, client adaptation or layout invalidates the disposable artifact.
 // Artifact 3 omits additional macOS native simulator payloads (`capability-loader`,
 // `simax`, `simpb`) on other platforms alongside `bin`, `native`, and `simcam`.
+// Exception: lock-only dependency updates keep version 3. The layout is unchanged, and
+// app updates replace the only installed copy. Restage checkout copies by hand.
 export const DEVICE_HUB_ARTIFACT_VERSION = 3 as const;
 // Adapter 3 updates the maintained transport/view-only patch for @expo/hub-client 1.12.2
 // (async input-socket open, skipping exec-ws/appstate under custom transport, host status overlay).

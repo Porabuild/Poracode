@@ -12,13 +12,13 @@
     "lint": "bun lint ."
   },
   "dependencies": {
-    "@heroui/react": "3.2.7",
-    "@heroui/styles": "3.2.7",
+    "@heroui/react": "3.2.9",
+    "@heroui/styles": "3.2.9",
     "@upstash/redis": "^1.41.0",
     "@vercel/analytics": "^2.0.1",
     "@vercel/blob": "^2.9.0",
     "@vercel/speed-insights": "^2.1.0",
-    "lucide-react": "1.71.0",
+    "lucide-react": "1.94.0",
     "motion": "14.12.0",
     "next": "16.4.6",
     "react": "19.3.1",
@@ -28,8 +28,8 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.3.5",
-    "@types/node": "26.6.6",
-    "@types/react": "19.3.0",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@types/web-push": "3.6.4",
     "cross-env": "^10.1.0",

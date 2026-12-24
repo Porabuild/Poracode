@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { CircleCheck, GitFork, Loader2, Play, Plus, Square, Trash2 } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { useSortable } from "@dnd-kit/react/sortable";
@@ -34,7 +35,6 @@ import {
   openNewThreadInWorktree,
   openThread,
 } from "@/renderer/actions/threadActions";
-import { readBridge } from "@/renderer/bridge";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useIsWorktreeCollapsed, useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
@@ -45,6 +45,9 @@ import { gitMenuIcons } from "./gitMenuIcons";
 import type { WorktreeThreadGroup } from "./groupThreads";
 import { useWorktreeGitItems } from "./useWorktreeActions";
 import { getWorktreeGroupStatusTone, WorktreeGroupHeader } from "./WorktreeGroupHeader";
+import { ConfirmDialog } from "@/renderer/components/common";
+import { RemoveWorktreeSummary } from "@/renderer/components/common/RemoveWorktreeSummary";
+import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 
 export function SidebarWorktreeGroup(props: {
   group: WorktreeThreadGroup;
@@ -59,6 +62,7 @@ export function SidebarWorktreeGroup(props: {
   const { group, project, sortDisabled = false } = props;
   const { t } = useLingui();
   const compactLayout = useCompactLayout();
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const isGroupCollapsed = useIsWorktreeCollapsed(group.worktreePath);
   const toggleWorktreeCollapsed = useSidebarUiStore((s) => s.toggleWorktreeCollapsed);
   const worktreeGitItems = useWorktreeGitItems(project.id, group.worktreePath, gitMenuIcons);
@@ -189,8 +193,7 @@ export function SidebarWorktreeGroup(props: {
             });
           if (key === "git-review") openWorktreeGit();
           if (key === "github-actions") useAppStore.getState().openGitHubActions(project.id);
-          if (key === "delete-worktree")
-            deleteWorktreeGroup(project.id, group.worktreePath, groupThreadIds);
+          if (key === "delete-worktree") setConfirmingDelete(true);
           if (key === "mark-all-done") {
             for (const thread of group.threads) {
               markThreadDone(thread.id);
@@ -204,7 +207,7 @@ export function SidebarWorktreeGroup(props: {
           if (key === "git-merge-and-remove") gitMergeAndRemove(project.id, group.worktreePath);
           if (key === "open-pr") {
             const pr = useGitStore.getState().prData[group.worktreePath];
-            if (pr?.url) void readBridge().openExternal(pr.url);
+            if (pr?.url) openExternalWithFeedback(pr.url);
           }
           if (key === "create-pr") openWorktreeGit();
           if (key.startsWith("action:")) {
@@ -229,9 +232,7 @@ export function SidebarWorktreeGroup(props: {
           onOpenFiles={openWorktreeFiles}
           onOpenGitReview={openWorktreeGit}
           onOpenTerminal={() => openWorktreeTerminal(project.id, group.worktreePath)}
-          onDeleteWorktree={() =>
-            deleteWorktreeGroup(project.id, group.worktreePath, groupThreadIds)
-          }
+          onDeleteWorktree={() => setConfirmingDelete(true)}
           isDragging={isDragging}
           isDraggingAnything={!!source}
           isDone={isDone}
@@ -240,6 +241,25 @@ export function SidebarWorktreeGroup(props: {
           {...(props.projectTag !== undefined ? { projectTag: props.projectTag } : {})}
         />
       </ResponsiveContextMenu>
+      <ConfirmDialog
+        isOpen={confirmingDelete}
+        title={t`Remove worktree?`}
+        body={
+          <RemoveWorktreeSummary
+            branchName={
+              resolveWorktreeBranch(project.id, group.worktreePath, group.worktreeBranch) ??
+              group.worktreeBranch
+            }
+            threadCount={groupThreadIds.length}
+          />
+        }
+        confirmLabel={t`Remove`}
+        onClose={() => setConfirmingDelete(false)}
+        onConfirm={() => {
+          setConfirmingDelete(false);
+          deleteWorktreeGroup(project.id, group.worktreePath, groupThreadIds);
+        }}
+      />
     </div>
   );
 }

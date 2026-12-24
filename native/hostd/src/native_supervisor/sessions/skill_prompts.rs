@@ -54,6 +54,11 @@ impl ThreadSessionService {
         terminal: bool,
         segments: Option<Value>,
     ) -> Option<Value> {
+        // Finding a provider's own plugins can run its CLI, so a launch that
+        // will be refused keeps its segments as they are.
+        if self.inner.backend.launch_guard().refuses() {
+            return segments;
+        }
         match (self.inner.plugins.get(), segments) {
             (Some(plugins), Some(segments)) => {
                 let overrides = self.inner.plugin_overrides(thread_id, config);

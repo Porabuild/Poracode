@@ -131,6 +131,12 @@ describe("user-attachment image read suppression", () => {
         ).toBe("/Users/me/.poracode/attachments/draft-1/Image 1.png");
       });
 
+      it("ignores the display revision but keeps an encoded question mark", () => {
+        expect(normalizeAttachmentImagePath("poracode-local://local/w/a%3Fb.png?rev=item-1")).toBe(
+          "/w/a?b.png",
+        );
+      });
+
       it('"C:\\\\Users\\\\Me\\\\.poracode\\\\attachments\\\\a.png"', () => {
         expect(normalizeAttachmentImagePath("C:\\Users\\Me\\.poracode\\attachments\\a.png")).toBe(
           "c:/users/me/.poracode/attachments/a.png",

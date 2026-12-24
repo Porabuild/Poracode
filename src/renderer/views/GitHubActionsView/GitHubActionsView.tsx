@@ -40,6 +40,7 @@ export function GitHubActionsView(props: {
     accounts,
     activeProjects,
     definition,
+    definitionError,
     deleteRun,
     dispatching,
     loadError,
@@ -66,6 +67,7 @@ export function GitHubActionsView(props: {
     refreshRuns,
     rerunWorkflow,
     selectDefinitionRef,
+    resetDefinitionRef,
     selectRun,
     selectWorkflow,
     setDeleteRun,
@@ -126,15 +128,17 @@ export function GitHubActionsView(props: {
     setCompactPage(props.runId ? "run" : "workflows");
   }
 
-  // Close the popover when it no longer targets the selected workflow, or the
-  // workflow turns out not to be manually dispatchable. Applied during render
-  // so the popover never paints a frame for the wrong workflow.
-  if (dispatchWorkflowId !== null) {
-    if (dispatchWorkflowId !== selectedWorkflowId) {
-      setDispatchWorkflowId(null);
-    } else if (!loadingDefinition && selectedDefinition && !selectedDefinition.dispatchable) {
-      setDispatchWorkflowId(null);
-    }
+  // Close the popover when it no longer targets the selected workflow. Applied during
+  // render so it never paints a frame for the wrong workflow. A workflow that cannot be
+  // started manually keeps it open: the popover says so, and another branch may differ.
+  if (dispatchWorkflowId !== null && dispatchWorkflowId !== selectedWorkflowId) {
+    setDispatchWorkflowId(null);
+  }
+
+  function setDispatchOpen(isOpen: boolean) {
+    setDispatchWorkflowId(isOpen ? selectedWorkflowId : null);
+    // Do not leave the page on a branch that cannot run the workflow.
+    if (!isOpen && !selectedDefinition?.dispatchable) resetDefinitionRef();
   }
 
   function selectWorkflowPage(workflowId: number) {
@@ -175,10 +179,6 @@ export function GitHubActionsView(props: {
   }
 
   function requestWorkflowDispatch(workflowId: number) {
-    if (workflowId === selectedWorkflowId && !loadingDefinition && selectedDefinition) {
-      if (selectedDefinition.dispatchable) setDispatchWorkflowId(workflowId);
-      return;
-    }
     setDispatchWorkflowId(workflowId);
     if (workflowId !== selectedWorkflowId) selectWorkflow(workflowId);
   }
@@ -254,17 +254,17 @@ export function GitHubActionsView(props: {
             </div>
             {!compactLayout &&
             selectedProject &&
-            (selectedDefinition?.dispatchable || dispatchOpen) ? (
+            (selectedDefinition?.dispatchable || dispatchOpen || definitionError) ? (
               <GitHubActionsDispatchPopover
+                key={selectedWorkflow.id}
+                definitionError={definitionError}
                 workflow={selectedWorkflow}
                 definition={selectedDefinition}
                 projectId={selectedProject.id}
                 isOpen={dispatchOpen}
-                isDefinitionLoading={
-                  !selectedDefinition || (loadingDefinition && !selectedDefinition.dispatchable)
-                }
+                isDefinitionLoading={loadingDefinition && !selectedDefinition?.dispatchable}
                 isPending={dispatching}
-                onOpenChange={(isOpen) => setDispatchWorkflowId(isOpen ? selectedWorkflowId : null)}
+                onOpenChange={setDispatchOpen}
                 onRefChange={selectDefinitionRef}
                 onRun={dispatchWorkflow}
               />
@@ -335,15 +335,15 @@ export function GitHubActionsView(props: {
                   className={`size-4 ${loadingRuns && runs.length > 0 ? "animate-spin" : ""}`}
                 />
               </MobileCircleButton>
-              {selectedDefinition?.dispatchable || dispatchOpen ? (
+              {selectedDefinition?.dispatchable || dispatchOpen || definitionError ? (
                 <GitHubActionsDispatchPopover
+                  key={selectedWorkflow.id}
+                  definitionError={definitionError}
                   workflow={selectedWorkflow}
                   definition={selectedDefinition}
                   projectId={selectedProject.id}
                   isOpen={dispatchOpen}
-                  isDefinitionLoading={
-                    !selectedDefinition || (loadingDefinition && !selectedDefinition.dispatchable)
-                  }
+                  isDefinitionLoading={loadingDefinition && !selectedDefinition?.dispatchable}
                   isPending={dispatching}
                   trigger={
                     <MobileCircleButton
@@ -354,9 +354,7 @@ export function GitHubActionsView(props: {
                       <Play className="size-4" />
                     </MobileCircleButton>
                   }
-                  onOpenChange={(isOpen) =>
-                    setDispatchWorkflowId(isOpen ? selectedWorkflowId : null)
-                  }
+                  onOpenChange={setDispatchOpen}
                   onRefChange={selectDefinitionRef}
                   onRun={dispatchWorkflow}
                 />
@@ -433,16 +431,16 @@ export function GitHubActionsView(props: {
             />
             {dispatchOpen && selectedProject && selectedWorkflow ? (
               <GitHubActionsDispatchPopover
+                key={selectedWorkflow.id}
+                definitionError={definitionError}
                 workflow={selectedWorkflow}
                 definition={selectedDefinition}
                 projectId={selectedProject.id}
                 isOpen
-                isDefinitionLoading={
-                  !selectedDefinition || (loadingDefinition && !selectedDefinition.dispatchable)
-                }
+                isDefinitionLoading={loadingDefinition && !selectedDefinition?.dispatchable}
                 isPending={dispatching}
                 trigger={null}
-                onOpenChange={(isOpen) => setDispatchWorkflowId(isOpen ? selectedWorkflowId : null)}
+                onOpenChange={setDispatchOpen}
                 onRefChange={selectDefinitionRef}
                 onRun={dispatchWorkflow}
               />

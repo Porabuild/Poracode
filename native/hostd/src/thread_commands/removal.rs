@@ -1,7 +1,6 @@
 //! Archiving and deleting threads together with the worktrees they own.
 
 use super::*;
-use crate::removals::Claim;
 
 const REMOVAL_ATTEMPTS: usize = 3;
 /// How long a removal waits for the source host to name a branch's pull request.
@@ -22,11 +21,13 @@ struct Worktree {
 impl ThreadCommands<'_> {
     pub fn delete(&self, thread_id: &str) -> Outcome<()> {
         experiment_guard::refuse_candidates(self.db, [thread_id])?;
-        let _removing = self.claim_removal(&[thread_id.to_owned()])?;
-        self.delete_row(thread_id)?;
-        self.publish_deleted(&[thread_id.to_owned()]);
-        self.close_thread(thread_id);
-        Ok(())
+        let ids = [thread_id.to_owned()];
+        self.while_removing(&ids, || {
+            self.delete_row(thread_id)?;
+            self.publish_deleted(&ids);
+            self.close_thread(thread_id);
+            Ok(())
+        })
     }
 
     pub fn remove_threads(&self, request: &RemoveThreads<'_>) -> Outcome<()> {
@@ -58,19 +59,35 @@ impl ThreadCommands<'_> {
             return Ok(());
         }
 
-        let _removing = self.claim_removal(ids)?;
+        self.while_removing(ids, || self.delete_threads(ids, &wanted, request.worktrees))
+    }
+
+    fn delete_threads(
+        &self,
+        ids: &[String],
+        wanted: &HashSet<&str>,
+        worktrees: bool,
+    ) -> Outcome<()> {
         self.refuse_running_revert(ids)?;
+        let owned = if worktrees {
+            self.owned_worktrees(wanted)?
+        } else {
+            Vec::new()
+        };
+        if !owned.is_empty() {
+            // Removing files can take minutes. Clients hide the threads now.
+            self.publish_changed(ids);
+        }
+        let mut closing = Vec::new();
         let mut kept: HashSet<String> = HashSet::new();
         let mut deleted: Vec<String> = Vec::new();
         let mut failure = None;
-        if request.worktrees {
-            for (project_id, path, linked) in self.owned_worktrees(&wanted)? {
-                match self.remove_worktree_group(&project_id, &path, &linked) {
-                    Ok(()) => deleted.extend(linked),
-                    Err(error) => {
-                        failure.get_or_insert(error);
-                        kept.extend(linked);
-                    }
+        for (project_id, path, linked) in owned {
+            match self.remove_worktree_group(&project_id, &path, &linked) {
+                Ok(()) => deleted.extend(linked),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    kept.extend(linked);
                 }
             }
         }
@@ -82,11 +99,14 @@ impl ThreadCommands<'_> {
                 failure.get_or_insert(error);
                 continue;
             }
-            self.close_thread(id);
+            closing.push(id);
             deleted.push(id.clone());
         }
         if !deleted.is_empty() {
             self.publish_deleted(&deleted);
+        }
+        for id in closing {
+            self.close_thread(id);
         }
         failure.map_or(Ok(()), Err)
     }
@@ -100,28 +120,41 @@ impl ThreadCommands<'_> {
         thread_ids: &[String],
     ) -> Outcome<()> {
         experiment_guard::refuse_candidates(self.db, thread_ids.iter().map(String::as_str))?;
-        // Held until the rows are gone, so a stopped thread cannot start again.
-        let _removing = self.claim_removal(thread_ids)?;
-        self.project(&json!(project_id))?;
-        self.require_linked_threads(project_id, &[path.to_owned()], thread_ids)?;
-        self.refuse_running_revert(thread_ids)?;
-        self.remove_worktree_group(project_id, path, thread_ids)?;
-        self.publish_deleted(thread_ids);
-        Ok(())
+        self.while_removing(thread_ids, || {
+            self.project(&json!(project_id))?;
+            self.require_linked_threads(project_id, &[path.to_owned()], thread_ids)?;
+            self.refuse_running_revert(thread_ids)?;
+            // Removing files can take minutes. Clients hide the threads now.
+            self.publish_changed(thread_ids);
+            self.remove_worktree_group(project_id, path, thread_ids)?;
+            self.publish_deleted(thread_ids);
+            Ok(())
+        })
     }
 
-    /// Refuses a second removal while one of these threads is being removed.
-    fn claim_removal(&self, thread_ids: &[String]) -> Outcome<Claim<'_>> {
-        self.db
-            .removals()
-            .remove_threads(thread_ids)
-            .ok_or_else(|| {
-                CommandError::new(
-                    409,
-                    "thread_removal_in_progress",
-                    "Thread removal is in progress.",
-                )
-            })
+    /// Runs a removal while holding the claim on its threads, so a stopped
+    /// thread cannot start again and a second removal is refused. Clients read
+    /// the claimed threads as archived. When the removal fails, the claim ends
+    /// before the event, so they then read the restored rows.
+    fn while_removing(
+        &self,
+        thread_ids: &[String],
+        remove: impl FnOnce() -> Outcome<()>,
+    ) -> Outcome<()> {
+        let removals = self.db.removals();
+        let removing = removals.remove_threads(thread_ids).ok_or_else(|| {
+            CommandError::new(
+                409,
+                "thread_removal_in_progress",
+                "Thread removal is in progress.",
+            )
+        })?;
+        let result = remove();
+        drop(removing);
+        if result.is_err() {
+            self.publish_changed(thread_ids);
+        }
+        result
     }
 
     /// The caller holds the removal claim on `thread_ids`.
@@ -432,10 +465,6 @@ impl ThreadCommands<'_> {
     }
 
     fn publish_deleted(&self, thread_ids: &[String]) {
-        self.events.publish(json!({
-            "type": "remote-threads-changed",
-            "threadIds": thread_ids,
-            "deleted": true,
-        }));
+        publish_threads_changed(self.events, thread_ids, true);
     }
 }

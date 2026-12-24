@@ -73,7 +73,7 @@ static GITHUB_FAILURES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
             "The current GitHub account can't access {}, or it doesn't exist.",
         ),
         (
-            r"(?i)\bAPI rate limit (?:already )?exceeded\b|\bexceeded a secondary rate limit\b",
+            r"(?i)\bAPI rate limit (?:already )?exceeded for \b|\bexceeded a secondary rate limit\b",
             "GitHub's rate limit was reached. Try again later.",
         ),
         (

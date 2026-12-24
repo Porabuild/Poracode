@@ -934,6 +934,7 @@ fn concurrent_starts_are_sent_in_operation_sequence_order() {
         admission_order: Mutex::new(()),
         pipe_custody: AtomicBool::new(false),
         merges_stderr: AtomicBool::new(false),
+        tails_stderr: AtomicBool::new(false),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(None),
@@ -1056,6 +1057,7 @@ pub(super) fn managed_test_connection()
         admission_order: Mutex::new(()),
         pipe_custody: AtomicBool::new(false),
         merges_stderr: AtomicBool::new(false),
+        tails_stderr: AtomicBool::new(false),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(None),
@@ -1262,6 +1264,7 @@ pub(super) fn managed_test_execution(
         retired: AtomicBool::new(false),
         close_requested: AtomicBool::new(false),
         retired_cv: (Mutex::new(None), Condvar::new()),
+        stderr: None,
     })
 }
 
@@ -1662,6 +1665,7 @@ fn clean_shutdown_unblocks_promptly_when_io_loop_exits_while_stopping() {
         admission_order: Mutex::new(()),
         pipe_custody: AtomicBool::new(false),
         merges_stderr: AtomicBool::new(false),
+        tails_stderr: AtomicBool::new(false),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(None),
@@ -1733,6 +1737,7 @@ fn execd_retirement_error_unblocks_close_immediately_as_unconfirmed() {
         admission_order: Mutex::new(()),
         pipe_custody: AtomicBool::new(false),
         merges_stderr: AtomicBool::new(false),
+        tails_stderr: AtomicBool::new(false),
         retired_acks: Mutex::new(HashMap::new()),
         failed_launches: Mutex::new(HashMap::new()),
         lost: Mutex::new(Vec::new()),
@@ -1770,6 +1775,7 @@ fn execd_retirement_error_unblocks_close_immediately_as_unconfirmed() {
         retired: AtomicBool::new(false),
         close_requested: AtomicBool::new(false),
         retired_cv: (Mutex::new(None), Condvar::new()),
+        stderr: None,
     });
     lock_unpoisoned(&conn.executions).insert(
         gen_id.to_ascii_lowercase(),
@@ -1822,10 +1828,96 @@ fn execd_retirement_error_unblocks_close_immediately_as_unconfirmed() {
 fn only_an_executor_that_merges_stderr_is_asked_to() {
     let mut params = ExecdStartParams::new("scope", "test", ".");
     params.mode = StartMode::Pipe;
-    assert_eq!(start_mode_name(&params, true), "pipe");
+    assert_eq!(start_mode_name(&params, true, true), "pipe");
     params.merge_stderr = true;
-    assert_eq!(start_mode_name(&params, false), "pipe");
-    assert_eq!(start_mode_name(&params, true), "pipe-merged");
+    assert_eq!(start_mode_name(&params, false, true), "pipe");
+    assert_eq!(start_mode_name(&params, true, true), "pipe-merged");
     params.mode = StartMode::Pty;
-    assert_eq!(start_mode_name(&params, true), "pty");
+    assert_eq!(start_mode_name(&params, true, true), "pty");
+}
+
+#[test]
+fn only_an_executor_that_keeps_stderr_is_asked_to() {
+    let mut params = ExecdStartParams::new("scope", "test", ".");
+    params.mode = StartMode::Pipe;
+    params.tail_stderr = true;
+    assert_eq!(start_mode_name(&params, true, false), "pipe");
+    assert_eq!(start_mode_name(&params, true, true), "pipe-tail");
+    // Joined output already carries it.
+    params.merge_stderr = true;
+    assert_eq!(start_mode_name(&params, true, true), "pipe-merged");
+    assert_eq!(start_mode_name(&params, false, true), "pipe");
+    params.merge_stderr = false;
+    params.mode = StartMode::Pty;
+    assert_eq!(start_mode_name(&params, true, true), "pty");
+}
+
+fn keeping_stderr(conn: &Arc<ExecdConnection>) -> ExecdExecutionHandle {
+    let mut execution = managed_test_execution(conn, 1);
+    Arc::get_mut(&mut execution)
+        .expect("unshared execution")
+        .stderr = Some(Default::default());
+    ExecdExecutionHandle {
+        backend: ExecutionBackend::Execd(execution),
+    }
+}
+
+fn managed(handle: &ExecdExecutionHandle) -> &ExecdManagedExecution {
+    match &handle.backend {
+        ExecutionBackend::Execd(execution) => Some(execution),
+        ExecutionBackend::Direct(_) => None,
+    }
+    .expect("managed execution")
+}
+
+fn sent(rx: &mut tokio::sync::mpsc::Receiver<IoCommand>) -> Value {
+    let command = rx.blocking_recv().expect("request");
+    serde_json::from_slice(&command.bytes).expect("request frame")
+}
+
+#[test]
+fn a_take_answers_only_its_own_request_and_a_clear_waits_for_none() {
+    let (conn, mut rx) = managed_test_connection();
+    let handle = keeping_stderr(&conn);
+    handle.clear_stderr_tail();
+    let cleared = sent(&mut rx);
+    assert_eq!(cleared["type"], "stderr-take");
+    std::thread::scope(|scope| {
+        let taken = scope.spawn(|| handle.take_stderr_tail());
+        let request = sent(&mut rx);
+        assert_ne!(request["takeId"], cleared["takeId"]);
+        let replies = managed(&handle).stderr.as_ref().expect("kept stderr");
+        // The clear's reply arrives first and is dropped.
+        replies.deliver(&json!({"takeId": cleared["takeId"], "data": STANDARD.encode("earlier")}));
+        replies.deliver(&json!({"takeId": request["takeId"], "data": STANDARD.encode("later")}));
+        assert_eq!(taken.join().expect("take").as_deref(), Some("later"));
+    });
+}
+
+#[test]
+fn a_take_that_cannot_be_answered_does_not_hang() {
+    let (conn, mut rx) = managed_test_connection();
+    let handle = keeping_stderr(&conn);
+    let started = Instant::now();
+    // No reply at all.
+    assert_eq!(handle.take_stderr_tail(), None);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let _ = rx.try_recv();
+    // The execution is lost while the take waits.
+    std::thread::scope(|scope| {
+        let taken = scope.spawn(|| handle.take_stderr_tail());
+        sent(&mut rx);
+        managed(&handle).mark_retirement_unconfirmed();
+        assert_eq!(taken.join().expect("take"), None);
+    });
+    // A launch that did not ask sends nothing: an executor without the
+    // capability never sees the request.
+    drop(rx);
+    let (conn, mut rx) = managed_test_connection();
+    let handle = ExecdExecutionHandle {
+        backend: ExecutionBackend::Execd(managed_test_execution(&conn, 1)),
+    };
+    handle.clear_stderr_tail();
+    assert_eq!(handle.take_stderr_tail(), None);
+    assert!(rx.try_recv().is_err());
 }

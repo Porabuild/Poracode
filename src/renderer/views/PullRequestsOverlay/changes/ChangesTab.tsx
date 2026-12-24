@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
-import { usePrViewerDidAuthor } from "@/renderer/state/gitSelectors";
+import { usePrState, usePrViewerDidAuthor } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { reviewCacheMatchesSource } from "@/renderer/utils/forgeReviews";
 import type { PrCommitSummary, PrFile, PrReviewThread } from "@/shared/contracts";
@@ -28,6 +28,7 @@ import { useReviewDrafts, type ReviewDraftComment } from "./prReviewDraftStore";
 import { useCommitDiff } from "./useCommitDiff";
 import { useDiffNavigation } from "./useDiffNavigation";
 import { useElementWidth } from "./useElementWidth";
+import { isPrActive } from "@/renderer/utils/prStatus";
 
 const NO_COMMITS: readonly PrCommitSummary[] = [];
 const NO_PATCHES = new Map<string, string>();
@@ -46,6 +47,7 @@ export function ChangesTab() {
   const compact = useCompactLayout();
   const theme = useDiffTheme();
   const viewerDidAuthor = usePrViewerDidAuthor(scope.prKey);
+  const prState = usePrState(scope.prKey);
 
   const detailsSource = useGitStore((s) => s.prDetails[scope.cacheKey]?.source);
   const commits = useGitStore((s) => s.prDetails[scope.cacheKey]?.commits) ?? NO_COMMITS;
@@ -127,6 +129,7 @@ export function ChangesTab() {
     commit === null &&
     !scope.readOnly &&
     scope.headSha !== undefined &&
+    (prState == null || isPrActive(prState)) &&
     viewerDidAuthor !== true;
   const commentsOffReason =
     draftsAvailable && commit !== null

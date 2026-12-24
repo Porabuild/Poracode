@@ -6,7 +6,7 @@ or attachment behaves unexpectedly, or when recording isolated-build evidence.
 Contents: [Isolated runtime](#isolated-runtime) ·
 [Detached launches](#detached-launches) · [Teardown](#teardown) ·
 [Session reuse and selection](#session-reuse-and-selection) ·
-[Session records](#session-records) · [Usage collection](#usage-collection) ·
+[Session records](#session-records) · [Starting agents](#starting-agents) · [Usage collection](#usage-collection) ·
 [Native-bridge mock gates](#native-bridge-mock-gates) ·
 [PowerShell](#powershell)
 
@@ -99,6 +99,20 @@ session's retained files:
 ```sh
 node .agents/skills/interactive-testing/scripts/poracode-cdp.mjs verify-runtime --session "<session.json>"
 ```
+
+## Starting agents
+
+`bun run dev`, the development web server, and managed `--launch-only` sessions set
+`PORACODE_DEV_AGENT_STATUS_SEED` to the newest `agent-status-cache.json` of the
+installed stable or nightly app. The host lists those native built-in agents at
+once when its own data root has no complete inventory. It only reads the file,
+and skips rows its status cache version rejects. Real mode then runs discovery
+and saves its own result. Mock mode never probes, so it keeps the listed agents.
+The scenario suite always starts without agents and ignores this variable.
+
+Set the variable to an empty string to start without agents, for example to test
+first-launch discovery. Set it to a path to use another inventory. Packaged apps
+ignore it.
 
 ## Usage collection
 

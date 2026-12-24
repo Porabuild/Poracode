@@ -47,8 +47,8 @@ describe("image lightbox pager track", () => {
     expect(slide).toMatch(/inset:\s*0;/);
   });
 
-  it("gives the disabled prev and next buttons the zoom buttons' disabled look", () => {
-    const zoomDisabled = rule(".poracode-image-lightbox__zoom-button:disabled");
+  it("gives the disabled prev and next buttons the bar buttons' disabled look", () => {
+    const zoomDisabled = rule(".poracode-image-lightbox__bar-button:disabled");
     const navDisabled = rule(".poracode-image-lightbox__nav:disabled");
     expect(navDisabled).toBe(zoomDisabled);
     expect(styles).toMatch(/\.poracode-image-lightbox__nav:hover:not\(:disabled\)\s*\{/);

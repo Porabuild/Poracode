@@ -63,7 +63,7 @@ const ENV_KEYS: &[&str] = &[
     "CAFE_AUTH_FILE",
 ];
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::native_supervisor) enum Place {
     Host(PathBuf),
     Wsl { distro: String, cwd: String },

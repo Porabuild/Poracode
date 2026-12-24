@@ -5,6 +5,7 @@ import type { GhPollPullRequestsResult, Project } from "@/shared/contracts";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { useGitStore, resetGitStoreCache } from "@/renderer/state/gitStore";
 import { pollBranchPr, pollPullRequests } from "@/renderer/state/githubPolling";
+import { buildBranchNamePrKey, isPrLookupBlocked } from "@/renderer/state/gitSelectors";
 import { GithubPollingNotice } from "./GithubPollingNotice";
 import { useAppStore } from "@/renderer/state/appStore";
 import { RemoteClientError } from "@/shared/remote/clientErrors";
@@ -97,5 +98,31 @@ describe("GitHub polling feedback", () => {
     poll.mockResolvedValue({ status: "ready", prs: {}, pullRequests: [] });
     await expect(pollBranchPr(input, project.id)).resolves.toBeNull();
     expect(useGitStore.getState().githubPollingProblems.project).toBeNull();
+  });
+
+  it("stores the pull request a recovered lookup found before Create PR may return", async () => {
+    const pr = {
+      number: 7,
+      state: "open" as const,
+      title: "Found",
+      url: "https://github.test/pull/7",
+      baseBranch: "main",
+      isDraft: false,
+    };
+    const worktree = { path: "C:\\wt", branch: "topic", isMain: false };
+    useGitStore.setState({ worktrees: { [project.id]: [worktree as never] } });
+    useGitStore.getState().setPrLookupError(buildBranchNamePrKey(project.id, "topic"), "No access");
+    const offered: boolean[] = [];
+    const stop = useGitStore.subscribe((state) =>
+      offered.push(!isPrLookupBlocked(state, project.id, "topic") && !state.prData["C:\\wt"]),
+    );
+    poll.mockResolvedValue({ status: "ready", prs: { topic: pr as never }, pullRequests: [] });
+    render(<GithubPollingNotice project={project} branch="topic" onRecovered={() => {}} />);
+    expect(screen.getByTestId("pr-lookup-error")).toHaveTextContent("No access");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByTestId("pr-lookup-error")).toBeNull());
+    stop();
+    expect(useGitStore.getState().prData["C:\\wt"]?.number).toBe(7);
+    expect(offered).not.toContain(true);
   });
 });

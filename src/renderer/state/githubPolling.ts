@@ -8,7 +8,7 @@ import { friendlyError } from "@/shared/messages";
 import { RemoteClientError } from "@/shared/remote/clientErrors";
 import { readBridge } from "@/renderer/bridge";
 import { useAppStore } from "./appStore";
-import { buildBranchNamePrKey } from "./gitSelectors";
+import { buildBranchNamePrKey, buildBranchPrKey, selectPrLookupError } from "./gitSelectors";
 import { useGitStore } from "./gitStore";
 
 async function requestPoll(payload: GhPollPullRequestsPayload): Promise<GhPollPullRequestsResult> {
@@ -37,6 +37,15 @@ async function requestPoll(payload: GhPollPullRequestsPayload): Promise<GhPollPu
       return { status: "ready", prs, pullRequests: [] };
     }
   }
+}
+
+/** Once a failed lookup recovers, its PR is stored first: a gap would offer Create PR. */
+function showFoundPr(projectId: string, branch: string, pr: PrData) {
+  const git = useGitStore.getState();
+  if (!selectPrLookupError(git, projectId, branch)) return;
+  if (git.statuses[projectId]?.branch === branch) git.setPrData(buildBranchPrKey(projectId), pr);
+  for (const worktree of git.worktrees[projectId] ?? [])
+    if (worktree.branch === branch) git.setPrData(worktree.path, pr);
 }
 
 export async function pollPullRequests(input: GhPollPullRequestsPayload, projectId?: string) {
@@ -73,8 +82,11 @@ export async function pollPullRequests(input: GhPollPullRequestsPayload, project
       .getState()
       .setGithubPollingProblem(id, result.status === "blocked" ? result.problem : null);
   if (result.status === "ready")
-    for (const branch of payload.branch ? [payload.branch] : Object.keys(result.prs))
+    for (const branch of payload.branch ? [payload.branch] : Object.keys(result.prs)) {
+      const pr = result.prs[branch];
+      if (pr) for (const id of ids) showFoundPr(id, branch, pr);
       setLookupError(branch, null);
+    }
   return result;
 }
 

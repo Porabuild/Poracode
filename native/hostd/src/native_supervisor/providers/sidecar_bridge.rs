@@ -661,12 +661,21 @@ pub(super) fn open_sidecar_session(
         &config.extra["config"]["executionEnvironment"],
         &config.cwd,
     )?;
-    if wsl_location.is_some()
-        && (!cfg!(windows)
-            || !matches!(provider_id, "claude" | "cursor")
-            || config.sidecar_profile_env.is_some())
-    {
-        return Err("This sidecar configuration is not supported in WSL.".into());
+    let mut profile_env = config.sidecar_profile_env.as_ref();
+    let mut agent_settings = Some(config.extra["agentSettings"].clone()).filter(Value::is_object);
+    if wsl_location.is_some() {
+        const UNSUPPORTED: &str = "This sidecar configuration is not supported in WSL.";
+        if !cfg!(windows) || !matches!(provider_id, "claude" | "cursor") {
+            return Err(UNSUPPORTED.into());
+        }
+        // A saved key travels over the sidecar's pipe, never on a command line.
+        if let Some(env) = profile_env.take() {
+            agent_settings = Some(
+                super::sidecar_account(provider_id)
+                    .and_then(|account| account.key_as_settings(env, agent_settings.as_ref()))
+                    .ok_or(UNSUPPORTED)?,
+            );
+        }
     }
     let mut wsl_mcp = WslSidecarMcp {
         distro: wsl_location
@@ -696,10 +705,10 @@ pub(super) fn open_sidecar_session(
         config.model.as_deref(),
         config.resume_session_id.as_deref(),
         &mcp_servers,
-        config.sidecar_profile_env.as_ref(),
+        profile_env,
         config.extra["config"]["contextSize"].as_str(),
         wsl_location.as_ref(),
-        Some(&config.extra["agentSettings"]).filter(|settings| settings.is_object()),
+        agent_settings.as_ref(),
         bridge.clone(),
     )?;
 

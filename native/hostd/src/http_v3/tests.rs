@@ -1270,8 +1270,10 @@ fn worded_refusals_and_conflicts_keep_their_message() {
 #[test]
 fn github_failures_reach_the_client_as_a_reason_without_other_detail() {
     let shown = |detail: &str| {
-        let response =
-            public_errors::withhold_internal_detail("test", map_supervisor_reply_error(detail));
+        let response = public_errors::withhold_internal_detail(
+            "test",
+            map_supervisor_reply_error("ghPollPullRequests", detail),
+        );
         assert_eq!(response.status, 502, "{detail}");
         response.error_message().expect("message")
     };
@@ -1301,6 +1303,12 @@ fn github_failures_reach_the_client_as_a_reason_without_other_detail() {
             reason
         );
     }
+    // Another subsystem's failure is not GitHub's.
+    let other = map_supervisor_reply_error("sendThreadInput", "API rate limit exceeded for org 1");
+    assert_eq!(
+        public_errors::withhold_internal_detail("test", other).error_message(),
+        Some("The supervisor request failed.".to_owned())
+    );
     // Anything else a tool said is still withheld.
     assert_eq!(
         shown("fatal: not a git repository: /Users/someone/private"),
@@ -1392,7 +1400,7 @@ fn served_images_are_sandboxed_and_host_paths_are_revalidated() {
 
     let first = get(None);
     assert_eq!(first.status, 200);
-    assert_eq!(first.cache_control.as_deref(), Some("private, max-age=300"));
+    assert_eq!(first.cache_control.as_deref(), Some("private, no-cache"));
     assert_eq!(
         header(&first, "content-security-policy").unwrap(),
         "sandbox"

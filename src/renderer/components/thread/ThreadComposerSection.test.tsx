@@ -17,6 +17,7 @@ import {
   cleanup,
   createEvent,
   fireEvent,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -60,6 +61,7 @@ import {
   recordThreadHistoryNoticeRead,
 } from "@/renderer/state/remote/historyNoticeStore";
 import type { SaveClipboardImage } from "../composer/useAttachments";
+import { useCurrentComposerImageTarget } from "../composer/composerImageTargets";
 import type { ComposerControl } from "./ThreadComposer";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { ThreadComposerSection } from "./ThreadComposerSection";
@@ -2587,6 +2589,30 @@ describe("ThreadComposerSection", () => {
       expect(input).toHaveTextContent("next prompt note");
     });
     expect(useComposerInputInbox.getState().itemsByComposer[guiThread.id]).toBeUndefined();
+  });
+
+  it("takes an image edited in the lightbox, but not while a submit is in flight", async () => {
+    let finishSubmit!: () => void;
+    const onSubmitInput = vi.fn<(prompt: string, segments?: unknown) => Promise<void>>(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSubmit = resolve;
+        }),
+    );
+    renderComposer({ onSubmitInput });
+    const target = renderHook(() => useCurrentComposerImageTarget(guiThread.id)).result;
+    const file = new File([new Uint8Array([1])], "mockup-edited.png", { type: "image/png" });
+    act(() => target.current?.(file));
+    expect(await screen.findByRole("button", { name: "Remove Image 1.png" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByText("send")).toHaveAttribute("data-submit-disabled", "false"),
+    );
+
+    fireEvent.click(screen.getByText("send"));
+    await waitFor(() => expect(onSubmitInput).toHaveBeenCalled());
+    expect(target.current).toBeUndefined();
+    await act(async () => finishSubmit());
+    await waitFor(() => expect(target.current).toBeDefined());
   });
 
   it("switches drafts without remounting the primary GUI composer shell", async () => {

@@ -2,8 +2,10 @@ import { useState } from "react";
 import { Button, Input, Label, Modal, SearchField } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Project, PullRequestSummary, ThreadPullRequestLink } from "@/shared/contracts";
+import { PixelLoader } from "@/renderer/components/common";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
+import type { LinkablePullRequests } from "@/renderer/hooks/useLinkablePullRequests";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { threadPrLinkFromSummary } from "@/renderer/actions/threadPrActions";
 
@@ -12,7 +14,7 @@ export interface LinkPrModalProps {
   onOpenChange: (open: boolean) => void;
   project: Project;
   repository?: string | undefined;
-  availablePullRequests: readonly PullRequestSummary[];
+  linkable: LinkablePullRequests;
   linkedNumbers: ReadonlySet<number>;
   onLink: (link: ThreadPullRequestLink) => Promise<void>;
 }
@@ -44,10 +46,11 @@ export function LinkPrModal({
   onOpenChange,
   project,
   repository,
-  availablePullRequests,
+  linkable,
   linkedNumbers,
   onLink,
 }: LinkPrModalProps) {
+  const availablePullRequests = linkable.pullRequests;
   const { t } = useLingui();
   const [query, setQuery] = useState("");
   const [manualValue, setManualValue] = useState("");
@@ -157,6 +160,16 @@ export function LinkPrModal({
             </Modal.Heading>
           </Modal.Header>
           <Modal.Body className="flex flex-col gap-3">
+            {linkable.loading ? (
+              <div
+                role="status"
+                aria-label={t`Loading pull requests`}
+                className="flex justify-center py-4"
+              >
+                <PixelLoader size="sm" />
+              </div>
+            ) : null}
+            {linkable.error ? <p className="text-xs text-danger">{linkable.error}</p> : null}
             {availablePullRequests.length > 0 && (
               <SearchField value={query} onChange={setQuery} aria-label={t`Search pull requests`}>
                 <SearchField.Group>

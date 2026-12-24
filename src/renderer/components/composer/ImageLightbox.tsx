@@ -27,6 +27,8 @@ type LightboxState = {
    * {@link updateImageLightboxFromThread} as pending host-held blobs resolve.
    */
   liveThreadId: string | null;
+  /** Composer of the surface that opened this lightbox: a thread id or a draft inbox key. */
+  composerId: string | undefined;
   includeThreadVideos: boolean;
   dispose?: () => void;
 };
@@ -69,6 +71,8 @@ export function openImageLightbox(
   initialIndex: number,
   options?: {
     readonly liveThreadId?: string;
+    /** Composer that takes an edited image; defaults to the live thread's. */
+    readonly composerId?: string;
     readonly includeThreadVideos?: boolean;
     /** `images` is a newest-first thread gallery; display it chronologically. */
     readonly newestFirst?: boolean;
@@ -85,6 +89,7 @@ export function openImageLightbox(
     initialIndex: newestFirst ? images.length - 1 - clamped : clamped,
     nonce: ++lightboxNonce,
     liveThreadId: options?.liveThreadId ?? null,
+    composerId: options?.composerId ?? options?.liveThreadId,
     includeThreadVideos: options?.includeThreadVideos ?? false,
     ...(options?.onClose ? { dispose: options.onClose } : {}),
   };
@@ -158,7 +163,9 @@ export function openAttachmentLightbox(
   initialIndex: number,
   imageUrlForPath?: (path: string) => string,
   remoteImageReadiness?: RemoteImageReadiness,
+  composerId?: string,
 ): void {
+  const composer = composerId ? { composerId } : {};
   const describe = (attachment: Attachment): LightboxImage => {
     const authority = attachment.source
       ? resolveThreadImageAuthority({
@@ -188,7 +195,7 @@ export function openAttachmentLightbox(
     };
   };
   if (!attachments.some((attachment) => isClientDraftAsset(attachment.path))) {
-    openImageLightbox(attachments.map(describe), initialIndex);
+    openImageLightbox(attachments.map(describe), initialIndex, composer);
     return;
   }
   const generation = ++attachmentOpenGeneration;
@@ -215,7 +222,7 @@ export function openAttachmentLightbox(
     isClientDraftAsset(attachment.path) ? openCachedDraft(attachment) : describe(attachment),
   );
   if (syncImages.every((image): image is LightboxImage => image !== null)) {
-    openImageLightbox(syncImages, initialIndex, { onClose: release });
+    openImageLightbox(syncImages, initialIndex, { ...composer, onClose: release });
     return;
   }
   void Promise.all(
@@ -243,7 +250,7 @@ export function openAttachmentLightbox(
         release();
         return;
       }
-      openImageLightbox(images, initialIndex, { onClose: release });
+      openImageLightbox(images, initialIndex, { ...composer, onClose: release });
     })
     .catch((error: unknown) => {
       release();
@@ -285,6 +292,7 @@ export const ImageLightboxHost = memo(function ImageLightboxHost() {
       key={state.nonce}
       images={state.images}
       initialIndex={state.initialIndex}
+      composerId={state.composerId}
       onClose={closeImageLightbox}
     />
   );

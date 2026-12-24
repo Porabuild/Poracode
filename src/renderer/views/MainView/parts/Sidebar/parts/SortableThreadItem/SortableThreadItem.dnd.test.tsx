@@ -485,6 +485,9 @@ describe("SortableThreadItem drag registration accessibility", () => {
       bubbles: true,
       button: 0,
       isPrimary: true,
+      // jsdom's only active pointer is the mouse, with id 1. dnd-kit captures
+      // the pointer on drag start and cancels the drag for any other id.
+      pointerId: 1,
       pointerType: "mouse",
       clientX: 10,
       clientY: 10,
@@ -505,7 +508,7 @@ describe("SortableThreadItem drag registration accessibility", () => {
     fireEvent.pointerMove(row, { ...pointerInit, clientY: 40 });
     await settleDndAttributes();
     expect(document.documentElement.dataset.poracodeDragActive).toBe("true");
-    fireEvent.pointerUp(document);
+    fireEvent.pointerUp(document, pointerInit);
     await settleDndAttributes();
     expect(document.documentElement.dataset.poracodeDragActive).toBeUndefined();
   });

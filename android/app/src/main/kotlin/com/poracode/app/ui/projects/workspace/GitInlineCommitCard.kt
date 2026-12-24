@@ -51,7 +51,7 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Collapsible inline commit composer + AI action bar inside the Git change list pane,
- * matching Desktop `CommitSyncPanel.tsx`. Starts collapsed when no commit message is
+ * matching Desktop `CommitPanel.tsx`. Starts collapsed when no commit message is
  * drafted and no merge conflicts exist so changed files remain immediately visible
  * above the fold on Phone; preserves draft message on failure and clears only when
  * [appliedEpoch] advances after a commit initiated here.

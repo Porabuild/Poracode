@@ -191,6 +191,26 @@ describe("terminal-cursor decision edges", () => {
     expect(replaced.state.transcript).toBe("A😀é😀!");
   });
 
+  it("stops replaying buffered output at a gap and arms the resync", () => {
+    let state = terminalCursorWatching("watch");
+    for (const buffered of [
+      frame("output", { fromCursor: 3, toCursor: 5, data: "de" }),
+      frame("output", { fromCursor: 7, toCursor: 9, data: "hi" }),
+      // Contiguous with the first frame, so only stopping the replay keeps it out.
+      frame("output", { fromCursor: 5, toCursor: 7, data: "fg" }),
+    ]) {
+      state = reconcileTerminalCursor(state, buffered).state;
+    }
+    const replaced = reconcileTerminalCursor(
+      state,
+      frame("baseline", { fromCursor: 0, toCursor: 3, data: "abc" }),
+    );
+    expect(replaced.action).toBe("replace");
+    expect(replaced.state.transcript).toBe("abcde");
+    expect(replaced.state.toCursor).toBe(5);
+    expect(replaced.state.needsResync).toBe(true);
+  });
+
   it("drops an over-budget pre-baseline buffer and arms the resync", () => {
     let state = terminalCursorWatching("watch");
     const zero = frame("output", { fromCursor: 0, toCursor: 0, data: "" });
