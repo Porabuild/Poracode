@@ -8,7 +8,7 @@ import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { DiffStat } from "@/renderer/components/common/DiffStat";
 import { useAppStore } from "@/renderer/state/appStore";
 import { isMergedPrRegression, useGitStore } from "@/renderer/state/gitStore";
-import { buildBranchPrKey } from "@/renderer/state/gitSelectors";
+import { buildBranchPrKey, isPrLookupBlocked } from "@/renderer/state/gitSelectors";
 import { coalesceByKey } from "@/shared/coalesce";
 import { isHomeProject } from "@/shared/homeScope";
 import { useShallow } from "zustand/shallow";
@@ -153,7 +153,7 @@ export function GitBadge(props: {
         canCreatePr:
           isWorktree &&
           (s.ghAvailable[props.projectId] ?? false) &&
-          !hasPollingProblemForProject &&
+          !isPrLookupBlocked(s, props.projectId, currentBranch) &&
           !hasActivePr &&
           Boolean(gitStatus?.tracking) &&
           (gitStatus?.ahead ?? 0) === 0,

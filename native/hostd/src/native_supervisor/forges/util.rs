@@ -40,13 +40,11 @@ pub fn resolve_binary(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Whether the checkout has no repository to ask about. A repository the
+/// account cannot access is a different answer.
 pub(super) fn is_no_repo_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
-    lower.contains("could not resolve to a repository")
-        || lower.contains("no such repository")
-        || lower.contains("repository not found")
-        || lower.contains("not a git repository")
-        || lower.contains("no git remotes")
+    lower.contains("not a git repository") || lower.contains("no git remotes")
 }
 
 pub(in crate::native_supervisor) fn url_encode(value: &str) -> String {

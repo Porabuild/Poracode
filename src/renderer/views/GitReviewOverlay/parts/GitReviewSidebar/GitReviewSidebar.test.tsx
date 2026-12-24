@@ -332,6 +332,7 @@ vi.mock("@/renderer/components/providers/commitGen", () => ({
 import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useGitReviewActionStore } from "@/renderer/state/gitReviewActionStore";
+import { deriveWorktreeActionVisibility } from "@/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions";
 import { GitReviewSidebar } from "./GitReviewSidebar";
 import { GitTouchProvider, type GitTouchFileTarget } from "./gitTouchContext";
 import type { ConflictResolverLaunchInput } from "./parts/useConflictResolver";
@@ -382,6 +383,8 @@ describe("GitReviewSidebar", () => {
       worktreeSourceInfo: {},
       statuses: {},
       worktreeStatuses: {},
+      githubPollingProblems: {},
+      prLookupErrors: {},
     });
     useGitReviewActionStore.setState({ panels: {} });
   });
@@ -1424,6 +1427,88 @@ describe("GitReviewSidebar", () => {
       projectLocation: project.location,
       includeRemote: true,
     });
+  });
+
+  it("shows why a PR lookup failed instead of offering Create PR", async () => {
+    const worktreePath = "C:\\repo-worktree";
+    const branch = "feature/worktree";
+    const project: Project = {
+      id: "project-1",
+      name: "Poracode",
+      createdAt: new Date().toISOString(),
+      location: { kind: "windows", path: worktreePath },
+    };
+    const gitStatus: GitStatusResult = {
+      isRepo: true,
+      branch,
+      tracking: `origin/${branch}`,
+      hasRemote: true,
+      remoteInfo: null,
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      totalInsertions: 0,
+      totalDeletions: 0,
+    };
+    bridgeMock.gitListBranches.mockResolvedValue({
+      current: branch,
+      branches: [{ name: "main", current: false, isRemote: false, commit: "abc" }],
+    });
+    bridgeMock.gitGetWorktreeSourceBranch.mockResolvedValue({
+      sourceBranch: "main",
+      commitsAhead: 1,
+      sourceAhead: 0,
+    });
+    bridgeMock.ghGetPrForBranch.mockRejectedValue(
+      new Error(
+        "GraphQL: Could not resolve to a Repository with the name 'acme/app'. (repository)",
+      ),
+    );
+    useGitStore.setState({
+      ghAvailable: { [project.id]: true },
+      worktreeStatuses: { [worktreePath]: gitStatus },
+    });
+    const onRefresh = vi.fn<() => void>();
+
+    render(
+      <GitReviewSidebar
+        project={project}
+        gitStatus={gitStatus}
+        selectedFile={null}
+        selectedStaged={false}
+        worktreeBranch={branch}
+        worktreePath={worktreePath}
+        refreshKey={1}
+        onSelectFile={() => undefined}
+        onClose={() => undefined}
+        onRefresh={onRefresh}
+        statusKey={worktreePath}
+      />,
+    );
+
+    const notice = await screen.findByTestId("pr-lookup-error");
+    expect(notice).toHaveTextContent("Pull request lookup failed");
+    expect(notice).toHaveTextContent("The current GitHub account can't access acme/app");
+    expect(notice).toHaveTextContent("acme/app");
+    // Wait for everything else Create PR depends on.
+    await waitFor(() =>
+      expect(useGitStore.getState().worktreeSourceInfo[worktreePath]?.sourceBranch).toBe("main"),
+    );
+    const offersPr = () =>
+      deriveWorktreeActionVisibility(useGitStore.getState(), project.id, worktreePath).showCreatePr;
+    expect(screen.queryByRole("button", { name: "More pull request options" })).toBeNull();
+    expect(offersPr()).toBe(false);
+
+    // A lookup that finds no PR makes the offer honest again.
+    bridgeMock.ghGetPrForBranch.mockResolvedValue(null);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      await screen.findByRole("button", { name: "More pull request options" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("pr-lookup-error")).toBeNull();
+    expect(onRefresh).toHaveBeenCalledOnce();
+    expect(offersPr()).toBe(true);
   });
 
   it("hides Create PR when the branch still points at the latest merged PR commit", async () => {

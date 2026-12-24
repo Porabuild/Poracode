@@ -595,6 +595,9 @@ fn map_supervisor_reply_error(msg: &str) -> V3Response {
             return V3Response::error(status, code, msg);
         }
     }
+    if let Some(reason) = public_errors::github_failure(msg) {
+        return V3Response::error(502, "github_request_failed", &reason);
+    }
     V3Response::error(502, "supervisor_bridge_error", msg)
 }
 

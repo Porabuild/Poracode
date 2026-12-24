@@ -106,7 +106,7 @@ impl ForgeService {
     }
 
     pub(super) fn run_gh(&self, repo: &ResolvedRepo, args: &[&str]) -> Result<String, String> {
-        self.run_tool(&repo.place, &gh_invocation(repo, args))
+        self.run_gh_with_input(repo, args, &[])
     }
 
     pub(super) fn run_gh_with_input(
@@ -117,7 +117,13 @@ impl ForgeService {
     ) -> Result<String, String> {
         let mut invocation = gh_invocation(repo, args);
         invocation.input = stdin_bytes.to_vec();
-        self.run_tool(&repo.place, &invocation)
+        let result = self.run_tool(&repo.place, &invocation);
+        if let Err(error) = &result
+            && is_access_lost(error)
+        {
+            self.picker.forget(&repo.place);
+        }
+        result
     }
 
     /// Run a source-host tool and return its output, or a message without it.

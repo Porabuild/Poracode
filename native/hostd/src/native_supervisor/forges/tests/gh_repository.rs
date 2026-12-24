@@ -4,9 +4,12 @@ use super::*;
 const UPSTREAM_REPO: &str = r#"{"nameWithOwner":"team/app","url":"https://github.com/team/app"}"#;
 
 fn view(args: &[String]) -> bool {
-    args.iter()
-        .map(String::as_str)
-        .eq(["repo", "view", "--json", "nameWithOwner,url"])
+    args.iter().map(String::as_str).eq([
+        "repo",
+        "view",
+        "--json",
+        "nameWithOwner,url,viewerPermission",
+    ])
 }
 
 fn env_of<'a>(invocation: &'a Invocation, name: &str) -> Option<&'a str> {
@@ -227,35 +230,4 @@ fn restack_follows_the_pull_requests_repository() {
         "https://github.com/team/app.git"
     );
     assert_eq!(url("git@work-gh:Team/App.git"), "git@work-gh:Team/App.git");
-}
-
-#[test]
-fn actions_find_the_account_that_can_see_a_private_repository() {
-    let (service, runtime, _dir) = fake_gh(|_, invocation| {
-        let as_work = env_of(invocation, "GH_TOKEN") == Some("work-token");
-        if view(&invocation.args) {
-            return if as_work {
-                ok(UPSTREAM_REPO)
-            } else {
-                fail(
-                    1,
-                    "GraphQL: Could not resolve to a Repository with the name 'team/app'.",
-                )
-            };
-        }
-        two_accounts(invocation)
-    });
-    let listed = service
-        .dispatch(
-            "ghListWorkflows",
-            &json!({ "projectLocation": wsl_project() }),
-        )
-        .unwrap();
-    assert_eq!(
-        listed["account"],
-        json!({ "host": "github.com", "login": "work" })
-    );
-    let last = gh_calls(&runtime).pop().unwrap();
-    assert_eq!(env_of(&last, "GH_REPO"), Some("github.com/team/app"));
-    assert_eq!(env_of(&last, "GH_TOKEN"), Some("work-token"));
 }

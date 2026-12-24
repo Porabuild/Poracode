@@ -8926,6 +8926,10 @@ msgstr "Репозиторій GitHub"
 msgid "GitHub stars"
 msgstr "Зірки GitHub"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "GitHub's rate limit was reached. Try again later."
+msgstr "Досягнуто ліміту запитів GitHub. Спробуйте пізніше."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
 msgstr "Ігноровані Git файли для копіювання з основного проєкту до кожного нового worktree. Шаблони у стилі gitignore, по одному на рядок (напр., <0>.env.*</0>)."
@@ -13185,6 +13189,10 @@ msgstr "немає"
 msgid "None"
 msgstr "Немає"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "None of the signed-in GitHub accounts can access {repository}. Run \"gh auth login\" with an account that can, or check the remote."
+msgstr "Жоден із підключених облікових записів GitHub не має доступу до {repository}. Виконайте \"gh auth login\" з обліковим записом, який має доступ, або перевірте віддалений репозиторій."
+
 #: src/renderer/actions/experimentDecisionActions.ts
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "None of these agents can run the AI comparison."
@@ -15493,6 +15501,10 @@ msgstr "Типові налаштування pull request"
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Pull request details"
 msgstr "Відомості про pull request"
+
+#: src/renderer/components/common/GithubPollingNotice.tsx
+msgid "Pull request lookup failed"
+msgstr "Не вдалося перевірити pull request"
 
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
@@ -20355,6 +20367,10 @@ msgstr "Бесіда більше недоступна. Збережений р�
 #: src/renderer/views/SchedulesView/parts/ScheduleRunDetails.tsx
 msgid "The conversation was already working."
 msgstr "У бесіді вже виконувалася робота."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The current GitHub account can't access {repository}, or it doesn't exist."
+msgstr "Поточний обліковий запис GitHub не має доступу до {repository}, або репозиторій не існує."
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 msgid "The custom theme limit has been reached. Delete a theme before adding another."

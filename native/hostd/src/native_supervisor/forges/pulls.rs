@@ -188,6 +188,9 @@ impl ForgeService {
 
     fn poll_once(&self, scope: &str, params: &Value) -> Result<Value, String> {
         let retry = params["retry"].as_bool().unwrap_or(false);
+        if retry && let Ok(place) = Place::from_location(&params["projectLocation"]) {
+            self.picker.forget(&place);
+        }
         if !retry
             && let Ok(guard) = self.polling_problems.lock()
             && let Some(entry) = guard.get(scope)
@@ -306,11 +309,7 @@ impl ForgeService {
             args.push("--head");
             args.push(b);
         }
-        let stdout = match self.run_gh(repo, &args) {
-            Ok(out) => out,
-            Err(err) if is_no_repo_error(&err) => return Ok(Vec::new()),
-            Err(err) => return Err(err),
-        };
+        let stdout = self.run_gh(repo, &args)?;
         let raw_rows: Vec<Value> = if stdout.trim().is_empty() {
             Vec::new()
         } else {

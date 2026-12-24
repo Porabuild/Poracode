@@ -139,6 +139,11 @@ const messages = {
     'Couldn\'t access the GitHub account "{login}". Run "gh auth login" and try again.',
   "github.accountHostMismatch":
     'The GitHub account "{login}" belongs to {host}, which does not match this project\'s GitHub remote.',
+  "github.noAccountAccess":
+    'None of the signed-in GitHub accounts can access {repository}. Run "gh auth login" with an account that can, or check the remote.',
+  "github.rateLimited": "GitHub's rate limit was reached. Try again later.",
+  "github.repositoryNotVisible":
+    "The current GitHub account can't access {repository}, or it doesn't exist.",
 
   // ── Git: branch / switch ──────────────────────────────────
   "git.switch.dirtyWorktree": "Cannot switch branches — commit or stash your changes first",
@@ -517,6 +522,31 @@ const errorPatterns: Array<{
   key: MessageKey;
   params?: (raw: string) => Record<string, string>;
 }> = [
+  {
+    test: /^Couldn't access the GitHub account "[^"]+"\. Run "gh auth login"/,
+    key: "github.accountUnavailable",
+    params: (raw) => ({ login: raw.match(/account "([^"]+)"/)?.[1] ?? "" }),
+  },
+  {
+    test: /^None of the signed-in GitHub accounts can access \S+\. Run "gh auth login"/,
+    key: "github.noAccountAccess",
+    params: (raw) => ({ repository: raw.match(/can access (\S+)\. Run/)?.[1] ?? "" }),
+  },
+  {
+    test: /^The current GitHub account can't access \S+, or it doesn't exist\.$/,
+    key: "github.repositoryNotVisible",
+    params: (raw) => ({ repository: raw.match(/can't access (\S+), or/)?.[1] ?? "" }),
+  },
+  { test: /^GitHub's rate limit was reached\. Try again later\.$/, key: "github.rateLimited" },
+  {
+    test: /^Source host request failed\. Check its connection and login\.$/,
+    key: "forge.networkFailed",
+  },
+  {
+    test: /Could not resolve to a Repository with the name '[^']+'/,
+    key: "github.repositoryNotVisible",
+    params: (raw) => ({ repository: raw.match(/with the name '([^']+)'/)?.[1] ?? "" }),
+  },
   {
     test: /^Profile "([\s\S]*)" needs account owner "([\s\S]*)"\. Reassign its account before changing or removing the owner\.$/,
     key: "profile.dependencyUnavailable",

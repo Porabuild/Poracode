@@ -2483,6 +2483,7 @@ mod tests {
             remote: "origin".to_owned(),
             account: None,
             capabilities: forge.capabilities_json(true),
+            ssh_host: None,
             place: Place::Host(PathBuf::from(".")),
             gh_env: Vec::new(),
         }

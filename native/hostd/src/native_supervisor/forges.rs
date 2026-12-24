@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+mod account_picker;
 mod accounts;
 mod actions;
 mod attachments;
@@ -56,6 +57,7 @@ mod tests;
 mod util;
 mod workflow_yaml;
 
+use account_picker::{AccountPicker, is_access_lost, is_write};
 use accounts::*;
 pub(super) use azure::merge_readiness;
 pub(super) use branch_head::BranchHead;
@@ -180,6 +182,8 @@ pub(super) struct ResolvedRepo {
     pub(super) remote: String,
     pub(super) account: Option<ForgeAccountRef>,
     pub(super) capabilities: Value,
+    /// The host an SSH remote names, as written. It can be an alias.
+    pub(super) ssh_host: Option<String>,
     pub(super) place: Place,
     /// What makes `gh` act as the selected account.
     pub(super) gh_env: Vec<(String, String)>,
@@ -231,6 +235,7 @@ pub struct ForgeService {
     http_agent: ureq::Agent,
     pub(super) runtime: Arc<dyn ForgeRuntime>,
     accounts: AccountCache,
+    picker: AccountPicker,
     poll_flights: Mutex<HashMap<String, PollFlight>>,
     wsl_http_helpers: Option<[String; 2]>,
     polling_problems: Mutex<HashMap<String, PollingProblemEntry>>,
@@ -266,6 +271,7 @@ impl ForgeService {
             http_agent,
             runtime: Arc::new(SystemRuntime::default()),
             accounts: AccountCache::default(),
+            picker: AccountPicker::default(),
             poll_flights: Mutex::default(),
             wsl_http_helpers: http::forge_http_helpers(),
             polling_problems: Mutex::new(HashMap::new()),
@@ -311,6 +317,11 @@ impl ForgeService {
     }
 
     pub fn dispatch(&self, method: &str, params: &Value) -> Result<Value, String> {
+        if is_write(method)
+            && let Ok(place) = Place::from_location(&params["projectLocation"])
+        {
+            self.picker.hold_for_write(&place);
+        }
         match method {
             "ghCheckAvailable" => self.gh_check_available(params),
             "ghListAccounts" => self.gh_list_accounts(params),
@@ -394,15 +405,14 @@ impl ForgeService {
             self.bind_account(&mut repo)?;
             self.pin_gh_repository(&mut repo)?;
         } else {
-            // The host of an SSH alias is only known once `gh` has named it.
-            self.pin_gh_repository(&mut repo)?;
-            self.bind_account(&mut repo)?;
+            repo = self.pick_gh_account(repo)?;
         }
         check_expected_repository(params, &repo)?;
         Ok(Some(repo))
     }
 
-    /// [`Self::resolve_repo`] for reads that show nothing when `gh` finds no repository.
+    /// [`Self::resolve_repo`] for reads that show nothing outside a repository.
+    /// One the account cannot access is an error: it may well have pull requests.
     fn resolve_repo_to_read(&self, params: &Value) -> Result<Option<ResolvedRepo>, String> {
         match self.resolve_repo(params) {
             Err(error) if is_no_repo_error(&error) => Ok(None),
@@ -572,6 +582,12 @@ impl ForgeService {
             false
         };
 
+        let ssh_host = remote_output
+            .lines()
+            .filter_map(parse_git_remote_fetch_line)
+            .find(|(name, _)| *name == selected.remote)
+            .and_then(|(_, url)| ssh_remote_host(&url).map(str::to_owned));
+
         Ok(Some(ResolvedRepo {
             forge,
             host,
@@ -579,6 +595,7 @@ impl ForgeService {
             remote: selected.remote,
             account: requested,
             capabilities: forge.capabilities_json(auto_fix),
+            ssh_host,
             place,
             gh_env: Vec::new(),
         }))

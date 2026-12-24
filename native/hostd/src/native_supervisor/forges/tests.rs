@@ -30,7 +30,7 @@ impl ForgeRuntime for FakeRuntime {
                 "repo",
                 "view",
                 "--json",
-                "nameWithOwner,url",
+                "nameWithOwner,url,viewerPermission",
             ]);
         if asks_repository && !self.names_repository {
             let default = r#"{"nameWithOwner":"acme/app","url":"https://github.com/acme/app"}"#;
@@ -435,55 +435,6 @@ fn a_repository_reports_the_account_that_would_be_used() {
         )
         .unwrap();
     assert_eq!(found["repository"]["account"], account("me"));
-}
-
-#[test]
-fn actions_pick_the_account_that_can_see_the_repository() {
-    let (service, runtime, _dir) = fake(|_, invocation| two_accounts(invocation));
-    let listed = service
-        .dispatch(
-            "ghListWorkflows",
-            &json!({ "projectLocation": wsl_project() }),
-        )
-        .unwrap();
-    assert_eq!(
-        listed["account"],
-        json!({ "host": "github.com", "login": "work" })
-    );
-    let calls = runtime.calls.lock().unwrap();
-    assert!(
-        calls
-            .last()
-            .unwrap()
-            .1
-            .env
-            .contains(&("GH_TOKEN".to_owned(), "work-token".to_owned()))
-    );
-}
-
-#[test]
-fn a_failed_check_of_the_active_account_does_not_switch_accounts() {
-    let (service, runtime, _dir) = fake(|_, invocation| {
-        let as_active = invocation
-            .env
-            .contains(&("GH_TOKEN".to_owned(), "me-token".to_owned()));
-        if invocation.args[0] == "repo" && as_active {
-            return fail(1, "HTTP 502: Bad Gateway");
-        }
-        two_accounts(invocation)
-    });
-    service
-        .dispatch(
-            "ghListWorkflows",
-            &json!({ "projectLocation": wsl_project() }),
-        )
-        .unwrap();
-    let calls = runtime.calls.lock().unwrap();
-    assert!(calls.iter().all(|(_, call)| {
-        !call
-            .env
-            .contains(&("GH_TOKEN".to_owned(), "work-token".to_owned()))
-    }));
 }
 
 #[test]
@@ -1402,6 +1353,7 @@ fn restack_rejects_cross_repository_pr() {
     assert!(err.contains("fork"), "{err}");
 }
 
+mod account_picker;
 /// GitHub Actions through `gh`.
 mod actions;
 /// Azure DevOps merge readiness against a local server.

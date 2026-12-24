@@ -1268,6 +1268,47 @@ fn worded_refusals_and_conflicts_keep_their_message() {
 }
 
 #[test]
+fn github_failures_reach_the_client_as_a_reason_without_other_detail() {
+    let shown = |detail: &str| {
+        let response =
+            public_errors::withhold_internal_detail("test", map_supervisor_reply_error(detail));
+        assert_eq!(response.status, 502, "{detail}");
+        response.error_message().expect("message")
+    };
+    let token = format!("ghp_{}", "a".repeat(36));
+    let no_access = "None of the signed-in GitHub accounts can access acme/app.js. Run \"gh auth login\" with an account that can, or check the remote.";
+    let signed_out =
+        "Couldn't access the GitHub account \"octo-cat\". Run \"gh auth login\" and try again.";
+    for (detail, reason) in [
+        (no_access, no_access),
+        (signed_out, signed_out),
+        (
+            "GraphQL: Could not resolve to a Repository with the name 'acme/app'. (repository)",
+            "The current GitHub account can't access acme/app, or it doesn't exist.",
+        ),
+        (
+            "HTTP 403: API rate limit exceeded for user ID 1.",
+            "GitHub's rate limit was reached. Try again later.",
+        ),
+        (
+            "error connecting to api.github.com\ncheck your internet connection",
+            "Source host request failed. Check its connection and login.",
+        ),
+    ] {
+        assert_eq!(shown(detail), reason);
+        assert_eq!(
+            shown(&format!("{detail}\n/Users/someone/private {token}")),
+            reason
+        );
+    }
+    // Anything else a tool said is still withheld.
+    assert_eq!(
+        shown("fatal: not a git repository: /Users/someone/private"),
+        "The supervisor request failed."
+    );
+}
+
+#[test]
 fn database_text_is_withheld_and_tool_output_loses_its_credentials() {
     let shown = |code: &str, message: &str| {
         public_errors::withhold_internal_detail("test", V3Response::error(409, code, message))
