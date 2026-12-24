@@ -58,7 +58,11 @@ pub(super) fn role_targets(
                     model: option.model.clone(),
                     effort: option.effort.clone(),
                     fast: option.fast,
-                    context_size: option.context_size.clone(),
+                    // A member's context length applies only where the model offers it.
+                    context_size: option
+                        .context_size
+                        .clone()
+                        .filter(|size| offers_context_size(catalog, option, variant, size)),
                     runtime_variant: variant.map(str::to_owned),
                 },
             )),
@@ -79,6 +83,18 @@ pub(super) fn role_targets(
         ));
     }
     Ok(available)
+}
+
+fn offers_context_size(
+    catalog: &Value,
+    option: &Selection,
+    variant: Option<&str>,
+    size: &str,
+) -> bool {
+    surface(catalog, &option.provider, variant)
+        .and_then(|models| model_of(models, &option.model))
+        .and_then(|choice| choice["contextSizes"].as_array())
+        .is_some_and(|sizes| sizes.iter().any(|offered| offered == size))
 }
 
 /// Why the roster cannot run a role option as configured.

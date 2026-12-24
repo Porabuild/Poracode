@@ -20,7 +20,7 @@ use std::io::{self, BufReader, Read, Write};
 /// Maximum size of a JSONL frame on the provider transport.
 pub const MAX_IDLE_JSON_LINE_BYTES: usize = crate::json_lines::MAX_JSON_LINE_BYTES;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,6 +28,10 @@ use serde_json::{Value, json};
 /// JSON-RPC `method not found`, returned for app-server requests this client
 /// does not serve yet.
 const METHOD_NOT_FOUND: i64 = -32601;
+
+/// The app-server refused a request because it is busy; it took no action.
+const SERVER_OVERLOADED: i64 = -32001;
+const OVERLOAD_RETRIES: u32 = 2;
 
 /// Maximum number of notifications buffered while waiting for a unary RPC reply.
 const MAX_PENDING_NOTIFICATIONS: usize = 16_384;
@@ -620,6 +624,14 @@ impl fmt::Display for CodexClientError {
     }
 }
 
+fn is_overloaded(error: &CodexClientError) -> bool {
+    matches!(error, CodexClientError::Rpc { code, .. } if *code == SERVER_OVERLOADED)
+}
+
+fn back_off(attempt: u32) {
+    std::thread::sleep(Duration::from_millis(100 << attempt));
+}
+
 /// The app-server's own words, from a JSON-RPC error shown as text. Other
 /// errors are returned whole.
 pub fn server_error_text(error: &str) -> &str {
@@ -1102,20 +1114,34 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         while let Some(notification) = self.pending_notifications.pop_front() {
             on_notification(&notification);
         }
-        let request_params = params.to_params()?;
-        let request_id = self.reserve_id()?;
-        self.send_request(request_id, "turn/start", request_params)?;
-        self.arm("turn/start");
-        let outcome = self.follow_turn(
-            params,
-            request_id,
-            on_notification,
-            handler,
-            on_started,
-            can_retarget,
-        );
-        self.disarm();
-        self.settle(request_id, "turn/start", outcome)
+        let mut attempt = 0;
+        loop {
+            let request_params = params.to_params()?;
+            let request_id = self.reserve_id()?;
+            self.send_request(request_id, "turn/start", request_params)?;
+            self.arm("turn/start");
+            // A turn that started is never asked for a second time.
+            let mut started = false;
+            let outcome = self.follow_turn(
+                params,
+                request_id,
+                on_notification,
+                handler,
+                &mut |turn_id| {
+                    started = true;
+                    on_started(turn_id);
+                },
+                can_retarget,
+            );
+            self.disarm();
+            match self.settle(request_id, "turn/start", outcome) {
+                Err(error) if !started && is_overloaded(&error) && attempt < OVERLOAD_RETRIES => {
+                    back_off(attempt);
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
     }
 
     /// Read until the turn `request_id` asked for completes.
@@ -1399,6 +1425,19 @@ impl<R: Read, W: Write> CodexClient<R, W> {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, CodexClientError> {
+        let mut attempt = 0;
+        loop {
+            match self.request_once(method, params.clone()) {
+                Err(error) if is_overloaded(&error) && attempt < OVERLOAD_RETRIES => {
+                    back_off(attempt);
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn request_once(&mut self, method: &str, params: Value) -> Result<Value, CodexClientError> {
         let id = self.reserve_id()?;
         self.send_request(id, method, params)?;
         self.arm(method);
@@ -1525,6 +1564,13 @@ impl<R: Read, W: Write> CodexClient<R, W> {
         params: Value,
         handler: &mut dyn CodexServerRequestHandler,
     ) -> Result<(), CodexClientError> {
+        // Every client of this protocol can tell the time, whatever it handles.
+        if method == "currentTime/read" {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            return self.send_message(&server_reply(id, Ok(json!({ "currentTimeAt": now }))));
+        }
         match handler.handle_or_defer(&id, method, params) {
             Some(outcome) => self.send_message(&server_reply(id, outcome)),
             None => Ok(()),
@@ -3042,12 +3088,34 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_server_is_asked_again_and_the_time_is_told() {
+        let busy = |id| json!({"id":id,"error":{"code":-32001,"message":"Server overloaded"}});
+        let mut client = scripted(&[
+            busy(1),
+            json!({"id":"t","method":"currentTime/read","params":{}}),
+            json!({"id":2,"result":{}}),
+        ]);
+        client
+            .request("thread/start", json!({}))
+            .expect("second try");
+        let written = String::from_utf8(client.writer().clone()).expect("utf8");
+        assert_eq!(written.matches("thread/start").count(), 2);
+        assert!(written.contains("\"currentTimeAt\":"), "{written}");
+
+        let mut client = scripted(&[busy(1), busy(2), busy(3)]);
+        let error = client
+            .turn_start(&CodexTurnStartParams::text("thread-1", "Ping"), &mut |_| {})
+            .expect_err("still busy");
+        assert!(is_overloaded(&error), "{error}");
+    }
+
+    #[test]
     fn turn_start_reports_a_json_rpc_error() {
         let mut client = scripted(&[json!({
             "jsonrpc": "2.0",
             "id": 1,
             "error": {
-                "code": -32001,
+                "code": -32000,
                 "message": "Server overloaded",
                 "data": { "retryAfterMs": 100 }
             }
@@ -3058,7 +3126,7 @@ mod tests {
                 message,
                 data,
             }) => {
-                assert_eq!(code, -32001);
+                assert_eq!(code, -32000);
                 assert_eq!(message, "Server overloaded");
                 assert_eq!(data.expect("error data")["retryAfterMs"], 100);
             }

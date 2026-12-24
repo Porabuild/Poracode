@@ -883,3 +883,24 @@ fn a_utility_prompt_gets_the_project_shell_environment() {
     let seen = std::fs::read_to_string(file).unwrap_or_else(|_| panic!("no launch: {asked:?}"));
     assert!(seen.contains("[from-the-shell]"), "{seen}");
 }
+
+#[test]
+fn a_profile_only_chat_can_apply_does_not_run_in_a_terminal() {
+    let (h, cli) = (Harness::new(vec![]), FakeCli::new("", ""));
+    h.db.update_shared_settings(
+        &json!({"agentInstances":
+            {"review":{"driver":"devin", "config":{"agentType":"review"}}}}),
+        None,
+        &h.events,
+    )
+    .expect("settings");
+    let mut payload = start_payload("t-review", "devin:review", json!({}));
+    payload["agentInstanceId"] = json!("review");
+    payload["commandOverride"] = json!(cli.path);
+    let error = h
+        .service
+        .dispatch("startThread", &payload)
+        .expect_err("refused");
+    assert!(error.contains("root agent type"), "{error}");
+    assert!(!cli.started());
+}

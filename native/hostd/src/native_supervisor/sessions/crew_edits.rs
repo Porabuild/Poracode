@@ -1,7 +1,8 @@
 //! Reminds a crew lead that edits project files itself to hand the work to its
 //! crew. Only the lead's own items count, while its crew is reachable, has a
-//! role that may edit, and the thread is not planning. The reminder goes with
-//! the next prompt submitted to the lead.
+//! role that may edit, and the thread is not planning. A running turn that can
+//! take text gets the reminder at once; otherwise it goes with the next prompt
+//! submitted to the lead.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -15,6 +16,9 @@ mod shell;
 /// Distinct files the lead edits in a turn before a reminder: one or two are
 /// targeted work, not a missed delegation.
 const MIN_EDITED_FILES: usize = 3;
+
+/// Reminders one running turn is handed.
+const MAX_MIDTURN_REMINDERS: u8 = 2;
 
 /// Work besides the lead that could change the lead's project.
 #[derive(Clone, Copy, Default)]
@@ -44,6 +48,9 @@ struct Turn {
     children: HashSet<String>,
     child_starts: u64,
     shell: Option<shell::Watch>,
+    /// Reminders handed to this turn, and whether one is still on its way.
+    reminders: u8,
+    sending: bool,
 }
 
 impl Turn {
@@ -73,6 +80,28 @@ impl Lead {
         self.generation += 1;
         if let Some(shell) = self.turn.as_ref().and_then(|turn| turn.shell.as_ref()) {
             shell.stop();
+        }
+    }
+
+    /// Claims the mid-turn reminder the running turn may still get.
+    fn claim_midturn(&mut self) -> Option<(String, u64)> {
+        let turn = self.turn.as_mut().filter(|turn| {
+            !turn.ended && !turn.sending && turn.reminders < MAX_MIDTURN_REMINDERS
+        })?;
+        turn.reminders += 1;
+        turn.sending = true;
+        Some((turn.id.clone(), self.generation))
+    }
+
+    /// The claimed reminder arrived or was refused. A later edit stays owed.
+    fn settle_midturn(&mut self, turn_id: &str, generation: u64, arrived: bool) {
+        if let Some(turn) = &mut self.turn
+            && turn.id == turn_id
+        {
+            turn.sending = false;
+        }
+        if arrived && self.generation == generation {
+            self.owed = false;
         }
     }
 
@@ -214,6 +243,25 @@ fn reminds(session: &LiveThreadSession) -> bool {
         })
 }
 
+/// The reminder for a turn still running, naming the roles that may edit.
+fn midturn_text(config: &Value) -> Option<String> {
+    let crew = Crew::parse(config)?;
+    let ids: Vec<&str> = crew
+        .roles
+        .iter()
+        .filter(|role| !role.no_edits)
+        .map(|role| role.id.as_str())
+        .collect();
+    let role = match ids.as_slice() {
+        [] => return None,
+        [id] => format!("role={id}"),
+        ids => format!("role=<id> ({})", ids.join(", ")),
+    };
+    Some(format!(
+        "[crew] You edited project files directly this turn. If independent work remains, consider handing it to spawn_agent {role} to save tokens and context."
+    ))
+}
+
 /// One turn's shell watch, over the live host.
 struct LeadProject {
     inner: Weak<ThreadSessionInner>,
@@ -268,13 +316,10 @@ impl shell::Watched for LeadProject {
         let Some(inner) = self.inner.upgrade() else {
             return;
         };
-        if !lock_unpoisoned(&inner.state)
-            .sessions
-            .get(&self.thread_id)
-            .is_some_and(reminds)
-        {
+        let state = lock_unpoisoned(&inner.state);
+        let Some(session) = state.sessions.get(&self.thread_id).filter(|s| reminds(s)) else {
             return;
-        }
+        };
         // An edit seen after its turn ended counts all the same.
         if let Some(lead) = lock_unpoisoned(&inner.crew_edits.leads).get_mut(&self.thread_id) {
             let own_turn = lead
@@ -283,6 +328,7 @@ impl shell::Watched for LeadProject {
                 .is_some_and(|turn| turn.id == self.turn_id && !turn.ended);
             if own_turn {
                 lead.note_edit();
+                inner.remind_mid_turn(session, lead);
             } else {
                 lead.owed = true;
                 lead.generation += 1;
@@ -292,6 +338,41 @@ impl shell::Watched for LeadProject {
 }
 
 impl ThreadSessionInner {
+    /// Hands the running turn its reminder, if it can take one now.
+    fn remind_mid_turn(self: &Arc<Self>, session: &LiveThreadSession, lead: &mut Lead) {
+        let Some(handle) = session.structured_handle.clone().filter(|handle| {
+            session.status == ThreadStatus::Working
+                && session.pending_steer.is_none()
+                && session.interrupting.is_none()
+                && session.stopped_turn_id.is_none()
+                && handle.takes_turn_context()
+        }) else {
+            return;
+        };
+        let Some(text) = midturn_text(&session.config) else {
+            return;
+        };
+        let Some((turn_id, generation)) = lead.claim_midturn() else {
+            return;
+        };
+        let inner = Arc::downgrade(self);
+        let thread_id = session.thread_id.clone();
+        let spawned = std::thread::Builder::new()
+            .name("crew-reminder".into())
+            .spawn(move || {
+                // Refused when the turn ends first; the next prompt carries it.
+                let arrived = handle.add_turn_context(&text).is_ok();
+                if let Some(inner) = inner.upgrade()
+                    && let Some(lead) = lock_unpoisoned(&inner.crew_edits.leads).get_mut(&thread_id)
+                {
+                    lead.settle_midturn(&turn_id, generation, arrived);
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("[hostd] the crew reminder waits for the next prompt: {error}");
+        }
+    }
+
     /// Follow one of a session's own events. Called under the state lock.
     pub(super) fn watch_lead_edits(self: &Arc<Self>, session: &LiveThreadSession, event: &Value) {
         let kind = event["type"].as_str().unwrap_or_default();
@@ -307,7 +388,12 @@ impl ThreadSessionInner {
             return;
         };
         if kind != "turn.started" {
-            return lead.observe(event, reminds);
+            let before = lead.generation;
+            lead.observe(event, reminds);
+            if lead.generation != before {
+                self.remind_mid_turn(session, lead);
+            }
+            return;
         }
         let Some(turn_id) = event["turnId"].as_str() else {
             return;

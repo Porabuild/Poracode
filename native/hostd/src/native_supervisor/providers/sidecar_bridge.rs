@@ -285,6 +285,17 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
         self.provider_id == "claude"
     }
 
+    fn takes_turn_context(&self) -> bool {
+        super::sidecar_support(super::sidecar_provider_id(&self.provider_id)).context_steers
+    }
+
+    fn add_turn_context(&self, text: &str) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("sidecar session is closed".to_owned());
+        }
+        self.sidecar.steer_context(&self.session_id, text)
+    }
+
     fn steer_turn(
         &self,
         turn_id: &str,
@@ -361,6 +372,10 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
     fn invoke_session_action(&self, action_id: &str, payload: &Value) -> Result<Value, String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("sidecar session is closed".to_owned());
+        }
+        // Clients name the action; these are the host's own.
+        if action_id.starts_with("host.") {
+            return Err(format!("Unknown session action: {action_id}"));
         }
         self.sidecar
             .invoke_session_action(&self.session_id, action_id, payload.clone())

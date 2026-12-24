@@ -2,6 +2,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::native_supervisor::crossagent_crew::model_tier;
+
 fn providers(snapshot: &Value) -> Result<Vec<Value>, String> {
     let ranked = snapshot["ranked"]
         .as_array()
@@ -48,7 +50,9 @@ fn providers(snapshot: &Value) -> Result<Vec<Value>, String> {
 
 /// A catalog model with the settings it accepts.
 fn model(choice: &Value) -> Value {
-    let mut model = json!({"value":choice["value"],"label":choice["label"]});
+    let text = |key: &str| choice[key].as_str().unwrap_or_default();
+    let tier = model_tier(&format!("{} {}", text("value"), text("label")));
+    let mut model = json!({"value":choice["value"],"label":choice["label"],"tier":tier});
     let mut reasoning =
         json!({"values":choice.get("efforts").cloned().unwrap_or_else(|| json!([]))});
     if let Some(default) = choice.get("defaultEffort") {

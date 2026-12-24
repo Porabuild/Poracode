@@ -8,6 +8,9 @@ use crate::native_supervisor::crossagent_spawn::Target;
 /// How long an interrupted turn may take to end before the run fails.
 const DRAIN: Duration = Duration::from_secs(30);
 
+/// How long a continuation waits for the finished run's process to be gone.
+const CLOSING: Duration = Duration::from_secs(15);
+
 /// The session of a completed run.
 #[derive(Clone, Debug)]
 pub(crate) struct Finished {
@@ -78,6 +81,16 @@ impl SubagentRuns {
 
     /// Take the session of an owned, completed run. It is continued once.
     pub(crate) fn take_finished(&self, parent: &str, id: &str) -> Option<Finished> {
+        // Its answer can be shown before its session is closed, which must come
+        // first: two processes never hold one session.
+        drop(
+            self.shared
+                .changed
+                .wait_timeout_while(lock(&self.shared.live), CLOSING, |live| {
+                    live.get(id)
+                        .is_some_and(|run| run.parent == parent && run.outcome.is_some())
+                }),
+        );
         let mut finished = lock(&self.shared.finished);
         finished.get(id).filter(|run| run.parent == parent)?;
         let run = finished.remove(id)?;

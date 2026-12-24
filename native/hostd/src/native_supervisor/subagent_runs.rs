@@ -71,6 +71,9 @@ pub(super) fn wsl_distro(location: &Value, config: &Value) -> Option<String> {
     selected.map(str::to_owned)
 }
 
+/// Between two attempts to close a session whose end is not confirmed.
+const CLOSE_RETRY: Duration = Duration::from_secs(1);
+
 const OTHER_SESSION: &str = "Subagent resumed a different session; follow-up was not sent";
 
 struct RunState {
@@ -799,7 +802,7 @@ impl Worker<'_> {
             finish_tile(self.shared, self.id, tile, self.emit);
         }
         if let Some(handle) = handle {
-            self.close(&*handle);
+            self.close(&*handle, !retry);
         }
         drop(slot);
         let mut live = lock(&self.shared.live);
@@ -850,24 +853,39 @@ impl Worker<'_> {
 
     /// Closing can join the provider event reader, so never close from a
     /// callback.
-    fn close(&self, handle: &dyn ProviderSessionHandle) {
-        while handle.close().is_err() {
-            // Keep custody of an unconfirmed close. A later cancellation
-            // retries it without spinning or admitting a replacement.
-            let mut live = lock(&self.shared.live);
-            if let Some(run) = live.get_mut(self.id) {
-                run.outcome = Some(SubagentRunStatus::Failed);
-            }
-            while live.get(self.id).is_some_and(|run| !run.retry_close) {
-                live = self
-                    .shared
-                    .changed
-                    .wait(live)
-                    .unwrap_or_else(|e| e.into_inner());
-            }
-            if let Some(run) = live.get_mut(self.id) {
-                run.retry_close = false;
-            }
+    fn close(&self, handle: &dyn ProviderSessionHandle, last: bool) {
+        close_until_confirmed(self.shared, self.id, last, || handle.close());
+    }
+}
+
+/// Ask until the child's process is confirmed gone, which an executor can take
+/// longer to tell than one close waits. The session stays in custody meanwhile,
+/// but its `last` attempt has an outcome that the parent need not wait for.
+fn close_until_confirmed(
+    shared: &Shared,
+    id: &str,
+    last: bool,
+    mut close: impl FnMut() -> Result<(), String>,
+) {
+    while let Err(error) = close() {
+        eprintln!("[hostd] closing a helper session again: {error}");
+        let mut live = lock(&shared.live);
+        let outcome = live
+            .get_mut(id)
+            .map(|run| *run.outcome.get_or_insert(SubagentRunStatus::Failed));
+        if last && let Some(outcome) = outcome {
+            let _ = shared.registry.settle(id, outcome);
+            shared.changed.notify_all();
+        }
+        // A cancellation asks again at once.
+        let (mut live, _) = shared
+            .changed
+            .wait_timeout_while(live, CLOSE_RETRY, |live| {
+                live.get(id).is_none_or(|run| !run.retry_close)
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(run) = live.get_mut(id) {
+            run.retry_close = false;
         }
     }
 }
@@ -1158,6 +1176,42 @@ mod tests {
         assert_eq!(live["a"].outcome, Some(SubagentRunStatus::Cancelled));
         assert_eq!(live["b"].outcome, None);
         assert!(!live["b"].retry_close);
+    }
+
+    #[test]
+    fn an_unconfirmed_close_is_asked_again_and_keeps_the_answer() {
+        for last in [true, false] {
+            let registry = Arc::new(SubagentRegistry::default());
+            assert!(registry.register("parent", "run", "child", "task").is_ok());
+            let mut run = RunState::new("parent", Access::Ask, Arc::default());
+            run.outcome = Some(SubagentRunStatus::Completed);
+            let shared = Shared {
+                registry: Arc::clone(&registry),
+                live: Mutex::new(HashMap::from([("run".into(), run)])),
+                finished: Mutex::new(HashMap::new()),
+                lent: Mutex::default(),
+                records: Mutex::default(),
+                changed: Condvar::new(),
+                stopping: AtomicBool::new(false),
+            };
+            let mut shown = Vec::new();
+            close_until_confirmed(&shared, "run", last, || {
+                shown.push(registry.run("run").map(|run| run.status()));
+                if shown.len() == 1 {
+                    Err("Provider process retirement was not confirmed.".into())
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(shown.len(), 2);
+            // The parent has the answer before the process is gone, unless
+            // another attempt follows.
+            assert_eq!(shown[1] == Some(SubagentRunStatus::Completed), last);
+            assert_eq!(
+                lock(&shared.live)["run"].outcome,
+                Some(SubagentRunStatus::Completed)
+            );
+        }
     }
 
     #[test]

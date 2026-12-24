@@ -188,6 +188,31 @@ fn a_pull_request_from_a_fork_names_the_forks_branch() {
 }
 
 #[test]
+fn a_new_pull_request_without_checks_yet_is_pending() {
+    let created = |view: &'static str| {
+        let (service, _runtime, _dir) = fake_gh(move |_, invocation| {
+            if invocation.args.starts_with(&["pr".into(), "view".into()]) {
+                return ok(view);
+            }
+            forked(invocation)
+        });
+        let request = json!({
+            "projectLocation": wsl_project(),
+            "branch": "topic",
+            "baseBranch": "main",
+            "title": "Change",
+        });
+        service.dispatch("forgeCreatePr", &request).unwrap()["checksStatus"].clone()
+    };
+    assert_eq!(created(r#"{"number":7,"state":"OPEN"}"#), "PENDING");
+    assert_eq!(
+        created(r#"{"number":7,"state":"OPEN","statusCheckRollup":[{"state":"FAILURE"}]}"#),
+        "FAILURE"
+    );
+    assert!(created(r#"{"number":7,"state":"OPEN","isDraft":true}"#).is_null());
+}
+
+#[test]
 fn an_unreadable_repository_answer_stops_the_request() {
     let (service, runtime, _dir) = fake_gh(|_, invocation| {
         if view(&invocation.args) {

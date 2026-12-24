@@ -15,7 +15,9 @@ use crate::host_memory::MemorySettings;
 use crate::managed_upload::{MAX_CHUNK_BYTES, MAX_PARALLEL_CHUNKS, MAX_UPLOAD_BYTES};
 use poracode_hostdb_writer::writer::now_iso;
 
-use super::{REMOTE_BOUNDED_READS_DECLARATION, V3DispatchContext, V3Request, V3Response};
+use super::{
+    REMOTE_BOUNDED_READS_DECLARATION, V3DispatchContext, V3Request, V3Response, stable_updated_at,
+};
 
 /// Dispatch one route in the `Session` group.
 pub fn handle(
@@ -781,7 +783,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     if let Some(workspaces) = host_workspaces(ctx) {
         out.insert("workspaces".to_owned(), workspaces);
     }
-    out.insert("updatedAt".to_owned(), json!(now_iso()));
+    stable_updated_at::stamp("shell".to_owned(), &mut out, now_iso);
     V3Response::json(200, Value::Object(out))
 }
 
@@ -886,19 +888,14 @@ fn normalize_agent_statuses_response(val: Value, omit_slash: bool) -> Value {
             .and_then(Value::as_bool)
             .map(|cached| !cached)
     });
-    let updated_at = obj
-        .get("updatedAt")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(now_iso);
     let mut out = Map::new();
     out.insert("windows".to_owned(), Value::Array(windows));
     out.insert("wsl".to_owned(), Value::Array(wsl));
     if let Some(detecting) = detecting {
         out.insert("detecting".to_owned(), json!(detecting));
     }
-    out.insert("updatedAt".to_owned(), json!(updated_at));
+    let key = format!("agent-statuses:{omit_slash}");
+    stable_updated_at::stamp(key, &mut out, now_iso);
     Value::Object(out)
 }
 

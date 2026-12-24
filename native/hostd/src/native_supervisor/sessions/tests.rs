@@ -862,6 +862,9 @@ struct MockSessionState {
     fail_steer: Option<String>,
     fail_close: bool,
     open_row: bool,
+    takes_turn_context: bool,
+    /// Text handed to the running turn.
+    turn_context: Vec<String>,
 }
 
 impl Default for MockSessionState {
@@ -885,6 +888,8 @@ impl Default for MockSessionState {
             fail_steer: None,
             fail_close: false,
             open_row: false,
+            takes_turn_context: false,
+            turn_context: Vec::new(),
         }
     }
 }
@@ -956,6 +961,17 @@ impl ProviderSessionHandle for MockProviderHandle {
 
     fn supports_native_steer(&self) -> bool {
         lock_unpoisoned(&self.state).supports_native_steer
+    }
+
+    fn takes_turn_context(&self) -> bool {
+        lock_unpoisoned(&self.state).takes_turn_context
+    }
+
+    fn add_turn_context(&self, text: &str) -> Result<(), String> {
+        lock_unpoisoned(&self.state)
+            .turn_context
+            .push(text.to_owned());
+        Ok(())
     }
 
     fn steer_keeps_message(&self) -> bool {
@@ -1207,6 +1223,8 @@ impl ProviderBackend for MockBackend {
                 fail_steer: st.fail_steer.clone(),
                 fail_close: st.fail_close,
                 open_row: st.open_row,
+                takes_turn_context: st.takes_turn_context,
+                turn_context: Vec::new(),
             }
         };
         let handle = Arc::new(MockProviderHandle::new(sink, template));
@@ -1399,6 +1417,50 @@ fn gui_start_payload(thread_id: &str, agent_kind: &str, prompt: &str) -> Value {
         "prompt": prompt,
         "initialSize": { "cols": 100, "rows": 30 }
     })
+}
+
+#[test]
+fn a_running_lead_that_edits_is_reminded_during_its_turn() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    {
+        let mut next = lock_unpoisoned(&h.backend.next_state);
+        next.lane = RuntimeLane::NodeSidecar;
+        next.takes_turn_context = true;
+    }
+    let mut payload = gui_start_payload("t-lead", "mock-acp", "build it");
+    payload["config"] = json!({"model":"test-model", "crossagentMcp":true,
+        "crew":{"version":1, "policy":"crew-first", "roles":[
+            {"id":"build", "label":"Build", "selection":{"agentKind":"a", "model":"m"}}]}});
+    h.service.dispatch("startThread", &payload).expect("start");
+    let handle = h.backend.latest_handle();
+    let turn_id = handle
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            RecordedCall::StartTurn { turn_id, .. } => Some(turn_id),
+            _ => None,
+        })
+        .expect("turn");
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.started", "turnId":turn_id}));
+    for file in ["a", "b", "c"] {
+        handle
+            .sink
+            .on_runtime_event(json!({"type":"item.started", "itemId":file,
+            "itemType":"file_change", "payload":{"path":file}}));
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lock_unpoisoned(&handle.state).turn_context.is_empty() {
+        assert!(Instant::now() < deadline, "no reminder");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        lock_unpoisoned(&handle.state).turn_context,
+        [
+            "[crew] You edited project files directly this turn. If independent work remains, consider handing it to spawn_agent role=build to save tokens and context."
+        ]
+    );
 }
 
 #[test]
@@ -3867,7 +3929,8 @@ fn start_thread_resolves_persisted_acp_generic_agent_instance_config() {
                         "env": {
                             "FROM_CFG": "2"
                         },
-                        "cwd": "project",
+                        "cwd": "fixed",
+                        "fixedCwd": "/opt/fixture",
                         "authMode": "none"
                     }
                 },
@@ -3907,6 +3970,7 @@ fn start_thread_resolves_persisted_acp_generic_agent_instance_config() {
     assert_eq!(opened.len(), 1);
     let cfg = &opened[0];
     assert_eq!(cfg.command_override.as_deref(), Some("/usr/local/bin/node"));
+    assert_eq!(cfg.extra["agentProcessCwd"], "/opt/fixture");
     assert_eq!(
         cfg.args_override.as_deref(),
         Some(&["/path/to/fixture.mjs".to_owned(), "--acp".to_owned()][..])

@@ -504,7 +504,22 @@ pub fn get_profile_core_stats(db: &EmbeddedDb, request: &Value) -> Result<Value,
         obj.insert("timezoneOffsetMinutes".to_owned(), json!(offset));
         obj.insert("identity".to_owned(), profile.identity);
     }
+    label_mcp_servers(&mut projection);
     Ok(projection)
+}
+
+/// The database title-cases the whole server id; show the name inside it.
+fn label_mcp_servers(stats: &mut Value) {
+    let entries = stats.get_mut("mcps").and_then(Value::as_array_mut);
+    for entry in entries.into_iter().flatten() {
+        let Some(id) = entry["name"].as_str() else {
+            continue;
+        };
+        let name = crate::http_v3::mcp_server_name(id);
+        if name != id {
+            entry["displayName"] = json!(title_case(name));
+        }
+    }
 }
 
 /// Compute `ProfileTokenStats` matching `profileTokenStatsSchema`.
@@ -578,6 +593,17 @@ pub fn get_profile_token_stats(db: &EmbeddedDb, request: &Value) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_servers_are_labelled_without_their_provider_prefix() {
+        let mut stats = json!({ "mcps": [
+            { "name": "plugin_example_issue_tracker", "displayName": "Plugin Example Issue Tracker" },
+            { "name": "codex_apps", "displayName": "Codex Apps" },
+        ] });
+        label_mcp_servers(&mut stats);
+        assert_eq!(stats["mcps"][0]["displayName"], "Issue Tracker");
+        assert_eq!(stats["mcps"][1]["displayName"], "Codex Apps");
+    }
 
     #[test]
     fn identity_round_trip_persists_in_app_state() -> Result<(), Box<dyn std::error::Error>> {

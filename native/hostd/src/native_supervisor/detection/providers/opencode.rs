@@ -174,19 +174,43 @@ fn has_configured_auth(val: &Value) -> bool {
     false
 }
 
+/// The built-in Ollama provider on a loopback endpoint.
 fn is_loopback_ollama_provider(provider: &Value) -> bool {
-    let pkg = provider["package"].as_str().unwrap_or("");
-    if pkg != "@opencode/ai/providers/openai-compatible" {
+    if provider["id"] != "ollama"
+        || provider["package"] != "@opencode/ai/providers/openai-compatible"
+    {
         return false;
     }
-    let id = provider["id"].as_str().unwrap_or("");
     let base_url = provider["settings"]["baseURL"]
         .as_str()
         .or_else(|| provider["settings"]["baseUrl"].as_str())
-        .unwrap_or("");
-    id.to_ascii_lowercase().contains("ollama")
-        || base_url.contains("127.0.0.1:11434")
-        || base_url.contains("localhost:11434")
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .unwrap_or("http://127.0.0.1:11434");
+    url::Url::parse(base_url).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && match url.host() {
+                Some(url::Host::Domain(host)) => host == "localhost",
+                Some(url::Host::Ipv4(host)) => host.is_loopback(),
+                Some(url::Host::Ipv6(host)) => host.is_loopback(),
+                None => false,
+            }
+    })
+}
+
+/// A model Ollama runs on its own servers, which needs an account.
+fn is_cloud_tag(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    model == "cloud" || model.ends_with(":cloud") || model.ends_with("-cloud")
+}
+
+/// A sign-in command a terminal runs as typed, spaces in the path included.
+fn auth_login_command(path: &str) -> String {
+    if cfg!(windows) {
+        format!("& '{}' auth login", path.replace('\'', "''"))
+    } else {
+        format!("'{}' auth login", path.replace('\'', "'\\''"))
+    }
 }
 
 pub fn available_opencode_catalog(
@@ -277,7 +301,8 @@ pub fn available_opencode_catalog(
             continue;
         }
         available_provider_ids.insert(pid.to_owned());
-        if pid.to_ascii_lowercase().contains("ollama") {
+        if pid == "ollama" && !is_cloud_tag(mid) && !m["modelID"].as_str().is_some_and(is_cloud_tag)
+        {
             has_ollama_model = true;
         }
         let full_id = format!("{pid}/{mid}");
@@ -896,7 +921,7 @@ pub fn probe_opencode(
     }
 
     let login_cmd = effective_bin
-        .map(|p| format!("{} auth login", p.display()))
+        .map(|p| auth_login_command(&p.display().to_string()))
         .or_else(|| Some("opencode auth login".to_owned()));
 
     ProviderStatusOverlay {
@@ -983,6 +1008,42 @@ mod tests {
                 "efforts":["high"], "slashCommands":[{"name":"base"}]}});
         apply_profile_capabilities(&mut status, &instance);
         status
+    }
+
+    #[test]
+    fn only_a_local_ollama_model_needs_no_account() {
+        let provider = |id: &str, url: &str| {
+            json!({"id":id, "package":"@opencode/ai/providers/openai-compatible",
+                "settings":{"baseURL":url}})
+        };
+        assert!(is_loopback_ollama_provider(&provider("ollama", "")));
+        assert!(is_loopback_ollama_provider(&provider(
+            "ollama",
+            "http://[::1]:11434/v1"
+        )));
+        assert!(!is_loopback_ollama_provider(&provider(
+            "ollama",
+            "https://ollama.example.test/v1"
+        )));
+        assert!(!is_loopback_ollama_provider(&provider("my-ollama", "")));
+        assert!(is_cloud_tag("gpt-oss:120b-cloud") && is_cloud_tag("qwen3:cloud"));
+        assert!(!is_cloud_tag("gpt-oss:20b"));
+    }
+
+    #[test]
+    fn the_login_command_keeps_a_spaced_path_whole() {
+        let command = auth_login_command("C:/Users/Some One/it's/opencode.cmd");
+        if cfg!(windows) {
+            assert_eq!(
+                command,
+                "& 'C:/Users/Some One/it''s/opencode.cmd' auth login"
+            );
+        } else {
+            assert_eq!(
+                command,
+                "'C:/Users/Some One/it'\\''s/opencode.cmd' auth login"
+            );
+        }
     }
 
     #[test]

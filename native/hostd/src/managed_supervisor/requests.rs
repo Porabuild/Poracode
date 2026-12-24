@@ -204,7 +204,7 @@ fn dispatch(
         }
         "windows.listAvailableShells" => {
             let _: Empty = object(bytes)?;
-            Ok(super::shells::list_available())
+            Ok(super::shells::list_with_versions())
         }
         "hook.accept" => {
             let HookBody { body } = object(bytes)?;

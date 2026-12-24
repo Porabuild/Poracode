@@ -238,6 +238,8 @@ pub struct ForgeService {
     polling_problems: Mutex<HashMap<String, PollingProblemEntry>>,
     pub(super) azure_patch_flights: super::forges_bitbucket_azure::AzurePatchFlights,
     viewed_files_lock: Mutex<()>,
+    /// Checkouts whose `gh` rejects the `attempt` field of a run.
+    gh_without_run_attempt: Mutex<Vec<Place>>,
     guides: Arc<ReviewGuides>,
     #[cfg(test)]
     api_root_override: Option<String>,
@@ -273,6 +275,7 @@ impl ForgeService {
             polling_problems: Mutex::new(HashMap::new()),
             azure_patch_flights: Default::default(),
             viewed_files_lock: Mutex::new(()),
+            gh_without_run_attempt: Mutex::default(),
             guides: Arc::default(),
             #[cfg(test)]
             api_root_override: None,

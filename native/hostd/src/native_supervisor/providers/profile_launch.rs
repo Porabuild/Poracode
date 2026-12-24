@@ -31,6 +31,8 @@ pub(crate) struct ProfileSettings {
     pub(crate) args: Vec<String>,
     /// Arguments after the chat runtime's own.
     pub(crate) runtime_args: Vec<String>,
+    /// Why a terminal cannot run this profile: it has no way to apply it.
+    pub(crate) terminal_refusal: Option<String>,
     /// The one model the profile serves, when it serves only one.
     pub(crate) model: Option<String>,
 }

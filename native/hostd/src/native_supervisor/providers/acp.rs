@@ -255,6 +255,44 @@ impl AcpClientHandler for HostAcpHandler {
     }
 }
 
+const THINKING_OPEN: [&str; 3] = ["<thinking>", "<think>", "<antThinking>"];
+const THINKING_CLOSE: [&str; 3] = ["</thinking>", "</think>", "</antThinking>"];
+
+/// Reply text. Some models start it with tagged reasoning; a tag further on is
+/// part of the answer. A blank chunk only marks a stream boundary, so it opens
+/// no message of its own.
+pub(super) fn emit_reply_text(
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    mut text: &str,
+) {
+    loop {
+        let tags = if mapper.acp_thinking {
+            THINKING_CLOSE
+        } else {
+            THINKING_OPEN
+        };
+        let answering = !mapper.acp_thinking && mapper.open_assistant_item_id.is_some();
+        let tag = tags
+            .iter()
+            .filter_map(|tag| Some((text.find(tag)?, tag.len())))
+            .min()
+            .filter(|(at, _)| mapper.acp_thinking || (!answering && text[..*at].trim().is_empty()));
+        let head = tag.map_or(text, |(at, _)| &text[..at]);
+        if mapper.acp_thinking {
+            mapper.emit_reasoning_delta(sink, head);
+        } else if mapper.open_assistant_item_id.is_some() || !head.trim().is_empty() {
+            mapper.emit_text_delta(sink, head);
+        }
+        let Some((at, length)) = tag else { return };
+        mapper.acp_thinking = !mapper.acp_thinking;
+        if !mapper.acp_thinking {
+            mapper.close_reasoning(sink);
+        }
+        text = &text[at + length..];
+    }
+}
+
 pub(super) fn map_acp_session_update(
     update: &SessionUpdate,
     mapper: &mut CanonicalTurnMapper,
@@ -301,7 +339,7 @@ pub(super) fn map_acp_session_update(
     match &update.kind {
         SessionUpdateKind::AgentMessageChunk(block) => {
             keeping_plan(mapper, |mapper| match block {
-                ContentBlock::Text { text } => mapper.emit_text_delta(sink, text),
+                ContentBlock::Text { text } => emit_reply_text(mapper, sink, text),
                 other => {
                     if let Some(block) = acp_content::reply_attachment(other) {
                         mapper.emit_reply_block(sink, block);
@@ -1208,6 +1246,12 @@ fn open_acp_process(
     );
     let empty_response_error = acp_profiles::empty_response_error(provider);
     let mut params = pipe_params_for_config("acp", &command, args, config, env)?;
+    // A profile can pin the agent's own process; the session keeps the project.
+    if config.wsl.is_none()
+        && let Some(cwd) = config.extra["agentProcessCwd"].as_str()
+    {
+        cwd.clone_into(&mut params.cwd);
+    }
     params.tail_stderr = empty_response_error.is_some();
     let pipe = ExecdPipeIo::open(execd, params)?;
     let (mut reader, writer) = pipe.split();

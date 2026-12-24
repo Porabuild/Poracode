@@ -12,8 +12,10 @@
 mod agent_profiles;
 pub mod devices_env;
 mod presentation;
+pub(crate) use presentation::mcp_server_name;
 pub(crate) mod public_errors;
 pub mod session;
+mod stable_updated_at;
 pub mod threads;
 pub mod workspace;
 

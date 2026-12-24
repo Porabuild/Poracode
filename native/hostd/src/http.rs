@@ -91,7 +91,10 @@ use crate::supervisor_bridge::SupervisorBridgeClient;
 const MAX_HANDLERS: usize = 128;
 const MAX_IDLE_HTTP: usize = 16;
 const MAX_REQUESTS_PER_CONNECTION: usize = 100;
-const HTTP_IDLE_MS: i32 = 5_000;
+/// Longer than the desktop bridge pools a socket, so it does not send a request
+/// as the host closes.
+const HTTP_IDLE_MS: i32 = 65_000;
+const _: () = assert!(HTTP_IDLE_MS as u64 > crate::remote_http_bridge::FREE_SOCKET_IDLE_MS);
 /// Max concurrent upgraded WebSocket connections; long-lived upgrades must
 /// not be able to exhaust `MAX_HANDLERS` and starve the HTTP API.
 pub(crate) const MAX_WS_HANDLERS: u64 = 64;

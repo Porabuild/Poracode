@@ -7,6 +7,7 @@
 mod claude_token;
 pub mod cloud_and_cli;
 mod factory_credentials;
+mod grok_sdk;
 mod grok_token;
 mod grok_web;
 mod kimi_token;
@@ -32,6 +33,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::binary_exec::user_home_dir;
+use crate::native_supervisor::providers::{SidecarAccount, sidecar_account};
 
 use super::secrets::UsageSecretStore;
 
@@ -164,9 +166,9 @@ pub struct CollectorSpec {
     pub default_interval_minutes: u64,
     pub backoff_ms: &'static [u64],
     pub home_env_key: Option<&'static str>,
-    /// Names the default account without its secrets. A cached reading is
-    /// reused only while the answer stays the same.
-    pub account: Option<fn() -> Option<String>>,
+    /// Names the default account, from the shared settings. A cached reading is
+    /// reused only while the answer stays the same. Only its hash is stored.
+    pub account: Option<fn(&Value) -> Option<String>>,
     pub collect: CollectorFn,
 }
 
@@ -202,7 +204,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
         default_interval_minutes: 0,
         backoff_ms: &[],
         home_env_key: Some("GROK_HOME"),
-        account: None,
+        account: Some(grok_account),
         collect: cloud_and_cli::collect_grok,
     },
     CollectorSpec {
@@ -311,6 +313,32 @@ pub(super) fn explicit_collector(id: &str) -> Option<CollectorFn> {
     }
 }
 
+/// The SDK whose API key can also read a provider's quota.
+fn sdk_account(id: &str) -> Option<&'static SidecarAccount> {
+    match id {
+        "grok" => sidecar_account("cursor"),
+        _ => None,
+    }
+}
+
+/// What the default account's collector reads besides the host's environment:
+/// the SDK key saved in Settings, opened. A profile never gets it.
+pub(super) fn default_env_overrides(
+    spec_id: &str,
+    settings_doc: &Value,
+    secrets: &UsageSecretStore,
+) -> BTreeMap<String, String> {
+    sdk_account(spec_id)
+        .and_then(|account| {
+            let key = secrets
+                .decrypt_value(account.saved_key(settings_doc)?)
+                .ok()?;
+            Some((account.key_env.to_owned(), key))
+        })
+        .into_iter()
+        .collect()
+}
+
 pub fn find_collector_spec(id: &str) -> Option<&'static CollectorSpec> {
     let base = id.split(':').next().unwrap_or(id);
     BUILTIN_COLLECTORS.iter().find(|c| c.id == base)
@@ -377,20 +405,32 @@ fn default_gemini_credential_generation() -> Option<String> {
     Some(gemini_credential_generation(&home))
 }
 
-fn gemini_account() -> Option<String> {
+fn gemini_account(_settings: &Value) -> Option<String> {
     default_gemini_credential_generation().or_else(|| Some("unavailable".into()))
 }
 
-fn claude_account() -> Option<String> {
+fn claude_account(_settings: &Value) -> Option<String> {
     env::var("CLAUDE_CONFIG_DIR")
         .ok()
         .map(|dir| dir.trim().to_owned())
         .filter(|dir| !dir.is_empty())
 }
 
+/// A saved or inherited SDK key decides which account is read.
+fn grok_account(settings: &Value) -> Option<String> {
+    let account = sdk_account("grok")?;
+    let saved = account.saved_key(settings).map(str::to_owned);
+    saved.or_else(|| {
+        std::iter::once(account.key_env)
+            .chain(account.aliases.iter().copied())
+            .find_map(|name| real_env(name)?.into_string().ok())
+            .filter(|key| !key.trim().is_empty())
+    })
+}
+
 /// Who the Muse CLI is signed in as, from the parts of its sign-in file that
 /// are not secrets. A cached quota belongs to that account.
-fn default_muse_account() -> Option<String> {
+fn default_muse_account(_settings: &Value) -> Option<String> {
     let set = |key| {
         real_env(key)
             .filter(|value| !value.is_empty())
@@ -661,6 +701,12 @@ pub fn extract_profile_targets(
             env_overrides.insert("DEVIN_API_KEY".into(), String::new());
             isolated_home = true;
         }
+        // The profile's own SDK key, before its account folder blanks the
+        // variables it could be inherited through.
+        let sdk_key = sdk_account(spec.id).and_then(|account| {
+            let key = account.profile_key(&env_overrides)?.to_owned();
+            Some((account.key_env.to_owned(), key))
+        });
         // An agent that keeps each profile's account in a folder of its own
         // launches there, whatever the saved environment says.
         if let Some(account) = crate::native_supervisor::providers::profile_probe_env(spec.id) {
@@ -671,6 +717,7 @@ pub fn extract_profile_targets(
             env_overrides.extend(env);
             isolated_home = true;
         }
+        env_overrides.extend(sdk_key);
         targets.push(ProfileUsageTarget {
             provider_id,
             spec,
@@ -729,11 +776,19 @@ pub fn http_request(
             .map_err(|e| format!("HTTP POST failed: {e}"))?;
         read_reply(resp)
     } else {
-        let mut req = agent.get(url);
-        for (k, v) in headers {
-            req = req.header(*k, *v);
+        let send = || {
+            let mut req = agent.get(url);
+            for (k, v) in headers {
+                req = req.header(*k, *v);
+            }
+            req.call()
+        };
+        // A dropped connection, as right after wake, gets one more try.
+        let resp = match send() {
+            Err(ureq::Error::Io(_) | ureq::Error::ConnectionFailed) => send(),
+            other => other,
         }
-        let resp = req.call().map_err(|e| format!("HTTP GET failed: {e}"))?;
+        .map_err(|e| format!("HTTP GET failed: {e}"))?;
         read_reply(resp)
     }
 }
@@ -744,6 +799,30 @@ mod transport_tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::Duration;
+
+    #[test]
+    fn a_dropped_get_is_tried_once_more() -> Result<(), Box<dyn std::error::Error>> {
+        let socket = TcpListener::bind("127.0.0.1:0")?;
+        let addr = socket.local_addr()?;
+        std::thread::spawn(move || -> std::io::Result<()> {
+            drop(socket.accept()?);
+            let (mut stream, _) = socket.accept()?;
+            let mut buf = [0; 1024];
+            let _ = stream.read(&mut buf)?;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok"
+            )
+        });
+        let agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .timeout_global(Some(Duration::from_secs(3)))
+            .build()
+            .new_agent();
+        let reply = http_request(&agent, "GET", &format!("http://{addr}/usage"), &[], None)?;
+        assert_eq!(reply.body, "ok");
+        Ok(())
+    }
 
     #[test]
     fn usage_posts_do_not_follow_redirects() -> Result<(), Box<dyn std::error::Error>> {

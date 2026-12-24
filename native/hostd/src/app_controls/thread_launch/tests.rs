@@ -184,3 +184,28 @@ fn a_bundled_tool_plugin_never_toggled_counts_as_installed() {
     .unwrap_err();
     assert_eq!(refused, "Plugin is not installed: extra");
 }
+
+#[test]
+fn a_project_moved_while_the_thread_was_prepared_refuses_the_launch() {
+    let (_dir, mut mcp, calls) = server("");
+    let db = std::sync::Arc::clone(&mcp.db);
+    let inner = mcp.fake_supervisor.take().unwrap();
+    mcp.fake_supervisor = Some(std::sync::Arc::new(move |method, payload| {
+        if method == "getAgentStatuses" {
+            let mut project = db
+                .execute_op("read_project", &json!({ "id": "p" }))
+                .unwrap();
+            project["location"]["path"] = json!("/moved");
+            db.execute_op(
+                "upsert_project",
+                &json!({ "project": project, "sortOrder": 0 }),
+            )
+            .unwrap();
+        }
+        inner(method, payload)
+    }));
+
+    let error = create(&mcp, json!({})).unwrap_err();
+    assert!(error.contains("project moved"), "{error}");
+    assert!(!methods(&calls).iter().any(|method| method == "startThread"));
+}

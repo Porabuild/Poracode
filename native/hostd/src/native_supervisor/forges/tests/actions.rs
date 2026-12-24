@@ -93,3 +93,35 @@ fn disabled_workflows_are_listed() {
         .unwrap();
     assert_eq!(reply["workflows"][0]["state"], "disabled_manually");
 }
+
+#[test]
+fn an_older_gh_is_asked_again_without_the_attempt_field() {
+    let (service, runtime, dir) = fake(move |_, invocation| {
+        let args = invocation.args.join(" ");
+        match invocation.program.as_str() {
+            "git" if args == "remote -v" => ok("origin\thttps://github.com/acme/app.git (fetch)\n"),
+            "gh" if args.starts_with("run list") && args.contains("attempt,") => {
+                fail(1, "Unknown JSON field: \"attempt\"")
+            }
+            "gh" if args.starts_with("run list") => ok(r#"[{"databaseId":9}]"#),
+            "gh" if args.contains("default_branch") || args.contains("defaultBranchRef") => {
+                ok("main\n")
+            }
+            "gh" if args.starts_with("auth status") => ok("{\"hosts\":{}}"),
+            _ => fail(1, "unexpected command"),
+        }
+    });
+    let location = json!({ "kind": "windows", "path": dir.path().to_str().unwrap() });
+    let request = json!({ "projectLocation": location });
+    for _ in 0..2 {
+        let reply = service.dispatch("ghListWorkflowRuns", &request).unwrap();
+        assert_eq!(reply["runs"].as_array().unwrap().len(), 1, "{reply}");
+    }
+    let calls = runtime.calls.lock().unwrap();
+    let lists = calls
+        .iter()
+        .filter(|(_, call)| call.args.starts_with(&["run".into(), "list".into()]))
+        .count();
+    // Refused once, then asked without it both times.
+    assert_eq!(lists, 3);
+}

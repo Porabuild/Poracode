@@ -1326,3 +1326,47 @@ fn another_clients_package_brings_only_its_skills_and_servers() {
     let contributed: Vec<_> = contributed.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(contributed, ["demo.local", "demo.inline"]);
 }
+
+#[test]
+fn skill_block_scalar_descriptions_are_joined() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(SKILL_FILE_NAME);
+    fs::write(
+        &file,
+        "---\nname: demo\ndescription: >\n  Does one\n  thing.\nmetadata:\n  name: other\n---\n",
+    )
+    .unwrap();
+    let skill = read_skill_frontmatter(&file, "demo");
+    assert_eq!(skill.name, "demo");
+    assert_eq!(skill.description, "Does one thing.");
+}
+
+#[test]
+fn a_package_picture_is_found_and_scaled_to_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("package");
+    fs::create_dir_all(root.join(".codex-plugin")).unwrap();
+    fs::write(
+        root.join(".codex-plugin/plugin.json"),
+        r#"{"interface":{"logo":"./logo.svg","composerIcon":"./icon.png"},"icon":"../outside.png"}"#,
+    )
+    .unwrap();
+    fs::write(root.join("logo.svg"), "<svg/>").unwrap();
+    image::RgbImage::new(256, 128)
+        .save(root.join("icon.png"))
+        .unwrap();
+
+    let url = package_artwork(&root).unwrap();
+    let data = url.strip_prefix("data:image/png;base64,").unwrap();
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .unwrap();
+    let scaled = image::load_from_memory(&png).unwrap();
+    assert_eq!((scaled.width(), scaled.height()), (64, 32));
+
+    fs::remove_file(root.join("icon.png")).unwrap();
+    image::RgbImage::new(8, 8)
+        .save(dir.path().join("outside.png"))
+        .unwrap();
+    assert_eq!(package_artwork(&root), None);
+}

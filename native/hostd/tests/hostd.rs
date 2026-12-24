@@ -2501,7 +2501,7 @@ fn http_keep_alive_bounds_idle_connections() {
 }
 
 #[test]
-fn http_keep_alive_expires_idle_and_limits_requests() {
+fn http_keep_alive_survives_a_pause_and_limits_requests() {
     let dir = tempfile::tempdir().expect("tempdir");
     let running = spawn_hostd(&dir.path().join("host-root"), &["--exit-on-stdin-eof"]);
     let addr: SocketAddr = format!("127.0.0.1:{}", running.port).parse().expect("addr");
@@ -2533,16 +2533,18 @@ fn http_keep_alive_expires_idle_and_limits_requests() {
         0
     );
 
+    // Clients pool a connection for close to a minute, so a pause must not end
+    // it under their next request.
     let mut idle = connect();
-    let started = Instant::now();
-    idle.get_mut()
-        .write_all(request.as_bytes())
-        .expect("request");
-    let (status, head, _) = read_buffered_http_response(&mut idle);
-    assert_eq!(status, 200);
-    assert!(!head.to_ascii_lowercase().contains("connection: close"));
-    assert_eq!(idle.read(&mut [0]).expect("idle connection expires"), 0);
-    assert!(started.elapsed() >= Duration::from_millis(4500));
+    for pause in [Duration::ZERO, Duration::from_secs(6)] {
+        std::thread::sleep(pause);
+        idle.get_mut()
+            .write_all(request.as_bytes())
+            .expect("request");
+        let (status, head, _) = read_buffered_http_response(&mut idle);
+        assert_eq!(status, 200);
+        assert!(!head.to_ascii_lowercase().contains("connection: close"));
+    }
     stop_on_stdin_eof(running);
 }
 

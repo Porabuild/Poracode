@@ -1,6 +1,7 @@
 //! Bounded thread history reads.
 
 use super::*;
+use crate::http_v3::stable_updated_at;
 
 pub(super) const HISTORY_RESUME_REPLAY_MAX_WIRE_BYTES: usize = 1024 * 1024;
 
@@ -928,7 +929,8 @@ pub(super) fn handle_thread_history(
             out.insert("completedTurns".to_owned(), json!([]));
             out.insert("completedTurnsNextCursor".to_owned(), Value::Null);
             out.insert("contextUsage".to_owned(), Value::Null);
-            out.insert("updatedAt".to_owned(), json!(now_iso()));
+            let key = format!("thread-unchanged:{thread_id}");
+            stable_updated_at::stamp(key, &mut out, now_iso);
             return checked_history_envelope(out, &caps);
         }
 
@@ -973,7 +975,8 @@ pub(super) fn handle_thread_history(
             "contextUsage".to_owned(),
             val.get("contextUsage").cloned().unwrap_or(Value::Null),
         );
-        out.insert("updatedAt".to_owned(), json!(now_iso()));
+        let key = format!("thread-bounded:{thread_id}");
+        stable_updated_at::stamp(key, &mut out, now_iso);
         return bounded_history_snapshot(out, &val, extra_goal, &caps);
     }
 
@@ -1078,7 +1081,7 @@ pub(super) fn handle_thread_history(
     if let Some(notice) = runtime_notice {
         out.insert("runtimeNotice".to_owned(), notice);
     }
-    out.insert("updatedAt".to_owned(), json!(now_iso()));
+    stable_updated_at::stamp(format!("thread:{thread_id}"), &mut out, now_iso);
     V3Response::json(200, Value::Object(out))
 }
 

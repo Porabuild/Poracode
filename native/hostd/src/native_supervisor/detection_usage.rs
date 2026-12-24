@@ -27,12 +27,13 @@ use super::detection::binary::{
     resolve_binary_with_search, user_home_dir,
 };
 use super::detection::capabilities::{ProviderStatusOverlay, apply_status_overlay};
+#[cfg(any(windows, test))]
+use super::detection::providers::managed_install;
 use super::detection::providers::{
     ConfiguredAgentInstance, apply_agent_settings, config_defaults, configured_agent_instances,
-    detected_executable, probe_acp_generic, probe_provider_runtime, reuses_startup_inventory,
+    configured_agent_instances_in, detected_executable, probe_acp_generic, probe_provider_runtime,
+    reuses_startup_inventory,
 };
-#[cfg(any(windows, test))]
-use super::detection::providers::{configured_agent_instances_in, managed_install};
 use super::detection::status_cache::{
     StartupVersions, read_status_cache_at, write_status_cache_with_versions,
 };

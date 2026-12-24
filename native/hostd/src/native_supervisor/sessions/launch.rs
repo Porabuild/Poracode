@@ -742,6 +742,7 @@ impl ThreadSessionService {
             omitted: omitted_mcp,
             wsl: _,
         } = mcp;
+        let agent_process_cwd = instance.as_ref().and_then(|i| i.fixed_cwd.clone());
         let InstanceLaunch {
             model,
             command_override,
@@ -903,6 +904,9 @@ impl ThreadSessionService {
         );
         let mut extra = build_provider_extra(payload, &config);
         extra["localClaude"] = json!(local_claude);
+        if let Some(cwd) = agent_process_cwd {
+            extra["agentProcessCwd"] = json!(cwd);
+        }
         extra["agentSettings"] = super::launch_profile::without_secrets(agent_settings);
         if let Some(profile) = local_profile {
             extra["codexLocalProfile"] = profile;
@@ -1134,6 +1138,9 @@ impl ThreadSessionService {
         let mut config = config;
         if let Some(instance) = instance {
             let support = instance.profile;
+            if let Some(refusal) = support.terminal_refusal {
+                return Err(refusal);
+            }
             support_args = support.args;
             if let Some(model) = &support.model {
                 pin_model(&mut config, model);

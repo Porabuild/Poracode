@@ -618,3 +618,13 @@ fn the_remembered_port_is_waited_for_only_while_it_stays_busy() {
     ));
     assert!(started.elapsed() >= std::time::Duration::from_millis(300));
 }
+
+#[test]
+fn an_upgrade_candidate_nobody_admits_stops_waiting() {
+    let barrier = (Mutex::new(false), Condvar::new());
+    let short = Duration::from_millis(20);
+    assert!(!wait_for_admission(&barrier, || false, short));
+    assert!(wait_for_admission(&barrier, || true, short));
+    *barrier.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+    assert!(wait_for_admission(&barrier, || false, short));
+}

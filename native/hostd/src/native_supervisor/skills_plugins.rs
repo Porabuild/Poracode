@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use poracode_forge_http::tls_config;
-use poracode_supervisor::skills_scanner::SKILL_FILE_NAME;
+use poracode_supervisor::skills_scanner::{SKILL_FILE_NAME, frontmatter_fields};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -1072,26 +1072,59 @@ impl SkillsPluginsService {
         } else {
             return None;
         };
-        let manifest_path = root.join("plugin.json");
-        let text = fs::read_to_string(&manifest_path).ok()?;
-        let manifest: Value = serde_json::from_str(&text).ok()?;
-        let icon_rel = manifest["extensions"]["com.poracode.client"]["icon"].as_str()?;
-        let canonical_root = root.canonicalize().ok()?;
-        let candidate = canonical_root.join(icon_rel).canonicalize().ok()?;
-        if !candidate.starts_with(&canonical_root) || !candidate.is_file() {
-            return None;
-        }
-        let bytes = fs::read(&candidate).ok()?;
-        if bytes.len() > 24 * 1024 {
-            return None;
-        }
-        Some(format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        ))
+        package_artwork(&root)
     }
 
     // --- Plugin Accounts ---
+}
+
+const MAX_ARTWORK_BYTES: u64 = 256 * 1024;
+const ARTWORK_PX: u32 = 64;
+
+/// The first picture the package's manifest names that is a PNG or JPEG inside
+/// the package, as a small PNG.
+fn package_artwork(root: &Path) -> Option<String> {
+    let manifest = compat::MANIFEST_PATHS
+        .iter()
+        .map(|path| root.join(path))
+        .find(|path| path.is_file())?;
+    let manifest: Value = serde_json::from_slice(&read_bounded(&manifest).ok()??).ok()?;
+    let root = root.canonicalize().ok()?;
+    [
+        &manifest["extensions"]["com.poracode.client"]["icon"],
+        &manifest["interface"]["logo"],
+        &manifest["interface"]["composerIcon"],
+        &manifest["icon"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find_map(|declared| artwork_data_url(&root, declared))
+}
+
+fn artwork_data_url(root: &Path, declared: &str) -> Option<String> {
+    let file = root.join(declared).canonicalize().ok()?;
+    if !file.starts_with(root) || !file.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&file)
+        .ok()?
+        .take(MAX_ARTWORK_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_ARTWORK_BYTES {
+        return None;
+    }
+    let mut image = crate::local_image_thumb::decode_still(&bytes).ok()?;
+    if image.width() > ARTWORK_PX || image.height() > ARTWORK_PX {
+        image = image.thumbnail(ARTWORK_PX, ARTWORK_PX);
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+    ))
 }
 
 /// The start of a file, up to one byte past the size limit.
@@ -1124,21 +1157,12 @@ fn read_frontmatter_text(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// The frontmatter scalars of a SKILL.md, unquoted.
-fn frontmatter(text: &str) -> impl Iterator<Item = (&str, &str)> {
-    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).lines();
-    let opened = lines.next().is_some_and(|line| line.trim() == "---");
-    lines
-        .take_while(move |line| opened && !matches!(line.trim(), "---" | "..."))
-        .filter_map(|line| line.split_once(':'))
-        .map(|(key, value)| (key.trim(), value.trim().trim_matches(['"', '\''])))
-}
-
 fn frontmatter_value(path: &Path, key: &str) -> Option<String> {
     let text = read_frontmatter_text(path)?;
-    frontmatter(&text)
+    frontmatter_fields(&text)
+        .into_iter()
         .find(|(name, _)| *name == key)
-        .map(|(_, value)| value.to_owned())
+        .map(|(_, value)| value)
 }
 
 /// Whether `text` opens a frontmatter block and closes it.
@@ -1159,8 +1183,8 @@ struct SkillFrontmatter {
 fn read_skill_frontmatter(path: &Path, fallback_name: &str) -> SkillFrontmatter {
     let read = read_frontmatter_text(path);
     let text = read.as_deref().unwrap_or_default();
-    let (mut name, mut description) = (None, "");
-    for (key, value) in frontmatter(text) {
+    let (mut name, mut description) = (None, String::new());
+    for (key, value) in frontmatter_fields(text) {
         match key {
             "name" if !value.is_empty() => name = Some(value),
             "description" => description = value,
@@ -1178,8 +1202,8 @@ fn read_skill_frontmatter(path: &Path, fallback_name: &str) -> SkillFrontmatter 
         None
     };
     SkillFrontmatter {
-        name: name.unwrap_or(fallback_name).to_owned(),
-        description: description.to_owned(),
+        name: name.unwrap_or_else(|| fallback_name.to_owned()),
+        description,
         missing,
     }
 }
