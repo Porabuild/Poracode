@@ -157,8 +157,8 @@ describe("dialog Header producer admission", () => {
     expect(sites).toHaveLength(60);
     expect(sites.filter((site) => site.family === "Modal")).toHaveLength(54);
     expect(sites.filter((site) => site.family === "AlertDialog")).toHaveLength(6);
-    expect(sites.filter((site) => site.marked)).toHaveLength(6);
-    expect(sites.filter((site) => !site.marked)).toHaveLength(54);
+    expect(sites.filter((site) => site.marked)).toHaveLength(5);
+    expect(sites.filter((site) => !site.marked)).toHaveLength(55);
   });
 
   it.each([

@@ -1,6 +1,6 @@
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, FolderOpen, Link2, Lock, Search } from "lucide-react";
-import { Button, Dropdown, Label, Modal } from "@heroui/react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { FolderOpen, Link2 } from "lucide-react";
+import { Button, Label, Modal, Tabs } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { GitHubAccount, GitHubRepoSummary, ProjectLocation } from "@/shared/contracts";
 import {
@@ -23,22 +23,14 @@ import {
 } from "@/renderer/actions/createProjectActions";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { Input, PixelLoader } from "@/renderer/components/common";
-import { formatRelativeTime } from "@/renderer/utils/formatTime";
+import { ContentSurface, Input, PixelLoader } from "@/renderer/components/common";
+import { GitHubMark } from "@/renderer/components/common/BrandIcons";
+import { GitHubAccountPicker, GitHubRepoBrowser } from "./GitHubRepoBrowser";
 import { MachineFolderPicker } from "./MachineFolderPicker";
 import { machineConnectionKey, useProjectMachines } from "./projectMachines";
 import { ProjectRuntimePicker } from "./ProjectRuntimePicker";
 
 type CloneMode = "github" | "url";
-
-/** GitHub "mark" logo — lucide dropped brand icons, so we inline it. */
-function GithubMark(props: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={props.className}>
-      <path d="M12 .5C5.37.5 0 5.78 0 12.292c0 5.211 3.438 9.63 8.205 11.188.6.111.82-.254.82-.567 0-.28-.01-1.022-.015-2.005-3.338.711-4.042-1.582-4.042-1.582-.546-1.361-1.333-1.724-1.333-1.724-1.09-.731.082-.716.082-.716 1.205.082 1.84 1.215 1.84 1.215 1.07 1.803 2.809 1.282 3.495.98.108-.763.417-1.282.76-1.577-2.665-.295-5.466-1.309-5.466-5.827 0-1.287.465-2.339 1.235-3.164-.135-.295-.54-1.488.105-3.105 0 0 1.005-.316 3.3 1.209.96-.262 1.98-.392 3-.397 1.02.005 2.04.135 3 .397 2.295-1.525 3.3-1.209 3.3-1.209.645 1.617.24 2.81.12 3.105.765.825 1.23 1.877 1.23 3.164 0 4.53-2.805 5.527-5.475 5.817.42.354.81 1.077.81 2.182 0 1.578-.015 2.846-.015 3.229 0 .315.21.689.825.573C20.565 21.917 24 17.495 24 12.292 24 5.78 18.627.5 12 .5z" />
-    </svg>
-  );
-}
 
 function choiceForRuntime(runtimeKey: string): RuntimeChoice {
   return runtimeKey === "native" ? { kind: "native" } : { kind: "wsl", distro: runtimeKey };
@@ -86,8 +78,9 @@ export function CloneProjectModal() {
         if (!next) usePanelStore.getState().closeCloneProjectModal();
       }}
     >
-      <Modal.Container>
-        <Modal.Dialog className="sm:max-w-[560px]">
+      <Modal.Container scroll="inside">
+        {/* Fixed height: tabs, loading, results and errors all swap in place. */}
+        <Modal.Dialog className="h-[min(40rem,85vh)] sm:max-w-[560px]">
           {open ? <CloneProjectForm /> : null}
         </Modal.Dialog>
       </Modal.Container>
@@ -337,7 +330,7 @@ function CloneProjectForm() {
             <Trans>Cloning…</Trans>
           </Modal.Heading>
         </Modal.Header>
-        <Modal.Body className="flex flex-col items-center justify-center gap-4 px-4 py-12 text-center">
+        <Modal.Body className="flex flex-col items-center justify-center gap-4 text-center">
           <PixelLoader size="lg" className="text-foreground" />
           <div className="flex flex-col gap-1">
             <p className="text-sm font-medium text-foreground">
@@ -363,109 +356,138 @@ function CloneProjectForm() {
   return (
     <>
       <Modal.CloseTrigger />
-      <Modal.Header>
+      <Modal.Header className="gap-1">
         <Modal.Heading>
           <Trans>Clone a repository</Trans>
         </Modal.Heading>
-        <p className="mt-1 text-xs text-muted">
+        <p className="text-xs text-muted">
           <Trans>Browse your GitHub repositories or paste a clone URL.</Trans>
         </p>
       </Modal.Header>
-      <Modal.Body className="flex flex-col gap-3 p-4">
-        {/* Mode toggle */}
-        <div className="inline-flex w-fit gap-1 rounded-lg bg-content2 p-0.5">
-          <ModeTab active={mode === "github"} onPress={() => selectMode("github")}>
-            <GithubMark className="size-4" />
-            GitHub
-          </ModeTab>
-          <ModeTab active={mode === "url"} onPress={() => selectMode("url")}>
-            <Link2 className="size-4" />
-            <Trans>Clone URL</Trans>
-          </ModeTab>
-        </div>
+      <Modal.Body className="mt-4 flex flex-col gap-3">
+        <Tabs
+          selectedKey={mode}
+          onSelectionChange={(key) => selectMode(key as CloneMode)}
+          className="flex min-h-64 flex-1 flex-col gap-2"
+        >
+          <div className="flex h-10 shrink-0 items-center justify-between gap-3">
+            <Tabs.ListContainer className="form-tablist form-tablist-inline w-fit shrink-0">
+              <Tabs.List aria-label={t`Repository source`}>
+                <Tabs.Tab id="github" className="gap-1.5 whitespace-nowrap">
+                  <GitHubMark className="size-3.5" />
+                  GitHub
+                  <Tabs.Indicator />
+                </Tabs.Tab>
+                <Tabs.Tab id="url" className="gap-1.5 whitespace-nowrap">
+                  <Link2 className="size-3.5" />
+                  <Trans>Clone URL</Trans>
+                  <Tabs.Indicator />
+                </Tabs.Tab>
+              </Tabs.List>
+            </Tabs.ListContainer>
+            {mode === "github" && accounts ? (
+              <GitHubAccountPicker
+                accounts={accounts}
+                selectedAccount={selectedAccount}
+                onSelectAccount={setSelectedAccount}
+              />
+            ) : null}
+          </div>
+          <Tabs.Panel id={mode} className="m-0 flex min-h-0 flex-1 flex-col gap-2 p-0 outline-none">
+            {mode === "github" ? (
+              <GitHubRepoBrowser
+                accounts={accounts}
+                repos={repos}
+                reposError={reposError}
+                filteredRepos={filteredRepos}
+                repoSearch={repoSearch}
+                onSearch={setRepoSearch}
+                selectedRepoId={selectedRepo?.nameWithOwner ?? null}
+                onSelectRepo={selectRepo}
+                onSwitchToUrl={() => selectMode("url")}
+              />
+            ) : (
+              <>
+                <Input
+                  aria-label={t`Repository URL`}
+                  className="shrink-0"
+                  placeholder="https://github.com/owner/repo.git"
+                  value={url}
+                  onChange={(e) => changeUrl(e.target.value)}
+                />
+                <ContentSurface className="flex min-h-40 flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-muted">
+                  <Link2 className="size-5" />
+                  <Trans>Works with HTTPS and SSH URLs from any Git host.</Trans>
+                </ContentSurface>
+              </>
+            )}
+          </Tabs.Panel>
+        </Tabs>
 
-        {mode === "github" ? (
-          <GitHubBrowser
-            accounts={accounts}
-            selectedAccount={selectedAccount}
-            onSelectAccount={setSelectedAccount}
-            repos={repos}
-            reposError={reposError}
-            filteredRepos={filteredRepos}
-            repoSearch={repoSearch}
-            onSearch={setRepoSearch}
-            selectedRepoId={selectedRepo?.nameWithOwner ?? null}
-            onSelectRepo={selectRepo}
-            onSwitchToUrl={() => selectMode("url")}
-          />
-        ) : (
+        <div className="grid shrink-0 gap-3 sm:grid-cols-2">
+          {/* Runtime (WSL distros and paired machines) */}
+          {showRuntime ? (
+            <ProjectRuntimePicker
+              runtimeKey={runtimeKey}
+              distros={distros}
+              machines={machines}
+              onChange={setRuntimeKey}
+            />
+          ) : null}
+
+          {/* Folder name */}
           <div className="flex flex-col gap-1.5">
             <Label className="text-xs font-medium text-muted">
-              <Trans>Repository URL</Trans>
+              <Trans>Folder name</Trans>
             </Label>
             <Input
-              aria-label={t`Repository URL`}
-              placeholder="https://github.com/owner/repo.git"
-              value={url}
-              onChange={(e) => changeUrl(e.target.value)}
+              aria-label={t`Folder name`}
+              placeholder={t`repository`}
+              value={name}
+              onChange={(e) => {
+                nameTouched.current = true;
+                setName(e.target.value);
+              }}
             />
           </div>
-        )}
 
-        {/* Runtime (WSL distros and paired machines) */}
-        {showRuntime ? (
-          <ProjectRuntimePicker
-            runtimeKey={runtimeKey}
-            distros={distros}
-            machines={machines}
-            onChange={setRuntimeKey}
-          />
-        ) : null}
-
-        {/* Folder name */}
-        <div className="flex flex-col gap-1.5">
-          <Label className="text-xs font-medium text-muted">
-            <Trans>Folder name</Trans>
-          </Label>
-          <Input
-            aria-label={t`Folder name`}
-            placeholder={t`repository`}
-            value={name}
-            onChange={(e) => {
-              nameTouched.current = true;
-              setName(e.target.value);
-            }}
-          />
+          {/* Location */}
+          <div className={`flex min-w-0 flex-col gap-1.5 ${showRuntime ? "sm:col-span-2" : ""}`}>
+            <Label className="text-xs font-medium text-muted">
+              <Trans>Location</Trans>
+            </Label>
+            <Button
+              aria-label={t`Browse for parent folder`}
+              variant="tertiary"
+              className="form-field w-full justify-start gap-2 font-normal"
+              onPress={() => void handleBrowse()}
+            >
+              <FolderOpen className="size-4 shrink-0 text-muted" />
+              {pickerLeaf ? (
+                <span className="flex min-w-0 flex-1 items-center text-left">
+                  <span className="truncate">{pickerLeaf.head}</span>
+                  <span className="shrink-0">{pickerLeaf.tail}</span>
+                </span>
+              ) : (
+                <span className="flex-1 text-left text-muted">
+                  <Trans>Choose a folder…</Trans>
+                </span>
+              )}
+            </Button>
+          </div>
         </div>
-
-        {/* Location */}
-        <div className="flex flex-col gap-1.5">
-          <Label className="text-xs font-medium text-muted">
-            <Trans>Location</Trans>
-          </Label>
-          <Button
-            aria-label={t`Browse for parent folder`}
-            variant="tertiary"
-            className="form-field w-full justify-start gap-2 font-normal"
-            onPress={() => void handleBrowse()}
-          >
-            <FolderOpen className="size-4 shrink-0 text-muted" />
-            {pickerLeaf ? (
-              <span className="flex min-w-0 flex-1 items-center text-left">
-                <span className="truncate">{pickerLeaf.head}</span>
-                <span className="shrink-0">{pickerLeaf.tail}</span>
-              </span>
-            ) : (
-              <span className="flex-1 text-left text-muted">
-                <Trans>Choose a folder…</Trans>
-              </span>
-            )}
-          </Button>
-        </div>
-
-        {inlineError ? <p className="text-xs text-danger">{inlineError}</p> : null}
       </Modal.Body>
       <Modal.Footer>
+        {/* Two lines fit beside the buttons, so an error never resizes the dialog. */}
+        {inlineError ? (
+          <p
+            role="alert"
+            title={inlineError}
+            className="line-clamp-2 min-w-0 flex-1 break-words text-xs text-danger"
+          >
+            {inlineError}
+          </p>
+        ) : null}
         <Button slot="close" variant="ghost" className="text-muted">
           <Trans>Cancel</Trans>
         </Button>
@@ -489,195 +511,5 @@ function CloneProjectForm() {
         />
       ) : null}
     </>
-  );
-}
-
-function ModeTab(props: { active: boolean; onPress: () => void; children: ReactNode }) {
-  return (
-    <Button
-      size="sm"
-      variant={props.active ? "tertiary" : "ghost"}
-      className={`gap-1.5 ${props.active ? "" : "text-muted"}`}
-      onPress={props.onPress}
-    >
-      {props.children}
-    </Button>
-  );
-}
-
-function GitHubBrowser(props: {
-  accounts: GitHubAccount[] | null;
-  selectedAccount: GitHubAccount | null;
-  onSelectAccount: (account: GitHubAccount) => void;
-  repos: GitHubRepoSummary[] | null;
-  reposError: string | null;
-  filteredRepos: GitHubRepoSummary[];
-  repoSearch: string;
-  onSearch: (value: string) => void;
-  selectedRepoId: string | null;
-  onSelectRepo: (repo: GitHubRepoSummary) => void;
-  onSwitchToUrl: () => void;
-}) {
-  const { t } = useLingui();
-  const { accounts, selectedAccount } = props;
-
-  if (accounts === null) {
-    return (
-      <p className="text-xs text-muted">
-        <Trans>Loading accounts…</Trans>
-      </p>
-    );
-  }
-
-  if (accounts.length === 0) {
-    return (
-      <div className="rounded-lg border border-dashed border-default-300 p-3 text-xs text-muted">
-        <Trans>
-          No GitHub CLI accounts found. Sign in with{" "}
-          <code className="rounded bg-content2 px-1 py-0.5">gh auth login</code>, or{" "}
-          <button
-            type="button"
-            className="text-accent underline-offset-2 hover:underline"
-            onClick={props.onSwitchToUrl}
-          >
-            paste a clone URL
-          </button>
-          .
-        </Trans>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-col gap-2">
-      {accounts.length > 1 ? (
-        <Dropdown>
-          <Button aria-label={t`Account`} variant="tertiary" className="justify-between">
-            <span className="flex items-center gap-2">
-              <GithubMark className="size-4 text-muted" />
-              {selectedAccount?.login ?? t`Select account`}
-            </span>
-            <ChevronDown className="size-3.5 text-muted/60" />
-          </Button>
-          <Dropdown.Popover className="min-w-(--trigger-width)">
-            <Dropdown.Menu
-              aria-label={t`Account options`}
-              selectionMode="single"
-              selectedKeys={
-                selectedAccount ? [`${selectedAccount.host}\n${selectedAccount.login}`] : []
-              }
-              onAction={(key) => {
-                const [host, login] = String(key).split("\n");
-                const next = accounts.find((a) => a.host === host && a.login === login);
-                if (next) props.onSelectAccount(next);
-              }}
-            >
-              {accounts.map((account) => (
-                <Dropdown.Item
-                  key={`${account.host}\n${account.login}`}
-                  id={`${account.host}\n${account.login}`}
-                  textValue={account.login}
-                >
-                  <GithubMark className="size-4 shrink-0 text-muted" />
-                  <Label>{account.login}</Label>
-                  <span className="ml-auto text-[10px] text-muted/70">{account.host}</span>
-                </Dropdown.Item>
-              ))}
-            </Dropdown.Menu>
-          </Dropdown.Popover>
-        </Dropdown>
-      ) : (
-        <div className="flex items-center gap-2 text-xs text-muted">
-          <GithubMark className="size-4" />
-          <span className="font-medium text-foreground">{selectedAccount?.login}</span>
-        </div>
-      )}
-
-      <div className="relative w-full">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 z-10 size-3.5 -translate-y-1/2 text-muted" />
-        <Input
-          aria-label={t`Search repositories`}
-          placeholder={t`Search repositories…`}
-          value={props.repoSearch}
-          onChange={(e) => props.onSearch(e.target.value)}
-          className="w-full pl-8"
-        />
-      </div>
-
-      <RepoList
-        repos={props.repos}
-        reposError={props.reposError}
-        filteredRepos={props.filteredRepos}
-        selectedRepoId={props.selectedRepoId}
-        onSelectRepo={props.onSelectRepo}
-      />
-    </div>
-  );
-}
-
-function RepoList(props: {
-  repos: GitHubRepoSummary[] | null;
-  reposError: string | null;
-  filteredRepos: GitHubRepoSummary[];
-  selectedRepoId: string | null;
-  onSelectRepo: (repo: GitHubRepoSummary) => void;
-}) {
-  const { t } = useLingui();
-  if (props.reposError) {
-    return (
-      <div className="rounded-lg border border-default-200 p-3 text-xs text-danger">
-        {props.reposError}
-      </div>
-    );
-  }
-
-  if (props.repos === null) {
-    return (
-      <div className="flex items-center justify-center px-1 py-10">
-        <PixelLoader size="md" className="text-muted" />
-      </div>
-    );
-  }
-
-  if (props.filteredRepos.length === 0) {
-    return (
-      <p className="px-1 py-10 text-center text-xs text-muted">
-        {props.repos.length === 0 ? t`No repositories found.` : t`No matches.`}
-      </p>
-    );
-  }
-
-  return (
-    <div className="-mr-1 flex max-h-60 flex-col gap-0.5 overflow-y-auto pr-1">
-      {props.filteredRepos.map((repo) => {
-        const selected = repo.nameWithOwner === props.selectedRepoId;
-        return (
-          <button
-            key={repo.nameWithOwner}
-            type="button"
-            onClick={() => props.onSelectRepo(repo)}
-            className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
-              selected
-                ? "bg-[var(--row-active)] text-foreground"
-                : "text-foreground/85 hover:bg-[var(--row-hover)] hover:text-foreground"
-            }`}
-          >
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-sm font-medium">{repo.nameWithOwner}</span>
-                {repo.isPrivate ? <Lock className="size-3 shrink-0 text-muted" /> : null}
-              </div>
-              {/* Keep every row two lines tall so the list reads like the sidebar. */}
-              <p className="truncate text-xs text-muted">{repo.description || t`No description`}</p>
-            </div>
-            {repo.pushedAt ? (
-              <span className="mt-0.5 shrink-0 text-[10px] text-muted/70">
-                {formatRelativeTime(repo.pushedAt)}
-              </span>
-            ) : null}
-          </button>
-        );
-      })}
-    </div>
   );
 }

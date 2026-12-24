@@ -153,7 +153,7 @@ describe("CloneProjectModal", () => {
     usePanelStore.getState().openCloneProjectModal();
     render(<CloneProjectModal />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Clone URL" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Clone URL" }));
 
     const urlInput = screen.getByLabelText("Repository URL");
     fireEvent.change(urlInput, { target: { value: "https://github.com/owner/repo.git" } });
@@ -296,7 +296,7 @@ describe("CloneProjectModal", () => {
     render(<CloneProjectModal />);
 
     await chooseMachineRuntime();
-    fireEvent.click(await screen.findByRole("button", { name: "Clone URL" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Clone URL" }));
     fireEvent.change(screen.getByLabelText("Repository URL"), { target: { value: url } });
     const cloneButton = screen.getByRole("button", { name: "Clone" });
     await waitFor(() => expect(cloneButton).toBeEnabled());

@@ -76,4 +76,77 @@ describe("AddRemoteFolderModal", () => {
     expect(usePanelStore.getState().remoteFolderPickerConnectionKey).toBeNull();
     expect(mocks.addRemoteExistingProject).not.toHaveBeenCalled();
   });
+
+  it("searches the listed folders and opens the first match with Enter", async () => {
+    const folder = (path: string) => ({
+      name: path.split("/").at(-1)!,
+      path,
+      type: "directory" as const,
+    });
+    mocks.remote.browseHostDirectory.mockImplementation(async (_desktopId, path) => ({
+      path: path || "/Users/me",
+      parentPath: "/Users",
+      homePath: "/Users/me",
+      entries: path
+        ? []
+        : [folder("/Users/me/.docker"), folder("/Users/me/Documents"), folder("/Users/me/work")],
+      truncated: false,
+    }));
+    usePanelStore.setState({ remoteFolderPickerConnectionKey: "mac" });
+    render(<AddRemoteFolderModal />);
+
+    await screen.findByRole("button", { name: "work" });
+    const search = screen.getByRole("searchbox", { name: "Search this folder" });
+    fireEvent.change(search, { target: { value: "DOC" } });
+    expect(screen.queryByRole("button", { name: "work" })).not.toBeInTheDocument();
+    // Hidden folders sort after the ones people usually pick.
+    fireEvent.keyDown(search, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(mocks.remote.browseHostDirectory).toHaveBeenLastCalledWith(
+        "mac",
+        "/Users/me/Documents",
+      ),
+    );
+    expect(await screen.findByText("This folder is empty.")).toBeInTheDocument();
+    expect(search).toHaveValue("");
+  });
+
+  it("cannot choose a folder that failed to open and recovers to the listed one", async () => {
+    const listed = {
+      path: "/Users/me",
+      parentPath: "/Users",
+      homePath: "/Users/me",
+      entries: [{ name: "private", path: "/Users/me/private", type: "directory" }],
+      truncated: false,
+    };
+    mocks.remote.browseHostDirectory.mockImplementation(async (_desktopId, path) => {
+      if (path === "/Users/me/private") throw new Error("Permission denied");
+      return listed;
+    });
+    usePanelStore.setState({ remoteFolderPickerConnectionKey: "mac" });
+    render(<AddRemoteFolderModal />);
+
+    const row = await screen.findByRole("button", { name: "private" });
+    row.focus();
+    fireEvent.click(row);
+    // The opened row is disabled and replaced, so focus must not stay on it.
+    expect(document.activeElement).not.toBe(row);
+    expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Permission denied");
+    expect(screen.getByRole("button", { name: "Use this folder" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Up one level" }));
+    expect(await screen.findByRole("button", { name: "private" })).toBeEnabled();
+    expect(mocks.remote.browseHostDirectory).toHaveBeenLastCalledWith("mac", "/Users/me");
+    expect(screen.getByRole("button", { name: "Use this folder" })).toBeEnabled();
+
+    // The row that had focus is gone, yet Escape still reaches the dialog.
+    expect(row).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() =>
+      expect(usePanelStore.getState().remoteFolderPickerConnectionKey).toBeNull(),
+    );
+  });
 });
