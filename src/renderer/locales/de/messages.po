@@ -3612,12 +3612,12 @@ msgid "Chat links open in the review view when the repository is in your workspa
 msgstr "Links im Chat öffnen die Review-Ansicht, wenn das Repository zum Arbeitsbereich gehört."
 
 #: src/renderer/commands/registry.ts
-msgid "Chat starred"
-msgstr "Chat mit Stern markiert"
+msgid "Chat pinned to top"
+msgstr "Chat oben angeheftet"
 
 #: src/renderer/commands/registry.ts
-msgid "Chat unstarred"
-msgstr "Sternmarkierung entfernt"
+msgid "Chat unpinned"
+msgstr "Chat nicht mehr angeheftet"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -14679,6 +14679,10 @@ msgstr "{0} oben anheften"
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "Lege einen OpenAI-kompatiblen Endpunkt und ein Modell fest. Lokale Profile betreiben einen isolierten OpenCode-Server und eine eigene Datenbank; sie übernehmen nie die Cloud-Anmeldedaten des Basis-Kontos."
 
+#: src/renderer/commands/registry.ts
+msgid "Pin chat or favorite model"
+msgstr "Chat anheften oder Modell favorisieren"
+
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 msgid "Pin tab"
 msgstr "Tab anheften"
@@ -19456,10 +19460,6 @@ msgstr "Gestaged ({0})"
 msgid "Star on GitHub"
 msgstr "Auf GitHub mit Stern markieren"
 
-#: src/renderer/commands/registry.ts
-msgid "Star or unstar the current chat or model"
-msgstr "Aktuellen Chat oder aktuelles Modell zu Favoriten hinzufügen oder daraus entfernen"
-
 #. Button: start the microphone level test
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Start"
@@ -21931,10 +21931,6 @@ msgid "Toggle sidebar"
 msgstr "Seitenleiste umschalten"
 
 #: src/renderer/commands/registry.ts
-msgid "Toggle star"
-msgstr "Favorit umschalten"
-
-#: src/renderer/commands/registry.ts
 msgid "Toggle Terminal"
 msgstr "Terminal umschalten"
 
@@ -21945,6 +21941,10 @@ msgstr "Texteingabe umschalten"
 #: src/renderer/commands/registry.ts
 msgid "Toggle the file tree panel"
 msgstr "Das Dateibaum-Panel umschalten"
+
+#: src/renderer/commands/registry.ts
+msgid "Toggle the pin on the current chat, or the favorite on the selected model"
+msgstr "Aktuellen Chat anheften oder lösen bzw. ausgewähltes Modell zu Favoriten hinzufügen oder daraus entfernen"
 
 #: src/renderer/commands/composerCommands.ts
 msgid "Toggle Work or Plan"

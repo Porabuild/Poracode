@@ -3612,12 +3612,12 @@ msgid "Chat links open in the review view when the repository is in your workspa
 msgstr "Depo çalışma alanınızdaysa sohbetteki bağlantılar inceleme görünümünü açar."
 
 #: src/renderer/commands/registry.ts
-msgid "Chat starred"
-msgstr "Sohbet yıldızlandı"
+msgid "Chat pinned to top"
+msgstr "Sohbet en üste sabitlendi"
 
 #: src/renderer/commands/registry.ts
-msgid "Chat unstarred"
-msgstr "Sohbetin yıldızı kaldırıldı"
+msgid "Chat unpinned"
+msgstr "Sohbetin sabitlemesi kaldırıldı"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -14679,6 +14679,10 @@ msgstr "{0} dalını en üste sabitle"
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "OpenAI uyumlu bir endpoint ve model sabitleyin. Yerel profiller yalıtılmış bir OpenCode sunucusu ve veritabanı çalıştırır; temel hesabın bulut kimlik bilgilerini asla devralmaz."
 
+#: src/renderer/commands/registry.ts
+msgid "Pin chat or favorite model"
+msgstr "Sohbeti sabitle veya modeli favorilere ekle"
+
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 msgid "Pin tab"
 msgstr "Sekmeyi sabitle"
@@ -19456,10 +19460,6 @@ msgstr "Hazırlanmış ({0})"
 msgid "Star on GitHub"
 msgstr "GitHub'da yıldız verin"
 
-#: src/renderer/commands/registry.ts
-msgid "Star or unstar the current chat or model"
-msgstr "Mevcut sohbeti veya modeli favorilere ekleyin veya favorilerden kaldırın"
-
 #. Button: start the microphone level test
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Start"
@@ -21931,10 +21931,6 @@ msgid "Toggle sidebar"
 msgstr "Kenar çubuğunu Aç/Kapat"
 
 #: src/renderer/commands/registry.ts
-msgid "Toggle star"
-msgstr "Favoriyi aç/kapat"
-
-#: src/renderer/commands/registry.ts
 msgid "Toggle Terminal"
 msgstr "Terminali Aç/Kapat"
 
@@ -21945,6 +21941,10 @@ msgstr "Metin girişini aç/kapat"
 #: src/renderer/commands/registry.ts
 msgid "Toggle the file tree panel"
 msgstr "Dosya ağacı panelini aç/kapat"
+
+#: src/renderer/commands/registry.ts
+msgid "Toggle the pin on the current chat, or the favorite on the selected model"
+msgstr "Geçerli sohbeti sabitleyin veya sabitlemesini kaldırın ya da seçili modeli favorilere ekleyin veya favorilerden kaldırın"
 
 #: src/renderer/commands/composerCommands.ts
 msgid "Toggle Work or Plan"

@@ -3612,12 +3612,12 @@ msgid "Chat links open in the review view when the repository is in your workspa
 msgstr "Liên kết trong cuộc trò chuyện mở chế độ xem xét nếu kho mã nằm trong không gian làm việc của bạn."
 
 #: src/renderer/commands/registry.ts
-msgid "Chat starred"
-msgstr "Đã gắn sao cuộc trò chuyện"
+msgid "Chat pinned to top"
+msgstr "Đã ghim cuộc trò chuyện lên đầu"
 
 #: src/renderer/commands/registry.ts
-msgid "Chat unstarred"
-msgstr "Đã bỏ gắn sao cuộc trò chuyện"
+msgid "Chat unpinned"
+msgstr "Đã bỏ ghim cuộc trò chuyện"
 
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Chats"
@@ -14679,6 +14679,10 @@ msgstr "Ghim {0} lên đầu"
 msgid "Pin an OpenAI-compatible endpoint and model. Local profiles run an isolated OpenCode server and database; they never inherit the base account's cloud credentials."
 msgstr "Ghim endpoint và mô hình tương thích OpenAI. Hồ sơ cục bộ chạy máy chủ và cơ sở dữ liệu OpenCode riêng biệt; chúng không bao giờ kế thừa thông tin đăng nhập đám mây của tài khoản cơ sở."
 
+#: src/renderer/commands/registry.ts
+msgid "Pin chat or favorite model"
+msgstr "Ghim cuộc trò chuyện hoặc yêu thích mô hình"
+
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/SortableTab.tsx
 msgid "Pin tab"
 msgstr "Ghim tab"
@@ -19456,10 +19460,6 @@ msgstr "Đã stage ({0})"
 msgid "Star on GitHub"
 msgstr "Gắn sao trên GitHub"
 
-#: src/renderer/commands/registry.ts
-msgid "Star or unstar the current chat or model"
-msgstr "Thêm hoặc xóa yêu thích cho cuộc trò chuyện hoặc mô hình hiện tại"
-
 #. Button: start the microphone level test
 #: src/renderer/views/SettingsOverlay/parts/AudioSettings.tsx
 msgid "Start"
@@ -21931,10 +21931,6 @@ msgid "Toggle sidebar"
 msgstr "Bật/tắt thanh bên"
 
 #: src/renderer/commands/registry.ts
-msgid "Toggle star"
-msgstr "Bật/tắt yêu thích"
-
-#: src/renderer/commands/registry.ts
 msgid "Toggle Terminal"
 msgstr "Bật/tắt thiết bị đầu cuối"
 
@@ -21945,6 +21941,10 @@ msgstr "Bật/tắt nhập văn bản"
 #: src/renderer/commands/registry.ts
 msgid "Toggle the file tree panel"
 msgstr "Bật/tắt bảng điều khiển cây tập tin"
+
+#: src/renderer/commands/registry.ts
+msgid "Toggle the pin on the current chat, or the favorite on the selected model"
+msgstr "Ghim hoặc bỏ ghim cuộc trò chuyện hiện tại, hoặc thêm hay xóa mô hình đã chọn khỏi mục yêu thích"
 
 #: src/renderer/commands/composerCommands.ts
 msgid "Toggle Work or Plan"

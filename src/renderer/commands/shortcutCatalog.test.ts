@@ -34,6 +34,19 @@ describe("shortcut catalog", () => {
     }
   });
 
+  it("finds a command by keywords its title and description leave out", () => {
+    const rows = buildShortcutRows(
+      buildCommandRegistry(),
+      DEFAULT_KEYBINDINGS.keybindings,
+      "darwin",
+      resolveLabel,
+    );
+    const row = rows.find((item) => item.id === "thread.star");
+
+    expect(`${row?.title} ${row?.description}`.toLowerCase()).not.toContain("star");
+    expect(row?.searchText).toContain("star");
+  });
+
   it("exposes composer controls as editable, store-backed rows", () => {
     const rows = buildShortcutRows(
       buildCommandRegistry(),
