@@ -11279,6 +11279,7 @@ msgid "Mark as viewed"
 msgstr "标为已查看"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "标记完成"
@@ -22499,6 +22500,7 @@ msgid "Unload Thread"
 msgstr "卸载线程"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "取消标记完成"

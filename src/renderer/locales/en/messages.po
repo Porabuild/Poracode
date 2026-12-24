@@ -11279,6 +11279,7 @@ msgid "Mark as viewed"
 msgstr "Mark as viewed"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "Mark Done"
@@ -22500,6 +22501,7 @@ msgid "Unload Thread"
 msgstr "Unload Thread"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "Unmark Done"
