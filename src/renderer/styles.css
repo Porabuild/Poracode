@@ -1005,7 +1005,7 @@ html[data-compact-layout] .lc-toast-region.toast-region--bottom-end {
   padding: 0;
   background: transparent;
   border-radius: inherit;
-  cursor: pointer;
+  cursor: var(--interactive-cursor);
 }
 
 .lc-toast__hit:focus-visible {

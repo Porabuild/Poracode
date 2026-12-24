@@ -44,11 +44,12 @@ export function ThreadRuntimeInstallDock(props: {
   const actionable = installable || updateBinary !== undefined;
 
   function toastUpdateFailure(output?: string) {
-    const detail = localizeCatalogMessage(output?.trim() ?? "");
+    const agentLabel = agentStatus.label;
+    const detailText = localizeCatalogMessage(output?.trim() ?? "");
     toast.danger(
-      detail
-        ? t`Unable to update ${agentStatus.label}: ${detail.slice(0, 240)}`
-        : t`Unable to update ${agentStatus.label}.`,
+      detailText
+        ? t`Unable to update ${agentLabel}: ${detailText}`
+        : t`Unable to update ${agentLabel}.`,
     );
   }
 

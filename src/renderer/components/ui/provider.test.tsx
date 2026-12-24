@@ -41,6 +41,12 @@ import { TOAST_WIDTH } from "./AppToastProvider";
 import { AppProvider } from "./provider";
 import { withCopyToastAction, withToastBodyPress } from "./toastContent";
 
+function stubClipboard() {
+  const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  return writeText;
+}
+
 function setMatchMedia(prefersDark: boolean) {
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
@@ -75,6 +81,7 @@ beforeEach(() => {
 
 afterEach(() => {
   toast.clear();
+  Reflect.deleteProperty(navigator, "clipboard");
   // Restore the testSetup default matchMedia stub so other tests behave.
   setMatchMedia(true);
 });
@@ -340,6 +347,64 @@ describe("AppProvider", () => {
 
     const nodeCopyButton = await screen.findByRole("button", { name: "Copy details" });
     expect(nodeCopyButton.closest(".lc-toast__controls--overlay")).not.toBeNull();
+  });
+
+  it("copies the full text of any error toast and keeps its own action available", async () => {
+    const writeText = stubClipboard();
+    render(
+      <AppProvider>
+        <span />
+      </AppProvider>,
+    );
+
+    const longError = `Update error: ${"detail ".repeat(40).trim()}`;
+    act(() => {
+      toast.danger(longError, {
+        actionProps: { children: "Retry", onPress: () => undefined },
+        timeout: 0,
+      });
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Copy details" }));
+    expect(writeText).toHaveBeenCalledWith(longError);
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" }).closest(".lc-toast__footer")).not.toBe(
+      null,
+    );
+  });
+
+  it("hides the default copy button when the browser has no clipboard access", async () => {
+    render(
+      <AppProvider>
+        <span />
+      </AppProvider>,
+    );
+    act(() => {
+      toast.danger("Unable to open file", { timeout: 0 });
+    });
+
+    await screen.findByText("Unable to open file");
+    expect(screen.queryByRole("button", { name: "Copy details" })).not.toBeInTheDocument();
+  });
+
+  it("offers no copy button on non-error toasts or error notifications that open a thread", async () => {
+    stubClipboard();
+    render(
+      <AppProvider>
+        <span />
+      </AppProvider>,
+    );
+    act(() => {
+      toast.success("Saved", { timeout: 0 });
+      toast.danger("Failed thread", {
+        description: "Error · poracode",
+        actionProps: withToastBodyPress({}, () => undefined),
+        timeout: 0,
+      });
+    });
+
+    await screen.findByText("Failed thread");
+    expect(screen.queryByRole("button", { name: "Copy details" })).not.toBeInTheDocument();
   });
 
   it("renders longer detailed actions and long description-less actions in the compact footer", async () => {

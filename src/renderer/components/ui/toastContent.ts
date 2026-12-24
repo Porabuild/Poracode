@@ -137,6 +137,20 @@ export function isCopyToastAction(actionProps: unknown, actionLabel: string | un
   return actionLabel?.toLowerCase().startsWith("copy") ?? false;
 }
 
+/** Full, untruncated text of an error toast for the default copy button. */
+export function getErrorToastCopyText(
+  variant: ReactNode,
+  title: ReactNode,
+  description: ReactNode | undefined,
+): string | undefined {
+  if (variant !== "danger") return undefined;
+  const parts = [title, description]
+    .filter((part): part is string => typeof part === "string")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  return parts.length > 0 ? parts.join("\n\n") : undefined;
+}
+
 export function shouldInlineToastAction(
   actionLabel: string | undefined,
   description: ReactNode | undefined,
