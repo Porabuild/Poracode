@@ -62,6 +62,27 @@ it("keeps WSL values out of argv and finds user installs without a primed shell"
   });
 });
 
+it("looks in the shell's Linux folders first and in Windows drive folders last", () => {
+  state.shellEnv.mockReturnValue({ PATH: "/mnt/c/npm:/opt/tools/bin:/mnt/c/Windows:/usr/bin" });
+  spawnClaudeInWsl(
+    {
+      kind: "wsl",
+      distro: "Fixture",
+      linuxPath: "/fixture",
+      uncPath: "\\\\wsl$\\Fixture\\fixture",
+    },
+    { command: "claude", args: [], env: {}, signal: new AbortController().signal },
+  );
+  const [, args, options] = state.spawn.mock.calls[0]!;
+  expect((options as { env: NodeJS.ProcessEnv }).env).toMatchObject({
+    PORACODE_WSL_0: "/opt/tools/bin:/usr/bin",
+    PORACODE_WSL_1: "/mnt/c/npm:/mnt/c/Windows",
+  });
+  expect((args as string[]).at(-1)).toContain(
+    'export PATH="${PORACODE_LINUX_PATH:+$PORACODE_LINUX_PATH:}$PATH${PORACODE_WINDOWS_PATH:+:$PORACODE_WINDOWS_PATH}"',
+  );
+});
+
 it.each([
   [0, false, false],
   [0, true, true],

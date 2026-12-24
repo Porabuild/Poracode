@@ -857,7 +857,28 @@ export function primeWslProjectShellEnv(
   if (existing) return existing;
 
   const promise = (async () => {
-    if (!wslProcessBridgeClient) return undefined;
+    const parsed = await readWslProjectShellEnv(distro, cwd);
+    if (parsed) wslProjectShellEnvResolved.set(key, parsed);
+    // A distro that is still starting can miss the timeout: let the next launch ask again.
+    else wslProjectShellEnvCache.delete(key);
+    return parsed;
+  })();
+  wslProjectShellEnvCache.set(key, promise);
+  return promise;
+}
+
+/** Runs its first argument in the distro user's own login shell. */
+const WSL_LOGIN_SHELL_EXEC = [
+  'shell=$(getent passwd "$(id -u)" | cut -d: -f7)',
+  '[ -x "$shell" ] || shell=/bin/bash',
+  'exec "$shell" -l -i -c "$1"',
+].join("; ");
+
+async function readWslProjectShellEnv(
+  distro: string,
+  cwd: string,
+): Promise<Record<string, string> | undefined> {
+  if (wslProcessBridgeClient) {
     const result = await wslProcessBridgeClient.processExec(makeWslBridgeLocation(distro, cwd), {
       command: "sh",
       cwd,
@@ -865,12 +886,11 @@ export function primeWslProjectShellEnv(
       loginEnv: true,
       timeoutMs: 15_000,
     });
-    const parsed = result.ok ? parsePrimedEnvProbeOutput(result.stdout) : undefined;
-    if (parsed) wslProjectShellEnvResolved.set(key, parsed);
-    return parsed;
-  })();
-  wslProjectShellEnvCache.set(key, promise);
-  return promise;
+    return result.ok ? parsePrimedEnvProbeOutput(result.stdout) : undefined;
+  }
+  // The Claude sidecar has no bridge, so it asks the distro itself.
+  const shell = ["/bin/sh", "-c", WSL_LOGIN_SHELL_EXEC, "sh", buildPrimedEnvProbe()];
+  return runPrimedEnvProbe(getWslCommand(), ["-d", distro, "--cd", cwd, "--exec", ...shell]);
 }
 
 function buildPrimedEnvProbe(): string {
