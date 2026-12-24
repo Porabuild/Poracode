@@ -11278,6 +11278,7 @@ msgid "Mark as viewed"
 msgstr "Marquer comme vu"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "Marquer terminé"
@@ -22497,6 +22498,7 @@ msgid "Unload Thread"
 msgstr "Décharger le fil de discussion"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "Décocher Terminé"

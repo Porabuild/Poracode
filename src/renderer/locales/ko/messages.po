@@ -11278,6 +11278,7 @@ msgid "Mark as viewed"
 msgstr "확인함으로 표시"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "완료로 표시"
@@ -22498,6 +22499,7 @@ msgid "Unload Thread"
 msgstr "스레드 언로드"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "완료 표시 해제"

@@ -11278,6 +11278,7 @@ msgid "Mark as viewed"
 msgstr "Позначити як переглянуте"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "Позначити виконаним"
@@ -22498,6 +22499,7 @@ msgid "Unload Thread"
 msgstr "Вивантажити тред"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "Зняти позначку «готово»"

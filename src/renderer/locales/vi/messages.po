@@ -11278,6 +11278,7 @@ msgid "Mark as viewed"
 msgstr "Đánh dấu đã xem"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "Đánh dấu xong"
@@ -22498,6 +22499,7 @@ msgid "Unload Thread"
 msgstr "Dỡ bỏ chủ đề"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "Bỏ đánh dấu xong"

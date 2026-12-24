@@ -7644,7 +7644,7 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
 }
 
 /* Hover-reveal actions on narrow top-right split panes: keep the full thread
-   title readable at rest and reveal [handoff / tools / close] smoothly over a
+   title readable at rest and reveal [done / handoff / tools / close] smoothly over a
    soft content-background fade on hover, focus, or open action menu. */
 @media (hover: hover) {
   @container (max-width: 280px) {

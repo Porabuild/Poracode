@@ -11278,6 +11278,7 @@ msgid "Mark as viewed"
 msgstr "Als gelesen markieren"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "Als erledigt markieren"
@@ -22498,6 +22499,7 @@ msgid "Unload Thread"
 msgstr "Thread entladen"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "Markierung „Fertig“ aufheben"

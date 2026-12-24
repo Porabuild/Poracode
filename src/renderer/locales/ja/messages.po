@@ -11277,6 +11277,7 @@ msgid "Mark as viewed"
 msgstr "確認済みにする"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "完了マークを付ける"
@@ -22496,6 +22497,7 @@ msgid "Unload Thread"
 msgstr "スレッドをアンロード"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "完了のマークを外す"

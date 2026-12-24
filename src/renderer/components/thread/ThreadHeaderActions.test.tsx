@@ -135,7 +135,7 @@ describe("ThreadHeaderActions", () => {
     renderActions(target);
     const { trigger, menu } = await openMenu();
 
-    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mark Done" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Continue in another provider" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Open in new window" })).toBeNull();
     expect(trigger).toHaveAttribute("data-poracode-thread-actions", "");
