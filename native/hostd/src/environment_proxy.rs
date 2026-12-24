@@ -1136,6 +1136,7 @@ pub(crate) fn proxy_http_request(
     body: hyper::body::Bytes,
     child_authorization: Option<&str>,
     media_identity: Option<&(String, String)>,
+    parent_urls: (&str, &str),
 ) -> V3Response {
     let (env_rec, active) = match proxy_record(base_dir, &target.environment_id, runtime) {
         Ok(record) => record,
@@ -1173,14 +1174,49 @@ pub(crate) fn proxy_http_request(
             format!("?{query}")
         }
     );
-    http::exchange(
+    let response = http::exchange(
         socket.stream,
         method,
         &url,
         headers,
         body,
         child_authorization,
-    )
+    );
+    if response.status != 200 || !identity::is_descriptor_path(&target.raw_child_path) {
+        return response;
+    }
+    relay_descriptor(response, &target.environment_id, &active, parent_urls)
+}
+
+/// A child that stopped being the verified one loses its tunnel until the
+/// environment connects, and is verified, again.
+fn relay_descriptor(
+    mut response: V3Response,
+    environment_id: &str,
+    active: &controller::Target,
+    parent_urls: (&str, &str),
+) -> V3Response {
+    let prefix = format!("/api/environments/{environment_id}/proxy/");
+    match identity::relayed_descriptor(&response.body, &active.identity.1, &prefix, parent_urls) {
+        Ok(body) => {
+            response.body = body;
+            "application/json; charset=utf-8".clone_into(&mut response.content_type);
+            response
+        }
+        Err(identity::VerifyError::Changed) => {
+            active.lifetime.revoke();
+            V3Response::error(
+                502,
+                "environment_identity_changed",
+                "The environment child identity changed; the tunnel was closed.",
+            )
+        }
+        Err(_) => V3Response::error(
+            502,
+            "environment_descriptor_invalid",
+            "The environment descriptor could not be read.",
+        ),
+    }
 }
 
 pub fn authenticate_env_ws_upgrade(

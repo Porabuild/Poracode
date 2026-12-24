@@ -306,6 +306,8 @@ pub(super) struct SidecarSupport {
     pub(super) documents: bool,
     /// The SDK can be given MCP servers when it runs inside a distribution.
     pub(super) wsl_mcp: bool,
+    /// The SDK's running turn can be handed text without being steered.
+    pub(super) context_steers: bool,
 }
 
 pub(super) fn sidecar_support(provider: &str) -> &'static SidecarSupport {
@@ -314,6 +316,7 @@ pub(super) fn sidecar_support(provider: &str) -> &'static SidecarSupport {
         _ => &SidecarSupport {
             documents: false,
             wsl_mcp: false,
+            context_steers: false,
         },
     }
 }
@@ -806,6 +809,12 @@ pub trait ProviderSessionHandle: Send + Sync {
         false
     }
 
+    /// Close a session that an explicit Stop retires. `unconfirmed` is told
+    /// about work that could not be confirmed stopped, possibly later.
+    fn close_stopped(&self, _unconfirmed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
+        self.close()
+    }
+
     /// Deliver a native mid-turn steer when the provider runtime supports it.
     fn steer_turn(
         &self,
@@ -873,6 +882,16 @@ pub trait ProviderSessionHandle: Send + Sync {
     /// Control a provider-native goal when this session supports it.
     fn control_goal(&self, _action: &str, _objective: Option<&str>) -> Option<Result<(), String>> {
         None
+    }
+
+    /// Whether a running turn can be handed text without being steered.
+    fn takes_turn_context(&self) -> bool {
+        false
+    }
+
+    /// Hand the running turn `text`. Blocks until the model has it.
+    fn add_turn_context(&self, _text: &str) -> Result<(), String> {
+        Err("Mid-turn context is unsupported.".to_owned())
     }
 
     /// Invoke a provider session action (`invokeThreadSessionAction`).

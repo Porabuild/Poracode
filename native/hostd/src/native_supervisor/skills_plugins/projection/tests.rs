@@ -118,7 +118,7 @@ fn a_launch_copies_shared_skills_and_the_copies_follow_their_source() {
         json!({"absolutePath": global.to_string_lossy(), "enabled": false}),
     );
     assert!(!copy.exists());
-    let disabled = host.home(".agents/skills/.disabled/review");
+    let disabled = host.home(".agents/skills.poracode-disabled/review");
     host.mutate(
         "setSkillEnabled",
         json!({"absolutePath": disabled.to_string_lossy(), "enabled": true}),
@@ -280,7 +280,7 @@ fn a_provider_that_follows_links_is_linked_instead() {
     );
     assert!(fs::symlink_metadata(host.home(".claude/skills/deploy")).is_err());
     assert_eq!(
-        body(&host.project(".agents/skills/.disabled/review")),
+        body(&host.project(".agents/skills.poracode-disabled/review")),
         "changed"
     );
 }

@@ -344,3 +344,11 @@ fn a_desktop_pushes_nothing_while_remote_access_is_off() {
     finish_turn();
     assert_eq!(server.requests.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn a_gateway_address_names_its_push_route() {
+    for base in ["https://push.example", "https://push.example/api/push"] {
+        assert_eq!(gateway_endpoint(base), "https://push.example/api/push");
+    }
+    assert_eq!(gateway_endpoint("not a url"), "not a url");
+}

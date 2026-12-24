@@ -69,7 +69,8 @@ impl PushCoordinator {
         let env_gateway = std::env::var("PORACODE_PUSH_GATEWAY_URL")
             .ok()
             .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .map(|base| gateway_endpoint(&base));
         let gateway_url = if cfg!(test) {
             env_gateway
         } else {
@@ -339,6 +340,13 @@ fn notification_settings(settings: &Value) -> (bool, bool) {
             .as_bool()
             .unwrap_or(false),
     )
+}
+
+/// `/api/push` of the gateway a base address names.
+fn gateway_endpoint(base: &str) -> String {
+    url::Url::parse(base)
+        .and_then(|url| url.join("/api/push"))
+        .map_or_else(|_| base.to_owned(), String::from)
 }
 
 #[cfg(test)]

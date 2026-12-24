@@ -117,6 +117,7 @@ windows = { workspace = true, features = [
 ] }
 
 [build-dependencies]
+serde_json = "1"
 poracode-winres = { version = "0.1.0", path = "../crates/poracode-winres" }
 
 [lints]

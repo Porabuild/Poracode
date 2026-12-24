@@ -258,6 +258,10 @@ fn required_json_column(raw: &str, column: &str) -> OpResult<Value> {
         .map_err(|error| failed(format!("{column} is not valid JSON: {error}")))
 }
 
+/// The message catalog's `modelSelection.unsupportedStoredData`.
+pub const UNSUPPORTED_SELECTION: &str =
+    "These model settings contain unsupported selection data. Update the app before changing them.";
+
 /// Whether the stored value is the recognized v1 selection-binding record.
 /// Mirrors `isRecognizedSelectionBinding` in `src/shared/selectionBinding.ts`
 /// closely enough for the read projection: strict keys, literal

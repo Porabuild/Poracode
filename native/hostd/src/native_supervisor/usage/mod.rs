@@ -77,7 +77,7 @@ fn profile_scope(id: &str, settings: &Value) -> Option<String> {
     if let Some(spec) = BUILTIN_COLLECTORS.iter().find(|spec| spec.id == id) {
         return spec
             .account
-            .and_then(|account| account())
+            .and_then(|account| account(settings))
             .map(|account| sha256_hex(&account));
     }
     id.split_once(':')?;
@@ -404,6 +404,9 @@ impl UsageService {
         self.ensure_auto_refresh_started();
         let requested_ids = parse_requested_provider_ids(params);
         let force = params["force"].as_bool() == Some(true);
+        if force {
+            secrets::forget_keychain_refusals();
+        }
         if is_mock_agents_mode() {
             let settings_doc = self.inner.read_settings_doc();
             let selected_ids = self
@@ -553,7 +556,11 @@ impl UsageInner {
                 CollectionTarget {
                     provider_id: spec.id.to_owned(),
                     spec,
-                    env_overrides: BTreeMap::new(),
+                    env_overrides: collectors::default_env_overrides(
+                        spec.id,
+                        settings_doc,
+                        &self.secrets,
+                    ),
                     isolated_home: false,
                 },
             );
@@ -1706,6 +1713,41 @@ mod tests {
             assert_eq!(target.env_overrides["XAI_API_KEY"], "");
             assert!(target.isolated_home);
         }
+    }
+
+    #[test]
+    fn a_grok_sdk_key_reaches_its_own_account_alone() {
+        let (_dir, svc) = test_usage_service();
+        let seal = |key: &str| svc.inner.secrets.encrypt_value(key).expect("sealed");
+        svc.inner
+            .secrets
+            .set_key_base64(&STANDARD.encode([7u8; 32]))
+            .expect("key");
+        let settings = json!({
+            "agentSettings": {"grok": {"sdkApiKey": seal("saved-key")}},
+            "agentInstances": {
+                "work": {"driver": "grok",
+                    "environment": {"GROK_BUILD_API_KEY": {"value": seal("work-key")}}},
+                "bare": {"driver": "grok"}
+            }
+        });
+        let targets = svc.inner.build_targets(&settings, None);
+        let overrides = |id: &str| {
+            let target = targets.iter().find(|target| target.provider_id == id);
+            target.expect(id).env_overrides.clone()
+        };
+        assert_eq!(overrides("grok")["CURSOR_API_KEY"], "saved-key");
+        assert_eq!(overrides("grok:work")["CURSOR_API_KEY"], "work-key");
+        assert_eq!(overrides("grok:bare")["CURSOR_API_KEY"], "");
+        assert!(!overrides("claude").contains_key("CURSOR_API_KEY"));
+
+        // A replaced key is another account, and neither form of it is kept.
+        let scope = profile_scope("grok", &settings).expect("scope");
+        let mut changed = settings.clone();
+        changed["agentSettings"]["grok"]["sdkApiKey"] = json!(seal("other-key"));
+        assert_ne!(profile_scope("grok", &changed), Some(scope.clone()));
+        assert!(!scope.contains("saved-key"));
+        assert_eq!(profile_scope("grok", &json!({})), None);
     }
 
     #[test]

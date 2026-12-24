@@ -62,7 +62,15 @@ impl DurableServices {
     fn write_schedule(&self, task: Map<String, Value>) -> Result<Value, ScheduleError> {
         self.db
             .upsert_schedule(&Value::Object(task), &self.events)
-            .map_err(ScheduleError::Failed)
+            .map_err(|message| {
+                // A refusal wrote nothing; clients must not read it as a
+                // failure that may have happened.
+                if message == poracode_hostdb_writer::reader::UNSUPPORTED_SELECTION {
+                    ScheduleError::Invalid(message)
+                } else {
+                    ScheduleError::Failed(message)
+                }
+            })
     }
 
     pub(crate) fn create_schedule(&self, input: &Value) -> Result<Value, ScheduleError> {

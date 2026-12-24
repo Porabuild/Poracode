@@ -388,7 +388,7 @@ impl GitWorkspaceService {
                 }));
             }
             let (Some(st), Some(wt)) = (source_tip, worktree_tip) else {
-                return Err("Failed to resolve branch tips for fast-forward merge.".to_owned());
+                return Err("Unable to resolve branch tips for fast-forward merge".to_owned());
             };
             let ref_name = format!("refs/heads/{source_branch}");
             exec_git(&repo_location, &["update-ref", &ref_name, &wt, &st])?;

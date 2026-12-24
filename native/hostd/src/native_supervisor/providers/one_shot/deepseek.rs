@@ -8,6 +8,7 @@ pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
         effort: "low",
     }),
     effort: true,
+    retries_any_failure: true,
     ..OneShotProvider::command(None, command)
 };
 

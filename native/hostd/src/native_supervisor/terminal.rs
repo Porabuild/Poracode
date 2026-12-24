@@ -449,7 +449,9 @@ impl TerminalAndCoreService {
             }
             "getResourceAdmissionStatus" => Ok(self.get_resource_admission_status((0, 0), (0, 0))),
             "listWslDistros" => Ok(crate::managed_supervisor::wsl::list_distros()),
-            "getAvailableWindowsShells" => Ok(crate::managed_supervisor::shells::list_available()),
+            "getAvailableWindowsShells" => {
+                Ok(crate::managed_supervisor::shells::list_with_versions())
+            }
             "workflowGetRun" => self.workflow_get_run(payload),
             "workflowAgentChat" => self.workflow_agent_chat(payload),
             "getCrossagentRouting" => Ok(self.get_crossagent_routing()),

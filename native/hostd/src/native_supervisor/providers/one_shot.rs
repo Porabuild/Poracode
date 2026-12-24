@@ -35,6 +35,8 @@ mod qwen;
 
 /// Windows refuses longer command lines; a shorter prompt attempt may fit.
 const WINDOWS_ARGV_BUDGET: usize = 28_000;
+/// The refusal of a prompt that does not fit the agent's command line.
+pub(crate) const PROMPT_TOO_LONG: &str = "The prompt is too long for this agent's command line.";
 
 /// What the run may see and touch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +177,9 @@ pub(super) struct OneShotProvider {
     pub(super) resume: Option<fn(&str) -> Vec<String>>,
     /// The agent cannot be held back from a project it starts in.
     pub(super) detached: bool,
+    /// The agent is asked again with a smaller prompt after any failure, not
+    /// only when the command line could not carry the prompt.
+    pub(super) retries_any_failure: bool,
     pub(super) run: OneShotRun,
 }
 
@@ -194,6 +199,7 @@ impl OneShotProvider {
             read_only_workspace: false,
             resume: None,
             detached: false,
+            retries_any_failure: false,
             run: OneShotRun::Command(build),
         }
     }
@@ -245,6 +251,11 @@ pub(crate) fn title_model(agent_kind: &str) -> Option<&'static TitleModel> {
 /// Whether the agent of `agent_kind` can be held to reading its workspace.
 pub(crate) fn reads_workspace_only(agent_kind: &str) -> bool {
     provider(base_kind(agent_kind)).is_some_and(|provider| provider.read_only_workspace)
+}
+
+/// Whether any failure of the agent of `agent_kind` is worth a smaller prompt.
+pub(crate) fn retries_any_failure(agent_kind: &str) -> bool {
+    provider(base_kind(agent_kind)).is_some_and(|provider| provider.retries_any_failure)
 }
 
 /// Whether a run by the agent of `agent_kind` accepts an effort.
@@ -415,7 +426,7 @@ pub(crate) fn run(
         && cfg!(windows)
         && args.iter().map(|arg| arg.len() + 3).sum::<usize>() > WINDOWS_ARGV_BUDGET
     {
-        return Err("The prompt is too long for this agent's command line.".to_owned());
+        return Err(PROMPT_TOO_LONG.to_owned());
     }
     let (mut process, is_wsl) = match &wsl {
         Some(target) => {

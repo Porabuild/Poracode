@@ -141,7 +141,7 @@ const REACTIONS: [(&str, &str); 8] = [
     ("eyes", "EYES"),
 ];
 
-pub(super) const RESPONSE_INVALID: &str = "The source host returned an unreadable response.";
+pub(super) use super::http::RESPONSE_INVALID;
 
 pub(super) fn normalize_merge_queue_state(raw: &str) -> String {
     match raw.trim().to_ascii_uppercase().as_str() {
@@ -412,10 +412,7 @@ impl ForgeService {
         if let Some(expected) = expected_head_sha
             && live_head != Some(expected)
         {
-            return Err(
-                "The pull request head changed or is unavailable. Refresh and review it before queueing."
-                    .to_owned(),
-            );
+            return Err(super::review::HEAD_CHANGED.to_owned());
         }
         if state["isInMergeQueue"] == true {
             return Ok(Value::Null);

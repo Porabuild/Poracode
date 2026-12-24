@@ -137,7 +137,7 @@ fn history_reads_preserve_items_and_turn_aliases() {
     assert!(db.thread_items("missing").expect("items lookup").is_none());
     assert!(db.thread_turns("missing").expect("turns lookup").is_none());
     assert!(
-        db.thread_history_items_page("missing", 1, None)
+        db.thread_history_items_page("missing", 1, None, None)
             .expect("item page lookup")
             .is_none()
     );
@@ -160,7 +160,7 @@ fn history_reads_preserve_items_and_turn_aliases() {
     let turns = db.thread_turns("t").expect("turns").expect("thread");
     let history = db.thread_history("t").expect("history").expect("thread");
     let page = db
-        .thread_history_items_page("t", 1, None)
+        .thread_history_items_page("t", 1, None, None)
         .expect("page")
         .expect("thread");
     let turn_page = db
@@ -746,6 +746,78 @@ fn sync_pr_watch_agent_updates_project_watches_and_allows_zero_matches() {
 }
 
 #[test]
+fn a_model_selection_from_a_newer_app_is_not_overwritten() {
+    use poracode_hostdb_writer::reader::UNSUPPORTED_SELECTION;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open db");
+    let bus = EventBus::new();
+    db.upsert_project(
+        &json!({
+            "id": "p",
+            "name": "P",
+            "location": { "kind": "posix", "path": "/tmp/p" },
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &bus,
+    )
+    .expect("project");
+    let due = "2026-01-01T00:00:00.000Z";
+    let task = json!({
+        "id": "s", "name": "Task", "prompt": "Run", "agentKind": "codex",
+        "config": { "model": "old" }, "recurrence": { "kind": "interval", "everyMinutes": 60 },
+        "enabled": false, "nextRunAt": null, "createdAt": due, "updatedAt": due
+    });
+    db.upsert_schedule(&task, &bus).expect("schedule");
+    let watch = |number: i64| {
+        json!({
+            "projectId": "p", "prNumber": number, "headBranch": "topic",
+            "watchEnabled": false, "autoMerge": false,
+            "agentKind": "codex", "config": { "model": "old" }
+        })
+    };
+    db.upsert_pr_watch(&watch(1), &bus).expect("first watch");
+    db.upsert_pr_watch(&watch(2), &bus).expect("second watch");
+
+    // What a newer app leaves behind before a downgrade.
+    let newer = r#"{"model":"m","selectionBinding":{"version":2}}"#;
+    for sql in [
+        "UPDATE scheduled_tasks SET config = ?1",
+        "UPDATE pr_watches SET config = ?1 WHERE pr_number = 1",
+    ] {
+        db.lock().execute(sql, [newer]).expect("newer selection");
+    }
+    let stored = |table: &str, filter: &str| -> String {
+        db.lock()
+            .query_row(
+                &format!("SELECT config FROM {table} WHERE {filter}"),
+                [],
+                |row| row.get(0),
+            )
+            .expect("stored config")
+    };
+
+    for refused in [
+        db.upsert_schedule(&task, &bus),
+        db.upsert_pr_watch(&watch(1), &bus),
+        db.save_pr_watch(&watch(1), None, &bus),
+    ] {
+        assert_eq!(refused.expect_err("refused"), UNSUPPORTED_SELECTION);
+    }
+    let changed = db
+        .sync_pr_watch_agent("p", "claude", &json!({ "model": "new" }), &bus)
+        .expect("sync");
+
+    assert_eq!(changed, 1, "the readable watch still syncs");
+    assert_eq!(stored("scheduled_tasks", "id = 's'"), newer);
+    assert_eq!(stored("pr_watches", "pr_number = 1"), newer);
+    assert_eq!(
+        db.pr_watch("p", 1).expect("kept watch")["lastError"],
+        UNSUPPORTED_SELECTION
+    );
+}
+
+#[test]
 fn item_row_view_populates_parsed_payload_and_streams() {
     let legacy_view = item_row_view(json!({
         "item_id": "item-1",
@@ -827,7 +899,7 @@ fn session_import_rolls_back_a_failed_suffix_and_keeps_a_completed_replay() {
     drop(db);
     let db = EmbeddedDb::open(&path).expect("reopen database");
     assert_eq!(
-        db.thread_history_items_page("t", 500, None)
+        db.thread_history_items_page("t", 500, None, None)
             .expect("read imported history")
             .expect("imported thread")["items"]
             .as_array()
@@ -2334,19 +2406,19 @@ fn large_read_shrinks_sqlite_memory_without_error() {
         .expect("present");
     assert_eq!(history["items"].as_array().map(Vec::len), Some(2));
     let page = db
-        .thread_history_items_page("t-large", 10, None)
+        .thread_history_items_page("t-large", 10, None, None)
         .expect("page")
         .expect("present");
     assert_eq!(page["items"].as_array().map(Vec::len), Some(2));
     let first = db
-        .thread_history_items_page("t-large", 1, None)
+        .thread_history_items_page("t-large", 1, None, None)
         .expect("first page")
         .expect("present");
     assert_eq!(first["items"].as_array().map(Vec::len), Some(1));
     assert_eq!(first["hasMore"], true);
     let before = first["nextCursor"].as_i64().expect("cursor");
     let second = db
-        .thread_history_items_page("t-large", 1, Some(before))
+        .thread_history_items_page("t-large", 1, Some(before), None)
         .expect("second page")
         .expect("present");
     assert_eq!(second["items"].as_array().map(Vec::len), Some(1));

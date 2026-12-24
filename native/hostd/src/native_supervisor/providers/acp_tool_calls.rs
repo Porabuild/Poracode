@@ -124,6 +124,10 @@ impl<'a> Call<'a> {
 /// The kind the agent states wins over words in the title: a search query or
 /// a read path can contain "patch" or "edit".
 fn item_type(call: &Call) -> &'static str {
+    // An MCP call is one whatever words its summary title uses.
+    if call.tool_name.is_some_and(|name| name.starts_with("mcp__")) {
+        return "tool_call";
+    }
     let kind = call.kind.unwrap_or("").to_lowercase();
     let title = call.title.unwrap_or("").to_lowercase();
     match kind.as_str() {

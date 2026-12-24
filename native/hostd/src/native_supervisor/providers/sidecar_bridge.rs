@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Mirrors `SIDECAR_FORCE_STOP_ACTION` in `src/supervisor/sidecar`.
+const FORCE_STOP_ACTION: &str = "host.force-stop";
+
 // ---------------------------------------------------------------------------
 // NodeSidecar lane (Class 3: cursor, claude)
 // ---------------------------------------------------------------------------
@@ -282,6 +285,17 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
         self.provider_id == "claude"
     }
 
+    fn takes_turn_context(&self) -> bool {
+        super::sidecar_support(super::sidecar_provider_id(&self.provider_id)).context_steers
+    }
+
+    fn add_turn_context(&self, text: &str) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("sidecar session is closed".to_owned());
+        }
+        self.sidecar.steer_context(&self.session_id, text)
+    }
+
     fn steer_turn(
         &self,
         turn_id: &str,
@@ -359,8 +373,49 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
         if self.closed.load(Ordering::Acquire) {
             return Err("sidecar session is closed".to_owned());
         }
+        // Clients name the action; these are the host's own.
+        if action_id.starts_with("host.") {
+            return Err(format!("Unknown session action: {action_id}"));
+        }
         self.sidecar
             .invoke_session_action(&self.session_id, action_id, payload.clone())
+    }
+
+    /// Force-completes the turn before ending the session, off the caller's
+    /// thread: the sidecar waits for its background work to stop.
+    fn close_stopped(&self, unconfirmed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let sidecar = Arc::clone(&self.sidecar);
+        let session_id = self.session_id.clone();
+        let grants = std::mem::take(&mut lock_unpoisoned(&self.wsl_mcp).grants);
+        emit_session_exited_once(
+            &self.exited_emitted,
+            self.bridge.sink.as_ref(),
+            &self.thread_id,
+            None,
+        );
+        let retired = std::thread::Builder::new()
+            .name("sidecar-force-stop".into())
+            .spawn(move || {
+                match sidecar.invoke_session_action(&session_id, FORCE_STOP_ACTION, json!({})) {
+                    Ok(result) => {
+                        if let Some(warning) = result["warning"].as_str() {
+                            unconfirmed(warning.to_owned());
+                        }
+                    }
+                    Err(error) => eprintln!("could not force-stop the sidecar session: {error}"),
+                }
+                if let Err(error) = sidecar.end_session(&session_id) {
+                    eprintln!("could not close the stopped agent: {error}");
+                }
+                drop(grants);
+            });
+        match retired {
+            Ok(_) => Ok(()),
+            Err(_) => self.sidecar.end_session(&self.session_id),
+        }
     }
 
     fn close(&self) -> Result<(), String> {

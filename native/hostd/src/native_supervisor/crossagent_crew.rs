@@ -337,7 +337,7 @@ impl Crew {
                 join(&serial, "and")
             ));
         }
-        lines.push("- Ask helpers for concise evidence (changed files + exact check results) and verify before finishing; use steer_agent for active runs.".to_owned());
+        lines.push("- Idle role sessions may continue on follow-ups (check continued_from; use fresh_session=true for unrelated work, steer_agent for active runs). Ask helpers for concise evidence (changed files + exact check results) and verify before finishing.".to_owned());
         lines.join("\n")
     }
 
@@ -382,7 +382,7 @@ impl Crew {
             "- Delegate through Crossagents spawn_agent (role=<id>) rather than built-in subagent tools.".to_owned(),
         ];
         core.extend(compact_lines(&all));
-        core.push("- Ask for changed files + exact checks; steer_agent if active.".to_owned());
+        core.push("- Idle sessions may continue (check continued_from); fresh_session=true if unrelated, steer_agent if active. Ask for changed files + exact checks.".to_owned());
         core.push("Crossagents list_agents returns the current roles.".to_owned());
         let full = format!("{}\nRoles:\n{}", core.join("\n"), roles.join("\n"));
         if fits(&full) {
@@ -508,6 +508,11 @@ fn has_word_prefix(role: &Role, prefix: &str) -> bool {
 
 /// Judged by whole words of the model id; a smaller-model word wins.
 pub(crate) fn is_frontier_model(model: &str) -> bool {
+    model_tier(model) == "max-capability"
+}
+
+/// A coarse cost and capability hint from a model's id and label.
+pub(crate) fn model_tier(model: &str) -> &'static str {
     const FAST: &[&str] = &[
         "haiku", "mini", "nano", "lite", "flash", "small", "spark", "fast", "luna",
     ];
@@ -520,7 +525,13 @@ pub(crate) fn is_frontier_model(model: &str) -> bool {
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .any(|word| list.contains(&word))
     };
-    !has(FAST) && has(MAX)
+    if has(FAST) {
+        "fast-cheap"
+    } else if has(MAX) {
+        "max-capability"
+    } else {
+        "balanced"
+    }
 }
 
 /// Splits role ids into those on smaller models and those on frontier models.
@@ -575,6 +586,7 @@ mod tests {
             })
             .collect();
         let team = crew(json!(roles));
+        assert!(team.instructions().contains("fresh_session=true"));
         let brief = team.brief(1500);
         assert!(brief.encode_utf16().count() <= 1500);
         assert!(brief.contains("more; call list_agents."), "{brief}");

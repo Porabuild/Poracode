@@ -522,10 +522,18 @@ fn one(
         .targets
         .first()
         .ok_or("No provider is available.")?;
-    let mut details = vec![
-        resolved.provider_label.as_str(),
-        resolved.model_label.as_str(),
-    ];
+    let vendor = selection::surface(&catalog, &first.provider, first.runtime_variant.as_deref())
+        .and_then(|models| selection::model_of(models, &first.model))
+        .and_then(|choice| choice["subProvider"].as_str())
+        // Naming it again beside the same provider or model says nothing.
+        .filter(|vendor| {
+            [&resolved.provider_label, &resolved.model_label]
+                .iter()
+                .all(|shown| !shown.trim().eq_ignore_ascii_case(vendor.trim()))
+        });
+    let mut details = vec![resolved.provider_label.as_str()];
+    details.extend(vendor);
+    details.push(resolved.model_label.as_str());
     details.extend(first.effort.as_deref());
     if first.fast == Some(true) {
         details.push("Fast");
@@ -666,6 +674,34 @@ mod tests {
         ] {
             assert!(one_of(bad.clone(), None).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_member_context_length_needs_the_model_to_offer_it_and_vendors_are_named() {
+        let crew = Crew::parse(&json!({"crew":{"version":3,"policy":"crew-first","roles":[
+            {"id":"scout","label":"Scout",
+             "selection":{"agentKind":"first","model":"a","contextSize":"1m"}}]}}))
+        .expect("crew");
+        let run = |catalog: Value| {
+            plan(
+                &json!({"prompt":"t","role":"scout"}),
+                &|_| catalog.clone(),
+                Some(&crew),
+            )
+            .expect("role")
+            .remove(0)
+        };
+        assert_eq!(run(catalog()).targets[0].context_size, None);
+        let mut offering = catalog();
+        offering["catalog"]["first"]["models"][0]["contextSizes"] = json!(["200k", "1m"]);
+        offering["catalog"]["first"]["models"][0]["subProvider"] = json!("Vendor");
+        let offered = run(offering);
+        assert_eq!(offered.targets[0].context_size.as_deref(), Some("1m"));
+        assert!(
+            offered.label.contains("first · Vendor · a"),
+            "{}",
+            offered.label
+        );
     }
 
     #[test]

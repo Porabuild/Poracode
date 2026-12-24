@@ -153,7 +153,7 @@ impl ForgeService {
         let value = if reply.body.is_empty() {
             Value::Null
         } else {
-            serde_json::from_slice(&reply.body).map_err(|e| format!("Invalid forge JSON: {e}"))?
+            serde_json::from_slice(&reply.body).map_err(|_| RESPONSE_INVALID.to_owned())?
         };
         Ok((reply.headers, value))
     }
@@ -304,9 +304,8 @@ impl ForgeService {
         invocation.input = serde_json::to_vec(request).map_err(|e| e.to_string())?;
         invocation.timeout = TOOL_TIMEOUT + Duration::from_secs(5);
         let output = self.run_tool(place, &invocation)?;
-        let reply: Value =
-            serde_json::from_str(&output).map_err(|_| "Source host request failed.".to_owned())?;
         let failed = || REQUEST_FAILED.to_owned();
+        let reply: Value = serde_json::from_str(&output).map_err(|_| failed())?;
         if reply["ok"] != true {
             return Err(failed());
         }

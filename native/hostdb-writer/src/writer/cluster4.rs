@@ -110,8 +110,26 @@ fn reviewed_schedule(conn: &Connection, params: &Value) -> OpResult<Value> {
     Ok(Value::Null)
 }
 
+/// A model selection written by a newer app must survive a full save from this
+/// one, whose read projection no longer carries it.
+fn guard_stored_config(conn: &Connection, sql: &str, key: impl rusqlite::Params) -> OpResult<()> {
+    let stored: Option<Option<String>> = conn
+        .query_row(sql, key, |row| row.get(0))
+        .optional()
+        .map_err(sql_failed)?;
+    match stored.flatten() {
+        Some(raw) => super::mirror::guard_json(&raw),
+        None => Ok(()),
+    }
+}
+
 fn op_upsert_schedule(conn: &Connection, params: &Value) -> OpResult<Value> {
     let task = nested(params, "task")?;
+    guard_stored_config(
+        conn,
+        "SELECT config FROM scheduled_tasks WHERE id=?",
+        [text_field(task, "id")],
+    )?;
     conn.execute(
         "INSERT INTO scheduled_tasks (\
            id, name, prompt, agent_kind, config, recurrence, enabled, project_id, \
@@ -440,6 +458,14 @@ fn reviewed_watch(conn: &Connection, input: &Value) -> OpResult<Value> {
 
 fn op_upsert_pr_watch(conn: &Connection, params: &Value) -> OpResult<Value> {
     let watch = nested(params, "watch")?;
+    guard_stored_config(
+        conn,
+        "SELECT config FROM pr_watches WHERE project_id=? AND pr_number=?",
+        params![
+            text_field(watch, "projectId"),
+            watch.get("prNumber").and_then(Value::as_i64)
+        ],
+    )?;
     conn.execute(
         "INSERT INTO pr_watches (\
            project_id, pr_number, head_branch, worktree_path, watch_enabled, \

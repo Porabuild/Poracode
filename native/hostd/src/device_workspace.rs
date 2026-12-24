@@ -2231,6 +2231,33 @@ fn ios_inventory_response(result: Result<Vec<u8>, String>) -> Option<Value> {
         .filter(|parsed| parsed.get("devices").is_some_and(Value::is_object))
 }
 
+/// The iOS platform entry once Xcode listed its simulators. Without idb they
+/// show and start but take no input, which the client explains from the status.
+#[cfg(any(target_os = "macos", test))]
+fn ios_platform(idb: bool, duo_runtime: Option<bool>, devices: &[Value]) -> Value {
+    let mut platform = json!({
+        "platform": "ios", "status": if idb { "ready" } else { "missing_idb" },
+    });
+    if let Some(available) = duo_runtime {
+        platform["foldableRuntimeAvailable"] = json!(available);
+        platform["foldableDeviceExists"] = json!(devices.iter().any(|d| d["foldable"] == true));
+        if !available {
+            platform["diagnostic"] = json!(
+                "iPhone Duo needs Xcode 27.1 or newer with its own iOS runtime, installed from Xcode Settings > Components."
+            );
+        }
+    }
+    platform
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn missing_xcode_platform(error: &str) -> Value {
+    json!({
+        "platform": "ios", "status": "missing_xcode",
+        "diagnostic": error.chars().take(2000).collect::<String>(),
+    })
+}
+
 fn discover_host_devices(starting: &[String]) -> (Vec<Value>, Vec<Value>) {
     let mut devices = Vec::new();
     let mut platforms = Vec::new();
@@ -2259,10 +2286,12 @@ fn discover_host_devices(starting: &[String]) -> (Vec<Value>, Vec<Value>) {
     {
         let mut xcrun = Command::new("/usr/bin/xcrun");
         xcrun.args(["simctl", "list", "devices", "available", "-j"]);
-        match ios_inventory_response(run_device_command(xcrun, 4 * 1024 * 1024)) {
+        let listed = run_device_command(xcrun, 4 * 1024 * 1024);
+        let failure = listed.as_ref().err().cloned();
+        match ios_inventory_response(listed) {
             Some(parsed) => {
+                let input = ios::IosDevice::available();
                 if let Some(runtimes) = parsed.get("devices").and_then(Value::as_object) {
-                    let input = ios::IosDevice::available();
                     for sim in available_ios_simulators(runtimes) {
                         let Some(udid) = sim.get("udid").and_then(Value::as_str) else {
                             continue;
@@ -2282,17 +2311,14 @@ fn discover_host_devices(starting: &[String]) -> (Vec<Value>, Vec<Value>) {
                         }));
                     }
                 }
-                let mut platform = json!({"platform": "ios", "status": "ready"});
-                if let Ok(available) =
-                    ios::duo_runtime_available(Some(&workspace_shutdown().subscribe()))
-                {
-                    platform["foldableRuntimeAvailable"] = json!(available);
-                    platform["foldableDeviceExists"] =
-                        json!(devices.iter().any(|d| d["foldable"] == true));
-                }
-                platforms.push(platform);
+                let duo = ios::duo_runtime_available(Some(&workspace_shutdown().subscribe())).ok();
+                platforms.push(ios_platform(input, duo, &devices));
             }
-            None => platforms.push(json!({"platform": "ios", "status": "unavailable"})),
+            None => platforms.push(missing_xcode_platform(
+                failure
+                    .as_deref()
+                    .unwrap_or("Xcode returned an unreadable simulator list."),
+            )),
         }
     }
     #[cfg(not(target_os = "macos"))]

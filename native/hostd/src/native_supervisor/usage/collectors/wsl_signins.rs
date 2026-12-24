@@ -56,6 +56,15 @@ impl WslSignIns {
         })
     }
 
+    /// A runner per distribution, for a read that takes more than one command.
+    pub(super) fn shells<'a>(
+        &'a self,
+    ) -> impl Iterator<Item = impl Fn(&str) -> Option<String> + 'a> + 'a {
+        self.distros()
+            .iter()
+            .map(move |distro| move |script: &str| self.host.run(distro, script))
+    }
+
     pub(super) fn variable(&self, name: &str) -> Option<String> {
         self.distros().iter().find_map(|distro| {
             let value = self.host.variable(distro, name)?;
@@ -245,6 +254,63 @@ mod tests {
         let status = (spec.expect("collector").collect)(&ctx)["status"].clone();
         assert_ne!(status, "auth-missing");
         assert!(!host.asked.lock().unwrap().is_empty());
+    }
+
+    /// A distribution whose `agy` is of `version`.
+    struct Agy {
+        version: &'static str,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl WslHost for Agy {
+        fn running(&self) -> Vec<String> {
+            vec!["Ubuntu".into()]
+        }
+
+        fn run(&self, _: &str, script: &str) -> Option<String> {
+            self.asked.lock().unwrap().push(script.to_owned());
+            if script.contains("--version") {
+                return Some(format!("{}\n", self.version));
+            }
+            Some(
+                r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+                    {"displayName":"Gemini Models",
+                     "buckets":[{"window":"5h","remainingFraction":0.25}]}]}}}"#
+                    .to_owned(),
+            )
+        }
+
+        fn variable(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    #[test]
+    fn antigravity_quota_is_read_from_a_distro_only_on_a_refresh() {
+        let home = tempfile::tempdir().expect("home");
+        let refresh = super::super::explicit_collector("antigravity").expect("refresh");
+        let passive = BUILTIN_COLLECTORS
+            .iter()
+            .find(|spec| spec.id == "antigravity")
+            .expect("collector");
+        for (version, status, runs) in [("1.5.4", "ok", 2), ("1.1.10", "error", 1)] {
+            let host = Arc::new(Agy {
+                version,
+                asked: Mutex::default(),
+            });
+            let mut ctx = context("antigravity", home.path());
+            ctx.wsl = Some(Arc::new(WslSignIns::new(
+                host.clone(),
+                vec!["Ubuntu".into()],
+            )));
+            assert_eq!((passive.collect)(&ctx)["status"], "error");
+            assert!(host.asked.lock().unwrap().is_empty());
+
+            assert_eq!(refresh(&ctx)["status"], status, "{version}");
+            let asked = host.asked.lock().unwrap().clone();
+            assert_eq!(asked.len(), runs, "{asked:?}");
+            assert!(asked.iter().all(|script| script.contains("</dev/null")));
+        }
     }
 
     #[test]

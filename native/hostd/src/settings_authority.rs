@@ -1801,7 +1801,9 @@ fn parse_raw_settings_json(contents: &str) -> Result<Map<String, Value>, Setting
             });
         }
     }
-    Ok(obj.clone())
+    let mut obj = obj.clone();
+    retired_kinds::adopt(&mut obj);
+    Ok(obj)
 }
 
 fn managed_fields() -> impl Iterator<Item = &'static str> {
@@ -2954,6 +2956,8 @@ pub fn write_compat_settings_patch(
             crate::db::SettingsUpdateError::Invalid(msg) => CompatSettingsWriteError::Invalid(msg),
         })
 }
+
+mod retired_kinds;
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]

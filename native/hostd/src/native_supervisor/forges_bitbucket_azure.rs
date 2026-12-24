@@ -17,11 +17,17 @@ use serde_json::{Map, Value, json};
 use super::binary_exec;
 use super::forges::merge_readiness;
 use super::forges::{
-    ForgeKind, ForgeService, Invocation, Place, ResolvedRepo, RunError, map_pr_state,
-    resolve_binary, unsupported, url_encode,
+    ForgeKind, ForgeService, HEAD_CHANGED, Invocation, Place, REVIEW_HEAD_CHANGED, ResolvedRepo,
+    RunError, map_pr_state, resolve_binary, unsupported, url_encode,
 };
 
 mod timeline;
+
+// The message catalog's `forge.commentChanged` and `forge.diffUnavailable`.
+const COMMENT_CHANGED: &str =
+    "This comment changed while you were editing it. Refresh before saving.";
+const DIFF_UNAVAILABLE: &str =
+    "The source host omitted this file's diff content. Open the review on its source host.";
 
 const AZURE_RESOURCE_ID: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 const AZURE_API_VERSION: &str = "7.1";
@@ -1113,7 +1119,7 @@ fn compute_azure_patches(
             break common;
         }
         if skip == 9000 {
-            return Err("Azure diff exceeds the change limit.".into());
+            return Err(DIFF_UNAVAILABLE.into());
         }
         skip += 1000;
     };
@@ -1159,7 +1165,7 @@ fn compute_azure_patches(
             result["content"]
                 .as_str()
                 .map(str::to_owned)
-                .ok_or_else(|| "Azure diff content is unavailable.".to_owned())
+                .ok_or_else(|| DIFF_UNAVAILABLE.to_owned())
         };
         let before = if kind.contains("add") {
             None
@@ -1795,7 +1801,7 @@ pub(super) fn edit_pr_comment(
             return Ok(Value::Null);
         }
         if current_body != expected {
-            return Err("Comment has changed since it was loaded".to_owned());
+            return Err(COMMENT_CHANGED.to_owned());
         }
     }
     svc.http_json(
@@ -1898,7 +1904,7 @@ pub(super) fn submit_pr_review_draft(
             let pr = svc.http_json(repo, "GET", &base, None)?;
             let actual_head = pr["source"]["commit"]["hash"].as_str().unwrap_or("");
             if actual_head.is_empty() || !actual_head.eq_ignore_ascii_case(expected_head) {
-                return Err("Pull request head commit changed since draft was opened".to_owned());
+                return Err(REVIEW_HEAD_CHANGED.to_owned());
             }
             let mut wrote = false;
             let inline_res: Result<(), String> = (|| {
@@ -1954,7 +1960,7 @@ pub(super) fn submit_pr_review_draft(
                 .as_str()
                 .unwrap_or("");
             if actual_head.is_empty() || !actual_head.eq_ignore_ascii_case(expected_head) {
-                return Err("Pull request head commit changed since draft was opened".to_owned());
+                return Err(REVIEW_HEAD_CHANGED.to_owned());
             }
             let threads_url = azure_url(
                 &root,
@@ -2039,11 +2045,11 @@ pub(super) fn merge_pr(
             let actual = pr["lastMergeSourceCommit"]["commitId"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Pull request head commit is missing".to_owned())?;
+                .ok_or_else(|| HEAD_CHANGED.to_owned())?;
             if let Some(expected) = expected_head
                 && !actual.eq_ignore_ascii_case(expected)
             {
-                return Err("Pull request head commit changed".to_owned());
+                return Err(HEAD_CHANGED.to_owned());
             }
             let strategy = match method {
                 "merge" => "noFastForward",
@@ -2460,7 +2466,7 @@ pub(super) fn get_pr_commit_diff(
                 .and_then(|a| a.first())
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .ok_or("Azure commit parent is unavailable.")?;
+                .ok_or(DIFF_UNAVAILABLE)?;
             Ok(json!({ "diff": azure_patches(svc, repo, parent, commit)?.1 }))
         }
         _ => Err("get_pr_commit_diff called for non-Bitbucket/Azure forge".to_owned()),

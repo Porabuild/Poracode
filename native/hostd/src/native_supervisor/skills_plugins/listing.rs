@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::super::providers::skill_support::{Invocation, SkillSupport, skill_support};
-use super::super::skill_entries::DISABLED_DIR;
+use super::super::skill_entries::disabled_roots;
 use super::roots::{Folder, LocatedRoot, Origin, canonical};
 use super::{
     SKILL_FILE_NAME, SkillsPluginsService, compute_skill_digest, frontmatter_value, manifest,
@@ -21,6 +21,10 @@ impl SkillsPluginsService {
         let agent_kind = params["agentKind"].as_str();
         let environment = self.environment(params)?;
         let profiles = self.skill_profiles();
+        let project_name = environment.project.as_ref().map(|project| {
+            let path = project.display.trim_end_matches(['/', '\\']);
+            path.rsplit(['/', '\\']).next().unwrap_or(path)
+        });
         let mut roots = environment.roots(agent_kind, self.hosts.variable.as_ref(), &profiles);
         roots.extend(self.bundled_skills_dir().map(LocatedRoot::bundled));
         let recorded = self.read_disabled_skill_paths();
@@ -36,12 +40,9 @@ impl SkillsPluginsService {
         let mut issues: Vec<Value> = Vec::new();
         let mut usable: Vec<(Rank, String, String)> = Vec::new();
         for root in &roots {
-            for disabled in [false, true] {
-                let parent = if disabled {
-                    root.folder.path.join(DISABLED_DIR)
-                } else {
-                    root.folder.path.clone()
-                };
+            let off = disabled_roots(&root.folder.path).map(|folder| (folder, true));
+            for (parent, disabled) in std::iter::once((root.folder.path.clone(), false)).chain(off)
+            {
                 let folders = skill_folders(&parent).unwrap_or_else(|error| {
                     issues.push(json!({
                         "providerId": root.provider_id,
@@ -58,7 +59,12 @@ impl SkillsPluginsService {
                     let enabled = !disabled
                         && !recorded.contains(&*folder.to_string_lossy())
                         && !recorded.contains(&*canonical(&folder).to_string_lossy());
-                    let skill = describe(root, &folder, disabled, enabled, plain_request_key);
+                    let mut skill = describe(root, &folder, enabled, plain_request_key);
+                    if root.scope == "project"
+                        && let Some(name) = project_name
+                    {
+                        skill["scopeLabel"] = json!(name);
+                    }
                     if enabled && skill["valid"] == true {
                         usable.push((
                             rank(support, root),
@@ -75,13 +81,7 @@ impl SkillsPluginsService {
             &params["pluginOverrides"],
         ) {
             let root = LocatedRoot::plugin(Folder::host(plugin.root.clone()));
-            let mut skill = describe(
-                &root,
-                &plugin.folder,
-                false,
-                plugin.enabled,
-                plain_request_key,
-            );
+            let mut skill = describe(&root, &plugin.folder, plugin.enabled, plain_request_key);
             let provider = format!("plugin:{}", plugin.name);
             skill["id"] = json!(format!("global:{provider}:{}", text(&skill, "folderName")));
             for key in ["providerId", "providerGroupId"] {
@@ -186,7 +186,6 @@ fn skill_folders(parent: &Path) -> std::io::Result<Vec<PathBuf>> {
 fn describe(
     root: &LocatedRoot,
     folder: &Path,
-    disabled: bool,
     enabled: bool,
     plain_request_key: Option<&str>,
 ) -> Value {
@@ -198,18 +197,27 @@ fn describe(
     // theirs is unusable. An import still needs a portable one.
     let valid = portable
         || (root.origin != Origin::Managed && file_can_be_read(reason.unwrap_or_default()));
-    let below = if disabled {
-        format!("{DISABLED_DIR}/{folder_name}/{SKILL_FILE_NAME}")
-    } else {
-        format!("{folder_name}/{SKILL_FILE_NAME}")
-    };
+    let shown = match folder.strip_prefix(&root.folder.path) {
+        Ok(below) => root
+            .folder
+            .join(&below.to_string_lossy().replace('\\', "/")),
+        Err(_) => {
+            let off = root.folder.disabled();
+            if folder.parent() == Some(off.path.as_path()) {
+                off.join(&folder_name)
+            } else {
+                root.folder.join(&folder_name)
+            }
+        }
+    }
+    .join(SKILL_FILE_NAME);
     let mut skill = json!({
         "id": format!("{}:{}:{}", root.provider_id, root.scope, folder.to_string_lossy()),
         "name": metadata.name,
         "description": metadata.description,
         "folderName": folder_name,
         "absolutePath": folder.to_string_lossy(),
-        "skillFilePath": root.folder.join(&below).display,
+        "skillFilePath": shown.display,
         "rootPath": root.folder.path.to_string_lossy(),
         "providerId": root.provider_id,
         "providerLabel": root.provider_label,

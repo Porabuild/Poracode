@@ -13,6 +13,8 @@ pub(super) struct AgentInstanceLaunch {
     pub(super) binary: Option<String>,
     pub(super) args: Vec<String>,
     pub(super) env: BTreeMap<String, String>,
+    /// The folder the profile pins the agent's own process to.
+    pub(super) fixed_cwd: Option<String>,
     pub(super) claude_config: Value,
     pub(super) claude: Option<super::super::claude_profile::ClaudeProfileLaunch>,
     pub(super) codex: Option<CodexProfileLaunch>,
@@ -286,7 +288,14 @@ impl ThreadSessionService {
             })?,
             None => ProfileSettings::default(),
         };
+        let fixed_cwd = instance
+            .pointer("/config/fixedCwd")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .filter(|_| instance["config"]["cwd"] == "fixed")
+            .map(str::to_owned);
         Ok(Some(AgentInstanceLaunch {
+            fixed_cwd,
             claude_config: if provider == "claude" {
                 instance["config"].clone()
             } else {

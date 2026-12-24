@@ -349,3 +349,43 @@ fn deepseek_images_are_linked_even_when_it_advertises_them() {
         sink.wait(block, |seen| json!(seen.events).to_string().contains(block));
     }
 }
+
+#[test]
+fn a_profile_can_pin_where_the_agent_process_runs() {
+    const PINNED: &str = r#"
+require('fs').writeFileSync(__dirname + '/cwd', process.cwd());
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  const result = method === 'initialize' ? { protocolVersion: 1 } : { sessionId: 's1' };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+});
+"#;
+    let dir = tempfile::tempdir().expect("fixture");
+    let pinned = tempfile::tempdir().expect("pinned folder");
+    let script = dir.path().join("agent.js");
+    std::fs::write(&script, PINNED).expect("agent script");
+    let execd = Arc::new(
+        ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("direct execd"),
+    );
+    let project = dir.path().to_string_lossy().into_owned();
+    let mut config = ProviderSessionConfig::new("qwen", "thread", &project)
+        .with_command_override("node")
+        .with_args_override(vec![script.to_string_lossy().into_owned()]);
+    config.extra = json!({ "agentProcessCwd": pinned.path() });
+    let manifests = default_class1_acp_manifests();
+    let session = open_acp_session(
+        &execd,
+        RuntimeLane::Acp,
+        manifests.iter().find(|manifest| manifest.id == "qwen"),
+        &config,
+        Arc::new(Sink::default()),
+    )
+    .expect("session");
+    let ran_in = std::fs::read_to_string(dir.path().join("cwd")).expect("agent folder");
+    let _ = session.close();
+    assert_eq!(
+        std::fs::canonicalize(ran_in).expect("folder"),
+        std::fs::canonicalize(pinned.path()).expect("folder")
+    );
+}

@@ -579,6 +579,26 @@ fn a_stop_that_retires_the_provider_keeps_the_queue_usable() {
 }
 
 #[test]
+fn a_retiring_stop_tells_the_thread_what_it_could_not_confirm() {
+    let h = harness();
+    {
+        let mut state = lock_unpoisoned(&h.backend.next_state);
+        state.stop_retires_session = true;
+        state.stop_warning = Some("may still be running".to_owned());
+    }
+    chat(&h, "t");
+    h.drain_events();
+    interrupt(&h, "t");
+    let warned = h
+        .drain_events()
+        .iter()
+        .filter_map(|batch| batch["events"].as_array())
+        .flatten()
+        .any(|event| event["type"] == "error" && event["message"] == "may still be running");
+    assert!(warned);
+}
+
+#[test]
 fn stop_while_the_session_opens_withholds_the_first_prompt() {
     let h = harness();
     let service = ThreadSessionService {

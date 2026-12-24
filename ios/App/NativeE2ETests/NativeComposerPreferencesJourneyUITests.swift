@@ -280,13 +280,15 @@ extension NativeFamilyJourneyUITests {
       "native-e2e.split-empty-new-task", "native-e2e.split-new-thread",
       "native-e2e.new-thread", "native-e2e.sidebar.new-thread",
     ]))
-    let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-      candidates.allElementsBoundByIndex.contains { $0.isHittable }
-    }, object: app)
-    XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 10), .completed)
-    guard let create = candidates.allElementsBoundByIndex.first(where: { $0.isHittable }) else {
-      return XCTFail("No visible new-thread action")
+    // One lookup can outlast the wait while the app settles after pairing. An
+    // expectation then discards what it found, so read the last lookup instead.
+    let deadline = Date(timeIntervalSinceNow: 10)
+    var visible = candidates.allElementsBoundByIndex.first { $0.isHittable }
+    while visible == nil, Date() < deadline {
+      RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+      visible = candidates.allElementsBoundByIndex.first { $0.isHittable }
     }
+    guard let create = visible else { return XCTFail("No visible new-thread action") }
     create.tap()
     XCTAssertTrue(app.textViews["native-e2e.new-thread-prompt"].waitForExistence(timeout: 10))
   }

@@ -1221,3 +1221,17 @@ fn codex_mcp_tool_progress_updates_its_row() {
         json!({"status":"running", "progress":{"summary":"Page 2 of 5"}})
     );
 }
+
+#[test]
+fn a_function_call_output_has_a_tool_row() {
+    let events = Events::default();
+    let mut mapper = CanonicalTurnMapper::new("host");
+    let item = json!({"type":"functionCallOutput", "id":"f", "name":"lookup", "output":"found"});
+    map_notification(&mut mapper, &events, "item/started", item.clone());
+    map_notification(&mut mapper, &events, "item/completed", item);
+    let started = events.all("item.started");
+    assert_eq!(started[0]["itemType"], "tool_call", "{started:?}");
+    assert_eq!(started[0]["payload"]["name"], "lookup");
+    let done = events.all("item.completed");
+    assert_eq!(done[0]["payload"]["result"], "found", "{done:?}");
+}

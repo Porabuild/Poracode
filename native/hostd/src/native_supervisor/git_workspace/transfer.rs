@@ -1,6 +1,28 @@
 //! Moving a thread's repository state between hosts.
+//!
+//! Refusals are worded as the message catalog words them: the host picks each
+//! one's code from that text, and clients translate by code.
 
 use super::*;
+
+pub(crate) const TRANSFER_HISTORY_MISSING: &str = "The selected project is missing commits this thread needs. Fetch its latest changes and try again.";
+pub(crate) const TRANSFER_TARGET_NOT_GIT: &str = "The selected project isn't a Git repository.";
+pub(crate) const TRANSFER_NO_COMMITS: &str = "Commit at least once before moving this thread.";
+pub(crate) const TRANSFER_UNSUPPORTED_LOCATION: &str =
+    "Threads in WSL projects can't move to another machine yet.";
+pub(crate) const TRANSFER_BRANCH_INVALID: &str =
+    "The thread's branch name can't be used on this machine.";
+
+pub(crate) fn transfer_too_large(bytes: u64) -> String {
+    format!(
+        "The changes are too large to move ({} MB). Commit or ignore large files first.",
+        bytes.div_ceil(1024 * 1024)
+    )
+}
+
+fn no_free_branch(branch: &str) -> String {
+    format!("No free branch name is left for {branch}.")
+}
 
 impl GitWorkspaceService {
     pub(super) fn is_git_repository(&self, location: &ProjectLocation) -> bool {
@@ -236,14 +258,14 @@ impl GitWorkspaceService {
             serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
         let location = parsed.project_location;
         if location.is_wsl() {
-            return Err("Thread transfer is not supported for WSL locations.".to_owned());
+            return Err(TRANSFER_UNSUPPORTED_LOCATION.to_owned());
         }
         if !is_valid_transfer_id(&parsed.transfer_id) {
             return Err("Invalid transferId.".to_owned());
         }
         let head = self
             .resolve_commit_oid(&location, "HEAD")
-            .ok_or_else(|| "Repository has no commits to transfer.".to_owned())?;
+            .ok_or_else(|| TRANSFER_NO_COMMITS.to_owned())?;
         let branch = self.symbolic_current_branch(&location);
         let source_branch = branch.as_deref().and_then(|b| {
             let key = format!("branch.{b}.poracodeSource");
@@ -363,10 +385,7 @@ impl GitWorkspaceService {
                     .map_err(|err| format!("Failed to stat transfer bundle: {err}"))?;
                 bundle_bytes = meta.len();
                 if bundle_bytes > THREAD_TRANSFER_PACKAGE_MAX_BYTES {
-                    return Err(format!(
-                        "Transfer bundle exceeds {} MB limit.",
-                        THREAD_TRANSFER_PACKAGE_MAX_BYTES / 1024 / 1024
-                    ));
+                    return Err(transfer_too_large(bundle_bytes));
                 }
             }
 
@@ -405,13 +424,13 @@ impl GitWorkspaceService {
         let location = parsed.project_location;
         let git_state = parsed.git;
         if location.is_wsl() {
-            return Err("Thread transfer is not supported for WSL locations.".to_owned());
+            return Err(TRANSFER_UNSUPPORTED_LOCATION.to_owned());
         }
         if !is_valid_transfer_id(&parsed.transfer_id) {
             return Err("Invalid transferId.".to_owned());
         }
         if !self.is_git_repository(&location) {
-            return Err("Target location is not a Git repository.".to_owned());
+            return Err(TRANSFER_TARGET_NOT_GIT.to_owned());
         }
 
         let ref_root = format!("{TRANSFER_REF_ROOT}/{}", parsed.transfer_id);
@@ -424,11 +443,16 @@ impl GitWorkspaceService {
                 ..GitExecOptions::default()
             };
             if let Some(ref bundle_path) = parsed.bundle_path {
+                // Verification refuses a bundle whose prerequisites are absent.
                 exec_git_opts(
                     &location,
                     &["bundle", "verify", "--quiet", bundle_path],
                     &long_opts,
-                )?;
+                )
+                .map_err(|error| {
+                    eprintln!("thread transfer bundle refused: {error}");
+                    TRANSFER_HISTORY_MISSING.to_owned()
+                })?;
                 let refspec = format!("+{TRANSFER_REF_ROOT}/*:{ref_root}/incoming/*");
                 exec_git_opts(
                     &location,
@@ -446,7 +470,7 @@ impl GitWorkspaceService {
             .flatten()
             {
                 if self.resolve_commit_oid(&location, sha).as_deref() != Some(sha) {
-                    return Err(format!("Missing required transfer commit {sha}."));
+                    return Err(TRANSFER_HISTORY_MISSING.to_owned());
                 }
             }
 
@@ -467,7 +491,7 @@ impl GitWorkspaceService {
                 None => (None, false, false),
                 Some(b) => {
                     if !is_valid_git_branch_name(b) {
-                        return Err(format!("Invalid branch name '{b}'."));
+                        return Err(TRANSFER_BRANCH_INVALID.to_owned());
                     }
                     let branch_ref = format!("refs/heads/{b}");
                     match self.resolve_commit_oid(&location, &branch_ref) {
@@ -490,9 +514,7 @@ impl GitWorkspaceService {
                                     break;
                                 }
                             }
-                            let next = found.ok_or_else(|| {
-                                format!("No available branch name derived from '{b}'.")
-                            })?;
+                            let next = found.ok_or_else(|| no_free_branch(b))?;
                             (Some(next), true, true)
                         }
                     }
@@ -529,8 +551,7 @@ impl GitWorkspaceService {
                     break;
                 }
             }
-            let wt_path = chosen_path
-                .ok_or_else(|| format!("No available worktree directory for '{wt_base_name}'."))?;
+            let wt_path = chosen_path.ok_or_else(|| no_free_branch(&wt_base_name))?;
             ensure_worktree_parent_exists(&location, &wt_path)?;
 
             let mut add_args: Vec<&str> = vec!["worktree", "add"];

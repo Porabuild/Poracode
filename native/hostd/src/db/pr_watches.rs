@@ -1,5 +1,6 @@
 //! PR watch rows as clients see them, and the merge every client edit goes through.
 
+use poracode_hostdb_writer::reader::{UNSUPPORTED_SELECTION, is_recognized_selection_binding};
 use serde_json::{Map, Value, json};
 
 use super::{EmbeddedDb, execute_op, pr_watch_row_locked, query_rows};
@@ -128,6 +129,20 @@ impl EmbeddedDb {
             let current = pr_watch_row_locked(&conn, project_id, number);
             let next = retain_runtime(&current, Some(agent_kind), config);
             if current["agentKind"] == agent_kind && current["config"] == next {
+                continue;
+            }
+            // This write bypasses the writer's upsert, so it repeats its guard:
+            // the refusal is recorded on the watch and the others still sync.
+            if current["config"]
+                .get("selectionBinding")
+                .is_some_and(|binding| !is_recognized_selection_binding(binding))
+            {
+                conn.execute(
+                    "UPDATE pr_watches SET last_error = ?1 WHERE project_id = ?2 AND pr_number = ?3",
+                    rusqlite::params![UNSUPPORTED_SELECTION, project_id, number],
+                )
+                .map_err(|error| format!("failed to record pr watch error: {error}"))?;
+                events.publish(upserted(&pr_watch_row_locked(&conn, project_id, number)));
                 continue;
             }
             // A duplicate watch stays paused until the user picks a mode.
