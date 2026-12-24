@@ -80,6 +80,14 @@ pub(super) fn provider_usd(provider: &str) -> Option<fn(&serde_json::Value) -> O
     }
 }
 
+/// Read per-prompt usage reported separately from the standard ACP sample.
+pub(super) fn metadata_usage(provider: &str) -> Option<fn(&Value) -> Option<Value>> {
+    match provider {
+        "grok" => Some(super::grok_acp::metadata_usage),
+        _ => None,
+    }
+}
+
 pub(super) fn usage(provider: &str) -> super::acp_usage::PromptUsage {
     use super::acp_usage::PromptUsage;
     match provider {
@@ -226,6 +234,7 @@ pub(super) struct Extensions {
 
 pub(super) fn extensions(provider_id: &str) -> Option<Extensions> {
     match provider_id {
+        "grok" => Some(super::grok_acp::extensions()),
         "qwen" => Some(super::qwen_acp_tasks::extensions()),
         _ => None,
     }
@@ -268,10 +277,6 @@ pub(super) fn update_shape(
         "kimi" => {
             let mut shape = super::kimi_acp::Shape::default();
             Some(Box::new(move |update| shape.update(&mut update.payload)))
-        }
-        "grok" => {
-            let mut shape = super::grok_acp_shape::Shape::default();
-            Some(Box::new(move |update| shape.update(update)))
         }
         _ => None,
     }
