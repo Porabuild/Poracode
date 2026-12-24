@@ -3515,6 +3515,8 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     let draft = "https://pairing-fixture.invalid"
     field.typeText(draft)
     XCTAssertTrue(app.keyboards.firstMatch.exists)
+    // The typed keys reach the field one by one after typeText returns.
+    try await poll(timeout: .seconds(5)) { field.value as? String == draft }
     try await assertDraftSurvivesDisplayTransitions("onboarding-pair-draft", field: field, value: draft)
     let pending = try await scenarioState().host("primary")
     XCTAssertFalse(pending.observedOperationIds.contains(tokenExchange))
