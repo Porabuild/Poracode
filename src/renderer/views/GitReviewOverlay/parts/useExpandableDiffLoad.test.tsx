@@ -459,6 +459,9 @@ describe("useExpandableDiffLoad via StackedFileCard and ConflictFileCard", () =>
 
     // Expand -> <150ms hides border & spinner -> >=150ms shows spinner -> collapse mid-load -> reopen recovers.
     const { container } = view;
+    const header = container.querySelector('[role="button"]');
+    expect(header).toHaveAttribute("aria-expanded", "false");
+    expect(header?.querySelector(".lucide-chevron-right")).toBeNull();
     view.rerender(
       <ConflictFileCard
         file={baseFile}
@@ -474,6 +477,7 @@ describe("useExpandableDiffLoad via StackedFileCard and ConflictFileCard", () =>
         onExpandedChange={() => undefined}
       />,
     );
+    expect(header).toHaveAttribute("aria-expanded", "true");
     expect(container.querySelector(".border-t")).toBeNull();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(LOADING_INDICATOR_DELAY_MS);

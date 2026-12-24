@@ -7804,7 +7804,11 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
    position (:nth-child) + :empty, not the data-line-*-num attributes. The
    number column is shared with the hunk "expand" cells (.diff-line-hunk-action,
    a different class that also forces ~90px); in this auto-layout table the
-   widest cell wins the column, so both must shrink together.
+   widest cell wins the column, so both must shrink together. Neither gets a
+   fixed width: the column fits the largest line number the diff shows, with
+   room for at least 3 digits so code lines up across most files. Wrapped
+   diffs use a fixed-layout table that ignores content, so they switch to auto
+   layout too (their text breaks anywhere, so it still cannot overflow).
 
    Gated on @supports selector(:has(*)) so engines without :has() keep the
    default gutter — no regression, just no improvement. */
@@ -7833,11 +7837,19 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
     @variant compact-diff-gutter {
       .diff-line-num,
       .diff-line-hunk-action {
-        width: 48px !important;
-        min-width: 48px !important;
+        width: 1% !important;
+        min-width: 0 !important;
         max-width: none !important;
-        padding-left: 4px !important;
+        padding-left: 6px !important;
         padding-right: 6px !important;
+      }
+
+      .unified-diff-table {
+        table-layout: auto !important;
+      }
+
+      .diff-line-num > div > span {
+        min-width: 3ch;
       }
 
       /* Drop the 10px spacer between the old/new numbers. */
