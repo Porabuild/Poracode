@@ -294,7 +294,7 @@ pub(super) struct SidecarSupport {
 
 pub(super) fn sidecar_support(provider: &str) -> &'static SidecarSupport {
     match provider {
-        "claude" => &claude_sidecar::SUPPORT,
+        claude_sidecar::PROVIDER => &claude_sidecar::SUPPORT,
         _ => &SidecarSupport {
             documents: false,
             wsl_mcp: false,

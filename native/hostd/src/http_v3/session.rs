@@ -678,8 +678,8 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             "projectLimit": project_limit,
             "summaries": summaries,
         });
-        let seq = i64::try_from(ctx.events.remote_seq()).unwrap_or(i64::MAX);
-        let epoch = ctx.events.remote_epoch();
+        let (epoch, seq) = ctx.events.remote_client_position();
+        let seq = i64::try_from(seq).unwrap_or(i64::MAX);
         let mut projection = json!({
             "seq": seq,
             "snapshotEpoch": epoch,
@@ -717,8 +717,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             }
         },
     };
-    let snapshot_seq = ctx.events.remote_seq();
-    let snapshot_epoch = ctx.events.remote_epoch();
+    let (snapshot_epoch, snapshot_seq) = ctx.events.remote_client_position();
     let query = match thread_list_limit {
         Some(limit) => json!({ "threadListLimit": limit }),
         None => json!({}),

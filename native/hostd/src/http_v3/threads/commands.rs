@@ -320,6 +320,10 @@ pub(super) fn handle_thread_command(
     {
         return resp;
     }
+    let creates = matches!(kind.as_str(), "create" | "start");
+    if let Err(resp) = super::super::require_config_model(&body, creates) {
+        return resp;
+    }
     if kind == "import-session"
         && let Err(resp) = ctx.require_bearer(req, &["projects:manage"])
     {

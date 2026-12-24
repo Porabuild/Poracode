@@ -528,6 +528,9 @@ fn handle_thread_send(
     if let Some(obj) = body.as_object_mut() {
         obj.insert("threadId".to_owned(), json!(thread_id));
     }
+    if let Err(resp) = super::require_config_model(&body, false) {
+        return resp;
+    }
     run_receipted_supervisor_call(
         db,
         ctx,

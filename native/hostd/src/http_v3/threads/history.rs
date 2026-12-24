@@ -243,7 +243,7 @@ pub(super) fn handle_history_changes(
         .and_then(Value::as_i64)
         .unwrap_or(64 * 1024 * 1024) as usize;
     let turns_limit = req.query_i64("completedTurnsLimit").unwrap_or(200);
-    let snapshot_seq = ctx.events.remote_seq();
+    let (_, snapshot_seq) = ctx.events.remote_client_position();
     if runtime_notice.is_none()
         && let Ok(Some(stamp)) = db.thread_history_replay_stamp(thread_id)
         && let Some(replay) = ctx.events.read_thread_history_replay(
@@ -789,7 +789,7 @@ pub(super) fn handle_thread_history(
         Ok(projection) => projection,
         Err(resp) => return resp,
     };
-    let snapshot_seq = ctx.events.remote_seq();
+    let (_, snapshot_seq) = ctx.events.remote_client_position();
     let mut thread = match db.execute_op("read_thread", &json!({ "id": thread_id })) {
         Ok(val) if !val.is_null() => val,
         Ok(_) => return V3Response::error(404, "thread_not_found", "Thread not found."),

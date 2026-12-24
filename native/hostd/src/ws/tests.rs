@@ -1160,6 +1160,7 @@ fn live_bus_events_are_broadcast_to_connected_clients() {
 #[test]
 fn reconnect_replays_missed_events_after_ready() {
     let bus = Arc::new(EventBus::new());
+    bus.expect_clients();
     bus.publish(json!({ "type":"thread-state","n": 1 }));
     bus.publish(json!({ "type":"thread-state","n": 2 }));
     bus.publish(json!({ "type":"thread-state","n": 3 }));
@@ -2000,6 +2001,7 @@ fn oversized_replay(stall: Duration) -> (TcpStream, Arc<AtomicBool>, std::thread
     let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
 
     let bus = Arc::new(EventBus::new());
+    bus.expect_clients();
     let pad = "Z".repeat(32 * 1024);
     for i in 0..200 {
         bus.publish(json!({ "type": "remote-threads-changed", "idx": i, "pad": pad }));

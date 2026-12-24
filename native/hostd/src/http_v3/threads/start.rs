@@ -19,7 +19,9 @@ pub(super) fn handle_thread_start_existing(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Err(resp) = super::super::require_runtime_route(Some(&body), versioned) {
+    if let Err(resp) = super::super::require_runtime_route(Some(&body), versioned)
+        .and_then(|()| super::super::require_config_model(&body, false))
+    {
         return resp;
     }
     if super::super::has_untrusted_launch_overrides("startThread", &body) {

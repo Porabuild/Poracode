@@ -1998,6 +1998,20 @@ fn require_runtime_route(launch: Option<&Value>, versioned: bool) -> Result<(), 
     Ok(())
 }
 
+/// The settings a request saves with a thread must name a model. Clients refuse a
+/// whole thread list when one thread in it has none.
+fn require_config_model(body: &Value, required: bool) -> Result<(), V3Response> {
+    let config = &body["config"];
+    if (config.is_null() && !required) || config["model"].as_str().is_some_and(|s| !s.is_empty()) {
+        return Ok(());
+    }
+    Err(V3Response::error(
+        400,
+        "invalid_request",
+        "A thread configuration requires a model.",
+    ))
+}
+
 /// Reject process-launch fields reserved for trusted host callers.
 pub(crate) fn has_untrusted_launch_overrides(method: &str, payload: &Value) -> bool {
     let launch = match method {

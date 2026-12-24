@@ -2586,6 +2586,11 @@ fn handle_procedure_call(
     if let Err(resp) = super::require_runtime_route(launch.then_some(&payload), versioned) {
         return resp;
     }
+    if (launch || procedure == "sendThreadInput")
+        && let Err(resp) = super::require_config_model(&payload, false)
+    {
+        return resp;
+    }
     if super::has_untrusted_launch_overrides(procedure, &payload) {
         return V3Response::error(
             400,

@@ -692,7 +692,14 @@ fn paired_thread_receipts_distinguish_refused_input_from_uncertain_delivery() {
     assert_eq!(replay["error"]["code"], "command_failed");
 
     let path = "/api/threads/unloaded/send";
-    let body = json!({"prompt":"hello","config":{}});
+    // Phone clients refuse a list holding a thread without a model.
+    let bare = json!({"prompt":"hello","config":{}});
+    assert_eq!(post(path, bare, "send-0", true).0, 400);
+    let start = json!({"kind":"start","projectId":"p","agentKind":"claude","config":{},
+        "prompt":"hello","presentationMode":"gui"});
+    let command = "/api/threads/no-model/command";
+    assert_eq!(post(command, start, "start-0", true).0, 400);
+    let body = json!({"prompt":"hello","config":{"model":"default"}});
     let (status, error) = post(path, body.clone(), "send-1", true);
     assert_eq!(status, 422);
     assert_eq!(error["error"]["code"], "unknown_thread_session");
@@ -703,7 +710,12 @@ fn paired_thread_receipts_distinguish_refused_input_from_uncertain_delivery() {
     let (status, replay) = post(path, body.clone(), "send-1", true);
     assert_eq!(status, 409);
     assert_eq!(replay["error"]["code"], "command_failed");
-    let (_, conflict) = post(path, json!({"prompt":"other","config":{}}), "send-1", true);
+    let (_, conflict) = post(
+        path,
+        json!({"prompt":"other","config":{"model":"default"}}),
+        "send-1",
+        true,
+    );
     assert_eq!(conflict["error"]["code"], "command_id_conflict");
 
     assert!(post(path, body.clone(), "send-2", false).0 >= 500);
