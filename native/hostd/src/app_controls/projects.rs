@@ -315,7 +315,7 @@ impl AppControlsMcpServer {
                     .map_err(|message| ProjectCommandError::new(400, "supervisor_error", message))
             })
         };
-        let commands = ProjectCommands::new(&self.db, &supervisor);
+        let commands = ProjectCommands::new(&self.db, &self.events, &supervisor);
         let result = run(&commands).map_err(|error| error.message)?;
         if let Err(message) = publish_projects_changed(&self.db, &self.events) {
             eprintln!("could not announce a project change: {message}");

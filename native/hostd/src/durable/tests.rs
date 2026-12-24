@@ -1303,6 +1303,32 @@ mod housekeeping_tests {
     }
 
     #[test]
+    fn archived_threads_are_announced_before_the_purge_stops_runtimes() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (svc, _lease) = host(tmp.path());
+        thread(&svc, "done-due", done(NOW - 3 * DAY));
+        thread(&svc, "purge-due", archived(NOW - 30 * DAY));
+        let (_, events) = svc.events.subscribe();
+        let changes = || -> Vec<(Value, bool)> {
+            let frames = events.try_iter().map(|(_, frame)| {
+                serde_json::from_str::<Value>(&frame).expect("frame")["event"].clone()
+            });
+            frames
+                .filter(|event| event["type"] == "remote-threads-changed")
+                .map(|event| (event["threadIds"].clone(), event["deleted"] == true))
+                .collect()
+        };
+        let during = std::cell::RefCell::new(Vec::new());
+        svc.run_thread_housekeeping(NOW, &|_| {
+            during.borrow_mut().extend(changes());
+            Ok(true)
+        })
+        .expect("sweep");
+        assert_eq!(during.into_inner(), [(json!(["done-due"]), false)]);
+        assert_eq!(changes(), [(json!(["purge-due"]), true)]);
+    }
+
+    #[test]
     fn a_thread_unarchived_during_the_close_survives() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let (svc, _lease) = host(tmp.path());

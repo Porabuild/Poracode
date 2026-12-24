@@ -8,6 +8,7 @@ use super::*;
 struct Host {
     dir: tempfile::TempDir,
     db: EmbeddedDb,
+    events: EventBus,
     calls: RefCell<Vec<(String, Value)>>,
 }
 
@@ -18,6 +19,7 @@ impl Host {
         Self {
             dir,
             db,
+            events: EventBus::new(),
             calls: RefCell::default(),
         }
     }
@@ -78,7 +80,7 @@ impl Host {
             self.calls.borrow_mut().push((method.to_owned(), payload));
             Some(result)
         };
-        let commands = ProjectCommands::new(&self.db, &supervisor);
+        let commands = ProjectCommands::new(&self.db, &self.events, &supervisor);
         let result = commands.run(&command);
         (result, commands.effect_started())
     }
@@ -541,5 +543,43 @@ fn experiment_intents_are_refused_while_their_project_is_removed() {
             "project_removing",
             "{command}"
         );
+    }
+}
+
+#[test]
+fn other_clients_hide_a_projects_threads_before_its_agents_stop() {
+    for fails in [false, true] {
+        let host = Host::new();
+        host.seed(json!({}), 0);
+        seed_experiment(&host);
+        host.thread("a", "idle");
+        let (_, events) = host.events.subscribe();
+        let changes = || -> Vec<(Value, bool)> {
+            events
+                .try_iter()
+                .map(|(_, frame)| serde_json::from_str::<Value>(&frame).unwrap()["event"].clone())
+                .filter(|event| event["type"] == "remote-threads-changed")
+                .map(|event| (event["threadIds"].clone(), event["deleted"] == true))
+                .collect()
+        };
+        let hidden = || !host.db.removals().pending_threads().is_empty();
+        let during = RefCell::new(None);
+        let reply = |method: &str, _: &Value| {
+            if method == "closeThreadConfirmed" {
+                during.replace(Some((changes(), hidden())));
+            }
+            Ok(if fails && method == "removeExperimentWorktrees" {
+                json!({ "candidates": [{ "error": "locked" }] })
+            } else {
+                json!({ "confirmed": true })
+            })
+        };
+        let command = json!({ "kind": "remove", "projectId": "p" });
+        let (result, _) = host.run_with(command, reply);
+        assert_eq!(result.is_err(), fails);
+        let announced = (vec![(json!(["a"]), false)], true);
+        assert_eq!(during.into_inner(), Some(announced));
+        assert_eq!(changes(), [(json!(["a"]), !fails)]);
+        assert!(!hidden(), "visible again once the command ends");
     }
 }

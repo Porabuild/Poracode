@@ -188,6 +188,42 @@ fn history_caps_cursor_detail_and_thread_commands_conform_to_remote_v3() {
         ),
     ];
 
+    // Every read shows a thread that is being removed as archived.
+    let shows_archived = |path: &str, bounded: bool| {
+        let query = [("reads".to_owned(), "bounded-v1".to_owned())];
+        let request = V3Request {
+            method: "GET",
+            path,
+            query: if bounded { &query } else { &[] },
+            headers: &headers,
+            body: b"",
+        };
+        let response = dispatch_v3_api(&request, &ctx).unwrap();
+        assert_eq!(response.status, 200, "{path} bounded={bounded}");
+        let body: Value = serde_json::from_slice(&response.body).unwrap();
+        let row = match body["threads"].as_array() {
+            Some(rows) => rows.iter().find(|row| row["id"] == "t1").cloned(),
+            None => Some(body["thread"].clone()),
+        };
+        // The bounded shell can leave archived rows out.
+        row.is_none_or(|row| row["archived"] == true)
+    };
+    let reads = [
+        ("/api/snapshot", true),
+        ("/api/snapshot", false),
+        ("/api/threads", true),
+        ("/api/threads", false),
+        ("/api/threads/t1/history", false),
+    ];
+    let removing = db.removals().remove_threads(&["t1".to_owned()]);
+    for (path, bounded) in reads {
+        assert!(shows_archived(path, bounded), "{path} bounded={bounded}");
+    }
+    drop(removing);
+    for (path, bounded) in reads {
+        assert!(!shows_archived(path, bounded), "{path} bounded={bounded}");
+    }
+
     let receipt_db = rusqlite::Connection::open(tmp.path().join("state.sqlite")).unwrap();
     receipt_db.execute_batch(
         "INSERT INTO thread_runtime_gap_notices VALUES('t2','gap2:s5','suspect','unclean-epoch',1,8,1,50,50);"

@@ -685,3 +685,164 @@ fn a_thread_being_removed_is_not_deleted_a_second_time() {
     // Once the removal is over, deleting again is still accepted.
     host.run(|c| c.delete("a")).unwrap();
 }
+
+impl Host {
+    /// The archived state another client reads for a thread, `None` once its
+    /// row is gone.
+    fn seen(&self, id: &str) -> Option<bool> {
+        let negotiation = json!({ "mode": "page", "order": "manual", "limit": 100,
+            "projectLimit": 100, "summaries": false,
+            "caps": { "maxWireBytes": 4_000_000, "maxDecodeBytes": 8_000_000,
+                "softPackWireBytes": 4_000_000 } });
+        let page = self
+            .db
+            .catalog_thread_page_with_git(
+                &json!({ "negotiation": negotiation, "projection": {}, "cursor": null }),
+                &|_| json!({}),
+            )
+            .unwrap();
+        let page: Value = match page {
+            Value::String(body) => serde_json::from_str(&body).unwrap(),
+            page => page,
+        };
+        let rows = page["threads"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["id"] == id)?;
+        Some(row["archived"] == true)
+    }
+}
+
+/// The thread changes published since the last call, as ids and `deleted`.
+fn changes(events: &std::sync::mpsc::Receiver<(u64, String)>) -> Vec<(Value, bool)> {
+    events
+        .try_iter()
+        .filter_map(|(_, frame)| {
+            let frame: Value = serde_json::from_str(&frame).unwrap();
+            let event = &frame["event"];
+            (event["type"] == "remote-threads-changed")
+                .then(|| (event["threadIds"].clone(), event["deleted"] == true))
+        })
+        .collect()
+}
+
+#[test]
+fn other_clients_hide_a_thread_before_its_worktree_is_removed() {
+    for fails in [false, true] {
+        for bulk in [false, true] {
+            let host = Host::new();
+            host.in_tree("a", "tree", "feature");
+            host.tree("tree", "feature", false);
+            let path = host.path("tree");
+            let (_, events) = host.events.subscribe();
+            assert_eq!(host.seen("a"), Some(false));
+            let during = RefCell::new(None);
+            let reply = |method: &str, _: &Value| {
+                // Stopping the agent is the first slow step.
+                if method == "closeThreadConfirmed" {
+                    during.replace(Some((changes(&events), host.seen("a"))));
+                }
+                (fails && method == "gitRemoveWorktree").then(|| failure("Permission denied"))?
+            };
+            let ids = owned(&["a"]);
+            let result = host.run_with(reply, |c| {
+                if bulk {
+                    c.remove_threads(&RemoveThreads {
+                        thread_ids: &ids,
+                        archive: false,
+                        worktrees: true,
+                    })
+                } else {
+                    c.delete_worktree_group("p", &path, &ids)
+                }
+            });
+            assert_eq!(result.is_err(), fails);
+            let announced = (vec![(json!(["a"]), false)], Some(true));
+            assert_eq!(during.into_inner(), Some(announced));
+            // The row is gone, or it is visible again after a failure.
+            assert_eq!(changes(&events), [(json!(["a"]), !fails)]);
+            assert_eq!(host.seen("a"), fails.then_some(false));
+        }
+    }
+}
+
+#[test]
+fn finishing_and_archiving_are_announced_before_the_agent_stops() {
+    for change in [
+        json!({ "kind": "set-done", "done": true }),
+        json!({ "kind": "archive" }),
+    ] {
+        let host = Host::new();
+        host.thread("a", json!({ "status": "working" }));
+        let (_, events) = host.events.subscribe();
+        let before_close = RefCell::new(Vec::new());
+        let reply = |method: &str, _: &Value| {
+            assert_eq!(method, "closeThread");
+            before_close.borrow_mut().extend(changes(&events));
+            None
+        };
+        host.run_with(reply, |c| c.edit("a", change)).unwrap();
+        assert_eq!(before_close.into_inner(), [(json!(["a"]), false)]);
+    }
+}
+
+#[test]
+fn a_refused_group_removal_leaves_the_thread_visible() {
+    let host = Host::new();
+    host.in_tree("a", "tree", "feature");
+    host.in_tree("b", "tree", "feature");
+    let (_, events) = host.events.subscribe();
+    assert!(host.remove_group(&["a"]).is_err());
+    // A client that read the claimed row meanwhile reads it again.
+    assert_eq!(changes(&events), [(json!(["a"]), false)]);
+    assert_eq!(host.seen("a"), Some(false));
+}
+
+#[test]
+fn a_delete_is_announced_before_the_agent_stops() {
+    for ids in [&["a"][..], &["a", "b"]] {
+        let host = Host::new();
+        let ids = owned(ids);
+        for id in &ids {
+            host.thread(id, json!({}));
+        }
+        let (_, events) = host.events.subscribe();
+        let before_close = RefCell::new(Vec::new());
+        let reply = |method: &str, _: &Value| {
+            if method == "closeThread" {
+                before_close.borrow_mut().extend(changes(&events));
+            }
+            None
+        };
+        host.run_with(reply, |c| match &ids[..] {
+            [id] => c.delete(id),
+            _ => c.remove_threads(&RemoveThreads {
+                thread_ids: &ids,
+                archive: false,
+                worktrees: false,
+            }),
+        })
+        .unwrap();
+        assert_eq!(before_close.into_inner(), [(json!(ids), true)]);
+    }
+}
+
+#[test]
+fn a_row_read_during_removal_is_shown_as_archived() {
+    let host = Host::new();
+    let ids = owned(&["a"]);
+    let row = || json!({ "id": "a", "archived": false, "updatedAt": NOW });
+    let read = || {
+        let mut row = row();
+        host.db.removals().overlay(&mut row);
+        row
+    };
+    let archived = json!({ "id": "a", "archived": true, "archivedAt": NOW, "updatedAt": NOW });
+    let removing = host.db.removals().remove_threads(&ids);
+    assert_eq!(read(), archived);
+    drop(removing);
+    assert_eq!(read(), row());
+    // The threads of a project being removed.
+    let hidden = host.db.removals().hide_threads(&ids);
+    assert_eq!(read(), archived);
+    drop(hidden);
+    assert_eq!(read(), row());
+}
