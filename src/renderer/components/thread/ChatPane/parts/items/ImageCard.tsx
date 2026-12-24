@@ -74,6 +74,8 @@ interface ImageCardProps {
    * failure is still reported.
    */
   fullResource?: NonNullable<LightboxImage["resource"]>;
+  /** Called when the displayed `source.src` cannot be loaded or decoded. */
+  onSourceError?: () => void;
 }
 
 const PREVIEW_INTENT_DWELL_MS = 150;
@@ -116,6 +118,7 @@ export const ImageCard = memo(function ImageCard({
   resolveFullSrc,
   fullResource,
   onPreviewIntent,
+  onSourceError,
 }: ImageCardProps) {
   const isTile = layout === "tile";
   const { t } = useLingui();
@@ -410,15 +413,16 @@ export const ImageCard = memo(function ImageCard({
                 naturalHeight: hasNatural ? nh : prev.naturalHeight,
               }));
             }}
-            onError={() =>
+            onError={() => {
               setLoadState((prev) => ({
                 src: source.src,
                 key: dimensionKey,
                 loaded: true,
                 naturalWidth: prev.naturalWidth,
                 naturalHeight: prev.naturalHeight,
-              }))
-            }
+              }));
+              onSourceError?.();
+            }}
             {...(slotDimensions && !isTile
               ? { width: slotDimensions.width, height: slotDimensions.height }
               : {})}

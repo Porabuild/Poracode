@@ -5,9 +5,11 @@ import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import {
   selectRuntimeItemById,
+  selectThreadEmbeddedImageReads,
   selectThreadUserAttachmentImagePaths,
   type ChatTimelineEntry,
 } from "../chatPaneSelectors";
+import type { EmbeddedImageReads } from "./items/embeddedImageReads";
 import { imageViewRendersInline } from "./items/imageViewSource";
 import { isToolLikeItem } from "./items/toolCallCategorization";
 import {
@@ -125,6 +127,7 @@ export function useTimelineMeasurements({
       const measurements = [];
       const entries = entriesRef.current;
       const userAttachmentPaths = selectThreadUserAttachmentImagePaths(state, threadId);
+      const embeddedReads = selectThreadEmbeddedImageReads(state, threadId);
       for (let index = 0; index < entries.length; index++) {
         const entry = entries[index]!;
         const isStable =
@@ -132,6 +135,7 @@ export function useTimelineMeasurements({
             ? isRemountStableSnapshotItem(
                 selectRuntimeItemById(state, threadId, entry.id),
                 userAttachmentPaths,
+                embeddedReads,
               )
             : entry.kind === "image_group" &&
               entry.itemIds.length > 0 &&
@@ -139,6 +143,7 @@ export function useTimelineMeasurements({
                 isRemountStableSnapshotItem(
                   selectRuntimeItemById(state, threadId, id),
                   userAttachmentPaths,
+                  embeddedReads,
                 ),
               );
         if (!isStable) continue;
@@ -170,6 +175,7 @@ export function useTimelineMeasurements({
 function isRemountStableSnapshotItem(
   item: RuntimeChatItem | undefined,
   userAttachmentPaths: ReadonlySet<string>,
+  embeddedReads: EmbeddedImageReads,
 ): boolean {
   if (!item || item.state !== "completed") return false;
   switch (item.type) {
@@ -183,6 +189,10 @@ function isRemountStableSnapshotItem(
     default:
       // Inline image cards have no disclosure; every other tool-like row renders
       // the collapsible accordion and remounts collapsed.
-      return isToolLikeItem(item) && imageViewRendersInline(item.payload, userAttachmentPaths);
+      return (
+        isToolLikeItem(item) &&
+        !embeddedReads.has(item.id) &&
+        imageViewRendersInline(item.payload, userAttachmentPaths)
+      );
   }
 }
