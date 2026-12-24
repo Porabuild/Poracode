@@ -967,7 +967,7 @@ pub(super) fn map_tool_call(
     let workspace = acp_paths::AcpWorkspace {
         root: &terminals.default_cwd,
         wsl: terminals.wsl.as_ref(),
-        agent_dirs: mapper.acp_agent_dirs,
+        agent_dirs: &mapper.acp_agent_dirs,
     };
     call.images = images(
         &call,

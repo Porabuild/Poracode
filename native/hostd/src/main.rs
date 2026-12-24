@@ -2047,6 +2047,8 @@ fn build_native_supervisor(
         supervisor.disable_usage_collection();
     }
     supervisor.repair_user_hooks(root);
+    // Before anything is served, so no new launch races a surviving one.
+    supervisor.thread_sessions().recover_surviving_terminals();
     supervisor
 }
 

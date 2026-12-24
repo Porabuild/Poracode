@@ -93,6 +93,7 @@ pub(crate) use codex_bundled_sidecars::{browser_skill_args, override_args, overr
 mod codex_usage;
 mod codex_voice_transcript;
 mod commandcode_acp;
+mod copilot_acp;
 mod cursor_sdk;
 mod factory_acp;
 mod factory_transcripts;
@@ -105,6 +106,8 @@ mod kimi_background;
 #[path = "opencode_mcp.rs"]
 mod opencode_mcp;
 mod qoder_acp;
+mod qwen_acp;
+mod workspace_attachments;
 use codex_voice_transcript::CodexVoiceTranscript;
 
 pub(crate) mod account_support;
@@ -155,7 +158,7 @@ mod fx_native_mcp;
 mod gemini_account;
 mod gemini_import;
 mod gemini_profile;
-mod grok_acp;
+pub(crate) mod grok_acp;
 mod grok_acp_shape;
 mod grok_native_mcp;
 pub(crate) mod grok_profile;
@@ -252,6 +255,8 @@ pub(crate) use sdk_runtime::{sidecar_provider_id, structured_session_plan};
 pub(crate) use sidecar_bridge::*;
 use stdio_handle::*;
 pub(crate) use worker::launch_cli_version;
+/// Prefixes under which a provider's command names hold a `/`.
+pub(crate) const COMMAND_NAMESPACES: &[&str] = &[opencode_commands::AGENT_NAMESPACE];
 /// How a sidecar SDK signs in with an API key from its environment.
 pub(super) struct SidecarAccount {
     pub(super) key_env: &'static str,

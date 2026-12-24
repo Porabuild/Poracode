@@ -1,5 +1,7 @@
 //! Grok's ACP shape.
 
+use std::sync::Mutex;
+
 use poracode_supervisor::grok_client::GrokLaunchConfig;
 
 use super::ProviderSessionConfig;
@@ -10,9 +12,29 @@ pub(super) const AUTOMATION_RULES: &str = "For an explicit user request to compl
 /// Grok has no fast switch: the fast tier is a sibling model.
 const FAST_SUFFIX: &str = "-build-fast";
 
+/// The models the last catalog listed with a fast sibling; `None` before one.
+static PROBED_FAST_MODELS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+pub(in crate::native_supervisor) fn remember_fast_models(models: Vec<String>) {
+    *PROBED_FAST_MODELS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(models);
+}
+
 /// The model id that runs `model` with the fast toggle in this position.
 pub(super) fn fast_model(model: &str, fast: Option<bool>) -> String {
+    let probed = PROBED_FAST_MODELS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    sibling_model(model, fast, probed.as_deref())
+}
+
+/// A listed catalog decides which models have a sibling at all.
+fn sibling_model(model: &str, fast: Option<bool>, listed: Option<&[String]>) -> String {
     let standard = model.strip_suffix(FAST_SUFFIX).unwrap_or(model);
+    if listed.is_some_and(|listed| !listed.iter().any(|id| id == standard)) {
+        return model.to_owned();
+    }
     match fast {
         Some(true) => format!("{standard}{FAST_SUFFIX}"),
         Some(false) => standard.to_owned(),
@@ -56,5 +78,19 @@ mod tests {
             args.windows(2)
                 .any(|pair| pair == ["-m", "grok-4-build-fast"])
         );
+    }
+
+    #[test]
+    fn only_a_listed_fast_sibling_is_composed() {
+        let listed = ["a".to_owned()];
+        let listed = Some(listed.as_slice());
+        assert_eq!(sibling_model("a", Some(true), listed), "a-build-fast");
+        assert_eq!(sibling_model("a-build-fast", Some(false), listed), "a");
+        assert_eq!(sibling_model("b", Some(true), listed), "b");
+        assert_eq!(
+            sibling_model("b-build-fast", Some(false), listed),
+            "b-build-fast"
+        );
+        assert_eq!(sibling_model("b", Some(true), None), "b-build-fast");
     }
 }

@@ -477,10 +477,17 @@ fn only_messages_the_server_queued_itself_are_added() {
     queued("msg_2", "synthetic", "a note for the model");
     queued("msg_3", "user", "also mine");
     queued("msg_4", "user", "from a plugin");
+    // Other rows complete too (the goal is cleared as the chat opens), so wait
+    // for the message's own completion.
     let events = chat.events_until(|events| {
         events
             .iter()
-            .any(|event| event["type"] == "item.completed" && event.get("itemType").is_none())
+            .find(|event| event["itemType"] == "user_message")
+            .is_some_and(|message| {
+                events.iter().any(|event| {
+                    event["type"] == "item.completed" && event["itemId"] == message["itemId"]
+                })
+            })
     });
     let messages: Vec<&Value> = events
         .iter()

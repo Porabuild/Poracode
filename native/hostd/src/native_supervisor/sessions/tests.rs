@@ -4412,3 +4412,71 @@ fn another_thread_answers_a_nested_form() {
         RecordedCall::RespondServerRequest { request_id, response }
             if request_id == "ask-1" && *response == json!({"answers": {"q1": "Red"}}))));
 }
+
+#[test]
+fn saved_output_never_claims_an_unfinished_character() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    h.service
+        .dispatch(
+            "startThread",
+            &gui_start_payload("t-bytes", "mock-acp", "hello"),
+        )
+        .expect("start");
+    // A terminal with no process behind it, so only the test writes to it.
+    let generation = {
+        let mut state = lock_unpoisoned(&h.service.inner.state);
+        let session = state.sessions.get_mut("t-bytes").expect("session");
+        session.terminal = Some(TerminalRuntimeState {
+            initial_submission: None,
+            auto_answered: false,
+            clock: TerminalClock::new(false),
+            session_watch: None,
+            resume: None,
+            instance_id: "instance".to_owned(),
+            cols: 80,
+            rows: 24,
+            scrollback: LiveScrollbackRing::new(1000),
+            utf8: Utf8StreamBuffer::default(),
+            exited: false,
+            handle: None,
+            input_serial: Arc::new(Mutex::new(0)),
+            goal_pending: Arc::new(AtomicBool::new(false)),
+        });
+        session.generation
+    };
+    let callbacks = h.service.build_terminal_callbacks(
+        "t-bytes".to_owned(),
+        generation,
+        "instance".to_owned(),
+        Vec::new(),
+        None,
+    );
+    let output = |from_byte: u64, data: &[u8]| {
+        let to_byte = from_byte + data.len() as u64;
+        (callbacks.on_output)(ExecdOutputChunk {
+            from_byte,
+            to_byte,
+            data,
+            stream_commit: Some(crate::native_supervisor::execd_client::ExecdStreamCommit {
+                execution_generation_id: "execution",
+                stream_generation_id: "stream",
+                scope_key: "t-bytes",
+                root_id: "root",
+                high_water_byte: to_byte,
+            }),
+        });
+    };
+    let _ = h.drain_events();
+    output(0, &[b'a', 0xe2, 0x82]);
+    output(3, &[0xac, b'b']);
+    output(5, &[0xe2]);
+    // The process ends mid-character: the replacement covers the last byte.
+    (callbacks.on_exit)(Some(0));
+    let committed: Vec<u64> = h
+        .drain_events()
+        .iter()
+        .filter(|event| event["type"] == "thread-output")
+        .filter_map(|event| event["streamCommit"]["highWaterByte"].as_u64())
+        .collect();
+    assert_eq!(committed, [1, 5, 6]);
+}

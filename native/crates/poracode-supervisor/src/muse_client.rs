@@ -855,7 +855,9 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         }
         let result = self.request("session/resume", params)?;
         let session = parse_session_result(&result)?;
-        self.selected_model = outbound_model.or_else(|| session.model_id.clone());
+        // A host may keep the recorded model over the requested one. Only what
+        // it reports counts, so `set_model` corrects it.
+        self.selected_model.clone_from(&session.model_id);
         Ok(session)
     }
 

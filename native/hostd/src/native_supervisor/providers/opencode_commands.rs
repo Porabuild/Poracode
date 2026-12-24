@@ -88,12 +88,15 @@ pub(crate) fn slash_commands(
         if entry["hidden"] == true || entry["mode"] == "subagent" {
             return None;
         }
-        let name = format!("agent/{id}");
+        let name = format!("{AGENT_NAMESPACE}{id}");
         let command = json!({"id": name, "nativeAction": "agent", "label": name});
         Some(described(command, entry))
     }));
     catalog
 }
+
+/// Listed agents are commands under this prefix, so their names hold a `/`.
+pub(super) const AGENT_NAMESPACE: &str = "agent/";
 
 /// The catalog of one chat's server, and the sends it has yet to report back.
 #[derive(Default)]
@@ -344,11 +347,14 @@ fn slash(text: &str) -> Option<(&str, &str)> {
 
 /// The agent a `/agent/<id>` message switches to.
 pub(super) fn agent_command<'a>(prompt: &'a str, catalog: &[Value]) -> Option<&'a str> {
-    let agent = prompt.strip_prefix("/agent/")?.trim_end();
+    let agent = prompt
+        .strip_prefix('/')?
+        .strip_prefix(AGENT_NAMESPACE)?
+        .trim_end();
     if agent.is_empty() || agent.contains(char::is_whitespace) {
         return None;
     }
-    let id = format!("agent/{agent}");
+    let id = format!("{AGENT_NAMESPACE}{agent}");
     catalog
         .iter()
         .any(|command| command["id"] == id.as_str() && command["nativeAction"] == "agent")

@@ -10,7 +10,7 @@ pub mod cli_providers;
 pub mod codex;
 mod codex_commands;
 mod commandcode_update;
-pub(super) mod devin_models;
+pub(in crate::native_supervisor) mod devin_models;
 pub mod opencode;
 
 use std::collections::{BTreeMap, HashSet};

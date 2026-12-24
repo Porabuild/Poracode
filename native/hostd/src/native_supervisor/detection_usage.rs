@@ -844,7 +844,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         installer_windows: None,
         latest_version_urls: &[],
         auth_logout_supported: false,
-        first_class_acp_registry_id: Some("factory-droid"),
+        first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
         supports_one_shot: true,
         delegates_one_shot: false,

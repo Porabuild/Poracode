@@ -36,8 +36,10 @@ use uuid::Uuid;
 mod lifecycle;
 mod reconnect;
 mod recovery;
+mod survivors;
 mod transport;
 use reconnect::connection;
+pub use survivors::Survivor;
 
 use tokio::sync::Semaphore;
 use transport::IoCommand;

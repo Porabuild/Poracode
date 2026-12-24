@@ -1,6 +1,7 @@
 //! The provider's copy of a message, which carries more than the transcript
 //! shows.
 
+use super::super::providers::COMMAND_NAMESPACES;
 use super::*;
 
 pub(super) struct ProviderInput {
@@ -123,7 +124,14 @@ fn leads_with_command(prompt: &str) -> bool {
         .split_whitespace()
         .next()
         .and_then(|token| token.strip_prefix('/'))
-        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+        .is_some_and(|token| {
+            // A `/` makes it a path, unless a provider declares the prefix.
+            let name = COMMAND_NAMESPACES
+                .iter()
+                .find_map(|namespace| token.strip_prefix(namespace))
+                .unwrap_or(token);
+            !name.is_empty() && !name.contains('/')
+        })
 }
 
 /// The turn's client context. Page metadata is quoted and labelled untrusted so
@@ -192,6 +200,21 @@ mod tests {
 
     fn tab(tab: Value) -> String {
         client_context_text(&json!({"browserFocus": {"activeTab": tab}})).expect("context")
+    }
+
+    #[test]
+    fn nothing_is_appended_to_a_command_and_a_path_is_not_one() {
+        let appended = |prompt: &str| {
+            let mut input = ProviderInput::new(prompt, None);
+            input.append_unless_command("note");
+            input.prompt != prompt
+        };
+        for command in ["/compact", "/agent/build", "/agent/build fix it"] {
+            assert!(!appended(command), "{command}");
+        }
+        for text in ["/home/me/a.txt explain", "/agent/a/b", "see /agent/build"] {
+            assert!(appended(text), "{text}");
+        }
     }
 
     #[test]

@@ -9,10 +9,12 @@ pub(super) struct HostAcpHandler {
     /// Set per turn: answer plain permission requests without asking.
     pub(super) auto_approve: bool,
     /// Home-relative folders the provider keeps its own state in.
-    pub(super) agent_dirs: &'static [&'static str],
+    pub(super) agent_dirs: Vec<String>,
     pub(super) call_args: acp_permissions::ReportedArgs,
     pub(super) normalize_request: Option<acp_profiles::PermissionShape>,
     pub(super) normalize_call: Option<fn(&mut Value)>,
+    /// The provider's reading of its forms.
+    pub(super) elicitation: Option<acp_questions::ElicitationShape>,
     /// Shared with the update handlers, which show it each update.
     pub(super) reply_watch: Option<SharedReplyWatch>,
     /// The provider's reading of messages outside the protocol.
@@ -26,7 +28,7 @@ impl HostAcpHandler {
         AcpWorkspace {
             root: &self.terminals.default_cwd,
             wsl: self.terminals.wsl.as_ref(),
-            agent_dirs: self.agent_dirs,
+            agent_dirs: &self.agent_dirs,
         }
     }
 
@@ -118,7 +120,13 @@ impl AcpClientHandler for HostAcpHandler {
     }
 
     fn elicitation(&mut self, params: Value) -> Result<Value, RpcError> {
-        Ok(acp_questions::ask_elicitation(&self.broker, params))
+        Ok(match self.elicitation {
+            Some(shape) => {
+                let reply = acp_questions::ask_elicitation(&self.broker, (shape.present)(&params));
+                (shape.answer)(&params, reply)
+            }
+            None => acp_questions::ask_elicitation(&self.broker, params),
+        })
     }
 
     fn fs_read_text_file(&mut self, params: Value) -> Result<Value, RpcError> {
@@ -396,7 +404,7 @@ fn in_sub_agent(
         .acp_children
         .remove(owner)
         .unwrap_or_else(|| CanonicalTurnMapper::new(mapper.thread_id.clone()));
-    child.acp_agent_dirs = mapper.acp_agent_dirs;
+    child.acp_agent_dirs.clone_from(&mapper.acp_agent_dirs);
     let nested = acp_meta_tools::NestedSink {
         sink,
         parent: &parent,
@@ -519,10 +527,11 @@ fn disabled_client_services_reject_even_unadvertised_calls() -> Result<(), Strin
         services: AcpClientCapabilities::default(),
         terminals: AcpTerminalRegistry::new(Arc::new(execd), ".", None),
         auto_approve: true,
-        agent_dirs: &[],
+        agent_dirs: Vec::new(),
         call_args: Arc::default(),
         normalize_request: None,
         normalize_call: None,
+        elicitation: None,
         reply_watch: None,
         extension: None,
     };
@@ -1033,8 +1042,16 @@ pub(super) fn open_acp_session(
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
+    let manifest = manifest.map(|manifest| {
+        let mut manifest = manifest.clone();
+        if let Some(provider) = acp_profiles::registry_provider(&config.provider_id) {
+            manifest.id = provider.to_owned();
+        }
+        manifest
+    });
+    let manifest = manifest.as_ref();
     let provider = base_provider(manifest, config);
-    let fixed_at_launch = !acp_profiles::bypass_launch_args(provider).is_empty();
+    let fixed_at_launch = acp_profiles::permission_flags(provider).is_some();
     let relaunches = fixed_at_launch || acp_profiles::stop_ends_process(provider);
     let session = open_acp_process(execd, lane, manifest, config, Arc::clone(&sink))?;
     if !relaunches {
@@ -1053,20 +1070,37 @@ pub(super) fn open_acp_session(
 
 /// A permission level fixed by launch flags: the launch a turn asking for the
 /// other level needs.
-fn bypass_change(
+fn permission_change(
+    flags: acp_profiles::PermissionFlags,
     launched: &ProviderSessionConfig,
     turn: Option<&Value>,
 ) -> Option<ProviderSessionConfig> {
     let policy = turn?["approvalPolicy"]
         .as_str()
         .filter(|policy| !policy.is_empty())?;
-    let changed = acp_modes::is_full_bypass_policy(Some(policy))
-        != acp_modes::is_full_bypass_policy(launched.approval_mode.as_deref());
+    let changed = flags(Some(policy)) != flags(launched.approval_mode.as_deref());
     changed.then(|| {
         let mut next = launched.clone();
         next.approval_mode = Some(policy.to_owned());
         next
     })
+}
+
+/// What the agent is sent for a message. An agent that reads only its
+/// workspace gets outside attachments copied into the project first.
+fn message_blocks(
+    prompt: &str,
+    segments: Option<&Value>,
+    cwd: &str,
+    wsl: Option<&super::super::wsl_launch::WslTarget>,
+    capabilities: &poracode_supervisor::PromptCapabilities,
+    workspace_only: bool,
+) -> Vec<ContentBlock> {
+    if !workspace_only {
+        return acp_content::prompt_blocks(prompt, segments, cwd, wsl, capabilities);
+    }
+    let (prompt, segments) = workspace_attachments::localize(prompt, segments, Path::new(cwd));
+    acp_content::prompt_blocks(&prompt, segments.as_ref(), cwd, wsl, capabilities)
 }
 
 /// The provider behind a session, without the profile it may run under.
@@ -1132,11 +1166,13 @@ fn open_acp_process(
         _ => return Err(format!("unsupported ACP lane: {lane:?}")),
     };
 
-    let bypass_args = if acp_modes::is_full_bypass_policy(config.approval_mode.as_deref()) {
-        acp_profiles::bypass_launch_args(provider)
-    } else {
-        &[]
-    };
+    if config.args_override.is_none() {
+        let version = || launch_cli_version(&command, &config.env, config.wsl.as_ref());
+        let gated = acp_profiles::versioned_args(provider, version);
+        args.extend(gated.iter().map(|arg| (*arg).to_owned()));
+    }
+    let bypass_args = acp_profiles::permission_flags(provider)
+        .map_or(&[][..], |flags| flags(config.approval_mode.as_deref()));
     let bypassing = !bypass_args.is_empty();
     args.extend(bypass_args.iter().map(|arg| (*arg).to_owned()));
 
@@ -1211,7 +1247,8 @@ fn open_acp_process(
         call_args: Arc::default(),
         normalize_request: acp_profiles::permission_normalizer(provider, config),
         normalize_call: acp_profiles::tool_call_normalizer(provider),
-        agent_dirs: acp_profiles::home_dirs(provider),
+        elicitation: acp_profiles::elicitation_shape(provider),
+        agent_dirs: acp_profiles::home_dirs(provider, &config.env),
         reply_watch: None,
         extension: None,
     };
@@ -1342,17 +1379,26 @@ fn open_acp_process(
     let prompt_capabilities = init.agent_capabilities.prompt_capabilities.clone();
     let prompt_cwd = config.cwd.clone();
     let prompt_wsl = config.wsl.clone();
+    // Only for a project on this filesystem: a distribution's paths are its own.
+    let workspace_only = acp_profiles::reads_only_the_workspace(provider) && prompt_wsl.is_none();
     let compose_steer: ComposeSteer = {
         let (cwd, wsl) = (prompt_cwd.clone(), prompt_wsl.clone());
         let capabilities = prompt_capabilities.clone();
         Box::new(move |prompt, segments| {
-            acp_content::prompt_blocks(prompt, segments, &cwd, wsl.as_ref(), &capabilities)
+            message_blocks(
+                prompt,
+                segments,
+                &cwd,
+                wsl.as_ref(),
+                &capabilities,
+                workspace_only,
+            )
         })
     };
     let steering = acp_profiles::steering(provider).filter(|profile| (profile.offered)(&init));
     let oob_waiters = backend.oob_waiters();
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
-    mapper.acp_agent_dirs = handler.agent_dirs;
+    mapper.acp_agent_dirs.clone_from(&handler.agent_dirs);
     handler.call_args = Arc::clone(&mapper.acp_call_args);
     mapper.emit_session_started(sink.as_ref());
     mcp_delivery::warn_undelivered(
@@ -1807,12 +1853,13 @@ fn open_acp_process(
                                 given_up.store(true, Ordering::Release);
                             }
                         };
-                        let content = acp_content::prompt_blocks(
+                        let content = message_blocks(
                             &prompt,
                             segments.as_ref(),
                             &prompt_cwd,
                             prompt_wsl.as_ref(),
                             &prompt_capabilities,
+                            workspace_only,
                         );
                         let result = backend.send_prompt_with_handler(
                             &worker_sid,
@@ -2168,10 +2215,9 @@ fn open_acp_process(
     });
     // A permission level fixed by launch flags makes a turn that needs the
     // other one start the process again.
-    let outdated: relaunch::Outdated = if acp_profiles::bypass_launch_args(provider).is_empty() {
-        Arc::new(|_, _| None)
-    } else {
-        Arc::new(bypass_change)
+    let outdated: relaunch::Outdated = match acp_profiles::permission_flags(provider) {
+        Some(flags) => Arc::new(move |launched, turn| permission_change(flags, launched, turn)),
+        None => Arc::new(|_, _| None),
     };
     Ok(relaunch::Launched {
         session,

@@ -4,6 +4,7 @@
 //! `modelFamilySelections.ts`, `modelVisibility.ts`, `selectionCapabilities.ts`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
 
@@ -166,6 +167,7 @@ pub(super) struct DevinCatalogVariant {
     pub(super) effort: String,
     pub(super) fast: bool,
     pub(super) priority: bool,
+    pub(super) thinking: bool,
     pub(super) is_1m_context: bool,
     pub(super) composite: Option<String>,
 }
@@ -181,6 +183,100 @@ impl DevinCatalogFamily {
     fn is_all_composite(&self) -> bool {
         !self.variants.is_empty() && self.variants.iter().all(|v| v.composite.is_some())
     }
+}
+
+/// The families of the last catalog the CLI listed. A launch needs them to
+/// name the variant that an effort or Fast pick stands for.
+static LAUNCH_CATALOG: Mutex<Vec<DevinCatalogFamily>> = Mutex::new(Vec::new());
+
+pub(super) fn remember_launch_catalog(families: &[DevinCatalogFamily]) {
+    let mut catalog = LAUNCH_CATALOG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    families.clone_into(&mut catalog);
+}
+
+pub(in crate::native_supervisor) fn has_launch_catalog() -> bool {
+    !LAUNCH_CATALOG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_empty()
+}
+
+/// What the user picked besides the model. An absent control keeps what the
+/// model id already says.
+#[derive(Clone, Copy, Default)]
+pub(in crate::native_supervisor) struct LaunchPick<'a> {
+    pub(in crate::native_supervisor) effort: Option<&'a str>,
+    pub(in crate::native_supervisor) fast: Option<bool>,
+    pub(in crate::native_supervisor) thinking: Option<bool>,
+    pub(in crate::native_supervisor) context: Option<&'a str>,
+}
+
+/// The model id to launch for `model` with `pick`. `None` keeps `model`:
+/// nothing was picked, or it already is that variant.
+pub(in crate::native_supervisor) fn launch_variant(
+    model: &str,
+    pick: LaunchPick<'_>,
+) -> Result<Option<String>, String> {
+    let catalog = LAUNCH_CATALOG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    variant_in(&catalog, model, pick)
+}
+
+fn variant_in(
+    families: &[DevinCatalogFamily],
+    model: &str,
+    pick: LaunchPick<'_>,
+) -> Result<Option<String>, String> {
+    let effort = pick
+        .effort
+        .filter(|effort| !effort.is_empty() && *effort != "default");
+    let context = pick.context.filter(|context| !context.is_empty());
+    // Switches left off are what an untouched composer sends.
+    if effort.is_none()
+        && pick.fast != Some(true)
+        && pick.thinking != Some(true)
+        && context.is_none_or(|context| context == "default")
+    {
+        return Ok(None);
+    }
+    let refused = || format!("Devin has no variant of \"{model}\" with the selected settings.");
+    let family = families
+        .iter()
+        .find(|family| family.id == model || family.variants.iter().any(|v| v.uid == model))
+        .ok_or_else(refused)?;
+    let initial = family
+        .variants
+        .iter()
+        .find(|variant| variant.uid == model)
+        .or_else(|| family.variants.first())
+        .ok_or_else(refused)?;
+    // A Fusion pair already fixes both models' effort.
+    if initial.composite.is_some() {
+        return Err(refused());
+    }
+    let effort = effort.unwrap_or(&initial.effort);
+    let speedy = |variant: &DevinCatalogVariant| variant.fast || variant.priority;
+    let fast = pick.fast.unwrap_or_else(|| speedy(initial));
+    let thinking = pick.thinking.unwrap_or(initial.thinking);
+    let long_context = context.map_or(initial.is_1m_context, |context| context == "1m");
+    let matches = |variant: &&DevinCatalogVariant| {
+        variant.composite.is_none()
+            && variant.effort == effort
+            && speedy(variant) == fast
+            && variant.thinking == thinking
+            && variant.is_1m_context == long_context
+    };
+    let found = family
+        .variants
+        .iter()
+        .filter(matches)
+        // `Fast` over `Priority` where a family has both.
+        .min_by_key(|variant| !variant.fast)
+        .ok_or_else(refused)?;
+    Ok((found.uid != model).then(|| found.uid.clone()))
 }
 
 #[derive(Default)]
@@ -1435,6 +1531,7 @@ pub(super) fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, 
                 effort: parsed_tail.effort.unwrap_or_default(),
                 fast: parsed_tail.fast,
                 priority: parsed_tail.priority,
+                thinking: parsed_tail.thinking,
                 is_1m_context,
                 composite: parsed_tail.composite,
             });
@@ -2334,5 +2431,45 @@ mod tests {
         assert!(!map.contains_key("swe-fusion-raw"));
         assert!(!map.contains_key("swe-fusion-prefix"));
         assert_eq!(map.get("swe-2-high"), Some(&json!("swe")));
+    }
+
+    #[test]
+    fn an_effort_or_fast_pick_names_its_variant() {
+        let raw = json!({"families": [
+            {"family_label": "Model", "slug": "model", "variants": [
+                {"model_uid": "m-low", "label": "Model Low"},
+                {"model_uid": "m-high", "label": "Model High"},
+                {"model_uid": "m-high-fast", "label": "Model High Fast"},
+                {"model_uid": "m-high-1m", "label": "Model High 1M"},
+            ]},
+        ]});
+        let (_, catalog) = parse_devin_models_json(&raw.to_string()).expect("catalog");
+        let run = |model: &str, pick: LaunchPick<'_>| variant_in(&catalog.families, model, pick);
+        let effort = |effort| LaunchPick {
+            effort: Some(effort),
+            ..LaunchPick::default()
+        };
+        let fast = |fast| LaunchPick {
+            fast: Some(fast),
+            ..LaunchPick::default()
+        };
+        assert_eq!(run("m-low", LaunchPick::default()), Ok(None));
+        assert_eq!(run("m-low", fast(false)), Ok(None));
+        assert_eq!(run("m-low", effort("default")), Ok(None));
+        assert_eq!(run("m-low", effort("low")), Ok(None));
+        assert_eq!(run("m-low", effort("high")), Ok(Some("m-high".into())));
+        assert_eq!(run("m-high", fast(true)), Ok(Some("m-high-fast".into())));
+        assert_eq!(
+            run(
+                "m-low",
+                LaunchPick {
+                    context: Some("1m"),
+                    ..effort("high")
+                }
+            ),
+            Ok(Some("m-high-1m".into()))
+        );
+        assert!(run("m-low", fast(true)).is_err());
+        assert!(run("unlisted", effort("high")).is_err());
     }
 }

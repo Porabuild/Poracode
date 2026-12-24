@@ -389,8 +389,12 @@ fn open_muse_process(
         if let Some(m) = &config.model {
             req = req.with_model(m);
         }
-        // A resumed session keeps the approval mode that it was saved with.
+        // A resumed session keeps the model and approval mode that it was
+        // saved with.
         client.resume_session(&req).and_then(|session| {
+            if let Some(model) = &config.model {
+                client.set_model(&session.session_id, model)?;
+            }
             client.set_approval_mode(&session.session_id, approval)?;
             Ok(session)
         })

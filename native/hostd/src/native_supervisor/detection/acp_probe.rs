@@ -227,6 +227,7 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
     }
 
     let init_res = &init_msg["result"];
+    let mut authenticated_meta = None;
     if opts.authenticate_cached_token
         && init_res["authMethods"].as_array().is_some_and(|methods| {
             methods
@@ -237,12 +238,13 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
     {
         // A failed cached-token attempt still permits session/new, as in the
         // provider's normal discovery flow. Never try interactive methods.
-        let _ = wait_resp(
+        authenticated_meta = wait_resp(
             id,
             deadline,
             &mut slash_commands,
             &mut latest_config_options,
-        );
+        )
+        .and_then(|message| message["result"]["_meta"].as_object().cloned());
     }
     let auth_methods = init_res["authMethods"]
         .as_array()
@@ -267,6 +269,9 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
     };
 
     let mut merged_meta = init_res.get("_meta").and_then(Value::as_object).cloned();
+    if let Some(meta) = authenticated_meta {
+        merged_meta.get_or_insert_with(Map::new).extend(meta);
+    }
     let init_models = read_unstable_initialize_models(init_res.get("_meta"));
     if slash_commands.is_empty()
         && let Some(cmds) = init_res["commands"].as_array()
@@ -1237,6 +1242,43 @@ pub fn dedupe_acp_auth_methods(methods: &[Value]) -> Vec<Value> {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_details_from_authenticate_are_kept() {
+        const AGENT: &str = r#"
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  const reply = (result) =>
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+  if (method === 'initialize') {
+    reply({ protocolVersion: 1, authMethods: [{ id: 'cached_token' }], _meta: { a: 'init' } });
+  } else if (method === 'authenticate') {
+    reply({ _meta: { email: 'someone@example.test', a: 'auth' } });
+  } else {
+    reply({ sessionId: 's1' });
+  }
+});
+"#;
+        let dir = tempfile::tempdir().expect("fixture");
+        let script = dir.path().join("agent.js");
+        std::fs::write(&script, AGENT).expect("agent script");
+        let script = script.to_string_lossy().into_owned();
+        let node = super::super::binary::resolve_binary("node").expect("node");
+        let probed = probe_acp_capabilities(
+            &node,
+            &AcpProbeOptions {
+                args: &[&script],
+                timeout: std::time::Duration::from_secs(20),
+                authenticate_cached_token: true,
+                ..AcpProbeOptions::default()
+            },
+        )
+        .expect("probe");
+        assert_eq!(
+            probed.acp_meta,
+            Some(json!({"a": "auth", "email": "someone@example.test"}))
+        );
+    }
 
     #[test]
     fn duplicate_model_ids_keep_first_option_and_metadata() {

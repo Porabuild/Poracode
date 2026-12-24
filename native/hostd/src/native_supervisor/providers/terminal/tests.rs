@@ -553,6 +553,37 @@ fn grok_assigns_an_id_again_when_its_session_was_never_stored() {
 }
 
 #[test]
+fn grok_reads_the_store_of_a_reachable_distribution() {
+    let root = TempDir::new().expect("distribution");
+    let mut scope = scope_at(root.path());
+    scope.wsl = true;
+    scope.env.clear();
+    let id = "0b9f3f0e-3c39-4a57-9d55-000000000002";
+    let resumed = |scope: &SessionScope, flag: &str| {
+        let options = launch_session("grok", TerminalSession::Resume(id), scope).options;
+        assert!(has(&options, &[flag, id]), "{options:?}");
+    };
+    // Its files cannot be reached: nothing is assumed.
+    resumed(&scope, "-r");
+    scope.distro = Some(Distro {
+        name: "test".to_owned(),
+        root: root.path().to_path_buf(),
+        home: "/home/me".to_owned(),
+    });
+    resumed(&scope, "-r");
+    write(root.path().join("home/me/.grok/sessions/other/keep"), "");
+    resumed(&scope, "-s");
+    write(
+        root.path()
+            .join("home/me/.grok/sessions/moved")
+            .join(id)
+            .join("log"),
+        "",
+    );
+    resumed(&scope, "-r");
+}
+
+#[test]
 fn codex_claims_only_interactive_sessions_of_this_project() {
     let home = TempDir::new().expect("home");
     let scope = scope_at(home.path());

@@ -473,6 +473,19 @@ fn launched(muse: &MuseHost) -> (Value, String) {
 }
 
 #[test]
+fn a_resumed_session_takes_the_saved_model_and_approval_mode() {
+    let muse = muse_host(TURNS, |config| {
+        config.resume_session_id = Some("s1".to_owned());
+        config.model = Some("muse-ember-1.0".to_owned());
+    });
+    let chosen = muse.wait_received("model", |line| line["method"] == "session/setModel");
+    assert_eq!(chosen["params"]["model"]["modelId"], "muse-ember-1.0");
+    // No saved approval mode never reads as approve-all.
+    let mode = muse.wait_received("mode", |line| line["method"] == "session/setApprovalMode");
+    assert_ne!(mode["params"]["mode"], "allowAll");
+}
+
+#[test]
 fn contributor_mode_follows_the_consent_setting() {
     let opted_in = muse_host(TURNS, |config| {
         config.model = Some("muse-spark-1.3-contributor".to_owned());

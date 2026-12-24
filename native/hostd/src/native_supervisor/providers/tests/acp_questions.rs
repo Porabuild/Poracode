@@ -56,10 +56,11 @@ impl Asking {
                 None,
             ),
             auto_approve: true,
-            agent_dirs: &[],
+            agent_dirs: Vec::new(),
             call_args: Default::default(),
             normalize_request: None,
             normalize_call: None,
+            elicitation: None,
             reply_watch: None,
             extension: None,
         };

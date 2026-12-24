@@ -1629,11 +1629,14 @@ impl ThreadSessionService {
         let inner_out = Arc::downgrade(&self.inner);
         let tid_out = thread_id.clone();
         let inst_out = term_instance_id.clone();
+        // The commit covering a character the latest output left unfinished.
+        let held = Arc::new(Mutex::new(None::<StreamCommitRef>));
+        let held_out = Arc::clone(&held);
         let on_output = Arc::new(move |chunk: ExecdOutputChunk<'_>| {
             let Some(inner) = inner_out.upgrade() else {
                 return;
             };
-            let (decoded, output_length, from_cursor, cols, state_event, submission) = {
+            let (decoded, output_length, from_cursor, cols, state_event, submission, unfinished) = {
                 let mut guard = lock_unpoisoned(&inner.state);
                 let Some(session) = guard.sessions.get_mut(&tid_out) else {
                     return;
@@ -1648,6 +1651,22 @@ impl ThreadSessionService {
                     return;
                 }
                 let text = term.utf8.push(chunk.data);
+                let unfinished = term.utf8.pending_len();
+                let mut held = lock_unpoisoned(&held_out);
+                *held = chunk
+                    .stream_commit
+                    .filter(|_| unfinished > 0)
+                    .map(|c| StreamCommitRef {
+                        execution_generation_id: c.execution_generation_id.to_owned(),
+                        stream_generation_id: c.stream_generation_id.to_owned(),
+                        scope_key: c.scope_key.to_owned(),
+                        root_id: c.root_id.to_owned(),
+                        high_water_byte: c.high_water_byte,
+                        committed_at: None,
+                        cursor: None,
+                        seq: None,
+                    });
+                drop(held);
                 if text.is_empty() {
                     return;
                 }
@@ -1678,7 +1697,7 @@ impl ThreadSessionService {
                     state_ev = Some(session.thread_state_event(false));
                 }
                 note_terminal_output(&inner, session, working_silence);
-                (text, to, from, col_opt, state_ev, submission)
+                (text, to, from, col_opt, state_ev, submission, unfinished)
             };
             dispatch_terminal_input(
                 &inner,
@@ -1715,7 +1734,9 @@ impl ThreadSessionService {
                     stream_generation_id: c.stream_generation_id.to_owned(),
                     scope_key: c.scope_key.to_owned(),
                     root_id: c.root_id.to_owned(),
-                    high_water_byte: c.high_water_byte,
+                    // Only what was decoded is saved, so a later host replays
+                    // the unfinished character whole.
+                    high_water_byte: c.high_water_byte.saturating_sub(unfinished),
                     committed_at: None,
                     cursor: Some(output_length),
                     seq: None,
@@ -1914,7 +1935,10 @@ impl ThreadSessionService {
                     tail_from,
                     tail_to,
                     tail_cols,
-                    None,
+                    lock_unpoisoned(&held).take().map(|mut commit| {
+                        commit.cursor = Some(tail_to);
+                        commit
+                    }),
                 );
             }
             let _ =

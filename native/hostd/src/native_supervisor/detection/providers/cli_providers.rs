@@ -29,6 +29,7 @@ use crate::native_supervisor::detection::probe_scope;
 use super::devin_models::{
     DevinVariants, build_devin_sub_providers, devin_fast_capable_family_members, devin_gui_catalog,
     devin_gui_family_selections, ensure_terminal_variant_families, parse_devin_models_json,
+    remember_launch_catalog,
 };
 
 // ── 1. Devin ────────────────────────────────────────────────────────────────
@@ -63,6 +64,32 @@ fn has_devin_credentials(content: &str) -> bool {
                 .and_then(|key| key.as_str())
                 .is_some_and(|key| !key.trim().is_empty())
         })
+}
+
+fn list_devin_models(
+    exe: &Path,
+    env: &BTreeMap<String, String>,
+) -> Option<(ProbedCapabilities, DevinVariants)> {
+    let listed = run_command_with_timeout(
+        exe,
+        &["models", "list", "--format", "json"],
+        env,
+        None,
+        Duration::from_secs(20),
+    );
+    let parsed = listed
+        .ok
+        .then(|| parse_devin_models_json(&listed.stdout))
+        .flatten();
+    if let Some((_, catalog)) = &parsed {
+        remember_launch_catalog(&catalog.families);
+    }
+    parsed
+}
+
+/// Lists the catalog for a launch that runs before detection listed it.
+pub(in crate::native_supervisor) fn load_devin_catalog(exe: &Path, env: &BTreeMap<String, String>) {
+    list_devin_models(exe, env);
 }
 
 pub fn probe_devin(
@@ -108,16 +135,7 @@ pub fn probe_devin(
 
     let mut variants = DevinVariants::default();
     if let Some(exe) = bin {
-        let catalog_out = run_command_with_timeout(
-            exe,
-            &["models", "list", "--format", "json"],
-            &env,
-            None,
-            Duration::from_secs(20),
-        );
-        if catalog_out.ok
-            && let Some((parsed, catalog)) = parse_devin_models_json(&catalog_out.stdout)
-        {
+        if let Some((parsed, catalog)) = list_devin_models(exe, &env) {
             caps.models = parsed.models;
             caps.default_hidden_models = parsed.default_hidden_models;
             caps.efforts = parsed.efforts;

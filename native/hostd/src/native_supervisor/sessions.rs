@@ -73,6 +73,7 @@ pub(crate) use launch_profile::effective_agent_settings;
 pub(crate) use launch_profile::managed_profile_home;
 mod profile_resolve;
 mod provider_sink;
+mod recover;
 mod retire;
 mod skill_prompts;
 mod state_order;

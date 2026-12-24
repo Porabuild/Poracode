@@ -1,15 +1,18 @@
 //! Registration of the providers whose ACP agents differ from the standard.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use poracode_supervisor::acp_client::{DroppedSessionCheck, Extension, SessionUpdate};
 use serde_json::Value;
 
+use super::super::detection::binary::parse_semver_triplet;
 use super::ProviderEventSink;
 use super::acp_config_options::FastBinding;
 use super::acp_errors::SignInCheck;
 use super::acp_modes::{ModeProfile, STANDARD};
+use super::acp_questions::ElicitationShape;
 use super::acp_steering::SteeringProfile;
 use super::canonical_mapper::CanonicalTurnMapper;
 use super::mcp_delivery::McpAssumption;
@@ -102,11 +105,14 @@ pub(super) fn mcp(provider_id: &str) -> McpAssumption {
     }
 }
 
-/// Home-relative folders the provider's agent reads and writes through the host.
-pub(super) fn home_dirs(provider_id: &str) -> &'static [&'static str] {
+/// Folders the provider's agent reads and writes through the host: relative to
+/// a user's home, or the one a profile keeps in its own place.
+pub(super) fn home_dirs(provider_id: &str, env: &BTreeMap<String, String>) -> Vec<String> {
     match provider_id {
-        "grok" => &[".grok"],
-        _ => &[],
+        "grok" => {
+            vec![super::grok_profile::profile_home(env).unwrap_or_else(|| ".grok".to_owned())]
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -322,6 +328,11 @@ pub(super) fn prepare_workspace(provider_id: &str) -> Option<fn(&super::Provider
     }
 }
 
+/// Whether the agent can read a file only when it is inside the project.
+pub(super) fn reads_only_the_workspace(provider_id: &str) -> bool {
+    provider_id == "commandcode" && super::commandcode_acp::WORKSPACE_LOCAL_ATTACHMENTS
+}
+
 /// The model id for a fast toggle that is a model of its own.
 pub(super) fn fast_model(provider_id: &str) -> Option<fn(&str, Option<bool>) -> String> {
     match provider_id {
@@ -395,14 +406,41 @@ pub(super) fn dropped_session(provider_id: &str) -> Option<DroppedSessionCheck> 
     }
 }
 
-/// Launch flags that make the agent approve every tool request itself. A session
-/// started with them never has a request answered by the host, and moving into
-/// or out of a full-bypass policy starts the process again.
-pub(super) fn bypass_launch_args(provider_id: &str) -> &'static [&'static str] {
+/// The launch flags a permission policy stands for.
+pub(super) type PermissionFlags = fn(Option<&str>) -> &'static [&'static str];
+
+/// Agents whose full access is a launch flag, so they approve every tool request
+/// themselves. A session started with it never has a request answered by the
+/// host, and a turn needing other flags starts the process again.
+pub(super) fn permission_flags(provider_id: &str) -> Option<PermissionFlags> {
     match provider_id {
-        "antigravity" => super::antigravity_acp::BYPASS_ARGS,
-        _ => &[],
+        "antigravity" => Some(super::antigravity_acp::launch_flags),
+        "copilot" => Some(super::copilot_acp::launch_flags),
+        _ => None,
     }
+}
+
+/// Flags only some CLI versions know; the others refuse to start with them.
+pub(super) struct VersionedArgs {
+    pub(super) since: (u32, u32, u32),
+    pub(super) before: (u32, u32, u32),
+    pub(super) args: &'static [&'static str],
+}
+
+/// The provider's flags the CLI about to run knows. Its version is read only
+/// when there is something to decide.
+pub(super) fn versioned_args(
+    provider_id: &str,
+    version: impl FnOnce() -> Option<String>,
+) -> &'static [&'static str] {
+    let gated = (provider_id == "qwen").then_some(&super::qwen_acp::RESTORE_QUESTION);
+    gated
+        .filter(|gated| {
+            version()
+                .and_then(|version| parse_semver_triplet(&version))
+                .is_some_and(|version| version >= gated.since && version < gated.before)
+        })
+        .map_or(&[], |gated| gated.args)
 }
 
 /// Agents whose cancel reaches only a prompt in flight: stopping work they
@@ -428,8 +466,20 @@ pub(super) fn sign_in_check(provider_id: &str) -> Option<SignInCheck> {
     match provider_id {
         "gemini" => Some(super::gemini_acp::rejected_sign_in),
         "kimi" => Some(super::kimi_acp::rejected_sign_in),
+        "commandcode" => Some(super::commandcode_acp::rejected_sign_in),
         _ => None,
     }
+}
+
+/// How the agent's forms differ from the standard.
+pub(super) fn elicitation_shape(provider_id: &str) -> Option<ElicitationShape> {
+    (provider_id == "factory").then_some(super::factory_acp::ELICITATION)
+}
+
+/// Registry agents that are a built-in provider's own CLI get its behavior.
+pub(super) fn registry_provider(provider_id: &str) -> Option<&'static str> {
+    let agent = provider_id.strip_prefix("acp-generic:")?;
+    (agent == super::factory_acp::REGISTRY_AGENT).then_some("factory")
 }
 
 /// Variables the ACP process needs, under whatever the thread sets itself.
@@ -745,5 +795,28 @@ mod tests {
         let posture = Posture::of_turn(Some(&never), None);
         assert!(!(modes("kimi").host_approves)(&posture, &[]));
         assert!((modes("fx").host_approves)(&posture, &[]));
+    }
+
+    #[test]
+    fn declared_launch_capabilities_follow_their_conditions() {
+        let old = || Some("0.21.9".to_owned());
+        let new = || Some("qwen 0.22.0".to_owned());
+        assert!(versioned_args("qwen", old).is_empty());
+        assert_eq!(versioned_args("qwen", new), ["--restore-ask-user-question"]);
+        assert!(versioned_args("qwen", || None).is_empty());
+        assert!(versioned_args("qwen", || Some("1.0.0-preview.2".to_owned())).is_empty());
+        assert!(versioned_args("kimi", new).is_empty());
+
+        assert_eq!(
+            registry_provider("acp-generic:factory-droid"),
+            Some("factory")
+        );
+        assert_eq!(registry_provider("acp-generic:other"), None);
+
+        let check = sign_in_check("commandcode");
+        let rejected = |data: Value| check.and_then(|check| check("x", Some(&data)));
+        assert_eq!(rejected(json!({"status": 401})), Some(true));
+        assert_eq!(rejected(json!({"status": 500})), None);
+        assert_eq!(rejected(Value::Null), None);
     }
 }

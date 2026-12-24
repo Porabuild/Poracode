@@ -1235,6 +1235,16 @@ fn apply_grok_catalog(caps: &mut ProbedCapabilities, acp: &AcpProbeResult) {
     if !fast.is_empty() {
         caps.fast_models = Some(fast);
     }
+    if let Some(thinking) = &acp.thinking_models {
+        let mut thinking: Vec<String> = thinking
+            .iter()
+            .map(|id| folded.get(id.as_str()).map_or(id.as_str(), |base| base))
+            .map(str::to_owned)
+            .collect();
+        thinking.sort();
+        thinking.dedup();
+        caps.thinking_models = Some(thinking);
+    }
     let mut model_efforts = Map::new();
     let mut defaults = Map::new();
     let mut efforts = Vec::new();
@@ -1438,6 +1448,12 @@ pub fn probe_grok(
         local_identity,
         probe.as_ref().and_then(|p| p.auth_state.as_deref()),
     );
+    // The CLI's own account report is newer than what its auth file holds.
+    let provider_metadata = probe
+        .as_ref()
+        .filter(|_| auth_state == "authenticated")
+        .and_then(|probe| build_grok_provider_metadata(probe.acp_meta.as_ref()))
+        .or(provider_metadata);
     let mut caps = ProbedCapabilities {
         models: if auth_state == "authenticated" {
             [
@@ -1483,6 +1499,9 @@ pub fn probe_grok(
     if let Some(acp) = probe.filter(|_| auth_state == "authenticated") {
         if !acp.models.is_empty() {
             apply_grok_catalog(&mut caps, &acp);
+            crate::native_supervisor::providers::grok_acp::remember_fast_models(
+                caps.fast_models.clone().unwrap_or_default(),
+            );
         }
         if !acp.slash_commands.is_empty() {
             caps.slash_commands = Some(acp.slash_commands);
@@ -1786,6 +1805,21 @@ fn shorten_factory_token_rate(desc: &str) -> Option<String> {
     }
 }
 
+/// Droid's long price note becomes the short rate, with the note on hover.
+fn describe_factory_model(mut model: Value) -> Value {
+    if let Some(desc) = model["description"].as_str().map(str::to_owned)
+        && let Some(short) = shorten_factory_token_rate(&desc)
+        && let Some(obj) = model.as_object_mut()
+    {
+        obj.insert("description".into(), Value::String(short));
+        obj.insert("tooltipDescription".into(), Value::String(desc));
+    }
+    model
+}
+
+/// The registry's id for Droid: an instance under it is probed as Droid.
+const FACTORY_REGISTRY_AGENT: &str = "factory-droid";
+
 pub fn probe_factory(
     bin: Option<&Path>,
     _version: Option<&str>,
@@ -1839,20 +1873,7 @@ pub fn probe_factory(
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
             if !acp.models.is_empty() {
-                caps.models = acp
-                    .models
-                    .into_iter()
-                    .map(|mut m| {
-                        if let Some(desc) = m["description"].as_str().map(str::to_owned)
-                            && let Some(short) = shorten_factory_token_rate(&desc)
-                            && let Some(obj) = m.as_object_mut()
-                        {
-                            obj.insert("description".into(), Value::String(short));
-                            obj.insert("tooltipDescription".into(), Value::String(desc));
-                        }
-                        m
-                    })
-                    .collect();
+                caps.models = acp.models.into_iter().map(describe_factory_model).collect();
             }
             if acp.efforts.is_some() {
                 caps.efforts = acp.efforts;
@@ -2089,7 +2110,7 @@ pub fn probe_deepseek(
 // ── 9. Generic ACP (`acp-generic:<id>`) ─────────────────────────────────────
 
 fn apply_acp_registry_npx_args_override(agent_id: &str, args: &[String]) -> Vec<String> {
-    if agent_id != "factory-droid" {
+    if agent_id != FACTORY_REGISTRY_AGENT {
         return args.to_vec();
     }
     let mut out = args.to_vec();
@@ -2208,15 +2229,24 @@ pub fn probe_acp_generic_instance(instance: &ConfiguredAgentInstance, timeout: D
 
     if let Some(ref exe) = resolved_bin {
         let arg_refs: Vec<&str> = effective_args.iter().map(String::as_str).collect();
+        let droid = instance.id == FACTORY_REGISTRY_AGENT;
         let opts = AcpProbeOptions {
             args: &arg_refs,
             env: instance.env.clone(),
             timeout,
+            extract_model_thought_levels_fn: if droid {
+                Some(extract_factory_thought_levels)
+            } else {
+                None
+            },
+            preserve_empty_model_efforts: droid,
             ..AcpProbeOptions::default()
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
             caps.models = if acp.models.is_empty() {
                 fallback_models
+            } else if droid {
+                acp.models.into_iter().map(describe_factory_model).collect()
             } else {
                 acp.models
             };
@@ -2616,6 +2646,7 @@ mod tests {
                 json!({"id": "other-build-fast", "label": "Other Fast"}),
                 json!({"id": "grok-4.6", "label": "Grok 4.6"}),
             ],
+            thinking_models: Some(vec!["grok-4.7-build-fast".into(), "grok-4.7".into()]),
             ..AcpProbeResult::default()
         };
         probe.model_metadata.insert("grok-4.7".into(), json!({
@@ -2627,6 +2658,7 @@ mod tests {
         assert_eq!(caps.models.len(), 3);
         assert_eq!(caps.models[1]["id"], "other-build-fast");
         assert_eq!(caps.fast_models, Some(vec!["grok-4.7".into()]));
+        assert_eq!(caps.thinking_models, Some(vec!["grok-4.7".into()]));
         assert_eq!(
             caps.model_efforts.as_ref().unwrap()["grok-4.7"],
             json!(["low", "high", "xhigh"])
