@@ -1,7 +1,11 @@
 //! Muse transcript items and the todo list, as canonical rows.
 
-use poracode_supervisor::muse_client::{MuseItem, MuseToolCallUpdate, parse_item};
+use poracode_supervisor::muse_client::{
+    MuseItem, MuseSentCommands, MuseToolCallUpdate, parse_item,
+};
 
+use super::muse::remember_muse_completion;
+use super::muse_subagent_log::ToolImages;
 use super::muse_subagents::MuseSubagents;
 use super::*;
 
@@ -14,9 +18,119 @@ pub(super) struct MuseItems {
     background: HashMap<String, (String, String)>,
     /// Items whose output has already been streamed.
     streamed: HashSet<String>,
+    /// Message and reasoning items already in the chat.
+    shown: VecDeque<String>,
+    /// The item that the open message or reasoning row shows.
+    speaking: String,
+    sent: MuseSentCommands,
+    images: Option<ToolImages>,
+}
+
+/// Writes restored rows over stored ones only. A transcript saved by the Node
+/// host names them by the bare item id, so starting a row would add a second
+/// copy beside it.
+struct RestoredRows<'a>(&'a dyn ProviderEventSink);
+
+impl ProviderEventSink for RestoredRows<'_> {
+    fn on_runtime_event(&self, mut event: Value) {
+        if event["type"] == "item.started" {
+            event["type"] = json!("item.updated");
+        }
+        if let Some(bare) = event["itemId"]
+            .as_str()
+            .and_then(|id| id.strip_prefix("tool-"))
+        {
+            let mut former = event.clone();
+            former["itemId"] = json!(bare);
+            self.0.on_runtime_event(former);
+        }
+        self.0.on_runtime_event(event);
+    }
 }
 
 impl MuseItems {
+    pub(super) fn new(sent: MuseSentCommands, images: Option<ToolImages>) -> Self {
+        Self {
+            sent,
+            images,
+            ..Self::default()
+        }
+    }
+
+    /// Whether this host sent the command.
+    pub(super) fn sent_command(&self, command: &str) -> bool {
+        lock_unpoisoned(&self.sent).iter().any(|id| id == command)
+    }
+
+    /// Streams text of a message or reasoning item into a row of its own.
+    pub(super) fn say(
+        &mut self,
+        item_id: &str,
+        reasoning: bool,
+        text: &str,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        if self.speaking != item_id {
+            mapper.close_assistant(sink);
+            mapper.close_reasoning(sink);
+            item_id.clone_into(&mut self.speaking);
+        }
+        remember_muse_completion(&mut self.shown, item_id);
+        if reasoning {
+            mapper.emit_reasoning_delta(sink, text);
+        } else {
+            mapper.emit_text_delta(sink, text);
+        }
+    }
+
+    /// Ends the row of a finished message, showing text that never streamed.
+    fn said(
+        &mut self,
+        item: &MuseItem,
+        reasoning: bool,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        if !self.shown.contains(&item.item_id)
+            && let Some(text) = &item.text
+        {
+            self.say(&item.item_id, reasoning, text, mapper, sink);
+        }
+        if self.speaking == item.item_id {
+            mapper.close_assistant(sink);
+            mapper.close_reasoning(sink);
+        }
+    }
+
+    /// Paints a prompt that this host did not send; its own are shown already.
+    fn user_message(
+        &mut self,
+        item: &MuseItem,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        let raw = &item.raw;
+        let own = text(raw, "commandId").is_some_and(|command| self.sent_command(command));
+        let Some(said) = text(raw, "displayText").or_else(|| text(raw, "text")) else {
+            return;
+        };
+        if own || self.shown.contains(&item.item_id) {
+            return;
+        }
+        remember_muse_completion(&mut self.shown, &item.item_id);
+        mapper.close_assistant(sink);
+        mapper.close_reasoning(sink);
+        mapper.close_plan(sink);
+        sink.on_runtime_event(json!({
+            "type":"item.started", "threadId":mapper.thread_id, "itemId":item.item_id,
+            "itemType":"user_message", "payload":{"content":[{"kind":"text", "text":said}]},
+        }));
+        sink.on_runtime_event(json!({
+            "type":"item.completed", "threadId":mapper.thread_id, "itemId":item.item_id,
+        }));
+    }
+
     pub(super) fn tool_call(
         &mut self,
         call: &MuseToolCallUpdate,
@@ -80,6 +194,13 @@ impl MuseItems {
             }
             children.attach(&agent, &call.item_id, payload, held || !done);
         }
+        if done
+            && call.status == MuseToolStatus::Success
+            && let Some(images) = &self.images
+        {
+            let row = format!("tool-{}", call.item_id);
+            images.observe(&row, name, call.args.as_ref(), &call.raw);
+        }
     }
 
     /// Shows the sub-agent and workflow calls of a resumed transcript again,
@@ -91,6 +212,7 @@ impl MuseItems {
         sink: &dyn ProviderEventSink,
         children: &MuseSubagents,
     ) {
+        let sink: &dyn ProviderEventSink = &RestoredRows(sink);
         for raw in history {
             let phase = if raw["status"] == "inProgress" {
                 MuseItemPhase::Updated
@@ -100,9 +222,16 @@ impl MuseItems {
             let Ok((item, call)) = parse_item(raw, phase) else {
                 continue;
             };
+            // Finished messages are in the chat already.
+            if (is_message(&item.kind) || item.kind == "userMessage")
+                && phase == MuseItemPhase::Completed
+            {
+                remember_muse_completion(&mut self.shown, &item.item_id);
+            }
             match call {
                 Some(call) if is_launch(&call.name) => {
                     self.tool_call(&call, mapper, sink, Some(children));
+                    children.restored(&call.item_id);
                 }
                 Some(_) => {}
                 None if matches!(item.kind.as_str(), "subagent" | "workflow") => {
@@ -114,6 +243,7 @@ impl MuseItems {
                             "payload":workflow_payload(raw, row_status(item.status.as_deref())),
                         }));
                     }
+                    children.restored(&item.item_id);
                 }
                 None => {}
             }
@@ -133,8 +263,17 @@ impl MuseItems {
         let done = item.phase == MuseItemPhase::Completed;
         let status = row_status(item.status.as_deref());
         match item.kind.as_str() {
-            "toolCall" | "agentMessage" | "assistantMessage" | "message" | "reasoning"
-            | "userMessage" | "reminder" | "reminderChild" => {}
+            kind if is_message(kind) => {
+                if done {
+                    self.said(item, kind == "reasoning", mapper, sink);
+                }
+            }
+            "userMessage" => {
+                if done {
+                    self.user_message(item, mapper, sink);
+                }
+            }
+            "toolCall" | "reminder" | "reminderChild" => {}
             "userShell" => self.shell(item, mapper, sink),
             "workflow" => {
                 let payload = workflow_payload(raw, status);
@@ -409,6 +548,13 @@ fn row_status(status: Option<&str>) -> &'static str {
         Some("completed") => "success",
         _ => "error",
     }
+}
+
+fn is_message(kind: &str) -> bool {
+    matches!(
+        kind,
+        "agentMessage" | "assistantMessage" | "message" | "reasoning"
+    )
 }
 
 /// Whether a tool call runs a child, as opposed to asking about one.

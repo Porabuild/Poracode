@@ -23,6 +23,7 @@ use crate::native_supervisor::detection::capabilities::{
     make_model_option, sort_efforts_canonical,
 };
 use crate::native_supervisor::detection::providers::{InstalledExecutable, ManagedInstall};
+use crate::native_supervisor::providers::opencode_commands::slash_commands;
 
 pub(crate) mod legacy;
 
@@ -397,6 +398,8 @@ pub(crate) struct OpenCodeApi {
     base: String,
     authorization: String,
     location: String,
+    /// The directory `location` names, as the server sees it.
+    directory: String,
     agent: ureq::Agent,
 }
 
@@ -424,6 +427,7 @@ impl OpenCodeApi {
             location: form_urlencoded::Serializer::new(String::new())
                 .append_pair("location[directory]", &home)
                 .finish(),
+            directory: home,
             agent: ureq::Agent::config_builder()
                 .proxy(None)
                 .http_status_as_error(false)
@@ -640,6 +644,15 @@ fn spawn_opencode_v2_probe(
     let integrations_val = get_json("/api/integration");
     let default_model_val = get_json("/api/model/default");
     let agents_val = get_json("/api/agent");
+    let commands_val = get_json("/api/command");
+    let skills_val = get_json("/api/skill");
+    let commands_listed = commands_val.is_some() || skills_val.is_some() || agents_val.is_some();
+    let commands = slash_commands(
+        commands_val.as_ref(),
+        skills_val.as_ref(),
+        agents_val.as_ref(),
+        &server.api.directory,
+    );
 
     drop(server);
 
@@ -670,13 +683,14 @@ fn spawn_opencode_v2_probe(
         .as_ref()
         .and_then(|v| v.get("data").or(Some(v)));
 
-    let (capabilities, auth_state, _) = available_opencode_catalog(
+    let (mut capabilities, auth_state, _) = available_opencode_catalog(
         &models_raw,
         &providers_raw,
         &integrations_raw,
         default_model_unwrapped,
         &agents_raw,
     );
+    capabilities.slash_commands = commands_listed.then_some(commands);
     let metadata = accounts_metadata(&integrations_raw, &earlier);
     Some((capabilities, auth_state, metadata))
 }
@@ -868,6 +882,7 @@ pub fn probe_opencode(
             if v2_caps.modes.is_some() {
                 caps.modes = v2_caps.modes;
             }
+            caps.slash_commands = v2_caps.slash_commands;
             auth_state = v2_auth;
             provider_metadata = v2_meta;
         } else if let Some(cli_caps) = probe_opencode_models_cli_humanized(exe, &env) {

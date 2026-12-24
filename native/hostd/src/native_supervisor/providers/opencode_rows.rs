@@ -4,6 +4,8 @@
 use super::*;
 
 const MAX_OPEN_SHELLS: usize = 64;
+/// Streamed parts of a reply that are remembered for their final text.
+const MAX_REPLY_PARTS: usize = 256;
 const SETTLE_WAIT: Duration = Duration::from_millis(500);
 
 /// The row name the chat pane renders as a context compaction.
@@ -15,6 +17,7 @@ const COMPACTION_FAILED: &str = "Compaction failed";
 /// What the thread shows beside its own assistant content and tools.
 pub(super) struct OpenCodeTranscript {
     rows: OpenCodeRows,
+    pub(super) reply: OpenCodeReply,
     pub(super) errors: OpenCodeTurnErrors,
     pub(super) subagents: OpenCodeSubagents,
     /// The session is about to be removed; later events would reopen rows.
@@ -25,6 +28,7 @@ impl OpenCodeTranscript {
     pub(super) fn new(session: &str, thread_id: &str) -> Self {
         Self {
             rows: OpenCodeRows::default(),
+            reply: OpenCodeReply::default(),
             errors: OpenCodeTurnErrors::default(),
             subagents: OpenCodeSubagents::new(session, thread_id),
             settled: false,
@@ -41,6 +45,14 @@ impl OpenCodeTranscript {
         sink: &dyn ProviderEventSink,
     ) -> bool {
         match event.kind {
+            "session.text.delta" | "session.reasoning.delta" => {
+                self.reply.delta(event.kind, event.data, mapper, sink);
+                true
+            }
+            "session.text.ended" | "session.reasoning.ended" => {
+                self.reply.ended(event.kind, event.data, mapper, sink);
+                true
+            }
             kind if kind.starts_with("session.tool.") => {
                 if !self.subagents.tool_event(session, event, mapper, sink) {
                     self.rows.tools.event(kind, event.data, mapper, sink);
@@ -67,6 +79,7 @@ impl OpenCodeTranscript {
         self.rows.tools.close(None, &mapper.thread_id, sink);
         self.rows.close_compaction(mapper, sink);
         self.subagents.end_turn(sink);
+        self.reply.reset();
         self.errors.reset();
     }
 
@@ -238,6 +251,171 @@ impl OpenCodeRows {
             }));
         } else if self.shells.len() < MAX_OPEN_SHELLS {
             self.shells.insert(item_id);
+        }
+    }
+}
+
+/// One text or reasoning part of a reply, or the share of it in one row.
+struct ReplyPart {
+    key: ReplyKey,
+    item: String,
+    text: String,
+}
+
+/// Whether it is reasoning, the assistant message and the part's ordinal in it.
+type ReplyKey = (bool, String, u64);
+
+fn reply_key(kind: &str, data: &Value) -> ReplyKey {
+    (
+        kind.starts_with("session.reasoning."),
+        data["assistantMessageID"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        data["ordinal"].as_u64().unwrap_or_default(),
+    )
+}
+
+/// What streamed of the running reply, so that each part's final text can
+/// correct what the pane shows.
+#[derive(Default)]
+pub(super) struct OpenCodeReply {
+    parts: VecDeque<ReplyPart>,
+}
+
+impl OpenCodeReply {
+    pub(super) fn reset(&mut self) {
+        self.parts.clear();
+    }
+
+    pub(super) fn delta(
+        &mut self,
+        kind: &str,
+        data: &Value,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        if let Some(delta) = data["delta"].as_str().filter(|delta| !delta.is_empty()) {
+            self.write(reply_key(kind, data), delta, mapper, sink);
+        }
+    }
+
+    /// Writes into the row the mapper has open for this kind of content.
+    fn write(
+        &mut self,
+        key: ReplyKey,
+        text: &str,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        let item = if key.0 {
+            mapper.emit_reasoning_delta(sink, text);
+            mapper.open_reasoning_item_id.clone()
+        } else {
+            mapper.emit_text_delta(sink, text);
+            mapper.open_assistant_item_id.clone()
+        };
+        if let Some(item) = item {
+            self.remember(key, item, text);
+        }
+    }
+
+    fn remember(&mut self, key: ReplyKey, item: String, text: &str) {
+        if let Some(part) = self
+            .parts
+            .iter_mut()
+            .rev()
+            .find(|part| part.key == key && part.item == item)
+        {
+            part.text.push_str(text);
+            return;
+        }
+        if self.parts.len() >= MAX_REPLY_PARTS {
+            self.parts.pop_front();
+        }
+        self.parts.push_back(ReplyPart {
+            key,
+            item,
+            text: text.to_owned(),
+        });
+    }
+
+    /// Appends the tail the pieces did not bring, or replaces the row's text
+    /// where they differ from the final text.
+    pub(super) fn ended(
+        &mut self,
+        kind: &str,
+        data: &Value,
+        mapper: &mut CanonicalTurnMapper,
+        sink: &dyn ProviderEventSink,
+    ) {
+        let Some(text) = data["text"].as_str() else {
+            return;
+        };
+        let key = reply_key(kind, data);
+        let streamed: String = self
+            .parts
+            .iter()
+            .filter(|part| part.key == key)
+            .map(|part| part.text.as_str())
+            .collect();
+        let row = self
+            .parts
+            .iter()
+            .rev()
+            .find(|part| part.key == key)
+            .map(|part| part.item.clone());
+        let stream = if key.0 {
+            "reasoning_text"
+        } else {
+            "assistant_text"
+        };
+        match row {
+            None if text.is_empty() => {}
+            None => self.write(key.clone(), text, mapper, sink),
+            Some(item) if text.starts_with(&streamed) => {
+                let tail = &text[streamed.len()..];
+                if !tail.is_empty() {
+                    sink.on_runtime_event(json!({
+                        "type":"content.delta","threadId":mapper.thread_id,"itemId":item,
+                        "stream":stream,"delta":tail,
+                    }));
+                    self.remember(key.clone(), item, tail);
+                }
+            }
+            Some(item) => {
+                // What an earlier row already shows of this part stays there.
+                let before: String = self
+                    .parts
+                    .iter()
+                    .filter(|part| part.key == key && part.item != item)
+                    .map(|part| part.text.as_str())
+                    .collect();
+                let rest = text.strip_prefix(&before).unwrap_or(text);
+                for part in &mut self.parts {
+                    if part.key == key && part.item == item {
+                        part.text = rest.to_owned();
+                    }
+                }
+                let row: String = self
+                    .parts
+                    .iter()
+                    .filter(|part| part.item == item)
+                    .map(|part| part.text.as_str())
+                    .collect();
+                sink.on_runtime_event(json!({
+                    "type":"content.delta","threadId":mapper.thread_id,"itemId":item,
+                    "stream":stream,"delta":row,"replace":true,
+                }));
+            }
+        }
+        // Finished reasoning must not stay shown as still thinking.
+        if key.0
+            && self.parts.iter().any(|part| {
+                part.key == key && mapper.open_reasoning_item_id.as_ref() == Some(&part.item)
+            })
+        {
+            mapper.close_reasoning(sink);
         }
     }
 }

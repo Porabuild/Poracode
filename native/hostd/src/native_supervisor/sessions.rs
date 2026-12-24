@@ -345,6 +345,22 @@ struct LiveThreadSession {
 }
 
 impl LiveThreadSession {
+    /// The status that decides how a message is sent. A thread that only waits
+    /// for background work has no turn to steer, so the message starts one.
+    fn send_status(&self) -> ThreadStatus {
+        let waits_for_background = self.status == ThreadStatus::Working
+            && self.active_turn_id.is_none()
+            && self
+                .structured_handle
+                .as_ref()
+                .is_some_and(|handle| handle.reports_settled_status());
+        if waits_for_background {
+            ThreadStatus::Idle
+        } else {
+            self.status
+        }
+    }
+
     fn update_config(&mut self, config: &Value) {
         if config["computerUse"] != true || config["executionEnvironment"]["kind"] == "wsl" {
             self.computer_use_access = None;

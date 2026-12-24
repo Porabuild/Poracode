@@ -17,6 +17,7 @@
 //! a turn. Agent-initiated requests are answered `-32601` so the host never
 //! waits on a wedged client.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 
@@ -312,6 +313,8 @@ pub struct DevinClient<R, W> {
     request_handler: Option<DevinRequestHandler>,
     capability_meta: Option<Value>,
     oob_waiters: crate::json_lines::OobResponseWaiters,
+    /// Notifications read while a request waited for its response.
+    held: VecDeque<Value>,
 }
 
 impl<R: Read, W: Write> DevinClient<R, W> {
@@ -324,6 +327,7 @@ impl<R: Read, W: Write> DevinClient<R, W> {
             request_handler: None,
             capability_meta: None,
             oob_waiters: Default::default(),
+            held: VecDeque::new(),
         }
     }
 
@@ -672,10 +676,33 @@ impl<R: Read, W: Write> DevinClient<R, W> {
         }
     }
 
-    /// Whether a whole line is waiting that [`Self::pump_idle`] can handle
+    /// Whether a message is waiting that [`Self::pump_idle`] can handle
     /// without reading from the transport.
     pub fn has_buffered_input(&self) -> bool {
-        self.reader.buffer().contains(&b'\n')
+        !self.held.is_empty() || self.reader.buffer().contains(&b'\n')
+    }
+
+    /// Takes the settings updates that arrived while a request waited, for a
+    /// caller whose response is newer than they are. Other notifications stay.
+    pub fn take_held_settings(&mut self, session_id: &str) -> Vec<DevinEvent> {
+        let mut settings = Vec::new();
+        self.held.retain(|frame| {
+            let update = &frame["params"]["update"];
+            match update["sessionUpdate"].as_str() {
+                Some(kind @ ("config_option_update" | "current_mode_update"))
+                    if frame["method"] == "session/update"
+                        && belongs_to_session(&frame["params"], session_id) =>
+                {
+                    settings.push(DevinEvent::SessionUpdate {
+                        kind: kind.to_owned(),
+                        raw: update.clone(),
+                    });
+                    false
+                }
+                _ => true,
+            }
+        });
+        settings
     }
 
     /// Handle one line the agent sent while no prompt was in flight: a session
@@ -688,6 +715,10 @@ impl<R: Read, W: Write> DevinClient<R, W> {
         on_event: &mut dyn FnMut(&DevinEvent),
     ) -> Result<bool, DevinClientError> {
         use crate::json_lines::ObjectLine;
+        if let Some(raw) = self.held.pop_front() {
+            self.handle_frame(classify_frame(&raw)?, &raw, session_id, on_event)?;
+            return Ok(true);
+        }
         let line = crate::json_lines::read_object_line(&mut self.reader, |line, message| {
             DevinClientError::MalformedJson { line, message }
         })?;
@@ -751,6 +782,10 @@ impl<R: Read, W: Write> DevinClient<R, W> {
         session_id: &str,
         on_event: &mut dyn FnMut(&DevinEvent),
     ) -> Result<Result<Value, Value>, DevinClientError> {
+        // What the agent said before this prompt comes first.
+        while let Some(raw) = self.held.pop_front() {
+            self.handle_frame(classify_frame(&raw)?, &raw, session_id, on_event)?;
+        }
         loop {
             let raw = self.read_message()?;
             match classify_frame(&raw)? {
@@ -839,7 +874,8 @@ impl<R: Read, W: Write> DevinClient<R, W> {
                 } => {
                     self.answer_agent_request(&request_id, request_method, &params)?;
                 }
-                DevinFrame::Notification { .. } | DevinFrame::Unknown => {}
+                DevinFrame::Notification { .. } => self.held.push_back(raw),
+                DevinFrame::Unknown => {}
             }
         }
     }
@@ -1469,6 +1505,31 @@ mod tests {
             .session_prompt_reply("s", "late", &mut |_| {})
             .expect("late reply");
         assert_eq!(late.raw["usage"]["totalTokens"], 12);
+    }
+
+    #[test]
+    fn updates_sent_while_a_request_waits_are_kept() {
+        let mut client = scripted(&[
+            text_chunk("agent_message_chunk", "before"),
+            update(json!({"sessionUpdate":"current_mode_update","currentModeId":"bypass"})),
+            response(1, json!({"configOptions":[]})),
+        ]);
+        client
+            .set_config_option("session-1", "mode", "ask")
+            .expect("set");
+        assert!(client.has_buffered_input());
+        assert_eq!(client.take_held_settings("session-1").len(), 1);
+        let mut seen = Vec::new();
+        assert!(
+            client
+                .pump_idle("session-1", &mut |event| seen.push(event.clone()))
+                .expect("held")
+        );
+        assert!(
+            matches!(seen[..], [DevinEvent::TextDelta { .. }]),
+            "{seen:?}"
+        );
+        assert!(!client.has_buffered_input());
     }
 
     #[test]

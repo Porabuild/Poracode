@@ -24,6 +24,9 @@ pub(super) struct TerminalClock {
     changed_at: Option<Instant>,
     /// The launch carried a prompt, so the CLI may start out busy.
     prompted: bool,
+    /// The CLI reports its program status, so its title no longer counts: a
+    /// spinner can go on after the turn.
+    reports_program_status: bool,
 }
 
 impl TerminalClock {
@@ -399,8 +402,27 @@ pub(super) fn apply_terminal_osc(
     read: OscStatusFn,
     frame: &Value,
 ) {
-    let events = frame["events"].as_array().map(Vec::as_slice);
-    if let Some(state) = events.unwrap_or_default().iter().rev().find_map(read) {
+    let events = frame["events"].as_array().map_or(&[][..], Vec::as_slice);
+    let reports_program_status = {
+        let mut guard = lock_unpoisoned(&inner.state);
+        let Some(term) = guard
+            .sessions
+            .get_mut(thread_id)
+            .filter(|session| session.generation == generation)
+            .and_then(|session| session.terminal.as_mut())
+        else {
+            return;
+        };
+        term.clock.reports_program_status |=
+            events.iter().any(|event| event["kind"] == "program-status");
+        term.clock.reports_program_status
+    };
+    let state = events
+        .iter()
+        .rev()
+        .filter(|event| !reports_program_status || event["kind"] != "title")
+        .find_map(read);
+    if let Some(state) = state {
         apply_terminal_state(inner, thread_id, generation, state);
     }
 }

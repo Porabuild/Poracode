@@ -1184,6 +1184,17 @@ impl<R: Read, W: Write> AcpClient<R, W> {
                 Err(AcpClientError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
                     continue;
                 }
+                // One broken line must not end a running turn: the agent is
+                // told, and the answer is still waited for.
+                Err(AcpClientError::MalformedJson { message, .. }) if prompt => {
+                    eprintln!("[acp] ignored a malformed message: {message}");
+                    self.send_message(&json!({
+                        "jsonrpc": "2.0",
+                        "id": null,
+                        "error": { "code": -32700, "message": "Parse error" }
+                    }))?;
+                    continue;
+                }
                 message => message?,
             };
             let Some((response_id, outcome)) = self.serve_inbound(&message, on_update, handler)?
@@ -1726,6 +1737,16 @@ mod tests {
 
     fn client_with_raw_input(input: &str) -> AcpClient<Cursor<Vec<u8>>, Vec<u8>> {
         AcpClient::new(Cursor::new(input.as_bytes().to_vec()), Vec::new())
+    }
+
+    #[test]
+    fn a_broken_line_during_a_prompt_does_not_fail_it() {
+        let reply = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}});
+        let mut client = client_with_raw_input(&format!("{{not json\n{reply}\n"));
+        let response = client
+            .session_prompt("s1", &[ContentBlock::text("hello")], &mut |_| {})
+            .expect("the prompt is answered");
+        assert_eq!(response.stop_reason, "end_turn");
     }
 
     #[test]

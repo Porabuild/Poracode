@@ -180,6 +180,7 @@ pub(crate) mod one_shot;
 mod opencode;
 mod opencode_account;
 mod opencode_children;
+pub(crate) mod opencode_commands;
 mod opencode_context;
 mod opencode_goals;
 mod opencode_jobs;
@@ -194,6 +195,7 @@ mod opencode_usage;
 mod pi;
 mod pi_dialogs;
 mod pi_extensions;
+mod pi_tools;
 mod pipe_io;
 pub(crate) mod profile_launch;
 mod qwen_acp_shape;
@@ -717,6 +719,15 @@ pub trait ProviderSessionHandle: Send + Sync {
         None
     }
 
+    /// Asked with the user's prompt before the host puts context (history,
+    /// instructions, saved notes) in front of it for `turn_id`. `false` leaves
+    /// the prompt as it is, for one the session runs as a command of its own. A
+    /// session that records the prompt apart from what the model reads keeps
+    /// `prompt` for that turn here.
+    fn accepts_turn_context(&self, _turn_id: &str, _prompt: &str) -> bool {
+        true
+    }
+
     /// Finishes the rows that would otherwise stay open after the session is
     /// gone. Called while the host still accepts its events, before `close`.
     fn settle_open_rows(&self) {}
@@ -760,6 +771,12 @@ pub trait ProviderSessionHandle: Send + Sync {
     /// Whether the reply to a steer always opens a message of its own. The one
     /// being written then goes on above the steer instead of below it.
     fn steer_keeps_message(&self) -> bool {
+        false
+    }
+
+    /// Whether the session reports when it has settled. A clean turn end can
+    /// leave background work that the thread is still waiting for.
+    fn reports_settled_status(&self) -> bool {
         false
     }
 

@@ -53,7 +53,7 @@ impl WslAgent {
         }
     }
 
-    fn kind(&self) -> &str {
+    pub(super) fn kind(&self) -> &str {
         match (&self.instance, self.spec) {
             (Some(instance), _) => &instance.kind,
             (None, Some(spec)) => spec.kind,
@@ -481,6 +481,21 @@ pub(super) fn probe_installed_with(
         }
     }
     apply_local_profile(row, instance, local_model.as_deref());
+}
+
+/// An SDK installs apart from its CLI, so every agent's row is offered,
+/// installed or not. `probe` is given the agent's kind and profile variables.
+pub(super) fn probe_sdk(
+    agent: &WslAgent,
+    row: &mut Value,
+    distro: &Arc<ProbeDistro>,
+    probe: impl FnOnce(&str, &mut Value, Option<&BTreeMap<String, String>>),
+) {
+    let Some(spec) = agent.spec else {
+        return;
+    };
+    let profile = agent.instance.as_ref().map(|instance| &instance.env);
+    probe_scope::run_in(Some(distro.clone()), || probe(spec.kind, row, profile));
 }
 
 /// A custom agent's probe describes this host; keep where the batch found it.

@@ -414,6 +414,9 @@ host with `gemini` installed).
   to `"auth_required"`. Non-WSL Crossagents launches also prime the project's
   POSIX shell environment (`primeProjectShellEnv`) so login-shell API keys reach
   delegated child processes.
+- **Files (`acp_profiles.rs` `client_services`):** Gemini reads and writes files
+  itself. Its ACP mode turns a missing-file answer from the client into
+  `[object Object]`, so creating a file would fail.
 - **Usage metrics & model catalog (`detection.ts`, `index.ts`):** ACP prompt
   responses carry per-call token counters rather than cumulative totals or
   context occupancy (`promptUsageCounterKind: "per-call"`,

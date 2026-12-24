@@ -120,6 +120,17 @@ fn invokes_command(prompt: &str, commands: Option<&Value>) -> bool {
         })
 }
 
+/// Whether the host may put context in front of this turn's prompt. The session
+/// is asked first and always, as it may keep the prompt as the user wrote it.
+fn takes_context(
+    handle: &dyn ProviderSessionHandle,
+    turn_id: &str,
+    prompt: &str,
+    commands: Option<&Value>,
+) -> bool {
+    handle.accepts_turn_context(turn_id, prompt) && !invokes_command(prompt, commands)
+}
+
 /// Whether an event shows the agent at work on the prompt it was given. A
 /// queued prompt can still be refused, for a missing sign-in say.
 fn answers_prompt(event: &Value) -> bool {
@@ -206,17 +217,22 @@ impl ThreadSessionInner {
         config: &Value,
         segments: Option<&Value>,
     ) -> Result<(), String> {
-        let (owed, command) = lock_unpoisoned(&self.state)
+        let commands = lock_unpoisoned(&self.state)
+            .sessions
+            .get(thread_id)
+            .and_then(|session| session.slash_commands.clone());
+        let command = !takes_context(handle.as_ref(), turn_id, prompt, commands.as_ref());
+        let owed = lock_unpoisoned(&self.state)
             .sessions
             .get_mut(thread_id)
-            .map_or((None, false), |session| {
-                if invokes_command(prompt, session.slash_commands.as_ref()) {
-                    (None, true)
+            .and_then(|session| {
+                if command {
+                    None
                 } else {
                     let owed = session.launch_instructions.clone();
                     // Before the submit: the agent may answer during it.
                     session.launch_instructions_turn = owed.is_some().then(|| turn_id.to_owned());
-                    (owed, false)
+                    owed
                 }
             });
         // Read for every turn, so the model sees the app's latest state.
@@ -284,5 +300,60 @@ impl ThreadSessionInner {
         {
             eprintln!("memory usage was not recorded: {}", error.message);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session with one command of its own, which keeps what it was asked.
+    #[derive(Default)]
+    struct OwnCommand {
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ProviderSessionHandle for OwnCommand {
+        fn accepts_turn_context(&self, turn_id: &str, prompt: &str) -> bool {
+            lock_unpoisoned(&self.asked).push(format!("{turn_id}:{prompt}"));
+            prompt != "/mine"
+        }
+        fn provider_id(&self) -> &str {
+            "test"
+        }
+        fn thread_id(&self) -> &str {
+            "t"
+        }
+        fn session_id(&self) -> Option<String> {
+            None
+        }
+        fn lane(&self) -> RuntimeLane {
+            RuntimeLane::Acp
+        }
+        fn send_prompt(&self, _turn_id: &str, _prompt: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn cancel(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn respond_server_request(&self, _id: &str, _response: Value) -> Result<(), String> {
+            Ok(())
+        }
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn nothing_goes_before_a_command_of_the_session() {
+        let session = OwnCommand::default();
+        let advertised = json!([{"id":"listed"}, {"id":"skill", "section":"skills"}]);
+        let takes = |prompt| takes_context(&session, "turn", prompt, Some(&advertised));
+        assert!(!takes("/mine"));
+        assert!(!takes("/listed now"));
+        assert!(takes("/skill"));
+        assert!(takes("hello"));
+        // Asked about every prompt, an advertised command's included.
+        assert_eq!(lock_unpoisoned(&session.asked).len(), 4);
     }
 }

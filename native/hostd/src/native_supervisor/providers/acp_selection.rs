@@ -233,58 +233,74 @@ pub(super) fn apply(
         .ids
         .and(active.fast)
         .map(|enabled| if enabled { "true" } else { "false" });
+    // Every pick is tried; the first that could not be made is reported.
+    let mut outcome = Ok(());
     for (category, requested) in [("model", model), ("thought_level", effort), ("fast", fast)] {
         let Some(requested) = requested.filter(|v| !v.is_empty()) else {
             continue;
         };
-        let option = match control(options, category, controls.ids) {
-            Err(_) if category == "fast" && requested == "false" => continue,
-            result => result?,
-        };
-        let id = option["id"].as_str().ok_or("Missing ACP control id")?;
-        let mut values = Vec::new();
-        super::acp_modes::option_values(&option["options"], &mut values);
-        if category == "fast"
-            && (option["type"] != "select"
-                || values.len() != 2
-                || !values.iter().any(|v| v == "true")
-                || !values.iter().any(|v| v == "false"))
-        {
-            if requested == "false" {
-                continue;
-            }
-            return Err("Agent did not advertise a two-state ACP fast selector".into());
-        }
-        let mut matches = values.iter().map(String::as_str).filter(|v| {
-            if category == "model" {
-                (controls.normalize)(v) == requested
-            } else {
-                *v == requested
-            }
-        });
-        let value = matches
-            .next()
-            .ok_or_else(|| format!("Agent does not support selected ACP {category}"))?
-            .to_owned();
-        if matches.next().is_some() {
-            return Err(format!("Ambiguous ACP {category} selection"));
-        }
-        if option["currentValue"] != value {
-            *options = Some(update(id, &value)?);
-            if control(options, category, controls.ids)?["currentValue"] != value {
-                return Err(format!("Agent did not confirm ACP {category} selection"));
-            }
-        }
-        if category == "model" {
-            expected_model = Some(value);
+        match select(options, controls, category, requested, &mut update) {
+            Ok(value) if category == "model" => expected_model = value,
+            Ok(_) => {}
+            Err(error) => outcome = outcome.and(Err(error)),
         }
     }
     if let Some(expected) = expected_model
         && control(options, "model", controls.ids)?["currentValue"] != expected
     {
-        return Err("Agent changed models during effort selection".into());
+        outcome = outcome.and(Err("Agent changed models during effort selection".into()));
     }
-    Ok(())
+    outcome
+}
+
+/// Makes one pick and returns the value the agent now holds for it, or `None`
+/// where there is nothing to pick.
+fn select(
+    options: &mut Option<Value>,
+    controls: Controls,
+    category: &str,
+    requested: &str,
+    update: &mut impl FnMut(&str, &str) -> Result<Value, String>,
+) -> Result<Option<String>, String> {
+    let option = match control(options, category, controls.ids) {
+        Err(_) if category == "fast" && requested == "false" => return Ok(None),
+        result => result?,
+    };
+    let id = option["id"].as_str().ok_or("Missing ACP control id")?;
+    let mut values = Vec::new();
+    super::acp_modes::option_values(&option["options"], &mut values);
+    if category == "fast"
+        && (option["type"] != "select"
+            || values.len() != 2
+            || !values.iter().any(|v| v == "true")
+            || !values.iter().any(|v| v == "false"))
+    {
+        if requested == "false" {
+            return Ok(None);
+        }
+        return Err("Agent did not advertise a two-state ACP fast selector".into());
+    }
+    let mut matches = values.iter().map(String::as_str).filter(|v| {
+        if category == "model" {
+            (controls.normalize)(v) == requested
+        } else {
+            *v == requested
+        }
+    });
+    let value = matches
+        .next()
+        .ok_or_else(|| format!("Agent does not support selected ACP {category}"))?
+        .to_owned();
+    if matches.next().is_some() {
+        return Err(format!("Ambiguous ACP {category} selection"));
+    }
+    if option["currentValue"] != value {
+        *options = Some(update(id, &value)?);
+        if control(options, category, controls.ids)?["currentValue"] != value {
+            return Err(format!("Agent did not confirm ACP {category} selection"));
+        }
+    }
+    Ok(Some(value))
 }
 
 #[cfg(test)]
@@ -330,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn rejected_or_missing_effort_blocks_submission() {
+    fn a_rejected_or_missing_effort_is_reported() {
         let mut config = Selection::from_config(&json!({"effort":"none"}));
         let unchanged = json!([{"category":"thought_level","id":"r","currentValue":"max","options":[{"value":"none"}]}]);
         assert!(

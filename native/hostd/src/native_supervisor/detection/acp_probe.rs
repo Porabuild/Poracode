@@ -17,7 +17,7 @@ use super::capabilities::{
 
 const MAX_MODEL_THOUGHT_LEVEL_PROBES: usize = 40;
 const PER_MODEL_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
-const SLASH_COMMANDS_GRACE: Duration = Duration::from_millis(1_500);
+const SLASH_COMMANDS_GRACE: Duration = Duration::from_millis(2_000);
 const MAX_GROUP_DEPTH: usize = 8;
 const MAX_GROUP_COUNT: usize = 64;
 const MAX_GROUP_ENTRIES: usize = 20_000;
@@ -320,7 +320,7 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
         let grace_deadline = (Instant::now() + SLASH_COMMANDS_GRACE).min(deadline);
         while Instant::now() < grace_deadline {
             let rem = grace_deadline.saturating_duration_since(Instant::now());
-            let Ok(msg) = rx.recv_timeout(rem.min(Duration::from_millis(100))) else {
+            let Ok(msg) = rx.recv_timeout(rem) else {
                 break;
             };
             if msg.get("id").is_none() || msg["id"].is_null() {

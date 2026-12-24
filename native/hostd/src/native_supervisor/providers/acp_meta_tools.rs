@@ -1,11 +1,52 @@
 //! Calls and markers that are the agent's bookkeeping, shown as what they mean
 //! rather than as tool rows.
 
+use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use regex::Regex;
 use serde_json::Map;
 
 use super::*;
+
+/// A bullet or numbered line, with an optional checkbox.
+static TASK_LINE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[([ xX~>])\]\s+)?(.+?)\s*$").ok());
+
+/// The steps of a plan sent as entries.
+pub(super) fn listed_steps(entries: &[Value]) -> Vec<Value> {
+    entries
+        .iter()
+        .map(|entry| {
+            let status = match entry["status"].as_str() {
+                Some("completed") => "completed",
+                Some("in_progress") => "in_progress",
+                _ => "pending",
+            };
+            json!({"step": entry["content"].as_str().unwrap_or_default(), "status": status})
+        })
+        .collect()
+}
+
+/// The steps of a plan sent as a markdown task list.
+pub(super) fn markdown_steps(markdown: &str) -> Vec<Value> {
+    let Some(pattern) = TASK_LINE.as_ref() else {
+        return Vec::new();
+    };
+    markdown
+        .lines()
+        .filter_map(|line| {
+            let found = pattern.captures(line)?;
+            let status = match found.get(1).map(|mark| mark.as_str()) {
+                Some("x" | "X") => "completed",
+                Some("~" | ">") => "in_progress",
+                _ => "pending",
+            };
+            let text = found[2].split_whitespace().collect::<Vec<_>>().join(" ");
+            Some(json!({"step": text, "status": status}))
+        })
+        .collect()
+}
 
 /// Where a provider puts a goal change on an update for the shared mapping.
 pub(super) const GOAL_META: &str = "poracodeGoal";

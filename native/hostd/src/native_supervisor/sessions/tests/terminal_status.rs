@@ -154,6 +154,31 @@ fn a_model_switched_inside_the_cli_reaches_the_thread() {
 }
 
 #[test]
+fn a_title_that_spins_on_does_not_undo_the_program_status() {
+    fn read(event: &Value) -> Option<(ThreadStatus, ThreadAttention)> {
+        if event["state"] == "idle" {
+            Some((ThreadStatus::Idle, ThreadAttention::None))
+        } else {
+            Some((ThreadStatus::Working, ThreadAttention::Working))
+        }
+    }
+    let terminal = Terminal::start("qwen");
+    terminal.matched("working", "busy");
+    assert!(terminal.wait_for(ThreadStatus::Working, Duration::from_secs(5)));
+    let generation = lock_unpoisoned(&terminal.h.service.inner.state).sessions["t"].generation;
+    let report = |event: Value| {
+        let frame = json!({"events":[event]});
+        apply_terminal_osc(&terminal.h.service.inner, "t", generation, read, &frame);
+        terminal.status()
+    };
+    let spinner = json!({"kind":"title", "code":0, "text":"\u{2807} Task"});
+    assert_eq!(report(spinner.clone()), ThreadStatus::Working);
+    let done = json!({"kind":"program-status", "code":7501, "state":"idle"});
+    assert_eq!(report(done), ThreadStatus::Idle);
+    assert_eq!(report(spinner), ThreadStatus::Idle);
+}
+
+#[test]
 fn progress_that_stops_without_a_notice_ends_the_turn() {
     let terminal = Terminal::start("qwen");
     terminal.progress_started();

@@ -805,6 +805,8 @@ fn terminal_notifications_are_read_per_provider() {
         ("fx", program("clear", None), None),
         ("qwen", notify("4;3"), Some(ThreadStatus::Working)),
         ("codex", notify("All done."), Some(ThreadStatus::Idle)),
+        ("codex", title("\u{2807} Task"), Some(ThreadStatus::Working)),
+        ("codex", program("idle", None), Some(ThreadStatus::Idle)),
         (
             "codex",
             notify("Plan mode prompt: implement?"),

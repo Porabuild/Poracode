@@ -2,6 +2,7 @@
 //! the questions a message can end on.
 
 use super::*;
+use std::borrow::Cow;
 
 /// A larger image gets no inline preview.
 const MAX_INLINE_IMAGE_BYTES: u64 = 512 * 1024;
@@ -27,6 +28,11 @@ pub(super) struct CodexItemState {
     /// Commands a failed turn closed, by item id, with the row that their own
     /// completion still updates.
     stopped: HashMap<String, String>,
+    /// The last summary part streamed by each open reasoning item.
+    summary_parts: HashMap<String, u64>,
+    /// The explanation owed for a system error in the running turn, unless the
+    /// turn gives its own.
+    system_error: Option<String>,
 }
 
 impl CodexItemState {
@@ -52,6 +58,7 @@ impl CodexItemState {
     /// Forgets a finished item, returning the row of a command closed earlier.
     pub(super) fn finish(&mut self, item_id: &str) -> Option<String> {
         self.background.remove(item_id);
+        self.summary_parts.remove(item_id);
         self.stopped.remove(item_id)
     }
 }
@@ -64,6 +71,7 @@ impl CanonicalTurnMapper {
         let state = &mut self.codex_items;
         let thread_id = &self.thread_id;
         let status = if failed { "error" } else { "success" };
+        state.summary_parts.clear();
         self.codex_typed_items.retain(|item_id, (row, kind, _)| {
             if *kind == "command_execution" {
                 if !failed || state.background.contains(item_id) {
@@ -72,8 +80,12 @@ impl CanonicalTurnMapper {
                 }
                 state.stopped.insert(item_id.clone(), row.clone());
             }
-            sink.on_runtime_event(json!({"type":"item.completed", "threadId":thread_id,
-                    "itemId":row, "payload":{"status":status}}));
+            let mut event = json!({"type":"item.completed", "threadId":thread_id, "itemId":row});
+            // A thought has no outcome of its own.
+            if *kind != "reasoning" {
+                event["payload"] = json!({"status":status});
+            }
+            sink.on_runtime_event(event);
             false
         });
     }
@@ -182,6 +194,72 @@ pub(super) fn answer_reply_form(mapper: &mut CanonicalTurnMapper, sink: &dyn Pro
     }
 }
 
+/// Each reasoning item streams into its own row. A new summary part starts a
+/// new paragraph.
+pub(super) fn codex_reasoning_delta(
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    method: &str,
+    params: &Value,
+) {
+    let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) else {
+        return;
+    };
+    if delta.is_empty() {
+        return;
+    }
+    let new_part = method == "item/reasoning/summaryTextDelta"
+        && params["summaryIndex"].as_u64().is_some_and(|part| {
+            let previous = mapper.codex_items.summary_parts.insert(id.to_owned(), part);
+            previous.is_some_and(|previous| previous != part)
+        });
+    let delta = if new_part {
+        Cow::Owned(format!("\n\n{delta}"))
+    } else {
+        Cow::Borrowed(delta)
+    };
+    codex_typed_delta(mapper, sink, id, "reasoning", "reasoning_text", &delta);
+}
+
+/// What a running MCP tool says it is doing, shown on its row.
+pub(super) fn codex_mcp_progress(
+    mapper: &CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    params: &Value,
+) {
+    let row = params["itemId"]
+        .as_str()
+        .and_then(|id| mapper.codex_typed_items.get(id));
+    let message = params["message"].as_str().filter(|text| !text.is_empty());
+    if let (Some((row, _, _)), Some(message)) = (row, message) {
+        sink.on_runtime_event(json!({"type":"item.updated", "threadId":mapper.thread_id,
+            "itemId":row, "payload":{"status":"running", "progress":{"summary":message}}}));
+    }
+}
+
+/// A system error in a turn marks the thread as failed at once. Its generic
+/// explanation waits for the turn's end, so that a specific one replaces it.
+pub(super) fn codex_system_error(
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    status: &Value,
+) {
+    if mapper.codex_items.system_error.is_some() {
+        return;
+    }
+    let message = ["message", "error", "reason", "detail"]
+        .iter()
+        .find_map(|key| status.get(*key).filter(|value| !value.is_null()))
+        .or_else(|| status["details"].get("message"))
+        .and_then(Value::as_str)
+        .filter(|message| !message.trim().is_empty())
+        .unwrap_or(
+            "Codex reported a system error. The session may be out of usage or otherwise unable to continue.",
+        );
+    mapper.codex_items.system_error = Some(message.to_owned());
+    sink.on_status_change(ThreadStatus::Error, ThreadAttention::Error);
+}
+
 /// Ends a turn. Questions it asked still need a reply once it is over; the chat
 /// itself is idle, as nothing runs until the user answers.
 pub(super) fn complete_codex_turn(
@@ -190,9 +268,15 @@ pub(super) fn complete_codex_turn(
     turn_id: &str,
     state: &str,
 ) {
+    let system_error = mapper.codex_items.system_error.take();
+    if let Some(message) = &system_error
+        && mapper.codex_items.errors_shown.is_empty()
+    {
+        mapper.emit_error(sink, message);
+    }
     mapper.emit_turn_result(sink, turn_id, state);
     mapper.codex_items.errors_shown.clear();
-    if mapper.codex_items.reply_pending && state != "failed" {
+    if mapper.codex_items.reply_pending && state != "failed" && system_error.is_none() {
         sink.on_status_change(ThreadStatus::Idle, ThreadAttention::NeedsReply);
     }
     // After the status, which a queued follow-up started here replaces.

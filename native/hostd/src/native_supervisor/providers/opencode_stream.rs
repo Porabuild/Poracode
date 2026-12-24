@@ -18,6 +18,9 @@ const MAX_PAGES: usize = 10;
 struct Message {
     text: usize,
     reasoning: usize,
+    /// How much of `text` and `reasoning` the part still being written brought.
+    text_part: usize,
+    reasoning_part: usize,
     settled_tools: HashSet<String>,
     ended: bool,
     /// Its text was read back, so live pieces of it that arrive late repeat it.
@@ -72,9 +75,34 @@ impl Delivered {
                 let length = data["delta"].as_str().map_or(0, str::len);
                 if kind == "session.text.delta" {
                     message.text += length;
+                    message.text_part += length;
                 } else {
                     message.reasoning += length;
+                    message.reasoning_part += length;
                 }
+            }
+            // The final text stands for the pieces, including any that were lost.
+            "session.text.ended" | "session.reasoning.ended" => {
+                if live && message.repaired {
+                    return false;
+                }
+                let Some(length) = data["text"].as_str().map(str::len) else {
+                    return true;
+                };
+                let Message {
+                    text,
+                    reasoning,
+                    text_part,
+                    reasoning_part,
+                    ..
+                } = message;
+                let (total, part) = if kind == "session.text.ended" {
+                    (text, text_part)
+                } else {
+                    (reasoning, reasoning_part)
+                };
+                *total = total.saturating_sub(*part) + length;
+                *part = 0;
             }
             "session.tool.success" | "session.tool.failed" => {
                 if let Some(tool) = data["id"].as_str() {
@@ -447,6 +475,37 @@ mod tests {
                 .0
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_final_text_is_counted_once_and_not_repeated_after_a_gap() {
+        let mut delivered = Delivered::default();
+        delivered.observe(
+            "s",
+            "session.execution.started",
+            &json!({"sessionID":"s"}),
+            true,
+        );
+        // A piece was lost, and the final text stood for it.
+        let delta = json!({"sessionID":"s","assistantMessageID":"m","ordinal":0,"delta":"Hel"});
+        delivered.observe("s", "session.text.delta", &delta, true);
+        let ended = json!({"sessionID":"s","assistantMessageID":"m","ordinal":0,"text":"Hello"});
+        assert!(delivered.observe("s", "session.text.ended", &ended, true));
+        let snapshot = Snapshot {
+            active: true,
+            messages: vec![assistant(
+                "m",
+                true,
+                json!([{"type":"text","text":"Hello"}]),
+            )],
+            ..Snapshot::default()
+        };
+        let (events, repaired) = recovery_events("s", &snapshot, &delivered, true);
+        assert_eq!(kinds(&events), ["session.step.ended"]);
+        assert_eq!(repaired, ["m"]);
+        // A late final text of a message that was read back repeats it.
+        delivered.message("m").repaired = true;
+        assert!(!delivered.observe("s", "session.text.ended", &ended, true));
     }
 
     #[test]

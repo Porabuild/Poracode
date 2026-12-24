@@ -162,7 +162,7 @@ impl ThreadSessionService {
                 .ok_or_else(|| format!("Thread {thread_id} has no live structured session."))?;
             (
                 session.generation,
-                session.status,
+                session.send_status(),
                 session.active_turn_id.clone(),
                 session.pending_steer.is_some(),
                 session.interrupting.is_some(),

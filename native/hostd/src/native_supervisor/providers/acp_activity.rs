@@ -196,7 +196,7 @@ impl SessionActivity {
             SessionUpdateKind::ToolCall { .. } | SessionUpdateKind::ToolCallUpdate { .. } => {
                 !matches!(status, Some("completed" | "failed"))
             }
-            SessionUpdateKind::Other(kind) => kind == "plan",
+            SessionUpdateKind::Other(kind) => kind == "plan" || kind == "plan_update",
         }
     }
 
@@ -237,6 +237,10 @@ impl SessionActivity {
         } else {
             state
         };
+        // The thread would otherwise read as idle once the turn ends.
+        if state == "failed" {
+            sink.on_status_change(ThreadStatus::Error, ThreadAttention::Error);
+        }
         mapper.emit_turn_completed(sink, turn_id, state);
         if let Some(sub_agents) = &mut self.sub_agents {
             sub_agents.turn_ended();
@@ -268,6 +272,76 @@ impl SessionActivity {
         self.quiet_at = Some(Instant::now() + SELF_STARTED_QUIET);
     }
 
+    /// Folds a mode or option change the agent reports into the thread's
+    /// config. Returns whether the update was one.
+    pub(super) fn follow_settings(
+        &self,
+        kind: &str,
+        payload: &Value,
+        modes: &mut acp_modes::SessionModes,
+        options: &mut Option<Value>,
+        sink: &dyn ProviderEventSink,
+    ) -> bool {
+        match kind {
+            "config_option_update" => {
+                let next = &payload["configOptions"];
+                if !next.is_array() {
+                    return true;
+                }
+                let apply =
+                    acp_config_sync::changed_controls(options.as_ref(), Some(next), self.bindings);
+                *options = Some(next.clone());
+                self.publish_controls(sink, options.as_ref());
+                if !self.replaying() {
+                    let available = modes.available(options.as_ref());
+                    sink.update_config(&mut |config| apply(config, &available));
+                }
+            }
+            "current_mode_update" => {
+                if !self.replaying()
+                    && let Some(mode) = payload["currentModeId"].as_str()
+                    && !modes.is_current(mode)
+                {
+                    modes.current = Some(mode.to_owned());
+                    let available = modes.available(options.as_ref());
+                    sink.update_config(&mut |config| {
+                        acp_config_sync::apply_mode(config, mode, &available);
+                    });
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Follows plan mode entered or left by a tool call. True when the call
+    /// moved the agent's mode.
+    pub(super) fn follow_plan_mode(
+        &mut self,
+        call_id: &str,
+        payload: &Value,
+        modes: &mut acp_modes::SessionModes,
+        options: Option<&Value>,
+        sink: &dyn ProviderEventSink,
+    ) -> bool {
+        let Some(entered) = self.plan_calls.observe(call_id, payload) else {
+            return false;
+        };
+        let available = modes.available(options);
+        modes.current = entered.then(|| {
+            acp_modes::offered(&available, &["plan", "architect"])
+                .unwrap_or_else(|| "plan".to_owned())
+        });
+        sink.update_config(&mut |config| {
+            if entered {
+                config.insert("mode".to_owned(), json!("plan"));
+            } else if config.get("mode").is_some_and(|mode| mode == "plan") {
+                config.insert("mode".to_owned(), json!("agent"));
+            }
+        });
+        true
+    }
+
     pub(super) fn apply(&mut self, update: &SessionUpdate, mut view: SessionView<'_>) {
         if !self.accepts(update) {
             return;
@@ -293,42 +367,16 @@ impl SessionActivity {
             }
             return;
         }
-        let replaying = self.replaying();
-        if kind == "config_option_update" {
-            let next = &update.payload["configOptions"];
-            if !next.is_array() {
-                return;
-            }
-            let apply =
-                acp_config_sync::changed_controls(view.options.as_ref(), Some(next), self.bindings);
-            *view.options = Some(next.clone());
-            self.publish_controls(view.sink, view.options.as_ref());
-            if !replaying {
-                let available = view.modes.available(view.options.as_ref());
-                view.sink
-                    .update_config(&mut |config| apply(config, &available));
-            }
+        if self.follow_settings(kind, &update.payload, view.modes, view.options, view.sink) {
             return;
         }
-        if replaying {
+        if self.replaying() {
             return;
         }
         match &update.kind {
             SessionUpdateKind::AgentMessageChunk(ContentBlock::Text { text })
                 if !self.muted && self.surface_error(text, &mut view) =>
             {
-                return;
-            }
-            SessionUpdateKind::Other(kind) if kind == "current_mode_update" => {
-                if let Some(mode) = update.payload["currentModeId"].as_str()
-                    && !view.modes.is_current(mode)
-                {
-                    view.modes.current = Some(mode.to_owned());
-                    let available = view.modes.available(view.options.as_ref());
-                    view.sink.update_config(&mut |config| {
-                        acp_config_sync::apply_mode(config, mode, &available);
-                    });
-                }
                 return;
             }
             SessionUpdateKind::AgentMessageChunk(_) | SessionUpdateKind::AgentThoughtChunk(_)
@@ -341,20 +389,14 @@ impl SessionActivity {
             }
             SessionUpdateKind::ToolCall { tool_call_id }
             | SessionUpdateKind::ToolCallUpdate { tool_call_id } => {
-                if let Some(entered) = self.plan_calls.observe(tool_call_id, &update.payload) {
-                    let available = view.modes.available(view.options.as_ref());
-                    view.modes.current = entered.then(|| {
-                        acp_modes::offered(&available, &["plan", "architect"])
-                            .unwrap_or_else(|| "plan".to_owned())
-                    });
-                    view.sink.update_config(&mut |config| {
-                        if entered {
-                            config.insert("mode".to_owned(), json!("plan"));
-                        } else if config.get("mode").is_some_and(|mode| mode == "plan") {
-                            config.insert("mode".to_owned(), json!("agent"));
-                        }
-                    });
-                }
+                let options = view.options.as_ref();
+                self.follow_plan_mode(
+                    tool_call_id,
+                    &update.payload,
+                    view.modes,
+                    options,
+                    view.sink,
+                );
             }
             _ => {}
         }

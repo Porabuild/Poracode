@@ -19,9 +19,12 @@ const chunk = (text) => send({ method: 'session/update', params: { sessionId: 's
   update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
 const select = (id, category, currentValue, values) => ({ type: 'select', id, category,
   currentValue, options: values.map((value) => ({ value, name: value })) });
+const modes = (process.env.MODES || '').split(',').filter(Boolean);
+const refuses = (process.env.REFUSES || '').split(',');
 const state = { model: 'model-a', thinking: 'false', effort: 'low', fast: 'false',
-  context: '272k' };
+  context: '272k', mode: modes[0] };
 const options = () => [
+  ...(modes.length ? [select('mode', 'mode', state.mode, modes)] : []),
   select('model', 'model', state.model, ['model-a', 'model-b']),
   select('thinking', 'thought_level', state.thinking, ['false', 'true']),
   select('effort', 'thought_level', state.effort, ['low', 'high']),
@@ -30,20 +33,29 @@ const options = () => [
 ];
 // How many model writes are answered with the old model.
 let keeps = Number(process.env.KEEPS_MODEL || 0);
+let stopped;
 lines.on('line', (line) => {
   const { id, method, params } = JSON.parse(line);
   if (method === 'initialize') {
     send({ id, result: { protocolVersion: 1 } });
   } else if (method === 'session/new') {
     send({ id, result: { sessionId: 's1', configOptions: options() } });
+  } else if (method === 'session/load') {
+    record('load');
+    send({ id, result: {} });
   } else if (method === 'session/set_config_option') {
     record(params.configId + '=' + params.value);
+    if (refuses.includes(params.configId)) {
+      send({ id, error: { code: -32602, message: 'not available' } });
+      return;
+    }
     const key = { speed: 'fast', window: 'context' }[params.configId] || params.configId;
     if (key === 'model' && keeps > 0) keeps -= 1;
     else state[key] = params.value;
     send({ id, result: { configOptions: options() } });
   } else if (method === 'session/cancel') {
     record('cancel');
+    if (stopped) stopped();
   } else if (method === 'session/prompt') {
     record('prompt');
     const text = params.prompt.map((block) => block.text || '').join('');
@@ -53,9 +65,19 @@ lines.on('line', (line) => {
     } else if (text === 'quota') {
       // Never answered: such an agent goes on retrying.
       chunk('Error: 429 status code (no body)');
+    } else if (text === 'background') {
+      send({ id, result: { stopReason: 'end_turn' } });
+      setTimeout(() => chunk('still working'), 100);
+    } else if (text === 'stopped') {
+      stopped = () => {
+        chunk('Info: Operation cancelled by user');
+        send({ id, result: { stopReason: 'end_turn' } });
+      };
+      chunk('working');
     } else {
       chunk('done');
-      send({ id, result: { stopReason: 'end_turn' } });
+      const stopReason = text === 'long' ? 'max_tokens' : 'end_turn';
+      send({ id, result: { stopReason } });
     }
   }
 });
@@ -186,6 +208,82 @@ fn a_model_the_agent_never_takes_fails_the_turn_without_a_prompt() {
         agent.errors(),
         ["The agent did not confirm the requested model selection"]
     );
+}
+
+#[test]
+fn a_cut_short_or_failed_turn_leaves_the_thread_in_error() {
+    let agent = Agent::open("acp-registry", |config| config);
+    assert_eq!(agent.turn(1, "go", None), "completed");
+    assert_eq!(agent.sink.count("status.error"), 0);
+    assert_eq!(agent.turn(2, "long", None), "completed");
+    assert_eq!(agent.sink.count("status.error"), 1);
+    assert_eq!(agent.turn(3, "payment", None), "failed");
+    assert_eq!(agent.sink.count("status.error"), 2);
+}
+
+#[test]
+fn a_stop_the_agent_answers_in_words_is_a_cancel() {
+    let agent = Agent::open("acp-registry", |config| config);
+    agent
+        .session
+        .start_turn("turn-1", "stopped", None)
+        .expect("enqueue");
+    agent.sink.wait("the reply", "content.delta", 1);
+    agent.session.interrupt(Some("turn-1")).expect("stop");
+    let ended = agent.sink.wait("turn end", "turn.completed", 1);
+    assert_eq!(ended["state"], "cancelled");
+}
+
+#[test]
+fn stopping_work_factory_started_itself_ends_its_process() {
+    let agent = Agent::open("factory", |config| config);
+    assert_eq!(agent.turn(1, "background", None), "completed");
+    let started = agent.sink.wait("its own turn", "turn.started", 2);
+    agent
+        .session
+        .interrupt(started["turnId"].as_str())
+        .expect("stop");
+    let ended = agent.sink.wait("turn end", "turn.completed", 2);
+    assert_eq!(ended["state"], "cancelled");
+    // The next turn resumes the conversation in a new process.
+    assert_eq!(agent.turn(3, "go", None), "completed");
+    assert_eq!(agent.requests()[1..], ["cancel", "load", "prompt"]);
+    assert_eq!(agent.sink.count("session.exited"), 0);
+}
+
+#[test]
+fn a_refused_model_leaves_the_turn_to_run_with_the_rest() {
+    let agent = Agent::open("acp-registry", |mut config| {
+        config.model = Some("model-b".to_owned());
+        config.reasoning_effort = Some("high".to_owned());
+        config.with_env("REFUSES", "model")
+    });
+    assert_eq!(agent.turn(1, "go", None), "completed");
+    assert_eq!(agent.requests(), ["model=model-b", "effort=high", "prompt"]);
+    assert_eq!(agent.errors(), Vec::<String>::new());
+    // The next turn asks for the model again.
+    assert_eq!(agent.turn(2, "go", None), "completed");
+    assert_eq!(agent.requests()[3], "model=model-b");
+}
+
+#[test]
+fn a_refused_mode_runs_the_turn_only_in_a_stricter_one() {
+    let refusing = |modes: &str| {
+        let modes = modes.to_owned();
+        Agent::open("acp-registry", move |config| {
+            config.with_env("MODES", &modes).with_env("REFUSES", "mode")
+        })
+    };
+    let kept_stricter = refusing("default,yolo");
+    let never = json!({"approvalPolicy": "never"});
+    assert_eq!(kept_stricter.turn(1, "go", Some(&never)), "completed");
+    assert_eq!(kept_stricter.requests(), ["mode=yolo", "prompt"]);
+
+    let kept_looser = refusing("yolo,default");
+    let ask = json!({"approvalPolicy": "default"});
+    assert_eq!(kept_looser.turn(1, "go", Some(&ask)), "failed");
+    assert_eq!(kept_looser.requests(), ["mode=default"]);
+    assert!(kept_looser.errors()[0].starts_with("The agent did not switch to default mode"));
 }
 
 #[test]
@@ -350,6 +448,71 @@ fn a_plan_stays_one_card_across_text_and_calls() {
         .filter(|event| event["type"] == "item.started" && event["itemType"] == "plan")
         .count();
     assert_eq!(cards, 1);
+}
+
+#[test]
+fn no_plan_step_is_left_running_after_its_turn() {
+    let mut feed = Feed::new();
+    let plan = started(&feed.update(json!({"sessionUpdate":"plan", "entries":[
+        {"content":"Read", "status":"completed"},
+        {"content":"Write", "status":"in_progress"}]})));
+    feed.end_turn();
+    let closed = feed
+        .sink
+        .events()
+        .into_iter()
+        .find(|event| event["type"] == "item.completed" && event["itemId"] == plan["itemId"])
+        .expect("the plan card closes");
+    assert_eq!(
+        closed["payload"]["steps"],
+        json!([{"step":"Read", "status":"completed"}, {"step":"Write", "status":"pending"}])
+    );
+}
+
+#[test]
+fn a_plan_can_be_replaced_by_markdown_and_removed() {
+    let mut feed = Feed::new();
+    let plan = started(&feed.update(json!({"sessionUpdate":"plan_update", "plan":{
+        "type":"items", "entries":[{"content":"Read", "status":"pending"}]}})));
+    assert_eq!(plan["payload"]["steps"][0]["step"], "Read");
+    let events = feed.update(json!({"sessionUpdate":"plan_update", "plan":{
+        "type":"markdown", "content":"# Plan\n- [x] Read\n2. [~] Write   it\n* Test"}}));
+    assert_eq!(
+        events.last().expect("update")["payload"]["steps"],
+        json!([
+            {"step":"Read", "status":"completed"},
+            {"step":"Write it", "status":"in_progress"},
+            {"step":"Test", "status":"pending"},
+        ])
+    );
+    let removed = feed.update(json!({"sessionUpdate":"plan_removed", "planId":"p"}));
+    assert!(
+        removed
+            .iter()
+            .any(|event| event["type"] == "item.completed" && event["itemId"] == plan["itemId"]),
+        "{removed:?}"
+    );
+}
+
+#[test]
+fn images_and_links_in_a_reply_stay_on_its_message() {
+    let mut feed = Feed::new();
+    let message = started(&feed.say("Here."));
+    let mut chunk = |content: Value| {
+        feed.update(json!({"sessionUpdate":"agent_message_chunk", "content":content}))
+    };
+    chunk(json!({"type":"image", "data":"aGk=", "mimeType":"image/png"}));
+    let events =
+        chunk(json!({"type":"resource_link", "uri":"file:///work/notes.txt", "name":"notes.txt"}));
+    let update = events.last().expect("update");
+    assert_eq!(update["itemId"], message["itemId"]);
+    assert_eq!(
+        update["payload"]["content"],
+        json!([
+            {"kind":"image", "mimeType":"image/png", "dataUrl":"data:image/png;base64,aGk="},
+            {"kind":"file", "path":"/work/notes.txt", "name":"notes.txt"},
+        ])
+    );
 }
 
 #[test]

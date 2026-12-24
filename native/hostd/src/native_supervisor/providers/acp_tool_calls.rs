@@ -908,14 +908,56 @@ fn changes(
     payload
 }
 
+/// A result that arrives after its call ended completes the same row.
+fn update_ended_row(
+    call: &Call,
+    said: &str,
+    output: Option<String>,
+    mut row: EndedRow,
+    tool_call_id: &str,
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+) {
+    let has_result =
+        !call.raw_output.is_null() || call.content.as_array().is_some_and(|list| !list.is_empty());
+    let status = match said {
+        "running" if !has_result && row.payload.get("status") == Some(&json!("error")) => "error",
+        "running" => "success",
+        said => said,
+    };
+    let mut delta = changes(row.item_type, call, status, output, &row.payload);
+    row.payload.extend(delta.clone());
+    if let Some(name) = row.payload.get("name") {
+        delta.insert("name".to_owned(), name.clone());
+    }
+    sink.on_runtime_event(json!({
+        "type": "item.updated",
+        "threadId": mapper.thread_id,
+        "itemId": row.item_id,
+        "payload": delta,
+    }));
+    mapper.remember_ended(tool_call_id, row);
+}
+
 /// Map one `tool_call` or `tool_call_update` to its transcript item.
 pub(super) fn map_tool_call(
     update: &Value,
     tool_call_id: &str,
+    is_update: bool,
     mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
     terminals: &AcpTerminalRegistry,
 ) {
+    // A call that ended takes a late result on its row, or nothing at all.
+    let ended = if mapper.reports_ended_call(tool_call_id, is_update) {
+        let Some(row) = mapper.acp_ended.take_row(tool_call_id) else {
+            return;
+        };
+        Some(row)
+    } else {
+        mapper.acp_ended.forget(tool_call_id);
+        None
+    };
     let mut call = Call::read(update);
     let status = match update["status"].as_str() {
         Some("completed" | "success") => "success",
@@ -930,7 +972,10 @@ pub(super) fn map_tool_call(
     call.images = images(
         &call,
         status,
-        mapper.acp_tools.get(tool_call_id).map(|(_, item)| item),
+        ended
+            .as_ref()
+            .map(|row| &row.payload)
+            .or_else(|| mapper.acp_tools.get(tool_call_id).map(|(_, item)| item)),
         |source| acp_local_images::data_url(&workspace, source),
     );
     let terminal = call
@@ -958,6 +1003,11 @@ pub(super) fn map_tool_call(
         |id| terminals.terminal_text(id),
     )
     .or_else(|| content_text(&call));
+
+    if let Some(row) = ended {
+        update_ended_row(&call, status, output, row, tool_call_id, mapper, sink);
+        return;
+    }
 
     let aside = update["_meta"][acp_meta_tools::ASIDE_META] == true
         && mapper.open_tools.contains_key(tool_call_id);
@@ -1044,6 +1094,14 @@ pub(super) fn map_tool_call(
     if done {
         mapper.open_tools.remove(tool_call_id);
         mapper.acp_tool_terminals.remove(tool_call_id);
+        mapper.remember_ended(
+            tool_call_id,
+            EndedRow {
+                item_id,
+                item_type,
+                payload: item,
+            },
+        );
     } else {
         mapper
             .open_tools

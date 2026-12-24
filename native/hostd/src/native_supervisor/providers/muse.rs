@@ -1,12 +1,13 @@
 //! Muse sessions.
 
-use super::muse_commands::{MuseCommandContext, muse_command};
+use super::muse_commands::{MuseCommandContext, MusePrompt, MuseSession, muse_command};
 use super::muse_items::MuseItems;
 use super::muse_requests::MuseRequests;
-use super::muse_subagent_log::LogDiscovery;
+use super::muse_subagent_log::{LogDiscovery, ToolImages};
 use super::muse_subagent_monitor::{ChildReader, OpenViewHost};
 use super::muse_subagents::{Limits, MuseSubagents};
 use super::*;
+use poracode_supervisor::muse_client::record_sent_command;
 
 // ---------------------------------------------------------------------------
 // MuseMsp lane
@@ -27,6 +28,36 @@ pub(super) fn muse_turn_state(status: &MuseTurnStatus) -> &'static str {
         MuseTurnStatus::Cancelled => "cancelled",
         MuseTurnStatus::Failed | MuseTurnStatus::Unknown(_) => "failed",
     }
+}
+
+/// Shows why a turn failed.
+pub(super) fn report_failed_turn(
+    turn: &poracode_supervisor::muse_client::MuseTurnCompletion,
+    mapper: &CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+) {
+    if muse_turn_state(&turn.status) == "failed"
+        && let Some(error) = &turn.error
+    {
+        mapper.emit_error(sink, &error.message);
+    }
+}
+
+/// The approval policy that a mode set outside this session stands for.
+fn muse_policy_for_mode(mode: &str, current: Option<&str>) -> Option<String> {
+    // Read-only is a permission profile, which no mode change lifts.
+    if current == Some(READ_ONLY) {
+        return None;
+    }
+    let policy = match mode {
+        "promptUnmatched" => "untrusted",
+        "onRequest" | "denyUnmatched" => "on-request",
+        "allowAll" => current
+            .filter(|policy| matches!(*policy, "yolo" | "bypassPermissions"))
+            .unwrap_or("never"),
+        _ => return None,
+    };
+    Some(policy.to_owned())
 }
 
 pub(super) fn muse_goal_request(
@@ -256,19 +287,25 @@ pub(super) fn open_muse_session(
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
-    let process = open_muse_process(execd, config, Arc::clone(&sink))?;
+    let typed = MusePrompt::default();
+    let process = open_muse_process(execd, config, Arc::clone(&sink), Arc::clone(&typed))?;
     let execd = Arc::clone(execd);
-    Ok(Arc::new(relaunch::Relaunching::new(
+    let relaunched = Arc::clone(&typed);
+    let process = relaunch::Relaunching::new(
         process,
         config.clone(),
-        Box::new(move |config| open_muse_process(&execd, config, Arc::clone(&sink))),
-    )))
+        Box::new(move |config| {
+            open_muse_process(&execd, config, Arc::clone(&sink), Arc::clone(&relaunched))
+        }),
+    );
+    Ok(Arc::new(MuseSession { process, typed }))
 }
 
 fn open_muse_process(
     execd: &Arc<ExecdClient>,
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
+    typed: MusePrompt,
 ) -> Result<relaunch::Launched, String> {
     let command = config
         .command_override
@@ -376,17 +413,24 @@ fn open_muse_process(
     let muse_session_id = session.session_id.clone();
     sink.on_session_ref(&muse_session_id);
     let muse_oob_waiters = client.oob_waiters();
+    let sent_commands = client.sent_commands();
     let active_muse_turn_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     let broker = PendingRequestBroker::new(&config.thread_id, Arc::clone(&sink));
     let children = MuseSubagents::new(
         &config.thread_id,
         Arc::clone(&sink),
-        muse_session_log(config, session.path.as_deref()),
+        LogDiscovery::new(muse_log_path(config, session.path.as_deref())),
         Limits::default(),
     );
+    let images = ToolImages::start(
+        muse_log_path(config, session.path.as_deref()),
+        &muse_session_id,
+        &config.thread_id,
+        Arc::clone(&sink),
+    );
     let mut view = MuseView {
-        items: MuseItems::default(),
+        items: MuseItems::new(Arc::clone(&sent_commands), images),
         requests: MuseRequests::new(
             Arc::clone(&broker),
             writer_for_handle.clone(),
@@ -456,7 +500,6 @@ fn open_muse_process(
     let worker_exited = Arc::clone(&exited_emitted);
     let worker_cancel = Arc::clone(&cancel_requested);
     let worker_muse_turn = Arc::clone(&active_muse_turn_id);
-    let worker_policy = config.approval_mode.clone();
     let withdrawn = Arc::new(AtomicBool::new(false));
     let worker_withdrawn = Arc::clone(&withdrawn);
     let worker_writer = writer_for_handle.clone();
@@ -477,7 +520,6 @@ fn open_muse_process(
         .name(format!("provider-muse-{}", config.thread_id))
         .spawn(move || {
             let mut completed_turns = VecDeque::new();
-            let mut policy = worker_policy;
             // A contributor process takes no turn once consent is off.
             let revoked = || mode.is_contributor() && !worker_consent();
             let mut withdraw = false;
@@ -510,14 +552,15 @@ fn open_muse_process(
                                         .set_model(&worker_sid, model)
                                         .map_err(|err| err.to_string())
                                 })
-                                .and_then(|()| muse_approval_change(policy.as_deref(), next))
+                                .and_then(|()| {
+                                    muse_approval_change(view.requests.policy().as_deref(), next)
+                                })
                                 .and_then(|mode| {
                                     let Some(mode) = mode else { return Ok(()) };
                                     client
                                         .set_approval_mode(&worker_sid, mode)
                                         .map_err(|err| err.to_string())?;
-                                    policy = next.map(str::to_owned);
-                                    view.requests.set_policy(policy.clone());
+                                    view.requests.set_policy(next.map(str::to_owned));
                                     Ok(())
                                 });
                             if let Err(err) = applied {
@@ -573,9 +616,13 @@ fn open_muse_process(
                                 map_muse_event(event, &mut mapper, worker_sink.as_ref(), &mut view);
                             };
                             let turn_effort = lock_unpoisoned(&worker_effort).clone();
+                            let display = lock_unpoisoned(&typed)
+                                .take_if(|(id, _)| *id == turn_id)
+                                .map(|(_, text)| text);
                             match client.send_prompt_with_effort(
                                 &worker_sid,
                                 &prompt,
+                                display.as_deref().unwrap_or(&prompt),
                                 turn_effort.as_deref(),
                                 &mut on_event,
                             ) {
@@ -587,9 +634,11 @@ fn open_muse_process(
                                         );
                                     }
                                     *lock_unpoisoned(&worker_muse_turn) = None;
-                                    if let Some(err) = &completion.error {
-                                        mapper.emit_error(worker_sink.as_ref(), &err.message);
-                                    }
+                                    report_failed_turn(
+                                        &completion,
+                                        &mapper,
+                                        worker_sink.as_ref(),
+                                    );
                                     let state = muse_turn_state(&completion.status);
                                     mapper.emit_turn_completed(
                                         worker_sink.as_ref(),
@@ -615,6 +664,11 @@ fn open_muse_process(
                                                     &comp.turn_id,
                                                 );
                                             }
+                                            report_failed_turn(
+                                                &comp,
+                                                &mapper,
+                                                worker_sink.as_ref(),
+                                            );
                                             settled = muse_turn_state(&comp.status);
                                             break;
                                         }
@@ -662,6 +716,7 @@ fn open_muse_process(
                                 started = Some(turn_id.clone());
                             }
                             MuseEvent::TurnCompleted(turn) => {
+                                report_failed_turn(turn, &mapper, worker_sink.as_ref());
                                 let status = muse_turn_state(&turn.status);
                                 mapper.emit_turn_completed(
                                     worker_sink.as_ref(),
@@ -705,6 +760,7 @@ fn open_muse_process(
                                     Ok(Some(MuseEvent::TurnCompleted(turn)))
                                         if turn.turn_id == turn_id =>
                                     {
+                                        report_failed_turn(&turn, &mapper, worker_sink.as_ref());
                                         let status = muse_turn_state(&turn.status);
                                         mapper.emit_turn_completed(
                                             worker_sink.as_ref(),
@@ -792,11 +848,15 @@ fn open_muse_process(
     let goal_writer = writer_for_handle.clone();
     let goal_session_id = muse_session_id.clone();
     let goal_waiters = Arc::clone(&muse_oob_waiters);
+    let goal_commands = Arc::clone(&sent_commands);
     let goal_fn: GoalSessionFn = Box::new(move |action, objective| {
         if mode.is_contributor() && !consent() {
             return Err(CONSENT_REVOKED.to_owned());
         }
         let (method, params) = muse_goal_request(&goal_session_id, action, objective)?;
+        if let Some(command) = params["commandId"].as_str() {
+            record_sent_command(&goal_commands, command);
+        }
         goal_tracking.store(true, Ordering::Release);
         let request_id = format!("poracode-goal-{}", Uuid::new_v4());
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -828,8 +888,10 @@ fn open_muse_process(
             .clone()
             .ok_or_else(|| "Muse has no active turn to steer".to_owned())?;
         let steer_id = format!("poracode-steer-{}", Uuid::new_v4());
+        let command_id = poracode_supervisor::muse_client::mint_command_id();
+        record_sent_command(&sent_commands, &command_id);
         let mut params = json!({
-            "commandId": poracode_supervisor::muse_client::mint_command_id(),
+            "commandId": command_id,
             "sessionId": sid,
             "expectedTurnId": expected_turn_id,
             "input": [{ "type": "text", "text": prompt }],
@@ -1061,12 +1123,12 @@ pub(super) struct MuseView {
 }
 
 /// The parent session's log, as a path this host can open.
-fn muse_session_log(config: &ProviderSessionConfig, path: Option<&str>) -> LogDiscovery {
-    let path = path.and_then(|path| match &config.wsl {
+fn muse_log_path(config: &ProviderSessionConfig, path: Option<&str>) -> Option<std::path::PathBuf> {
+    path.and_then(|path| match &config.wsl {
         Some(target) => target.host_path(path).ok(),
         None => Some(path.to_owned()),
-    });
-    LogDiscovery::new(path.map(std::path::PathBuf::from))
+    })
+    .map(std::path::PathBuf::from)
 }
 
 /// Starts the read-only `muse serve` for child sessions the session's own host
@@ -1109,8 +1171,14 @@ pub(super) fn map_muse_event(
 ) {
     match event {
         MuseEvent::ContentDelta(delta) => match delta.stream {
-            MuseDeltaStream::AssistantText => mapper.emit_text_delta(sink, &delta.delta),
-            MuseDeltaStream::ReasoningText => mapper.emit_reasoning_delta(sink, &delta.delta),
+            MuseDeltaStream::AssistantText => {
+                view.items
+                    .say(&delta.item_id, false, &delta.delta, mapper, sink);
+            }
+            MuseDeltaStream::ReasoningText => {
+                view.items
+                    .say(&delta.item_id, true, &delta.delta, mapper, sink);
+            }
             MuseDeltaStream::CommandOutput => {
                 view.items
                     .output(&delta.item_id, &delta.delta, mapper, sink);
@@ -1121,14 +1189,6 @@ pub(super) fn map_muse_event(
                 .tool_call(call, mapper, sink, Some(&view.subagents));
         }
         MuseEvent::Item(item) => {
-            if item.kind == "agentMessage"
-                && item.status.as_deref() == Some("completed")
-                && let Some(text) = &item.text
-                && mapper.open_assistant_item_id.is_none()
-                && !text.is_empty()
-            {
-                mapper.emit_text_delta(sink, text);
-            }
             view.items.item(item, mapper, sink, Some(&view.subagents));
         }
         MuseEvent::Notification { method, params } if method == "session/contextUsage" => {
@@ -1152,6 +1212,32 @@ pub(super) fn map_muse_event(
         }
         MuseEvent::Notification { method, params } if method == "session/todoListChanged" => {
             view.items.todos(params, mapper, sink);
+        }
+        // Muse or another client changed them; the composer follows.
+        MuseEvent::Notification { method, params }
+            if method == "session/modelChanged" && view.requests.is_session(params) =>
+        {
+            if let Some(model) = params["modelId"].as_str().filter(|id| !id.is_empty()) {
+                sink.update_config(&mut |config| {
+                    config.insert("model".to_owned(), json!(model));
+                });
+            }
+        }
+        MuseEvent::Notification { method, params }
+            if method == "session/approvalModeChanged" && view.requests.is_session(params) =>
+        {
+            // The echo of this host's own switch says nothing new.
+            if !params["commandId"]
+                .as_str()
+                .is_some_and(|command| view.items.sent_command(command))
+                && let Some(mode) = params["mode"].as_str()
+                && let Some(policy) = muse_policy_for_mode(mode, view.requests.policy().as_deref())
+            {
+                sink.update_config(&mut |config| {
+                    config.insert("approvalPolicy".to_owned(), json!(policy));
+                });
+                view.requests.set_policy(Some(policy));
+            }
         }
         MuseEvent::Notification { method, params } => view.requests.observe(method, params),
         MuseEvent::Request(request) => view.requests.open(&request.method, &request.params),

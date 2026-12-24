@@ -103,6 +103,44 @@ pub(super) fn has_native(posture: &Posture<'_>, available: &[String]) -> bool {
     offered(available, &[policy]).is_some() || offered(available, aliases).is_some()
 }
 
+/// How much a mode lets the agent do unasked, where its name says.
+fn freedom(mode: &str) -> Option<u8> {
+    Some(match key(mode).as_str() {
+        "plan" | "architect" | "read-only" | "readonly" | "ask" => 0,
+        "default" | "agent" | "normal" | "manual" => 1,
+        "autoedit" | "acceptedits" | "auto-edit" | "auto_edit" | "auto-accept" | "accept-edits" => {
+            2
+        }
+        "yolo" | "bypass" | "bypasspermissions" | "full-access" | "autopilot" | "dontask"
+        | "never" => 3,
+        _ => return None,
+    })
+}
+
+/// Whether a session left in `current` can do no more than the user picked.
+/// A mode whose name does not tell is taken to allow more.
+fn allows_no_more(posture: &Posture<'_>, current: Option<&str>, target: &str) -> bool {
+    if posture.plan {
+        return false;
+    }
+    if posture.is_full_bypass() {
+        return true;
+    }
+    // "auto" is full access to some agents and less to others: it is only
+    // trusted as the mode asked for, never as the one the session is left in.
+    let wanted = freedom(target).or_else(|| (key(target) == "auto").then_some(2));
+    let wanted = wanted.unwrap_or(0);
+    wanted == 3 || current.and_then(freedom).is_some_and(|kept| kept <= wanted)
+}
+
+/// A mode switch that did not happen.
+pub(super) struct Refused {
+    pub(super) message: String,
+    /// The agent answered no, and the mode it kept allows no more than the one
+    /// asked for.
+    pub(super) harmless: bool,
+}
+
 /// The mode selector among the session's config options.
 fn mode_option(options: Option<&Value>) -> Option<&Value> {
     options?.as_array()?.iter().find(|option| {
@@ -172,7 +210,7 @@ impl SessionModes {
         session_id: &str,
         client: &mut AcpBackend<R, W>,
         handler: &mut dyn AcpClientHandler,
-    ) -> Result<(), String> {
+    ) -> Result<(), Refused> {
         let Some(target) = (profile.resolve)(posture, &self.available(options.as_ref())) else {
             return Ok(());
         };
@@ -186,7 +224,11 @@ impl SessionModes {
         let config_id = mode_option(options.as_ref()).and_then(|o| o["id"].as_str());
         let refreshed = client
             .set_mode(session_id, config_id, &target, handler)
-            .map_err(|error| format!("The agent did not switch to {target} mode: {error}"))?;
+            .map_err(|error| Refused {
+                message: format!("The agent did not switch to {target} mode: {error}"),
+                harmless: matches!(error, AcpClientError::Rpc { .. })
+                    && allows_no_more(posture, self.current.as_deref(), &target),
+            })?;
         if let Some(refreshed) = refreshed {
             *options = Some(refreshed);
         }
@@ -285,6 +327,32 @@ mod tests {
         assert!(!approves(
             json!({"approvalPolicy":"never","mode":"plan"}),
             &[]
+        ));
+    }
+
+    #[test]
+    fn a_refused_mode_is_harmless_only_when_the_kept_one_allows_no_more() {
+        let harmless = |config, current: &str, target: &str| {
+            allows_no_more(&turn(config), Some(current), target)
+        };
+        let ask = json!({"approvalPolicy":"default"});
+        let bypass = json!({"approvalPolicy":"never"});
+        assert!(harmless(bypass.clone(), "default", "yolo"));
+        assert!(harmless(ask.clone(), "plan", "default"));
+        assert!(harmless(
+            json!({"approvalPolicy":"auto_edit"}),
+            "default",
+            "autoEdit"
+        ));
+        assert!(!harmless(ask.clone(), "yolo", "default"));
+        assert!(!harmless(ask.clone(), "autoEdit", "default"));
+        assert!(!harmless(ask.clone(), "auto", "default"));
+        assert!(!harmless(ask, "custom", "default"));
+        assert!(!harmless(json!({"mode":"plan"}), "default", "plan"));
+        assert!(!harmless(
+            json!({"approvalPolicy":"never","mode":"plan"}),
+            "default",
+            "plan"
         ));
     }
 

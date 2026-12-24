@@ -198,12 +198,19 @@ impl ProviderEventSink for SessionProviderSink {
                         session.stopped_turn_id = None;
                         thread_state_event = Some(session.thread_state_event(false));
                     }
-                    if matches!(
-                        session.status,
-                        ThreadStatus::Working
-                            | ThreadStatus::NeedsApproval
-                            | ThreadStatus::NeedsReply
-                    ) {
+                    let settles_later = event["state"] == "completed"
+                        && session
+                            .structured_handle
+                            .as_ref()
+                            .is_some_and(|handle| handle.reports_settled_status());
+                    if !settles_later
+                        && matches!(
+                            session.status,
+                            ThreadStatus::Working
+                                | ThreadStatus::NeedsApproval
+                                | ThreadStatus::NeedsReply
+                        )
+                    {
                         session.status = ThreadStatus::Idle;
                         session.attention = ThreadAttention::None;
                         let _ = inner.sessions_registry.update_state(
@@ -238,6 +245,9 @@ impl ProviderEventSink for SessionProviderSink {
                     if let Some(id) = event["itemId"].as_str() {
                         session.open_items.remove(id);
                     }
+                }
+                "error" => {
+                    session.error_message = event["message"].as_str().map(str::to_owned);
                 }
                 "background_tasks.changed" => {
                     if let Some(tasks) = event.get("tasks").and_then(Value::as_array) {

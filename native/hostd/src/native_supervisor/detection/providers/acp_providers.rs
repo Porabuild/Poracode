@@ -316,6 +316,7 @@ pub fn probe_gemini(
         mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
+    let mut auth_logout_supported = None;
 
     if let Some(exe) = bin {
         let opts = AcpProbeOptions {
@@ -326,6 +327,7 @@ pub fn probe_gemini(
             ..AcpProbeOptions::default()
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            auth_logout_supported = acp.auth_logout_supported.then_some(true);
             let has_models = !acp.models.is_empty();
             if !acp.models.is_empty() {
                 caps.models = acp.models;
@@ -415,6 +417,7 @@ pub fn probe_gemini(
     ProviderStatusOverlay {
         label: Some("Gemini".to_owned()),
         auth_state: Some(auth_state),
+        auth_logout_supported,
         login_command: Some("gemini /auth".to_owned()),
         auth_methods: Some(vec![json!({
             "type": "terminal",
@@ -1561,6 +1564,17 @@ fn kimi_thought_level_choices(levels: &[String], model_id: &str) -> Vec<String> 
     levels.to_vec()
 }
 
+fn has_kimi_oauth_token(kimi_home: &Path) -> bool {
+    fs::read(kimi_home.join("credentials/kimi-code.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .is_some_and(|token| {
+            ["access_token", "accessToken"]
+                .iter()
+                .any(|key| token[key].as_str().is_some_and(|value| !value.is_empty()))
+        })
+}
+
 pub fn probe_kimi(
     bin: Option<&Path>,
     _version: Option<&str>,
@@ -1605,11 +1619,17 @@ pub fn probe_kimi(
             "preferDeclaredApprovalPolicy": true,
         })),
         auto_approval: Some(json!({ "approvalPolicy": "yolo" })),
+        utility_rank: Some(45),
         mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
+    let mut auth_logout_supported = None;
 
     if let Some(exe) = bin {
+        // A CLI without the ACP `logout` is signed out by removing this token.
+        if kimi_home.as_deref().is_some_and(has_kimi_oauth_token) {
+            auth_logout_supported = Some(true);
+        }
         let opts = AcpProbeOptions {
             args: &["acp"],
             env,
@@ -1617,6 +1637,9 @@ pub fn probe_kimi(
             ..AcpProbeOptions::default()
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            if acp.auth_logout_supported {
+                auth_logout_supported = Some(true);
+            }
             if !acp.models.is_empty() {
                 caps.models = acp.models;
             }
@@ -1712,6 +1735,7 @@ pub fn probe_kimi(
 
     ProviderStatusOverlay {
         auth_state,
+        auth_logout_supported,
         login_command: Some("kimi acp --login".to_owned()),
         prefer_terminal_login: Some(true),
         auth_methods: Some(vec![json!({
@@ -1796,6 +1820,7 @@ pub fn probe_factory(
         live_input_mode: Some("server".to_owned()),
         presentation_mode: Some("gui".to_owned()),
         presentation_modes: Some(vec!["gui".to_owned()]),
+        utility_rank: Some(100),
         mcp_scope: Some(json!({ "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
@@ -1972,6 +1997,7 @@ pub fn probe_deepseek(
         bypass_permissions: Some(json!({ "approvalPolicy": "bypassPermissions" })),
         auto_approval: Some(json!({ "approvalPolicy": "auto-review" })),
         reads_image_attachments_from_host: Some(false),
+        utility_rank: Some(49),
         live_input_mode: Some("server".to_owned()),
         presentation_mode: Some("gui".to_owned()),
         presentation_modes: Some(vec!["gui".to_owned()]),
@@ -2876,5 +2902,90 @@ mod tests {
             ),
             "authenticated"
         );
+    }
+
+    /// Probes read sign-in files from `home` alone, never from this account.
+    fn with_home<T>(home: &Path, probe: impl FnOnce() -> T) -> T {
+        let distro = probe_scope::ProbeDistro {
+            name: "Ubuntu".to_owned(),
+            env: BTreeMap::new(),
+            home: home.to_path_buf(),
+        };
+        probe_scope::run_in(Some(std::sync::Arc::new(distro)), probe)
+    }
+
+    #[test]
+    fn automatic_helper_ranks_do_not_depend_on_an_install() {
+        let dir = tempfile::tempdir().expect("dir");
+        with_home(dir.path(), || {
+            for (kind, rank) in [
+                ("kimi", 45),
+                ("devin", 48),
+                ("deepseek", 49),
+                ("commandcode", 60),
+                ("factory", 100),
+            ] {
+                let overlay =
+                    super::super::probe_provider_runtime(kind, None, None, None).expect("probe");
+                assert_eq!(overlay.capabilities.utility_rank, Some(rank), "{kind}");
+            }
+        });
+    }
+
+    #[test]
+    fn kimi_offers_sign_out_for_a_saved_oauth_token() {
+        let dir = tempfile::tempdir().expect("dir");
+        let credentials = dir.path().join(".kimi-code/credentials");
+        fs::create_dir_all(&credentials).expect("folder");
+        let token = credentials.join("kimi-code.json");
+        let missing = dir.path().join("kimi");
+        let offered = |bin| with_home(dir.path(), || probe_kimi(bin, None, None));
+
+        fs::write(&token, r#"{"refresh_token":"fixture"}"#).expect("token");
+        assert_eq!(offered(Some(missing.as_path())).auth_logout_supported, None);
+        fs::write(&token, r#"{"access_token":"fixture"}"#).expect("token");
+        assert_eq!(
+            offered(Some(missing.as_path())).auth_logout_supported,
+            Some(true)
+        );
+        assert_eq!(offered(None).auth_logout_supported, None);
+    }
+
+    #[test]
+    fn gemini_offers_sign_out_when_its_agent_advertises_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let replies = [
+            r#"{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"auth":{"logout":{}}}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#,
+        ];
+        #[cfg(windows)]
+        let script = {
+            let script = dir.path().join("gemini.cmd");
+            let body = format!(
+                "@echo off\r\nif not \"%1\"==\"--acp\" exit /b 1\r\nset /p request=\r\necho {}\r\n\
+                 set /p request=\r\necho {}\r\nset /p request=\r\n",
+                replies[0], replies[1]
+            );
+            fs::write(&script, body).expect("script");
+            script
+        };
+        #[cfg(unix)]
+        let script = {
+            let script = dir.path().join("gemini");
+            let body = format!(
+                "#!/bin/sh\n[ \"$1\" = --acp ] || exit 1\nread -r request\nprintf '%s\\n' '{}'\n\
+                 read -r request\nprintf '%s\\n' '{}'\nread -r request\n",
+                replies[0], replies[1]
+            );
+            crate::test_script::write_executable(&script, &body);
+            script
+        };
+        let home = dir.path().to_string_lossy().into_owned();
+        let env: BTreeMap<String, String> = ["GEMINI_CLI_HOME", "CLOUDSDK_CONFIG", "HOME"]
+            .map(|name| (name.to_owned(), home.clone()))
+            .into();
+
+        let overlay = probe_gemini(Some(&script), None, Some(&env));
+        assert_eq!(overlay.auth_logout_supported, Some(true));
     }
 }

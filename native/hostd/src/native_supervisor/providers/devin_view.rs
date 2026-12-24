@@ -10,6 +10,9 @@ pub(super) struct DevinView {
     pub(super) mapper: CanonicalTurnMapper,
     /// The turns the agent starts itself.
     pub(super) activity: acp_activity::SessionActivity,
+    /// The session's config options as the agent last reported or confirmed
+    /// them. A setting is only written when these show another value.
+    pub(super) options: Value,
     sink: Arc<dyn ProviderEventSink>,
     terminals: Arc<AcpTerminalRegistry>,
     gate: Arc<Mutex<AcpDispatch>>,
@@ -27,13 +30,14 @@ impl DevinView {
         cancelled: Arc<AtomicBool>,
     ) -> Self {
         let bindings = acp_config_sync::ConfigBindings {
-            fast: None,
-            model: None,
+            fast: acp_profiles::fast_binding("devin"),
+            model: Some(str::trim),
         };
         Self {
             shape: devin_acp_shape::Shape::default(),
             mapper,
             activity: acp_activity::SessionActivity::new(bindings, false, None),
+            options: Value::Null,
             sink,
             terminals,
             gate,
@@ -72,7 +76,56 @@ impl DevinView {
                 }
                 None
             }
+            DevinEvent::SessionUpdate { kind, raw }
+                if kind == "current_mode_update" || kind == "config_option_update" =>
+            {
+                self.follow_settings(kind, raw);
+                None
+            }
             _ => transcript_update(&mut self.shape, &self.session_id, event),
+        }
+    }
+
+    fn follow_settings(&mut self, kind: &str, raw: &Value) {
+        let mut options = Some(std::mem::take(&mut self.options));
+        self.activity.follow_settings(
+            kind,
+            raw,
+            &mut acp_modes::SessionModes::new(None, None),
+            &mut options,
+            self.sink.as_ref(),
+        );
+        self.options = options.unwrap_or_default();
+        if kind == "current_mode_update"
+            && let Some(mode) = raw["currentModeId"].as_str()
+        {
+            set_current(&mut self.options, is_mode, &json!(mode));
+        }
+    }
+
+    /// Adopt what the host's setting writes left, and show what the agent said
+    /// about settings meanwhile. `written` is `None` after a failed write.
+    pub(super) fn settle<R: Read, W: Write>(
+        &mut self,
+        client: &mut DevinClient<R, W>,
+        written: Option<Value>,
+    ) {
+        let held = client.take_held_settings(&self.session_id);
+        match written {
+            Some(options) if held.is_empty() => self.options = options,
+            // The response is newer than what was held, so it is what the
+            // thread has to end up showing.
+            Some(options) => {
+                self.options = Value::Null;
+                self.follow_settings("config_option_update", &json!({"configOptions": options}));
+            }
+            // Nothing cached can be trusted: the next turn writes every pick.
+            None => {
+                for event in &held {
+                    self.read(event);
+                }
+                set_current(&mut self.options, |_| true, &Value::Null);
+            }
         }
     }
 
@@ -82,6 +135,21 @@ impl DevinView {
         let detached = update.payload["toolCallId"]
             .as_str()
             .filter(|call| self.mapper.attach_call(call));
+        if let SessionUpdateKind::ToolCall { tool_call_id }
+        | SessionUpdateKind::ToolCallUpdate { tool_call_id } = &update.kind
+        {
+            let moved = self.activity.follow_plan_mode(
+                tool_call_id,
+                &update.payload,
+                &mut acp_modes::SessionModes::new(None, None),
+                None,
+                self.sink.as_ref(),
+            );
+            // The call does not say which mode the agent is in now.
+            if moved {
+                set_current(&mut self.options, is_mode, &Value::Null);
+            }
+        }
         map_acp_session_update(
             update,
             &mut self.mapper,
@@ -100,9 +168,11 @@ impl DevinView {
         };
         // A background sub-agent's work is not the lead agent at work.
         let aside = update.payload["_meta"][acp_meta_tools::PARENT_CALL_META].is_string()
-            || update.payload["toolCallId"]
-                .as_str()
-                .is_some_and(|call| self.mapper.acp_detached.contains_key(call));
+            || update.payload["toolCallId"].as_str().is_some_and(|call| {
+                let is_update = matches!(update.kind, SessionUpdateKind::ToolCallUpdate { .. });
+                self.mapper.acp_detached.contains_key(call)
+                    || self.mapper.reports_ended_call(call, is_update)
+            });
         if !aside {
             let chunk = matches!(
                 update.kind,
@@ -137,6 +207,10 @@ impl DevinView {
 
     pub(super) fn complete_turn(&mut self, turn_id: &str, state: &str) {
         self.activity.muted = matches!(state, "cancelled" | "interrupted");
+        if state == "failed" {
+            self.sink
+                .on_status_change(ThreadStatus::Error, ThreadAttention::Error);
+        }
         self.mapper
             .emit_turn_completed(self.sink.as_ref(), turn_id, state);
         let mapper = &self.mapper;
@@ -178,5 +252,19 @@ impl DevinView {
             self.mapper.attach_call(&call);
         }
         self.mapper.close_open_items(self.sink.as_ref(), true);
+    }
+}
+
+fn is_mode(option: &Value) -> bool {
+    option["category"] == "mode" || option["id"] == "mode"
+}
+
+fn set_current(options: &mut Value, which: impl Fn(&Value) -> bool, value: &Value) {
+    for option in options.as_array_mut().into_iter().flatten() {
+        if which(option)
+            && let Some(option) = option.as_object_mut()
+        {
+            option.insert("currentValue".to_owned(), value.clone());
+        }
     }
 }

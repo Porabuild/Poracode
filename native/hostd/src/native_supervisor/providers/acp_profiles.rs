@@ -18,10 +18,14 @@ use super::{AcpClientCapabilities, ContentBlock, SessionUpdateKind};
 
 /// Client services the agent may delegate to the host. Native filesystem
 /// errors must survive reads of the provider's own session files.
+///
+/// Gemini CLI turns a "Resource not found" answer into the text
+/// `[object Object]`, so it takes a file it is about to create for a broken one
+/// and falls back to the shell.
 pub(super) fn client_services(id: &str) -> AcpClientCapabilities {
     match id {
         "commandcode" => AcpClientCapabilities::default(),
-        "kimi" => AcpClientCapabilities {
+        "gemini" | "kimi" => AcpClientCapabilities {
             terminal: true,
             ..Default::default()
         },
@@ -401,6 +405,13 @@ pub(super) fn bypass_launch_args(provider_id: &str) -> &'static [&'static str] {
     }
 }
 
+/// Agents whose cancel reaches only a prompt in flight: stopping work they
+/// started themselves takes ending the process, and the next turn resumes the
+/// conversation in a new one.
+pub(super) fn stop_ends_process(provider_id: &str) -> bool {
+    provider_id == "factory"
+}
+
 /// The goal card changes a prompt asks for.
 pub(super) type GoalCommand =
     fn(&str, &mut super::canonical_mapper::CanonicalTurnMapper, &dyn super::ProviderEventSink);
@@ -598,8 +609,10 @@ mod tests {
             client_services("commandcode"),
             AcpClientCapabilities::default()
         );
-        let kimi = client_services("kimi");
-        assert!(!kimi.fs_read && !kimi.fs_write && kimi.terminal);
+        for id in ["gemini", "kimi"] {
+            let services = client_services(id);
+            assert!(!services.fs_read && !services.fs_write && services.terminal);
+        }
         assert_eq!(client_services("acp-generic"), AcpClientCapabilities::all());
     }
 

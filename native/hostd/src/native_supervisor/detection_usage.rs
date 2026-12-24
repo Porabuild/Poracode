@@ -3545,12 +3545,36 @@ fn run_native_discovery_sweep(
                         passive_startup,
                     );
                 }
+                if let Some(in_distro) = in_distro.as_ref()
+                    && let Some(sidecar) = sidecar_config
+                    && !disabled_agents.contains(agent.kind())
+                {
+                    let _permit =
+                        probe_slots.acquire(discovery_cancelled, discovery_epoch, epoch)?;
+                    wsl_detection::probe_sdk(agent, &mut row, in_distro, |kind, row, profile| {
+                        super::providers::probe_sdk_variant(
+                            kind,
+                            row,
+                            sidecar,
+                            base_dir,
+                            &shared_settings,
+                            profile,
+                        );
+                    });
+                }
                 if let Some(spec) = agent.spec {
                     apply_agent_settings(spec.kind, &mut row, &shared_settings);
                 }
                 let publication_guard = accepted_statuses.lock().unwrap_or_else(|p| p.into_inner());
                 if is_sweep_aborted(discovery_cancelled, discovery_epoch, epoch) {
                     return None;
+                }
+                if passive_startup && let Some(spec) = agent.spec {
+                    super::providers::restore_sdk_variant(
+                        spec.kind,
+                        &mut row,
+                        &publication_guard.1,
+                    );
                 }
                 if passive_startup && row["kind"].as_str().is_some_and(reuses_startup_inventory) {
                     let previous: Vec<Value> = publication_guard
@@ -3783,6 +3807,10 @@ fn reuse_gemini_startup_inventory(status: &mut Value, previous: &[Value]) {
         && matches!(cached["authState"].as_str(), Some("missing" | "unknown"))
     {
         status["authState"] = json!("unknown");
+    }
+    // Only the account session this startup skips reports it.
+    if cached["authLogoutSupported"] == true {
+        status["authLogoutSupported"] = json!(true);
     }
     let Some(caps) = status["capabilities"].as_object_mut() else {
         return;

@@ -95,6 +95,16 @@ impl SidecarSessionSink for SidecarBridgeSink {
         // A cancelled or broken turn ends without the provider completing it.
         if lock_unpoisoned(&self.completed_turn).as_deref() != Some(turn_id) {
             lock_unpoisoned(&self.mapper).emit_turn_result(self.sink.as_ref(), turn_id, state);
+            // The provider reports no status for a turn it never completed.
+            match state {
+                "completed" => self
+                    .sink
+                    .on_status_change(ThreadStatus::Idle, ThreadAttention::None),
+                "failed" => self
+                    .sink
+                    .on_status_change(ThreadStatus::Error, ThreadAttention::Error),
+                _ => {}
+            }
         }
         // Draining a queued prompt synchronously re-enters this mapper.
         self.sink.on_turn_completed(turn_id, Some(state));
@@ -123,7 +133,8 @@ impl SidecarSessionSink for SidecarBridgeSink {
         if fatal {
             lock_unpoisoned(&self.open_items).fail(&self.thread_id, self.sink.as_ref());
         }
-        let msg = if code.is_empty() {
+        // These carry the provider's own words, which clients can translate.
+        let msg = if matches!(code, "" | "turn_failed" | "session_start_failed") {
             message.to_owned()
         } else {
             format!("{code}: {message}")
@@ -258,6 +269,10 @@ impl ProviderSessionHandle for SidecarProviderSessionHandle {
     }
 
     fn supports_native_steer(&self) -> bool {
+        true
+    }
+
+    fn reports_settled_status(&self) -> bool {
         true
     }
 

@@ -281,3 +281,12 @@ fn a_missing_project_skill_falls_back_to_the_users_copy() {
         assert_eq!(workspace.global_skill(other), None, "{other}");
     }
 }
+
+#[test]
+fn a_file_that_is_not_utf8_is_still_read() {
+    let mut workspace = workspace();
+    let file = workspace.project.join("latin.txt");
+    std::fs::write(&file, b"caf\xe9\n").expect("file");
+    let read = workspace.read(&file.to_string_lossy()).expect("read");
+    assert_eq!(read["content"], "caf\u{fffd}\n");
+}

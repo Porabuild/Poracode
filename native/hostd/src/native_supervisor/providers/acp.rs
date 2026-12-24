@@ -132,7 +132,11 @@ impl AcpClientHandler for HostAcpHandler {
             .ok_or_else(|| RpcError::new(-32602, "fs/read_text_file requires path"))?;
         let workspace = self.workspace();
         let file = workspace.authorize(path_str, AcpAccess::Read)?;
-        let text = match std::fs::read_to_string(&file.host) {
+        // Bytes that are not UTF-8 become replacement characters.
+        let read = |path: &std::path::Path| {
+            std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let text = match read(file.host.as_ref()) {
             Ok(text) => text,
             Err(error) => {
                 let missing = fs_error(path_str, &error);
@@ -143,7 +147,7 @@ impl AcpClientHandler for HostAcpHandler {
                     return Err(missing);
                 };
                 let skill = workspace.authorize(&skill, AcpAccess::Read)?;
-                std::fs::read_to_string(skill.host).map_err(|_| missing)?
+                read(skill.host.as_ref()).map_err(|_| missing)?
             }
         };
         let line_start = params
@@ -288,9 +292,14 @@ pub(super) fn map_acp_session_update(
     }
     match &update.kind {
         SessionUpdateKind::AgentMessageChunk(block) => {
-            if let ContentBlock::Text { text } = block {
-                keeping_plan(mapper, |mapper| mapper.emit_text_delta(sink, text));
-            }
+            keeping_plan(mapper, |mapper| match block {
+                ContentBlock::Text { text } => mapper.emit_text_delta(sink, text),
+                other => {
+                    if let Some(block) = acp_content::reply_attachment(other) {
+                        mapper.emit_reply_block(sink, block);
+                    }
+                }
+            });
         }
         SessionUpdateKind::AgentThoughtChunk(block) => {
             if let ContentBlock::Text { text } = block {
@@ -313,7 +322,14 @@ pub(super) fn map_acp_session_update(
             if update.payload["_meta"][acp_meta_tools::BACKGROUND_META] == true {
                 mapper.acp_background.insert(tool_call_id.clone());
             }
-            acp_tool_calls::map_tool_call(&update.payload, tool_call_id, mapper, sink, terminals);
+            acp_tool_calls::map_tool_call(
+                &update.payload,
+                tool_call_id,
+                matches!(update.kind, SessionUpdateKind::ToolCallUpdate { .. }),
+                mapper,
+                sink,
+                terminals,
+            );
         }
         SessionUpdateKind::Other(kind) => {
             if kind == "usage_update"
@@ -326,18 +342,27 @@ pub(super) fn map_acp_session_update(
                     .as_array()
                     .or_else(|| update.payload["content"]["entries"].as_array())
             {
-                let steps = entries
-                    .iter()
-                    .map(|entry| {
-                        let status = match entry["status"].as_str() {
-                            Some("completed") => "completed",
-                            Some("in_progress") => "in_progress",
-                            _ => "pending",
-                        };
-                        json!({"step": entry["content"].as_str().unwrap_or_default(), "status": status})
-                    })
-                    .collect();
-                mapper.emit_plan_steps(sink, steps);
+                mapper.emit_plan_steps(sink, acp_meta_tools::listed_steps(entries));
+            }
+            if kind == "plan_update" {
+                let plan = &update.payload["plan"];
+                match plan["type"].as_str() {
+                    Some("items") => {
+                        let entries = plan["entries"].as_array().map_or(&[][..], Vec::as_slice);
+                        mapper.emit_plan_steps(sink, acp_meta_tools::listed_steps(entries));
+                    }
+                    Some("markdown") => {
+                        let text = plan["content"].as_str().unwrap_or_default();
+                        let steps = acp_meta_tools::markdown_steps(text);
+                        if !steps.is_empty() {
+                            mapper.emit_plan_steps(sink, steps);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if kind == "plan_removed" {
+                mapper.close_plan(sink);
             }
         }
     }
@@ -401,10 +426,42 @@ fn update_shown_call(
     if update["_meta"][acp_meta_tools::BACKGROUND_META] == true {
         mapper.acp_background.insert(call_id.to_owned());
     }
-    acp_tool_calls::map_tool_call(update, call_id, mapper, sink, terminals);
+    acp_tool_calls::map_tool_call(update, call_id, true, mapper, sink, terminals);
     if detached {
         mapper.detach_call(call_id);
     }
+}
+
+/// Ends a turn that could not be run.
+fn fail_turn(
+    mapper: &mut CanonicalTurnMapper,
+    sink: &dyn ProviderEventSink,
+    turn_id: &str,
+    message: &str,
+) {
+    mapper.emit_error(sink, message);
+    sink.on_status_change(ThreadStatus::Error, ThreadAttention::Error);
+    mapper.emit_turn_completed(sink, turn_id, "failed");
+}
+
+/// Keeps the end of what the agent said after a Stop.
+fn keep_reply_tail(tail: &mut String, update: &SessionUpdateKind) {
+    let SessionUpdateKind::AgentMessageChunk(ContentBlock::Text { text }) = update else {
+        return;
+    };
+    tail.push_str(text);
+    let mut cut = tail.len().saturating_sub(512);
+    while !tail.is_char_boundary(cut) {
+        cut += 1;
+    }
+    tail.drain(..cut);
+}
+
+/// Some agents answer a Stop with `end_turn` and only say so in words.
+fn acknowledges_stop(reply_tail: &str) -> bool {
+    reply_tail
+        .to_ascii_lowercase()
+        .contains("operation cancelled by user")
 }
 
 fn turn_outcome(
@@ -711,12 +768,9 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
     ) -> Result<(), String> {
         let antigravity = matches!(self, Self::Antigravity(_));
         let client = self.client_mut();
-        for (is_model, desired) in [(true, model), (false, effort)] {
-            let Some(desired) =
-                desired.filter(|value| !value.is_empty() && (is_model || *value != "default"))
-            else {
-                continue;
-            };
+        // A refused model does not keep the effort from being set.
+        let mut outcome = Ok(());
+        let mut select = |is_model: bool, desired: &str| -> Result<(), String> {
             let option = if is_model {
                 model_option(options.as_ref())
             } else {
@@ -734,10 +788,10 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
                         Err(error) => return Err(error.to_string()),
                     }
                 }
-                continue;
+                return Ok(());
             };
             let Some(id) = option.get("id").and_then(Value::as_str) else {
-                continue;
+                return Ok(());
             };
             let value = acp_select_value(option.get("options"), desired)
                 .or_else(|| {
@@ -764,7 +818,7 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
             if option.get("currentValue").and_then(Value::as_str) == Some(value.as_str())
                 && (trust_model || !is_model)
             {
-                continue;
+                return Ok(());
             }
             let response = client
                 .session_set_config_option(session_id, id, &value)
@@ -772,8 +826,16 @@ impl<R: Read, W: Write> AcpBackend<R, W> {
             if let Some(updated) = response.get("configOptions").filter(|v| v.is_array()) {
                 *options = Some(updated.clone());
             }
+            Ok(())
+        };
+        for (is_model, desired) in [(true, model), (false, effort)] {
+            let desired =
+                desired.filter(|value| !value.is_empty() && (is_model || *value != "default"));
+            if let Some(desired) = desired {
+                outcome = outcome.and(select(is_model, desired));
+            }
         }
-        Ok(())
+        outcome
     }
 
     pub(super) fn send_prompt_with_handler(
@@ -971,25 +1033,20 @@ pub(super) fn open_acp_session(
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
 ) -> Result<Arc<dyn ProviderSessionHandle>, String> {
-    let fixed_at_launch =
-        !acp_profiles::bypass_launch_args(base_provider(manifest, config)).is_empty();
+    let provider = base_provider(manifest, config);
+    let fixed_at_launch = !acp_profiles::bypass_launch_args(provider).is_empty();
+    let relaunches = fixed_at_launch || acp_profiles::stop_ends_process(provider);
     let session = open_acp_process(execd, lane, manifest, config, Arc::clone(&sink))?;
-    if !fixed_at_launch {
-        return Ok(session);
+    if !relaunches {
+        return Ok(session.session);
     }
     let execd = Arc::clone(execd);
     let manifest = manifest.cloned();
-    let launched = |session| relaunch::Launched {
-        session,
-        outdated: Arc::new(bypass_change),
-        withdrawn: Arc::new(AtomicBool::new(false)),
-    };
     Ok(Arc::new(relaunch::Relaunching::new(
-        launched(session),
+        session,
         config.clone(),
         Box::new(move |config| {
             open_acp_process(&execd, lane, manifest.as_ref(), config, Arc::clone(&sink))
-                .map(launched)
         }),
     )))
 }
@@ -1029,7 +1086,7 @@ fn open_acp_process(
     manifest: Option<&AcpProviderManifest>,
     config: &ProviderSessionConfig,
     sink: Arc<dyn ProviderEventSink>,
-) -> Result<Arc<StdioSessionHandle>, String> {
+) -> Result<relaunch::Launched, String> {
     let provider = base_provider(manifest, config);
     let (command, mut args) = match lane {
         RuntimeLane::Acp => {
@@ -1274,6 +1331,10 @@ fn open_acp_process(
         None
     };
     let strict_selection = acp_profiles::confirms_selection(provider);
+    let stop_ends_process = acp_profiles::stop_ends_process(provider);
+    let withdrawn = Arc::new(AtomicBool::new(false));
+    let worker_withdrawn = Arc::clone(&withdrawn);
+    let worker_writer = writer_for_handle.clone();
     let initial_toggles = acp_selection::Toggles::of(&config.extra["config"]);
     let toggle_binding = acp_profiles::fast_binding(provider);
     let mut selected_toggles = None;
@@ -1502,12 +1563,7 @@ fn open_acp_process(
                                 deepseek_home,
                             ) {
                                 lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
-                                mapper.emit_error(worker_sink.as_ref(), &error);
-                                mapper.emit_turn_completed(
-                                    worker_sink.as_ref(),
-                                    &turn_id,
-                                    "failed",
-                                );
+                                fail_turn(&mut mapper, worker_sink.as_ref(), &turn_id, &error);
                                 continue;
                             }
                         }
@@ -1525,7 +1581,7 @@ fn open_acp_process(
                             continue;
                         }
                         // Before the model: a mode can change which ones exist.
-                        if let Err(error) = session_modes.apply(
+                        if let Err(refused) = session_modes.apply(
                             mode_profile,
                             &posture,
                             &mut acp_options,
@@ -1544,14 +1600,23 @@ fn open_acp_process(
                             if matches!(dropped, acp_recovery::Dropped::Reopened) {
                                 continue;
                             }
-                            lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
-                            mapper.emit_error(worker_sink.as_ref(), &error);
-                            mapper.emit_turn_completed(worker_sink.as_ref(), &turn_id, "failed");
-                            if matches!(dropped, acp_recovery::Dropped::Lost) {
-                                exit_reason = Some(error);
-                                break;
+                            // The turn runs in the mode the agent kept, unless
+                            // that one allows more than the user picked.
+                            if matches!(dropped, acp_recovery::Dropped::No)
+                                && refused.harmless
+                                && !strict_selection
+                            {
+                                eprintln!("[acp] {}", refused.message);
+                            } else {
+                                lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
+                                let sink = worker_sink.as_ref();
+                                fail_turn(&mut mapper, sink, &turn_id, &refused.message);
+                                if matches!(dropped, acp_recovery::Dropped::Lost) {
+                                    exit_reason = Some(refused.message);
+                                    break;
+                                }
+                                continue;
                             }
-                            continue;
                         }
                         let toggles = turn_config
                             .as_deref()
@@ -1620,28 +1685,29 @@ fn open_acp_process(
                                         selected_model.is_some() || !misreports_model,
                                     )
                                 };
-                            let selection_result = selection_result.and_then(|()| {
-                                if !toggles_due {
-                                    return Ok(());
-                                }
-                                acp_selection::apply_toggles(
-                                    &mut acp_options,
-                                    toggle_binding,
-                                    &toggles,
-                                    strict_selection,
-                                    |id, value| {
-                                        backend
-                                            .client_mut()
-                                            .session_set_config_option_with_handler(
-                                                &worker_sid,
-                                                id,
-                                                value,
-                                                &mut handler,
-                                            )
-                                            .map_err(|e| e.to_string())
-                                    },
-                                )
-                            });
+                            let toggled =
+                                if toggles_due && (selection_result.is_ok() || !strict_selection) {
+                                    acp_selection::apply_toggles(
+                                        &mut acp_options,
+                                        toggle_binding,
+                                        &toggles,
+                                        strict_selection,
+                                        |id, value| {
+                                            backend
+                                                .client_mut()
+                                                .session_set_config_option_with_handler(
+                                                    &worker_sid,
+                                                    id,
+                                                    value,
+                                                    &mut handler,
+                                                )
+                                                .map_err(|e| e.to_string())
+                                        },
+                                    )
+                                } else {
+                                    Ok(())
+                                };
+                            let selection_result = selection_result.and(toggled);
                             activity.publish_controls(worker_sink.as_ref(), acp_options.as_ref());
                             if let Err(error) = selection_result {
                                 // The model may already have changed before the effort failed.
@@ -1671,22 +1737,25 @@ fn open_acp_process(
                                 if matches!(dropped, acp_recovery::Dropped::Reopened) {
                                     continue;
                                 }
-                                lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
-                                mapper.emit_error(worker_sink.as_ref(), &error);
-                                mapper.emit_turn_completed(
-                                    worker_sink.as_ref(),
-                                    &turn_id,
-                                    "failed",
-                                );
-                                if matches!(dropped, acp_recovery::Dropped::Lost) {
-                                    exit_reason = Some(error);
-                                    break;
+                                // Otherwise the turn runs with what the agent
+                                // has, and the next one asks again.
+                                if strict_selection || !matches!(dropped, acp_recovery::Dropped::No)
+                                {
+                                    lock_unpoisoned(&worker_gate).queued.remove(&turn_id);
+                                    let sink = worker_sink.as_ref();
+                                    fail_turn(&mut mapper, sink, &turn_id, &error);
+                                    if matches!(dropped, acp_recovery::Dropped::Lost) {
+                                        exit_reason = Some(error);
+                                        break;
+                                    }
+                                    continue;
                                 }
-                                continue;
+                                eprintln!("[acp] selection not applied: {error}");
+                            } else {
+                                selected_model = model.map(str::to_owned);
+                                selected_effort = effort.map(str::to_owned);
+                                selected_toggles = Some(toggles);
                             }
-                            selected_model = model.map(str::to_owned);
-                            selected_effort = effort.map(str::to_owned);
-                            selected_toggles = Some(toggles);
                         }
                         let mut gate = lock_unpoisoned(&worker_gate);
                         if !gate.begin(&turn_id, &worker_cancelled) {
@@ -1704,8 +1773,12 @@ fn open_acp_process(
                         let mut dispatch = Some(gate);
                         let mut on_sent = || drop(dispatch.take());
                         let mut had_activity = false;
+                        let mut stop_reply = String::new();
                         let mut on_update = |update: &SessionUpdate| {
                             lock_unpoisoned(&reply_watch).observe(update);
+                            if worker_cancelled.load(Ordering::Acquire) {
+                                keep_reply_tail(&mut stop_reply, &update.kind);
+                            }
                             if !activity.accepts(update)
                                 || hide_update(
                                     &update.kind,
@@ -1715,7 +1788,9 @@ fn open_acp_process(
                                 return;
                             }
                             had_activity |= match &update.kind {
-                                SessionUpdateKind::Other(kind) => kind == "plan",
+                                SessionUpdateKind::Other(kind) => {
+                                    kind == "plan" || kind == "plan_update"
+                                }
                                 _ => true,
                             };
                             activity.apply(
@@ -1799,10 +1874,27 @@ fn open_acp_process(
                         }
                         match result {
                             Ok(resp) => {
+                                let stopped = worker_cancelled.load(Ordering::Acquire);
+                                let stop_reason = if stopped
+                                    && resp.stop_reason == "end_turn"
+                                    && acknowledges_stop(&stop_reply)
+                                {
+                                    "cancelled"
+                                } else {
+                                    resp.stop_reason.as_str()
+                                };
+                                // The reply was cut short, which only the
+                                // thread's status says.
+                                if matches!(stop_reason, "max_tokens" | "max_turn_requests") {
+                                    worker_sink.on_status_change(
+                                        ThreadStatus::Error,
+                                        ThreadAttention::Error,
+                                    );
+                                }
                                 let state = turn_outcome(
-                                    &resp.stop_reason,
+                                    stop_reason,
                                     had_activity,
-                                    worker_cancelled.load(Ordering::Acquire),
+                                    stopped,
                                     empty_response_error,
                                 )
                                 .unwrap_or_else(|message| {
@@ -1892,6 +1984,13 @@ fn open_acp_process(
                         if stopped
                             && let Some(turn) = lock_unpoisoned(&worker_gate).self_started.take()
                         {
+                            // Set before the turn ends, so whatever is sent
+                            // next starts a new process.
+                            if stop_ends_process {
+                                worker_exited.store(true, Ordering::Release);
+                                worker_withdrawn.store(true, Ordering::Release);
+                                let _ = worker_writer.close();
+                            }
                             activity.quiet_at = None;
                             activity.muted = true;
                             activity.turn_ended(&mut mapper, worker_sink.as_ref());
@@ -1901,6 +2000,9 @@ fn open_acp_process(
                                 &turn,
                                 "cancelled",
                             );
+                            if stop_ends_process {
+                                break;
+                            }
                         }
                         let found = handler.ready_updates();
                         let readable = backend.has_buffered_input() || pipe_has_data(&pipe_core);
@@ -1910,11 +2012,15 @@ fn open_acp_process(
                         let was_idle = lock_unpoisoned(&worker_gate).self_started.is_none();
                         let mut on_update = |update: &SessionUpdate| {
                             let idle = lock_unpoisoned(&worker_gate).self_started.is_none();
-                            // Output of a detached command is not the agent at work.
-                            let detached = update.payload["toolCallId"]
-                                .as_str()
-                                .is_some_and(|id| mapper.acp_detached.contains_key(id));
-                            let works = !detached && activity.starts_turn(update);
+                            // Output of a detached command, or news of a call that
+                            // ended, is not the agent at work.
+                            let aside = update.payload["toolCallId"].as_str().is_some_and(|id| {
+                                let is_update =
+                                    matches!(update.kind, SessionUpdateKind::ToolCallUpdate { .. });
+                                mapper.acp_detached.contains_key(id)
+                                    || mapper.reports_ended_call(id, is_update)
+                            });
+                            let works = !aside && activity.starts_turn(update);
                             if works && idle {
                                 let turn = format!("turn-{}", Uuid::new_v4());
                                 worker_cancelled.store(false, Ordering::Release);
@@ -2022,7 +2128,7 @@ fn open_acp_process(
     let steer_keeps_message = steering.is_some_and(|profile| profile.replies_in_new_message);
     let steer_fn = steering.map(|profile| steers.sender(profile, compose_steer));
 
-    Ok(Arc::new(StdioSessionHandle {
+    let session = Arc::new(StdioSessionHandle {
         codex_turns: None,
         provider_id: config.provider_id.clone(),
         thread_id: config.thread_id.clone(),
@@ -2059,5 +2165,17 @@ fn open_acp_process(
         exited_emitted,
         sink,
         on_close_hook: Some(Box::new(move || terminals.close_all())),
-    }))
+    });
+    // A permission level fixed by launch flags makes a turn that needs the
+    // other one start the process again.
+    let outdated: relaunch::Outdated = if acp_profiles::bypass_launch_args(provider).is_empty() {
+        Arc::new(|_, _| None)
+    } else {
+        Arc::new(bypass_change)
+    };
+    Ok(relaunch::Launched {
+        session,
+        outdated,
+        withdrawn,
+    })
 }

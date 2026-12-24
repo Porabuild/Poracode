@@ -90,10 +90,24 @@ pub(super) fn mention_segments(segments: Option<&Value>, readable: bool) -> Opti
     Some(Value::Array(resolved.collect()))
 }
 
-/// The text a terminal CLI is given.
+/// The text a terminal CLI is given. Attached files go last: a command or
+/// skill only runs when it opens the message, and the space after the last path
+/// keeps Enter from going to the CLI's file completion.
 pub(super) fn terminal_prompt(prompt: &str, segments: Option<&Value>, readable: bool) -> String {
     let resolved = mention_segments(segments, readable);
-    format_prompt_from_segments(resolved.as_ref().or(segments), prompt)
+    let segments = resolved.as_ref().or(segments);
+    let (attached, rest): (Vec<Value>, Vec<Value>) = segments
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .cloned()
+        .partition(|segment| segment["kind"] == "attachment");
+    if attached.is_empty() {
+        return format_prompt_from_segments(segments, prompt);
+    }
+    let text = format_prompt_from_segments(Some(&Value::Array(rest)), "");
+    let paths = format_prompt_from_segments(Some(&Value::Array(attached)), "");
+    format!("{text}\n\n{paths} ")
 }
 
 /// What a provider taking over a thread in place is told.
@@ -184,6 +198,28 @@ mod tests {
     fn nothing_is_added_without_focus_or_snapshot() {
         assert_eq!(client_context_text(&json!({})), None);
         assert_eq!(prepare("hi", None, None).prompt, "hi");
+    }
+
+    #[test]
+    fn a_terminal_prompt_names_attached_files_after_the_text() {
+        let attached = |path: &str| json!({"kind": "attachment", "path": path});
+        let segments = json!([
+            attached("/tmp/a.png"),
+            attached("/tmp/b.png"),
+            {"kind": "skill", "invocation": "/review"},
+            {"kind": "text", "content": " this "},
+            {"kind": "file", "path": "src/main.rs"},
+        ]);
+        assert_eq!(
+            terminal_prompt("", Some(&segments), true),
+            "/review this @src/main.rs\n\n@/tmp/a.png @/tmp/b.png "
+        );
+        // Nothing but a file: the typed prompt must not come back twice.
+        assert_eq!(
+            terminal_prompt("look", Some(&json!([attached("/tmp/a.png")])), true),
+            "\n\n@/tmp/a.png "
+        );
+        assert_eq!(terminal_prompt("hi", None, true), "hi");
     }
 
     #[test]

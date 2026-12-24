@@ -164,3 +164,74 @@ fn a_finished_read_shows_the_image_file_it_names() {
         json!(["data:image/png;base64,cG5n"])
     );
 }
+
+fn started(events: &[Value]) -> usize {
+    events
+        .iter()
+        .filter(|event| event["type"] == "item.started")
+        .count()
+}
+
+#[test]
+fn a_late_or_repeated_update_of_a_finished_call_adds_no_row() {
+    let events = run(&[
+        json!({"title":"Run tests", "kind":"execute", "status":"pending"}),
+        json!({"status":"completed", "content":[text("2 passed")]}),
+        json!({"status":"completed", "content":[text("2 passed")]}),
+        json!({"status":"in_progress"}),
+    ]);
+    assert_eq!(started(&events), 1);
+    assert_eq!(events.len(), 2, "{events:?}");
+}
+
+#[test]
+fn a_late_result_lands_on_the_row_that_ended_without_one() {
+    let events = run(&[
+        json!({"title":"Run tests", "kind":"execute", "status":"pending"}),
+        json!({"status":"completed"}),
+        json!({"content":[text("2 passed")]}),
+        json!({"content":[text("2 passed")]}),
+    ]);
+    assert_eq!(started(&events), 1);
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(events[2]["type"], "item.updated");
+    assert_eq!(events[2]["itemId"], events[0]["itemId"]);
+    assert_eq!(events[2]["payload"]["result"], "2 passed");
+    assert_eq!(events[2]["payload"]["status"], "success");
+}
+
+#[test]
+fn a_call_resent_or_updated_after_its_turn_adds_no_row() {
+    let sink = Sink(Mutex::new(Vec::new()));
+    let state = tempfile::tempdir().expect("fixture");
+    let execd = ExecdClient::new(ExecdClientConfig::direct_only(state.path())).expect("fixture");
+    let terminals = AcpTerminalRegistry::new(Arc::new(execd), ".", None);
+    let mut mapper = CanonicalTurnMapper::new("thread");
+    let feed = |mapper: &mut CanonicalTurnMapper, is_update: bool, id: &str, payload: Value| {
+        let tool_call_id = id.to_owned();
+        let kind = if is_update {
+            SessionUpdateKind::ToolCallUpdate { tool_call_id }
+        } else {
+            SessionUpdateKind::ToolCall { tool_call_id }
+        };
+        let update = SessionUpdate {
+            session_id: "session".to_owned(),
+            kind,
+            payload,
+        };
+        map_acp_session_update(&update, mapper, &sink, &terminals);
+    };
+    let open = json!({"title":"Read a", "kind":"read", "status":"pending"});
+    feed(&mut mapper, false, "done", open.clone());
+    feed(&mut mapper, true, "done", json!({"status":"completed"}));
+    feed(&mut mapper, false, "cut", open.clone());
+    mapper.emit_turn_result(&sink, "turn", "cancelled");
+    let before = lock_unpoisoned(&sink.0).len();
+    for id in ["done", "cut"] {
+        feed(&mut mapper, true, id, json!({"content":[text("late")]}));
+    }
+    assert_eq!(lock_unpoisoned(&sink.0).len(), before);
+    // Agents that number calls per turn open the same id again.
+    feed(&mut mapper, false, "done", open);
+    assert_eq!(started(&lock_unpoisoned(&sink.0)), 3);
+}

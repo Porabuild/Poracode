@@ -10,7 +10,7 @@ use super::{
     StoredSession, TerminalArgv, TerminalAttach, TerminalLaunchRequest, TerminalProvider,
     TerminalSession, TerminalState, TerminalStatus, WslMcp, attach::TerminalAttachment,
     distro_command, status::AutoResponse, status::IDLE, status::NEEDS_APPROVAL,
-    status::spinner_title,
+    status::program_status, status::spinner_title,
 };
 use crate::native_supervisor::binary_exec;
 use crate::native_supervisor::hook_plugins::HookFile;
@@ -54,7 +54,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     user_hooks: None,
     launch_prompt: LaunchPrompt::Argument(&[]),
     composer: Composer {
-        pause_ms: 160,
+        // 0.179 takes an Enter 160 ms after the text as part of a paste.
+        pause_ms: 500,
         ..Composer::DEFAULT
     },
 };
@@ -203,10 +204,10 @@ fn own_servers(
 }
 
 /// Codex notifies when a turn ends or waits for approval; its title spins
-/// while it works.
+/// while it works. From 0.179 it also reports its program status.
 fn osc_status(event: &Value) -> Option<TerminalState> {
     if event["kind"] != "notification" {
-        return spinner_title(event);
+        return program_status(event).or_else(|| spinner_title(event));
     }
     let text = format!(
         "{}\n{}\n{}",

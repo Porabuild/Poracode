@@ -52,12 +52,60 @@ pub(super) type DetachedCall = (
     Option<(&'static str, serde_json::Map<String, Value>)>,
 );
 
+/// How many ended ACP calls are remembered.
+const MAX_ENDED_CALLS: usize = 256;
+
+/// The row of an ACP call that ended without a result, kept so that the result
+/// lands on it if it arrives before the turn ends.
+pub(super) struct EndedRow {
+    pub(super) item_id: String,
+    pub(super) item_type: &'static str,
+    pub(super) payload: serde_json::Map<String, Value>,
+}
+
+/// ACP calls that have ended, oldest first, so that a later report about one
+/// does not open a second row.
+#[derive(Default)]
+pub(super) struct EndedCalls(std::collections::VecDeque<(String, Option<EndedRow>)>);
+
+impl EndedCalls {
+    fn record(&mut self, call_id: &str, row: Option<EndedRow>) {
+        self.forget(call_id);
+        self.0.push_back((call_id.to_owned(), row));
+        if self.0.len() > MAX_ENDED_CALLS {
+            self.0.pop_front();
+        }
+    }
+
+    /// A call opened again under an ended id starts over.
+    pub(super) fn forget(&mut self, call_id: &str) {
+        self.0.retain(|(id, _)| id != call_id);
+    }
+
+    fn get(&self, call_id: &str) -> Option<&Option<EndedRow>> {
+        self.0
+            .iter()
+            .find(|(id, _)| id == call_id)
+            .map(|(_, row)| row)
+    }
+
+    /// The row still waiting for a result. The call stays ended.
+    pub(super) fn take_row(&mut self, call_id: &str) -> Option<EndedRow> {
+        self.0.iter_mut().find(|(id, _)| id == call_id)?.1.take()
+    }
+}
+
 pub(super) struct CanonicalTurnMapper {
     pub(super) thread_id: String,
     pub(super) codex_usage: Option<codex_usage::CodexUsage>,
     pub(super) open_assistant_item_id: Option<String>,
+    /// Images and files of the open reply, sent together: an update replaces
+    /// the item's content.
+    reply_blocks: Vec<Value>,
     pub(super) open_reasoning_item_id: Option<String>,
     pub(super) open_plan_item_id: Option<String>,
+    /// The whole step list last shown, for plans that are sent as lists.
+    open_plan_steps: Vec<Value>,
     pub(super) codex_step_item_id: Option<String>,
     pub(super) goal: Option<CodexGoalIdentity>,
     pub(super) goal_seen: bool,
@@ -67,6 +115,7 @@ pub(super) struct CanonicalTurnMapper {
     pub(super) acp_tools: HashMap<String, (&'static str, serde_json::Map<String, Value>)>,
     /// ACP calls that are shown some other way, so they get no tool row.
     pub(super) acp_hidden_tools: HashSet<String>,
+    pub(super) acp_ended: EndedCalls,
     /// Read by approval cards for the same calls.
     pub(super) acp_call_args: acp_permissions::ReportedArgs,
     /// Steps last shown for each running todo-list call.
@@ -90,8 +139,10 @@ impl CanonicalTurnMapper {
             thread_id: thread_id.into(),
             codex_usage: None,
             open_assistant_item_id: None,
+            reply_blocks: Vec::new(),
             open_reasoning_item_id: None,
             open_plan_item_id: None,
+            open_plan_steps: Vec::new(),
             codex_step_item_id: None,
             goal: None,
             goal_seen: false,
@@ -99,6 +150,7 @@ impl CanonicalTurnMapper {
             acp_tool_terminals: HashMap::new(),
             acp_tools: HashMap::new(),
             acp_hidden_tools: HashSet::new(),
+            acp_ended: EndedCalls::default(),
             acp_call_args: Default::default(),
             acp_todo_calls: HashMap::new(),
             acp_goal: Default::default(),
@@ -125,6 +177,21 @@ impl CanonicalTurnMapper {
             .map(|(owner, _)| owner.clone())
     }
 
+    /// Whether an update about `call_id` is about a call that has ended, so it
+    /// is not new work.
+    pub(super) fn reports_ended_call(&self, call_id: &str, is_update: bool) -> bool {
+        !self.holds_call(call_id)
+            && self
+                .acp_ended
+                .get(call_id)
+                .is_some_and(|row| is_update || row.is_some())
+    }
+
+    pub(super) fn remember_ended(&mut self, call_id: &str, row: EndedRow) {
+        let waiting = !row.payload.contains_key("result");
+        self.acp_ended.record(call_id, waiting.then_some(row));
+    }
+
     pub(super) fn emit_session_started(&self, sink: &dyn ProviderEventSink) {
         sink.on_runtime_event(json!({
             "type": "session.started",
@@ -140,16 +207,15 @@ impl CanonicalTurnMapper {
         }));
     }
 
-    pub(super) fn emit_text_delta(&mut self, sink: &dyn ProviderEventSink, delta: &str) {
-        if delta.is_empty() {
-            return;
-        }
+    /// The message replies go into, opened if there is none.
+    fn reply_item(&mut self, sink: &dyn ProviderEventSink) -> String {
         self.split_after_user_message(sink);
         self.close_reasoning(sink);
         self.close_plan(sink);
-        let item_id = match &self.open_assistant_item_id {
+        match &self.open_assistant_item_id {
             Some(id) => id.clone(),
             None => {
+                self.reply_blocks.clear();
                 let id = format!("asst-{}", Uuid::new_v4());
                 sink.on_runtime_event(json!({
                     "type": "item.started",
@@ -161,7 +227,26 @@ impl CanonicalTurnMapper {
                 self.open_assistant_item_id = Some(id.clone());
                 id
             }
-        };
+        }
+    }
+
+    /// Adds an image or a file to the reply.
+    pub(super) fn emit_reply_block(&mut self, sink: &dyn ProviderEventSink, block: Value) {
+        let item_id = self.reply_item(sink);
+        self.reply_blocks.push(block);
+        sink.on_runtime_event(json!({
+            "type": "item.updated",
+            "threadId": self.thread_id,
+            "itemId": item_id,
+            "payload": { "content": self.reply_blocks },
+        }));
+    }
+
+    pub(super) fn emit_text_delta(&mut self, sink: &dyn ProviderEventSink, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        let item_id = self.reply_item(sink);
         sink.on_runtime_event(json!({
             "type": "content.delta",
             "threadId": self.thread_id,
@@ -425,11 +510,10 @@ impl CanonicalTurnMapper {
         let Some((item_id, name)) = self.open_tools.remove(call_id) else {
             return false;
         };
-        let mut payload = self
+        let (item_type, mut payload) = self
             .acp_tools
             .remove(call_id)
-            .map(|(_, payload)| payload)
-            .unwrap_or_default();
+            .unwrap_or(("tool_call", serde_json::Map::new()));
         payload.insert("status".to_owned(), json!("success"));
         payload.insert("name".to_owned(), json!(name));
         sink.on_runtime_event(json!({
@@ -438,6 +522,14 @@ impl CanonicalTurnMapper {
             "itemId": item_id,
             "payload": payload,
         }));
+        self.remember_ended(
+            call_id,
+            EndedRow {
+                item_id,
+                item_type,
+                payload,
+            },
+        );
         lock_unpoisoned(&self.acp_call_args).remove(call_id);
         true
     }
@@ -498,6 +590,7 @@ impl CanonicalTurnMapper {
     /// Replaces the open plan with a whole step list. A finished list closes it.
     pub(super) fn emit_plan_steps(&mut self, sink: &dyn ProviderEventSink, steps: Vec<Value>) {
         let done = !steps.is_empty() && steps.iter().all(|step| step["status"] == "completed");
+        self.open_plan_steps.clone_from(&steps);
         let payload = json!({ "steps": steps });
         let (item_id, event) = match &self.open_plan_item_id {
             Some(id) => (id.clone(), "item.updated"),
@@ -523,11 +616,24 @@ impl CanonicalTurnMapper {
 
     pub(super) fn close_plan(&mut self, sink: &dyn ProviderEventSink) {
         if let Some(item_id) = self.open_plan_item_id.take() {
-            sink.on_runtime_event(json!({
+            let mut event = json!({
                 "type": "item.completed",
                 "threadId": self.thread_id,
                 "itemId": item_id,
-            }));
+            });
+            // Nothing runs a step of a closed card, which would spin for ever.
+            let mut steps = std::mem::take(&mut self.open_plan_steps);
+            let mut unfinished = false;
+            for step in &mut steps {
+                if step["status"] == "in_progress" {
+                    step["status"] = json!("pending");
+                    unfinished = true;
+                }
+            }
+            if unfinished {
+                event["payload"] = json!({ "steps": steps });
+            }
+            sink.on_runtime_event(event);
         }
     }
 
@@ -543,6 +649,9 @@ impl CanonicalTurnMapper {
         {
             let nested = acp_meta_tools::NestedSink { sink, parent };
             child.close_open_items(&nested, failed);
+            for (id, _) in &child.acp_ended.0 {
+                self.acp_ended.record(id, None);
+            }
         }
     }
 
@@ -556,6 +665,18 @@ impl CanonicalTurnMapper {
             .collect();
         for call_id in running {
             self.close_child(&call_id, sink, failed);
+        }
+        // No result is waited for once the turn is over, only the ids.
+        for (_, row) in &mut self.acp_ended.0 {
+            *row = None;
+        }
+        for id in self
+            .acp_tools
+            .keys()
+            .chain(&self.acp_hidden_tools)
+            .chain(self.acp_todo_calls.keys())
+        {
+            self.acp_ended.record(id, None);
         }
         self.acp_tool_terminals.clear();
         self.acp_hidden_tools.clear();

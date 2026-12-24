@@ -335,6 +335,7 @@ pub(super) fn open_devin_session(
         Arc::clone(&dispatch_gate),
         Arc::clone(&cancel_requested),
     );
+    view.settle(&mut client, Some(devin_options));
     let worker_sink = Arc::clone(&sink);
     let worker_thread_id = config.thread_id.clone();
     let worker_sid = session.session_id.clone();
@@ -411,11 +412,12 @@ pub(super) fn open_devin_session(
                         view.shape.turn_started();
                         view.mapper
                             .emit_turn_started(worker_sink.as_ref(), &turn_id);
-                        if let Some(turn_config) = turn_config.as_deref()
-                            && let Err(err) = configure_devin_session(
+                        if let Some(turn_config) = turn_config.as_deref() {
+                            let mut options = view.options.clone();
+                            let configured = configure_devin_session(
                                 &mut client,
                                 &worker_sid,
-                                &mut devin_options,
+                                &mut options,
                                 Some(&acp_modes::Posture::of_turn(
                                     Some(turn_config),
                                     launch_policy.as_deref(),
@@ -423,15 +425,17 @@ pub(super) fn open_devin_session(
                                 turn_config["model"].as_str(),
                                 turn_config["effort"].as_str(),
                                 turn_config["fast"].as_bool(),
-                            )
-                        {
-                            if !lock_unpoisoned(&worker_gate).queued.remove(&turn_id) {
-                                view.complete_turn(&turn_id, "cancelled");
+                            );
+                            view.settle(&mut client, configured.is_ok().then_some(options));
+                            if let Err(err) = configured {
+                                if !lock_unpoisoned(&worker_gate).queued.remove(&turn_id) {
+                                    view.complete_turn(&turn_id, "cancelled");
+                                    continue;
+                                }
+                                view.mapper.emit_error(worker_sink.as_ref(), &err);
+                                view.complete_turn(&turn_id, "failed");
                                 continue;
                             }
-                            view.mapper.emit_error(worker_sink.as_ref(), &err);
-                            view.complete_turn(&turn_id, "failed");
-                            continue;
                         }
                         if let Some(selected) =
                             turn_config.as_ref().and_then(|c| c["model"].as_str())

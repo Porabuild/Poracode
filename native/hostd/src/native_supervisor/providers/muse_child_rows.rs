@@ -91,7 +91,7 @@ impl ChildView {
                     sink.on_runtime_event(json!({
                         "type":"item.started", "threadId":self.mapper.thread_id, "itemId":row,
                         "itemType":"user_message",
-                        "payload":{"content":[{"type":"text","text":text}]},
+                        "payload":{"content":[{"kind":"text","text":text}]},
                     }));
                     sink.on_runtime_event(json!({
                         "type":"item.completed", "threadId":self.mapper.thread_id, "itemId":row,

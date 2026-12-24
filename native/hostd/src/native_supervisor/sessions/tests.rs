@@ -812,6 +812,7 @@ struct MockSessionState {
     steer_keeps_message: bool,
     needs_relaunch: bool,
     stop_retires_session: bool,
+    reports_settled_status: bool,
     revert_anchor: Option<Value>,
     actions: Vec<Value>,
     voice_answer_sdp: Option<String>,
@@ -830,6 +831,7 @@ impl Default for MockSessionState {
             steer_keeps_message: false,
             needs_relaunch: false,
             stop_retires_session: false,
+            reports_settled_status: false,
             revert_anchor: Some(json!({ "turn": 2 })),
             actions: vec![
                 json!({ "id": "summarize" }),
@@ -919,6 +921,10 @@ impl ProviderSessionHandle for MockProviderHandle {
 
     fn needs_relaunch(&self, _config: &Value) -> bool {
         lock_unpoisoned(&self.state).needs_relaunch
+    }
+
+    fn reports_settled_status(&self) -> bool {
+        lock_unpoisoned(&self.state).reports_settled_status
     }
 
     fn stop_retires_session(&self) -> bool {
@@ -1141,6 +1147,7 @@ impl ProviderBackend for MockBackend {
                 steer_keeps_message: st.steer_keeps_message,
                 needs_relaunch: st.needs_relaunch,
                 stop_retires_session: st.stop_retires_session,
+                reports_settled_status: st.reports_settled_status,
                 revert_anchor: st.revert_anchor.clone(),
                 actions: st.actions.clone(),
                 voice_answer_sdp: st.voice_answer_sdp.clone(),

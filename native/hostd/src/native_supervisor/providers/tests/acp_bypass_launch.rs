@@ -54,6 +54,19 @@ impl ProviderEventSink for Sink {
         lock_unpoisoned(&self.0).push(event);
         self.1.notify_all();
     }
+
+    fn on_status_change(&self, status: ThreadStatus, _attention: ThreadAttention) {
+        if status == ThreadStatus::Error {
+            self.on_runtime_event(json!({"type": "status.error"}));
+        }
+    }
+
+    /// Records what the agent changed about its own settings.
+    fn update_config(&self, change: &mut dyn FnMut(&mut serde_json::Map<String, Value>)) {
+        let mut config = serde_json::Map::new();
+        change(&mut config);
+        self.on_runtime_event(json!({"type": "config.changed", "config": config}));
+    }
 }
 
 impl Sink {

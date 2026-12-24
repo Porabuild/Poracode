@@ -1,6 +1,7 @@
 //! OpenCode server sessions.
 
 use super::one_shot::ServerRun;
+use super::opencode_commands::{OpenCodeCommands, OpenCodeInput, OpenCodeRequest, agent_command};
 use super::opencode_jobs::{self, OpenCodeJobControl, OpenCodeJobs};
 use super::opencode_stream::{self, Delivered, OpenCodeEventFeed, Repair};
 use super::*;
@@ -8,11 +9,13 @@ use crate::host_admin::redact_diagnostic_line;
 use crate::native_supervisor::detection::capabilities::strip_ansi;
 use crate::native_supervisor::detection::providers::opencode::{OpenCodeApi, legacy};
 
-use super::acp_content::{file_uri, is_windows_absolute, mime_for};
-
 // ---------------------------------------------------------------------------
 // OpenCodeHttpSse lane
 // ---------------------------------------------------------------------------
+
+/// How long opening a chat waits for its commands, so that the first turn
+/// already knows them.
+const COMMANDS_OPEN_WAIT: Duration = Duration::from_secs(5);
 
 pub(super) enum OpenCodeReadyLine {
     Url(String),
@@ -241,8 +244,11 @@ pub(super) struct OpenCodeSessionHandle {
     pub(super) initial_model: Option<String>,
     pub(super) initial_effort: Option<String>,
     pub(super) applied_model: Mutex<Option<(String, String, Option<String>)>>,
-    /// The agent the session had when it opened, which may be the user's own.
-    pub(super) session_agent: Option<String>,
+    /// The agent the session had when it opened, which may be the user's own,
+    /// or the one `/agent/<id>` chose since.
+    pub(super) session_agent: Mutex<Option<String>>,
+    pub(super) commands: Arc<OpenCodeCommands>,
+    pub(super) commands_thread: Mutex<Option<JoinHandle<()>>>,
     /// The agent that runs the next turn.
     pub(super) applied_agent: Mutex<Option<String>>,
     pub(super) mcp: Mutex<opencode_mcp::OpenCodeMcp>,
@@ -305,7 +311,8 @@ impl OpenCodeSessionHandle {
     /// Runs the next turn with the agent the thread's mode asks for.
     fn sync_agent(&self, config: &Value) -> Result<(), String> {
         let mut applied = lock_unpoisoned(&self.applied_agent);
-        let agent = opencode_agent(config, self.session_agent.as_deref());
+        let chosen = lock_unpoisoned(&self.session_agent);
+        let agent = opencode_agent(config, chosen.as_deref());
         if applied.as_deref() != Some(agent) {
             self.client
                 .switch_agent(&self.opencode_session_id, agent)
@@ -314,43 +321,21 @@ impl OpenCodeSessionHandle {
         }
         Ok(())
     }
-}
 
-/// The attachments the server can read itself, so a picture reaches the model
-/// and not only its path. Anything it may not decode stays the `@path` mention
-/// the prompt text already carries.
-fn prompt_files(segments: Option<&Value>, cwd: &str, in_wsl: bool) -> Vec<Value> {
-    segments
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|segment| matches!(segment["kind"].as_str(), Some("attachment" | "file")))
-        .filter_map(|segment| {
-            let path = segment["path"].as_str().filter(|path| !path.is_empty())?;
-            // A server in a distribution cannot open a Windows path.
-            if in_wsl && (is_windows_absolute(path) || path.starts_with('\\')) {
-                return None;
-            }
-            let mime = segment["mimeType"]
-                .as_str()
-                .filter(|mime| !mime.is_empty() && *mime != "application/octet-stream")
-                .unwrap_or_else(|| mime_for(path));
-            let readable = ["image/", "audio/", "text/"]
-                .iter()
-                .any(|kind| mime.starts_with(kind))
-                || matches!(mime, "application/json" | "application/pdf");
-            if !readable {
-                return None;
-            }
-            let absolute = if path.starts_with('/') || is_windows_absolute(path) {
-                path.to_owned()
-            } else {
-                format!("{}/{path}", cwd.trim_end_matches(['/', '\\']))
-            };
-            let name = absolute.rsplit(['/', '\\']).next().unwrap_or_default();
-            Some(json!({ "uri": file_uri(&absolute), "name": name }))
-        })
-        .collect()
+    /// Runs `/agent/<id>`, which changes the thread's agent and asks nothing.
+    fn choose_agent(&self, agent: &str) -> Result<(), String> {
+        let mut applied = lock_unpoisoned(&self.applied_agent);
+        self.client
+            .switch_agent(&self.opencode_session_id, agent)
+            .map_err(|err| err.to_string())?;
+        *applied = Some(agent.to_owned());
+        *lock_unpoisoned(&self.session_agent) = Some(agent.to_owned());
+        let mode = if agent == "plan" { "plan" } else { "agent" };
+        self.sink.update_config(&mut |config| {
+            config.insert("mode".to_owned(), json!(mode));
+        });
+        Ok(())
+    }
 }
 
 /// The agent for a thread's mode, given the one its session had. Outside plan
@@ -364,6 +349,10 @@ pub(super) fn opencode_agent<'a>(config: &Value, current: Option<&'a str>) -> &'
 }
 
 impl ProviderSessionHandle for OpenCodeSessionHandle {
+    fn accepts_turn_context(&self, _turn_id: &str, prompt: &str) -> bool {
+        !self.commands.runs_as_command(prompt)
+    }
+
     fn start_mcp_turn(
         &self,
         turn_id: &str,
@@ -406,17 +395,32 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         if self.closed.load(Ordering::Acquire) {
             return Err("OpenCode session is closed".to_owned());
         }
+        let input = OpenCodeInput::new(prompt, segments, &self.cwd, self.in_wsl);
+        let catalog = self.commands.catalog_for(&input);
+        if let Some(agent) = agent_command(prompt, &catalog) {
+            self.choose_agent(agent)?;
+            let mut mapper = CanonicalTurnMapper::new(&self.thread_id);
+            mapper.emit_turn_started(self.sink.as_ref(), turn_id);
+            mapper.emit_turn_completed(self.sink.as_ref(), turn_id, "completed");
+            return Ok(());
+        }
         self.sync_model(config)?;
         if let Some(config) = config {
             self.sync_agent(config)?;
         }
-        let _command = lock_unpoisoned(&self.command_gate);
+        let request = input.request(&catalog);
+        let gate = lock_unpoisoned(&self.command_gate);
         *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
-        let files = prompt_files(segments, &self.cwd, self.in_wsl);
-        if let Err(err) =
-            self.client
-                .send_prompt_with_files(&self.opencode_session_id, prompt, &files, false)
-        {
+        // A command's request can stay open while it works, and Stop must not
+        // wait for it.
+        let _gate = (!matches!(request, OpenCodeRequest::Command { .. })).then_some(gate);
+        if let Err(err) = self.commands.send(
+            &self.client,
+            &self.opencode_session_id,
+            &request,
+            &input.files,
+            false,
+        ) {
             let mut turn = lock_unpoisoned(&self.active_turn_id);
             if turn.as_deref() == Some(turn_id) {
                 *turn = None;
@@ -576,9 +580,19 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         if prompt.trim().is_empty() {
             return Err("prompt must not be empty".to_owned());
         }
-        let files = prompt_files(segments, &self.cwd, self.in_wsl);
-        self.client
-            .send_prompt_with_files(&self.opencode_session_id, prompt, &files, true)
+        let input = OpenCodeInput::new(prompt, segments, &self.cwd, self.in_wsl);
+        let catalog = self.commands.catalog_for(&input);
+        if let Some(agent) = agent_command(prompt, &catalog) {
+            return self.choose_agent(agent);
+        }
+        self.commands
+            .send(
+                &self.client,
+                &self.opencode_session_id,
+                &input.request(&catalog),
+                &input.files,
+                true,
+            )
             .map_err(|err| err.to_string())
     }
 
@@ -708,10 +722,16 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             self.goal_stopped.store(true, Ordering::Release);
             self.goal_signal.notify_all();
         }
+        self.commands.stop();
         if !self.pipe_writer.close()? {
             return Err("Provider process retirement was not confirmed.".to_owned());
         }
         self.context.close();
+        if let Some(handle) = lock_unpoisoned(&self.commands_thread).take()
+            && handle.thread().id() != thread::current().id()
+        {
+            let _ = handle.join();
+        }
         if let Some(handle) = lock_unpoisoned(&self.stdout_thread).take()
             && handle.thread().id() != thread::current().id()
         {
@@ -1117,6 +1137,9 @@ pub(super) fn open_opencode_session(
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
 
+    let commands = Arc::new(OpenCodeCommands::default());
+    let sse_commands = Arc::clone(&commands);
+
     let sse_sink = Arc::clone(&sink);
     let sse_thread_id = config.thread_id.clone();
     let sse_sid = opencode_session_id.clone();
@@ -1274,39 +1297,32 @@ pub(super) fn open_opencode_session(
                     "session.step.started" => steps.start(data),
                     "session.execution.started" => {
                         steps.begin_execution();
+                        transcript.reply.reset();
                         transcript.errors.reset();
                         if let Some(tid) = observe_opencode_output(&mut active_turn, &sse_turn_slot)
                         {
                             mapper.emit_turn_started(sse_sink.as_ref(), &tid);
                         }
                     }
-                    "session.text.delta" => {
-                        if let Some(delta) = data
-                            .get("delta")
-                            .and_then(Value::as_str)
-                            .filter(|delta| !delta.is_empty())
-                        {
-                            if let Some(tid) =
+                    "session.text.delta"
+                    | "session.reasoning.delta"
+                    | "session.text.ended"
+                    | "session.reasoning.ended" => {
+                        let field = if event_type.ends_with(".delta") {
+                            "delta"
+                        } else {
+                            "text"
+                        };
+                        if data[field].as_str().is_some_and(|text| !text.is_empty())
+                            && let Some(tid) =
                                 observe_opencode_output(&mut active_turn, &sse_turn_slot)
-                            {
-                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
-                            }
-                            mapper.emit_text_delta(sse_sink.as_ref(), delta);
+                        {
+                            mapper.emit_turn_started(sse_sink.as_ref(), &tid);
                         }
+                        transcript.handle(&sse_sid, event, &mut mapper, sse_sink.as_ref());
                     }
-                    "session.reasoning.delta" => {
-                        if let Some(delta) = data
-                            .get("delta")
-                            .and_then(Value::as_str)
-                            .filter(|delta| !delta.is_empty())
-                        {
-                            if let Some(tid) =
-                                observe_opencode_output(&mut active_turn, &sse_turn_slot)
-                            {
-                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
-                            }
-                            mapper.emit_reasoning_delta(sse_sink.as_ref(), delta);
-                        }
+                    "session.inbox.enqueued" => {
+                        sse_commands.inbox_enqueued(data, &mut mapper, sse_sink.as_ref());
                     }
                     "session.tool.input.started" | "session.tool.called" => {
                         if event_type == "session.tool.input.started"
@@ -1529,6 +1545,10 @@ pub(super) fn open_opencode_session(
             format!("failed to spawn OpenCode SSE reader thread: {err}")
         })?;
 
+    // The host skips its own additions for a command it has been told about.
+    let commands_thread = commands.discover(&client, &config.cwd, &sink);
+    commands.catalog(COMMANDS_OPEN_WAIT);
+
     Ok(Arc::new(OpenCodeSessionHandle {
         command_gate: Mutex::new(()),
         provider_id: config.provider_id.clone(),
@@ -1546,7 +1566,9 @@ pub(super) fn open_opencode_session(
         initial_effort: config.reasoning_effort.clone(),
         applied_model: Mutex::new(None),
         applied_agent: Mutex::new(session_agent.clone()),
-        session_agent,
+        session_agent: Mutex::new(session_agent),
+        commands,
+        commands_thread: Mutex::new(commands_thread),
         mcp: Mutex::new(mcp),
         pipe_writer: writer,
         active_turn_id,
@@ -1689,33 +1711,5 @@ mod startup_tests {
             !error.contains("hunter2") && !error.contains("abc123"),
             "{error}"
         );
-    }
-}
-
-#[cfg(test)]
-mod attachment_tests {
-    use super::*;
-
-    #[test]
-    fn readable_attachments_travel_as_files_and_others_stay_mentions() {
-        let segments = json!([
-            {"kind":"text", "content":"look"},
-            {"kind":"attachment", "path":"/tmp/shot.png", "mimeType":"image/png"},
-            {"kind":"file", "path":"notes.md"},
-            {"kind":"attachment", "path":"/tmp/archive.bin"},
-        ]);
-        assert_eq!(
-            prompt_files(Some(&segments), "/work", false),
-            [
-                json!({"uri":"file:///tmp/shot.png", "name":"shot.png"}),
-                json!({"uri":"file:///work/notes.md", "name":"notes.md"}),
-            ]
-        );
-        let windows = json!([{"kind":"attachment", "path":"C:\\Users\\a b\\shot.png"}]);
-        assert_eq!(
-            prompt_files(Some(&windows), "/work", false),
-            [json!({"uri":"file://C:/Users/a%20b/shot.png", "name":"shot.png"})]
-        );
-        assert!(prompt_files(Some(&windows), "/work", true).is_empty());
     }
 }

@@ -2,13 +2,15 @@
 
 use super::super::detection::binary::spawn_interactive_probe;
 use super::super::detection::capabilities::{ProbedCapabilities, base_cap_json};
+use super::super::detection::probe_scope::{self, ProbeDistro};
 use super::super::hook_plugins::HookFile;
 use super::super::sidecar_host::{SidecarHostConfig, build_sidecar_command};
+use super::super::wsl_launch::WslTarget;
 use super::SidecarAccount;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub(super) const PROVIDER: &str = "grok";
@@ -56,7 +58,12 @@ pub(super) fn probe(
             .unwrap_or_else(|| Ok(String::new())),
     };
     let install_only = key.is_err();
+    // Set while a distribution is probed: the SDK is the one installed there.
+    let distro = probe_scope::current();
     let mut params = json!({"sdk":{},"nativeDiscovery":true,"projectCwd":root});
+    if let Some(distro) = &distro {
+        params["projectCwd"] = json!(distro.env.get("HOME"));
+    }
     if install_only {
         params["installOnly"] = json!(true);
     }
@@ -65,29 +72,60 @@ pub(super) fn probe(
     {
         params["apiKey"] = json!(key);
     }
-    if let Some(response) = request_models(&sidecar.clone().with_script_path(worker), root, &params)
-    {
+    let (cmd, boot) = match &distro {
+        None => (
+            host_worker(&sidecar.clone().with_script_path(worker), root, &params),
+            Duration::from_secs(5),
+        ),
+        // Starting a stopped distribution takes far longer than Node does.
+        Some(distro) => (distro_worker(distro, &worker), Duration::from_secs(30)),
+    };
+    if let Some(response) = cmd.and_then(|cmd| request_models(cmd, boot, &params)) {
         apply_probe(status, &response, install_only);
     }
 }
 
-fn request_models(sidecar: &SidecarHostConfig, root: &Path, params: &Value) -> Option<Value> {
+fn host_worker(sidecar: &SidecarHostConfig, root: &Path, params: &Value) -> Option<Command> {
     let mut cmd = build_sidecar_command(sidecar).ok()?;
-    cmd.current_dir(root)
-        .env("PORACODE_BASE_DIR", root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    // The worker keeps the SDK's install location there, to find it again when
+    // `npm` is not on this process's `PATH`.
+    cmd.current_dir(root).env("PORACODE_DATA_DIR", root);
     if params["installOnly"] == true || params["apiKey"].is_string() {
         cmd.env_remove("CURSOR_API_KEY")
             .env_remove("GROK_BUILD_API_KEY");
     }
+    Some(cmd)
+}
+
+/// The worker under the distribution's own Node. None of this machine's
+/// environment crosses over.
+fn distro_worker(distro: &ProbeDistro, worker: &Path) -> Option<Command> {
+    let target = WslTarget {
+        distro: distro.name.clone(),
+        cwd: probe_scope::PROBE_CWD.to_owned(),
+    };
+    let script = target.linux_path(worker.to_str()?).ok()?;
+    // An install location is only good on the machine that recorded it, so the
+    // worker gets a data folder it can neither read nor create.
+    let env = BTreeMap::from([("PORACODE_DATA_DIR".to_owned(), "/dev/null".to_owned())]);
+    Some(probe_scope::distro_command(
+        distro,
+        Path::new("node"),
+        &[&script],
+        &env,
+    ))
+}
+
+fn request_models(mut cmd: Command, boot: Duration, params: &Value) -> Option<Value> {
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     let worker = spawn_interactive_probe(cmd, "sdk-models", |line| {
         let msg = serde_json::from_str::<Value>(line).ok()?;
         (msg["type"] == "ready" || (msg["type"] == "response" && msg["id"] == "probe"))
             .then_some(msg)
     })?;
-    let ready = worker.rx.recv_timeout(Duration::from_secs(5)).ok()?;
+    let ready = worker.rx.recv_timeout(boot).ok()?;
     // Only v9 guarantees installOnly won't use the host's credentials.
     if ready["type"] != "ready" || ready["protocolVersion"] != 9 {
         return None;
@@ -189,7 +227,11 @@ fn apply_probe(status: &mut Value, response: &Value, install_only: bool) {
 pub(super) fn restore_variant(status: &mut Value, previous: &[Value]) {
     if let Some(sdk) = previous
         .iter()
-        .find(|row| row["kind"] == status["kind"] && row["envKind"] == status["envKind"])
+        .find(|row| {
+            ["kind", "envKind", "envDistro"]
+                .iter()
+                .all(|key| row[key] == status[key])
+        })
         .map(|row| &row["runtimeVariants"]["sdk"])
         && sdk["installed"] == true
         && sdk["capabilities"].is_object()
@@ -220,6 +262,7 @@ fn apply_variant(status: &mut Value, sdk: Value) {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -237,6 +280,35 @@ mod tests {
         let mut other = json!({"kind":"grok"});
         restore_variant(&mut other, &[status]);
         assert!(other["runtimeVariants"].is_null());
+    }
+
+    #[test]
+    fn a_distribution_keeps_only_its_own_sdk_runtime() {
+        let row = |distro: &str| json!({"kind":"grok","envKind":"wsl","envDistro":distro});
+        let mut cached = row("Ubuntu");
+        apply_probe(
+            &mut cached,
+            &json!({"ok":true,"result":{"sdkVersion":"1.7.0"}}),
+            false,
+        );
+        let mut other = row("Debian");
+        restore_variant(&mut other, std::slice::from_ref(&cached));
+        assert!(other["runtimeVariants"].is_null());
+        let mut same = row("Ubuntu");
+        restore_variant(&mut same, &[cached]);
+        assert_eq!(same["runtimeVariants"]["sdk"]["version"], "1.7.0");
+    }
+
+    #[test]
+    fn the_worker_is_given_the_data_root_it_records_the_sdk_location_in() {
+        let root = tempfile::tempdir().expect("root");
+        let sidecar =
+            SidecarHostConfig::default().with_script_path(root.path().join("cursorSdkWorker.mjs"));
+        std::fs::write(root.path().join("cursorSdkWorker.mjs"), "").expect("worker");
+        let cmd = host_worker(&sidecar, root.path(), &json!({})).expect("command");
+        assert!(cmd.get_envs().any(|(key, value)| {
+            key == "PORACODE_DATA_DIR" && value == Some(root.path().as_os_str())
+        }));
     }
 
     #[test]

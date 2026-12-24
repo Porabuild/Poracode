@@ -490,7 +490,7 @@ pub(crate) const SKILL_SUPPORT: &[SkillSupport] = &[
                 "Qwen Code",
                 Some(".qwen/skills"),
                 Some(".qwen/skills"),
-                Some(("QWEN_CONFIG_DIR", "skills")),
+                Some(("QWEN_HOME", "skills")),
             ),
             AGENTS,
         ],

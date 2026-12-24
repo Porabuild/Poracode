@@ -339,6 +339,10 @@ impl SubAgents {
                 } else if mapper.open_tools.contains_key(tool_call_id)
                     || mapper.acp_hidden_tools.contains(tool_call_id)
                     || mapper.acp_todo_calls.contains_key(tool_call_id)
+                    || mapper.reports_ended_call(
+                        tool_call_id,
+                        matches!(update.kind, SessionUpdateKind::ToolCallUpdate { .. }),
+                    )
                 {
                     None
                 } else {

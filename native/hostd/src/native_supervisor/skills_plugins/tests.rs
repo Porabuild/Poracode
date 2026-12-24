@@ -963,6 +963,23 @@ fn a_scan_for_one_agent_lists_the_folders_that_agent_reads() {
 }
 
 #[test]
+fn qwen_skills_follow_the_home_its_cli_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut svc = SkillsPluginsService::new(dir.path().join("data"), Arc::new(EventBus::new()));
+    let moved = dir.path().join("qwen-home");
+    let configured = moved.to_string_lossy().into_owned();
+    svc.hosts.variable = Arc::new(move |name| (name == "QWEN_HOME").then(|| configured.clone()));
+    write_skill(&moved.join("skills"), "moved", "");
+    write_skill(&dir.path().join("data/home/.qwen/skills"), "default", "");
+
+    let qwen = svc
+        .dispatch("scanSkills", &json!({"agentKind": "qwen"}))
+        .unwrap();
+    assert!(named(&qwen, "moved").is_some());
+    assert!(named(&qwen, "default").is_none());
+}
+
+#[test]
 fn unreadable_plugin_accounts_are_reported_and_left_untouched() {
     let dir = tempfile::tempdir().expect("tempdir");
     let svc = SkillsPluginsService::new(dir.path().to_path_buf(), Arc::new(EventBus::new()));

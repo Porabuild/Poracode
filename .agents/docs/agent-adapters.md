@@ -88,6 +88,9 @@ session started with them gets no answer from the host, and a turn that crosses
 the full-bypass line starts the process again and resumes the conversation
 (`providers/bypass_relaunch.rs`). `ProviderSessionHandle::needs_relaunch` tells
 the sessions layer not to steer such a turn into the running process.
+`stop_ends_process` marks an agent whose cancel reaches only a prompt in flight:
+stopping work it started itself ends the process, and the next turn resumes the
+conversation in a new one.
 `dropped_session` recognizes an agent that lost a live session it can still
 reopen: the worker reopens it and sends the prompt once more, or ends the
 session when it cannot (`providers/acp_recovery.rs`). `reply_watch` (with

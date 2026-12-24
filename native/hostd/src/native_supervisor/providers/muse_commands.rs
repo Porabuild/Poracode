@@ -1,10 +1,139 @@
 //! `/compact` and `/goal`, which Muse runs as session commands and would
-//! otherwise read as ordinary prompts.
+//! otherwise read as ordinary prompts, and the session handle that says so to
+//! the host.
 
 use poracode_supervisor::muse_client::MuseRpcError;
 
-use super::muse::{MuseView, map_muse_event, muse_turn_state};
+use super::muse::{MuseView, map_muse_event, muse_turn_state, report_failed_turn};
 use super::*;
+
+/// The turn and prompt the user typed, before the host put anything before it.
+pub(super) type MusePrompt = Arc<Mutex<Option<(String, String)>>>;
+
+/// A Muse session over its relaunching process.
+pub(super) struct MuseSession {
+    pub(super) process: relaunch::Relaunching,
+    pub(super) typed: MusePrompt,
+}
+
+impl ProviderSessionHandle for MuseSession {
+    fn accepts_turn_context(&self, turn_id: &str, prompt: &str) -> bool {
+        *lock_unpoisoned(&self.typed) = Some((turn_id.to_owned(), prompt.to_owned()));
+        muse_command(prompt).is_none()
+    }
+
+    fn provider_id(&self) -> &str {
+        self.process.provider_id()
+    }
+
+    fn thread_id(&self) -> &str {
+        self.process.thread_id()
+    }
+
+    fn session_id(&self) -> Option<String> {
+        self.process.session_id()
+    }
+
+    fn lane(&self) -> RuntimeLane {
+        self.process.lane()
+    }
+
+    fn send_prompt(&self, turn_id: &str, prompt: &str) -> Result<(), String> {
+        self.process.send_prompt(turn_id, prompt)
+    }
+
+    fn start_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
+        self.process.start_turn(turn_id, prompt, config)
+    }
+
+    fn start_segmented_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+        segments: Option<&Value>,
+    ) -> Result<(), String> {
+        self.process
+            .start_segmented_turn(turn_id, prompt, config, segments)
+    }
+
+    fn needs_relaunch(&self, config: &Value) -> bool {
+        self.process.needs_relaunch(config)
+    }
+
+    fn supports_native_steer(&self) -> bool {
+        self.process.supports_native_steer()
+    }
+
+    fn steer_keeps_message(&self) -> bool {
+        self.process.steer_keeps_message()
+    }
+
+    fn steer_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+    ) -> Result<(), String> {
+        self.process.steer_turn(turn_id, prompt, config)
+    }
+
+    fn steer_segmented_turn(
+        &self,
+        turn_id: &str,
+        prompt: &str,
+        config: Option<&Value>,
+        segments: Option<&Value>,
+    ) -> Result<(), String> {
+        self.process
+            .steer_segmented_turn(turn_id, prompt, config, segments)
+    }
+
+    fn cancel(&self) -> Result<(), String> {
+        self.process.cancel()
+    }
+
+    fn interrupt(&self, turn_id: Option<&str>) -> Result<(), String> {
+        self.process.interrupt(turn_id)
+    }
+
+    fn respond_server_request(&self, request_id: &str, response: Value) -> Result<(), String> {
+        self.process.respond_server_request(request_id, response)
+    }
+
+    fn create_revert_anchor(&self, num_turns: u64) -> Result<Option<Value>, String> {
+        self.process.create_revert_anchor(num_turns)
+    }
+
+    fn restore_revert_anchor(&self, anchor: &Value) -> Result<(), String> {
+        self.process.restore_revert_anchor(anchor)
+    }
+
+    fn rollback(&self, num_turns: u64) -> Result<(), String> {
+        self.process.rollback(num_turns)
+    }
+
+    fn session_actions(&self) -> Vec<Value> {
+        self.process.session_actions()
+    }
+
+    fn control_goal(&self, action: &str, objective: Option<&str>) -> Option<Result<(), String>> {
+        self.process.control_goal(action, objective)
+    }
+
+    fn invoke_session_action(&self, action_id: &str, payload: &Value) -> Result<Value, String> {
+        self.process.invoke_session_action(action_id, payload)
+    }
+
+    fn close(&self) -> Result<(), String> {
+        self.process.close()
+    }
+}
 
 /// How long `/compact` waits for Muse to report the compaction.
 const COMPACT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -175,9 +304,7 @@ impl MuseCommandContext<'_> {
         loop {
             match self.client.next_event()? {
                 Some(MuseEvent::TurnCompleted(turn)) if turn.turn_id == turn_id => {
-                    if let Some(error) = &turn.error {
-                        self.mapper.emit_error(self.sink, &error.message);
-                    }
+                    report_failed_turn(&turn, self.mapper, self.sink);
                     return Ok(muse_turn_state(&turn.status));
                 }
                 Some(event) => map_muse_event(&event, self.mapper, self.sink, self.view),
