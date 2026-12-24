@@ -195,6 +195,17 @@ CLI persists it to `disabledMcpServers` in the user's `~/.claude.json` project
 entry, which switches the server off for every Claude session in that directory
 and outlives the session.
 
+Claude often edits files through Bash instead of Edit/Write, notably in auto mode.
+The CLI reports those edits in the Bash result's `bashEditDiff` (untyped in the
+SDK), which `bashEditDiff.ts` maps to `file_change` rows after the command. By
+default the CLI sends it at most in auto and bypassPermissions modes, so
+`enableBashEditDiff` turns on `bashEditDiffEnabled` for each GUI query unless a
+settings layer already sets it. Backgrounded commands carry none. The CLI sends
+hunks for the first 5 files only, and the mapper adds at most 50 rows per command.
+Changed lines may be shown only when `screened` is false and `tool_result_meta`
+has neither `screened_by_plugin` nor `rewritten_by_plugin`; otherwise rows carry
+file names only. `shared` means another process may have made some of the changes.
+
 Claude background tasks (backgrounded Bash, monitors, sub-agent workflows) are
 owned by the CLI process. Poracode deliberately keeps no warm Claude CLI after
 an explicit user Stop: `requiresSessionCloseForInterrupt("user-stop")` retires

@@ -59,9 +59,7 @@ interface StructuredPatchHunk {
   lines: string[];
 }
 
-function readStructuredPatchHunks(toolUseResult: unknown): StructuredPatchHunk[] | undefined {
-  if (!toolUseResult || typeof toolUseResult !== "object") return undefined;
-  const patch = (toolUseResult as Record<string, unknown>).structuredPatch;
+export function readPatchHunks(patch: unknown): StructuredPatchHunk[] | undefined {
   if (!Array.isArray(patch) || patch.length === 0) return undefined;
   const hunks: StructuredPatchHunk[] = [];
   for (const entry of patch) {
@@ -87,6 +85,26 @@ function readStructuredPatchHunks(toolUseResult: unknown): StructuredPatchHunk[]
   return hunks.length > 0 ? hunks : undefined;
 }
 
+/** Assemble one file's hunks into the unified diff the renderer reads from `metadata.changes[]`. */
+export function buildFileChangeMetadata(
+  path: string,
+  hunks: readonly StructuredPatchHunk[],
+  changeKind: "create" | "edit" | "delete",
+): FileChangeMetadata {
+  const isCreate = changeKind === "create";
+  const isDelete = changeKind === "delete";
+  const body = hunks.flatMap((hunk) => [
+    `@@ -${formatHunkRange(hunk.oldStart, hunk.oldLines)} +${formatHunkRange(hunk.newStart, hunk.newLines)} @@`,
+    ...hunk.lines,
+  ]);
+  const diff = [
+    ...buildDiffHeaderLines(normalizeDiffFilePath(path), isCreate, isDelete),
+    ...body,
+  ].join("\n");
+  const type = isCreate ? "add" : isDelete ? "delete" : "update";
+  return { changes: [{ path, kind: { type, move_path: null }, diff }] };
+}
+
 /**
  * Build a `metadata.changes[]` entry from the Claude SDK's
  * `tool_use_result.structuredPatch` (Edit / MultiEdit / Write output). The hunk
@@ -104,25 +122,16 @@ export function fileChangeMetadataFromToolResult(
   toolUseResult: unknown,
   expectedPath: string | undefined,
 ): FileChangeMetadata | undefined {
-  const hunks = readStructuredPatchHunks(toolUseResult);
-  if (!hunks) return undefined;
+  if (!toolUseResult || typeof toolUseResult !== "object") return undefined;
   const record = toolUseResult as Record<string, unknown>;
+  const hunks = readPatchHunks(record.structuredPatch);
+  if (!hunks) return undefined;
   const filePath = typeof record.filePath === "string" ? record.filePath : undefined;
   const resultPath = filePath && filePath.length > 0 ? filePath : expectedPath;
   if (!resultPath) return undefined;
   if (expectedPath && filePath !== undefined && filePath !== expectedPath) return undefined;
   const isCreate = record.originalFile === null || record.type === "create";
-  const displayPath = normalizeDiffFilePath(resultPath);
-  const body = hunks.flatMap((hunk) => [
-    `@@ -${formatHunkRange(hunk.oldStart, hunk.oldLines)} +${formatHunkRange(hunk.newStart, hunk.newLines)} @@`,
-    ...hunk.lines,
-  ]);
-  const diff = [...buildDiffHeaderLines(displayPath, isCreate, false), ...body].join("\n");
-  return {
-    changes: [
-      { path: resultPath, kind: { type: isCreate ? "add" : "update", move_path: null }, diff },
-    ],
-  };
+  return buildFileChangeMetadata(resultPath, hunks, isCreate ? "create" : "edit");
 }
 
 export function extractPlanSteps(
