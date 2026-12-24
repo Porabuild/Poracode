@@ -77,9 +77,7 @@ pub(super) fn guard_incoming(value: Option<&Value>) -> OpResult<()> {
         .and_then(|v| v.get("selectionBinding"))
         .is_some_and(|binding| !is_recognized_selection_binding(binding))
     {
-        return Err(failed(
-            "These model settings contain unsupported selection data. Update the app before changing them.",
-        ));
+        return Err(failed(crate::reader::UNSUPPORTED_SELECTION));
     }
     Ok(())
 }

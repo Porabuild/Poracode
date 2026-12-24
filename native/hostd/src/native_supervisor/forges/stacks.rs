@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::account_picker::as_same_account;
 use super::*;
 
 pub(super) const MAX_STACK_LAYERS: usize = 30;
@@ -391,6 +392,7 @@ impl ForgeService {
 
     pub(super) fn link_pr_stack(&self, params: &Value) -> Result<Value, String> {
         let repo = self.require_repo(params)?;
+        let params = &as_same_account(params, &repo);
         if repo.forge != ForgeKind::GitHub {
             return Err(unsupported(&repo));
         }
@@ -503,6 +505,7 @@ impl ForgeService {
 
     pub(super) fn restack_pr(&self, params: &Value) -> Result<Value, String> {
         let repo = self.require_repo(params)?;
+        let params = &as_same_account(params, &repo);
         let pr_number = params["prNumber"]
             .as_u64()
             .ok_or_else(|| "prNumber is required".to_owned())?;
@@ -733,6 +736,7 @@ impl ForgeService {
 
     pub(super) fn merge_pr_stack(&self, params: &Value) -> Result<Value, String> {
         let repo = self.require_repo(params)?;
+        let params = &as_same_account(params, &repo);
         let pins = parse_expected_layers(params)?;
         let method = params["method"].as_str().unwrap_or("squash");
         let summaries = self.fetch_pr_summaries(&repo, "all", None)?;

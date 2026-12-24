@@ -394,6 +394,7 @@ describe("sharedSettingsStore", () => {
   it("reorders thread docks and keeps every supported dock", () => {
     useSharedSettings.getState().setThreadDocksOrder(["backgroundTasks", "plan"]);
 
+    expect(useSharedSettings.getState().threadDocksOrderCustomized).toBe(true);
     expect(useSharedSettings.getState().threadDocksOrder).toEqual([
       "backgroundTasks",
       "plan",
@@ -402,13 +403,13 @@ describe("sharedSettingsStore", () => {
       "agents",
       "crossagents",
       "workflows",
-      "images",
-      "files",
-      "artifacts",
       "changes",
       "info",
       "context",
       "usage",
+      "images",
+      "files",
+      "artifacts",
     ]);
   });
 

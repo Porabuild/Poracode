@@ -12,8 +12,11 @@
 mod agent_profiles;
 pub mod devices_env;
 mod presentation;
+mod request_schema;
+pub(crate) use presentation::mcp_server_name;
 pub(crate) mod public_errors;
 pub mod session;
+mod stable_updated_at;
 pub mod threads;
 pub mod workspace;
 
@@ -500,18 +503,18 @@ impl<'a> V3DispatchContext<'a> {
                             "thread_read_unavailable",
                             &refused.into_message(),
                         ),
-                        ThreadCommandError::Other(msg) => map_supervisor_reply_error(&msg),
+                        ThreadCommandError::Other(msg) => map_supervisor_reply_error(method, &msg),
                     },
                 );
             }
             if let Some(outcome) = native.try_dispatch(method, &payload) {
-                return outcome.map_err(|msg| map_supervisor_reply_error(&msg));
+                return outcome.map_err(|msg| map_supervisor_reply_error(method, &msg));
             }
         }
         let bridge = self.require_supervisor()?;
         bridge
             .request(method, payload)
-            .map_err(map_supervisor_error)
+            .map_err(|err| map_supervisor_error(method, err))
     }
 
     /// Invoke an Electron main-process `native-request` when attached (desktop mode).
@@ -552,12 +555,12 @@ impl<'a> V3DispatchContext<'a> {
         if let Some(native) = self.native_supervisor
             && let Some(outcome) = native.try_dispatch(method, &payload)
         {
-            return Some(outcome.map_err(|msg| map_supervisor_reply_error(&msg)));
+            return Some(outcome.map_err(|msg| map_supervisor_reply_error(method, &msg)));
         }
         self.supervisor_bridge.map(|bridge| {
             bridge
                 .request(method, payload)
-                .map_err(map_supervisor_error)
+                .map_err(|err| map_supervisor_error(method, err))
         })
     }
 
@@ -576,7 +579,7 @@ impl<'a> V3DispatchContext<'a> {
 
 const FILE_SAVE_CONFLICT_MESSAGE: &str = "The file changed on disk. Reload it before saving.";
 
-fn map_supervisor_reply_error(msg: &str) -> V3Response {
+fn map_supervisor_reply_error(method: &str, msg: &str) -> V3Response {
     if msg == FILE_SAVE_CONFLICT_MESSAGE {
         return V3Response::error(409, "file_save_conflict", msg);
     }
@@ -595,12 +598,21 @@ fn map_supervisor_reply_error(msg: &str) -> V3Response {
             return V3Response::error(status, code, msg);
         }
     }
+    if (method.starts_with("gh") || method.starts_with("forge"))
+        && let Some(reason) = public_errors::github_failure(msg)
+    {
+        eprintln!(
+            "[poracode-hostd] {method} failed: {}",
+            public_errors::loggable(msg)
+        );
+        return V3Response::error(502, "github_request_failed", &reason);
+    }
     V3Response::error(502, "supervisor_bridge_error", msg)
 }
 
-fn map_supervisor_error(err: SupervisorBridgeError) -> V3Response {
+fn map_supervisor_error(method: &str, err: SupervisorBridgeError) -> V3Response {
     match err {
-        SupervisorBridgeError::Reply(msg) => map_supervisor_reply_error(&msg),
+        SupervisorBridgeError::Reply(msg) => map_supervisor_reply_error(method, &msg),
         other => V3Response::error(
             502,
             "supervisor_bridge_error",
@@ -2032,6 +2044,10 @@ pub(crate) fn has_untrusted_launch_overrides(method: &str, payload: &Value) -> b
 /// Enforces route matching, bearer auth + scope checks, and
 /// `x-poracode-protocol-version` generation checks before dispatching to the
 /// group handler. Returns `None` when `(method, path)` is not in [`V3_ROUTES`].
+fn malformed_request() -> V3Response {
+    V3Response::error(400, "invalid_request", "Request payload is invalid.")
+}
+
 pub fn dispatch_v3_api(request: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> Option<V3Response> {
     let (route, params) = match_route(request.method, request.path)?;
 
@@ -2097,6 +2113,39 @@ pub fn dispatch_v3_api(request: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> 
             detail,
         );
     }
+
+    // A default the contract fills in replaces the body the handler reads.
+    let mut checked = Vec::new();
+    if request.method != "GET"
+        && !request.body.is_empty()
+        && !request_schema::CHECKED_BY_HANDLER.contains(&route.id)
+    {
+        let mut body = match request.json_body() {
+            Ok(body) => body,
+            // Uploads are not JSON; the other handlers report a bad body.
+            Err(_) => Value::Null,
+        };
+        if !body.is_null() {
+            match request_schema::check_route(route.id, &params, &mut body) {
+                Ok(true) => checked = body.to_string().into_bytes(),
+                Ok(false) => {}
+                Err(request_schema::Malformed) => {
+                    // Clients act on this answer, so it comes first.
+                    let selection = (route.id == "thread-runtime-start")
+                        .then(|| require_runtime_route(Some(&body), true).err());
+                    return Some(selection.flatten().unwrap_or_else(malformed_request));
+                }
+            }
+        }
+    }
+    let request = &V3Request {
+        body: if checked.is_empty() {
+            request.body
+        } else {
+            &checked
+        },
+        ..*request
+    };
 
     let response = match route.group {
         RouteGroup::Session => session::handle(

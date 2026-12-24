@@ -524,6 +524,8 @@ impl LiveThreadSession {
 #[derive(Default)]
 struct SessionsState {
     pending_starts: HashMap<String, String>,
+    /// Delegated children holding a place under the session limit.
+    delegated: HashSet<String>,
     sessions: BTreeMap<String, LiveThreadSession>,
     sessions_by_provider_session_id: HashMap<String, String>,
     follow_up_queues: HashMap<String, ThreadFollowUpQueue>,
@@ -724,7 +726,7 @@ impl ThreadSessionService {
             .keys()
             .filter(|id| !state.sessions.contains_key(*id))
             .count();
-        (state.sessions.len(), pending)
+        (state.sessions.len() + state.delegated.len(), pending)
     }
 
     /// Construct a new [`ThreadSessionService`] backed by [`ProviderExecutor`].

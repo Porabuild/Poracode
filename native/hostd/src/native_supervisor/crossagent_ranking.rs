@@ -89,6 +89,23 @@ impl<'a> Surface<'a> {
         self.has_fast_mode(id) && self.caps["fastDisabledReason"].is_null()
     }
 
+    /// The vendor behind a model, when the provider serves several.
+    fn sub_provider(&self, id: &str) -> Option<&'a str> {
+        let mapped = self.caps["modelSubProvider"][id].as_str();
+        self.caps["subProviders"]
+            .as_array()?
+            .iter()
+            .find(|candidate| {
+                candidate["id"].as_str().is_some_and(|vendor| {
+                    mapped == Some(vendor)
+                        || id
+                            .strip_prefix(vendor)
+                            .is_some_and(|rest| rest.starts_with(['/', ':']))
+                })
+            })?["label"]
+            .as_str()
+    }
+
     /// The models as `get_agent` and a spawn's validation see them.
     fn choices(&self) -> Vec<Value> {
         self.models
@@ -106,6 +123,12 @@ impl<'a> Surface<'a> {
                 }
                 if self.has_fast_mode(id) && !self.fast(id) {
                     choice["fastDisabledReason"] = self.caps["fastDisabledReason"].clone();
+                }
+                if let Some(sizes) = self.caps["modelContextSizes"].get(id) {
+                    choice["contextSizes"] = sizes.clone();
+                }
+                if let Some(vendor) = self.sub_provider(id) {
+                    choice["subProvider"] = json!(vendor);
                 }
                 Some(choice)
             })
@@ -307,8 +330,15 @@ fn candidates<'a>(statuses: &'a [Value], settings: &'a Value) -> Vec<Candidate<'
         let (caps, execution) = if let Some((_, variant)) = chosen {
             (&variant["capabilities"], "structured")
         } else {
+            // A version that only runs in a terminal has no session to open.
+            let caps = &status["capabilities"];
+            let chats = caps["presentationCapabilities"]["gui"].is_object()
+                || caps["presentationModes"]
+                    .as_array()
+                    .is_none_or(|modes| modes.iter().any(|mode| mode == "gui"));
             if status["authState"] != "authenticated"
-                || (variants.is_some() && !spec.is_some_and(|spec| spec.delegates_one_shot))
+                || ((variants.is_some() || !chats)
+                    && !spec.is_some_and(|spec| spec.delegates_one_shot))
             {
                 continue;
             }
@@ -659,9 +689,9 @@ mod tests {
         assert_eq!(top(&settings, &["review"])["source"], "built-in");
     }
 
-    /// Its chat runtime is missing, so only the command itself could run.
+    /// Its chat runtime is missing, and a delegated run is a chat session.
     #[test]
-    fn only_a_provider_that_allows_it_is_offered_through_its_one_shot_command() {
+    fn an_agent_without_a_ready_chat_runtime_is_not_offered_as_a_helper() {
         let offered = |kind: &str| {
             let mut status = statuses().remove(0);
             status["kind"] = json!(kind);
@@ -672,8 +702,24 @@ mod tests {
                 .map(|candidate| candidate.execution)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(offered("antigravity"), ["one-shot"]);
+        assert!(offered("antigravity").is_empty());
         assert!(offered("grok").is_empty());
+    }
+
+    #[test]
+    fn a_terminal_only_install_is_not_offered_as_a_helper() {
+        let offered = |modes: Value| {
+            let mut status = statuses().remove(0);
+            status["kind"] = json!("commandcode");
+            status["capabilities"]["presentationModes"] = modes;
+            candidates(&[status], &Value::Null).len()
+        };
+        assert_eq!(offered(json!(["terminal"])), 0);
+        assert_eq!(offered(json!(["terminal", "gui"])), 1);
+        let mut status = statuses().remove(0);
+        status["capabilities"]["presentationModes"] = json!(["terminal"]);
+        status["capabilities"]["presentationCapabilities"] = json!({"gui":{}});
+        assert_eq!(candidates(&[status], &Value::Null).len(), 1);
     }
 
     /// The models `kind` offers on its default runtime.
@@ -684,6 +730,18 @@ mod tests {
             .flatten()
             .filter_map(|model| model["value"].as_str().map(str::to_owned))
             .collect()
+    }
+
+    #[test]
+    fn the_catalog_carries_context_lengths_and_vendors() {
+        let mut statuses = statuses();
+        statuses[0]["capabilities"]["modelContextSizes"] = json!({"small":["1m"]});
+        statuses[0]["capabilities"]["subProviders"] = json!([{"id":"la","label":"Large Co"}]);
+        statuses[0]["capabilities"]["modelSubProvider"] = json!({"small":"la"});
+        let models = snapshot(&statuses, &json!({}), &[])["catalog"]["codex"]["models"].clone();
+        assert_eq!(models[0]["contextSizes"], json!(["1m"]));
+        assert_eq!(models[0]["subProvider"], "Large Co");
+        assert!(models[1]["subProvider"].is_null());
     }
 
     #[test]

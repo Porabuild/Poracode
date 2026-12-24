@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::super::providers::skill_support::{SKILL_SUPPORT, SkillRoot, skill_support};
+use super::super::skill_entries::{DISABLED_SUFFIX, disabled_root};
 use super::super::wsl::{to_wsl_unc_path, validate_distro_name};
 use super::profiles::SkillProfile;
 use crate::native_supervisor::git_workspace::strip_windows_verbatim;
@@ -184,6 +185,21 @@ impl Folder {
         path.extend(relative.split('/'));
         let display = if self.linux {
             format!("{}/{relative}", self.display.trim_end_matches('/'))
+        } else {
+            path.to_string_lossy().into_owned()
+        };
+        Self {
+            path,
+            display,
+            linux: self.linux,
+        }
+    }
+
+    /// The folder beside this skill root that holds its disabled skills.
+    pub(super) fn disabled(&self) -> Self {
+        let path = disabled_root(&self.path);
+        let display = if self.linux {
+            format!("{}{DISABLED_SUFFIX}", self.display.trim_end_matches('/'))
         } else {
             path.to_string_lossy().into_owned()
         };

@@ -67,13 +67,13 @@ pub const THREAD_DOCK_KINDS: [&str; 14] = [
     "crossagents",
     "workflows",
     "backgroundTasks",
-    "images",
-    "files",
-    "artifacts",
     "changes",
     "info",
     "context",
     "usage",
+    "images",
+    "files",
+    "artifacts",
 ];
 
 /// Split agent dock kinds omitted on V3/V4 disk serialization when adjacent to `agents`.
@@ -1801,7 +1801,9 @@ fn parse_raw_settings_json(contents: &str) -> Result<Map<String, Value>, Setting
             });
         }
     }
-    Ok(obj.clone())
+    let mut obj = obj.clone();
+    retired_kinds::adopt(&mut obj);
+    Ok(obj)
 }
 
 fn managed_fields() -> impl Iterator<Item = &'static str> {
@@ -1986,6 +1988,7 @@ fn validate_common_settings(settings: &Map<String, Value>) -> Result<(), Setting
         "colorfulProjectBadges",
         "newsLineEnabled",
         "newsLineActivity",
+        "threadDocksOrderCustomized",
         "autoShowTerminalPanel",
         "computerUseLockedUse",
         "computerUseLockedUseDimDisplay",
@@ -2954,6 +2957,8 @@ pub fn write_compat_settings_patch(
             crate::db::SettingsUpdateError::Invalid(msg) => CompatSettingsWriteError::Invalid(msg),
         })
 }
+
+mod retired_kinds;
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]

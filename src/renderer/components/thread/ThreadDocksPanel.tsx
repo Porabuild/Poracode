@@ -106,6 +106,7 @@ function ThreadDocksContent({
   const hasChangesDock = useHasThreadChangesDock(threadId);
   const usage = useThreadAgentUsage(threadId);
   const focus = usePanelStore((s) => s.threadDocksFocus);
+  const openRequest = usePanelStore((s) => s.threadDocksOpenRequest);
   const containerRef = useRef<HTMLDivElement>(null);
   const lastScrolledFocusRef = useRef<ThreadDockFocus | null>(null);
 
@@ -179,11 +180,21 @@ function ThreadDocksContent({
       ) : null,
     files:
       files.length > 0 ? (
-        <ThreadFilesDock key={threadId} files={files} threadId={threadId} />
+        <ThreadFilesDock
+          key={threadId}
+          files={files}
+          threadId={threadId}
+          openRequested={openRequest === "files"}
+        />
       ) : null,
     artifacts:
       artifacts.length > 0 ? (
-        <ThreadArtifactsDock key={threadId} artifacts={artifacts} threadId={threadId} />
+        <ThreadArtifactsDock
+          key={threadId}
+          artifacts={artifacts}
+          threadId={threadId}
+          openRequested={openRequest === "artifacts"}
+        />
       ) : null,
     changes: hasChangesDock ? <ThreadChangesDock key={threadId} threadId={threadId} /> : null,
     info: threadExists ? <ThreadWorkspaceDock key={threadId} threadId={threadId} /> : null,
@@ -228,6 +239,11 @@ function ThreadDocksContent({
       lastScrolledFocusRef.current = focus;
     }
   }, [focus, resolvedFocus]);
+
+  const openRequestShown = openRequest !== null && content[openRequest] !== null;
+  useEffect(() => {
+    if (openRequestShown) usePanelStore.getState().clearThreadDocksOpenRequest();
+  }, [openRequestShown]);
 
   function handleDragEnd(event: DragEndEvent) {
     if (event.canceled) return;

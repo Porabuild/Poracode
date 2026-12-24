@@ -245,3 +245,37 @@ fn a_sub_agent_session_is_nested_under_the_call_that_spawned_it() {
         json!(["resume", "clear"])
     );
 }
+
+#[test]
+fn tagged_reasoning_in_reply_text_is_shown_as_reasoning() {
+    let chunk = |text: &str| SessionUpdate {
+        session_id: "session".to_owned(),
+        kind: SessionUpdateKind::AgentMessageChunk(ContentBlock::Text {
+            text: text.to_owned(),
+        }),
+        payload: json!({}),
+    };
+    let mut mapper = CanonicalTurnMapper::new("thread");
+    let events = mapped_updates(
+        &mut mapper,
+        &[
+            chunk("\n"),
+            chunk("<think>weigh"),
+            chunk(" it</think>Done."),
+            chunk(" Not a <think> tag."),
+        ],
+    );
+    let deltas: Vec<_> = events
+        .iter()
+        .filter_map(|event| Some((event["stream"].as_str()?, event["delta"].as_str()?)))
+        .collect();
+    assert_eq!(
+        deltas,
+        [
+            ("reasoning_text", "weigh"),
+            ("reasoning_text", " it"),
+            ("assistant_text", "Done."),
+            ("assistant_text", " Not a <think> tag."),
+        ]
+    );
+}

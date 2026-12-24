@@ -302,6 +302,7 @@ fn validates_proxy_targets_and_forwards_http_without_leaking_headers() {
         hyper::body::Bytes::new(),
         None,
         None,
+        ("http://parent.example", "ws://parent.example"),
     );
     assert_eq!(proxied.status, 503);
     assert!(!String::from_utf8_lossy(&proxied.body).contains("child-secret-tok"));
@@ -680,4 +681,31 @@ fn ws_proxy_tunnel_relays_bidirectional_bytes() {
     shutdown.store(true, Ordering::Release);
     let _ = cli.shutdown(Shutdown::Both);
     let _ = t.join();
+}
+
+#[test]
+fn a_child_that_changed_identity_loses_its_tunnel() {
+    let active = controller::Target {
+        endpoint: "http://127.0.0.1:1".to_owned(),
+        identity: ("record".to_owned(), "child".to_owned()),
+        lifetime: crate::forward_registry::ForwardLifetime::for_test(1),
+    };
+    let answer = |desktop: &str| {
+        V3Response::json(
+            200,
+            json!({ "desktopId": desktop, "endpoints": {
+                "httpBaseUrl": "http://127.0.0.1:1", "wsBaseUrl": "ws://127.0.0.1:1",
+            }}),
+        )
+    };
+    let parent = ("http://parent.example", "ws://parent.example");
+    let relayed = relay_descriptor(answer("child"), "env-1", &active, parent);
+    assert_eq!(relayed.status, 200);
+    assert!(!String::from_utf8_lossy(&relayed.body).contains("127.0.0.1"));
+    assert!(!active.lifetime.is_revoked());
+
+    let refused = relay_descriptor(answer("other"), "env-1", &active, parent);
+    assert_eq!(refused.status, 502);
+    assert!(!String::from_utf8_lossy(&refused.body).contains("127.0.0.1"));
+    assert!(active.lifetime.is_revoked());
 }

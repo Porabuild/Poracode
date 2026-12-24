@@ -702,3 +702,64 @@ fn staging_left_by_exited_hosts_is_removed_on_first_use() {
     assert!(!parent.join("2147483646-gone").exists());
     assert!(live.exists());
 }
+
+/// A refused move carries the code clients translate, and never a status that
+/// reads as "may have happened".
+#[test]
+fn git_refusals_are_definite_and_carry_their_codes() {
+    use crate::native_supervisor::git_workspace as git;
+    let bridge = |message: &str| V3Response::error(502, "supervisor_bridge_error", message);
+    let read = |response: V3Response| {
+        let body: Value = serde_json::from_slice(&response.body).expect("json");
+        (
+            response.status,
+            body["error"]["code"].as_str().expect("code").to_owned(),
+            body["error"]["message"]
+                .as_str()
+                .expect("message")
+                .to_owned(),
+        )
+    };
+    for (text, code) in [
+        (
+            git::TRANSFER_HISTORY_MISSING,
+            "thread_transfer_history_missing",
+        ),
+        (
+            git::TRANSFER_TARGET_NOT_GIT,
+            "thread_transfer_target_not_git",
+        ),
+        (git::TRANSFER_NO_COMMITS, "thread_transfer_no_commits"),
+        (
+            git::TRANSFER_UNSUPPORTED_LOCATION,
+            "thread_transfer_unsupported_location",
+        ),
+        (
+            git::TRANSFER_BRANCH_INVALID,
+            "thread_transfer_branch_invalid",
+        ),
+    ] {
+        assert_eq!(
+            read(git_refusal(bridge(text))),
+            (409, code.to_owned(), text.to_owned())
+        );
+    }
+    assert_eq!(
+        read(git_refusal(bridge("fatal: disk full"))).1,
+        "thread_transfer_failed"
+    );
+    assert_eq!(read(git_refusal(bridge("fatal: disk full"))).0, 422);
+    // A bridge that never answered, and a busy host, keep their own status.
+    let lost = bridge("Supervisor request failed: connection closed");
+    assert_eq!(read(git_refusal(lost)).0, 502);
+    let busy = V3Response::error(503, "git_admission_queue_full", "full");
+    assert_eq!(read(git_refusal(busy)).0, 503);
+    assert_eq!(
+        read(import_refusal("thread-exists", "x")).1,
+        "thread_already_exists"
+    );
+    assert_eq!(
+        read(import_refusal("invalid-package", "x")).1,
+        "thread_transfer_invalid_package"
+    );
+}

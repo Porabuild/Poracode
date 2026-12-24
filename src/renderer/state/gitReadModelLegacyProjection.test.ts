@@ -5,7 +5,7 @@ import {
   pullRequestKey,
   type GitStateSnapshot,
 } from "@/shared/gitState";
-import { buildBranchPrKey } from "./gitSelectors";
+import { buildBranchNamePrKey, buildBranchPrKey } from "./gitSelectors";
 import { resetGitStoreCache, useGitStore } from "./gitStore";
 import { projectGitReadModelIntoLegacyStore } from "./gitReadModelLegacyProjection";
 
@@ -161,5 +161,27 @@ describe("projectGitReadModelIntoLegacyStore", () => {
     });
 
     expect(useGitStore.getState().prData[buildBranchPrKey("project-1")]).toBeNull();
+  });
+
+  it("clears a failed lookup once the host answers for the branch", () => {
+    const ref = { hostId: "host", projectId: "project", worktreePath: "/wt" };
+    const errorKey = buildBranchNamePrKey("project", "topic");
+    const target = {
+      ref,
+      status: { isRepo: true, branch: "topic", staged: [], unstaged: [] } as never,
+      refreshedAt: "now",
+    };
+    const waiting: GitStateSnapshot = {
+      ...emptyGitStateSnapshot(),
+      targets: { [gitTargetKey(ref)]: target },
+    };
+    useGitStore.getState().setPrLookupError(errorKey, "No access");
+    projectGitReadModelIntoLegacyStore(waiting);
+    expect(useGitStore.getState().prLookupErrors[errorKey]).toBe("No access");
+    projectGitReadModelIntoLegacyStore(
+      { ...waiting, targets: { [gitTargetKey(ref)]: { ...target, pullRequestKey: null } } },
+      waiting,
+    );
+    expect(useGitStore.getState().prLookupErrors[errorKey]).toBeUndefined();
   });
 });

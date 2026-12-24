@@ -6,7 +6,7 @@ import {
   type GitStateSnapshot,
 } from "@/shared/gitState";
 import { remoteProjectId } from "@/renderer/state/remoteProjection";
-import { resolvePrKey } from "@/renderer/state/gitSelectors";
+import { buildBranchNamePrKey, resolvePrKey } from "@/renderer/state/gitSelectors";
 import { clearRemoteGitSummaries } from "./gitSummaries";
 import {
   areBranchListsEqual,
@@ -77,10 +77,15 @@ function projectSnapshot(
       : undefined;
     const associationChanged = target.pullRequestKey !== previousTarget?.pullRequestKey;
     const legacyPrKey = resolvePrKey(projectId, target.ref.worktreePath);
+    const prChanged =
+      associationChanged || (pr !== undefined && !arePrDataEqual(previousPr?.data, pr.data));
+    // The host has answered since this client's own lookup failed.
+    if (prChanged && target.pullRequestKey !== undefined && target.status)
+      store.setPrLookupError(buildBranchNamePrKey(projectId, target.status.branch), null);
     if (target.pullRequestKey === null && associationChanged) {
       store.setPrData(legacyPrKey, null);
     } else if (pr) {
-      if (associationChanged || !arePrDataEqual(previousPr?.data, pr.data)) {
+      if (prChanged) {
         store.setPrData(legacyPrKey, pr.data);
       }
       if (

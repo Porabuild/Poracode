@@ -49,7 +49,6 @@ type MockLegendProps = {
   className?: string;
   contentContainerClassName?: string;
   contentContainerStyle?: React.CSSProperties;
-  onContentSizeCommit?: (info: { size: number; horizontal: boolean }) => void;
   onLoad?: () => void;
   onWheelCapture?: React.WheelEventHandler<HTMLDivElement>;
   onPointerDownCapture?: React.PointerEventHandler<HTMLDivElement>;
@@ -66,16 +65,18 @@ const {
   scrollToEndMock,
   scrollToIndexMock,
   setItemSizeMock,
+  unlistedKeys,
   unsubscribeMock,
 } = vi.hoisted(() => ({
   legendDomReflowMode: { current: "sync" as "sync" | "deferred" },
   latestLegendProps: { current: null as unknown },
   legendSizes: new Map<string, number>(),
   positionOverrides: new Map<string, number | undefined>(),
-  totalSizeListener: { current: null as null | (() => void) },
+  totalSizeListener: { current: null as null | ((size: number) => void) },
   scrollToEndMock: vi.fn<() => Promise<void>>(() => Promise.resolve()),
   scrollToIndexMock: vi.fn<() => Promise<void>>(() => Promise.resolve()),
   setItemSizeMock: vi.fn<(itemKey: string, size: { width: number; height: number }) => void>(),
+  unlistedKeys: new Set<string>(),
   unsubscribeMock: vi.fn<() => void>(),
 }));
 
@@ -126,13 +127,18 @@ vi.mock("@legendapp/list/react", async () => {
             const index = props.data.findIndex((entry) => entry.id === key);
             return index < 0 ? undefined : index * MOCK_ROW_SIZE;
           },
+          indexByKey: (key: string) => {
+            if (unlistedKeys.has(key)) return undefined;
+            const index = props.data.findIndex((entry) => entry.id === key);
+            return index < 0 ? undefined : index;
+          },
           sizeAtIndex: (index: number) => {
             const item = props.data[index];
             return item
               ? (legendSizes.get(props.keyExtractor(item, index)) ?? MOCK_ROW_SIZE)
               : Number.NaN;
           },
-          listen: (name: string, listener: () => void) => {
+          listen: (name: string, listener: (size: number) => void) => {
             if (name === "totalSize") totalSizeListener.current = listener;
             return unsubscribeMock;
           },
@@ -240,16 +246,19 @@ vi.mock("./items/ChatItemRow", () => ({
 describe("MessageList", () => {
   it("reports initial measured layout independently from later content-size commits", () => {
     const onInitialLayoutReady = vi.fn<() => void>();
+    const onContentHeightChange = vi.fn<() => void>();
     render(
-      <MessageList threadId="thread-1" entries={[]} onInitialLayoutReady={onInitialLayoutReady} />,
+      <MessageList
+        threadId="thread-1"
+        entries={[]}
+        onInitialLayoutReady={onInitialLayoutReady}
+        onContentHeightChange={onContentHeightChange}
+      />,
     );
     expect(onInitialLayoutReady).toHaveBeenCalledOnce();
-    act(() =>
-      (latestLegendProps.current as MockLegendProps).onContentSizeCommit?.({
-        size: 200,
-        horizontal: false,
-      }),
-    );
+    onContentHeightChange.mockClear();
+    commitContentSize();
+    expect(onContentHeightChange).toHaveBeenCalledOnce();
     expect(onInitialLayoutReady).toHaveBeenCalledOnce();
   });
 
@@ -258,6 +267,7 @@ describe("MessageList", () => {
     legendDomReflowMode.current = "sync";
     legendSizes.clear();
     positionOverrides.clear();
+    unlistedKeys.clear();
     totalSizeListener.current = null;
     clearTimelineMeasurementCache();
     useAppStore.setState((state) => ({
@@ -1159,6 +1169,38 @@ describe("MessageList", () => {
     }
   });
 
+  it("does not report a row's height once the list no longer holds the row", () => {
+    const { getByRole } = render(
+      <MessageList threadId="thread-1" entries={makeEntries(["item-1", "item-2"])} />,
+    );
+    const row = getByRole("button", { name: "item-1" });
+    setItemSizeMock.mockClear();
+    act(() => row.click());
+    expect(setItemSizeMock).toHaveBeenCalledWith("item-1", expect.any(Object));
+
+    // LegendList would add this height to its total without a row to show for it.
+    setItemSizeMock.mockClear();
+    unlistedKeys.add("item-1");
+    act(() => row.click());
+    expect(setItemSizeMock).not.toHaveBeenCalled();
+  });
+
+  it("gives each mounted transcript its own keyExtractor", () => {
+    // LegendList's size cache keeps a transcript's rows for as long as this
+    // function lives, so a shared one would hold closed threads in memory.
+    const entries = makeEntries(["item-1"]);
+    const extractorOf = (view: ReturnType<typeof render>) => {
+      const { keyExtractor } = latestLegendProps.current as MockLegendProps;
+      view.rerender(<MessageList threadId="thread-1" entries={entries} />);
+      expect((latestLegendProps.current as MockLegendProps).keyExtractor).toBe(keyExtractor);
+      view.unmount();
+      return keyExtractor;
+    };
+    const first = extractorOf(render(<MessageList threadId="thread-1" entries={entries} />));
+    const second = extractorOf(render(<MessageList threadId="thread-1" entries={entries} />));
+    expect(second).not.toBe(first);
+  });
+
   it("configures LegendList anchoring and dynamic-size preservation", () => {
     const onStartReached = vi.fn<() => void>();
     const { container } = render(
@@ -1188,8 +1230,7 @@ describe("MessageList", () => {
     props.onStartReached?.();
     expect(onStartReached).toHaveBeenCalledOnce();
     expect(props.recycleItems).toBe(false);
-    expect(props.onContentSizeCommit).toEqual(expect.any(Function));
-    expect(totalSizeListener.current).toBeNull();
+    expect(totalSizeListener.current).toEqual(expect.any(Function));
   });
 
   it.each(["scrollend", "timer"] as const)(
@@ -1963,11 +2004,13 @@ describe("MessageList", () => {
       clientHeight: { configurable: true, value: 776 },
       scrollHeight: { configurable: true, value: 776 },
     });
-    onContentHeightChange.mockClear();
     const commit = () => {
       const props = latestLegendProps.current as MockLegendProps;
       expect(props.onStartReached).toEqual(expect.any(Function));
-      act(() => props.onContentSizeCommit?.({ size: 100, horizontal: false }));
+      // A rerender may notify too (it replaces the callback); count commits only.
+      onContentHeightChange.mockClear();
+      commitContentSize();
+      expect(onContentHeightChange).toHaveBeenCalledOnce();
     };
     commit();
     expect(onStartReached).not.toHaveBeenCalled();
@@ -1982,7 +2025,6 @@ describe("MessageList", () => {
     commit();
     commit();
     expect(onStartReached).toHaveBeenCalledOnce();
-    expect(onContentHeightChange).toHaveBeenCalledTimes(3);
     view.rerender(
       <MessageList
         threadId="thread-1"
@@ -1993,7 +2035,6 @@ describe("MessageList", () => {
     );
     commit();
     expect(onStartReached).toHaveBeenCalledTimes(2);
-    expect(onContentHeightChange).toHaveBeenCalledTimes(4);
   });
 
   it("retries a failed underfilled boundary only on unhandled public upward intent", async () => {
@@ -2020,11 +2061,8 @@ describe("MessageList", () => {
     });
     fireEvent.wheel(scroller, { deltaY: -1 });
     expect(onStartReached).not.toHaveBeenCalled();
-    const props = latestLegendProps.current as MockLegendProps;
-    await act(async () => props.onContentSizeCommit?.({ size: 100, horizontal: false }));
-    for (let count = 0; count < 20; count++) {
-      act(() => props.onContentSizeCommit?.({ size: 100, horizontal: false }));
-    }
+    await act(async () => announceContentSize());
+    for (let count = 0; count < 20; count++) commitContentSize();
     expect(onStartReached).toHaveBeenCalledOnce();
     await act(async () => fireEvent.wheel(scroller, { deltaY: -1 }));
     expect(onStartReached).toHaveBeenCalledTimes(2);
@@ -2078,7 +2116,7 @@ describe("MessageList", () => {
     fireEvent.wheel(input, { deltaY: -1 });
     fireEvent.keyDown(input, { key: "Home" });
     expect(onStartReached).toHaveBeenCalledTimes(3);
-    act(() => props.onContentSizeCommit?.({ size: 4000, horizontal: false }));
+    commitContentSize();
     expect(onStartReached).toHaveBeenCalledTimes(3);
   });
 
@@ -2784,16 +2822,26 @@ describe("MessageList", () => {
       );
       onContentHeightChange.mockClear();
       parentHeightChange.mockClear();
-      const props = latestLegendProps.current as MockLegendProps;
-      expect(totalSizeListener.current).toBeNull();
 
-      act(() => props.onContentSizeCommit?.({ size: 180, horizontal: false }));
+      commitContentSize();
 
       expect(onContentHeightChange).toHaveBeenCalledTimes(explicit ? 1 : 0);
       expect(parentHeightChange).toHaveBeenCalledTimes(explicit ? 0 : 1);
     },
   );
 });
+
+let announcedContentSize = 0;
+
+/** The list only announces a total that changed, so every call sends a new one. */
+function announceContentSize(): void {
+  expect(totalSizeListener.current).toEqual(expect.any(Function));
+  totalSizeListener.current?.((announcedContentSize += 100));
+}
+
+function commitContentSize(): void {
+  act(announceContentSize);
+}
 
 function makeEntries(itemIds: string[]): ChatTimelineEntry[] {
   return itemIds.map((id) => ({ kind: "item", id }));

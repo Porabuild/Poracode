@@ -3,12 +3,14 @@
 //! reported done only at the end of the reply.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use poracode_supervisor::acp_client::{ContentBlock, SessionUpdate, SessionUpdateKind};
+use regex::Regex;
 use serde_json::{Value, json};
 
 use super::ProviderEventSink;
+use super::acp::emit_reply_text;
 use super::acp_meta_tools::{self, GOAL_META, PARENT_CALL_META};
 use super::acp_profiles::{ReaderSession, UpdateReader};
 use super::antigravity_acp_shape::LAUNCH_META;
@@ -23,6 +25,13 @@ use super::canonical_mapper::CanonicalTurnMapper;
 const MAX_LAUNCHES: usize = 64;
 const COMPLETE: &str = "<!-- GOAL_COMPLETE -->";
 const CANCELLED: &str = "<!-- GOAL_CANCELLED -->";
+
+/// `agy` narrates each wait for a background task, which is no reply.
+static TASK_WAIT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    let tags = r"\s*(?:</?(?:thinking|think|antThinking)>\s*)*";
+    let wait = r"(?:waiting for (?:the\s+)?.*?task|I will wait for (?:the\s+)?.+?\s+task)\s+to\s+(?:finish|complete)\.?";
+    Regex::new(&format!("(?i)^{tags}{wait}{tags}$")).ok()
+});
 
 fn change_goal(goal: Value, mapper: &mut CanonicalTurnMapper, sink: &dyn ProviderEventSink) {
     acp_meta_tools::goal_marker(&json!({ "_meta": { GOAL_META: goal } }), mapper, sink);
@@ -239,12 +248,17 @@ impl Reader {
         for piece in pieces {
             match piece {
                 Streamed::Text(text) => {
+                    if mapper.open_assistant_item_id.is_none()
+                        && TASK_WAIT.as_ref().is_some_and(|wait| wait.is_match(&text))
+                    {
+                        continue;
+                    }
                     if !text.trim().is_empty() {
                         self.tasks.resumed(mapper, sink);
                     }
                     for piece in self.markers.push(&text) {
                         match piece {
-                            Piece::Text(text) => mapper.emit_text_delta(sink, &text),
+                            Piece::Text(text) => emit_reply_text(mapper, sink, &text),
                             Piece::Goal(status) => end_goal(status, mapper, sink),
                         }
                     }

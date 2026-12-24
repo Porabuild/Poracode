@@ -1,6 +1,7 @@
 //! Bounded thread history reads.
 
 use super::*;
+use crate::http_v3::stable_updated_at;
 
 pub(super) const HISTORY_RESUME_REPLAY_MAX_WIRE_BYTES: usize = 1024 * 1024;
 
@@ -499,22 +500,14 @@ pub(super) fn handle_history_items(
             Err(err) => V3Response::error(400, &err.code, &err.message),
         };
     }
-    let limit_usize = usize::try_from(limit).unwrap_or(50);
-    match db.thread_history_items_page(thread_id, limit_usize, before) {
-        Ok(Some(mut val)) => {
-            if let Some(items) = val.get_mut("items").and_then(Value::as_array_mut) {
-                for item in items {
-                    if let Some(fields) = item.as_object_mut() {
-                        fields.retain(|_, v| !v.is_null());
-                    }
-                }
+    let entries = req.query_i64("targetTimelineEntryCount");
+    let limit = usize::try_from(limit).unwrap_or(50);
+    match db.thread_history_items_page(thread_id, limit, before, entries) {
+        Ok(Some(mut page)) => {
+            if let Some(notice) = runtime_notice {
+                page["runtimeNotice"] = notice;
             }
-            if let Some(notice) = runtime_notice
-                && let Some(obj) = val.as_object_mut()
-            {
-                obj.insert("runtimeNotice".to_owned(), notice);
-            }
-            V3Response::json(200, val)
+            V3Response::json(200, page)
         }
         Ok(None) => V3Response::error(404, "thread_not_found", "Thread not found."),
         Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
@@ -928,7 +921,8 @@ pub(super) fn handle_thread_history(
             out.insert("completedTurns".to_owned(), json!([]));
             out.insert("completedTurnsNextCursor".to_owned(), Value::Null);
             out.insert("contextUsage".to_owned(), Value::Null);
-            out.insert("updatedAt".to_owned(), json!(now_iso()));
+            let key = format!("thread-unchanged:{thread_id}");
+            stable_updated_at::stamp(key, &mut out, now_iso);
             return checked_history_envelope(out, &caps);
         }
 
@@ -973,7 +967,8 @@ pub(super) fn handle_thread_history(
             "contextUsage".to_owned(),
             val.get("contextUsage").cloned().unwrap_or(Value::Null),
         );
-        out.insert("updatedAt".to_owned(), json!(now_iso()));
+        let key = format!("thread-bounded:{thread_id}");
+        stable_updated_at::stamp(key, &mut out, now_iso);
         return bounded_history_snapshot(out, &val, extra_goal, &caps);
     }
 
@@ -1078,7 +1073,7 @@ pub(super) fn handle_thread_history(
     if let Some(notice) = runtime_notice {
         out.insert("runtimeNotice".to_owned(), notice);
     }
-    out.insert("updatedAt".to_owned(), json!(now_iso()));
+    stable_updated_at::stamp(format!("thread:{thread_id}"), &mut out, now_iso);
     V3Response::json(200, Value::Object(out))
 }
 

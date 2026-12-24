@@ -235,3 +235,10 @@ fn a_call_resent_or_updated_after_its_turn_adds_no_row() {
     feed(&mut mapper, false, "done", open);
     assert_eq!(started(&lock_unpoisoned(&sink.0)), 3);
 }
+
+#[test]
+fn an_mcp_call_is_a_tool_row_whatever_its_title_says() {
+    let events = run(&[json!({"title":"Run a command search", "status":"pending",
+        "_meta":{(acp_meta_tools::TOOL_NAME_META): "mcp__notes__search"}})]);
+    assert_eq!(events[0]["itemType"], "tool_call", "{events:?}");
+}

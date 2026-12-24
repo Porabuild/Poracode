@@ -1,8 +1,10 @@
+import { useLayoutEffect } from "react";
 import { act, render, renderHook } from "@testing-library/react";
 import { createRequire } from "node:module";
 import { flushSync } from "react-dom";
 import { describe, expect, it, vi } from "vitest";
 import { LegendList, type AnchoredEndSpaceConfig } from "@legendapp/list/react";
+import { ContentSizeCommitSignal } from "./ContentSizeCommitSignal";
 import { PROMPT_FLOOR_CSS_VAR, usePromptReserveFloor } from "./usePromptReserveFloor";
 import type { Row } from "./legendListMeasurementFixtures";
 import {
@@ -24,6 +26,7 @@ import {
   fixture,
   contentSizer,
   committedContentSize,
+  deliverFirstObservations,
 } from "./legendListMeasurementFixtures";
 
 describe("actual LegendList measurement retirement", () => {
@@ -237,6 +240,7 @@ describe("actual LegendList measurement retirement", () => {
     settle();
     expect(view.offset(anchor)).toBeCloseTo(offset, 1);
     expect(context().state.sizesKnown.has("row-1")).toBe(false);
+    assertOnlyCurrent(prepended);
     view.scroll(0);
     settle();
     expect(context().state.sizesKnown.get("row-1")).toBe(25);
@@ -287,26 +291,23 @@ describe("actual LegendList measurement retirement", () => {
     },
   );
 
-  it("rejects a public late measurement for an absent ID without changing totals or averages", () => {
+  it("reports a removed row as unlisted as soon as its revision commits", () => {
+    // setItemSize accepts any key and adds it to the total. MessageList checks
+    // this lookup first, so a late row measurement cannot stretch the scroll range.
     const data = rows();
     const view = mount(data);
+    expect(state().indexByKey("row-1")).toBe(1);
     const next = data.slice(10);
     view.update(next);
+    expect(state().indexByKey("row-1")).toBeUndefined();
+    expect(state().indexByKey("row-10")).toBe(0);
     settle();
-    const length = state().contentLength;
-    const averages = structuredClone(context().state.averageSizes);
-    act(() => fixture.listRef.current!.setItemSize("row-1", { height: 999, width: 600 }));
-    settle();
-    expect(state().contentLength).toBe(length);
-    expect(context().state.averageSizes).toEqual(averages);
     assertOnlyCurrent(next);
   });
 
-  it("uses valid same-generation border-box resizes without any geometry read", () => {
-    const view = mount(rows(), { maintainVisibleContentPosition: false, recycleItems: true });
+  it("uses valid border-box resizes of a mounted row without any geometry read", () => {
+    const view = mount(rows(), { maintainVisibleContentPosition: false });
     const element = elementFor("row-1");
-    const container = context().state.containerItemKeys.get("row-1")!;
-    const generation = context().state.containerItemGenerations[container];
     const geometry = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
     geometry.mockClear();
     for (const height of [60, 75]) {
@@ -314,7 +315,7 @@ describe("actual LegendList measurement retirement", () => {
       queuedDelivery([{ target: element, height, width: fixture.width }])();
       settle();
       expect(context().state.sizesKnown.get("row-1")).toBe(height);
-      expect(context().state.containerItemGenerations[container]).toBe(generation);
+      expect(elementFor("row-1")).toBe(element);
       expect(geometry).not.toHaveBeenCalled();
     }
     view.unmount();
@@ -337,26 +338,26 @@ describe("actual LegendList measurement retirement", () => {
     expect(geometry).toHaveBeenCalledTimes(1);
   });
 
-  it("reads fresh geometry for a recycled assignment once, then restores the border-box fast path", () => {
+  it("ignores a late resize of a removed row's element and keeps the border-box fast path", () => {
     const data = rows();
-    const view = mount(data, { maintainVisibleContentPosition: false, recycleItems: true });
+    const view = mount(data, { maintainVisibleContentPosition: false });
     const oldElement = elementFor("row-1");
     const late = queuedDelivery([{ target: oldElement, height: 999, width: fixture.width }]);
     view.update(data.slice(12));
     settle();
-    const currentId = oldElement.querySelector<HTMLElement>("[data-row]")!.dataset.row!;
-    expect(currentId).not.toBe("row-1");
+    expect(oldElement.isConnected).toBe(false);
     const geometry = vi.mocked(HTMLElement.prototype.getBoundingClientRect);
     geometry.mockClear();
     late();
     settle();
-    expect(context().state.sizesKnown.get(currentId)).toBe(fixture.heights.get(currentId) ?? 40);
-    expect(geometry).toHaveBeenCalledTimes(1);
-    geometry.mockClear();
+    assertOnlyCurrent(data.slice(12));
+    const currentId = "row-13";
+    expect(state().sizes.get(currentId)).toBe(40);
+    expect(geometry).not.toHaveBeenCalled();
     fixture.heights.set(currentId, 65);
-    queuedDelivery([{ target: oldElement, height: 65, width: fixture.width }])();
+    queuedDelivery([{ target: elementFor(currentId), height: 65, width: fixture.width }])();
     settle();
-    expect(context().state.sizesKnown.get(currentId)).toBe(65);
+    expect(state().sizes.get(currentId)).toBe(65);
     expect(geometry).not.toHaveBeenCalled();
     assertOnlyCurrent(data.slice(12));
   });
@@ -365,7 +366,7 @@ describe("actual LegendList measurement retirement", () => {
     "handles old-node ResizeObserver delivery %s prefix reconciliation",
     (order) => {
       const data = rows();
-      const view = mount(data, { maintainVisibleContentPosition: false, recycleItems: true });
+      const view = mount(data, { maintainVisibleContentPosition: false });
       const oldElement = elementFor("row-1");
       const late = queuedDelivery([snapshotEntry(oldElement, 999)]);
       const next = data.slice(12);
@@ -373,18 +374,15 @@ describe("actual LegendList measurement retirement", () => {
       view.update(next);
       if (order === "after") late();
       settle();
-      const newId = oldElement.querySelector<HTMLElement>("[data-row]")?.dataset.row;
-      expect(newId).toBeDefined();
-      expect(newId).not.toBe("row-1");
-      expect(context().state.sizesKnown.get(newId!)).toBe(fixture.heights.get(newId!) ?? 40);
-      expect([...context().state.sizesKnown.values()]).not.toContain(999);
+      expect(oldElement.isConnected).toBe(false);
+      expect(next.map((_, index) => state().sizeAtIndex(index))).not.toContain(999);
       assertOnlyCurrent(next);
     },
   );
 
   it("drops deferred shrink ownership after removal/reinsert and still accepts a later current shrink", () => {
     const data = rows();
-    const view = mount(data, { maintainVisibleContentPosition: false, recycleItems: true });
+    const view = mount(data, { maintainVisibleContentPosition: false });
     const original = elementFor("row-1");
     view.scroll(0);
     measure("row-1", 95);
@@ -397,7 +395,8 @@ describe("actual LegendList measurement retirement", () => {
     view.update([data[1]!, ...data.slice(12)]);
     settle();
     expect(context().state.sizesKnown.get("row-1")).toBe(65);
-    expect(original.isConnected).toBe(true); // recycling, not remounting the list
+    expect(original.isConnected).toBe(false);
+    expect(elementFor("row-1").isConnected).toBe(true);
     view.scroll(0);
     measure("row-1", 32);
     expect(context().state.sizesKnown.get("row-1")).toBe(65);
@@ -406,13 +405,12 @@ describe("actual LegendList measurement retirement", () => {
     assertOnlyCurrent([data[1]!, ...data.slice(12)]);
   });
 
-  it("rejects a queued batch measurement if an earlier size callback reassigns its container", () => {
+  it("rejects a queued batch measurement if an earlier size callback removes its row", () => {
     let onChange: (() => void) | undefined;
     const data = rows();
     const view = mount(data, {
       onItemSizeChanged: () => onChange?.(),
       maintainVisibleContentPosition: false,
-      recycleItems: true,
     });
     const first = elementFor("row-0");
     const second = elementFor("row-1");
@@ -424,8 +422,9 @@ describe("actual LegendList measurement retirement", () => {
     };
     queuedDelivery([snapshotEntry(first), snapshotEntry(second)])();
     settle();
-    assertOnlyCurrent(data.slice(12));
-    expect([...context().state.sizesKnown.values()]).not.toContain(900);
+    const next = data.slice(12);
+    expect(next.map((_, index) => state().sizeAtIndex(index))).not.toContain(900);
+    assertOnlyCurrent(next);
   });
 
   it("retires the final rows on an empty revision and measures subsequent data afresh", () => {
@@ -444,12 +443,11 @@ describe("actual LegendList measurement retirement", () => {
   });
 
   it.each(["grow", "shrink"])(
-    "rejects queued %s after remove/reassign/reinsert of the same ID in the same container",
+    "settles on the new element's height after a queued %s, remove/replace/reinsert of the same ID",
     (mode) => {
       let onChange: (() => void) | undefined;
       const data = rows();
       const view = mount(data, {
-        recycleItems: true,
         maintainVisibleContentPosition: false,
         onItemSizeChanged: () => onChange?.(),
       });
@@ -459,8 +457,6 @@ describe("actual LegendList measurement retirement", () => {
         measure("row-1", 95);
         settle();
       }
-      const container = context().state.containerItemKeys.get("row-1")!;
-      const generation = context().state.containerItemGenerations[container]!;
       const first = elementFor("row-0");
       const second = elementFor("row-1");
       fixture.heights.set("row-0", mode === "grow" ? 80 : 20);
@@ -474,39 +470,40 @@ describe("actual LegendList measurement retirement", () => {
         fixture.heights.set("row-1", 65);
         flushSync(() => view.update([...data]));
         didReassign = true;
-        expect(context().state.containerItemKeys.get("row-1")).toBe(container);
-        expect(context().state.containerItemGenerations[container]).toBeGreaterThan(generation);
+        expect(second.isConnected).toBe(false);
       };
       queuedDelivery([snapshotEntry(first), snapshotEntry(second)])();
-      expect({ didReassign, size: context().state.sizesKnown.get("row-1") }).toEqual(
-        mode === "shrink" ? { didReassign: false, size: 95 } : { didReassign: true, size: 65 },
-      );
-      settle();
+      // A shrink waits for its confirmation frame, so nothing has changed yet.
+      const shrinkIsHeld = !didReassign && context().state.sizesKnown.get("row-1") === 95;
+      expect(shrinkIsHeld).toBe(mode === "shrink");
+      settle(mode === "shrink" ? 1 : 0);
       expect(didReassign).toBe(true);
+      // The queued height can land on the reinserted row first, because only a
+      // synchronous onItemSizeChanged (which MessageList never passes) can swap
+      // rows inside a batch. The new element's first delivery must replace it.
+      deliverFirstObservations(["row-1"]);
+      settle();
       expect(context().state.sizesKnown.get("row-1")).toBe(65);
       assertOnlyCurrent(data);
     },
   );
 
-  it("does not scan retirement maps for nonstructural renders or current font/resize measurements", () => {
+  it("keeps measurements and elements through nonstructural renders", () => {
     const data = rows();
     const view = mount(data, { itemsAreEqual: (a, b) => a.id === b.id });
-    const cached = context().state.sizes;
-    const known = context().state.sizesKnown;
-    const cachedKeys = vi.spyOn(cached, "keys");
-    const knownKeys = vi.spyOn(known, "keys");
-    view.update(data.map((item) => ({ ...item })));
     measure("row-1", 60);
     settle();
-    expect(cachedKeys).not.toHaveBeenCalled();
-    expect(knownKeys).not.toHaveBeenCalled();
-    expect(context().state.sizes).toBe(cached);
-    expect(context().state.sizesKnown).toBe(known);
-    const next = data.slice(3);
+    const element = elementFor("row-1");
+    const refreshed = data.map((item) => ({ ...item }));
+    view.update(refreshed);
+    settle();
+    expect(elementFor("row-1")).toBe(element);
+    expect(state().sizes.get("row-1")).toBe(60);
+    assertOnlyCurrent(refreshed);
+    const next = refreshed.slice(3);
     view.update(next);
     settle();
-    expect(cachedKeys).toHaveBeenCalledTimes(1);
-    expect(knownKeys).toHaveBeenCalledTimes(1);
+    assertOnlyCurrent(next);
   });
 
   it("retires estimates at an accepted zero-viewport revision before initial container allocation", () => {
@@ -530,12 +527,12 @@ describe("actual LegendList measurement retirement", () => {
     expect(context().state.sizesKnown.size).toBe(0);
     const next = data.slice(30);
     view.rerender(<LegendList {...props} data={next} data-testid="scroller" />);
-    assertOnlyCurrent(next);
-    expect(context().state.sizes.size).toBe(50);
+    expect([...context().state.sizes.keys()].filter((id) => Number(id.slice(4)) < 30)).toEqual([]);
     setViewportHeight(240);
     queuedDelivery([snapshotEntry(view.getByTestId("scroller"))])();
     settle();
     assertOnlyCurrent(next);
+    expect(state().contentLength).toBe(50 * 40);
     expect(context().state.sizesKnown.size).toBeGreaterThan(0);
   });
 });
@@ -545,13 +542,14 @@ describe("actual LegendList content-size commits", () => {
     "signals the committed DOM axis size after an earlier model publication: horizontal=%s",
     (horizontal) => {
       fixture.contentGeometryFromDom = true;
-      const onCommit = vi.fn<(info: { size: number; horizontal: boolean }) => void>((info) => {
-        expect(info.horizontal).toBe(horizontal);
-        expect(committedContentSize(horizontal)).toBe(info.size);
+      const committed: { model: number; dom: number }[] = [];
+      const onCommit = vi.fn<() => void>(() => {
         expect(contentSizer().isConnected).toBe(true);
+        committed.push({ model: state().contentLength, dom: committedContentSize(horizontal) });
       });
-      mount(rows(0, 4), { horizontal, onContentSizeCommit: onCommit });
+      mount(rows(0, 4), { horizontal }, onCommit);
       onCommit.mockClear();
+      committed.length = 0;
       const before = committedContentSize(horizontal);
       const publications: { model: number; dom: number }[] = [];
       const unsubscribe = state().listen("totalSize", () => {
@@ -574,7 +572,8 @@ describe("actual LegendList content-size commits", () => {
       expect(publications.length).toBeGreaterThan(0);
       expect(publications.every(({ model, dom }) => model > before && dom === before)).toBe(true);
       expect(onCommit).toHaveBeenCalled();
-      expect(onCommit.mock.lastCall![0].size).toBeGreaterThan(before);
+      expect(committed.every(({ model, dom }) => model === dom)).toBe(true);
+      expect(committed.at(-1)!.dom).toBeGreaterThan(before);
     },
   );
 
@@ -583,15 +582,16 @@ describe("actual LegendList content-size commits", () => {
     (order) => {
       fixture.contentGeometryFromDom = true;
       const data = rows(0, 4);
-      const onCommit = vi.fn<(info: { size: number; horizontal: boolean }) => void>((info) => {
-        expect(committedContentSize()).toBe(info.size);
-      });
-      mount(data, {
-        onContentSizeCommit: onCommit,
-        renderItem: ({ item, index }) => (
-          <ObservedProbeRow item={item} isLastEntry={index === data.length - 1} />
-        ),
-      });
+      const onCommit = vi.fn<() => number>(() => committedContentSize());
+      mount(
+        data,
+        {
+          renderItem: ({ item, index }) => (
+            <ObservedProbeRow item={item} isLastEntry={index === data.length - 1} />
+          ),
+        },
+        onCommit,
+      );
       const libraryElement = elementFor("row-3");
       const appElement = libraryElement.querySelector<HTMLElement>("[data-row='row-3']")!;
       expect(appElement).not.toBe(libraryElement);
@@ -613,22 +613,51 @@ describe("actual LegendList content-size commits", () => {
 
       expect(publications).toEqual([before]);
       expect(state().sizes.get("row-3")).toBe(120);
-      expect(onCommit).toHaveBeenCalled();
-      expect(onCommit.mock.lastCall![0].size).toBe(before + 80);
+      expect(onCommit).toHaveLastReturnedWith(before + 80);
       expect(committedContentSize()).toBe(before + 80);
     },
   );
 
-  it("uses the newest callback at unchanged size and consumes it before DOM forwarding", () => {
+  it("reports a height restored before the signal subscribes", () => {
     fixture.contentGeometryFromDom = true;
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    const original = vi.fn<(info: { size: number; horizontal: boolean }) => void>();
-    const view = mount(rows(0, 4), { onContentSizeCommit: original });
+    for (const { id } of rows(0, 4)) fixture.heights.set(id, 90);
+    const onCommit = vi.fn<() => number>(() => committedContentSize());
+    function RestoreHeights() {
+      // MessageList restores cached row heights in a layout effect on reopen.
+      useLayoutEffect(() => {
+        for (const { id } of rows(0, 4))
+          fixture.listRef.current!.setItemSize(id, { height: 90, width: fixture.width });
+      }, []);
+      return null;
+    }
+    render(
+      <>
+        <LegendList
+          ref={fixture.listRef}
+          data={rows(0, 4)}
+          keyExtractor={(item) => item.id}
+          renderItem={({ item }) => <div data-row={item.id} />}
+          estimatedItemSize={40}
+          estimatedListSize={{ height: fixture.height, width: fixture.width }}
+          data-testid="scroller"
+        />
+        <ContentSizeCommitSignal listRef={fixture.listRef} onCommit={onCommit} />
+        <RestoreHeights />
+      </>,
+    );
+    settle();
+    expect(committedContentSize()).toBe(4 * 90);
+    expect(onCommit).toHaveLastReturnedWith(4 * 90);
+  });
+
+  it("reports the current layout to a replaced callback at an unchanged size", () => {
+    fixture.contentGeometryFromDom = true;
+    const original = vi.fn<() => void>();
+    const view = mount(rows(0, 4), {}, original);
     const size = committedContentSize();
     const sizer = contentSizer();
     original.mockClear();
-    const replacement = vi.fn<(info: { size: number; horizontal: boolean }) => void>((info) => {
-      expect(info).toEqual({ size, horizontal: false });
+    const replacement = vi.fn<() => void>(() => {
       expect(contentSizer()).toBe(sizer);
       expect(committedContentSize()).toBe(size);
     });
@@ -637,12 +666,6 @@ describe("actual LegendList content-size commits", () => {
 
     expect(replacement).toHaveBeenCalledOnce();
     expect(original).not.toHaveBeenCalled();
-    expect(view.container.querySelector("[oncontentsizecommit]")).toBeNull();
-    expect(
-      errors.mock.calls.filter((args) =>
-        args.some((arg) => String(arg).includes("onContentSizeCommit")),
-      ),
-    ).toEqual([]);
     view.replaceCommitCallback(undefined);
     act(() => fixture.listRef.current!.setItemSize("row-0", { height: 100, width: fixture.width }));
     expect(replacement).toHaveBeenCalledOnce();
@@ -668,21 +691,21 @@ describe("actual LegendList content-size commits", () => {
       "@legendapp/list/react",
     ) as { LegendList: typeof LegendList };
     fixture.contentGeometryFromDom = true;
-    const onCommit = vi.fn<(info: { size: number; horizontal: boolean }) => void>((info) => {
-      expect(committedContentSize()).toBe(info.size);
-    });
+    const onCommit = vi.fn<() => number>(() => committedContentSize());
     render(
-      <CommonJsLegendList
-        ref={fixture.listRef}
-        data={rows(0, 4)}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <div data-row={item.id} />}
-        estimatedItemSize={40}
-        estimatedListSize={{ height: fixture.height, width: fixture.width }}
-        maintainVisibleContentPosition={false}
-        onContentSizeCommit={onCommit}
-        data-testid="scroller"
-      />,
+      <>
+        <CommonJsLegendList
+          ref={fixture.listRef}
+          data={rows(0, 4)}
+          keyExtractor={(item) => item.id}
+          renderItem={({ item }) => <div data-row={item.id} />}
+          estimatedItemSize={40}
+          estimatedListSize={{ height: fixture.height, width: fixture.width }}
+          maintainVisibleContentPosition={false}
+          data-testid="scroller"
+        />
+        <ContentSizeCommitSignal listRef={fixture.listRef} onCommit={onCommit} />
+      </>,
     );
     settle();
     const before = committedContentSize();
@@ -690,7 +713,6 @@ describe("actual LegendList content-size commits", () => {
 
     act(() => fixture.listRef.current!.setItemSize("row-0", { height: 90, width: fixture.width }));
 
-    expect(onCommit).toHaveBeenCalled();
-    expect(onCommit.mock.lastCall![0].size).toBe(before + 50);
+    expect(onCommit).toHaveLastReturnedWith(before + 50);
   });
 });

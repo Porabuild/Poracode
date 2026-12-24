@@ -18,6 +18,11 @@ mod providers {
 }
 use providers::claude as adapter;
 
+/// An MCP server id without what its provider puts in front of the name.
+pub(crate) fn mcp_server_name(server: &str) -> &str {
+    adapter::server_label(server)
+}
+
 // This protocol fixture is also consumed by the native clients. Verify it
 // against the live TypeScript producer in remoteProtocolParity.test.ts.
 pub(super) static CATALOG: LazyLock<Value> = LazyLock::new(|| {

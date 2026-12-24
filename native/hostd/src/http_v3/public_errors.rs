@@ -45,6 +45,47 @@ fn public_message(status: u16, code: &str) -> Option<&'static str> {
     })
 }
 
+/// Why GitHub could not be read or written, when the failure is one a client can
+/// act on. Each sentence is rebuilt from the repository or login it names, so
+/// nothing else a tool printed (paths, addresses, credentials) goes with it.
+pub(super) fn github_failure(detail: &str) -> Option<String> {
+    for (rule, sentence) in GITHUB_FAILURES.iter() {
+        if let Some(found) = rule.captures(detail) {
+            let name = found.get(1).map_or("", |name| name.as_str());
+            return Some(sentence.replace("{}", name));
+        }
+    }
+    None
+}
+
+static GITHUB_FAILURES: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
+    [
+        (
+            r"^None of the signed-in GitHub accounts can access ([\w.-]+(?:/[\w.-]+){1,2})\. Run ",
+            "None of the signed-in GitHub accounts can access {}. Run \"gh auth login\" with an account that can, or check the remote.",
+        ),
+        (
+            r#"^Couldn't access the GitHub account "([\w-]+)""#,
+            "Couldn't access the GitHub account \"{}\". Run \"gh auth login\" and try again.",
+        ),
+        (
+            r"Could not resolve to a Repository with the name '([\w.-]+/[\w.-]+)'",
+            "The current GitHub account can't access {}, or it doesn't exist.",
+        ),
+        (
+            r"(?i)\bAPI rate limit (?:already )?exceeded for \b|\bexceeded a secondary rate limit\b",
+            "GitHub's rate limit was reached. Try again later.",
+        ),
+        (
+            r"(?m)^error connecting to [\w.-]+$",
+            "Source host request failed. Check its connection and login.",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(pattern, sentence)| Some((Regex::new(pattern).ok()?, sentence)))
+    .collect()
+});
+
 /// Replace internal detail in an error response, keeping status and code.
 pub(crate) fn withhold_internal_detail(route: &str, response: V3Response) -> V3Response {
     if response.status < 400 || response.file.is_some() {

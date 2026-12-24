@@ -288,7 +288,7 @@ mod tests {
         let history = db.thread_history("t").expect("history").expect("thread");
         assert_eq!(history["items"][0]["streams"]["assistant_text"], expected);
         let page = db
-            .thread_history_items_page("t", 10, None)
+            .thread_history_items_page("t", 10, None, None)
             .expect("page")
             .expect("thread");
         assert_eq!(page["items"][0]["streams"]["assistant_text"], expected);

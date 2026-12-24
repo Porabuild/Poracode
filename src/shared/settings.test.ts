@@ -487,13 +487,13 @@ describe("shared settings defaults", () => {
       "crossagents",
       "workflows",
       "backgroundTasks",
-      "images",
-      "files",
-      "artifacts",
       "changes",
       "info",
       "context",
       "usage",
+      "images",
+      "files",
+      "artifacts",
     ]);
     expect(
       reorderVisibleThreadDocks(
@@ -555,6 +555,71 @@ describe("shared settings defaults", () => {
       "plan",
       "context",
     ]);
+  });
+
+  describe("thread dock default order upgrade", () => {
+    const retiredDefault = [
+      "vision",
+      "goal",
+      "plan",
+      "agents",
+      "crossagents",
+      "workflows",
+      "backgroundTasks",
+      "images",
+      "files",
+      "artifacts",
+      "changes",
+      "info",
+      "context",
+      "usage",
+    ];
+
+    it.each([
+      ["the last default", retiredDefault],
+      [
+        "its stripped V3 disk form",
+        retiredDefault.filter((kind) => !["crossagents", "workflows", "changes"].includes(kind)),
+      ],
+      ["the first four-dock default", ["goal", "plan", "agents", "backgroundTasks"]],
+      ["the first five-dock default", ["goal", "plan", "agents", "backgroundTasks", "images"]],
+      [
+        "a default saved before vision existed",
+        ["goal", "plan", "agents", "backgroundTasks", "images", "context", "usage"],
+      ],
+      [
+        "an older default a later app appended vision to",
+        ["goal", "plan", "agents", "backgroundTasks", "images", "context", "usage", "vision"],
+      ],
+      [
+        "an older default a later app inserted vision into",
+        ["goal", "plan", "agents", "backgroundTasks", "vision", "images", "context", "usage"],
+      ],
+    ])("moves %s to the current default", (_label, threadDocksOrder) => {
+      expect(normalizeSharedSettings({ threadDocksOrder }).threadDocksOrder).toEqual(
+        defaultSharedSettings.threadDocksOrder,
+      );
+    });
+
+    it("keeps an arranged order, including one that matches a retired default", () => {
+      expect(
+        normalizeSharedSettings({
+          threadDocksOrder: retiredDefault,
+          threadDocksOrderCustomized: true,
+        }).threadDocksOrder,
+      ).toEqual(retiredDefault);
+      const arranged = ["usage", ...retiredDefault.filter((kind) => kind !== "usage")];
+      expect(normalizeSharedSettings({ threadDocksOrder: arranged }).threadDocksOrder).toEqual(
+        arranged,
+      );
+    });
+
+    it("keeps the default readable by apps that only know V3 documents", () => {
+      const order = defaultSharedSettings.threadDocksOrder;
+      expect(threadDocksOrderRequiresV5(order)).toBe(false);
+      expect(threadDocksOrderRequiresV6(order)).toBe(false);
+      expect(normalizeThreadDocksOrder(stripSplitAgentThreadDocks(order))).toEqual(order);
+    });
   });
 
   describe("normalizeThreadDocksOrder", () => {
@@ -820,11 +885,11 @@ describe("shared settings defaults", () => {
         "vision",
         "goal",
         "backgroundTasks",
+        "context",
+        "usage",
         "images",
         "files",
         "artifacts",
-        "context",
-        "usage",
       ]);
     });
   });
@@ -837,12 +902,12 @@ describe("shared settings defaults", () => {
         "vision",
         "goal",
         "backgroundTasks",
-        "images",
-        "files",
-        "artifacts",
         "info",
         "context",
         "usage",
+        "images",
+        "files",
+        "artifacts",
       ]);
     });
   });

@@ -1188,6 +1188,7 @@ fn forward_env_media(
         hyper::body::Bytes::new(),
         None,
         Some(&identity),
+        (ctx.http_base_url, ctx.ws_base_url),
     );
     let header = |name: &str| {
         let mut values = probe
@@ -2070,9 +2071,8 @@ fn handle_schedule_run_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>)
 
 fn inbox_query_json(req: &V3Request<'_>) -> Value {
     let mut map = Map::new();
-    if let Some(filter) = req.query_param("filter") {
-        map.insert("filter".to_owned(), json!(filter));
-    }
+    let filter = req.query_param("filter").unwrap_or("unread");
+    map.insert("filter".to_owned(), json!(filter));
     if let Some(limit) = req.query_i64("limit") {
         map.insert("limit".to_owned(), json!(limit));
     }
@@ -2667,6 +2667,9 @@ fn handle_procedure_call(
         return resp;
     }
     let mut payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
+    if super::request_schema::check_procedure(procedure, &mut payload).is_err() {
+        return super::malformed_request();
+    }
     let launch = matches!(procedure, "startThread" | "ensureThreadRunning");
     if let Err(resp) = super::require_runtime_route(launch.then_some(&payload), versioned) {
         return resp;

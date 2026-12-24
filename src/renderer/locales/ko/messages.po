@@ -8999,6 +8999,10 @@ msgstr "GitHub 저장소"
 msgid "GitHub stars"
 msgstr "GitHub 스타"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "GitHub's rate limit was reached. Try again later."
+msgstr "GitHub 요청 한도에 도달했습니다. 나중에 다시 시도하세요."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
 msgstr "기본 프로젝트에서 각각의 새 작업 트리로 복사할 Gitignored 파일입니다. Gitignore 스타일 패턴, 한 줄에 하나씩(예: <0>.env.*</0>)"
@@ -13286,6 +13290,10 @@ msgstr "없음"
 msgid "None"
 msgstr "없음"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "None of the signed-in GitHub accounts can access {repository}. Run \"gh auth login\" with an account that can, or check the remote."
+msgstr "로그인된 GitHub 계정 중 {repository}에 액세스할 수 있는 계정이 없습니다. 액세스할 수 있는 계정으로 \"gh auth login\"을 실행하거나 원격 저장소를 확인하세요."
+
 #: src/renderer/actions/experimentDecisionActions.ts
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "None of these agents can run the AI comparison."
@@ -15606,6 +15614,10 @@ msgstr "풀 리퀘스트 기본값"
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Pull request details"
 msgstr "풀 리퀘스트 상세 정보"
+
+#: src/renderer/components/common/GithubPollingNotice.tsx
+msgid "Pull request lookup failed"
+msgstr "풀 리퀘스트 조회 실패"
 
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
@@ -20511,6 +20523,10 @@ msgstr "대화를 더 이상 사용할 수 없지만 저장된 결과는 계속 
 #: src/renderer/views/SchedulesView/parts/ScheduleRunDetails.tsx
 msgid "The conversation was already working."
 msgstr "대화가 이미 작업 중이었습니다."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The current GitHub account can't access {repository}, or it doesn't exist."
+msgstr "현재 GitHub 계정이 {repository}에 액세스할 수 없거나 저장소가 존재하지 않습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 msgid "The custom theme limit has been reached. Delete a theme before adding another."

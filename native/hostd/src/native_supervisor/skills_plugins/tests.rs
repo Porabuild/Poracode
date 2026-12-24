@@ -377,7 +377,7 @@ fn scans_toggles_disabled_and_deletes_skills() {
     assert_eq!(found["valid"], true);
     assert_eq!(found["mutable"], true);
 
-    // Disable moves it into .disabled/my-skill
+    // Disable moves it beside the skill folder
     let abs = found["absolutePath"].as_str().unwrap().to_owned();
     svc.dispatch(
         "setSkillEnabled",
@@ -385,7 +385,12 @@ fn scans_toggles_disabled_and_deletes_skills() {
     )
     .expect("disable skill");
     assert!(!skill_dir.exists());
-    assert!(skills_root.join(".disabled/my-skill/SKILL.md").is_file());
+    assert!(
+        skills_root
+            .with_file_name("skills.poracode-disabled")
+            .join("my-skill/SKILL.md")
+            .is_file()
+    );
 
     let scan2 = svc.dispatch("scanSkills", &json!({})).expect("scan2");
     let found2 = scan2["skills"]
@@ -508,6 +513,11 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
 
     // Only the packaged host layout or an explicit absolute path is trusted.
     let tmp = tempfile::tempdir().expect("tempdir");
+    let plain = |path: &Path| {
+        crate::native_supervisor::git_workspace::strip_windows_verbatim(
+            &path.canonicalize().expect("plugins"),
+        )
+    };
     let staged_root = tmp.path().join("resources");
     let staged_plugins = staged_root.join("plugins");
     let staged_exe = staged_root.join("hostd/darwin-universal/poracode-hostd");
@@ -515,7 +525,7 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
     fs::create_dir_all(staged_exe.parent().unwrap()).unwrap();
     assert_eq!(
         trusted_bundled_dir(Some(&staged_exe), None, "plugins"),
-        Some(staged_plugins.canonicalize().expect("plugins"))
+        Some(plain(&staged_plugins))
     );
     let bundle = tmp.path().join("Poracode.app/Contents/Resources");
     let bundle_plugins = bundle.join("plugins");
@@ -523,7 +533,7 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
     fs::create_dir_all(&bundle_plugins).unwrap();
     assert_eq!(
         trusted_bundled_dir(Some(&bundle_exe), None, "plugins"),
-        cfg!(target_os = "macos").then(|| bundle_plugins.canonicalize().unwrap())
+        cfg!(target_os = "macos").then(|| plain(&bundle_plugins))
     );
 
     let bin_exe = staged_root.join("bin/poracode-hostd");
@@ -531,7 +541,7 @@ fn loads_bundled_browser_plugin_with_built_in_mcp_server_ids() {
     assert_eq!(trusted_bundled_dir(Some(&bin_exe), None, "plugins"), None);
     assert_eq!(
         trusted_bundled_dir(None, Some(&staged_plugins), "plugins"),
-        Some(staged_plugins.canonicalize().expect("plugins"))
+        Some(plain(&staged_plugins))
     );
 
     let cwd_root = tmp.path().join("cwd-repo");
@@ -963,6 +973,24 @@ fn a_scan_for_one_agent_lists_the_folders_that_agent_reads() {
 }
 
 #[test]
+fn a_project_skill_is_labelled_with_its_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = SkillsPluginsService::new(dir.path().join("data"), Arc::new(EventBus::new()));
+    let project = dir.path().join("my-app");
+    write_skill(&project.join(".agents/skills"), "local", "");
+    write_skill(&dir.path().join("data/home/.agents/skills"), "shared", "");
+    let kind = if cfg!(windows) { "windows" } else { "posix" };
+    let scan = svc
+        .dispatch(
+            "scanSkills",
+            &json!({"projectLocation": {"kind": kind, "path": project.to_string_lossy()}}),
+        )
+        .unwrap();
+    assert_eq!(named(&scan, "local").unwrap()["scopeLabel"], "my-app");
+    assert_eq!(named(&scan, "shared").unwrap()["scopeLabel"], "Global");
+}
+
+#[test]
 fn qwen_skills_follow_the_home_its_cli_reads() {
     let dir = tempfile::tempdir().unwrap();
     let mut svc = SkillsPluginsService::new(dir.path().join("data"), Arc::new(EventBus::new()));
@@ -1203,6 +1231,36 @@ fn a_catalog_stored_with_raw_sources_is_read_in_todays_shape() {
 }
 
 #[test]
+fn the_recommended_catalogs_are_offered_until_the_user_changes_the_list() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = SkillsPluginsService::new(dir.path().to_owned(), Arc::new(EventBus::new()));
+    let names = || -> Vec<String> {
+        let listed = service
+            .dispatch("pluginCatalog", &json!({ "action": "list" }))
+            .expect("list");
+        let catalogs = listed["catalogs"].as_array().expect("catalogs");
+        catalogs
+            .iter()
+            .map(|catalog| catalog["name"].as_str().expect("name").to_owned())
+            .collect()
+    };
+    assert_eq!(names(), ["Claude", "Codex", "Cursor", "ZCode"]);
+
+    let path = dir.path().join("plugin-catalogs.json");
+    let mut stored = json!({ "version": 1, "catalogs": [{
+        "id": Uuid::new_v4().to_string(), "name": "Mine", "root": "", "revision": "r",
+        "source": { "type": "git", "url": "https://github.com/openai/plugins.git" },
+        "refreshedAt": 1, "entries": [],
+    }]});
+    fs::write(&path, stored.to_string()).expect("store");
+    assert_eq!(names(), ["Mine", "Claude", "Cursor", "ZCode"]);
+
+    stored["version"] = json!(PLUGIN_CATALOG_STORE_VERSION);
+    fs::write(&path, stored.to_string()).expect("store");
+    assert_eq!(names(), ["Mine"]);
+}
+
+#[test]
 fn an_entry_from_another_repository_is_checked_out_once_at_its_commit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = SkillsPluginsService::new(dir.path().to_owned(), Arc::new(EventBus::new()));
@@ -1325,4 +1383,48 @@ fn another_clients_package_brings_only_its_skills_and_servers() {
     );
     let contributed: Vec<_> = contributed.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(contributed, ["demo.local", "demo.inline"]);
+}
+
+#[test]
+fn skill_block_scalar_descriptions_are_joined() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(SKILL_FILE_NAME);
+    fs::write(
+        &file,
+        "---\nname: demo\ndescription: >\n  Does one\n  thing.\nmetadata:\n  name: other\n---\n",
+    )
+    .unwrap();
+    let skill = read_skill_frontmatter(&file, "demo");
+    assert_eq!(skill.name, "demo");
+    assert_eq!(skill.description, "Does one thing.");
+}
+
+#[test]
+fn a_package_picture_is_found_and_scaled_to_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("package");
+    fs::create_dir_all(root.join(".codex-plugin")).unwrap();
+    fs::write(
+        root.join(".codex-plugin/plugin.json"),
+        r#"{"interface":{"logo":"./logo.svg","composerIcon":"./icon.png"},"icon":"../outside.png"}"#,
+    )
+    .unwrap();
+    fs::write(root.join("logo.svg"), "<svg/>").unwrap();
+    image::RgbImage::new(256, 128)
+        .save(root.join("icon.png"))
+        .unwrap();
+
+    let url = package_artwork(&root).unwrap();
+    let data = url.strip_prefix("data:image/png;base64,").unwrap();
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .unwrap();
+    let scaled = image::load_from_memory(&png).unwrap();
+    assert_eq!((scaled.width(), scaled.height()), (64, 32));
+
+    fs::remove_file(root.join("icon.png")).unwrap();
+    image::RgbImage::new(8, 8)
+        .save(dir.path().join("outside.png"))
+        .unwrap();
+    assert_eq!(package_artwork(&root), None);
 }

@@ -48,7 +48,7 @@ fn an_import_never_replaces_the_files_it_reads() {
     let service = service(dir.path());
     let home = dir.path().join("data/home");
     let installed = home.join(".agents/skills/x");
-    let disabled = home.join(".agents/skills/.disabled/x");
+    let disabled = home.join(".agents/skills.poracode-disabled/x");
     skill(&installed, BODY);
     skill(&disabled, BODY);
     let external = home.join(".claude/skills");

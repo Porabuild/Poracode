@@ -94,7 +94,11 @@ pub(crate) fn is_project_directory(directory: &str, cwd: &str) -> bool {
             .map(|c| c.to_ascii_lowercase())
             .collect()
     };
-    letters(directory) == letters(cwd)
+    let wanted = letters(directory);
+    // The CLI names the folder a symlinked project resolves to.
+    wanted == letters(cwd)
+        || std::fs::canonicalize(cwd)
+            .is_ok_and(|real| real.to_str().is_some_and(|real| wanted == letters(real)))
 }
 
 /// Transcripts live in `projects/<slug of the cwd>/<id>.jsonl` beside sidecar
@@ -173,3 +177,25 @@ const STATUS: &[StatusRule] = &[
         r"(?i)\?\s+for shortcuts|/\s+for commands",
     ),
 ];
+
+#[cfg(test)]
+mod project_directory_tests {
+    use super::*;
+
+    #[test]
+    fn a_project_folder_matches_where_the_cwd_resolves_to() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let real = root.path().join("real");
+        std::fs::create_dir_all(&real)?;
+        std::fs::create_dir_all(root.path().join("alias"))?;
+        let resolved = std::fs::canonicalize(&real)?;
+        // Stands in for a link: the given path differs from the resolved one.
+        let given = root.path().join("alias").join("..").join("real");
+        let slug = resolved
+            .to_string_lossy()
+            .replace(['/', '\\', ':', '?'], "-");
+        assert!(is_project_directory(&slug, &given.to_string_lossy()));
+        assert!(!is_project_directory("elsewhere", &given.to_string_lossy()));
+        Ok(())
+    }
+}

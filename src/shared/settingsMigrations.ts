@@ -24,7 +24,7 @@ import {
   defaultSharedSettings,
   modelPickerEntryIdentity,
   normalizeSidebarShortcutOrder,
-  normalizeThreadDocksOrder,
+  migrateThreadDocksOrder,
   sharedSettingsSchema,
   type CrossagentRoutingSelection,
   type KeepAwakeCondition,
@@ -1220,8 +1220,11 @@ export function migrateSharedSettingsValues(
         nativeCrashDumps: normalized.privacy.crashReports && normalized.privacy.nativeCrashDumps,
       },
       sidebarShortcutOrder: normalizeSidebarShortcutOrder(normalized.sidebarShortcutOrder),
-      // Older orders remain valid; normalization appends newly supported sections.
-      threadDocksOrder: normalizeThreadDocksOrder(normalized.threadDocksOrder),
+      // Older orders remain valid; an untouched retired default follows the current one.
+      threadDocksOrder: migrateThreadDocksOrder(
+        normalized.threadDocksOrder,
+        normalized.threadDocksOrderCustomized,
+      ),
       // Keep the wire schema compatible with saved settings from before the
       // always-on Poracode policy; normalize at both host and client loads.
       disabledBuiltInMcpServers: normalizeBuiltInMcpServerDisabled(

@@ -141,7 +141,7 @@ const REACTIONS: [(&str, &str); 8] = [
     ("eyes", "EYES"),
 ];
 
-pub(super) const RESPONSE_INVALID: &str = "The source host returned an unreadable response.";
+pub(super) use super::http::RESPONSE_INVALID;
 
 pub(super) fn normalize_merge_queue_state(raw: &str) -> String {
     match raw.trim().to_ascii_uppercase().as_str() {
@@ -214,7 +214,7 @@ impl ForgeService {
     ) -> Result<String, String> {
         let mut invocation = gh_invocation(repo, &[]);
         invocation.args = graphql_args(query, variables);
-        self.run_tool(&repo.place, &invocation)
+        self.run_gh_invocation(repo, &invocation)
     }
 
     /// The values of a paginated query, one for each node `filter` selects.
@@ -238,7 +238,7 @@ impl ForgeService {
         invocation
             .args
             .extend(["--paginate", "--jq", filter].map(str::to_owned));
-        let output = self.run_tool(&repo.place, &invocation)?;
+        let output = self.run_gh_invocation(repo, &invocation)?;
         serde_json::Deserializer::from_str(&output)
             .into_iter::<Value>()
             .collect::<Result<_, _>>()
@@ -412,10 +412,7 @@ impl ForgeService {
         if let Some(expected) = expected_head_sha
             && live_head != Some(expected)
         {
-            return Err(
-                "The pull request head changed or is unavailable. Refresh and review it before queueing."
-                    .to_owned(),
-            );
+            return Err(super::review::HEAD_CHANGED.to_owned());
         }
         if state["isInMergeQueue"] == true {
             return Ok(Value::Null);
@@ -494,7 +491,7 @@ impl ForgeService {
             });
         let stdout = match pending {
             Some(output) => output.stdout,
-            None => match self.run_tool(&repo.place, &invocation) {
+            None => match self.run_gh_invocation(repo, &invocation) {
                 Ok(stdout) => stdout,
                 Err(error) if error.contains("no checks reported on the") => {
                     return Ok(json!({ "checks": [] }));
@@ -531,7 +528,7 @@ impl ForgeService {
         let mut invocation = gh_invocation(repo, &[]);
         invocation.args = graphql_args(&query, &[("-f", &id), ("-F", "body=@-")]);
         invocation.input = body.as_bytes().to_vec();
-        self.run_tool(&repo.place, &invocation).map(drop)
+        self.run_gh_invocation(repo, &invocation).map(drop)
     }
 
     pub(super) fn gh_react(

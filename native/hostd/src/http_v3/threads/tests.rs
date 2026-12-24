@@ -4,6 +4,7 @@ use super::*;
 use crate::auth::{AuthStore, OPERATOR_SCOPES};
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
+use crate::http_v3::tests::{mint_token, test_ctx};
 use crate::http_v3::{REMOTE_COMMAND_ID_HEADER, REMOTE_PROTOCOL_VERSION_HEADER, dispatch_v3_api};
 
 #[test]
@@ -597,7 +598,7 @@ fn history_caps_cursor_detail_and_thread_commands_conform_to_remote_v3() {
         "cmd-reord-1".to_owned(),
     ));
     let reorder_body = serde_json::to_vec(&json!({
-        "kind": "reorder",
+        "kind": "reorder", "threadIds": ["t2"],
         "projectId": "p1",
         "targetThreadId": "t1",
         "placement": "before"
@@ -659,7 +660,7 @@ fn history_caps_cursor_detail_and_thread_commands_conform_to_remote_v3() {
             path: "/api/threads/t2/command",
             query: &[],
             headers: &restricted,
-            body: br#"{"kind":"import-session"}"#,
+            body: br#"{"kind":"import-session","projectId":"p1","agentKind":"test","model":"m","title":"T","path":"/x","providerSessionId":"s"}"#,
         },
         &ctx,
     )
@@ -1214,16 +1215,17 @@ fn start_existing_ensure_running_allows_empty_prompt_hydrates_persisted_and_reje
         .expect("start live")
         .expect("live thread ok");
 
-    let ok_body = serde_json::to_vec(&json!({
+    let reopen = json!({
         "threadId": "old-term-1",
         "projectLocation": { "kind": "posix", "path": repo_dir },
         "agentKind": "claude",
         "config": { "model": "sonnet" },
         "prompt": "",
         "segments": [],
+        "initialSize": { "cols": 120, "rows": 30 },
         "ensureRunning": true
-    }))
-    .expect("ok json");
+    });
+    let ok_body = serde_json::to_vec(&reopen).expect("ok json");
     let ok_resp = dispatch_v3_api(
         &V3Request {
             method: "POST",
@@ -1240,12 +1242,14 @@ fn start_existing_ensure_running_allows_empty_prompt_hydrates_persisted_and_reje
     assert_eq!(ok_json["threadId"], json!("old-term-1"));
 
     // 3. Reopen with non-empty prompt, segments, providerSwitch, or userMessageItemId returns 400 invalid_reopen.
-    for bad_payload in [
-        json!({ "threadId": "old-term-1", "prompt": "hello", "ensureRunning": true }),
-        json!({ "threadId": "old-term-1", "segments": [{ "kind": "text", "text": "hello" }], "ensureRunning": true }),
-        json!({ "threadId": "old-term-1", "providerSwitch": { "fromAgentKind": "claude" }, "ensureRunning": true }),
-        json!({ "threadId": "old-term-1", "userMessageItemId": "item-1", "ensureRunning": true }),
+    for (field, value) in [
+        ("prompt", json!("hello")),
+        ("segments", json!([{ "kind": "text", "content": "hello" }])),
+        ("providerSwitch", json!({ "fromAgentKind": "claude" })),
+        ("userMessageItemId", json!("item-1")),
     ] {
+        let mut bad_payload = reopen.clone();
+        bad_payload[field] = value;
         let bad_body = serde_json::to_vec(&bad_payload).expect("bad json");
         let bad_resp = dispatch_v3_api(
             &V3Request {
@@ -1646,4 +1650,100 @@ fn a_retired_runtime_is_refused_and_a_saved_session_stays_pinned() {
     other["agentKind"] = json!("claude");
     let refused = persist_and_prepare_thread_start(&ctx, &db, "kept", &other).unwrap_err();
     assert_eq!(refused.status, 409);
+}
+
+#[test]
+fn older_items_requests_keep_tool_runs_whole_and_a_group_can_be_cleared() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&tmp.path().join("auth.json"));
+    let events = EventBus::new();
+    let ctx = test_ctx(&db, &auth, &events);
+    let headers = [
+        (
+            "authorization".to_owned(),
+            format!("Bearer {}", mint_token(&auth, &OPERATOR_SCOPES)),
+        ),
+        (
+            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+            crate::REMOTE_PROTOCOL_VERSION.to_string(),
+        ),
+    ];
+    let send = |method: &str, path: &str, query: &[(String, String)], body: &[u8]| {
+        let request = V3Request {
+            method,
+            path,
+            query,
+            headers: &headers,
+            body,
+        };
+        let response = dispatch_v3_api(&request, &ctx).expect("route");
+        let body: Value = serde_json::from_slice(&response.body).expect("json");
+        assert_eq!(response.status, 200, "{path}: {body}");
+        body
+    };
+    db.upsert_project(
+        &json!({
+            "id": "p", "name": "Repo", "createdAt": "2026-01-01T00:00:00.000Z",
+            "location": { "kind": "posix", "path": "/tmp/repo" }
+        }),
+        0,
+        &events,
+    )
+    .expect("project");
+    db.upsert_thread(
+        &json!({
+            "id": "t", "projectId": "p", "title": "t", "agentKind": "claude",
+            "config": { "model": "m" }, "status": "idle", "attention": "none",
+            "canResumeWithConfig": false, "archived": false, "done": false, "starred": false,
+            "groupId": "g", "groupName": "G",
+            "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z"
+        }),
+        0,
+        &events,
+    )
+    .expect("thread");
+    let items = [
+        ("u1", "user_message"),
+        ("c1", "tool_call"),
+        ("c2", "tool_call"),
+        ("c3", "tool_call"),
+        ("a1", "assistant_message"),
+    ]
+    .map(|(id, kind)| json!({"type":"item.started","threadId":"t","itemId":id,"itemType":kind,"payload":{"name":id}}));
+    db.apply_thread_runtime_events("t", &items, &events)
+        .expect("items");
+
+    for (query, expected) in [
+        ([("limit", "2")].as_slice(), ["c1", "c2", "c3", "a1"]),
+        (
+            &[("limit", "1"), ("targetTimelineEntryCount", "2")],
+            ["c1", "c2", "c3", "a1"],
+        ),
+    ] {
+        let query: Vec<(String, String)> = query
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let page = send("GET", "/api/threads/t/history/items", &query, b"");
+        let ids: Vec<&str> = page["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert_eq!(ids, expected, "{query:?}");
+        assert_eq!(page["hasMore"], true);
+    }
+
+    send(
+        "POST",
+        "/api/threads/t/command",
+        &[],
+        br#"{"kind":"set-group"}"#,
+    );
+    let thread = db.execute_op("read_thread", &json!({ "id": "t" }));
+    let thread = thread.expect("thread");
+    assert!(thread.to_string().contains("\"title\":\"t\""), "{thread}");
+    assert!(!thread.to_string().contains("groupId"), "{thread}");
 }

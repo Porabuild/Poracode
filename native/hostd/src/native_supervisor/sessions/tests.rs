@@ -852,6 +852,8 @@ struct MockSessionState {
     steer_keeps_message: bool,
     needs_relaunch: bool,
     stop_retires_session: bool,
+    /// What a Stop's close could not confirm.
+    stop_warning: Option<String>,
     reports_settled_status: bool,
     revert_anchor: Option<Value>,
     actions: Vec<Value>,
@@ -860,6 +862,9 @@ struct MockSessionState {
     fail_steer: Option<String>,
     fail_close: bool,
     open_row: bool,
+    takes_turn_context: bool,
+    /// Text handed to the running turn.
+    turn_context: Vec<String>,
 }
 
 impl Default for MockSessionState {
@@ -871,6 +876,7 @@ impl Default for MockSessionState {
             steer_keeps_message: false,
             needs_relaunch: false,
             stop_retires_session: false,
+            stop_warning: None,
             reports_settled_status: false,
             revert_anchor: Some(json!({ "turn": 2 })),
             actions: vec![
@@ -882,6 +888,8 @@ impl Default for MockSessionState {
             fail_steer: None,
             fail_close: false,
             open_row: false,
+            takes_turn_context: false,
+            turn_context: Vec::new(),
         }
     }
 }
@@ -955,6 +963,17 @@ impl ProviderSessionHandle for MockProviderHandle {
         lock_unpoisoned(&self.state).supports_native_steer
     }
 
+    fn takes_turn_context(&self) -> bool {
+        lock_unpoisoned(&self.state).takes_turn_context
+    }
+
+    fn add_turn_context(&self, text: &str) -> Result<(), String> {
+        lock_unpoisoned(&self.state)
+            .turn_context
+            .push(text.to_owned());
+        Ok(())
+    }
+
     fn steer_keeps_message(&self) -> bool {
         lock_unpoisoned(&self.state).steer_keeps_message
     }
@@ -969,6 +988,14 @@ impl ProviderSessionHandle for MockProviderHandle {
 
     fn stop_retires_session(&self) -> bool {
         lock_unpoisoned(&self.state).stop_retires_session
+    }
+
+    fn close_stopped(&self, unconfirmed: Box<dyn FnOnce(String) + Send>) -> Result<(), String> {
+        let warning = lock_unpoisoned(&self.state).stop_warning.clone();
+        if let Some(warning) = warning {
+            unconfirmed(warning);
+        }
+        self.close()
     }
 
     fn settle_open_rows(&self) {
@@ -1187,6 +1214,7 @@ impl ProviderBackend for MockBackend {
                 steer_keeps_message: st.steer_keeps_message,
                 needs_relaunch: st.needs_relaunch,
                 stop_retires_session: st.stop_retires_session,
+                stop_warning: st.stop_warning.clone(),
                 reports_settled_status: st.reports_settled_status,
                 revert_anchor: st.revert_anchor.clone(),
                 actions: st.actions.clone(),
@@ -1195,6 +1223,8 @@ impl ProviderBackend for MockBackend {
                 fail_steer: st.fail_steer.clone(),
                 fail_close: st.fail_close,
                 open_row: st.open_row,
+                takes_turn_context: st.takes_turn_context,
+                turn_context: Vec::new(),
             }
         };
         let handle = Arc::new(MockProviderHandle::new(sink, template));
@@ -1268,6 +1298,34 @@ fn concurrent_agent_admission_respects_limit_and_releases() {
         drop(first);
         assert!(harness.service.admit_agent_start("second", "").is_ok());
     });
+}
+
+#[test]
+fn delegated_children_count_toward_the_agent_session_limit() {
+    let harness = Harness::new(Vec::new());
+    harness
+        .db
+        .update_shared_settings(
+            &json!({"hostResourceAdmission": {"maxActiveAgentSessions": 2}}),
+            None,
+            &harness.events,
+        )
+        .expect("settings");
+    let thread = harness
+        .service
+        .admit_agent_start("thread", "")
+        .expect("thread");
+    let child = harness.service.admit_delegated("child").expect("child");
+    let refused = harness.service.admit_delegated("other").err();
+    assert_eq!(
+        refused.as_deref(),
+        Some("host_resource_busy: Active agent session limit (2) reached.")
+    );
+    assert!(harness.service.admit_agent_start("next", "").is_err());
+    assert_eq!(harness.service.agent_usage(), (1, 1));
+    drop(child);
+    assert!(harness.service.admit_delegated("other").is_ok());
+    drop(thread);
 }
 
 impl Harness {
@@ -1359,6 +1417,50 @@ fn gui_start_payload(thread_id: &str, agent_kind: &str, prompt: &str) -> Value {
         "prompt": prompt,
         "initialSize": { "cols": 100, "rows": 30 }
     })
+}
+
+#[test]
+fn a_running_lead_that_edits_is_reminded_during_its_turn() {
+    let h = Harness::new(vec![fake_manifest("mock-acp")]);
+    {
+        let mut next = lock_unpoisoned(&h.backend.next_state);
+        next.lane = RuntimeLane::NodeSidecar;
+        next.takes_turn_context = true;
+    }
+    let mut payload = gui_start_payload("t-lead", "mock-acp", "build it");
+    payload["config"] = json!({"model":"test-model", "crossagentMcp":true,
+        "crew":{"version":1, "policy":"crew-first", "roles":[
+            {"id":"build", "label":"Build", "selection":{"agentKind":"a", "model":"m"}}]}});
+    h.service.dispatch("startThread", &payload).expect("start");
+    let handle = h.backend.latest_handle();
+    let turn_id = handle
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            RecordedCall::StartTurn { turn_id, .. } => Some(turn_id),
+            _ => None,
+        })
+        .expect("turn");
+    handle
+        .sink
+        .on_runtime_event(json!({"type":"turn.started", "turnId":turn_id}));
+    for file in ["a", "b", "c"] {
+        handle
+            .sink
+            .on_runtime_event(json!({"type":"item.started", "itemId":file,
+            "itemType":"file_change", "payload":{"path":file}}));
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lock_unpoisoned(&handle.state).turn_context.is_empty() {
+        assert!(Instant::now() < deadline, "no reminder");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        lock_unpoisoned(&handle.state).turn_context,
+        [
+            "[crew] You edited project files directly this turn. If independent work remains, consider handing it to spawn_agent role=build to save tokens and context."
+        ]
+    );
 }
 
 #[test]
@@ -3827,7 +3929,8 @@ fn start_thread_resolves_persisted_acp_generic_agent_instance_config() {
                         "env": {
                             "FROM_CFG": "2"
                         },
-                        "cwd": "project",
+                        "cwd": "fixed",
+                        "fixedCwd": "/opt/fixture",
                         "authMode": "none"
                     }
                 },
@@ -3867,6 +3970,7 @@ fn start_thread_resolves_persisted_acp_generic_agent_instance_config() {
     assert_eq!(opened.len(), 1);
     let cfg = &opened[0];
     assert_eq!(cfg.command_override.as_deref(), Some("/usr/local/bin/node"));
+    assert_eq!(cfg.extra["agentProcessCwd"], "/opt/fixture");
     assert_eq!(
         cfg.args_override.as_deref(),
         Some(&["/path/to/fixture.mjs".to_owned(), "--acp".to_owned()][..])

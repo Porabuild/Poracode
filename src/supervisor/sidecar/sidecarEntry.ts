@@ -304,6 +304,15 @@ export type SidecarEvent =
 /** Stop reason the loop reports for a cancelled turn. */
 export const SIDECAR_CANCELLED_STOP_REASON = "cancelled";
 
+/**
+ * `invoke_session_action` id the host sends before it ends a session the user
+ * stopped. The result's `warning` names work that could not be confirmed
+ * stopped. Mirrored in the Rust sidecar bridge.
+ */
+export const SIDECAR_FORCE_STOP_ACTION = "host.force-stop";
+/** Hands `payload.text` to the running turn; settles once the model has it. */
+export const SIDECAR_STEER_CONTEXT_ACTION = "host.steer-context";
+
 /** Per-turn handle the loop gives the driver. */
 export interface SidecarTurnContext {
   /** Session that owns the turn. */

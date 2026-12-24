@@ -283,7 +283,9 @@ final class RichChatTerminalController {
       offerCursorFrameToQueryResponder(cursorFrame)
       let result = TerminalCursorReconciler.reconcile(state: cursor, frame: cursorFrame)
       state.cursor = result.state
-      if result.action == .resync, !state.requiresAuthoritativeRefresh {
+      // Read the state, not the action: a baseline whose buffered output has a gap is a
+      // `.replace` that still needs a refresh, and no later frame may arrive to ask for it.
+      if result.state.needsResync, !state.requiresAuthoritativeRefresh {
         state.requiresAuthoritativeRefresh = true
         await refreshRequester.requestRichChatRefresh(
           target: target,

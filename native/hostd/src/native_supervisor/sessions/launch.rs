@@ -8,6 +8,37 @@ use super::super::providers::{
 use super::instance_launch::{InstanceLaunch, InstanceRequest, apply_instance};
 use super::*;
 
+/// One delegated child's place under the agent session limit.
+pub(crate) struct DelegatedSlot(Arc<ThreadSessionInner>, String);
+
+impl Drop for DelegatedSlot {
+    fn drop(&mut self) {
+        lock_unpoisoned(&self.0.state).delegated.remove(&self.1);
+    }
+}
+
+/// Refuse one more agent session when the host's `limit` is taken. `thread_id`
+/// is the session being started, which may replace its own.
+fn admit_one(state: &SessionsState, thread_id: &str, limit: u64) -> Result<(), String> {
+    let pending = state
+        .pending_starts
+        .keys()
+        .filter(|id| !state.sessions.contains_key(*id))
+        .count();
+    let active = state
+        .sessions
+        .keys()
+        .filter(|id| id.as_str() != thread_id)
+        .count();
+    let taken = active + pending + state.delegated.len();
+    if limit != 0 && u64::try_from(taken).unwrap_or(u64::MAX) >= limit {
+        return Err(format!(
+            "host_resource_busy: Active agent session limit ({limit}) reached."
+        ));
+    }
+    Ok(())
+}
+
 impl ThreadSessionService {
     pub(super) fn ensure_thread_running(
         &self,
@@ -164,35 +195,36 @@ impl ThreadSessionService {
         thread_id: &str,
         cwd: &str,
     ) -> Result<(AgentStartGuard<'_>, Value), String> {
+        let (document, limit) = self.session_limit()?;
+        let mut state = lock_unpoisoned(&self.inner.state);
+        if state.pending_starts.contains_key(thread_id) {
+            return Err(failed_start::ALREADY_STARTING.to_owned());
+        }
+        admit_one(&state, thread_id, limit)?;
+        state
+            .pending_starts
+            .insert(thread_id.to_owned(), cwd.to_owned());
+        Ok((AgentStartGuard(&self.inner, thread_id.to_owned()), document))
+    }
+
+    /// A delegated child's place under the same limit, held until dropped.
+    pub(crate) fn admit_delegated(&self, child_id: &str) -> Result<DelegatedSlot, String> {
+        let (_, limit) = self.session_limit()?;
+        let mut state = lock_unpoisoned(&self.inner.state);
+        admit_one(&state, child_id, limit)?;
+        state.delegated.insert(child_id.to_owned());
+        Ok(DelegatedSlot(Arc::clone(&self.inner), child_id.to_owned()))
+    }
+
+    /// The shared settings and their agent session limit, 0 for none.
+    fn session_limit(&self) -> Result<(Value, u64), String> {
         let (document, _) = crate::settings_authority::read_compat_shared_object(
             self.inner.settings.as_deref(),
             Some(&self.inner.db),
         )
         .map_err(|_| "host_resource_policy_unavailable".to_owned())?;
         let limit = super::super::generation::admission_limit(&document, "maxActiveAgentSessions")?;
-        let mut state = lock_unpoisoned(&self.inner.state);
-        if state.pending_starts.contains_key(thread_id) {
-            return Err(failed_start::ALREADY_STARTING.to_owned());
-        }
-        let pending = state
-            .pending_starts
-            .keys()
-            .filter(|id| !state.sessions.contains_key(*id))
-            .count();
-        let active = state
-            .sessions
-            .keys()
-            .filter(|id| id.as_str() != thread_id)
-            .count();
-        if limit != 0 && active + pending >= limit as usize {
-            return Err(format!(
-                "host_resource_busy: Active agent session limit ({limit}) reached."
-            ));
-        }
-        state
-            .pending_starts
-            .insert(thread_id.to_owned(), cwd.to_owned());
-        Ok((AgentStartGuard(&self.inner, thread_id.to_owned()), document))
+        Ok((document, limit))
     }
 
     pub(crate) fn dispatch_thread_command(
@@ -710,6 +742,7 @@ impl ThreadSessionService {
             omitted: omitted_mcp,
             wsl: _,
         } = mcp;
+        let agent_process_cwd = instance.as_ref().and_then(|i| i.fixed_cwd.clone());
         let InstanceLaunch {
             model,
             command_override,
@@ -871,6 +904,9 @@ impl ThreadSessionService {
         );
         let mut extra = build_provider_extra(payload, &config);
         extra["localClaude"] = json!(local_claude);
+        if let Some(cwd) = agent_process_cwd {
+            extra["agentProcessCwd"] = json!(cwd);
+        }
         extra["agentSettings"] = super::launch_profile::without_secrets(agent_settings);
         if let Some(profile) = local_profile {
             extra["codexLocalProfile"] = profile;
@@ -1102,6 +1138,9 @@ impl ThreadSessionService {
         let mut config = config;
         if let Some(instance) = instance {
             let support = instance.profile;
+            if let Some(refusal) = support.terminal_refusal {
+                return Err(refusal);
+            }
             support_args = support.args;
             if let Some(model) = &support.model {
                 pin_model(&mut config, model);

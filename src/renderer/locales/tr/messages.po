@@ -8999,6 +8999,10 @@ msgstr "GitHub Deposu"
 msgid "GitHub stars"
 msgstr "GitHub yıldızları"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "GitHub's rate limit was reached. Try again later."
+msgstr "GitHub istek sınırına ulaşıldı. Daha sonra tekrar deneyin."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
 msgstr "Ana projeden her yeni çalışma ağacına kopyalanacak Git yok sayılan dosyalar. Gitignore tarzı desenler, her satıra bir tane (ör. <0>.env.*</0>)."
@@ -13286,6 +13290,10 @@ msgstr "yok"
 msgid "None"
 msgstr "Yok"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "None of the signed-in GitHub accounts can access {repository}. Run \"gh auth login\" with an account that can, or check the remote."
+msgstr "Oturum açılmış GitHub hesaplarının hiçbiri {repository} deposuna erişemiyor. Erişimi olan bir hesapla \"gh auth login\" komutunu çalıştırın veya uzak depoyu kontrol edin."
+
 #: src/renderer/actions/experimentDecisionActions.ts
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "None of these agents can run the AI comparison."
@@ -15606,6 +15614,10 @@ msgstr "Pull request varsayılanları"
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Pull request details"
 msgstr "Çekme isteği ayrıntıları"
+
+#: src/renderer/components/common/GithubPollingNotice.tsx
+msgid "Pull request lookup failed"
+msgstr "Pull request sorgulanamadı"
 
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
@@ -20511,6 +20523,10 @@ msgstr "Sohbet artık kullanılamıyor. Kaydedilen bu sonuca hâlâ erişebilirs
 #: src/renderer/views/SchedulesView/parts/ScheduleRunDetails.tsx
 msgid "The conversation was already working."
 msgstr "Sohbet zaten çalışıyordu."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The current GitHub account can't access {repository}, or it doesn't exist."
+msgstr "Geçerli GitHub hesabı {repository} deposuna erişemiyor veya depo mevcut değil."
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 msgid "The custom theme limit has been reached. Delete a theme before adding another."

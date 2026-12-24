@@ -2604,6 +2604,23 @@ fn thread_transfer_export_and_import_git() {
         fs::read_to_string(imported_wt.join("untracked.txt")).unwrap(),
         "wip\n"
     );
+
+    // A commit the target never received refuses the move in catalog words.
+    let refused = svc
+        .dispatch(
+            "threadTransferImportGit",
+            &json!({
+                "projectLocation": dst_loc,
+                "transferId": "transfer-5678",
+                "git": {
+                    "head": "0123456789012345678901234567890123456789",
+                    "basis": [],
+                    "changedFiles": 0,
+                },
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(refused, TRANSFER_HISTORY_MISSING);
     svc.clean_shutdown();
 }
 
@@ -3390,6 +3407,21 @@ fn a_refused_pull_and_merge_speak_the_message_catalog() {
         "Experiment judge returned an invalid response shape",
         "This project has no supported source-host remote.",
         "A review or comment body is required.",
+        "Cannot create a default worktree path without a branch name",
+        "Unable to resolve branch tips for fast-forward merge",
+        "Failed to record frozen source metadata: {detail}. Rollback left {rollback}",
+        "worktree at {path}: {detail}",
+        "branch {branch}: {detail}",
+        "This comment changed while you were editing it. Refresh before saving.",
+        "The source host omitted this file's diff content. Open the review on its source host.",
+        "The pull request head changed or is unavailable. Refresh and review it before merging.",
+        "The changes are too large to move ({size}). Commit or ignore large files first.",
+        "No free branch name is left for {branch}.",
+        TRANSFER_HISTORY_MISSING,
+        TRANSFER_TARGET_NOT_GIT,
+        TRANSFER_NO_COMMITS,
+        TRANSFER_UNSUPPORTED_LOCATION,
+        TRANSFER_BRANCH_INVALID,
     ] {
         assert!(catalog.contains(message), "{message}");
     }
@@ -3435,4 +3467,58 @@ fn a_failed_fetch_warns_every_worktree_tracking_that_remote() {
     svc.clear_fetch_problem(&location(&linked), "origin");
     assert_eq!(warned(&repo, "origin/main"), None);
     svc.clean_shutdown();
+}
+
+#[test]
+fn a_frozen_source_rollback_that_fails_names_what_it_left_behind() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    // The new checkout's hook makes the metadata unwritable and locks the
+    // worktree, so neither it nor its branch can be taken away again.
+    let hook = repo.join(".git/hooks/post-checkout");
+    fs::write(
+        &hook,
+        "#!/bin/sh\ngit worktree lock \"$(git rev-parse --show-toplevel)\"\n\
+         : > \"$(git rev-parse --git-common-dir)/config.lock\"\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (svc, _) = make_service(&tmp.path().join("data"));
+    let path = tmp.path().join("frozen");
+    let error = svc
+        .dispatch(
+            "gitAddWorktree",
+            &json!({
+                "projectLocation": posix_loc(&repo),
+                "path": path.to_string_lossy(),
+                "branch": "frozen",
+                "createBranch": true,
+                "sourceBranch": "main",
+                "startPoint": rev_parse(&repo, "main"),
+            }),
+        )
+        .unwrap_err();
+    assert!(
+        error.starts_with("Failed to record frozen source metadata: "),
+        "{error}"
+    );
+    assert!(error.contains(". Rollback left worktree at "), "{error}");
+    assert!(error.contains("; branch frozen: "), "{error}");
+    assert!(path.is_dir());
+    svc.clean_shutdown();
+}
+
+fn rev_parse(dir: &Path, rev: &str) -> String {
+    let out = Command::new("git")
+        .args(["rev-parse", rev])
+        .current_dir(dir)
+        .output()
+        .expect("git command failed to spawn");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }

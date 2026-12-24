@@ -8999,6 +8999,10 @@ msgstr "GitHub-Repository"
 msgid "GitHub stars"
 msgstr "GitHub-Sterne"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "GitHub's rate limit was reached. Try again later."
+msgstr "Das Ratenlimit von GitHub wurde erreicht. Versuche es später erneut."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
 msgstr "Gitignorierte Dateien zum Kopieren aus dem Hauptprojekt in jeden neuen Arbeitsbaum. Muster im Gitignore-Stil, eines pro Zeile (z. B. <0>.env.*</0>)."
@@ -13286,6 +13290,10 @@ msgstr "keine"
 msgid "None"
 msgstr "Keine"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "None of the signed-in GitHub accounts can access {repository}. Run \"gh auth login\" with an account that can, or check the remote."
+msgstr "Keines der angemeldeten GitHub-Konten kann auf {repository} zugreifen. Führen Sie \"gh auth login\" mit einem berechtigten Konto aus oder prüfen Sie das Remote."
+
 #: src/renderer/actions/experimentDecisionActions.ts
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "None of these agents can run the AI comparison."
@@ -15606,6 +15614,10 @@ msgstr "Standardwerte für Pull Requests"
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Pull request details"
 msgstr "Pull-Request-Details"
+
+#: src/renderer/components/common/GithubPollingNotice.tsx
+msgid "Pull request lookup failed"
+msgstr "Pull-Request-Abfrage fehlgeschlagen"
 
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
@@ -20511,6 +20523,10 @@ msgstr "Die Unterhaltung ist nicht mehr verfügbar. Das gespeicherte Ergebnis bl
 #: src/renderer/views/SchedulesView/parts/ScheduleRunDetails.tsx
 msgid "The conversation was already working."
 msgstr "Die Unterhaltung war bereits aktiv."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The current GitHub account can't access {repository}, or it doesn't exist."
+msgstr "Das aktuelle GitHub-Konto kann nicht auf {repository} zugreifen, oder das Repository existiert nicht."
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 msgid "The custom theme limit has been reached. Delete a theme before adding another."

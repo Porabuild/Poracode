@@ -27,12 +27,13 @@ use super::detection::binary::{
     resolve_binary_with_search, user_home_dir,
 };
 use super::detection::capabilities::{ProviderStatusOverlay, apply_status_overlay};
+#[cfg(any(windows, test))]
+use super::detection::providers::managed_install;
 use super::detection::providers::{
     ConfiguredAgentInstance, apply_agent_settings, config_defaults, configured_agent_instances,
-    detected_executable, probe_acp_generic, probe_provider_runtime, reuses_startup_inventory,
+    configured_agent_instances_in, detected_executable, probe_acp_generic, probe_provider_runtime,
+    reuses_startup_inventory,
 };
-#[cfg(any(windows, test))]
-use super::detection::providers::{configured_agent_instances_in, managed_install};
 use super::detection::status_cache::{
     StartupVersions, read_status_cache_at, write_status_cache_with_versions,
 };
@@ -136,7 +137,8 @@ pub struct AgentDetectionSpec {
     pub hook_plugin_bundled_version: &'static str,
     pub supports_one_shot: bool,
     /// Delegated runs may use the one-shot command while no chat runtime of
-    /// this agent is ready.
+    /// this agent is ready. Every delegated run is a chat session for now, so
+    /// no agent declares it.
     pub delegates_one_shot: bool,
     pub supports_resume: bool,
     /// Longest a blocking host MCP tool call may stay open before this
@@ -657,7 +659,7 @@ pub const AGENT_DETECTION_SPECS: &[AgentDetectionSpec] = &[
         first_class_acp_registry_id: None,
         hook_plugin_bundled_version: "0.0.0",
         supports_one_shot: true,
-        delegates_one_shot: true,
+        delegates_one_shot: false,
         supports_resume: true,
         mcp_max_blocking_call_ms: None,
         presentation_mode: "terminal",

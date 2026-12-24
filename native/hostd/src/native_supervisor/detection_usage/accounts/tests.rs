@@ -144,3 +144,21 @@ fn sign_in_records_are_kept_per_environment() {
     assert!(saved().get("authAcknowledged").is_none());
     assert_eq!(saved()["displayName"], "Acme");
 }
+
+#[test]
+fn a_registry_agent_signs_in_with_the_command_its_distribution_runs() {
+    let (_dir, service) = service(json!({
+        "acme": { "id": "acme", "driver": "acp-generic", "displayName": "Acme",
+            "config": { "environmentCommands": {
+                "native": { "binary": "acme.exe" },
+                "wsl": { "Ubuntu": { "binary": "/opt/acme", "args": ["acp"] } } } } },
+    }));
+    let wsl = AgentTarget::Wsl("Ubuntu".to_owned());
+    let cli = service.agent_cli("acp-generic:acme", &wsl).unwrap();
+    assert_eq!(cli.binary, "/opt/acme");
+    assert_eq!(cli.acp_args, Some(vec!["acp".to_owned()]));
+    let native = service
+        .agent_cli("acp-generic:acme", &AgentTarget::Native)
+        .unwrap();
+    assert_eq!(native.binary, "acme.exe");
+}

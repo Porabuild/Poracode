@@ -13,6 +13,7 @@ import { join } from "node:path";
 import "fake-indexeddb/auto";
 import { WebSocket as NodeWebSocket } from "ws";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { HOST_CONTROL_PROTOCOL_VERSION } from "@/shared/hostControlProtocol";
 import { createHostControlRequestProof } from "@/shared/hostOwnership/hostControlAuth";
 import { FramedIpcTransport } from "@/shared/ipc/transport/framedIpcTransport";
@@ -294,12 +295,15 @@ function hostManualThreadOrder(): string[] {
   ).map((row) => row.id);
 }
 
+/** The host creates Home at startup; these tests are about the seeded projects. */
 function hostManualProjectOrder(): string[] {
   return (
     getSqlite().prepare("SELECT id FROM projects ORDER BY sort_order ASC, id ASC").all() as Array<{
       readonly id: string;
     }>
-  ).map((row) => row.id);
+  )
+    .map((row) => row.id)
+    .filter((id) => id !== HOME_PROJECT_ID);
 }
 
 function delay(ms: number): Promise<void> {
@@ -377,7 +381,8 @@ describe("paired bounded catalog manual order over the real fixture", () => {
       useAppStore
         .getState()
         .projects.filter((project) => project.remoteServerId === key)
-        .map((project) => project.remoteId ?? project.id);
+        .map((project) => project.remoteId ?? project.id)
+        .filter((id) => id !== HOME_PROJECT_ID);
 
     await vi.waitFor(
       () => expect(useRemoteServersStore.getState().runtime[key]?.status).toBe("online"),

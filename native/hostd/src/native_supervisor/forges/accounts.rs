@@ -18,7 +18,7 @@ pub(super) const HOST_MISMATCH: &str =
     "The selected source account does not match the project's remote.";
 
 /// Variables that would make `gh` answer for someone else.
-const AMBIENT_TOKENS: [&str; 4] = [
+pub(super) const AMBIENT_TOKENS: [&str; 4] = [
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
@@ -38,6 +38,12 @@ impl AccountCache {
             .get(key)
             .filter(|(at, _)| at.elapsed() < ACCOUNT_TTL)
             .map(|(_, value)| value.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear(&self) {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        entries.clear();
     }
 
     pub(super) fn put(&self, key: String, value: String) {
@@ -132,89 +138,5 @@ impl ForgeService {
         let login = self.gh_viewer(place, &env).unwrap_or_default();
         self.accounts.put(key, login.clone());
         (!login.is_empty()).then_some(login)
-    }
-
-    /// The repository for an Actions request. With no selected account and
-    /// several signed in, use the first one that can see the repository.
-    pub(super) fn actions_repo(&self, params: &Value) -> Result<ResolvedRepo, String> {
-        let Some(mut repo) = self.locate_repo(params)? else {
-            return self.require_repo(params);
-        };
-        if repo.forge != ForgeKind::GitHub || repo.account.is_some() {
-            return self.require_repo(params);
-        }
-        // The active account may not see a repository another account can.
-        let unseen = match self.pin_gh_repository(&mut repo) {
-            Ok(()) => None,
-            Err(error) if is_repository_not_found(&error) => Some(error),
-            Err(error) => return Err(error),
-        };
-        let host = repo.host_header();
-        let listed = self
-            .runtime
-            .run(&repo.place, &Invocation::new("gh", &["auth", "status"]));
-        let mut accounts: Vec<_> = listed.map_or_else(
-            |_| Vec::new(),
-            |listed| parse_gh_auth_accounts(&format!("{}\n{}", listed.stdout, listed.stderr)),
-        );
-        accounts.retain(|account| account["host"] == host.as_str());
-        if accounts.len() < 2 {
-            if let Some(error) = unseen {
-                return Err(error);
-            }
-            self.bind_account(&mut repo)?;
-            check_expected_repository(params, &repo)?;
-            return Ok(repo);
-        }
-        accounts.sort_by_key(|account| account["active"] != true);
-        let key = format!("gh-actions\0{:?}\0{host}\0{}", repo.place, repo.repository);
-        let known = self.accounts.get(&key);
-        for account in &accounts {
-            let Some(login) = account["login"].as_str() else {
-                continue;
-            };
-            if known.as_deref().is_some_and(|known| known != login) {
-                continue;
-            }
-            // Another account may act only when the active one cannot see the
-            // repository, not when asking failed for another reason.
-            let active = account["active"] == true;
-            let Ok(env) = self.gh_account_env(&repo.place, &host, login) else {
-                if active {
-                    break;
-                }
-                continue;
-            };
-            let mut candidate = repo.clone();
-            candidate.gh_env = env;
-            candidate.account = Some(ForgeAccountRef {
-                forge: ForgeKind::GitHub.as_str().to_owned(),
-                host: repo.host.clone(),
-                login: login.to_owned(),
-            });
-            let seen = if unseen.is_some() {
-                self.pin_gh_repository(&mut candidate)
-            } else {
-                let mut probe =
-                    gh_invocation(&candidate, &["repo", "view", "--json", "name,owner"]);
-                probe.timeout = Duration::from_secs(15);
-                self.run_tool(&repo.place, &probe).map(drop)
-            };
-            match seen {
-                Ok(()) => {
-                    self.accounts.put(key, login.to_owned());
-                    check_expected_repository(params, &candidate)?;
-                    return Ok(candidate);
-                }
-                Err(error) if active && !is_repository_not_found(&error) => break,
-                Err(_) => {}
-            }
-        }
-        if let Some(error) = unseen {
-            return Err(error);
-        }
-        self.bind_account(&mut repo)?;
-        check_expected_repository(params, &repo)?;
-        Ok(repo)
     }
 }

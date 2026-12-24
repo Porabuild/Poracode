@@ -199,9 +199,6 @@ internal fun RichChatPhoneThreadInfoSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             RichChatCrewInspectorCard(crew = readOnlyCrew, threadId = threadId)
-            RichChatMediaGalleryCard(images = galleryImages, videos = galleryVideos, runtime = runtime, threadId = threadId)
-            RichChatFilesDockCard(items = transcriptItems, threadId = threadId)
-            RichChatArtifactsDockCard(items = transcriptItems, threadId = threadId)
             RichChatChangesCard(
                 thread = thread,
                 projectName = projectName ?: project?.name,
@@ -240,6 +237,9 @@ internal fun RichChatPhoneThreadInfoSheet(
                 projectLocation = projectLocation,
                 expectedConnectionId = chatState.selection?.host?.connectionId?.value,
             )
+            RichChatMediaGalleryCard(images = galleryImages, videos = galleryVideos, runtime = runtime, threadId = threadId)
+            RichChatFilesDockCard(items = transcriptItems, threadId = threadId)
+            RichChatArtifactsDockCard(items = transcriptItems, threadId = threadId)
         }
     }
 }

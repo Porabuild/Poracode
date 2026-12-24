@@ -16,6 +16,8 @@ import {
   type SidecarLoopResult,
   type SidecarPromptConfig,
   type SidecarTurnContext,
+  SIDECAR_FORCE_STOP_ACTION,
+  SIDECAR_STEER_CONTEXT_ACTION,
 } from "./sidecarEntry";
 import { createProductionSidecarDriver } from "./productionDriver";
 
@@ -462,6 +464,76 @@ describe("createProductionSidecarDriver", () => {
     });
     harness.close();
     await harness.loop;
+  });
+
+  it("force-completes a stopped session and returns what stayed unconfirmed", async () => {
+    const forceCompleteTurn = vi.fn<() => void>();
+    const forcedStopWarning = vi
+      .fn<() => Promise<string | undefined>>()
+      .mockResolvedValueOnce("Background work may still be running.")
+      .mockResolvedValueOnce(undefined);
+    const fake = makeFakeHandle({ forceCompleteTurn, forcedStopWarning });
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const driver = createProductionSidecarDriver();
+    await driver.startSession({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    const stop = () =>
+      driver.invokeSessionAction!({
+        type: "invoke_session_action",
+        rpcId: "stop",
+        sessionId: "s",
+        actionId: SIDECAR_FORCE_STOP_ACTION,
+        payload: {},
+      });
+    await expect(stop()).resolves.toEqual({ warning: "Background work may still be running." });
+    await expect(stop()).resolves.toEqual({});
+    expect(forceCompleteTurn).toHaveBeenCalledTimes(2);
+    expect(fake.dispose).not.toHaveBeenCalled();
+    await driver.shutdown?.();
+  });
+
+  it("lets only a session that can delegate be steered mid-turn", async () => {
+    const steerContext = vi.fn<(text: string) => Promise<void>>(async () => {});
+    claudeCreateStructuredSession.mockResolvedValueOnce(makeFakeHandle({ steerContext }).handle);
+    const driver = createProductionSidecarDriver();
+    const start = {
+      type: "start_session" as const,
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    };
+    const server = {
+      id: "crossagents",
+      name: "crossagents",
+      description: "",
+      enabled: true,
+      timeoutMs: 30000,
+      transport: { type: "http" as const, url: "http://127.0.0.1/mcp", headers: {} },
+    };
+    await driver.startSession({ ...start, sessionId: "lead", mcpServers: [server] });
+    expect(claudeCreateStructuredSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ mayReceiveContextSteers: true }),
+    );
+    await driver.invokeSessionAction?.({
+      type: "invoke_session_action",
+      rpcId: "steer",
+      sessionId: "lead",
+      actionId: SIDECAR_STEER_CONTEXT_ACTION,
+      payload: { text: "delegate" },
+    });
+    expect(steerContext).toHaveBeenCalledWith("delegate");
+
+    claudeCreateStructuredSession.mockResolvedValueOnce(makeFakeHandle({}).handle);
+    await driver.startSession({ ...start, sessionId: "plain" });
+    expect(claudeCreateStructuredSession.mock.lastCall?.[0]).not.toHaveProperty(
+      "mayReceiveContextSteers",
+    );
+    await driver.shutdown?.();
   });
 
   it("releases only the ended session and reuses its capacity", async () => {

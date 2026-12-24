@@ -121,6 +121,14 @@ pub(crate) fn call(
     }
     match name {
         "spawn_agent" | "run_agent" => delegation::spawn(args, parent, context, catalog),
+        // The batch tool of earlier catalogs, which never waited for its runs.
+        "spawn_agents" => {
+            let mut args = args.clone();
+            if let Some(args) = args.as_object_mut() {
+                args.insert("background".into(), Value::Bool(true));
+            }
+            delegation::spawn(&args, parent, context, catalog)
+        }
         "run_workflow" => workflow::call(args, parent, context, catalog),
         "steer_agent" => delegation::steer(args, parent, context, catalog),
         "wait_for_agent" | "wait_for_agents" => reads::wait(args, parent, context),
@@ -219,6 +227,25 @@ mod tests {
     }
 
     #[test]
+    fn older_spawn_names_still_delegate() {
+        let registry = SubagentRegistry::default();
+        for name in ["run_agent", "spawn_agents"] {
+            let reply = call(
+                name,
+                &json!({"prompt":"task"}),
+                "parent",
+                &[],
+                &context(&registry),
+                &|_| Value::Null,
+            );
+            assert!(
+                !reply.to_string().contains("Unknown or unavailable"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn disabled_and_unknown_tools_do_not_resolve_the_catalog() {
         let registry = SubagentRegistry::default();
         let disabled = vec!["list_agents".to_owned(), "spawn_agent".to_owned()];
@@ -258,7 +285,7 @@ mod tests {
                         {"provider":"codex","label":"Codex","model":{"id":"m1","label":"M1"},"execution":"structured"},
                         {"provider":"codex","label":"Codex","model":{"id":"m2","label":"M2"},"execution":"structured"}
                     ],
-                    "catalog":{"codex":{"models":[{"value":"m1","label":"M1"},{"value":"m2","label":"M2"}]}}
+                    "catalog":{"codex":{"models":[{"value":"m1","label":"M1"},{"value":"m2","label":"M2 mini"}]}}
                 })
             },
         );
@@ -267,6 +294,7 @@ mod tests {
                 .expect("JSON");
         assert_eq!(value["models"][0]["value"], "m2");
         assert_eq!(value["models"].as_array().expect("models").len(), 1);
+        assert_eq!(value["models"][0]["tier"], "fast-cheap");
     }
 
     /// The names `BUILT_IN_MCP_SERVER_TOOL_NAMES` offers the settings screen.

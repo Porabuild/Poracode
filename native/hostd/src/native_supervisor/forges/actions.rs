@@ -1,8 +1,11 @@
 use super::*;
 
+/// What a run is read with, besides `attempt`.
+const RUN_FIELDS: &str = "conclusion,createdAt,databaseId,displayTitle,event,headBranch,headSha,name,number,startedAt,status,updatedAt,url,workflowDatabaseId,workflowName";
+
 impl ForgeService {
     pub(super) fn gh_list_workflows(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.actions_repo(params)?;
+        let repo = self.require_repo(params)?;
         let out = self.run_gh(
             &repo,
             &[
@@ -44,16 +47,45 @@ impl ForgeService {
         Ok(Value::Object(res))
     }
 
+    /// A `gh run` read of `fields` and the run's attempt, which an older `gh`
+    /// rejects outright.
+    fn read_gh_runs(
+        &self,
+        repo: &ResolvedRepo,
+        args: &[&str],
+        fields: &str,
+    ) -> Result<String, String> {
+        let read = |fields: &str| {
+            let mut args = args.to_vec();
+            args.extend(["--json", fields]);
+            self.run_gh(repo, &args)
+        };
+        let without = || {
+            self.gh_without_run_attempt
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if without().contains(&repo.place) {
+            return read(fields);
+        }
+        match read(&format!("attempt,{fields}")) {
+            Err(error) if error.to_ascii_lowercase().contains("unknown json field") => {
+                without().push(repo.place.clone());
+                read(fields)
+            }
+            result => result,
+        }
+    }
+
     pub(super) fn gh_list_workflow_runs(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.actions_repo(params)?;
+        let repo = self.require_repo(params)?;
         let wf_id = params["workflowId"].as_u64().map(|n| n.to_string());
-        let fields = "attempt,conclusion,createdAt,databaseId,displayTitle,event,headBranch,headSha,name,number,startedAt,status,updatedAt,url,workflowDatabaseId,workflowName";
-        let mut args = vec!["run", "list", "--limit", "50", "--json", fields];
+        let mut args = vec!["run", "list", "--limit", "50"];
         if let Some(id) = wf_id.as_deref() {
             args.push("--workflow");
             args.push(id);
         }
-        let out = self.run_gh(&repo, &args)?;
+        let out = self.read_gh_runs(&repo, &args, RUN_FIELDS)?;
         let raw: Vec<Value> = if out.trim().is_empty() {
             Vec::new()
         } else {
@@ -64,7 +96,7 @@ impl ForgeService {
     }
 
     pub(super) fn gh_get_workflow_definition(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.actions_repo(params)?;
+        let repo = self.require_repo(params)?;
         let workflow_id = params["workflowId"]
             .as_u64()
             .ok_or_else(|| "workflowId is required".to_owned())?;
@@ -118,20 +150,20 @@ impl ForgeService {
     }
 
     pub(super) fn gh_get_workflow_run(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.actions_repo(params)?;
+        let repo = self.require_repo(params)?;
         let run_id = params["runId"]
             .as_u64()
             .ok_or_else(|| "runId is required".to_owned())?
             .to_string();
-        let fields = "attempt,conclusion,createdAt,databaseId,displayTitle,event,headBranch,headSha,name,number,startedAt,status,updatedAt,url,workflowDatabaseId,workflowName,jobs";
-        let out = self.run_gh(&repo, &["run", "view", &run_id, "--json", fields])?;
+        let fields = format!("{RUN_FIELDS},jobs");
+        let out = self.read_gh_runs(&repo, &["run", "view", &run_id], &fields)?;
         let raw: Value =
             serde_json::from_str(&out).map_err(|e| format!("Invalid run JSON: {e}"))?;
         Ok(json!({ "run": map_gh_workflow_run(&raw) }))
     }
 
     pub(super) fn gh_get_workflow_run_log(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.actions_repo(params)?;
+        let repo = self.require_repo(params)?;
         let run_id = params["runId"]
             .as_u64()
             .ok_or_else(|| "runId is required".to_owned())?
@@ -170,7 +202,7 @@ impl ForgeService {
     }
 
     pub(super) fn gh_dispatch_workflow(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.actions_repo(params)?;
+        let repo = self.require_repo(params)?;
         let workflow_id = params["workflowId"]
             .as_u64()
             .ok_or_else(|| "workflowId is required".to_owned())?
@@ -194,7 +226,7 @@ impl ForgeService {
     }
 
     pub(super) fn gh_rerun_workflow_run(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.actions_repo(params)?;
+        let repo = self.require_repo(params)?;
         let run_id = params["runId"]
             .as_u64()
             .ok_or_else(|| "runId is required".to_owned())?
@@ -209,7 +241,7 @@ impl ForgeService {
     }
 
     pub(super) fn gh_cancel_workflow_run(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.actions_repo(params)?;
+        let repo = self.require_repo(params)?;
         let run_id = params["runId"]
             .as_u64()
             .ok_or_else(|| "runId is required".to_owned())?
@@ -219,7 +251,7 @@ impl ForgeService {
     }
 
     pub(super) fn gh_delete_workflow_run(&self, params: &Value) -> Result<Value, String> {
-        let repo = self.actions_repo(params)?;
+        let repo = self.require_repo(params)?;
         let run_id = params["runId"]
             .as_u64()
             .ok_or_else(|| "runId is required".to_owned())?

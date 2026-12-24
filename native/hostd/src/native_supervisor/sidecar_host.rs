@@ -23,7 +23,7 @@ use poracode_supervisor::sidecar::{
     SIDECAR_PROTOCOL_VERSION, SidecarEvent, SidecarLifecycle, SidecarLifecycleState, SidecarPolicy,
     SidecarRequest, SidecarWslLocation,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 // Matches DEFAULT_MAX_FRAME_BYTES in sidecarEntry.ts. An oversized line
@@ -32,6 +32,8 @@ const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const START_SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// Text for a running turn is answered by the model, after its current tools.
+const CONTEXT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 // Provider disposal can spend 2s on SDK return and up to 6s terminating its process tree.
 // Waiting returns immediately when the sidecar exits normally.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
@@ -542,6 +544,15 @@ impl SidecarManager {
         session_id: &str,
         build_request: impl FnOnce(String) -> SidecarRequest,
     ) -> Result<Value, String> {
+        self.call_session_rpc_within(RPC_TIMEOUT, session_id, build_request)
+    }
+
+    fn call_session_rpc_within(
+        &self,
+        timeout: Duration,
+        session_id: &str,
+        build_request: impl FnOnce(String) -> SidecarRequest,
+    ) -> Result<Value, String> {
         if session_id.trim().is_empty() {
             return Err("session_id must not be empty".to_owned());
         }
@@ -577,7 +588,7 @@ impl SidecarManager {
             return Err(err);
         }
 
-        match rx.recv_timeout(RPC_TIMEOUT) {
+        match rx.recv_timeout(timeout) {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 lock_unpoisoned(&self.inner.state)
@@ -585,7 +596,7 @@ impl SidecarManager {
                     .remove(&rpc_id);
                 Err(format!(
                     "sidecar RPC {rpc_id} timed out after {}ms",
-                    RPC_TIMEOUT.as_millis()
+                    timeout.as_millis()
                 ))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -677,6 +688,20 @@ impl SidecarManager {
             session_id: session_id.to_owned(),
             anchor,
         })
+    }
+
+    /// Hand a live session's running turn `text`; returns once the model has it.
+    pub fn steer_context(&self, session_id: &str, text: &str) -> Result<(), String> {
+        self.call_session_rpc_within(CONTEXT_TIMEOUT, session_id, |rpc_id| {
+            SidecarRequest::InvokeSessionAction {
+                rpc_id,
+                session_id: session_id.to_owned(),
+                // Mirrors `SIDECAR_STEER_CONTEXT_ACTION` in `src/supervisor/sidecar`.
+                action_id: "host.steer-context".to_owned(),
+                payload: json!({ "text": text }),
+            }
+        })
+        .map(|_| ())
     }
 
     /// Run a provider session action on a live sidecar session.

@@ -335,9 +335,9 @@ final class RichChatPresentationTests: XCTestCase {
     var preferences = RichChatInspectorPreferences(stored: "")
     XCTAssertEqual(
       preferences.order,
-      [.goal, .plan, .crew, .agents, .backgroundTasks, .media, .files, .artifacts, .changes, .info, .context, .usage]
+      [.goal, .plan, .crew, .agents, .backgroundTasks, .changes, .info, .context, .usage, .media, .files, .artifacts]
     )
-    XCTAssertEqual(preferences.collapsed, [.info, .context, .usage])
+    XCTAssertEqual(preferences.collapsed, [.info, .context, .usage, .artifacts])
     preferences.collapsed.insert(.goal)
     preferences.move(.media, to: .goal)
     let restored = RichChatInspectorPreferences(stored: preferences.encoded)
@@ -350,13 +350,39 @@ final class RichChatPresentationTests: XCTestCase {
     XCTAssertEqual(older.collapsed, [.info])
   }
 
+  func testInspectorPreferencesMoveUntouchedRetiredDefaultsAndKeepArrangedOrders() {
+    let retired = #""goal","plan","crew","agents","backgroundTasks","images","files","artifacts","changes","info","context","usage""#
+    let oldest = #""goal","steer","plan","crew","agents","backgroundTasks","images","info","context","usage","checkpoints""#
+    for order in [retired, oldest] {
+      let untouched = RichChatInspectorPreferences(stored: #"{"order":[\#(order)],"collapsed":["goal"]}"#)
+      XCTAssertEqual(untouched.order, RichChatInspectorSectionID.allCases)
+      XCTAssertEqual(untouched.collapsed, [.goal])
+    }
+
+    var arranged = RichChatInspectorPreferences(stored: "")
+    arranged.move(.media, to: .changes)
+    arranged.move(.files, to: .changes)
+    arranged.move(.artifacts, to: .changes)
+    XCTAssertEqual(arranged.order, RichChatInspectorSectionID.retiredDefaultOrders.last)
+    XCTAssertEqual(RichChatInspectorPreferences(stored: arranged.encoded), arranged)
+  }
+
+  func testInspectorPreferencesCloseArtifactsOnlyForUntouchedRetiredDefault() {
+    let retired = RichChatInspectorPreferences(stored: #"{"order":[],"collapsed":["info","context","usage"]}"#)
+    XCTAssertEqual(retired.collapsed, RichChatInspectorPreferences.defaultCollapsed)
+
+    var opened = RichChatInspectorPreferences(stored: "")
+    opened.collapsed.remove(.artifacts)
+    XCTAssertEqual(RichChatInspectorPreferences(stored: opened.encoded).collapsed, [.info, .context, .usage])
+  }
+
   func testInspectorPreferencesMigrateLegacySteerAndCheckpointsWithoutDroppingUserChoices() {
     let legacy = RichChatInspectorPreferences(
       stored: #"{"order":["checkpoints","context","steer","info","images"],"collapsed":["steer","checkpoints","usage"]}"#
     )
     XCTAssertEqual(
       legacy.order,
-      [.context, .info, .media, .goal, .plan, .crew, .agents, .backgroundTasks, .files, .artifacts, .changes, .usage]
+      [.context, .info, .media, .goal, .plan, .crew, .agents, .backgroundTasks, .changes, .usage, .files, .artifacts]
     )
     XCTAssertEqual(legacy.collapsed, [.usage])
 
@@ -370,7 +396,7 @@ final class RichChatPresentationTests: XCTestCase {
       stored: #"{"order":["usage","steer"]}"#
     )
     XCTAssertEqual(missingCollapsed.order.first, .usage)
-    XCTAssertEqual(missingCollapsed.collapsed, [.info, .context, .usage])
+    XCTAssertEqual(missingCollapsed.collapsed, [.info, .context, .usage, .artifacts])
   }
 
   func testThreadInfoPresentationMatchesDesktopRowOrderAndCollapsedSummary() throws {

@@ -7,4 +7,5 @@ pub(super) const PROVIDER: &str = "claude";
 pub(super) const SUPPORT: SidecarSupport = SidecarSupport {
     documents: true,
     wsl_mcp: true,
+    context_steers: true,
 };

@@ -27,6 +27,7 @@ lines.on('line', (line) => {
       kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'cargo test' } });
     update({ sessionUpdate: 'tool_call_update', toolCallId: 'c', status: 'completed',
       rawOutput: 'Tool is running as a background task with task id: ' + task });
+    say('Waiting for the background task to complete.');
     say('Started the tests.');
     send({ id, result: { stopReason: 'end_turn' } });
     setTimeout(() => {
@@ -95,7 +96,7 @@ fn a_background_report_ends_its_command_row_instead_of_showing_as_reply_text() {
         assert!(std::time::Instant::now() < deadline, "{:?}", sink.events());
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(text(), "Started the tests.\nAll done.");
+    assert_eq!(text(), "Started the tests.All done.");
     let done = completions(&command);
     assert_eq!(done.len(), 1, "{:?}", sink.events());
     assert_eq!(done[0]["payload"]["status"], "success");

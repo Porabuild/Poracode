@@ -134,7 +134,7 @@ pub use skills_scanner::{
 pub use subagents::{
     MAX_ACTIVE_CHILDREN_PER_PARENT, MAX_RETAINED_SETTLED_RUNS_PER_PARENT,
     MAX_RETAINED_TRANSCRIPT_CHARS, SubagentError, SubagentRegistry, SubagentRegistryLimits,
-    SubagentRun, SubagentRunStatus,
+    SubagentRun, SubagentRunStatus, splice_tail,
 };
 pub use tool_filter::McpToolFilterPolicy;
 pub use workflow_dag::{

@@ -43,6 +43,10 @@ const INFERENCE_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const MAX_HANDSHAKE_BYTES: usize = 16 * 1024;
 const MAX_SSE_LINE_BYTES: usize = 64 * 1024;
+const SIGNATURE_TIMEOUT: Duration = Duration::from_secs(30);
+/// A host started from PowerShell 7 passes its PSModulePath to Windows
+/// PowerShell, which then cannot autoload `Get-AuthenticodeSignature`.
+const AUTHENTICODE_SCRIPT: &str = "Import-Module (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Security'); $s = Get-AuthenticodeSignature -LiteralPath $env:PORACODE_HEX_VERIFY_PATH; if ($s.Status -ne 'Valid') { exit 1 }";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct HexEngineAsset {
@@ -211,6 +215,75 @@ fn verify_zip_header(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Checks the publisher's signature before the engine is ever run: the pinned
+/// SHA-256 only proves the release page still serves what was pinned. Linux
+/// releases are unsigned. `accepts` runs one verification tool.
+fn verify_publisher(
+    platform: &str,
+    stage_dir: &Path,
+    executable: &Path,
+    accepts: &mut dyn FnMut(Command) -> bool,
+) -> Result<(), &'static str> {
+    let mut check = |command: Command, refusal: &'static str| {
+        if accepts(command) {
+            Ok(())
+        } else {
+            Err(refusal)
+        }
+    };
+    if platform == "win32" {
+        let mut command = binary_exec::hidden_command("powershell.exe");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(AUTHENTICODE_SCRIPT)
+            .env("PORACODE_HEX_VERIFY_PATH", executable);
+        check(command, "integrity")?;
+    } else if platform == "darwin" {
+        let app = stage_dir.join("Hex.app");
+        let mut codesign = Command::new("codesign");
+        codesign.args(["--verify", "--deep", "--strict"]).arg(&app);
+        check(codesign, "integrity")?;
+        let mut gatekeeper = Command::new("spctl");
+        gatekeeper.args(["--assess", "--type", "execute"]).arg(&app);
+        check(gatekeeper, "permission_denied")?;
+        let mut lipo = Command::new("/usr/bin/lipo");
+        lipo.args(["-verify_arch", "arm64"]).arg(executable);
+        check(lipo, "integrity")?;
+    }
+    Ok(())
+}
+
+fn tool_accepts(command: Command) -> bool {
+    binary_exec::run_command_with_timeout(command, SIGNATURE_TIMEOUT)
+        .is_ok_and(|output| output.status.success())
+}
+
+fn install_io_code(error: std::io::Error) -> &'static str {
+    use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
+    if matches!(error.kind(), PermissionDenied | ReadOnlyFilesystem) {
+        "permission_denied"
+    } else {
+        "unavailable"
+    }
+}
+
+/// An install record names a release this build or an older one made.
+fn is_supported_install(install: &ActiveInstall) -> bool {
+    let newest = parse_version_tuple(HEX_ENGINE_VERSION);
+    let version = &install.version;
+    let readable = version.split('.').count() == 3 && parse_version_tuple(version).is_some();
+    let id = install
+        .release
+        .strip_prefix(version.as_str())
+        .and_then(|rest| rest.strip_prefix('-'));
+    install.schema_version == 1
+        && readable
+        && parse_version_tuple(version) <= newest
+        && id.is_some_and(|id| {
+            id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        })
+}
+
 fn parse_version_tuple(raw: &str) -> Option<(u32, u32, u32)> {
     let mut parts = raw.trim().split('.');
     let major = parts.next()?.parse().ok()?;
@@ -283,16 +356,7 @@ impl HexEngineInstaller {
     fn read_active_install(&self) -> Option<ActiveInstall> {
         let raw = fs::read_to_string(self.managed_dir.join("active.json")).ok()?;
         let parsed: ActiveInstall = serde_json::from_str(&raw).ok()?;
-        if parsed.schema_version != 1
-            || parsed.release.is_empty()
-            || parsed.version.is_empty()
-            || parsed.release.contains("..")
-            || parsed.release.contains('/')
-            || parsed.release.contains('\\')
-        {
-            return None;
-        }
-        Some(parsed)
+        is_supported_install(&parsed).then_some(parsed)
     }
 
     fn managed_executable(&self) -> Option<PathBuf> {
@@ -564,12 +628,12 @@ fn run_hex_install(
     if cancel.load(Ordering::Acquire) {
         return Err("cancelled");
     }
-    fs::create_dir_all(managed_dir).map_err(|_| "unavailable")?;
+    fs::create_dir_all(managed_dir).map_err(install_io_code)?;
     let releases_dir = managed_dir.join("releases");
-    fs::create_dir_all(&releases_dir).map_err(|_| "unavailable")?;
+    fs::create_dir_all(&releases_dir).map_err(install_io_code)?;
 
     let stage_dir = managed_dir.join(format!(".staging-{}", Uuid::new_v4()));
-    fs::create_dir_all(&stage_dir).map_err(|_| "unavailable")?;
+    fs::create_dir_all(&stage_dir).map_err(install_io_code)?;
 
     let outcome = (|| -> Result<(), &'static str> {
         let archive_path = stage_dir.join(asset.filename);
@@ -637,7 +701,7 @@ fn run_hex_install(
                 verify_windows_pe(&archive_path, arch)?;
             }
             if archive_path != target_exe {
-                fs::rename(&archive_path, &target_exe).map_err(|_| "unavailable")?;
+                fs::rename(&archive_path, &target_exe).map_err(install_io_code)?;
             }
         }
 
@@ -648,10 +712,14 @@ fn run_hex_install(
         {
             use std::os::unix::fs::PermissionsExt;
             let mut perms = fs::metadata(&target_exe)
-                .map_err(|_| "unavailable")?
+                .map_err(install_io_code)?
                 .permissions();
             perms.set_mode(0o755);
-            fs::set_permissions(&target_exe, perms).map_err(|_| "unavailable")?;
+            fs::set_permissions(&target_exe, perms).map_err(install_io_code)?;
+        }
+        verify_publisher(platform, &stage_dir, &target_exe, &mut tool_accepts)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("cancelled");
         }
         let _ = fs::write(stage_dir.join("LICENSE-MIT.txt"), HEX_MIT_NOTICE);
 
@@ -663,7 +731,7 @@ fn run_hex_install(
 
         let release_id = format!("{HEX_ENGINE_VERSION}-{}", Uuid::new_v4());
         let promoted = releases_dir.join(&release_id);
-        fs::rename(&stage_dir, &promoted).map_err(|_| "unavailable")?;
+        fs::rename(&stage_dir, &promoted).map_err(install_io_code)?;
 
         let active = ActiveInstall {
             schema_version: 1,
@@ -674,7 +742,7 @@ fn run_hex_install(
         };
         let encoded = serde_json::to_string_pretty(&active).map_err(|_| "unavailable")?;
         let active_tmp = managed_dir.join(format!(".active-{}.tmp", Uuid::new_v4()));
-        fs::write(&active_tmp, encoded).map_err(|_| "unavailable")?;
+        fs::write(&active_tmp, encoded).map_err(install_io_code)?;
         crate::private_file::rename(&active_tmp, &managed_dir.join("active.json")).map_err(
             |_| {
                 let _ = fs::remove_dir_all(&promoted);
@@ -1663,6 +1731,69 @@ mod tests {
         fs::write(&pe, pe_bytes).unwrap();
         assert!(verify_windows_pe(&pe, "x64").is_ok());
         assert!(verify_windows_pe(&pe, "arm64").is_err());
+    }
+
+    #[test]
+    fn an_install_record_this_build_cannot_read_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let installer = HexEngineInstaller::new(dir.path().to_path_buf());
+        let record = |schema: u32, version: &str| {
+            let release = format!("{version}-{}", Uuid::new_v4());
+            json!({
+                "schemaVersion": schema, "release": release, "version": version,
+                "platform": "linux", "arch": "x64",
+            })
+            .to_string()
+        };
+        let path = dir.path().join("active.json");
+        for older in ["3.4.0", "3.3.9"] {
+            fs::write(&path, record(1, older)).unwrap();
+            assert!(installer.read_active_install().is_some(), "{older}");
+        }
+        for unknown in [record(1, "3.5.0"), record(2, "3.4.0"), "{".to_owned()] {
+            fs::write(&path, &unknown).unwrap();
+            // Checked first: a readable record would start a real download.
+            assert!(installer.read_active_install().is_none(), "{unknown}");
+            assert_eq!(installer.start_install(), Err("incompatible"));
+            assert_eq!(fs::read_to_string(&path).unwrap(), unknown);
+        }
+    }
+
+    #[test]
+    fn a_mac_engine_must_pass_every_signature_check() {
+        let stage = Path::new("stage");
+        let verify = |refused: &str| {
+            let mut ran = Vec::new();
+            let result = verify_publisher("darwin", stage, &stage.join("hex"), &mut |command| {
+                let program = command.get_program().to_string_lossy().into_owned();
+                let accepted = program != refused;
+                ran.push(program);
+                accepted
+            });
+            (result, ran)
+        };
+        let all = ["codesign", "spctl", "/usr/bin/lipo"].map(str::to_owned);
+        assert_eq!(verify(""), (Ok(()), all.to_vec()));
+        assert_eq!(verify("codesign"), (Err("integrity"), all[..1].to_vec()));
+        assert_eq!(
+            verify("spctl"),
+            (Err("permission_denied"), all[..2].to_vec())
+        );
+        assert_eq!(verify("/usr/bin/lipo").0, Err("integrity"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_engine_without_a_valid_signature_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let unsigned = dir.path().join("hex.exe");
+        fs::write(&unsigned, b"MZ unsigned fixture").unwrap();
+        let system = env::var("SystemRoot").unwrap();
+        let signed = Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let verify = |path: &Path| verify_publisher("win32", dir.path(), path, &mut tool_accepts);
+
+        assert_eq!(verify(&unsigned), Err("integrity"));
+        assert_eq!(verify(&signed), Ok(()));
     }
 
     #[test]

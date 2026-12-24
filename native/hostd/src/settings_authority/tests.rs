@@ -1101,3 +1101,59 @@ fn a_new_profile_accepts_its_first_managed_setting() {
     assert_eq!(saved["mcpServers"], json!([]));
     assert_eq!(saved["agentInstances"], json!({}));
 }
+
+#[test]
+fn settings_from_a_retired_provider_kind_move_to_its_successor_for_good() {
+    let old = "acp-generic:antigravity-acp";
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Written by an app from before the provider became built in.
+    let fixture = json!({
+        "agentSettings": { (old): { "key": "old", "kept": true }, "antigravity": { "key": "new" } },
+        "hiddenModels": { (old): ["gemini-3.1-pro-low"] },
+        "providerConfigs": { (old): { "model": "gemini-3.5-flash-low" } },
+        "disabledAgents": [old, "codex"],
+        "providerOrder": [old, "codex", "antigravity"],
+        "commitGenProvider": old,
+        "favoriteModels": [
+            { "id": "f1", "agentKind": old, "modelId": "gemini-pro-agent" },
+        ],
+        "acpRegistryInstalledAgents": { "antigravity-acp": {}, "other": {} },
+    });
+    fs::write(dir.path().join("settings.json"), fixture.to_string()).expect("write fixture");
+    let auth = SettingsAuthority::open(dir.path()).expect("open");
+
+    auth.update_subject(
+        SettingsSubject::AgentSetting {
+            agent_kind: "antigravity".to_owned(),
+            key: "kept".to_owned(),
+        },
+        None,
+        None,
+        true,
+    )
+    .expect("delete the carried-over value");
+
+    let contents = fs::read_to_string(auth.settings_path()).expect("read disk");
+    assert!(!contents.contains(old), "{contents}");
+    let disk: Value = serde_json::from_str(&contents).expect("json");
+    assert_eq!(
+        disk["agentSettings"]["antigravity"],
+        json!({ "key": "new" })
+    );
+    assert_eq!(
+        disk["hiddenModels"]["antigravity"],
+        json!(["gemini-3.1-pro"])
+    );
+    assert_eq!(
+        disk["providerConfigs"]["antigravity"],
+        json!({ "model": "gemini-3.5-flash", "effort": "Medium" })
+    );
+    assert_eq!(disk["disabledAgents"], json!(["codex"]));
+    assert_eq!(disk["providerOrder"], json!(["antigravity", "codex"]));
+    assert_eq!(disk["commitGenProvider"], "antigravity");
+    assert_eq!(
+        disk["favoriteModels"][0],
+        json!({ "id": "f1", "agentKind": "antigravity", "modelId": "gemini-3.1-pro", "effort": "High" })
+    );
+    assert_eq!(disk["acpRegistryInstalledAgents"], json!({ "other": {} }));
+}
