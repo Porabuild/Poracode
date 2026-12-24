@@ -132,6 +132,28 @@ class HomeQuickComposeCatalogTest {
     }
 
     @Test
+    fun newChatStatesTheDefaultsTheHostDeclares() {
+        val agent = status("""{
+          "kind":"provider","label":"Provider","installed":true,"authState":"authenticated",
+          "capabilities":{
+            "models":[{"id":"big","label":"Big"},{"id":"small","label":"Small"},{"id":"plain","label":"Plain"}],
+            "efforts":["low","medium","high"],
+            "modelEfforts":{"small":["low"],"plain":[]},
+            "defaultEffort":"medium",
+            "contextSizes":["200k","1m"],
+            "modelContextSizes":{"big":["1m","200k"]},
+            "defaultContextSize":"200k"}
+        }""")
+        val catalog = HomeQuickComposeCatalog(agent, ThreadPresentationMode.Gui, ThreadConfig(model = "big"))
+        fun started(config: ThreadConfig) = catalog.withDefaults(config).let { it.effort to it.contextSize }
+
+        assertEquals("medium" to "1m", started(ThreadConfig(model = "big")))
+        assertEquals("low" to "200k", started(ThreadConfig(model = "small")))
+        assertEquals(null to "200k", started(ThreadConfig(model = "plain")))
+        assertEquals("high" to "200k", started(ThreadConfig(model = "big", effort = "high", contextSize = "200k")))
+    }
+
+    @Test
     fun presentationScopedCapabilitiesDriveSafeModelControls() {
         val status = status(
             """
