@@ -162,41 +162,47 @@ describe("ThreadToolRail header menu", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
-  it("keeps Thread info open for the pane whose launcher took focus", async () => {
+  it("leaves every split pane without a launcher while the right panel is open", () => {
     useAppStore.setState({
       threads: [thread, otherThread],
-      view: { kind: "thread", panes: [otherThread.id, thread.id] },
-      focusedPaneId: otherThread.id,
-    });
-    usePanelStore.setState({
-      threadDocksPanelOpen: true,
-      rightPanelTab: "docks",
-      threadDocksFocus: null,
-      threadDocksReturnThreadId: null,
+      view: { kind: "thread", panes: [thread.id, otherThread.id] },
+      focusedPaneId: thread.id,
     });
     render(
       <AppProvider>
-        <div onFocusCapture={() => useAppStore.getState().setFocusedPane(thread.id)}>
-          <ThreadToolRail threadId={thread.id} projectId={project.id} paneCount={2} />
+        <ThreadToolRail threadId={thread.id} projectId={project.id} paneCount={2} />
+        <ThreadToolRail threadId={otherThread.id} projectId={project.id} paneCount={2} />
+      </AppProvider>,
+    );
+    expect(screen.getAllByRole("button", { name: "Show thread tools" })).toHaveLength(2);
+
+    act(() => usePanelStore.setState({ threadDocksPanelOpen: true, rightPanelTab: "docks" }));
+    expect(screen.queryByRole("button", { name: "Show thread tools" })).toBeNull();
+
+    act(() => closeAllPanels());
+    expect(screen.getAllByRole("button", { name: "Show thread tools" })).toHaveLength(2);
+  });
+
+  it("moves focus to the opened panel after a keyboard menu action", async () => {
+    render(
+      <AppProvider>
+        <ThreadToolRail threadId={thread.id} projectId={project.id} paneCount={2} />
+        <div data-panel-tabs="">
+          <button type="button" data-tab-active="true">
+            Active tab
+          </button>
         </div>
       </AppProvider>,
     );
     const launcher = screen.getByRole("button", { name: "Show thread tools" });
-
-    act(() => launcher.focus());
-    await waitFor(() => expect(useAppStore.getState().focusedPaneId).toBe(thread.id));
+    launcher.focus();
     fireEvent.keyDown(launcher, { key: "Enter", code: "Enter" });
-    const menu = await screen.findByRole("menu");
-    const info = within(menu).getByRole("menuitem", { name: /^Thread info/ });
-    expect(info.querySelector("[data-tool-active]")).not.toBeNull();
-    fireEvent.click(info);
+    const info = await screen.findByRole("menuitem", { name: "Thread info" });
+    act(() => info.focus());
+    fireEvent.keyDown(info, { key: "Enter" });
 
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    expect(usePanelStore.getState()).toMatchObject({
-      threadDocksPanelOpen: true,
-      rightPanelTab: "docks",
-    });
-    expect(useAppStore.getState().focusedPaneId).toBe(thread.id);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Active tab" })).toHaveFocus());
+    expect(screen.queryByRole("button", { name: "Show thread tools" })).toBeNull();
   });
 
   it("opens Thread info for the menu's pane on keyboard activation", async () => {

@@ -601,7 +601,7 @@ export function UnifiedRightPanel(props: {
 
   const hasVisibleTabButtons = visibleTabs.some((tab) => !overflowed.has(tab.id));
   const segmentedTabs = hasVisibleTabButtons ? (
-    <div ref={tabsPillRef} className={`${topNavPillClass} relative`}>
+    <div ref={tabsPillRef} data-panel-tabs="" className={`${topNavPillClass} relative`}>
       <span
         aria-hidden
         data-active-tab-indicator=""
@@ -655,6 +655,7 @@ export function UnifiedRightPanel(props: {
       ) : null}
       <button
         type="button"
+        data-panel-hide=""
         className={panelHeaderIconButtonClass}
         title={t`Hide panel`}
         onClick={onClose}
