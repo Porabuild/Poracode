@@ -1,5 +1,5 @@
-//! Switching a skill off moves it into its folder's `.disabled`, where no
-//! provider looks. Links Poracode imported to it move along.
+//! Switching a skill off moves it beside its skill folder, where no provider
+//! looks. Links Poracode imported to it move along.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::super::skill_entries::{DISABLED_DIR, SkillEntry};
+use super::super::skill_entries::{SkillEntry, disabled_root, disabled_roots};
 use super::import::link_dir;
 use super::roots::Origin;
 use super::{
@@ -144,19 +144,24 @@ fn linked_imports(
     for availability in ["shared", "poracode"] {
         let root = environment.managed_root("global", availability)?.path;
         let active = root.join(entry.name());
-        let disabled = root.join(DISABLED_DIR).join(entry.name());
-        let (from, to) = if enabled {
-            (disabled, active)
+        let (candidates, to) = if enabled {
+            (
+                disabled_roots(&root)
+                    .map(|folder| folder.join(entry.name()))
+                    .to_vec(),
+                active,
+            )
         } else {
-            (active, disabled)
+            (vec![active], disabled_root(&root).join(entry.name()))
         };
-        let ours = from
-            .symlink_metadata()
-            .is_ok_and(|metadata| plugin_link_or_reparse(&metadata))
-            && from.canonicalize().is_ok_and(|target| target == source);
-        if !ours {
+        let ours = candidates.into_iter().find(|from| {
+            from.symlink_metadata()
+                .is_ok_and(|metadata| plugin_link_or_reparse(&metadata))
+                && from.canonicalize().is_ok_and(|target| target == source)
+        });
+        let Some(from) = ours else {
             continue;
-        }
+        };
         if to.symlink_metadata().is_ok() {
             return Err(format!(
                 "A linked skill named {} already exists in the destination.",

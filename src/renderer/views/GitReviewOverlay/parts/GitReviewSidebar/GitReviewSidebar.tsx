@@ -29,6 +29,7 @@ import { gitReviewActionStoreKey } from "@/renderer/state/gitReviewActionStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import {
   buildBranchPrKey,
+  isPrLookupBlocked,
   useCommitsAhead,
   useHasPr,
   usePrBaseBranch,
@@ -207,6 +208,7 @@ export function GitReviewSidebar(props: {
     effectivePrKey ? s.prData[effectivePrKey] === null : false,
   );
   const hasPr = useHasPr(effectivePrKey);
+  const prLookupBlocked = useGitStore((s) => isPrLookupBlocked(s, project.id, effectiveBranch));
   const prNumber = usePrNumber(effectivePrKey);
   const prState = usePrState(effectivePrKey);
   const prHeadSha = usePrHeadSha(effectivePrKey);
@@ -337,6 +339,7 @@ export function GitReviewSidebar(props: {
   const prEligible = Boolean(
     showPrSection &&
     ghAvailable &&
+    !prLookupBlocked &&
     sourceBranch &&
     defaultPrTargetBranch &&
     !isPrActive(prState) &&
@@ -883,7 +886,11 @@ export function GitReviewSidebar(props: {
             />
           )}
 
-          <GithubPollingNotice project={project} onRecovered={onRefresh} />
+          <GithubPollingNotice
+            project={project}
+            branch={showPrSection && ghAvailable ? effectiveBranch : undefined}
+            onRecovered={onRefresh}
+          />
           {renderStep()}
           {pendingRestack ? (
             <RestackConfirmModal

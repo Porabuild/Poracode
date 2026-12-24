@@ -8967,6 +8967,10 @@ msgstr "GitHub 存储库"
 msgid "GitHub stars"
 msgstr "GitHub 星标"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "GitHub's rate limit was reached. Try again later."
+msgstr "已达到 GitHub 的请求频率限制。请稍后重试。"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
 msgstr "Gitignored 文件从主项目复制到每个新工作树中。 Gitignore 风格的模式，每行一个（例如 <0>.env.*</0>）。"
@@ -13249,6 +13253,10 @@ msgstr "无"
 msgid "None"
 msgstr "无"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "None of the signed-in GitHub accounts can access {repository}. Run \"gh auth login\" with an account that can, or check the remote."
+msgstr "已登录的 GitHub 账户均无法访问 {repository}。请使用有权限的账户运行 \"gh auth login\"，或检查远程仓库。"
+
 #: src/renderer/actions/experimentDecisionActions.ts
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "None of these agents can run the AI comparison."
@@ -15564,6 +15572,10 @@ msgstr "拉取请求默认设置"
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Pull request details"
 msgstr "拉取请求详情"
+
+#: src/renderer/components/common/GithubPollingNotice.tsx
+msgid "Pull request lookup failed"
+msgstr "拉取请求查询失败"
 
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
@@ -20463,6 +20475,10 @@ msgstr "对话已不可用，但仍可查看此已保存的结果。"
 #: src/renderer/views/SchedulesView/parts/ScheduleRunDetails.tsx
 msgid "The conversation was already working."
 msgstr "该对话当时正在执行任务。"
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The current GitHub account can't access {repository}, or it doesn't exist."
+msgstr "当前 GitHub 账户无法访问 {repository}，或该仓库不存在。"
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 msgid "The custom theme limit has been reached. Delete a theme before adding another."

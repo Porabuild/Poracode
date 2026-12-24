@@ -2197,7 +2197,7 @@ fn resolve_acp_generic_auth_state(
             return "authenticated".to_owned();
         }
     }
-    if instance.auth_acknowledged_native {
+    if instance.auth_acknowledged {
         return "authenticated".to_owned();
     }
     if acp_auth_state == Some("authenticated") {
@@ -2938,7 +2938,7 @@ mod tests {
             kind: "acp-generic:cline".to_owned(),
             driver: "acp-generic".to_owned(),
             label: "Cline".to_owned(),
-            auth_acknowledged_native: false,
+            auth_acknowledged: false,
             ..ConfiguredAgentInstance::default()
         };
         assert_eq!(
@@ -2950,7 +2950,7 @@ mod tests {
             "unknown"
         );
         let inst_ack = ConfiguredAgentInstance {
-            auth_acknowledged_native: true,
+            auth_acknowledged: true,
             ..inst_unack
         };
         assert_eq!(

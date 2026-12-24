@@ -811,7 +811,7 @@ mod tests {
                     ),
                     (REMOTE_COMMAND_ID_HEADER.to_owned(), "cmd-1".to_owned()),
                 ],
-                body: br#"{"action":"start"}"#,
+                body: br#"{"kind":"remove","revision":"r","candidateDisposition":"release"}"#,
             },
             &ctx,
         )

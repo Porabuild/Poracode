@@ -14,22 +14,31 @@ const RESULT_PREFIX: &str = "PORACODE_MODEL_PROVIDERS_V1=";
 /// Run one list, save or remove. `request` is the validated operation; a key in
 /// it travels over stdin only, never argv, environment or staged files.
 pub(super) fn manage(target: &AgentTarget, request: &Value) -> Result<Value, String> {
-    if *target != AgentTarget::Native {
-        return Err(
-            "Managing DeepSeek model providers inside WSL is not supported yet. Edit them with `dsh` in the distro."
-                .to_owned(),
-        );
+    match target {
+        AgentTarget::Native => run(
+            |patch| {
+                target.command(
+                    "dsh",
+                    &["--profile", "acp", "--patch", patch],
+                    &Default::default(),
+                )
+            },
+            request,
+        ),
+        AgentTarget::Wsl(_) => run_in_distro(
+            |args| target.command("sh", args, &Default::default()),
+            request,
+        ),
     }
-    run(
-        |patch| {
-            target.command(
-                "dsh",
-                &["--profile", "acp", "--patch", patch],
-                &Default::default(),
-            )
-        },
-        request,
-    )
+}
+
+fn plugins() -> String {
+    json!([
+        { "id": "acp", "disabled": true },
+        { "id": "acp-app-startup", "disabled": true },
+        { "insert": [{ "id": "poracode-model-providers", "name": "./bridge.mjs" }] },
+    ])
+    .to_string()
 }
 
 fn run(
@@ -38,15 +47,32 @@ fn run(
 ) -> Result<Value, String> {
     let staged = tempfile::tempdir().map_err(|error| error.to_string())?;
     let patch = staged.path().join("providers.json");
-    let plugins = json!([
-        { "id": "acp", "disabled": true },
-        { "id": "acp-app-startup", "disabled": true },
-        { "insert": [{ "id": "poracode-model-providers", "name": "./bridge.mjs" }] },
-    ]);
     std::fs::write(staged.path().join("bridge.mjs"), BRIDGE)
-        .and_then(|()| std::fs::write(&patch, plugins.to_string()))
+        .and_then(|()| std::fs::write(&patch, plugins()))
         .map_err(|error| format!("Cannot stage the DeepSeek plugin: {error}"))?;
-    let command = command(&patch.to_string_lossy())?;
+    Ok(answer(command(&patch.to_string_lossy())?, request))
+}
+
+/// Stages the plugin inside the distribution, where `dsh` runs, and removes it
+/// afterwards, all in one launch. Neither file holds anything secret.
+const DISTRO_RUN: &str = r#"set -e
+umask 077
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+printf %s "$1" > "$d/bridge.mjs"
+printf %s "$2" > "$d/providers.json"
+dsh --profile acp --patch "$d/providers.json""#;
+
+/// `command` is given the arguments of the distribution's `sh`.
+fn run_in_distro(
+    command: impl FnOnce(&[&str]) -> Result<Command, String>,
+    request: &Value,
+) -> Result<Value, String> {
+    let command = command(&["-c", DISTRO_RUN, "sh", BRIDGE, &plugins()])?;
+    Ok(answer(command, request))
+}
+
+fn answer(command: Command, request: &Value) -> Value {
     let output = run_command_with_input(
         command,
         Duration::from_secs(60),
@@ -56,7 +82,7 @@ fn run(
     // Harness diagnostics can quote user configuration, so none of them are
     // returned.
     let rejected = json!({ "ok": false, "reason": "rejected" });
-    Ok(output
+    output
         .ok()
         .and_then(|output| {
             String::from_utf8_lossy(&output.stdout)
@@ -64,7 +90,7 @@ fn run(
                 .find_map(|line| line.strip_prefix(RESULT_PREFIX))
                 .and_then(|result| serde_json::from_str(result).ok())
         })
-        .unwrap_or(rejected))
+        .unwrap_or(rejected)
 }
 
 /// Protocol 1 is staged with its caller on every call; neither side keeps it.
@@ -210,6 +236,57 @@ mod tests {
         );
         assert_eq!(result.unwrap(), request);
         assert!(!staged.unwrap().exists());
+    }
+
+    #[test]
+    fn inside_a_distribution_the_key_still_travels_over_stdin_only() {
+        let request = json!({ "action": "save", "apiKey": "fixture-secret" });
+        let result = run_in_distro(
+            |args| {
+                assert_eq!(args[..2], ["-c", DISTRO_RUN]);
+                assert_eq!(args[3], BRIDGE);
+                assert!(args.iter().all(|arg| !arg.contains("fixture-secret")));
+                Ok(fake_command(true))
+            },
+            &request,
+        );
+        assert_eq!(result.unwrap(), request);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_distribution_script_stages_both_files_and_removes_them() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let bin = tempfile::tempdir().unwrap();
+        let dsh = bin.path().join("dsh");
+        // Answers with where the plugin was staged and what stdin held.
+        std::fs::write(
+            &dsh,
+            format!(
+                "#!/bin/sh\ntest -f \"$4\" && test -f \"${{4%/*}}/bridge.mjs\" || exit 1\n\
+                 printf '{RESULT_PREFIX}[\"%s\",%s]\\n' \"$4\" \"$(cat)\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&dsh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.path().display(),
+            std::env::var("PATH").unwrap()
+        );
+        let request = json!({ "action": "list" });
+        let result = run_in_distro(
+            |args| {
+                let mut command = Command::new("/bin/sh");
+                command.args(args).env("PATH", &path);
+                Ok(command)
+            },
+            &request,
+        )
+        .unwrap();
+        assert_eq!(result[1], request);
+        assert!(!std::path::Path::new(result[0].as_str().unwrap()).exists());
     }
 
     #[test]

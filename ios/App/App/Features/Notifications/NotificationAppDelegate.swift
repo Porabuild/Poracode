@@ -10,7 +10,18 @@ final class NotificationAppDelegate: NSObject, UIApplicationDelegate,
   ) -> Bool {
     // Install before any notification can be presented or a cold-launch response delivered.
     UNUserNotificationCenter.current().delegate = self
+    releaseSystemFindShortcuts()
     return true
+  }
+
+  /// The system Find commands hold Command-F, Command-G and Command-Shift-G,
+  /// which the app uses for its own Find, Search and Open Changes. No view here
+  /// uses the system Find. UIKit reads this once, as early as possible.
+  private func releaseSystemFindShortcuts() {
+    guard #available(iOS 26.0, *) else { return }
+    let configuration = UIMainMenuSystem.Configuration()
+    configuration.findingPreference = .removed
+    UIMainMenuSystem.shared.setBuildConfiguration(configuration)
   }
 
   func application(

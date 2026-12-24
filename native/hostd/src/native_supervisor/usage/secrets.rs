@@ -1,7 +1,7 @@
 //! Secret sealing (`lc-safe:v1:` AES-256-GCM), `provider-secrets.json` store,
 //! and native OS credential vault access (Windows Credential Manager / macOS Keychain).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -293,6 +293,48 @@ fn decode_cred_blob(bytes: &[u8]) -> Option<String> {
     utf8_ok
 }
 
+/// Items the user refused, or left unanswered. Asking again on every poll
+/// would prompt every time.
+static REFUSED_ITEMS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// A refresh the user asked for may prompt again.
+pub(super) fn forget_keychain_refusals() {
+    REFUSED_ITEMS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+/// `read` answers the exit code and output of `security`, or nothing when it
+/// did not finish.
+#[cfg(any(target_os = "macos", test))]
+fn unless_refused(
+    item: String,
+    read: impl FnOnce() -> Option<(Option<i32>, Vec<u8>)>,
+) -> Option<String> {
+    /// `errSecItemNotFound`: nothing was asked of the user.
+    const NOT_FOUND: i32 = 44;
+    let refused = || {
+        REFUSED_ITEMS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if refused().contains(&item) {
+        return None;
+    }
+    match read() {
+        Some((Some(0), printed)) => {
+            let value = String::from_utf8_lossy(&printed).trim().to_owned();
+            (!value.is_empty()).then_some(value)
+        }
+        Some((Some(NOT_FOUND), _)) => None,
+        _ => {
+            refused().insert(item);
+            None
+        }
+    }
+}
+
 /// Read a password string from macOS Keychain via `security find-generic-password`.
 #[cfg(target_os = "macos")]
 pub fn read_mac_keychain_password(service: &str, account: Option<&str>) -> Option<String> {
@@ -301,15 +343,20 @@ pub fn read_mac_keychain_password(service: &str, account: Option<&str>) -> Optio
         args.push("-a");
         args.push(acct);
     }
-    let out = std::process::Command::new("/usr/bin/security")
-        .args(args)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let val = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (!val.is_empty()).then_some(val)
+    unless_refused(
+        format!("{service}\n{}", account.unwrap_or_default()),
+        || {
+            let mut command = std::process::Command::new("/usr/bin/security");
+            command.args(args);
+            // Long enough to answer the permission prompt.
+            let out = crate::native_supervisor::binary_exec::run_command_with_timeout(
+                command,
+                std::time::Duration::from_secs(120),
+            )
+            .ok()?;
+            Some((out.status.code(), out.stdout))
+        },
+    )
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -319,6 +366,26 @@ pub fn read_mac_keychain_password(_service: &str, _account: Option<&str>) -> Opt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_keychain_item_is_not_asked_for_again() {
+        use super::{forget_keychain_refusals, unless_refused};
+
+        let item = || "fixture-refused".to_owned();
+        let found = || Some((Some(0), b"secret\n".to_vec()));
+        let absent = || Some((Some(44), Vec::new()));
+        assert_eq!(unless_refused(item(), absent), None);
+        assert_eq!(unless_refused(item(), found).as_deref(), Some("secret"));
+        assert_eq!(
+            unless_refused(item(), || Some((Some(128), Vec::new()))),
+            None
+        );
+        assert_eq!(unless_refused(item(), found), None);
+        forget_keychain_refusals();
+        assert_eq!(unless_refused(item(), found).as_deref(), Some("secret"));
+        assert_eq!(unless_refused(item(), || None), None);
+        assert_eq!(unless_refused(item(), found), None);
+    }
+
     #[cfg(windows)]
     #[test]
     fn decodes_utf8_and_utf16le_json_credential_blobs() {

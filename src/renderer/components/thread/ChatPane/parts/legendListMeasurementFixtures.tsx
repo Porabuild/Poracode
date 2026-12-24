@@ -3,24 +3,23 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import * as LegendPackage from "@legendapp/list/react";
 import { LegendList, type LegendListProps, type LegendListRef } from "@legendapp/list/react";
+import { ContentSizeCommitSignal } from "./ContentSizeCommitSignal";
 import { useVirtualRowMeasurement } from "./useVirtualRowMeasurement";
 
 // This suite renders the real library bundle pinned by the dependency patch.
 // It deliberately has no vi.mock for
 // LegendList. jsdom supplies no layout or ResizeObserver, so model only those
 // browser facilities, keeping data reconciliation/virtualization/scrolling real.
-// 3.3.3 exports `internal` at runtime (omitted from its .d.ts). Reading the actual
-// context is necessary: the public getState().sizes exposes only sizesKnown.
+// The package exports `internal` at runtime but omits it from its .d.ts. It gives
+// read access to estimates and averages, which the public state does not expose.
 type Context = {
   state: {
     sizes: Map<string, number>;
     sizesKnown: Map<string, number>;
     averageSizes: Record<string, { avg: number; num: number }>;
     containerItemKeys: Map<string, number>;
-    containerItemGenerations: number[];
     idsInView: string[];
     mvcpAnchorLock?: { id: string };
-    queuedMVCPRecalculate?: number;
   };
 };
 const { internal } = LegendPackage as unknown as {
@@ -31,17 +30,22 @@ type Entry = { target: Element; height: number; width: number };
 const observers = new Set<ControlledResizeObserver>();
 class ControlledResizeObserver {
   targets = new Set<Element>();
+  /** Observed, but not yet given the first delivery a browser always makes. */
+  unreported = new Set<Element>();
   constructor(readonly callback: ResizeObserverCallback) {
     observers.add(this);
   }
   observe(target: Element) {
     this.targets.add(target);
+    this.unreported.add(target);
   }
   unobserve(target: Element) {
     this.targets.delete(target);
+    this.unreported.delete(target);
   }
   disconnect() {
     this.targets.clear();
+    this.unreported.clear();
   }
 }
 export const fixture = {
@@ -50,8 +54,24 @@ export const fixture = {
   height: 240,
   listRef: createRef<LegendListRef>(),
   contentGeometryFromDom: false,
+  /** Caps the native scroll range, as when the DOM lags behind the model. */
+  maximumOffset: Number.POSITIVE_INFINITY,
 };
 let currentContext: Context | undefined;
+
+let readingModel = false;
+/** The list reads its scroll range while it builds `getState()`, so a nested
+ * read, or one made before the ref attaches, has to come from the DOM. */
+function modelContentLength(): number {
+  const list = fixture.listRef.current;
+  if (!list || readingModel) return committedContentSize();
+  readingModel = true;
+  try {
+    return list.getState().contentLength;
+  } finally {
+    readingModel = false;
+  }
+}
 
 export function rectangle(element: HTMLElement): DOMRect {
   let height = 0;
@@ -59,9 +79,7 @@ export function rectangle(element: HTMLElement): DOMRect {
   if (element.dataset.testid === "scroller") {
     height = fixture.height;
   } else if (element.classList.contains("legend-list-content-container")) {
-    height = fixture.contentGeometryFromDom
-      ? committedContentSize()
-      : (fixture.listRef.current?.getState().contentLength ?? 0);
+    height = fixture.contentGeometryFromDom ? committedContentSize() : modelContentLength();
     if (fixture.contentGeometryFromDom && findContentSizer()?.style.width)
       width = committedContentSize(true);
   } else {
@@ -173,6 +191,15 @@ export function queuedDelivery(entries: Entry[], reverse = false, firstTarget?: 
       }
     });
 }
+/** Report every newly observed element, as a browser does before it paints. */
+export function deliverFirstObservations(ids: string[]) {
+  const wanted = new Set(ids.map((id) => elementFor(id)));
+  const targets = [...observers].flatMap((observer) =>
+    [...observer.unreported].filter((target) => wanted.has(target as HTMLElement)),
+  );
+  expect(targets.length, "a new element is waiting for its first delivery").toBeGreaterThan(0);
+  queuedDelivery(targets.map((target) => snapshotEntry(target)))();
+}
 export function elementFor(id: string): HTMLElement {
   const index = state().data.findIndex((item: Row) => item.id === id);
   const element = state().elementAtIndex(index);
@@ -183,17 +210,37 @@ export function measure(id: string, height: number) {
   fixture.heights.set(id, height);
   queuedDelivery([snapshotEntry(elementFor(id))])();
 }
+/** Only these rows have cached sizes, and the layout is built from exactly them:
+ * each starts where the previous one ends and the total is their sum. */
 export function assertOnlyCurrent(data: Row[]) {
-  const keys = new Set(data.map((item) => item.id));
-  for (const map of [context().state.sizes, context().state.sizesKnown]) {
+  const list = state();
+  const ids = data.map((item) => item.id);
+  const current = new Set(ids);
+  // Offscreen rows are laid out from estimates, which only the context exposes.
+  const { sizes, sizesKnown } = context().state;
+  for (const map of [sizes, sizesKnown]) {
     expect(
-      [...map.keys()].filter((key) => !keys.has(key)),
+      [...map.keys()].filter((id) => !current.has(id)),
       "absent IDs in a size map",
     ).toEqual([]);
-    expect(map.size).toBeLessThanOrEqual(keys.size);
+    expect(map.size).toBeLessThanOrEqual(current.size);
   }
+  const tops: number[] = [];
+  let total = 0;
+  for (const id of ids) {
+    tops.push(total);
+    total += sizes.get(id) ?? Number.NaN;
+  }
+  expect(ids.map((_, index) => list.positionAtIndex(index))).toEqual(tops);
+  expect(list.contentLength).toBe(total);
+  expect(ids.map((id) => list.positionByKey(id))).toEqual(tops);
 }
-export function mount(data: Row[], options: Partial<LegendListProps<Row>> = {}) {
+export function mount(
+  data: Row[],
+  options: Partial<LegendListProps<Row>> = {},
+  onContentSizeCommit?: () => void,
+) {
+  let onCommit = onContentSizeCommit;
   const props = {
     data,
     keyExtractor: (item: Row) => item.id,
@@ -206,19 +253,24 @@ export function mount(data: Row[], options: Partial<LegendListProps<Row>> = {}) 
     maintainScrollAtEnd: false,
     ...options,
   } satisfies LegendListProps<Row>;
-  const view = render(<LegendList {...props} ref={fixture.listRef} data-testid="scroller" />);
+  const transcript = () => (
+    <>
+      <LegendList {...props} ref={fixture.listRef} data-testid="scroller" />
+      {onCommit ? <ContentSizeCommitSignal listRef={fixture.listRef} onCommit={onCommit} /> : null}
+    </>
+  );
+  const view = render(transcript());
   settle();
   const scrollElement = view.getByTestId("scroller");
   expect(state().scrollLength).toBe(props.horizontal ? fixture.width : fixture.height);
   expect(context().state.sizesKnown.size).toBeGreaterThan(0);
   function update(next: Row[]) {
     props.data = next;
-    view.rerender(<LegendList {...props} ref={fixture.listRef} data-testid="scroller" />);
+    view.rerender(transcript());
   }
-  function replaceCommitCallback(callback: LegendListProps<Row>["onContentSizeCommit"]) {
-    if (callback) props.onContentSizeCommit = callback;
-    else delete props.onContentSizeCommit;
-    view.rerender(<LegendList {...props} ref={fixture.listRef} data-testid="scroller" />);
+  function replaceCommitCallback(callback: (() => void) | undefined) {
+    onCommit = callback;
+    view.rerender(transcript());
   }
   function scroll(scrollOffset: number) {
     act(() => {
@@ -240,6 +292,7 @@ beforeEach(() => {
   fixture.width = 600;
   fixture.height = 240;
   fixture.contentGeometryFromDom = false;
+  fixture.maximumOffset = Number.POSITIVE_INFINITY;
   currentContext = undefined;
   fixture.listRef = createRef<LegendListRef>();
   vi.stubGlobal("ResizeObserver", ControlledResizeObserver);
@@ -251,7 +304,10 @@ beforeEach(() => {
   for (const name of ["clientHeight", "offsetHeight", "scrollHeight"] as const) {
     vi.spyOn(HTMLElement.prototype, name, "get").mockImplementation(function (this: HTMLElement) {
       if (name === "scrollHeight" && this.dataset.testid === "scroller")
-        return fixture.contentGeometryFromDom ? committedContentSize() : state().contentLength;
+        return Math.min(
+          fixture.contentGeometryFromDom ? committedContentSize() : modelContentLength(),
+          fixture.height + fixture.maximumOffset,
+        );
       return rectangle(this).height;
     });
   }
@@ -266,6 +322,19 @@ beforeEach(() => {
       return fixture.width;
     });
   }
+  // A browser clamps the offset when the content shrinks; jsdom keeps it.
+  const offset = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+  Object.defineProperty(HTMLElement.prototype, "scrollTop", {
+    configurable: true,
+    get(this: HTMLElement) {
+      const top = offset.get!.call(this) as number;
+      if (this.dataset.testid !== "scroller") return top;
+      return Math.min(top, Math.max(0, this.scrollHeight - this.clientHeight));
+    },
+    set(this: HTMLElement, top: number) {
+      offset.set!.call(this, top);
+    },
+  });
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
     setTimeout(() => callback(performance.now()), 16),
   );
@@ -301,6 +370,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   delete (HTMLElement.prototype as unknown as { scrollTo?: unknown }).scrollTo;
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollTop");
   delete (HTMLElement.prototype as unknown as { scrollBy?: unknown }).scrollBy;
 });
 

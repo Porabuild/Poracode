@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import hostRemoteSettingsDefaults from "../../../native/hostd/src/remote_settings_defaults.json";
 import hostRemoteSettingsKeys from "../../../native/hostd/src/remote_settings_keys.json";
 import { z } from "zod";
 import { defaultSharedSettings } from "../settings";
@@ -158,6 +159,9 @@ describe("device-local terminal settings", () => {
   });
   it("keeps the host's allowlist of remote-editable settings in step with the schema", () => {
     expect(hostRemoteSettingsKeys).toEqual([...REMOTE_SETTINGS_KEYS].sort());
+  });
+  it("keeps the defaults the host sends for unsaved settings in step with the schema", () => {
+    expect(hostRemoteSettingsDefaults).toEqual(pickRemoteSettings(defaultSharedSettings));
   });
   it("never exposes network enablement in the remote-editable settings subset", () => {
     expect(REMOTE_SETTINGS_KEYS).not.toContain("remoteAccessLanEnabled");

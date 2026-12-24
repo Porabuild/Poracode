@@ -71,6 +71,10 @@ vi.mock("@legendapp/list/react", async () => {
         getScrollableNode: () => scrollRef.current,
         getState: () => ({
           sizes: new Map(),
+          indexByKey: (key: string) => {
+            const index = props.data.findIndex((entry) => entry.id === key);
+            return index < 0 ? undefined : index;
+          },
           listen: () => () => undefined,
         }),
         scrollToEnd: mockScrollToEnd,

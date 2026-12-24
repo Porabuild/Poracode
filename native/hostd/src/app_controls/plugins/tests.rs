@@ -114,7 +114,13 @@ fn a_reviewed_package_installs_from_a_local_catalog_and_uninstalls() {
         json!({ "action": "add", "localPath": catalog.to_string_lossy() }),
     )
     .unwrap();
-    let catalog_id = added["catalogs"][0]["id"].clone();
+    let catalog_id = added["catalogs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|catalog| catalog["name"] == "Local")
+        .unwrap()["id"]
+        .clone();
     let browsed = call(&mcp, "list_plugin_catalogs", json!({ "query": "sample" })).unwrap();
     assert_eq!(browsed["entries"][0]["entryName"], "sample");
     let package = json!({ "catalogId": catalog_id, "entryName": "sample" });

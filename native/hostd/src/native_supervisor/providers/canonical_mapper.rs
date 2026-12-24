@@ -103,6 +103,8 @@ pub(super) struct CanonicalTurnMapper {
     /// the item's content.
     reply_blocks: Vec<Value>,
     pub(super) open_reasoning_item_id: Option<String>,
+    /// The reply text is inside a reasoning tag.
+    pub(super) acp_thinking: bool,
     pub(super) open_plan_item_id: Option<String>,
     /// The whole step list last shown, for plans that are sent as lists.
     open_plan_steps: Vec<Value>,
@@ -141,6 +143,7 @@ impl CanonicalTurnMapper {
             open_assistant_item_id: None,
             reply_blocks: Vec::new(),
             open_reasoning_item_id: None,
+            acp_thinking: false,
             open_plan_item_id: None,
             open_plan_steps: Vec::new(),
             codex_step_item_id: None,
@@ -656,6 +659,7 @@ impl CanonicalTurnMapper {
     }
 
     pub(super) fn close_open_items(&mut self, sink: &dyn ProviderEventSink, failed: bool) {
+        self.acp_thinking = false;
         // A sub-agent whose row outlives the turn keeps what it has open.
         let running: Vec<String> = self
             .acp_children

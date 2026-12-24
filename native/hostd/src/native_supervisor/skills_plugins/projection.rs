@@ -24,8 +24,6 @@ use super::{
 /// The version of an agent installed on this host.
 pub(super) type AgentVersion = dyn Fn(&str) -> Option<String> + Send + Sync;
 
-const DISABLED_DIR: &str = ".disabled";
-
 struct Source {
     folder: PathBuf,
     hash: String,
@@ -203,7 +201,7 @@ fn sync_folder(
     }
     for (name, source) in sources {
         // The user switched this provider's copy off.
-        if fs::symlink_metadata(target.join(DISABLED_DIR).join(name)).is_ok() {
+        if skill_entries::is_switched_off(target, name.as_ref()) {
             continue;
         }
         let destination = target.join(name);

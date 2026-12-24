@@ -439,8 +439,9 @@ function replaceBaseline(
 
 /**
  * THE reconciliation entry point. Pure: the caller owns transports, stores,
- * and refresh scheduling, and reads `result.reason != null` to decide whether
- * an authoritative refresh is due.
+ * and refresh scheduling, and reads `result.state.needsResync` to decide
+ * whether an authoritative refresh is due. The action alone is not enough: a
+ * baseline whose buffered replay stops at a gap is still a `replace`.
  */
 export function reconcileTerminalCursor(
   state: TerminalCursorState,

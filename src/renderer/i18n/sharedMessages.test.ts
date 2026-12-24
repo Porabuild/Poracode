@@ -54,6 +54,32 @@ describe("shared message i18n integration", () => {
     expect(unavailable).toContain("gh auth login");
     expect(unavailable).not.toContain("{host}");
 
+    // The host's own wording is recognized, so the reason reads in the app's language.
+    for (const raw of [
+      unavailable,
+      msg("github.noAccountAccess", { repository: "acme/app.js" }),
+      msg("github.repositoryNotVisible", { repository: "acme/app.js" }),
+    ])
+      expect(friendlyError(new Error(raw))).toBe(raw);
+    expect(
+      friendlyError(
+        new Error("GraphQL: Could not resolve to a Repository with the name 'acme/app.js'."),
+      ),
+    ).toBe(msg("github.repositoryNotVisible", { repository: "acme/app.js" }));
+
+    // Sentences the host words for clients (`public_errors.rs`).
+    for (const [raw, translated] of [
+      [
+        "The current GitHub account can't access acme/app.js, or it doesn't exist.",
+        msg("github.repositoryNotVisible", { repository: "acme/app.js" }),
+      ],
+      ["GitHub's rate limit was reached. Try again later.", msg("github.rateLimited")],
+      ["Source host request failed. Check its connection and login.", msg("forge.networkFailed")],
+    ] as const) {
+      expect(translated).not.toBe(raw);
+      expect(friendlyError(new Error(raw))).toBe(translated);
+    }
+
     const mismatch = msg("github.accountHostMismatch", {
       login: "octocat",
       host: "ghe.example.com",

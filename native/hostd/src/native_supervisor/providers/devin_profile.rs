@@ -74,6 +74,9 @@ fn launch(context: &ProfileContext<'_>) -> Result<ProfileSettings, String> {
     }
     if let Some(agent_type) = config["agentType"].as_str() {
         settings.runtime_args = vec!["--agent-type".to_owned(), agent_type.to_owned()];
+        settings.terminal_refusal = Some(format!(
+            "This profile declares the root agent type \"{agent_type}\", which the Devin CLI supports only in Chat. Run it in Chat, or remove the agent type to use it in Terminal."
+        ));
     }
     Ok(settings)
 }

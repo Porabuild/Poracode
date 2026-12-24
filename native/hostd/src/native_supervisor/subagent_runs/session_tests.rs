@@ -29,7 +29,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   if (method === 'initialize') {
     reply({ userAgent: 'fixture', codexHome: '/tmp', platformFamily: 'unix', platformOs: 'linux' });
   } else if (method === 'thread/start') reply({ thread: { id: 't1' } });
-  else if (method === 'thread/resume') reply({ thread: { id: params.threadId } });
+  else if (method === 'thread/resume' && params.threadId === 'gone') {
+    send({ jsonrpc: '2.0', id, error: { code: -32600, message: 'thread not found: gone' } });
+  } else if (method === 'thread/resume') reply({ thread: { id: params.threadId } });
   else if (method === 'turn/start') {
     reply({ turn: { id: 'turn-1', status: 'inProgress' } });
     notify('turn/started', { threadId: 't1', turn: { id: 'turn-1', status: 'inProgress' } });
@@ -105,6 +107,7 @@ impl Fixture {
                     retry_any: false,
                     resumed: false,
                     spec: Default::default(),
+                    admit: None,
                     emit: Box::new(|_| {}),
                 },
             )
@@ -185,6 +188,7 @@ fn stopping_the_parent_leaves_no_child_running() {
                 retry_any: true,
                 resumed: false,
                 spec: Default::default(),
+                admit: None,
                 emit: Box::new(|_| {}),
             },
         )
@@ -204,6 +208,7 @@ fn stopping_the_parent_leaves_no_child_running() {
                     retry_any: false,
                     resumed: false,
                     spec: Default::default(),
+                    admit: None,
                     emit: Box::new(|_| {}),
                 },
             )
@@ -227,4 +232,173 @@ fn an_agents_declared_tool_call_limit_binds_its_threads() {
     // A thread switched to an agent without a limit loses it.
     runs.declare_parent("lead", "codex");
     assert_eq!(runs.blocking_call_cap("lead"), None);
+}
+
+impl Fixture {
+    /// A follow-up in `session`, as the tools start one.
+    fn continue_with(&self, attempt: Attempt, admit: Option<Admit>) -> String {
+        self.runs
+            .spawn(
+                "lead",
+                Arc::new(AtomicBool::new(false)),
+                RunRequest {
+                    label: "task".into(),
+                    attempts: vec![attempt],
+                    retry_any: false,
+                    resumed: true,
+                    spec: Default::default(),
+                    admit,
+                    emit: Box::new(|_| {}),
+                },
+            )
+            .expect("spawn")
+    }
+
+    fn failure(&self, id: &str) -> String {
+        let status = self.status(id);
+        assert_eq!(status, SubagentRunStatus::Failed);
+        let record = self.runs.record("lead", id).expect("record");
+        record.error(status).expect("error")["message"]
+            .as_str()
+            .expect("message")
+            .to_owned()
+    }
+}
+
+#[test]
+fn a_follow_up_that_fails_to_start_leaves_the_session_to_try_again() {
+    let fixture = Fixture::new();
+    let id = fixture.spawn(vec![fixture.attempt("codex", "review", None)]);
+    assert_eq!(fixture.status(&id), SubagentRunStatus::Completed);
+    let finished = fixture.runs.take_finished("lead", &id).expect("finished");
+
+    let failed = fixture.continue_with(
+        fixture.attempt("no-such-agent", "go on", Some(&finished.session)),
+        None,
+    );
+    assert_eq!(fixture.status(&failed), SubagentRunStatus::Failed);
+    // The caller notes the continuation after the run has already failed.
+    fixture.runs.mark_continued(&id, &failed);
+    let record = fixture.runs.record("lead", &id).expect("record");
+    assert_eq!(record.continued_by, None);
+    let again = fixture.runs.take_finished("lead", &id).expect("given back");
+    assert_eq!(again.session, finished.session);
+
+    let next = fixture.continue_with(
+        fixture.attempt("codex", "go on", Some(&again.session)),
+        None,
+    );
+    fixture.runs.mark_continued(&id, &next);
+    assert_eq!(fixture.status(&next), SubagentRunStatus::Completed);
+    assert!(fixture.runs.take_finished("lead", &id).is_none());
+    let record = fixture.runs.record("lead", &id).expect("record");
+    assert_eq!(record.continued_by.as_deref(), Some(next.as_str()));
+    assert!(fixture.runs.shutdown());
+}
+
+#[test]
+fn a_follow_up_is_not_sent_to_a_session_without_the_earlier_context() {
+    let fixture = Fixture::new();
+    let id = fixture.continue_with(
+        fixture.attempt("codex", "what did you find", Some("gone")),
+        None,
+    );
+    assert_eq!(
+        fixture.failure(&id),
+        "Subagent resumed a different session; follow-up was not sent"
+    );
+    assert!(fixture.received().contains("thread/start"));
+    assert!(!fixture.received().contains("turn/start"));
+    assert!(fixture.runs.shutdown());
+}
+
+#[test]
+fn a_child_holds_its_place_until_closed_and_is_not_started_without_one() {
+    struct Held(Arc<AtomicBool>);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let fixture = Fixture::new();
+    let refused = fixture.continue_with(
+        fixture.attempt("codex", "review", None),
+        Some(Box::new(|_| Err("host_resource_busy: full".to_owned()))),
+    );
+    assert_eq!(fixture.failure(&refused), "host_resource_busy: full");
+    assert!(fixture.received().is_empty());
+
+    let released = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&released);
+    let id = fixture.continue_with(
+        fixture.attempt("codex", "review", None),
+        Some(Box::new(move |_| Ok(Box::new(Held(Arc::clone(&flag)))))),
+    );
+    assert_eq!(fixture.status(&id), SubagentRunStatus::Completed);
+    assert!(released.load(Ordering::Acquire));
+    assert!(fixture.runs.shutdown());
+}
+
+#[test]
+fn a_display_hooks_rewrite_replaces_the_streamed_text_in_the_result() {
+    let fixture = Fixture::new();
+    let shared = &fixture.runs.shared;
+    shared
+        .registry
+        .register("lead", "run", "child", "task")
+        .expect("register");
+    let spec = RunSpec {
+        compact: true,
+        ..Default::default()
+    };
+    lock(&shared.records).insert(
+        &shared.registry,
+        "run",
+        RunRecord::new(
+            "lead",
+            spec,
+            vec![fixture.attempt("codex", "p", None).agent],
+            false,
+        ),
+    );
+    lock(&shared.live).insert(
+        "run".into(),
+        RunState::new("lead", Access::ReadOnly, Arc::default()),
+    );
+    let sink = RunSink {
+        shared: Arc::clone(shared),
+        run_id: "run".into(),
+        child_id: "child".into(),
+        attempt: 0,
+    };
+    let streamed = |item: &str, delta: &str| {
+        sink.on_runtime_event(json!({"type":"content.delta","threadId":"child",
+            "itemId":item,"stream":"assistant_text","delta":delta}));
+    };
+    let rewritten = |item: &str, text: &str| {
+        sink.on_runtime_event(
+            json!({"type":"item.updated","threadId":"child","itemId":item,
+            "payload":{"content":[{"kind":"text","text":text}],"displayAuthoritative":true}}),
+        );
+    };
+    streamed("a", "key is ");
+    streamed("a", "hunter2. ");
+    streamed("b", "Noted. ");
+    streamed("c", "drop me");
+    rewritten("a", "key is [redacted]. ");
+    rewritten("c", "");
+    // An update that no hook rewrote leaves the stream alone.
+    sink.on_runtime_event(
+        json!({"type":"item.updated","threadId":"child","itemId":"b",
+        "payload":{"content":[{"kind":"text","text":"other"}]}}),
+    );
+    let expected = "key is [redacted]. Noted. ";
+    let run = shared.registry.run("run").expect("run");
+    assert_eq!(run.transcript_tail(), expected);
+    let record = lock(&shared.records).get("run").cloned().expect("record");
+    let attempt = &record.attempts(SubagentRunStatus::Completed)[0];
+    assert_eq!(attempt.output, expected);
+    assert_eq!(record.shown(), expected.len());
+    assert_eq!(record.total, "key is hunter2. Noted. drop me".len());
+    lock(&shared.live).remove("run");
 }

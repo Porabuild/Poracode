@@ -56,21 +56,10 @@ impl ForgeService {
             .rsplit('/')
             .next()
             .and_then(|s| s.parse::<u64>().ok());
-        if let Some(num) = pr_num {
-            let num_str = num.to_string();
-            let view = self.run_gh(
-                &repo,
-                &[
-                    "pr",
-                    "view",
-                    &num_str,
-                    "--json",
-                    "number,url,state,title,baseRefName,headRefOid,isDraft,reviewDecision,statusCheckRollup,updatedAt,mergeable,mergeStateStatus,author,isCrossRepository",
-                ],
-            )?;
-            if let Ok(raw) = serde_json::from_str::<Value>(&view) {
-                return Ok(map_gh_pr_data(&raw, Some(&repo), None));
-            }
+        if let Some(num) = pr_num
+            && let Some(created) = self.created_pr(&repo, num)?
+        {
+            return Ok(created);
         }
         Ok(json!({
             "source": repo.to_repository_json(),
@@ -82,6 +71,30 @@ impl ForgeService {
             "isDraft": is_draft,
             "updatedAt": iso_now(),
         }))
+    }
+
+    /// Reads the pull request just opened. CI has seldom queued its checks yet,
+    /// so none means still to come, not that there are none.
+    fn created_pr(&self, repo: &ResolvedRepo, number: u64) -> Result<Option<Value>, String> {
+        let view = self.run_gh(
+            repo,
+            &[
+                "pr",
+                "view",
+                &number.to_string(),
+                "--json",
+                "number,url,state,title,baseRefName,headRefOid,isDraft,reviewDecision,statusCheckRollup,updatedAt,mergeable,mergeStateStatus,author,isCrossRepository",
+            ],
+        )?;
+        let Ok(raw) = serde_json::from_str::<Value>(&view) else {
+            return Ok(None);
+        };
+        let mut created = map_gh_pr_data(&raw, Some(repo), None);
+        if created["state"] == "open" && raw["isDraft"] != true && created["checksStatus"].is_null()
+        {
+            created["checksStatus"] = json!("PENDING");
+        }
+        Ok(Some(created))
     }
 
     pub(super) fn get_pr_for_branch(&self, params: &Value) -> Result<Value, String> {
@@ -188,6 +201,9 @@ impl ForgeService {
 
     fn poll_once(&self, scope: &str, params: &Value) -> Result<Value, String> {
         let retry = params["retry"].as_bool().unwrap_or(false);
+        if retry && let Ok(place) = Place::from_location(&params["projectLocation"]) {
+            self.picker.forget(&place);
+        }
         if !retry
             && let Ok(guard) = self.polling_problems.lock()
             && let Some(entry) = guard.get(scope)
@@ -306,11 +322,7 @@ impl ForgeService {
             args.push("--head");
             args.push(b);
         }
-        let stdout = match self.run_gh(repo, &args) {
-            Ok(out) => out,
-            Err(err) if is_no_repo_error(&err) => return Ok(Vec::new()),
-            Err(err) => return Err(err),
-        };
+        let stdout = self.run_gh(repo, &args)?;
         let raw_rows: Vec<Value> = if stdout.trim().is_empty() {
             Vec::new()
         } else {

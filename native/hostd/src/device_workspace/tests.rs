@@ -702,3 +702,29 @@ fn native_device_lifecycle_fold_stripping_and_preview_ticket() {
     assert!(auth.revoke_session(&binding.principal).unwrap());
     assert!(consume(&revoked, "android", "duo-1").is_err());
 }
+
+#[test]
+fn an_ios_host_without_its_tools_says_which_one_is_missing() {
+    let duo = [json!({"platform":"ios","foldable":true})];
+    assert_eq!(
+        ios_platform(true, None, &[]),
+        json!({"platform":"ios","status":"ready"})
+    );
+    assert_eq!(
+        ios_platform(false, Some(true), &duo),
+        json!({
+            "platform":"ios","status":"missing_idb",
+            "foldableRuntimeAvailable":true,"foldableDeviceExists":true,
+        })
+    );
+    let without_runtime = ios_platform(true, Some(false), &[]);
+    assert_eq!(without_runtime["foldableDeviceExists"], false);
+    assert!(
+        without_runtime["diagnostic"]
+            .as_str()
+            .is_some_and(|text| text.contains("Xcode 27.1"))
+    );
+    let broken = missing_xcode_platform(&"x".repeat(3000));
+    assert_eq!(broken["status"], "missing_xcode");
+    assert_eq!(broken["diagnostic"].as_str().map(str::len), Some(2000));
+}

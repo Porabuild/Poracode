@@ -96,7 +96,7 @@ impl ForgeService {
         let id = pages
             .first()
             .and_then(|page| page["id"].as_str())
-            .ok_or_else(|| "The source host returned an unreadable response.".to_owned())?
+            .ok_or_else(|| super::http::RESPONSE_INVALID.to_owned())?
             .to_owned();
         let files = pages
             .iter()

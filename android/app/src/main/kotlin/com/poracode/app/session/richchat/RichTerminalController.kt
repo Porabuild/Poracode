@@ -158,7 +158,9 @@ class RichTerminalController(
             val result = TerminalCursorReconciler.reconcile(cursor, frame)
             if (result.action == TerminalCursorAction.IGNORE) null else current.copy(
                 cursor = result.state,
-                needsAuthoritativeRefresh = result.action == TerminalCursorAction.RESYNC,
+                // Read the state, not the action: a baseline whose buffered output has a gap
+                // is a REPLACE that still needs a refresh, and no later frame may ask for it.
+                needsAuthoritativeRefresh = result.state.needsResync,
             )
         }
     }

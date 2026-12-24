@@ -216,7 +216,7 @@ pub struct ConfiguredAgentInstance {
     pub version: Option<String>,
     pub auth_mode: Option<String>,
     pub auth_env_var: Option<String>,
-    pub auth_acknowledged_native: bool,
+    pub auth_acknowledged: bool,
     pub codex_home: Option<String>,
     pub codex_local_model: Option<String>,
     pub codex_local: bool,
@@ -232,6 +232,30 @@ pub struct StatusCachePolicy {
     pub kind: &'static str,
     pub minimum_version: u32,
     pub retired_kinds: &'static [&'static str],
+}
+
+/// A provider kind that settings written by an old app can still name.
+pub struct RetiredSettingsKind {
+    pub kind: &'static str,
+    /// The provider that took its settings over.
+    pub successor: &'static str,
+    /// The ACP registry install that was retired with it.
+    pub registry_id: &'static str,
+    /// Its `(model, effort)` as the successor spells them.
+    pub normalize_model: fn(&str, Option<&str>) -> (String, Option<String>),
+}
+
+pub const RETIRED_SETTINGS_KINDS: &[RetiredSettingsKind] = &[RetiredSettingsKind {
+    kind: "acp-generic:antigravity-acp",
+    successor: "antigravity",
+    registry_id: "antigravity-acp",
+    normalize_model: antigravity_acp_model,
+}];
+
+fn antigravity_acp_model(model: &str, effort: Option<&str>) -> (String, Option<String>) {
+    poracode_hostdb_writer::migrations::transforms::normalize_persisted_antigravity(
+        model, effort, true,
+    )
 }
 
 pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
@@ -509,7 +533,13 @@ fn parse_single_agent_instance(
     let icon = non_empty_trimmed(&entry["icon"]);
     let auth_mode = cfg.and_then(|c| non_empty_trimmed(&c["authMode"]));
     let auth_env_var = cfg.and_then(|c| non_empty_trimmed(&c["authEnvVar"]));
-    let auth_acknowledged_native = entry["authAcknowledged"]["native"].as_bool() == Some(true);
+    let acknowledged = &entry["authAcknowledged"];
+    let auth_acknowledged = match distro {
+        Some(distro) => &acknowledged["wsl"][distro],
+        None => &acknowledged["native"],
+    }
+    .as_bool()
+        == Some(true);
     let fallback_models = cfg
         .and_then(|c| {
             c.get("capabilities")
@@ -535,7 +565,7 @@ fn parse_single_agent_instance(
         version,
         auth_mode,
         auth_env_var,
-        auth_acknowledged_native,
+        auth_acknowledged,
         codex_home: cfg.and_then(|c| non_empty_trimmed(&c["homeDir"])),
         codex_local_model: cfg.and_then(|c| non_empty_trimmed(&c["local"]["model"])),
         codex_local: cfg.is_some_and(|c| !c["local"].is_null()),
@@ -728,7 +758,13 @@ mod tests {
         );
         assert_eq!(custom.env.get("EXTRA").map(String::as_str), Some("1"));
         assert_eq!(custom.command_version.as_deref(), Some("1.2.3"));
-        assert!(custom.auth_acknowledged_native);
+        assert!(custom.auth_acknowledged);
+        // A sign-in on this machine says nothing about a distribution.
+        assert!(
+            parse_instances(&settings, Some("Ubuntu"))
+                .iter()
+                .all(|instance| !instance.auth_acknowledged)
+        );
         assert_eq!(custom.fallback_models, vec!["m1"]);
 
         let wsl_only = parsed

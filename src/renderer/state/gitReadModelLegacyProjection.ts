@@ -1,5 +1,5 @@
 import type { GitStateSnapshot } from "@/shared/gitState";
-import { resolvePrKey } from "./gitSelectors";
+import { buildBranchNamePrKey, resolvePrKey } from "./gitSelectors";
 import {
   areBranchListsEqual,
   areGitStatusesEqual,
@@ -56,10 +56,18 @@ export function projectGitReadModelIntoLegacyStore(
     // Legacy readers key the project row by the `__branch:` sentinel, never the
     // bare project id.
     const legacyPrKey = resolvePrKey(target.ref.projectId, target.ref.worktreePath);
+    const prChanged =
+      associationChanged || (pr !== undefined && !arePrDataEqual(previousPr?.data, pr.data));
+    // The host has answered since this client's own lookup failed.
+    if (prChanged && target.pullRequestKey !== undefined && target.status)
+      store.setPrLookupError(
+        buildBranchNamePrKey(target.ref.projectId, target.status.branch),
+        null,
+      );
     if (target.pullRequestKey === null && associationChanged) {
       store.setPrData(legacyPrKey, null);
     } else if (pr) {
-      if (associationChanged || !arePrDataEqual(previousPr?.data, pr.data)) {
+      if (prChanged) {
         store.setPrData(legacyPrKey, pr.data);
       }
       if (

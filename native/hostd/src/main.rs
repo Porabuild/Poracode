@@ -97,6 +97,23 @@ const RELAY_ORIGIN_SECRET_ENV: &str = "PORACODE_HOSTD_RELAY_ORIGIN_SECRET";
 
 static SHUTDOWN_SIGNAL: ShutdownSignal = ShutdownSignal::new();
 static STAGING_BARRIER: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+/// A candidate nobody admits must not stay up without serving.
+const STAGING_ADMISSION_DEADLINE: Duration = Duration::from_secs(15 * 60);
+
+/// Waits until the candidate is admitted or `stopped` answers true. False if
+/// `deadline` passes first.
+fn wait_for_admission(
+    barrier: &(Mutex<bool>, Condvar),
+    stopped: impl Fn() -> bool,
+    deadline: Duration,
+) -> bool {
+    let (lock, cv) = barrier;
+    let admitted = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let (_admitted, wait) = cv
+        .wait_timeout_while(admitted, deadline, |admitted| !*admitted && !stopped())
+        .unwrap_or_else(|p| p.into_inner());
+    !wait.timed_out()
+}
 
 #[cfg(unix)]
 static SIGNAL_WAKE_WRITE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
@@ -2413,6 +2430,10 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
     // The bus must exist before the bridge connects so the push-event pump
     // and every WebSocket subscriber share one event log.
     let events = Arc::new(EventBus::new());
+    // No client is connected yet, so nobody needs the event.
+    if let Err(error) = db.ensure_home_project(&EventBus::new()) {
+        eprintln!("poracode-hostd: could not create the Home project: {error}");
+    }
     let serve_execd = supervisor_options.is_none().then(|| {
         build_execd_client(
             &root,
@@ -2697,19 +2718,20 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
             })
         );
         let _ = std::io::stdout().flush();
-        let (lock, cv) = &STAGING_BARRIER;
-        let admitted = lock.lock().unwrap_or_else(|p| p.into_inner());
-        let guard = cv
-            .wait_while(admitted, |admitted| {
-                !*admitted && !SHUTDOWN_SIGNAL.is_triggered()
-            })
-            .unwrap_or_else(|p| p.into_inner());
-        drop(guard);
-        if SHUTDOWN_SIGNAL.is_triggered() {
+        let in_time = wait_for_admission(
+            &STAGING_BARRIER,
+            || SHUTDOWN_SIGNAL.is_triggered(),
+            STAGING_ADMISSION_DEADLINE,
+        );
+        if !in_time || SHUTDOWN_SIGNAL.is_triggered() {
             let _ = shutdown_services(&mut supervisor, None);
             fence.release();
             lease.release();
-            return Ok(());
+            return if in_time {
+                Ok(())
+            } else {
+                Err("Upgrade staging admission was not granted before the deadline.".to_owned())
+            };
         }
     }
 

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use poracode_supervisor::{SubagentRegistry, SubagentRunStatus};
+use poracode_supervisor::{SubagentRegistry, SubagentRunStatus, splice_tail};
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::crossagent_compact;
@@ -13,6 +13,8 @@ use crate::native_supervisor::crossagent_spawn::Target;
 const MAX_ATTEMPT_OUTPUT: usize = 64 * 1024;
 /// Longest selection value a trace repeats.
 const MAX_TRACE_VALUE: usize = 256;
+/// Most messages of one attempt that can still be rewritten.
+const MAX_SPANS: usize = 4096;
 
 /// How a run's agent was chosen, for `include_trace`.
 #[derive(Clone, Debug)]
@@ -77,9 +79,25 @@ struct Current {
     /// The answer with each message starting a line, so a report that opens a
     /// message is recognized.
     messages: String,
-    item: Option<String>,
+    /// Which message each piece of the output belongs to, oldest first.
+    spans: Vec<Span>,
     error: Option<String>,
     dispatched: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Span {
+    item: Option<String>,
+    len: usize,
+    /// `messages` has a line break before this piece.
+    broken: bool,
+}
+
+/// Where a rewritten piece sits, counted from the end of the output.
+pub(super) struct Edit<'a> {
+    pub(super) from_end: usize,
+    pub(super) len: usize,
+    pub(super) text: &'a str,
 }
 
 #[derive(Clone, Debug)]
@@ -93,6 +111,9 @@ pub(crate) struct RunRecord {
     current: Current,
     /// Output of every attempt, in UTF-16 units, including what was dropped.
     pub(crate) total: usize,
+    /// How many units rewrites have added to, or taken from, what `total`
+    /// counted.
+    rewritten: isize,
     /// The run that picked up this one's session.
     pub(crate) continued_by: Option<String>,
 }
@@ -117,6 +138,7 @@ impl RunRecord {
             closed: Vec::new(),
             current: Current::default(),
             total: 0,
+            rewritten: 0,
             continued_by: None,
         }
     }
@@ -129,19 +151,82 @@ impl RunRecord {
     /// Output from the current agent. `item` names the message it belongs to.
     pub(super) fn append(&mut self, item: Option<&str>, delta: &str) {
         self.total += delta.encode_utf16().count();
-        self.current.output.push_str(delta);
-        keep_tail(&mut self.current.output, MAX_ATTEMPT_OUTPUT);
-        if self.spec.compact {
-            let messages = &mut self.current.messages;
-            if self.current.item.as_deref() != item {
-                self.current.item = item.map(str::to_owned);
-                if !messages.is_empty() && !messages.ends_with('\n') {
-                    messages.push('\n');
+        self.push(item, delta);
+    }
+
+    fn push(&mut self, item: Option<&str>, delta: &str) {
+        let current = &mut self.current;
+        current.output.push_str(delta);
+        keep_tail(&mut current.output, MAX_ATTEMPT_OUTPUT);
+        match current.spans.last_mut() {
+            Some(span) if span.item.as_deref() == item => span.len += delta.len(),
+            _ => {
+                let broken = self.spec.compact
+                    && !current.messages.is_empty()
+                    && !current.messages.ends_with('\n');
+                if broken {
+                    current.messages.push('\n');
                 }
+                if current.spans.len() == MAX_SPANS {
+                    current.spans.remove(0);
+                }
+                current.spans.push(Span {
+                    item: item.map(str::to_owned),
+                    len: delta.len(),
+                    broken,
+                });
             }
-            messages.push_str(delta);
-            keep_tail(messages, 4 * crossagent_compact::MAX_CHARS);
         }
+        if self.spec.compact {
+            current.messages.push_str(delta);
+            keep_tail(&mut current.messages, 4 * crossagent_compact::MAX_CHARS);
+        }
+    }
+
+    /// A final-display hook replaced the message `item` with `text`, which is
+    /// empty when it suppressed the message. Returns the edits for the run's
+    /// transcript, or `None` when the message never streamed.
+    pub(super) fn rewrite<'a>(&mut self, item: &str, text: &'a str) -> Option<Vec<Edit<'a>>> {
+        let current = &mut self.current;
+        let first = current
+            .spans
+            .iter()
+            .position(|span| span.item.as_deref() == Some(item));
+        let Some(first) = first else {
+            self.rewritten += text.encode_utf16().count() as isize;
+            self.push(Some(item), text);
+            return None;
+        };
+        let mut edits = Vec::new();
+        let (mut after, mut breaks) = (0, 0);
+        for index in (first..current.spans.len()).rev() {
+            let span = &mut current.spans[index];
+            if span.item.as_deref() == Some(item) {
+                let with = if index == first { text } else { "" };
+                let end = current.output.len().saturating_sub(after);
+                let start = end.saturating_sub(span.len);
+                let replaced = current.output.get(start..end).unwrap_or_default();
+                self.rewritten +=
+                    with.encode_utf16().count() as isize - replaced.encode_utf16().count() as isize;
+                splice_tail(&mut current.output, after, span.len, with);
+                splice_tail(&mut current.messages, after + breaks, span.len, with);
+                edits.push(Edit {
+                    from_end: after,
+                    len: span.len,
+                    text: with,
+                });
+                span.len = with.len();
+            }
+            after += span.len;
+            breaks += usize::from(span.broken);
+        }
+        keep_tail(&mut current.output, MAX_ATTEMPT_OUTPUT);
+        Some(edits)
+    }
+
+    /// How long the output reads now, in UTF-16 units.
+    pub(crate) fn shown(&self) -> usize {
+        self.total.saturating_add_signed(self.rewritten)
     }
 
     /// Text the host added to the run's output between agents.
@@ -151,6 +236,11 @@ impl RunRecord {
 
     pub(super) fn dispatched(&mut self) {
         self.current.dispatched = true;
+    }
+
+    /// The current agent received the task.
+    pub(super) fn was_dispatched(&self) -> bool {
+        self.current.dispatched
     }
 
     pub(super) fn failed_with(&mut self, message: &str) {

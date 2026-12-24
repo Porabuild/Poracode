@@ -74,8 +74,8 @@ fn a_linked_import_follows_its_source_off_and_on() {
     assert!(listed[0]["sourcePath"].as_str().unwrap().ends_with('x'));
 
     host.call("setSkillEnabled", &source, false).unwrap();
-    let source_off = host.home.join(".claude/skills/.disabled/x");
-    let import_off = host.home.join(".agents/skills/.disabled/x");
+    let source_off = host.home.join(".claude/skills.poracode-disabled/x");
+    let import_off = host.home.join(".agents/skills.poracode-disabled/x");
     assert!(!source.exists() && import.symlink_metadata().is_err());
     assert!(is_link(&import_off));
     assert_eq!(
@@ -90,6 +90,29 @@ fn a_linked_import_follows_its_source_off_and_on() {
         source.canonicalize().unwrap()
     );
     assert!(import_off.symlink_metadata().is_err());
+}
+
+/// The stable app and earlier nightlies used different folders for a skill the
+/// user switched off. Both kinds must stay visible and come back on.
+#[test]
+fn skills_switched_off_by_other_versions_are_listed_and_come_back() {
+    let host = Host::new();
+    let stable = host.skill(".claude/skills.poracode-disabled/x");
+    let nightly = host.skill(".claude/skills/.disabled/y");
+    let listed = host.listed("external");
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    for (skill, folder) in listed.iter().zip([&stable, &nightly]) {
+        assert_eq!(skill["enabled"], false);
+        assert_eq!(
+            Path::new(skill["skillFilePath"].as_str().unwrap()),
+            folder.join("SKILL.md")
+        );
+    }
+    for (off, name) in [(stable, "x"), (nightly, "y")] {
+        host.call("setSkillEnabled", &off, true).unwrap();
+        let on = host.home.join(".claude/skills").join(name);
+        assert!(!off.exists() && on.join("SKILL.md").is_file());
+    }
 }
 
 #[test]
@@ -148,11 +171,8 @@ fn a_relative_link_still_works_when_it_is_off() {
     std::os::unix::fs::symlink("../../dotfiles/x", &link).unwrap();
 
     host.call("setSkillEnabled", &link, false).unwrap();
-    let off = host.home.join(".claude/skills/.disabled/x");
-    assert_eq!(
-        fs::read_link(&off).unwrap(),
-        Path::new("../../../dotfiles/x")
-    );
+    let off = host.home.join(".claude/skills.poracode-disabled/x");
+    assert_eq!(fs::read_link(&off).unwrap(), Path::new("../../dotfiles/x"));
     assert!(fs::symlink_metadata(&link).is_err());
     let listed = host.listed("external");
     assert_eq!((listed.len(), &listed[0]["enabled"]), (1, &json!(false)));

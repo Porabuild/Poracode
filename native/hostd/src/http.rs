@@ -91,7 +91,10 @@ use crate::supervisor_bridge::SupervisorBridgeClient;
 const MAX_HANDLERS: usize = 128;
 const MAX_IDLE_HTTP: usize = 16;
 const MAX_REQUESTS_PER_CONNECTION: usize = 100;
-const HTTP_IDLE_MS: i32 = 5_000;
+/// Longer than the desktop bridge pools a socket, so it does not send a request
+/// as the host closes.
+const HTTP_IDLE_MS: i32 = 65_000;
+const _: () = assert!(HTTP_IDLE_MS as u64 > crate::remote_http_bridge::FREE_SOCKET_IDLE_MS);
 /// Max concurrent upgraded WebSocket connections; long-lived upgrades must
 /// not be able to exhaust `MAX_HANDLERS` and starve the HTTP API.
 pub(crate) const MAX_WS_HANDLERS: u64 = 64;
@@ -3312,6 +3315,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                     Err(response) => return environment_parent_error(response),
                 }
             };
+            let (parent_http, parent_ws) = state.descriptor_urls();
             return crate::environment_proxy::proxy_http_request(
                 base_dir,
                 Some(&state.environments),
@@ -3321,6 +3325,7 @@ fn api_dispatch_with_peer(request: &Request, peer: SocketAddr, state: &ServerSta
                 request.body.clone(),
                 child_authorization,
                 media_identity.as_ref(),
+                (&parent_http, &parent_ws),
             )
             .into();
         }

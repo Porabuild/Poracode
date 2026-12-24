@@ -344,6 +344,99 @@ pub(crate) fn list_available() -> serde_json::Value {
     serde_json::json!([])
 }
 
+/// [`list_available`] for Settings, which also asks an install whose path names
+/// no full version. Terminal launches skip this: it starts PowerShell.
+pub(crate) fn list_with_versions() -> serde_json::Value {
+    #[cfg(windows)]
+    {
+        let mut shells = list_available();
+        fill_missing_versions(&mut shells, probe_pwsh_version);
+        shells
+    }
+    #[cfg(not(windows))]
+    list_available()
+}
+
+#[cfg(any(windows, test))]
+fn fill_missing_versions(
+    shells: &mut serde_json::Value,
+    mut probe: impl FnMut(&std::path::Path) -> Option<String>,
+) {
+    for shell in shells.as_array_mut().into_iter().flatten() {
+        if shell["kind"] != "pwsh" || shell["version"].is_string() {
+            continue;
+        }
+        let Some(path) = shell["path"].as_str() else {
+            continue;
+        };
+        if let Some(version) = probe(std::path::Path::new(path)) {
+            shell["version"] = version.into();
+        }
+    }
+}
+
+/// One answer per install, until the executable changes.
+#[cfg(windows)]
+fn probe_pwsh_version(path: &std::path::Path) -> Option<String> {
+    use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::SystemTime};
+    /// By executable: when it was modified, and what it answered.
+    type Versions = HashMap<PathBuf, (Option<SystemTime>, String)>;
+    static FOUND: Mutex<Option<Versions>> = Mutex::new(None);
+
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let mut found = FOUND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let found = found.get_or_insert_default();
+    if let Some((seen, version)) = found.get(path)
+        && *seen == modified
+    {
+        return Some(version.clone());
+    }
+    let mut command = crate::native_supervisor::binary_exec::hidden_command(path);
+    command.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$PSVersionTable.PSVersion.ToString()",
+    ]);
+    let output = crate::native_supervisor::binary_exec::run_command_with_timeout(
+        command,
+        std::time::Duration::from_secs(5),
+    )
+    .ok()
+    .filter(|output| output.status.success())?;
+    let version = parse_pwsh_version(&String::from_utf8_lossy(&output.stdout))?;
+    found.insert(path.to_path_buf(), (modified, version.clone()));
+    Some(version)
+}
+
+/// The first line that is a version, such as `7.5.1` or `7.6.0-preview.4`.
+#[cfg(any(windows, test))]
+fn parse_pwsh_version(stdout: &str) -> Option<String> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| {
+            let (numbers, label) = match line.split_once('-') {
+                Some((numbers, label)) => (numbers, Some(label)),
+                None => (*line, None),
+            };
+            (2..=4).contains(&numbers.split('.').count())
+                && numbers
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+                && label.is_none_or(|label| {
+                    !label.is_empty()
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+                })
+        })
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{APPX_LOCATION_LIMIT, APPX_PATH_LIMIT, parse_appx_install_locations};
@@ -375,6 +468,27 @@ mod tests {
     fn appx_locations_reject_oversized_paths() {
         let output = format!("C:\\{}\\pwsh", "x".repeat(APPX_PATH_LIMIT));
         assert!(parse_appx_install_locations(&output).is_empty());
+    }
+
+    #[test]
+    fn a_path_without_a_version_is_asked_for_one() {
+        let mut shells = serde_json::json!([
+            {"path": "C:\\PowerShell\\7\\pwsh.exe", "kind": "pwsh"},
+            {"path": "C:\\PowerShell\\7.4.1\\pwsh.exe", "kind": "pwsh", "version": "7.4.1"},
+            {"path": "C:\\Windows\\cmd.exe", "kind": "cmd"},
+        ]);
+        let mut asked = Vec::new();
+        super::fill_missing_versions(&mut shells, |path| {
+            asked.push(path.to_string_lossy().into_owned());
+            super::parse_pwsh_version("Loading profile\r\n7.5.2\r\n")
+        });
+        assert_eq!(asked, ["C:\\PowerShell\\7\\pwsh.exe"]);
+        assert_eq!(shells[0]["version"], "7.5.2");
+        assert_eq!(
+            super::parse_pwsh_version("7.6.0-preview.4").as_deref(),
+            Some("7.6.0-preview.4")
+        );
+        assert_eq!(super::parse_pwsh_version("not found"), None);
     }
 
     #[test]

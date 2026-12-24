@@ -3,9 +3,9 @@
 
 use super::*;
 
-pub(super) const HEAD_CHANGED: &str =
+pub(in crate::native_supervisor) const HEAD_CHANGED: &str =
     "The pull request head changed or is unavailable. Refresh and review it before merging.";
-pub(super) const REVIEW_HEAD_CHANGED: &str = "The pull request changed after these line comments were drafted. Refresh and check them before submitting.";
+pub(in crate::native_supervisor) const REVIEW_HEAD_CHANGED: &str = "The pull request changed after these line comments were drafted. Refresh and check them before submitting.";
 pub(super) const REVIEW_PARTIAL: &str = "The review was submitted, but its comment failed. Refresh before posting the comment separately.";
 pub(super) const REVIEW_DRAFT_EXISTS: &str = "You have an unfinished review on the source host. Submit or discard it there before submitting this one.";
 pub(super) const REVIEW_DRAFT_PARTIAL: &str = "Some line comments were posted, but the review did not finish. Refresh before submitting again.";

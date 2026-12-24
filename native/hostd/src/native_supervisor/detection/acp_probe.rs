@@ -384,7 +384,10 @@ pub fn probe_acp_capabilities(bin: &Path, opts: &AcpProbeOptions<'_>) -> Option<
             modes = m;
             approval_policies = pols;
         }
-    } else if let Some(um) = init_models.as_ref() {
+    } else if let Some(um) = init_models.as_ref()
+        // Signed out, what the agent announced is not what it can run.
+        && auth_state.as_deref() != Some("missing")
+    {
         let (mapped, meta_map) = map_acp_models(um, label_fn);
         models = mapped;
         model_metadata = meta_map;
@@ -1103,16 +1106,24 @@ pub fn map_acp_modes(modes_obj: &Value) -> (Vec<String>, Vec<Value>) {
             continue;
         };
         let norm_id = normalize_acp_mode_id(raw_id);
-        let raw_name = entry["name"].as_str().unwrap_or(norm_id);
+        let name = entry["name"].as_str().filter(|s| !s.trim().is_empty());
+        // The agent's own name for a mode labels it, known id or not.
+        let labelled = |id: &'static str, fallback: &str| {
+            let label = name.map_or_else(|| fallback.to_owned(), humanize_acp_mode_name);
+            ("agent", Some((id, label)))
+        };
         let (mode, policy): (&str, Option<(&str, String)>) = match norm_id {
-            "default" => ("agent", Some(("default", "Default".to_owned()))),
-            "autoEdit" => ("agent", Some(("auto_edit", "Auto Edit".to_owned()))),
-            "auto" => ("agent", Some(("auto", "Auto".to_owned()))),
-            "yolo" => ("agent", Some(("never", "Trusted".to_owned()))),
+            "default" => labelled("default", "Default"),
+            "autoEdit" => labelled("auto_edit", "Auto Edit"),
+            "auto" => labelled("auto", "Auto"),
+            "yolo" => labelled("never", "Trusted"),
             "plan" => ("plan", None),
             "agent" => ("agent", None),
-            "autopilot" => ("agent", Some(("autopilot", "Autopilot".to_owned()))),
-            _ => ("agent", Some((norm_id, humanize_acp_mode_name(raw_name)))),
+            "autopilot" => labelled("autopilot", "Autopilot"),
+            _ => (
+                "agent",
+                Some((norm_id, humanize_acp_mode_name(name.unwrap_or(norm_id)))),
+            ),
         };
         if seen_modes.insert(mode.to_owned()) {
             modes.push(mode.to_owned());
@@ -1281,6 +1292,38 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
     }
 
     #[test]
+    fn a_signed_out_agent_lists_no_models() {
+        const AGENT: &str = r#"
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  const send = (body) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...body }) + '\n');
+  if (method === 'initialize') {
+    const modelState = { availableModels: [{ modelId: 'm1', name: 'One' }] };
+    send({ result: { protocolVersion: 1, _meta: { modelState } } });
+  } else {
+    send({ error: { code: -32000, message: 'Authentication required' } });
+  }
+});
+"#;
+        let dir = tempfile::tempdir().expect("fixture");
+        let script = dir.path().join("agent.js");
+        std::fs::write(&script, AGENT).expect("agent script");
+        let script = script.to_string_lossy().into_owned();
+        let node = super::super::binary::resolve_binary("node").expect("node");
+        let probed = probe_acp_capabilities(
+            &node,
+            &AcpProbeOptions {
+                args: &[&script],
+                timeout: std::time::Duration::from_secs(20),
+                ..AcpProbeOptions::default()
+            },
+        )
+        .expect("probe");
+        assert_eq!(probed.auth_state.as_deref(), Some("missing"));
+        assert!(probed.models.is_empty(), "{:?}", probed.models);
+    }
+
+    #[test]
     fn duplicate_model_ids_keep_first_option_and_metadata() {
         let options = json!({"options": [
             {"value": "auto", "name": "Auto", "_meta": {"rate": 1}},
@@ -1345,6 +1388,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
             "availableModes": [
                 { "id": "default", "name": "Default" },
                 { "id": "yolo", "name": "YOLO" },
+                { "id": "auto" },
                 { "id": "plan", "name": "Plan" }
             ]
         });
@@ -1354,7 +1398,8 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
             policies,
             vec![
                 json!({ "id": "default", "label": "Default" }),
-                json!({ "id": "never", "label": "Trusted" }),
+                json!({ "id": "never", "label": "YOLO" }),
+                json!({ "id": "auto", "label": "Auto" }),
             ]
         );
     }

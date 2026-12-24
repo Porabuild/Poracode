@@ -11,6 +11,7 @@ pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
         effort: "",
     }),
     detached: true,
+    retries_any_failure: true,
     ..OneShotProvider::command(Some("swe-1-6-fast"), command)
 };
 

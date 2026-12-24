@@ -767,7 +767,7 @@ fn china(value: &str) -> Option<bool> {
 }
 
 /// Only an HTTPS address without credentials of its own may receive the key.
-fn quota_override(raw: &str) -> Option<String> {
+pub(super) fn quota_override(raw: &str) -> Option<String> {
     let url = url::Url::parse(&cleaned(raw)?).ok()?;
     (url.scheme() == "https" && url.username().is_empty() && url.password().is_none())
         .then(|| url.to_string())

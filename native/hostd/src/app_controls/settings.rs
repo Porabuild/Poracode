@@ -56,9 +56,18 @@ impl std::fmt::Display for SettingsAuthorityError {
                         "These settings are managed elsewhere and cannot be changed with this tool: privacy."
                     )
                 } else {
+                    let hint = match key.as_str() {
+                        "mcpServers" => {
+                            " Manage MCP servers with add_mcp_server, update_mcp_server, and remove_mcp_server."
+                        }
+                        "installedPlugins" => {
+                            " Manage plugins with configure_plugin and the catalog tools."
+                        }
+                        _ => "",
+                    };
                     write!(
                         f,
-                        "These settings are managed elsewhere and cannot be changed with this tool: {key}."
+                        "These settings are managed elsewhere and cannot be changed with this tool: {key}.{hint}"
                     )
                 }
             }

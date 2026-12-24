@@ -856,6 +856,66 @@ pub fn handle_upload(
     V3Response::json(200, json!({ "received": staged.received }))
 }
 
+/// A refusal from the host's Git work is definite: nothing moved. The bridge
+/// reports it as a 502, which clients read as "may have happened".
+fn git_refusal(response: V3Response) -> V3Response {
+    use crate::native_supervisor::git_workspace as git;
+    if response.status != 502 {
+        return response;
+    }
+    let Ok(body) = serde_json::from_slice::<Value>(&response.body) else {
+        return response;
+    };
+    let message = body["error"]["message"].as_str().unwrap_or_default();
+    // A bridge that failed to answer says nothing about what happened.
+    if body["error"]["code"] != "supervisor_bridge_error"
+        || message.starts_with("Supervisor request failed:")
+    {
+        return response;
+    }
+    let known = [
+        (
+            git::TRANSFER_HISTORY_MISSING,
+            "thread_transfer_history_missing",
+        ),
+        (
+            git::TRANSFER_TARGET_NOT_GIT,
+            "thread_transfer_target_not_git",
+        ),
+        (git::TRANSFER_NO_COMMITS, "thread_transfer_no_commits"),
+        (
+            git::TRANSFER_UNSUPPORTED_LOCATION,
+            "thread_transfer_unsupported_location",
+        ),
+        (
+            git::TRANSFER_BRANCH_INVALID,
+            "thread_transfer_branch_invalid",
+        ),
+    ]
+    .into_iter()
+    .find(|(text, _)| *text == message);
+    match known {
+        Some((_, code)) => V3Response::error(409, code, message),
+        None => V3Response::error(422, "thread_transfer_failed", message),
+    }
+}
+
+/// The importer's own codes, as the codes clients translate.
+fn import_refusal(code: &str, message: &str) -> V3Response {
+    match code {
+        "invalid-package" => V3Response::error(400, "thread_transfer_invalid_package", message),
+        "thread-exists" => {
+            V3Response::error(409, "thread_already_exists", "Thread already exists.")
+        }
+        "project-missing" => V3Response::error(
+            422,
+            "thread_transfer_failed",
+            "The selected project is unavailable.",
+        ),
+        _ => V3Response::error(422, "thread_transfer_failed", message),
+    }
+}
+
 fn cmd_describe(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -1229,7 +1289,7 @@ fn cmd_export(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
             },
             Err(response) => {
                 let _ = fs::remove_dir_all(&dir);
-                return response;
+                return git_refusal(response);
             }
         }
     };
@@ -1284,7 +1344,7 @@ fn cmd_export(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
             }
             Err(resp) => {
                 let _ = fs::remove_dir_all(&dir);
-                return resp;
+                return git_refusal(resp);
             }
         }
     }
@@ -1400,8 +1460,21 @@ fn cmd_export(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
     let written = match write_thread_transfer_package(&package_path, header, &part_inputs) {
         Ok(w) => w,
         Err(err) if err == PACKAGE_TOO_LARGE => {
+            let bytes = part_inputs
+                .iter()
+                .map(|part| match part.source {
+                    PackagePartSource::Bytes(data) => data.len() as u64,
+                    PackagePartSource::File(path) => {
+                        fs::metadata(path).map_or(0, |meta| meta.len())
+                    }
+                })
+                .fold(0, u64::saturating_add);
             let _ = fs::remove_dir_all(&dir);
-            return V3Response::error(413, "thread_transfer_too_large", PACKAGE_TOO_LARGE);
+            return V3Response::error(
+                413,
+                "thread_transfer_too_large",
+                &crate::native_supervisor::git_workspace::transfer_too_large(bytes),
+            );
         }
         Err(err) => {
             let _ = fs::remove_dir_all(&dir);
@@ -1727,7 +1800,9 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
             }
             let mut import_payload = Value::Object(import_payload);
             crate::http_v3::workspace::place_new_worktree(ctx, &mut import_payload);
-            let git_res = ctx.call_supervisor("threadTransferImportGit", import_payload)?;
+            let git_res = ctx
+                .call_supervisor("threadTransferImportGit", import_payload)
+                .map_err(git_refusal)?;
             imported_git = Some(git_res);
         }
 
@@ -1875,12 +1950,7 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
         );
         let _ = fs::remove_file(&thread_file);
         if let Err(err) = import_res {
-            let status = match err.code {
-                "invalid-package" => 400,
-                "thread-exists" | "project-missing" => 409,
-                _ => 422,
-            };
-            return Err(V3Response::error(status, err.code, &err.message));
+            return Err(import_refusal(err.code, &err.message));
         }
 
         let mut out = Map::new();

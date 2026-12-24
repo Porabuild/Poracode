@@ -1,4 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useLayoutEffect, useRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAppStore } from "@/renderer/state/appStore";
@@ -235,4 +235,58 @@ it("waits for initial hydration admission before paging a committed hidden row",
     await Promise.resolve();
   });
   expect(onStartReached).toHaveBeenCalledOnce();
+});
+
+it("asks once until the reader scrolls up again, or the boundary or thread changes", () => {
+  const onStartReached = vi.fn<() => Promise<boolean>>().mockResolvedValue(false);
+  let handleStartReached!: () => void;
+  function Reader({ threadId, oldest }: { threadId: string; oldest: string }) {
+    const ref = useRef<HTMLDivElement>(null);
+    const history = useUnderfilledHistory({
+      threadId,
+      oldestVisibleEntryId: oldest,
+      scrollElementRef: ref,
+      onStartReached,
+      onContentHeightChange: undefined,
+    });
+    useLayoutEffect(() => {
+      handleStartReached = history.handleStartReached;
+    });
+    return (
+      <div
+        data-testid="scroller"
+        ref={(element) => {
+          ref.current = element;
+          if (element)
+            Object.defineProperties(element, {
+              clientHeight: { configurable: true, value: 400 },
+              scrollHeight: { configurable: true, value: 4000 },
+            });
+        }}
+      />
+    );
+  }
+  const view = render(<Reader threadId="pending-history" oldest="item-1" />);
+  const scroller = view.getByTestId("scroller");
+  const scrollTo = (top: number) => {
+    scroller.scrollTop = top;
+    fireEvent.scroll(scroller);
+  };
+  handleStartReached();
+  handleStartReached();
+  scrollTo(200); // Moving away from the start is not a request.
+  handleStartReached();
+  expect(onStartReached).toHaveBeenCalledTimes(1);
+
+  scrollTo(100);
+  handleStartReached();
+  expect(onStartReached).toHaveBeenCalledTimes(2);
+
+  view.rerender(<Reader threadId="pending-history" oldest="item-0" />);
+  handleStartReached();
+  expect(onStartReached).toHaveBeenCalledTimes(3);
+
+  view.rerender(<Reader threadId="another-thread" oldest="item-0" />);
+  handleStartReached();
+  expect(onStartReached).toHaveBeenCalledTimes(4);
 });

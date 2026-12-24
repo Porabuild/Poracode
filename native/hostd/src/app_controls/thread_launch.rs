@@ -235,6 +235,14 @@ impl AppControlsMcpServer {
             custom.to_owned()
         };
 
+        // The waits above leave time for the user to remove or move the project.
+        let current = self.require_project(arg(project, "id")).map_err(refused)?;
+        if current["location"] != project["location"] {
+            return Err(refused(
+                "The project moved while the thread was being prepared. Try again.".to_owned(),
+            ));
+        }
+
         let id = uuid::Uuid::new_v4().to_string();
         let now = poracode_hostdb_writer::writer::now_iso();
         let mut thread = json!({

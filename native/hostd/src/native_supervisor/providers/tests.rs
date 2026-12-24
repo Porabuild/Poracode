@@ -3168,6 +3168,42 @@ fn sidecar_sessions_run_provider_session_actions() {
 }
 
 #[test]
+fn a_stopped_sidecar_session_is_force_completed_before_it_ends() {
+    let dir = TempDir::new().expect("tempdir");
+    let trace = dir.path().join("frames");
+    let (manager, session) = scripted_sidecar_session(
+        &dir,
+        "claude",
+        &format!(
+            r#"require("node:fs").appendFileSync({trace}, frame.type + " " + frame.actionId + "\n");
+  if (frame.type !== "invoke_session_action") return;
+  send({{ type: "rpc_result", rpcId: frame.rpcId, ok: true,
+    result: {{ warning: "may still be running" }} }});"#,
+            trace = json!(trace.to_string_lossy()),
+        ),
+        Arc::new(IgnoreEvents),
+    );
+    let (warned, warning) = mpsc::channel();
+    session
+        .close_stopped(Box::new(move |message| {
+            let _ = warned.send(message);
+        }))
+        .expect("close");
+    assert_eq!(
+        warning.recv_timeout(Duration::from_secs(10)),
+        Ok("may still be running".to_owned())
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let expected = "invoke_session_action host.force-stop\nend_session undefined\n";
+    while std::fs::read_to_string(&trace).unwrap_or_default() != expected {
+        assert!(Instant::now() < deadline, "the session was not ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    session.close().expect("closing again does nothing");
+    manager.clean_shutdown();
+}
+
+#[test]
 fn sidecar_sessions_report_their_slash_commands() {
     struct Sink(Mutex<Vec<Value>>, mpsc::Sender<()>);
     impl ProviderEventSink for Sink {

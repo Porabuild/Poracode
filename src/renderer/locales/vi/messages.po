@@ -8967,6 +8967,10 @@ msgstr "Kho lưu trữ GitHub"
 msgid "GitHub stars"
 msgstr "Sao GitHub"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "GitHub's rate limit was reached. Try again later."
+msgstr "Đã đạt giới hạn yêu cầu của GitHub. Hãy thử lại sau."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Gitignored files to copy from the main project into each new worktree. Gitignore-style patterns, one per line (e.g., <0>.env.*</0>)."
 msgstr "Các tệp được Gitignored để sao chép từ dự án chính vào từng cây làm việc mới. Các mẫu kiểu Gitignore, mỗi mẫu một dòng (ví dụ: <0>.env.*</0>)."
@@ -13250,6 +13254,10 @@ msgstr "không có"
 msgid "None"
 msgstr "Không có"
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "None of the signed-in GitHub accounts can access {repository}. Run \"gh auth login\" with an account that can, or check the remote."
+msgstr "Không tài khoản GitHub nào đã đăng nhập có thể truy cập {repository}. Chạy \"gh auth login\" bằng tài khoản có quyền truy cập hoặc kiểm tra remote."
+
 #: src/renderer/actions/experimentDecisionActions.ts
 #: src/renderer/views/ExperimentView/ExperimentView.tsx
 msgid "None of these agents can run the AI comparison."
@@ -15565,6 +15573,10 @@ msgstr "Mặc định cho pull request"
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Pull request details"
 msgstr "Chi tiết pull request"
+
+#: src/renderer/components/common/GithubPollingNotice.tsx
+msgid "Pull request lookup failed"
+msgstr "Không thể tra cứu pull request"
 
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
@@ -20464,6 +20476,10 @@ msgstr "Cuộc trò chuyện không còn khả dụng. Bạn vẫn có thể xem
 #: src/renderer/views/SchedulesView/parts/ScheduleRunDetails.tsx
 msgid "The conversation was already working."
 msgstr "Cuộc trò chuyện đang xử lý tác vụ khác."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The current GitHub account can't access {repository}, or it doesn't exist."
+msgstr "Tài khoản GitHub hiện tại không thể truy cập {repository} hoặc kho lưu trữ không tồn tại."
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 msgid "The custom theme limit has been reached. Delete a theme before adding another."

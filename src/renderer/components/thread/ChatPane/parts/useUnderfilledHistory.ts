@@ -51,6 +51,12 @@ export function useUnderfilledHistory({
   const [trigger] = useState(createUnderfilledHistoryTrigger);
   const scheduleMeasurementRef = useRef(() => {});
   const pendingStartReachedRef = useRef<string | null>(null);
+  // LegendList announces the start again whenever rows are added, even at the
+  // tail. Ask once per boundary until the reader scrolls up again, so a failed
+  // page is not requested for every row of a live turn.
+  const requestedStartRef = useRef<{ threadId: string; oldestEntryId: string | undefined } | null>(
+    null,
+  );
   const resetUnderfilledHistory = trigger.reset;
   useLayoutEffect(() => resetUnderfilledHistory, [resetUnderfilledHistory]);
   useLayoutEffect(
@@ -109,8 +115,17 @@ export function useUnderfilledHistory({
     scheduleMeasurement();
     const observer = new ResizeObserver(scheduleMeasurement);
     observer.observe(scroller);
+    let lastScrollTop = scroller.scrollTop;
+    const allowRequestOnScrollUp = () => {
+      if (scroller.scrollTop < lastScrollTop) requestedStartRef.current = null;
+      lastScrollTop = scroller.scrollTop;
+    };
+    // Capture runs before LegendList's own listener, which asks for the page.
+    const scrollListener = { capture: true, passive: true };
+    scroller.addEventListener("scroll", allowRequestOnScrollUp, scrollListener);
     return () => {
       observer.disconnect();
+      scroller.removeEventListener("scroll", allowRequestOnScrollUp, scrollListener);
       if (frame !== null) cancelAnimationFrame(frame);
       scheduleMeasurementRef.current = () => {};
     };
@@ -225,7 +240,12 @@ export function useUnderfilledHistory({
           onStartReached,
           ...(oldestVisibleGroup ? { oldestGroup: oldestVisibleGroup } : {}),
         });
-      } else void onStartReached?.();
+      } else if (onStartReached) {
+        const requested = requestedStartRef.current;
+        if (requested?.threadId === threadId && requested.oldestEntryId === oldestEntryId) return;
+        requestedStartRef.current = { threadId, oldestEntryId };
+        void onStartReached();
+      }
     }
   }
   return {

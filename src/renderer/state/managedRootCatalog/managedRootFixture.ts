@@ -775,12 +775,15 @@ export function hostManualThreadOrder(): string[] {
   ).map((row) => row.id);
 }
 
+/** The host creates Home at startup; like `rootProjects`, this leaves it out. */
 export function hostManualProjectOrder(): string[] {
   return (
     getSqlite().prepare("SELECT id FROM projects ORDER BY sort_order ASC, id ASC").all() as Array<{
       readonly id: string;
     }>
-  ).map((row) => row.id);
+  )
+    .map((row) => row.id)
+    .filter((id) => id !== HOME_PROJECT_ID);
 }
 
 export function threadRow(threadId: string) {

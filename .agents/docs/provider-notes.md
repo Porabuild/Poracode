@@ -37,9 +37,11 @@ conversations survive the retirement untouched because Chat launches
 `agy acp --app-data-dir antigravity-acp`, intentionally keeping the shared
 conversation/brain root instead of polluting interactive CLI history; registry
 1.5.2 and built-in 1.5.x read each other's sessions in both directions. Usage
-quota comes only from `agy -p /usage` (the built-in server has no `/usage`
-slash command), and native Windows silently reuses the CLI auth token so
-Windows reads quota via `agy -p /usage` alongside macOS and Linux.
+quota comes only from the CLI (the built-in server has no `/usage` slash
+command): Windows and Linux run `agy -p /usage`, reusing the CLI auth token
+silently, and macOS runs `agy usage --json` when `agy --help` lists it.
+A refresh the user asks for also reads a running WSL distribution when Windows
+itself has no answer.
 
 Antigravity's background-task text and held-prompt handling are the worked
 example in [Provider Isolation](agent-adapters.md#worked-example). The harness

@@ -183,8 +183,17 @@ impl ThreadSessionInner {
             }));
             self.requeue_follow_up(thread_id, slot.into_queued());
         }
+        let inner = Arc::clone(self);
+        let thread = thread_id.to_owned();
+        // Reaches the thread although its session is already gone.
+        let unconfirmed = Box::new(move |message: String| {
+            inner.emit_runtime_event(
+                &thread,
+                json!({"type": "error", "threadId": thread, "message": message}),
+            );
+        });
         if let Some(handle) = handle
-            && let Err(error) = handle.close()
+            && let Err(error) = handle.close_stopped(unconfirmed)
         {
             eprintln!("could not close the stopped agent: {error}");
         }

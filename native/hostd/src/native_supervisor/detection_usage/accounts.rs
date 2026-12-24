@@ -238,7 +238,7 @@ impl DetectionUsageService {
                     spec.label
                 ));
             }
-            let instance = self.configured_instance(agent_kind)?;
+            let instance = self.configured_instance(agent_kind, target)?;
             let context = ProfileContext {
                 data_root: &self.base_dir,
                 instance: &instance,
@@ -272,13 +272,7 @@ impl DetectionUsageService {
         agent_kind: &str,
         target: &AgentTarget,
     ) -> Result<AgentCli, String> {
-        let instance = self.configured_instance(agent_kind)?;
-        if matches!(target, AgentTarget::Wsl(_)) {
-            return Err(format!(
-                "Signing in to {} inside WSL is not supported yet. Run its login command in the distro.",
-                instance.label
-            ));
-        }
+        let instance = self.configured_instance(agent_kind, target)?;
         let binary = instance
             .binary
             .clone()
@@ -293,12 +287,21 @@ impl DetectionUsageService {
         })
     }
 
-    fn configured_instance(&self, agent_kind: &str) -> Result<ConfiguredAgentInstance, String> {
+    /// The instance as `target` runs it: a distro has its own command.
+    fn configured_instance(
+        &self,
+        agent_kind: &str,
+        target: &AgentTarget,
+    ) -> Result<ConfiguredAgentInstance, String> {
+        let distro = match target {
+            AgentTarget::Native => None,
+            AgentTarget::Wsl(distro) => Some(distro.as_str()),
+        };
         let (settings, _) = crate::settings_authority::read_compat_shared_object(
             self.settings.as_deref(),
             Some(&self.db),
         )?;
-        configured_agent_instances(&self.base_dir, &settings)
+        configured_agent_instances_in(&self.base_dir, &settings, distro)
             .into_iter()
             .find(|instance| instance.kind == agent_kind)
             .ok_or_else(|| format!("Unknown agent: {agent_kind}"))

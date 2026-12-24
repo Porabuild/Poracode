@@ -379,7 +379,9 @@ describe.skipIf(!tryResolveHostdBinary())("host administration replies (real hos
       await checked({ action: "plugins-list" });
       await checked({ action: "plugins-refresh" });
       const added = await cli(["catalogs", "add", "--path", catalog, "--yes"]);
-      const catalogId = added.catalogs[0]!.id;
+      const mine = (catalogs: typeof added.catalogs) =>
+        catalogs.filter((candidate) => candidate.name === "contract-catalog");
+      const catalogId = mine(added.catalogs)[0]!.id;
       await cli(["catalogs", "list"]);
       await cli(["catalogs", "inspect", catalogId]);
       await cli(["catalogs", "refresh", catalogId]);
@@ -393,7 +395,7 @@ describe.skipIf(!tryResolveHostdBinary())("host administration replies (real hos
       await cli(["update", ...target, ...reviewed]);
       await cli(["remove", "contract-plugin", "--yes"]);
       const removed = await cli(["catalogs", "remove", catalogId, "--yes"]);
-      expect(removed.catalogs).toEqual([]);
+      expect(mine(removed.catalogs)).toEqual([]);
     },
     TEST_TIMEOUT_MS,
   );

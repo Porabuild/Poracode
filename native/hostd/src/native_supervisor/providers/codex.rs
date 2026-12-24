@@ -324,7 +324,9 @@ pub(super) fn codex_item_payload(kind: &str, source: &Value, completed: bool) ->
     };
     match kind {
         "assistant_message" => codex_message_payload(source, completed),
-        "dynamic_tool_call" | "image_view" => codex_tool_payload(source, status, completed),
+        "dynamic_tool_call" | "image_view" | "tool_call" => {
+            codex_tool_payload(source, status, completed)
+        }
         "mcp_tool_call" => {
             let server = source["server"]
                 .as_str()
@@ -613,6 +615,7 @@ fn codex_item_kind(item: &Value) -> Option<&'static str> {
         "webSearch" => "web_search",
         "reasoning" => "reasoning",
         "dynamicToolCall" => "dynamic_tool_call",
+        "functionCallOutput" => "tool_call",
         "imageView" | "imageGeneration" => "image_view",
         _ => return None,
     })

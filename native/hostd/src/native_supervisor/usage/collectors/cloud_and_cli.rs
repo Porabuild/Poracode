@@ -9,8 +9,12 @@ use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::binary_exec::{command_for_binary, run_command_with_timeout};
 use crate::native_supervisor::detection::binary::{extract_semver_like, parse_semver_triplet};
+use crate::native_supervisor::detection::providers::antigravity::{
+    LOGIN_STATUS_MIN_VERSION, parse_antigravity_model_variants_output,
+};
 
 use super::super::ring_layouts::rings_from_candidate_lists;
+use super::grok_sdk;
 use super::grok_token;
 use super::grok_web;
 use super::kimi_token;
@@ -198,8 +202,13 @@ pub fn parse_grok_usage(billing: &Value, settings: Option<&Value>, now_ms: u64) 
     Value::Object(snap)
 }
 
+/// An SDK API key reads the quota first, as its sessions use it.
 pub fn collect_grok(ctx: &CollectorContext) -> Value {
-    collect_grok_from(ctx, &GROK_ENDPOINTS)
+    let cli = || collect_grok_from(ctx, &GROK_ENDPOINTS);
+    match grok_sdk::api_key(ctx) {
+        Some(key) => grok_sdk::collect(ctx, &key, &grok_sdk::ENDPOINTS, cli),
+        None => cli(),
+    }
 }
 
 /// The CLI login first: it alone names the plan and the credit amounts, and can
@@ -939,9 +948,25 @@ pub fn parse_zai_usage(data: &Value, now_ms: u64) -> Value {
     Value::Object(snap)
 }
 
+/// The quota endpoint of another region's host, such as BigModel CN.
+fn zai_host_endpoint(raw: &str) -> Option<String> {
+    let raw = raw.trim().trim_matches(['"', '\'']).trim();
+    let raw = if raw.contains("://") {
+        raw.to_owned()
+    } else {
+        format!("https://{raw}")
+    };
+    let mut url = url::Url::parse(&super::qwen::quota_override(&raw)?).ok()?;
+    if url.path() == "/" {
+        url.set_path("/api/monitor/usage/quota/limit");
+    }
+    Some(url.to_string())
+}
+
 pub fn collect_zai(ctx: &CollectorContext) -> Value {
     let endpoint = ctx
         .env_var("Z_AI_QUOTA_URL")
+        .or_else(|| zai_host_endpoint(&ctx.env_var("Z_AI_API_HOST")?))
         .unwrap_or_else(|| ZAI_GLOBAL_ENDPOINT.to_owned());
     let Some(api_key) = resolve_zai_key(ctx, &endpoint) else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
@@ -1133,21 +1158,58 @@ pub fn parse_qoder_usage(payload: &Value, now_ms: u64) -> Value {
     Value::Object(snap)
 }
 
+/// Where a token taken from the environment is read, when the environment also
+/// names another host. The browser session stays on qoder.com.
+fn qoder_token_endpoint(ctx: &CollectorContext) -> Option<String> {
+    let raw = ctx
+        .env_var("QODER_ENDPOINT")
+        .or_else(|| ctx.env_var("QODER_BASE_URL"))?;
+    let raw = raw.trim_matches(['"', '\'']);
+    let raw = if raw.contains("://") {
+        raw.to_owned()
+    } else {
+        format!("https://{raw}")
+    };
+    let mut url = url::Url::parse(&super::qwen::quota_override(&raw)?).ok()?;
+    let path = url.path().trim_end_matches('/').to_owned();
+    let rest = if path.ends_with("/usages/big_model_credits") {
+        ""
+    } else if path.ends_with("/api/v2/me") {
+        "/usages/big_model_credits"
+    } else if path.ends_with("/api/v2") {
+        "/me/usages/big_model_credits"
+    } else {
+        "/api/v2/me/usages/big_model_credits"
+    };
+    url.set_path(&format!("{path}{rest}"));
+    Some(url.to_string())
+}
+
 pub fn collect_qoder(ctx: &CollectorContext) -> Value {
     let cookie = ctx.secret("cookie");
-    let bearer = ctx
-        .secret("apiKey")
-        .or_else(|| ctx.env_var("QODER_PERSONAL_ACCESS_TOKEN"))
+    let saved = ctx.secret("apiKey");
+    let inherited = ctx
+        .env_var("QODER_PERSONAL_ACCESS_TOKEN")
         .or_else(|| ctx.env_var("QODER_API_KEY"));
+    let token_endpoint = (saved.is_none() && inherited.is_some())
+        .then(|| qoder_token_endpoint(ctx))
+        .flatten()
+        .unwrap_or_else(|| QODER_USAGES_ENDPOINT.to_owned());
+    let bearer = saved.or(inherited);
     if cookie.is_none() && bearer.is_none() {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     }
 
     let try_req = |header_name: &str, header_val: &str| -> Result<HttpReply, String> {
+        let endpoint = if header_name == "Cookie" {
+            QODER_USAGES_ENDPOINT
+        } else {
+            &token_endpoint
+        };
         http_request(
             &ctx.http,
             "GET",
-            QODER_USAGES_ENDPOINT,
+            endpoint,
             &[(header_name, header_val), ("Accept", "application/json")],
             None,
         )
@@ -2067,11 +2129,37 @@ pub fn collect_antigravity(ctx: &CollectorContext) -> Value {
 }
 
 pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
-    if ctx.isolated_home
-        || ctx.provider_id != "antigravity"
-        || !ctx
-            .home_dir()
-            .is_some_and(|home| home.join(".gemini/antigravity-cli").is_dir())
+    if ctx.isolated_home || ctx.provider_id != "antigravity" {
+        return collect_antigravity(ctx);
+    }
+    let native = refresh_native_antigravity(ctx);
+    if native["status"] == "ok" {
+        return native;
+    }
+    // Signed in only inside a distribution: its own CLI reports the quota.
+    antigravity_distro_report(ctx).unwrap_or(native)
+}
+
+fn antigravity_distro_report(ctx: &CollectorContext) -> Option<Value> {
+    // The script arrives on stdin, so the CLI must not read it.
+    const RUN: &str =
+        "cd /tmp && AGY_CLI_DISABLE_AUTO_UPDATE=true BROWSER=/bin/true timeout 30 agy";
+    let version = format!(
+        r#"[ -d "$HOME/.gemini/antigravity-cli" ] && {RUN} --version </dev/null 2>/dev/null"#
+    );
+    let usage = format!("{RUN} -p /usage --output-format json </dev/null 2>/dev/null");
+    ctx.wsl()?.shells().find_map(|run| {
+        reports_antigravity_usage(&run(&version)?)
+            .then(|| run(&usage))
+            .flatten()
+            .and_then(|printed| parse_antigravity_print(&printed, ctx.now_ms))
+    })
+}
+
+fn refresh_native_antigravity(ctx: &CollectorContext) -> Value {
+    if !ctx
+        .home_dir()
+        .is_some_and(|home| home.join(".gemini/antigravity-cli").is_dir())
     {
         return collect_antigravity(ctx);
     }
@@ -2088,7 +2176,13 @@ pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
     if !cfg!(target_os = "macos") {
-        return antigravity_print_report(&bin, ctx.now_ms).unwrap_or_else(unavailable);
+        return match antigravity_print_report(&bin, ctx.now_ms) {
+            PrintReport::Quota(snapshot) => snapshot,
+            PrintReport::SignedOut => {
+                simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None)
+            }
+            PrintReport::Unavailable => unavailable(),
+        };
     }
     // Old versions may interpret unknown subcommands as user prompts.
     let help = command_for_binary(&bin, &["--help".to_owned()]);
@@ -2147,25 +2241,66 @@ fn quiet_antigravity_probe(cmd: &mut std::process::Command, dir: &std::path::Pat
     Some(())
 }
 
-/// `agy -p /usage`, the report Windows and Linux have. An older CLI sends the
-/// words to the model, so its version is checked first.
-fn antigravity_print_report(bin: &std::path::Path, now_ms: u64) -> Option<Value> {
-    let dir = tempfile::tempdir().ok()?;
-    let read = |args: &[&str], seconds: u64| {
+#[derive(Debug, PartialEq)]
+enum PrintReport {
+    Quota(Value),
+    SignedOut,
+    Unavailable,
+}
+
+/// `agy -p /usage`, the report Windows and Linux have. Its version is checked
+/// first, then the sign-in: a signed-out CLI answers a prompt by opening its
+/// sign-in page, and on Windows nothing in the environment stops that.
+fn antigravity_print_report(bin: &std::path::Path, now_ms: u64) -> PrintReport {
+    let Ok(dir) = tempfile::tempdir() else {
+        return PrintReport::Unavailable;
+    };
+    let run = |args: &[&str], seconds: u64| {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         let mut cmd = command_for_binary(bin, &args);
         quiet_antigravity_probe(&mut cmd, dir.path())?;
-        let out = run_command_with_timeout(cmd, Duration::from_secs(seconds)).ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        run_command_with_timeout(cmd, Duration::from_secs(seconds)).ok()
     };
-    let version = extract_semver_like(&read(&["--version"], 5)?)?;
-    if parse_semver_triplet(&version)? < (1, 1, 11) {
-        return None;
+    let read = |args: &[&str], seconds: u64| {
+        run(args, seconds)
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let Some(version) = read(&["--version"], 5).filter(|v| reports_antigravity_usage(v)) else {
+        return PrintReport::Unavailable;
+    };
+    if antigravity_reports_login(&version) {
+        match run(&["login", "--status"], 10).and_then(|out| out.status.code()) {
+            Some(0) => {}
+            Some(1) => return PrintReport::SignedOut,
+            _ => return PrintReport::Unavailable,
+        }
+    } else if read(&["models"], 15).is_none_or(|printed| {
+        // A signed-out CLI lists no models.
+        parse_antigravity_model_variants_output(&printed, &[]).is_empty()
+    }) {
+        return PrintReport::Unavailable;
     }
-    let body: Value =
-        serde_json::from_str(&read(&["-p", "/usage", "--output-format", "json"], 30)?).ok()?;
+    read(&["-p", "/usage", "--output-format", "json"], 30)
+        .and_then(|printed| parse_antigravity_print(&printed, now_ms))
+        .map_or(PrintReport::Unavailable, PrintReport::Quota)
+}
+
+fn antigravity_reports_login(version: &str) -> bool {
+    extract_semver_like(version)
+        .and_then(|version| parse_semver_triplet(&version))
+        .is_some_and(|version| version >= LOGIN_STATUS_MIN_VERSION)
+}
+
+/// An older CLI sends `/usage` to the model as a prompt.
+fn reports_antigravity_usage(version: &str) -> bool {
+    extract_semver_like(version)
+        .and_then(|version| parse_semver_triplet(&version))
+        .is_some_and(|version| version >= (1, 1, 11))
+}
+
+fn parse_antigravity_print(printed: &str, now_ms: u64) -> Option<Value> {
+    let body: Value = serde_json::from_str(printed.trim()).ok()?;
     let answered = body["status"] == "SUCCESS"
         && body["command"]["name"] == "usage"
         && body["error"].as_str().is_none_or(str::is_empty);
@@ -3139,14 +3274,14 @@ mod antigravity_cli_tests {
         let (name, body) = (
             "agy.cmd",
             format!(
-                "@echo off\r\necho %*>>\"%~dp0asked\"\r\nif \"%~1\"==\"--version\" (echo {version}) else (type \"%~dp0report.json\")\r\n"
+                "@echo off\r\necho %*>>\"%~dp0asked\"\r\nif \"%~1\"==\"--version\" (echo {version}) else if \"%~1\"==\"login\" (if exist \"%~dp0signed-out\" exit /b 1) else (type \"%~dp0report.json\")\r\n"
             ),
         );
         #[cfg(not(windows))]
         let (name, body) = (
             "agy",
             format!(
-                "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$*\" >> \"$here/asked\"\nif [ \"$1\" = --version ]; then echo {version}; else cat \"$here/report.json\"; fi\n"
+                "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$*\" >> \"$here/asked\"\nif [ \"$1\" = --version ]; then echo {version}; elif [ \"$1\" = login ]; then test ! -e \"$here/signed-out\"; else cat \"$here/report.json\"; fi\n"
             ),
         );
         let path = dir.join(name);
@@ -3157,6 +3292,25 @@ mod antigravity_cli_tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("mode");
         }
         path
+    }
+
+    /// Asking a signed-out CLI for its quota opens a sign-in page.
+    #[test]
+    fn a_signed_out_cli_is_not_asked_for_its_quota() {
+        let dir = tempfile::tempdir().expect("fixture");
+        fs::write(dir.path().join("signed-out"), "").expect("state");
+        fs::write(dir.path().join("report.json"), "").expect("report");
+        for (version, expected) in [
+            ("99.0.0", PrintReport::SignedOut),
+            ("1.1.11", PrintReport::Unavailable),
+        ] {
+            assert_eq!(
+                antigravity_print_report(&cli(dir.path(), version), 7),
+                expected
+            );
+        }
+        let asked = fs::read_to_string(dir.path().join("asked")).expect("calls");
+        assert!(!asked.contains("/usage"), "{asked}");
     }
 
     #[test]
@@ -3172,11 +3326,15 @@ mod antigravity_cli_tests {
         let asked = || fs::read_to_string(dir.path().join("asked")).expect("calls");
 
         let old = cli(dir.path(), "1.1.10");
-        assert_eq!(antigravity_print_report(&old, 7), None);
+        assert_eq!(antigravity_print_report(&old, 7), PrintReport::Unavailable);
         assert!(!asked().contains("/usage"), "{}", asked());
 
-        let new = cli(dir.path(), "1.5.32");
-        let snapshot = antigravity_print_report(&new, 7).expect("quota");
+        let new = cli(dir.path(), "1.6.2");
+        let snapshot = match antigravity_print_report(&new, 7) {
+            PrintReport::Quota(snapshot) => Some(snapshot),
+            _ => None,
+        }
+        .expect("quota");
         assert_eq!(snapshot["status"], "ok");
         assert_eq!(
             snapshot["windows"],
@@ -3190,7 +3348,7 @@ mod antigravity_cli_tests {
 
         let answer = json!({"status":"SUCCESS", "response":"I can help with usage."});
         fs::write(dir.path().join("report.json"), answer.to_string()).expect("report");
-        assert_eq!(antigravity_print_report(&new, 7), None);
+        assert_eq!(antigravity_print_report(&new, 7), PrintReport::Unavailable);
     }
 }
 
@@ -3236,5 +3394,56 @@ mod muse_cli_tests {
         assert_eq!(failed["status"], "error");
         assert!(!failed.to_string().contains("someone"), "{failed}");
         assert_eq!(read("1.5.0", "not logged in")["status"], "auth-missing");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod region_override_tests {
+    use super::super::test_server::context;
+    use super::*;
+
+    #[test]
+    fn a_zai_api_host_names_the_region_over_https_only() {
+        let endpoint = |raw| zai_host_endpoint(raw);
+        assert_eq!(
+            endpoint("open.bigmodel.cn").as_deref(),
+            Some("https://open.bigmodel.cn/api/monitor/usage/quota/limit")
+        );
+        assert_eq!(
+            endpoint("'https://open.bigmodel.cn/quota'").as_deref(),
+            Some("https://open.bigmodel.cn/quota")
+        );
+        assert_eq!(endpoint("http://open.bigmodel.cn"), None);
+        assert_eq!(endpoint("https://user:pw@open.bigmodel.cn"), None);
+    }
+
+    #[test]
+    fn a_qoder_host_override_is_completed_to_the_usage_path() {
+        let home = tempfile::tempdir().expect("home");
+        let mut ctx = context("qoder", home.path());
+        assert_eq!(qoder_token_endpoint(&ctx), None);
+        for (raw, expected) in [
+            ("qoder.example.test", "/api/v2/me/usages/big_model_credits"),
+            (
+                "https://qoder.example.test/api/v2/",
+                "/api/v2/me/usages/big_model_credits",
+            ),
+            (
+                "https://qoder.example.test/x/api/v2/me",
+                "/x/api/v2/me/usages/big_model_credits",
+            ),
+        ] {
+            ctx.env_overrides
+                .insert("QODER_BASE_URL".into(), raw.into());
+            assert_eq!(
+                qoder_token_endpoint(&ctx),
+                Some(format!("https://qoder.example.test{expected}")),
+                "{raw}"
+            );
+        }
+        ctx.env_overrides
+            .insert("QODER_ENDPOINT".into(), "http://plain.test".into());
+        assert_eq!(qoder_token_endpoint(&ctx), None);
     }
 }

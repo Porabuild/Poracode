@@ -127,7 +127,12 @@ pub(crate) fn report(
         value["output"] = json!(output);
     } else {
         let cap = budget.min(if running { RUNNING_TAIL } else { SETTLED_TAIL });
-        let wanted = total.saturating_sub(options.after);
+        // A read from the start shows the output as it reads now; a later one
+        // continues from what the caller has already counted.
+        let wanted = match options.after {
+            0 => record.map_or(total, RunRecord::shown),
+            after => total.saturating_sub(after),
+        };
         let (shown, units) = tail(retained, cap.min(wanted));
         value["output"] = json!(if units < wanted {
             omitted(wanted - units, shown)
