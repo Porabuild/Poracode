@@ -87,6 +87,7 @@ msgstr "{0, plural, one {# Datei ohne Inhalt aufgeführt} other {# Dateien ohne 
 #. placeholder {0}: changed.length
 #. placeholder {0}: details.changedFiles
 #. placeholder {0}: entry.files
+#: src/renderer/components/thread/ChatPane/parts/items/ChatPullRequestCard.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx

@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { ChatExternalLink } from "./ChatExternalLink";
 
 const { resolveLinkMetadata } = vi.hoisted(() => ({
@@ -72,7 +73,7 @@ describe("ChatExternalLink", () => {
       </ChatExternalLink>,
     );
 
-    expect(await screen.findByRole("link", { name: "#42 · Add link chips" })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: "#42 Add link chips" })).toHaveAttribute(
       "href",
       href,
     );

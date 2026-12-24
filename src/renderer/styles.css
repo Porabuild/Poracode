@@ -6938,6 +6938,13 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   background: var(--prompt-chip-hover);
 }
 
+/* A pull request title can be a full sentence; keep the badge to part of a line.
+   The cap is a plain length on the label: the inline-block tooltip wrapper ignores
+   percentages when it sizes itself, which would leave a gap after the badge. */
+.poracode-inline-path-chip--pull-request .poracode-inline-path-chip__name {
+  max-width: 28em;
+}
+
 .poracode-inline-path-chip--inert {
   cursor: default;
   opacity: 0.7;

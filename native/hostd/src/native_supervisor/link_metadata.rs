@@ -101,6 +101,12 @@ fn resolve(url: &str, servers: impl FnOnce() -> Vec<UserMcpServer>) -> LinkMetad
     }
     if let Ok(html) = crate::managed_supervisor::link_preview::fetch_blocking(url) {
         let (title, description) = parse_link_metadata(&html);
+        let description = if is_github_pull_request(&parsed) {
+            // GitHub escapes this one twice, so a single decode still leaves `&quot;`.
+            description.and_then(|text| clean_metadata_text(&text, 600))
+        } else {
+            description
+        };
         let page = LinkMetadata { title, description };
         if page.is_useful() {
             return page;
@@ -298,6 +304,13 @@ fn parse_link_metadata(html: &str) -> (Option<String>, Option<String>) {
         raw_title.and_then(|s| clean_metadata_text(s, 240)),
         raw_desc.and_then(|s| clean_metadata_text(s, 600)),
     )
+}
+
+fn is_github_pull_request(url: &Url) -> bool {
+    url.host_str() == Some("github.com")
+        && url
+            .path_segments()
+            .is_some_and(|mut segments| segments.nth(2) == Some("pull"))
 }
 
 fn extract_title_tag(html: &str) -> Option<&str> {
