@@ -1136,6 +1136,11 @@ describe("SingleAgentSettings", () => {
       expect(screen.getAllByRole("button", { name: /^(?:re-)?log(?:in|out)$/iu })).toEqual([
         action,
       ]);
+      // A working API key makes the CLI login optional, so it is not a warning.
+      expect(screen.queryByText("Login required")).not.toBeInTheDocument();
+      expect(within(cliRow).queryAllByText("Not signed in")).toHaveLength(
+        cliAuth === "missing" ? 1 : 0,
+      );
       expect(screen.queryByText("Credentials are configured.")).not.toBeInTheDocument();
       expect(screen.getAllByLabelText("Grok Build SDK API key")).toHaveLength(1);
       expect(cliRow).not.toHaveTextContent(sdkAccount);

@@ -34,11 +34,12 @@ impl ForgeService {
         }
 
         // The description goes through stdin: command lines are short and visible.
+        let head = self.gh_head_ref(&repo, branch);
         let mut args = vec![
             "pr",
             "create",
             "--head",
-            branch,
+            &head,
             "--base",
             base_branch,
             "--title",
@@ -84,7 +85,7 @@ impl ForgeService {
     }
 
     pub(super) fn get_pr_for_branch(&self, params: &Value) -> Result<Value, String> {
-        let Some(repo) = self.resolve_repo(params)? else {
+        let Some(repo) = self.resolve_repo_to_read(params)? else {
             return Ok(Value::Null);
         };
         let branch = params["branch"]
@@ -118,8 +119,11 @@ impl ForgeService {
     }
 
     pub(super) fn list_prs(&self, params: &Value) -> Result<Value, String> {
-        let Some(repo) = self.resolve_repo(params)? else {
-            return Ok(json!({ "prs": {} }));
+        let repo = match self.resolve_repo_to_read(params) {
+            Ok(Some(repo)) => repo,
+            // A background read: without a usable `gh` there is nothing to show.
+            Err(error) if !is_gh_unavailable(&error) => return Err(error),
+            _ => return Ok(json!({ "prs": {} })),
         };
         let summaries = match self.fetch_pr_summaries(&repo, "all", None) {
             Ok(summaries) => summaries,
@@ -146,7 +150,7 @@ impl ForgeService {
     }
 
     pub(super) fn list_pull_requests(&self, params: &Value, state: &str) -> Result<Value, String> {
-        let Some(repo) = self.resolve_repo(params)? else {
+        let Some(repo) = self.resolve_repo_to_read(params)? else {
             return Ok(json!({ "pullRequests": [] }));
         };
         let pull_requests = self.fetch_pr_summaries(&repo, state, None)?;
@@ -207,7 +211,7 @@ impl ForgeService {
     }
 
     fn read_poll(&self, params: &Value) -> Result<Value, String> {
-        let Some(repo) = self.resolve_repo(params)? else {
+        let Some(repo) = self.resolve_repo_to_read(params)? else {
             return Ok(json!({ "status": "ready", "prs": {}, "pullRequests": [] }));
         };
         let state = params["state"].as_str().unwrap_or("all");
@@ -588,7 +592,7 @@ impl ForgeService {
         let body = params["body"]
             .as_str()
             .filter(|b| !b.trim().is_empty())
-            .ok_or_else(|| "Comment body is required".to_owned())?;
+            .ok_or_else(|| "A review or comment body is required.".to_owned())?;
         if repo.forge != ForgeKind::GitHub {
             return self.api_post_pr_comment(&repo, pr_number, body);
         }
@@ -634,7 +638,7 @@ impl ForgeService {
             .ok_or_else(|| "decision is required".to_owned())?;
         let body = params["body"].as_str().unwrap_or("");
         if decision != "approve" && body.trim().is_empty() {
-            return Err("Review body is required for comment or request-changes".to_owned());
+            return Err("A review or comment body is required.".to_owned());
         }
         if repo.forge != ForgeKind::GitHub {
             capability_lists(&repo, "reviewDecisions", decision)?;
@@ -724,7 +728,7 @@ impl ForgeService {
         let body = params["body"]
             .as_str()
             .filter(|b| !b.trim().is_empty())
-            .ok_or_else(|| "body is required".to_owned())?;
+            .ok_or_else(|| "A review or comment body is required.".to_owned())?;
         if repo.forge == ForgeKind::Bitbucket {
             let pr_number = params["prNumber"]
                 .as_u64()

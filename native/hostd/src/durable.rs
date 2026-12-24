@@ -30,6 +30,7 @@ use crate::auth::{AuthStore, OPERATOR_SCOPES, PairingOptions};
 use crate::db::EmbeddedDb;
 use crate::events::EventBus;
 use crate::host_admin::{HostAdminConfig, HostAdminService};
+use crate::native_supervisor::git_workspace::redact_git_error;
 use crate::ownership::CustodyGuard;
 use crate::settings_authority::SettingsAuthority;
 use crate::shutdown::ShutdownSignal;

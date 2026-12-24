@@ -128,20 +128,20 @@ impl ThreadSessionInner {
             .zip(segments)
             .and_then(|(plugins, segments)| {
                 let (agent_kind, location, ..) = self.skill_thread(thread_id)?;
-                plugins.inline_skills(&agent_kind, &location, segments)
+                let inline = plugins.inline_skills(&agent_kind, &location, segments)?;
+                let mut sent = segments.clone();
+                plugins.request_inlined_skills(&agent_kind, &location, &mut sent);
+                Some((inline, sent))
             });
-        let Some(inline) = inline else {
+        let Some((inline, mut segments)) = inline else {
             return (prompt.to_owned(), segments.cloned());
         };
         let suffix = format!("\n\n{inline}");
         // Some providers rebuild the text from the segments.
-        let segments = segments.cloned().map(|mut segments| {
-            if let Some(list) = segments.as_array_mut() {
-                list.push(json!({ "kind": "text", "content": suffix }));
-            }
-            segments
-        });
-        (format!("{prompt}{suffix}"), segments)
+        if let Some(list) = segments.as_array_mut() {
+            list.push(json!({ "kind": "text", "content": suffix }));
+        }
+        (format!("{prompt}{suffix}"), Some(segments))
     }
 }
 

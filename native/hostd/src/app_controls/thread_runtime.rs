@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::host::{arg, object, refuse_self, text};
 use super::thread_launch::launch_segments;
 use super::*;
+use crate::native_supervisor::request_forms::describe_request;
 
 /// `MAX_GOAL_OBJECTIVE_LENGTH` and the checkpoint key limit of `thread.ts`.
 const GOAL_MAX_CHARS: u64 = 4_000;
@@ -14,6 +15,16 @@ const PROMPT_MAX: u64 = 50_000;
 const ROLLBACK_MAX_TURNS: u64 = 20;
 const HISTORY_MAX_BYTES: u64 = 64 * 1024;
 const HISTORY_MAX_DECODE_BYTES: u64 = 128 * 1024;
+/// Request types a stored prompt can carry; anything else reads as a tool call.
+const REQUEST_TYPES: [&str; 7] = [
+    "command_execution_approval",
+    "file_read_approval",
+    "file_change_approval",
+    "apply_patch_approval",
+    "tool_call_approval",
+    "tool_user_input",
+    "auth_refresh",
+];
 
 impl AppControlsMcpServer {
     pub(super) fn thread_runtime_tool(
@@ -260,11 +271,30 @@ impl AppControlsMcpServer {
                 "tokenUsage": self.read_op("read_token_usage", json!({ "threadId": id }))?,
             })),
             "live_requests" => {
-                let mut result = self.call_supervisor(
+                let result = self.call_supervisor(
                     "appThreadRequests",
                     json!({ "version": 1, "input": { "action": "list", "threadId": id } }),
                 )?;
-                Ok(json!({ "threadId": id, "requests": result["requests"].take() }))
+                let requests: Vec<Value> = result["requests"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(describe_request)
+                    .collect();
+                Ok(json!({ "threadId": id, "requests": requests }))
+            }
+            "requests" => self.stored_requests(args, &thread),
+            "transcript" => {
+                let (context, notice) = self.with_history(id, || {
+                    Ok(self
+                        .transcript_context(&thread, None, args)?
+                        .unwrap_or(Value::Null))
+                })?;
+                let mut result = json!({ "threadId": id, "context": context });
+                if let Some(notice) = notice {
+                    result["runtimeNotice"] = notice;
+                }
+                Ok(result)
             }
             "reply" => self.guarded("appThreadRequests", json!({ "version": 1, "input": args })),
             "cancel" => {
@@ -292,6 +322,65 @@ impl AppControlsMcpServer {
                 self.guarded("extractContext", payload)
             }
         }
+    }
+
+    /// The saved prompts a thread is waiting on, reduced like the live ones.
+    /// A thread that is not waiting has none, whatever its rows still say.
+    fn stored_requests(&self, args: &Value, thread: &Value) -> Result<Value, String> {
+        let id = arg(args, "threadId");
+        let (items, notice) = self.with_history(id, || {
+            self.read_op("read_thread_open_request_items", json!({ "threadId": id }))
+        })?;
+        let live = self.live_snapshots();
+        let current = |key: &str| {
+            live.get(id)
+                .and_then(|state| state[key].as_str())
+                .or_else(|| thread[key].as_str())
+                .unwrap_or_default()
+        };
+        let status = attention_status(current("status"), current("attention"));
+        let mut requests: Vec<(String, Value)> = Vec::new();
+        if matches!(status, "needs_reply" | "needs_approval") {
+            for item in items.as_array().into_iter().flatten() {
+                let stored = &item["payload"];
+                let request_id = match &stored["requestId"] {
+                    Value::String(id) => id.clone(),
+                    Value::Number(id) => id.to_string(),
+                    _ => continue,
+                };
+                if !stored["payload"]["summary"].is_string()
+                    || args["requestId"]
+                        .as_str()
+                        .is_some_and(|wanted| wanted != request_id)
+                {
+                    continue;
+                }
+                let request_type = stored["requestType"]
+                    .as_str()
+                    .filter(|kind| REQUEST_TYPES.contains(kind))
+                    .unwrap_or("tool_call_approval");
+                let mut view = describe_request(&json!({
+                    "requestId": request_id,
+                    "requestType": request_type,
+                    "payload": stored["payload"],
+                }));
+                if args["includeDetails"] != true
+                    && let Some(view) = view.as_object_mut()
+                {
+                    view.remove("details");
+                }
+                match requests.iter_mut().find(|(known, _)| *known == request_id) {
+                    Some(known) => known.1 = view,
+                    None => requests.push((request_id, view)),
+                }
+            }
+        }
+        let requests: Vec<Value> = requests.into_iter().map(|(_, view)| view).collect();
+        let mut result = json!({ "threadId": id, "status": status, "requests": requests });
+        if let Some(notice) = notice {
+            result["runtimeNotice"] = notice;
+        }
+        Ok(result)
     }
 
     fn read_thread_history(&self, args: &Value, _: &McpThreadIdentity) -> Result<Value, String> {
@@ -511,9 +600,22 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ),
         write(
             "thread_context",
-            "Read a thread's context and token usage, or extract its context with the saved provider session. live_requests reads the owning supervisor and returns single-use request tokens with question and form details. At the user's explicit direction, reply submits their exact option choices or answers using the current requestId and requestToken. Complete browser and secret prompts in Poracode.",
+            "Read thread context, usage, an extraction or its saved transcript. requests previews pending prompts. live_requests reads the owning supervisor and returns single-use request tokens with question and form details. At the user's explicit direction, reply submits their exact option choices or answers using the current requestId and requestToken. Complete browser and secret prompts in Poracode.",
             union(vec![
                 variant("usage", &[], json!({})),
+                variant(
+                    "requests",
+                    &[],
+                    json!({
+                        "requestId": { "type": "string", "minLength": 1 },
+                        "includeDetails": { "type": "boolean" },
+                    }),
+                ),
+                variant(
+                    "transcript",
+                    &[],
+                    json!({ "contextSize": { "type": "string", "maxLength": 80 } }),
+                ),
                 variant("extract", &[], json!({ "selection": { "type": "object" } })),
                 variant("cancel", &[], json!({})),
                 variant("live_requests", &[], json!({})),
@@ -546,6 +648,20 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             ),
         ),
     ]
+}
+
+/// Display state: a pending prompt shows over ordinary work, never over a
+/// failed, inactive or launching thread.
+fn attention_status<'a>(status: &'a str, attention: &str) -> &'a str {
+    if matches!(status, "error" | "inactive" | "launching") {
+        status
+    } else if status == "needs_approval" || attention == "needs_approval" {
+        "needs_approval"
+    } else if status == "needs_reply" || attention == "needs_reply" {
+        "needs_reply"
+    } else {
+        status
+    }
 }
 
 #[cfg(test)]

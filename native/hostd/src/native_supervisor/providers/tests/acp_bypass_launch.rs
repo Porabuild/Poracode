@@ -9,7 +9,8 @@ const AGENT: &str = r#"
 const lines = require('readline').createInterface({ input: process.stdin });
 const send = (message) =>
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
-const flag = process.argv.includes('--dangerously-skip-permissions') ? 'on' : 'off';
+const bypass = ['--dangerously-skip-permissions', '--yolo'];
+const flag = process.argv.some((arg) => bypass.includes(arg)) ? 'on' : 'off';
 let opened = 'new';
 let prompt;
 lines.on('line', (line) => {
@@ -54,6 +55,19 @@ impl ProviderEventSink for Sink {
         lock_unpoisoned(&self.0).push(event);
         self.1.notify_all();
     }
+
+    fn on_status_change(&self, status: ThreadStatus, _attention: ThreadAttention) {
+        if status == ThreadStatus::Error {
+            self.on_runtime_event(json!({"type": "status.error"}));
+        }
+    }
+
+    /// Records what the agent changed about its own settings.
+    fn update_config(&self, change: &mut dyn FnMut(&mut serde_json::Map<String, Value>)) {
+        let mut config = serde_json::Map::new();
+        change(&mut config);
+        self.on_runtime_event(json!({"type": "config.changed", "config": config}));
+    }
 }
 
 impl Sink {
@@ -90,6 +104,13 @@ impl Sink {
 }
 
 fn open(policy: &str) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::TempDir) {
+    open_as("antigravity", policy)
+}
+
+fn open_as(
+    provider: &str,
+    policy: &str,
+) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("fixture");
     let script = dir.path().join("agent.js");
     std::fs::write(&script, AGENT).expect("agent script");
@@ -97,13 +118,18 @@ fn open(policy: &str) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::T
         ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
             .expect("direct execd"),
     );
-    let mut config = ProviderSessionConfig::new(
-        "antigravity",
-        "thread",
-        dir.path().to_string_lossy().as_ref(),
-    )
-    .with_command_override("node")
-    .with_args_override(vec![script.to_string_lossy().into_owned()]);
+    let manifest = default_class1_acp_manifests()
+        .into_iter()
+        .find(|manifest| manifest.id == provider);
+    let lane = if manifest.is_some() {
+        RuntimeLane::Acp
+    } else {
+        RuntimeLane::AntigravityAcp
+    };
+    let mut config =
+        ProviderSessionConfig::new(provider, "thread", dir.path().to_string_lossy().as_ref())
+            .with_command_override("node")
+            .with_args_override(vec![script.to_string_lossy().into_owned()]);
     config.approval_mode = Some(policy.to_owned());
     // Transcripts are looked for here, never in the real home.
     for key in ["HOME", "USERPROFILE"] {
@@ -114,8 +140,8 @@ fn open(policy: &str) -> (Arc<dyn ProviderSessionHandle>, Arc<Sink>, tempfile::T
     let sink = Arc::new(Sink::default());
     let session = open_acp_session(
         &execd,
-        RuntimeLane::AntigravityAcp,
-        None,
+        lane,
+        manifest.as_ref(),
         &config,
         Arc::clone(&sink) as Arc<dyn ProviderEventSink>,
     )
@@ -179,6 +205,31 @@ fn the_flag_does_not_outlive_the_permission_level() {
     assert_eq!(sink.count("session.exited"), 0);
     session.close().expect("close");
     assert_eq!(sink.count("session.exited"), 1);
+}
+
+#[test]
+fn copilot_takes_yolo_only_for_the_trusted_pick() {
+    // Another full-bypass name is not the pick that adds the flag.
+    let (session, sink, _dir) = open_as("copilot", "bypassPermissions");
+    // The host still approves for it itself.
+    session
+        .start_turn(
+            "turn-1",
+            "go",
+            Some(&json!({"approvalPolicy": "bypassPermissions"})),
+        )
+        .expect("enqueue");
+    assert_eq!(said(&sink, 1), "flag=off new answer=yes");
+    sink.wait("first turn end", "turn.completed", 1);
+
+    assert!(session.needs_relaunch(&json!({"approvalPolicy": "never"})));
+    deny_in_turn(session.as_ref(), &sink, 2, "never");
+    assert_eq!(said(&sink, 2), "flag=on loaded s1 answer=no");
+    sink.wait("second turn end", "turn.completed", 2);
+    // Lowering it starts without the flag again.
+    deny_in_turn(session.as_ref(), &sink, 3, "default");
+    assert_eq!(said(&sink, 3), "flag=off loaded s1 answer=no");
+    session.close().expect("close");
 }
 
 #[test]

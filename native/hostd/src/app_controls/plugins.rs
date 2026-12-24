@@ -9,7 +9,7 @@ mod tests;
 use serde_json::{Map, Value, json};
 
 use self::state::Plugin;
-pub(super) use self::state::merged_overrides;
+pub(super) use self::state::{is_installed, merged_overrides};
 use super::arg_values::opt_str;
 use super::projects::thread_project;
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};

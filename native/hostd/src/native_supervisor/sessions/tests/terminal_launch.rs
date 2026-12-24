@@ -38,6 +38,12 @@ impl FakeCli {
         file.push(".args");
         std::fs::read_to_string(file).expect("recorded arguments")
     }
+
+    fn started(&self) -> bool {
+        let mut file = self.path.clone().into_os_string();
+        file.push(".args");
+        std::path::Path::new(&file).exists()
+    }
 }
 
 /// A supervisor whose `provider` resolves to a fake CLI.
@@ -742,4 +748,138 @@ fn installed_user_hooks_give_the_launch_its_ingress() {
         .expect("install");
     let after = ingress_of("after");
     assert!(after.contains(&ingress), "{after}");
+}
+
+/// Every launch of an enforced mock session is refused before the CLI starts.
+#[test]
+fn a_mock_session_starts_no_agent_process() {
+    use crate::native_supervisor::execd_client::{ExecdClient, ExecdClientConfig};
+    use crate::native_supervisor::launch_guard::LaunchGuard;
+    use crate::native_supervisor::providers::ProviderExecutor;
+    use crate::native_supervisor::providers::one_shot::{
+        OneShotLane, OneShotRequest, OneShotSelection, ProviderProfile,
+    };
+    use crate::native_supervisor::sidecar_host::{SidecarHostConfig, SidecarManager};
+
+    let cli = FakeCli::new("", "");
+    let dir = TempDir::new().expect("host dir");
+    let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+    let execd = Arc::new(
+        ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("direct execd"),
+    );
+
+    let host = crate::native_supervisor::NativeSupervisor::with_components_full(
+        dir.path().to_path_buf(),
+        Arc::clone(&db),
+        Arc::new(EventBus::new()),
+        Arc::new(TerminalScrollbackPersistence::with_defaults(Arc::clone(
+            &db,
+        ))),
+        Arc::new(SupervisorSessionRegistry::new()),
+        Arc::clone(&execd),
+        None,
+        None,
+        None,
+        LaunchGuard::REFUSE,
+    );
+    host.set_skill_home(dir.path().join("home"));
+    for presentation in ["terminal", "gui"] {
+        let mut payload = start_payload(presentation, "gemini", json!({}));
+        payload["presentationMode"] = json!(presentation);
+        payload["commandOverride"] = json!(cli.path);
+        let error = host
+            .dispatch("startThread", &payload)
+            .expect("startThread is handled")
+            .expect_err("a mock session starts no thread");
+        assert!(
+            error.to_string().contains("mock QA session"),
+            "{presentation}: {error}"
+        );
+        assert!(host.sessions().get(presentation).is_none());
+    }
+
+    let dispatcher = Arc::new(
+        ProviderRuntimeDispatcher::from_manifests(vec![AcpProviderManifest {
+            binary: cli.path.to_string_lossy().into_owned(),
+            ..fake_manifest("fx")
+        }])
+        .expect("dispatcher"),
+    );
+    let executor = ProviderExecutor::new(
+        execd,
+        Arc::new(SidecarManager::new(SidecarHostConfig::new())),
+        dispatcher,
+    );
+    let request = OneShotRequest {
+        kind: "fx".to_owned(),
+        cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+        selection: OneShotSelection::default(),
+        resume: None,
+        prompt: "Name this thread".to_owned(),
+        lane: OneShotLane::Detached,
+        profile: ProviderProfile::default(),
+    };
+    let ask = |executor: &ProviderExecutor| {
+        executor.run_one_shot(&request, Arc::default(), Duration::from_secs(20))
+    };
+    let guarded = executor.with_launch_guard(LaunchGuard::REFUSE);
+    let error = ask(&guarded).expect_err("a mock session asks no model");
+    assert!(error.contains("mock QA session"), "{error}");
+    assert!(!cli.started(), "the CLI was started");
+
+    // The same request reaches the CLI once launches are allowed.
+    let asked = ask(&guarded.with_launch_guard(LaunchGuard::default()));
+    assert!(
+        cli.started(),
+        "the fake CLI records its launches: {asked:?}"
+    );
+}
+
+#[test]
+fn a_utility_prompt_gets_the_project_shell_environment() {
+    use crate::native_supervisor::detection::binary::project_env::with_test_shell_env;
+    use crate::native_supervisor::providers::ProviderExecutor;
+    use crate::native_supervisor::providers::one_shot::{
+        OneShotLane, OneShotRequest, OneShotSelection, ProviderProfile,
+    };
+    use crate::native_supervisor::sidecar_host::{SidecarHostConfig, SidecarManager};
+
+    let cli = FakeCli::new(
+        "echo [%SHELL_MARKER%]>\"%~f0.env\"",
+        "echo \"[$SHELL_MARKER]\" > \"$0.env\"",
+    );
+    let dir = TempDir::new().expect("host dir");
+    let execd = Arc::new(
+        ExecdClient::new(ExecdClientConfig::direct_only(dir.path().join("execd")))
+            .expect("direct execd"),
+    );
+    let dispatcher = Arc::new(
+        ProviderRuntimeDispatcher::from_manifests(vec![AcpProviderManifest {
+            binary: cli.path.to_string_lossy().into_owned(),
+            ..fake_manifest("fx")
+        }])
+        .expect("dispatcher"),
+    );
+    let executor = ProviderExecutor::new(
+        execd,
+        Arc::new(SidecarManager::new(SidecarHostConfig::new())),
+        dispatcher,
+    );
+    let request = OneShotRequest {
+        kind: "fx".to_owned(),
+        cwd: dir.path().to_string_lossy().into_owned(),
+        selection: OneShotSelection::default(),
+        resume: None,
+        prompt: "Name this thread".to_owned(),
+        lane: OneShotLane::Detached,
+        profile: ProviderProfile::default(),
+    };
+    let asked = with_test_shell_env(&[("SHELL_MARKER", "from-the-shell")], || {
+        executor.run_one_shot(&request, Arc::default(), Duration::from_secs(20))
+    });
+    let mut file = cli.path.clone().into_os_string();
+    file.push(".env");
+    let seen = std::fs::read_to_string(file).unwrap_or_else(|_| panic!("no launch: {asked:?}"));
+    assert!(seen.contains("[from-the-shell]"), "{seen}");
 }

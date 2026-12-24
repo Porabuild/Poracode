@@ -49,6 +49,11 @@ impl Utf8StreamBuffer {
         out
     }
 
+    /// Bytes of an unfinished character, not yet part of any returned text.
+    pub(super) fn pending_len(&self) -> u64 {
+        self.pending.len() as u64
+    }
+
     pub(super) fn finish(&mut self) -> String {
         if self.pending.is_empty() {
             return String::new();
@@ -56,6 +61,18 @@ impl Utf8StreamBuffer {
         let leftover = std::mem::take(&mut self.pending);
         String::from_utf8_lossy(&leftover).into_owned()
     }
+}
+
+/// Splits after `units` UTF-16 code units, or at the next character.
+fn split_utf16(text: &str, units: usize) -> (&str, &str) {
+    let mut seen = 0;
+    for (byte, ch) in text.char_indices() {
+        if seen >= units {
+            return text.split_at(byte);
+        }
+        seen += ch.len_utf16();
+    }
+    (text, "")
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +99,29 @@ impl LiveScrollbackRing {
             column_changes: VecDeque::new(),
             max_chars,
         }
+    }
+
+    /// Continues a saved transcript that ends at `output_length`.
+    pub(super) fn restored(
+        max_chars: usize,
+        output_length: usize,
+        text: &str,
+        columns: &[TerminalColumnChange],
+    ) -> Self {
+        let mut ring = Self::new(max_chars);
+        ring.output_length = output_length.saturating_sub(utf16_len(text));
+        ring.from_cursor = ring.output_length;
+        let mut rest = text;
+        let mut width = None;
+        for change in columns {
+            let (before, after) =
+                split_utf16(rest, change.from_cursor.saturating_sub(ring.output_length));
+            ring.append(before, width);
+            rest = after;
+            width = change.columns;
+        }
+        ring.append(rest, width);
+        ring
     }
 
     pub(super) fn append(&mut self, text: &str, columns: Option<u32>) -> (usize, usize) {
@@ -347,6 +387,30 @@ mod tests {
         let text = "abc€".repeat(512);
         assert_eq!(decoder.push(text.as_bytes()), text);
         assert_eq!(decoder.pending.capacity(), 0);
+    }
+
+    #[test]
+    fn restored_ring_keeps_the_saved_cursor_and_widths() {
+        let changes = [TerminalColumnChange {
+            from_cursor: 12,
+            columns: Some(90),
+        }];
+        let mut ring = LiveScrollbackRing::restored(100, 14, "😀abcd", &changes);
+        assert_eq!((ring.from_cursor, ring.output_length), (8, 14));
+        assert_eq!(ring.materialize(), "😀abcd");
+        assert_eq!(ring.append("e", Some(90)), (14, 15));
+        let (_, _, _, widths) = ring.read_tail(100);
+        assert_eq!(widths.len(), 1);
+        assert_eq!((widths[0].from_cursor, widths[0].columns), (12, Some(90)));
+    }
+
+    #[test]
+    fn held_bytes_are_reported_until_the_character_completes() {
+        let mut decoder = Utf8StreamBuffer::default();
+        decoder.push(&[b'a', 0xe2, 0x82]);
+        assert_eq!(decoder.pending_len(), 2);
+        decoder.push(&[0xac]);
+        assert_eq!(decoder.pending_len(), 0);
     }
 
     #[test]

@@ -43,6 +43,9 @@ struct FileMediaTicket {
     name: String,
     session_id: String,
     expires_ms: u64,
+    /// The project the file was opened from, and whether the session may use
+    /// the host's home folder as one. An external file has none.
+    project: Option<(Value, bool)>,
     /// The file the grant was minted for.
     version: FileVersion,
     /// Revoked on release and with the session, cutting streams in flight.
@@ -63,6 +66,16 @@ fn file_version(meta: &std::fs::Metadata) -> FileVersion {
     #[cfg(not(any(unix, windows)))]
     let identity = 0;
     (meta.len(), meta.modified().ok(), identity)
+}
+
+impl FileMediaTicket {
+    /// A grant ends with the registration of the project it was opened from.
+    fn authorize_project(&self, ctx: &V3DispatchContext<'_>) -> Result<(), V3Response> {
+        let Some((location, include_home)) = &self.project else {
+            return Ok(());
+        };
+        authorize_registered_location(ctx, location, *include_home).map(|_| ())
+    }
 }
 
 fn media_file_changed() -> V3Response {
@@ -183,9 +196,9 @@ pub fn handle(
             forward_env_media(req, ctx, params, "issueEnvironmentMediaTicket", session)
         }
         "local-image-ticket" => handle_local_image_ticket(req, session),
-        "local-image" => as_requested_variant(req, handle_local_image(req, ctx, session)),
+        "local-image" => finish_image_response(req, handle_local_image(req, ctx, session)),
         "runtime-image" => {
-            as_requested_variant(req, handle_runtime_image(req, ctx, params, session))
+            finish_image_response(req, handle_runtime_image(req, ctx, params, session))
         }
         "attachment-upload" => handle_attachment_upload(req, ctx),
         "attachment-upload-create" => handle_attachment_upload_create(req, ctx, session),
@@ -750,6 +763,12 @@ fn handle_file_media_ticket(
         return V3Response::error(404, "file_not_found", "File not found.");
     };
     let version = file_version(&meta);
+    let project = (body["access"] != "external").then(|| {
+        (
+            body["projectLocation"].clone(),
+            can_manage_host_files(session),
+        )
+    });
     let lifetime = ForwardLifetime::new(0, None);
     let mut deadline_ms = expires_ms;
     if let Some(auth) = ctx.auth
@@ -788,6 +807,7 @@ fn handle_file_media_ticket(
             name,
             session_id,
             expires_ms,
+            project,
             version,
             lifetime,
             stream_deadline: Arc::new(AtomicU64::new(deadline_ms)),
@@ -852,6 +872,9 @@ fn handle_file_media_renew(
         existing
     };
 
+    if let Err(resp) = entry_snapshot.authorize_project(ctx) {
+        return resp;
+    }
     let (size_bytes, modified_at_ms) =
         match validate_regular_media_file(&entry_snapshot.canonical_path) {
             Ok(meta) => meta,
@@ -1271,6 +1294,9 @@ fn handle_file_media(
         existing
     };
 
+    if let Err(resp) = entry.authorize_project(ctx) {
+        return resp;
+    }
     if let Err(resp) = validate_regular_media_file(&entry.canonical_path) {
         return resp;
     }
@@ -1459,7 +1485,7 @@ fn handle_local_image(
                     local_images.dispatch("host.localImage.close", &json!({ "readId": read_id }));
             }
             if offset == total_size {
-                return hardened_image_response(mime, bytes);
+                return image_response(mime, bytes, HOST_PATH_IMAGE_CACHE);
             }
             return V3Response::error(502, "image_read_failed", "Image read failed.");
         }
@@ -1514,7 +1540,7 @@ fn read_local_image_fallback(path: &Path) -> V3Response {
     let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
     match file.take(MAX_LOCAL_IMAGE_BYTES + 1).read_to_end(&mut bytes) {
         Ok(_) if bytes.len() as u64 <= MAX_LOCAL_IMAGE_BYTES => {
-            hardened_image_response(mime, bytes)
+            image_response(mime, bytes, HOST_PATH_IMAGE_CACHE)
         }
         _ => V3Response::error(404, "image_not_found", "Image not found."),
     }
@@ -1577,36 +1603,66 @@ fn handle_runtime_image(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
     {
-        return hardened_image_response(&mime, bytes);
+        return image_response(&mime, bytes, RUNTIME_IMAGE_CACHE);
     }
     V3Response::error(404, "image_not_found", "No inline image at that reference.")
 }
 
-/// Shrink a served image when the request asks for `?variant=card`.
-fn as_requested_variant(req: &V3Request<'_>, mut response: V3Response) -> V3Response {
-    if response.status == 200
-        && req.query_param("variant") == Some("card")
+/// A host path can be rewritten in place, so its bytes are reused only briefly.
+const HOST_PATH_IMAGE_CACHE: &str = "private, max-age=300";
+/// A runtime item's image never changes under the same reference.
+const RUNTIME_IMAGE_CACHE: &str = "private, max-age=31536000, immutable";
+
+fn image_response(mime: &str, bytes: Vec<u8>, cache: &str) -> V3Response {
+    V3Response::binary(200, mime, bytes, Some(cache), Vec::new())
+}
+
+/// Shrink a served image when the request asks for `?variant=card`, then harden
+/// it: the bytes come from agents and project files and are served from this
+/// host's own origin.
+fn finish_image_response(req: &V3Request<'_>, mut response: V3Response) -> V3Response {
+    if response.status != 200 {
+        return response;
+    }
+    if req.query_param("variant") == Some("card")
         && let Some((mime, bytes)) = crate::local_image_thumb::create_card_variant(&response.body)
     {
         mime.clone_into(&mut response.content_type);
         response.content_length = Some(bytes.len());
         response.body = bytes;
     }
-    response
-}
-
-fn hardened_image_response(mime: &str, bytes: Vec<u8>) -> V3Response {
-    let mut headers = Vec::new();
-    if mime.eq_ignore_ascii_case("image/svg+xml") {
-        headers.push(("content-disposition".to_owned(), "attachment".to_owned()));
+    let mime = response.content_type.to_ascii_lowercase();
+    let (disposition, filename) = match mime.as_str() {
+        "image/png" => ("inline", "image.png"),
+        "image/jpeg" => ("inline", "image.jpg"),
+        "image/gif" => ("inline", "image.gif"),
+        "image/webp" => ("inline", "image.webp"),
+        "image/svg+xml" => ("attachment", "image.svg"),
+        "image/bmp" => ("inline", "image.bmp"),
+        "image/avif" => ("inline", "image.avif"),
+        "image/x-icon" => ("inline", "image.ico"),
+        _ => ("inline", "image"),
+    };
+    let etag = format!("\"{}\"", crate::http::sha256_hex_digest(&response.body));
+    // `Origin` is named here because CORS adds its own `Vary` only when none is set.
+    let mut headers = vec![
+        ("vary".to_owned(), "Authorization, Origin".to_owned()),
+        ("etag".to_owned(), etag.clone()),
+    ];
+    if crate::http::if_none_match_matches(req.header("if-none-match"), &etag) {
+        response.status = 304;
+        response.body.clear();
+        response.content_length = None;
+    } else {
+        headers.push(("content-security-policy".to_owned(), "sandbox".to_owned()));
+        headers.push(("x-content-type-options".to_owned(), "nosniff".to_owned()));
+        headers.push((
+            "content-disposition".to_owned(),
+            format!("{disposition}; filename=\"{filename}\""),
+        ));
     }
-    V3Response::binary(
-        200,
-        mime,
-        bytes,
-        Some("private, max-age=31536000, immutable"),
-        headers,
-    )
+    response.headers.extend(headers);
+    response
 }
 
 fn handle_attachment_upload(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -2528,6 +2584,11 @@ fn handle_procedure_call(
     let mut payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
     let launch = matches!(procedure, "startThread" | "ensureThreadRunning");
     if let Err(resp) = super::require_runtime_route(launch.then_some(&payload), versioned) {
+        return resp;
+    }
+    if (launch || procedure == "sendThreadInput")
+        && let Err(resp) = super::require_config_model(&payload, false)
+    {
         return resp;
     }
     if super::has_untrusted_launch_overrides(procedure, &payload) {

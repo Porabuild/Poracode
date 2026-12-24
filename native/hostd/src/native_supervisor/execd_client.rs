@@ -36,8 +36,10 @@ use uuid::Uuid;
 mod lifecycle;
 mod reconnect;
 mod recovery;
+mod survivors;
 mod transport;
 use reconnect::connection;
+pub use survivors::Survivor;
 
 use tokio::sync::Semaphore;
 use transport::IoCommand;
@@ -258,6 +260,9 @@ pub struct ExecdStartParams {
     pub cols: u16,
     pub rows: u16,
     pub mode: StartMode,
+    /// Pipe mode only: join stderr to stdout. An executor that predates the
+    /// capability keeps discarding stderr.
+    pub merge_stderr: bool,
     pub status_rules: Option<Vec<Value>>,
     pub auto_response_rules: Option<Vec<Value>>,
 }
@@ -277,9 +282,19 @@ impl ExecdStartParams {
             cols: 120,
             rows: 30,
             mode: StartMode::Pty,
+            merge_stderr: false,
             status_rules: None,
             auto_response_rules: None,
         }
+    }
+}
+
+/// The wire name of a start mode. Executors reject a mode they do not know.
+fn start_mode_name(params: &ExecdStartParams, merges_stderr: bool) -> &'static str {
+    if params.mode == StartMode::Pipe && params.merge_stderr && merges_stderr {
+        "pipe-merged"
+    } else {
+        params.mode.as_str()
     }
 }
 
@@ -1174,7 +1189,11 @@ impl DirectProcessExecution {
                 .envs(&params.env)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null());
+                .stderr(if params.merge_stderr {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                });
             // SAFETY: `pre_exec` puts the child in its own session so group
             // signaling works cleanly.
             unsafe {
@@ -1189,6 +1208,7 @@ impl DirectProcessExecution {
             let pid = child.id();
             let stdin = child.stdin.take();
             let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
             #[cfg(unix)]
             let writer_file = stdin.map(|s| {
                 use std::os::unix::io::{FromRawFd, IntoRawFd};
@@ -1226,6 +1246,16 @@ impl DirectProcessExecution {
                 if let Ok(h) = thread::Builder::new()
                     .name("direct-pipe-stdout".to_owned())
                     .spawn(move || pump_pipe_reader(out, cb, c))
+                {
+                    reader_handles.push(h);
+                }
+            }
+            if let Some(err) = stderr {
+                let cb = callbacks.clone();
+                let c = Arc::clone(&cursor);
+                if let Ok(h) = thread::Builder::new()
+                    .name("direct-pipe-stderr".to_owned())
+                    .spawn(move || pump_pipe_reader(err, cb, c))
                 {
                     reader_handles.push(h);
                 }
@@ -1270,7 +1300,7 @@ impl DirectProcessExecution {
             .envs(&params.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(if params.mode == StartMode::Pipe {
+            .stderr(if params.mode == StartMode::Pipe && !params.merge_stderr {
                 Stdio::null()
             } else {
                 Stdio::piped()
@@ -1785,6 +1815,7 @@ struct ExecdConnection {
     next_op_seq: AtomicU64,
     admission_order: Mutex<()>,
     pipe_custody: AtomicBool,
+    merges_stderr: AtomicBool,
     cmd_tx: Mutex<Option<tokio::sync::mpsc::Sender<IoCommand>>>,
     queue_budget: Arc<Semaphore>,
     stop_writer: tokio::sync::Notify,
@@ -2856,7 +2887,7 @@ impl ExecdClient {
                     "env": sanitized_env,
                     "cols": params.cols.clamp(1, 32_767),
                     "rows": params.rows.clamp(1, 32_767),
-                    "mode": params.mode.as_str(),
+                    "mode": start_mode_name(&params, conn.merges_stderr.load(Ordering::Acquire)),
                 });
                 if let Some(obj) = frame.as_object_mut() {
                     if let Some(status_rules) = params.status_rules {
@@ -3577,6 +3608,7 @@ fn establish_pipe_connection(
         next_op_seq: AtomicU64::new(identity.highest_admitted_operation_seq.saturating_add(1)),
         admission_order: Mutex::new(()),
         pipe_custody: AtomicBool::new(false),
+        merges_stderr: AtomicBool::new(false),
         queue_budget: Arc::new(Semaphore::new(MAX_EXECD_QUEUED_BYTES)),
         stop_writer: tokio::sync::Notify::new(),
         cmd_tx: Mutex::new(Some(cmd_tx)),
@@ -3794,16 +3826,16 @@ async fn run_execd_io_loop(
         return;
     }
 
-    conn.pipe_custody.store(
+    let supports = |name: &str| {
         challenge_val
             .get("capabilities")
             .and_then(Value::as_array)
-            .is_some_and(|caps| {
-                caps.iter()
-                    .any(|cap| cap.as_str() == Some("pipe-custody-v1"))
-            }),
-        Ordering::Release,
-    );
+            .is_some_and(|caps| caps.iter().any(|cap| cap.as_str() == Some(name)))
+    };
+    conn.pipe_custody
+        .store(supports("pipe-custody-v1"), Ordering::Release);
+    conn.merges_stderr
+        .store(supports("pipe-stderr-merge-v1"), Ordering::Release);
 
     // 2. Compute clientProof and send `connect`.
     let client_nonce = match random_hex(24) {

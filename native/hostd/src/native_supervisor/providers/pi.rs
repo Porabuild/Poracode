@@ -246,6 +246,7 @@ pub(super) fn open_pi_session(
                         mapper.emit_turn_started(worker_sink.as_ref(), &turn_id);
                         let mut failure = PiFailure::default();
                         let mut aborted = false;
+                        let mut tools = pi_tools::Tools::default();
                         let mut on_event = |event: &PiEvent| match event {
                             PiEvent::MessageUpdate(update) => {
                                 match &update.assistant_message_event {
@@ -262,25 +263,10 @@ pub(super) fn open_pi_session(
                                 }
                             }
                             PiEvent::ToolExecutionStart(start) => {
-                                mapper.emit_tool_call(
-                                    worker_sink.as_ref(),
-                                    &start.tool_call_id,
-                                    &start.tool_name,
-                                    "running",
-                                    start.args.clone(),
-                                    None,
-                                );
+                                tools.started(&mut mapper, worker_sink.as_ref(), start);
                             }
                             PiEvent::ToolExecutionEnd(end) => {
-                                let status = if end.is_error { "error" } else { "success" };
-                                mapper.emit_tool_call(
-                                    worker_sink.as_ref(),
-                                    &end.tool_call_id,
-                                    &end.tool_name,
-                                    status,
-                                    None,
-                                    end.result.clone(),
-                                );
+                                tools.ended(&mut mapper, worker_sink.as_ref(), end);
                             }
                             PiEvent::AgentEnd(end) => {
                                 if let Some(reason) = end.final_error() {
@@ -296,6 +282,9 @@ pub(super) fn open_pi_session(
                                     &worker_thread_id,
                                     worker_sink.as_ref(),
                                 ),
+                                "tool_execution_update" => {
+                                    tools.progressed(&mut mapper, worker_sink.as_ref(), raw);
+                                }
                                 "agent_settled" => aborted = raw["aborted"] == true,
                                 _ => failure.observe(event_type, raw),
                             },

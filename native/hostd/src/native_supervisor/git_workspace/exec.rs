@@ -330,6 +330,62 @@ pub(super) fn exec_git_detailed(
     })
 }
 
+const UNTRUSTED_GIT_TIMEOUT: Duration = Duration::from_secs(120);
+const UNTRUSTED_GIT_MAX_OUTPUT: usize = 1024 * 1024;
+
+/// Run `git` on a repository somebody else controls, such as a plugin catalog:
+/// no prompt, none of the user's or the system's configuration, no hooks, LFS
+/// downloads or local and command transports, no console window and a deadline.
+pub(in crate::native_supervisor) fn exec_git_untrusted(
+    cwd: &Path,
+    args: &[&str],
+) -> Result<String, String> {
+    let args: Vec<String> = [
+        "core.hooksPath=/dev/null",
+        "core.longpaths=true",
+        "protocol.file.allow=never",
+        "protocol.ext.allow=never",
+    ]
+    .into_iter()
+    .flat_map(|setting| ["-c", setting])
+    .chain(args.iter().copied())
+    .map(str::to_owned)
+    .collect();
+    let env = [
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        (
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        ),
+        ("GIT_LFS_SKIP_SMUDGE", "1"),
+    ];
+    #[cfg(not(windows))]
+    let git = Command::new("git");
+    #[cfg(windows)]
+    let git = {
+        use std::os::windows::process::CommandExt;
+        let mut git = Command::new("git");
+        git.creation_flags(super::super::binary_exec::CREATE_NO_WINDOW);
+        git
+    };
+    let (status, stdout, stderr) = run_command_bounded(
+        git,
+        &args,
+        cwd,
+        &env,
+        None,
+        UNTRUSTED_GIT_TIMEOUT,
+        UNTRUSTED_GIT_MAX_OUTPUT,
+    )
+    .map_err(|error| error.message)?;
+    if status.success() {
+        Ok(stdout)
+    } else {
+        Err(redact_git_error(&stderr))
+    }
+}
+
 pub(super) fn exec_git(location: &ProjectLocation, args: &[&str]) -> Result<String, String> {
     exec_git_detailed(location, args, &GitExecOptions::default()).map_err(|e| e.message)
 }

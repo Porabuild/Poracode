@@ -10142,6 +10142,7 @@ msgstr "Đã cài đặt, đang tắt"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Installing"
 msgstr "Đang cài đặt"
@@ -13248,6 +13249,7 @@ msgstr "Chưa dùng chung với {unlinkedNames}: chỉ có tên dự án trùng 
 
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageTooltipBody.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Not signed in"
 msgstr "Chưa đăng nhập"
 
@@ -22793,6 +22795,7 @@ msgstr "Đã cập nhật {formattedUpdatedAt}"
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating"
 msgstr "Đang cập nhật"

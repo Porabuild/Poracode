@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::host_memory::{self, MemorySettings};
+use crate::native_supervisor::crossagent_crew::brief::CrewBrief;
 
 #[derive(Clone)]
 pub(super) struct LaunchInstructions {
@@ -119,9 +120,93 @@ fn invokes_command(prompt: &str, commands: Option<&Value>) -> bool {
         })
 }
 
+/// Whether the host may put context in front of this turn's prompt. The session
+/// is asked first and always, as it may keep the prompt as the user wrote it.
+fn takes_context(
+    handle: &dyn ProviderSessionHandle,
+    turn_id: &str,
+    prompt: &str,
+    commands: Option<&Value>,
+) -> bool {
+    handle.accepts_turn_context(turn_id, prompt) && !invokes_command(prompt, commands)
+}
+
+/// Whether an event shows the agent at work on the prompt it was given. A
+/// queued prompt can still be refused, for a missing sign-in say.
+fn answers_prompt(event: &Value) -> bool {
+    match event["type"].as_str() {
+        Some("request.opened") => true,
+        Some("item.started") => event["itemType"]
+            .as_str()
+            .is_some_and(|kind| !matches!(kind, "user_message" | "error" | "goal")),
+        Some("turn.completed") => completes_prompt(event["state"].as_str()),
+        _ => false,
+    }
+}
+
+fn completes_prompt(state: Option<&str>) -> bool {
+    !matches!(state, Some("failed" | "cancelled" | "interrupted"))
+}
+
+impl LiveThreadSession {
+    /// The owed instructions, once `event` proves the agent has them.
+    pub(super) fn instructions_delivered_by(
+        &mut self,
+        event: &Value,
+    ) -> Option<LaunchInstructions> {
+        let turn = self.launch_instructions_turn.as_deref()?;
+        if event["turnId"].as_str().is_some_and(|id| id != turn) || !answers_prompt(event) {
+            return None;
+        }
+        self.take_delivered_instructions()
+    }
+
+    /// The same for a turn's end that arrives without an event.
+    pub(super) fn instructions_delivered_by_end(
+        &mut self,
+        turn_id: &str,
+        state: Option<&str>,
+    ) -> Option<LaunchInstructions> {
+        if self.launch_instructions_turn.as_deref() != Some(turn_id) || !completes_prompt(state) {
+            return None;
+        }
+        self.take_delivered_instructions()
+    }
+
+    fn take_delivered_instructions(&mut self) -> Option<LaunchInstructions> {
+        self.launch_instructions_turn = None;
+        self.launch_instructions.take()
+    }
+}
+
 impl ThreadSessionInner {
-    /// Submit a turn, carrying the session's owed instructions once. They stay
-    /// owed, and their notes unused, until the provider accepts a prompt.
+    /// The crew text this turn owes the lead.
+    pub(super) fn owed_crew_brief(
+        &self,
+        thread_id: &str,
+        handle: &Arc<dyn ProviderSessionHandle>,
+        config: &Value,
+    ) -> Option<CrewBrief> {
+        // These lanes attach MCP servers again for each turn.
+        let per_turn = matches!(
+            handle.lane(),
+            RuntimeLane::OpenCodeHttpSse | RuntimeLane::ClaudeStreamJson | RuntimeLane::NodeSidecar
+        );
+        let state = lock_unpoisoned(&self.state);
+        let session = state.sessions.get(thread_id)?;
+        let attached = config["crossagentMcp"] == true
+            && !session
+                .disabled_built_in_mcp_servers
+                .iter()
+                .any(|id| id == "crossagents")
+            && (per_turn || session.crossagent_access.is_some());
+        self.crew_briefs
+            .owed(thread_id, &session.agent_kind, config, attached)
+    }
+
+    /// Submit a turn, carrying the session's owed instructions. They stay
+    /// owed, and their notes unused, until the agent answers a prompt that
+    /// carried them.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start_structured_turn(
         &self,
@@ -132,26 +217,37 @@ impl ThreadSessionInner {
         config: &Value,
         segments: Option<&Value>,
     ) -> Result<(), String> {
-        let (owed, command) =
-            lock_unpoisoned(&self.state)
-                .sessions
-                .get(thread_id)
-                .map_or((None, false), |session| {
-                    if invokes_command(prompt, session.slash_commands.as_ref()) {
-                        (None, true)
-                    } else {
-                        (session.launch_instructions.clone(), false)
-                    }
-                });
+        let commands = lock_unpoisoned(&self.state)
+            .sessions
+            .get(thread_id)
+            .and_then(|session| session.slash_commands.clone());
+        let command = !takes_context(handle.as_ref(), turn_id, prompt, commands.as_ref());
+        let owed = lock_unpoisoned(&self.state)
+            .sessions
+            .get_mut(thread_id)
+            .and_then(|session| {
+                if command {
+                    None
+                } else {
+                    let owed = session.launch_instructions.clone();
+                    // Before the submit: the agent may answer during it.
+                    session.launch_instructions_turn = owed.is_some().then(|| turn_id.to_owned());
+                    owed
+                }
+            });
         // Read for every turn, so the model sees the app's latest state.
         let app_context = (!command)
             .then(|| self.app_model_context(thread_id))
+            .flatten();
+        let crew = (!command)
+            .then(|| self.owed_crew_brief(thread_id, handle, config))
             .flatten();
         let blocks: Vec<&str> = owed
             .as_ref()
             .map(|owed| owed.text.as_str())
             .into_iter()
             .chain(app_context.as_deref())
+            .chain(crew.as_ref().map(|crew| crew.text.as_str()))
             .collect();
         if blocks.is_empty() {
             return self
@@ -173,12 +269,18 @@ impl ThreadSessionInner {
             config,
             segments.as_ref(),
         )?;
-        let Some(owed) = owed else {
-            return Ok(());
-        };
-        if let Some(session) = lock_unpoisoned(&self.state).sessions.get_mut(thread_id) {
-            session.launch_instructions = None;
+        if let Some(crew) = crew {
+            self.crew_briefs.delivered(thread_id, crew);
         }
+        Ok(())
+    }
+
+    /// Record that the agent has the history and notes it was owed.
+    pub(super) fn acknowledge_launch_instructions(
+        &self,
+        thread_id: &str,
+        owed: &LaunchInstructions,
+    ) {
         if owed.inherited_history
             && let Err(error) = self.db.execute_op(
                 "acknowledge_thread_fork_initial_instructions",
@@ -198,6 +300,60 @@ impl ThreadSessionInner {
         {
             eprintln!("memory usage was not recorded: {}", error.message);
         }
-        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session with one command of its own, which keeps what it was asked.
+    #[derive(Default)]
+    struct OwnCommand {
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ProviderSessionHandle for OwnCommand {
+        fn accepts_turn_context(&self, turn_id: &str, prompt: &str) -> bool {
+            lock_unpoisoned(&self.asked).push(format!("{turn_id}:{prompt}"));
+            prompt != "/mine"
+        }
+        fn provider_id(&self) -> &str {
+            "test"
+        }
+        fn thread_id(&self) -> &str {
+            "t"
+        }
+        fn session_id(&self) -> Option<String> {
+            None
+        }
+        fn lane(&self) -> RuntimeLane {
+            RuntimeLane::Acp
+        }
+        fn send_prompt(&self, _turn_id: &str, _prompt: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn cancel(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn respond_server_request(&self, _id: &str, _response: Value) -> Result<(), String> {
+            Ok(())
+        }
+        fn close(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn nothing_goes_before_a_command_of_the_session() {
+        let session = OwnCommand::default();
+        let advertised = json!([{"id":"listed"}, {"id":"skill", "section":"skills"}]);
+        let takes = |prompt| takes_context(&session, "turn", prompt, Some(&advertised));
+        assert!(!takes("/mine"));
+        assert!(!takes("/listed now"));
+        assert!(takes("/skill"));
+        assert!(takes("hello"));
+        // Asked about every prompt, an advertised command's included.
+        assert_eq!(lock_unpoisoned(&session.asked).len(), 4);
     }
 }

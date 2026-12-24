@@ -725,3 +725,499 @@ fn resuming_a_session_another_codex_app_holds_says_so() {
     );
     assert_eq!(codex_open_error("boom".to_owned()), "boom");
 }
+
+/// Maps one `item/*` or delta notification of the root thread.
+fn map_notification(mapper: &mut CanonicalTurnMapper, events: &Events, method: &str, value: Value) {
+    let notification = match method {
+        "item/started" | "item/completed" => {
+            let item = poracode_supervisor::codex_client::CodexItem {
+                id: value["id"].as_str().expect("item id").to_owned(),
+                kind: poracode_supervisor::codex_client::CodexItemKind::Other {
+                    item_type: value["type"].as_str().expect("item type").to_owned(),
+                },
+                raw: value,
+            };
+            let (thread_id, turn_id) = ("remote".to_owned(), "turn".to_owned());
+            if method == "item/started" {
+                CodexNotification::ItemStarted {
+                    thread_id,
+                    turn_id,
+                    item,
+                }
+            } else {
+                CodexNotification::ItemCompleted {
+                    thread_id,
+                    turn_id,
+                    item,
+                }
+            }
+        }
+        _ => CodexNotification::Other {
+            method: method.to_owned(),
+            params: value,
+        },
+    };
+    map_codex_notification(&notification, "remote", "turn", mapper, events);
+}
+
+fn output_delta(item_id: &str, delta: &str) -> Value {
+    json!({"threadId":"remote", "itemId":item_id, "delta":delta})
+}
+
+fn command(item_id: &str, status: &str) -> Value {
+    json!({"type":"commandExecution", "id":item_id, "command":"bun run dev", "status":status})
+}
+
+#[test]
+fn codex_file_changes_carry_their_diff_and_line_counts() {
+    let events = Events::default();
+    let mut mapper = CanonicalTurnMapper::new("host");
+    let changes = json!([
+        {"path":"/owned/fixture/notes/created.txt", "kind":{"type":"add"},
+         "diff":"GENUINE_CREATED\nline two\nline three\n"},
+        {"path":"/owned/fixture/value.mjs", "kind":{"type":"update", "move_path":null},
+         "diff":"@@ -1 +1 @@\n-export const value = 1;\n+export const value = 2;\n"},
+    ]);
+    let item = |status: &str| json!({"type":"fileChange", "id":"patch", "changes":changes.clone(), "status":status});
+    map_notification(&mut mapper, &events, "item/started", item("inProgress"));
+    map_notification(&mut mapper, &events, "item/completed", item("completed"));
+
+    let summary = json!({"added":4, "removed":1});
+    let started = events.of_type("item.started");
+    assert_eq!(started["payload"]["diffSummary"], summary);
+    assert_eq!(started["payload"]["args"], json!({"changes":changes}));
+    let completed = events.of_type("item.completed");
+    assert_eq!(completed["payload"]["diffSummary"], summary);
+    assert_eq!(completed["payload"]["result"], json!({"changes":changes}));
+}
+
+#[test]
+fn codex_line_counts_follow_the_kind_of_change() {
+    let count = |changes: Value| {
+        codex_item_payload("file_change", &json!({"changes":changes}), true)["diffSummary"].clone()
+    };
+    let added = |diff: &str| count(json!([{"path":"a", "kind":{"type":"add"}, "diff":diff}]));
+    // An added file's content is not a patch, whatever its lines start with.
+    for (diff, lines) in [
+        ("one\ntwo\nthree", 3),
+        ("one\r\ntwo\r\n", 2),
+        ("one\n\n", 2),
+        ("\n", 1),
+        ("+literal\n-literal\n@@ literal\n", 3),
+    ] {
+        assert_eq!(added(diff), json!({"added":lines, "removed":0}), "{diff:?}");
+    }
+    let moved = json!([
+        {"kind":{"type":"update", "move_path":"/owned/moved.txt"},
+         "diff":"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n context\n-old\n+new\n"},
+        {"kind":{"type":"delete"}, "diff":"--- a/old\n+++ /dev/null\n-removed\n"},
+    ]);
+    assert_eq!(count(moved), json!({"added":1, "removed":2}));
+    for empty in [
+        json!([]),
+        json!([{"path":"a", "diff":""}]),
+        json!([{"diff":1}]),
+    ] {
+        assert!(count(empty.clone()).is_null(), "{empty}");
+    }
+}
+
+#[test]
+fn a_codex_command_keeps_its_row_after_a_clean_turn() {
+    let events = Events::default();
+    let mut mapper = CanonicalTurnMapper::new("host");
+    map_notification(
+        &mut mapper,
+        &events,
+        "item/started",
+        command("bg", "inProgress"),
+    );
+    map_notification(
+        &mut mapper,
+        &events,
+        "item/started",
+        json!({"type":"mcpToolCall", "id":"mcp", "tool":"lookup"}),
+    );
+    let started = events.all("item.started");
+    mapper.emit_turn_result(&events, "turn", "completed");
+    let closed = events.all("item.completed");
+    assert_eq!(closed.len(), 1, "{closed:#?}");
+    assert_eq!(closed[0]["itemId"], started[1]["itemId"]);
+
+    // A later turn that fails leaves the earlier command running.
+    mapper.emit_turn_result(&events, "later", "interrupted");
+    assert_eq!(events.all("item.completed").len(), 1);
+
+    let delta = output_delta("bg", "late output");
+    map_notification(
+        &mut mapper,
+        &events,
+        "item/commandExecution/outputDelta",
+        delta,
+    );
+    map_notification(
+        &mut mapper,
+        &events,
+        "item/completed",
+        command("bg", "completed"),
+    );
+    assert_eq!(events.all("item.started").len(), 2);
+    assert_eq!(
+        events.of_type("content.delta")["itemId"],
+        started[0]["itemId"]
+    );
+    let done = events.all("item.completed");
+    assert_eq!(done[1]["itemId"], started[0]["itemId"]);
+    assert_eq!(done[1]["payload"]["status"], "success");
+}
+
+#[test]
+fn a_codex_command_of_a_stopped_turn_updates_its_row_when_it_ends() {
+    let events = Events::default();
+    let mut mapper = CanonicalTurnMapper::new("host");
+    map_notification(
+        &mut mapper,
+        &events,
+        "item/started",
+        command("cmd", "inProgress"),
+    );
+    let partial = output_delta("cmd", "partial");
+    map_notification(
+        &mut mapper,
+        &events,
+        "item/commandExecution/outputDelta",
+        partial,
+    );
+    let row = events.of_type("item.started")["itemId"].clone();
+    mapper.emit_turn_result(&events, "turn", "interrupted");
+    let stopped = events.of_type("item.completed");
+    assert_eq!(stopped["itemId"], row);
+    assert_eq!(stopped["payload"], json!({"status":"error"}));
+
+    // Output streaming after the stop neither shows nor opens a row.
+    let orphan = output_delta("cmd", "orphan");
+    map_notification(
+        &mut mapper,
+        &events,
+        "item/commandExecution/outputDelta",
+        orphan,
+    );
+    assert_eq!(events.all("content.delta").len(), 1);
+
+    let mut finished = command("cmd", "completed");
+    finished["exitCode"] = json!(0);
+    finished["aggregatedOutput"] = json!("actual final output");
+    map_notification(&mut mapper, &events, "item/completed", finished);
+    assert_eq!(events.all("item.started").len(), 1);
+    let output = events.all("content.delta");
+    assert_eq!(output[1]["itemId"], row);
+    assert_eq!(output[1]["delta"], "actual final output");
+    assert_eq!(output[1]["replace"], true);
+    let done = events.all("item.completed");
+    assert_eq!(done[1]["itemId"], row);
+    assert_eq!(done[1]["payload"]["status"], "success");
+    assert_eq!(done[1]["payload"]["exitCode"], 0);
+}
+
+/// The first turn leaves a command running; the second reports how it ended.
+const BACKGROUND_TURNS: &str = r#"
+let turns = 0;
+function handle(message, io) {
+  if (message.method !== 'turn/start') return false;
+  const id = 'turn-' + ++turns;
+  const scope = { threadId: 't1', turnId: id };
+  const item = { type: 'commandExecution', id: 'bg', command: 'bun run dev' };
+  io.reply({ turn: { id, status: 'inProgress' } });
+  io.notify('turn/started', { threadId: 't1', turn: { id, status: 'inProgress' } });
+  if (turns === 1) {
+    io.notify('item/started', { ...scope, item: { ...item, status: 'inProgress' } });
+  } else if (turns === 2) {
+    io.notify('item/commandExecution/outputDelta', { ...scope, itemId: 'bg', delta: 'ready' });
+    io.notify('item/completed', { ...scope, item: { ...item, status: 'completed' } });
+  } else {
+    io.notify('item/started', { ...scope, item: { ...item, id: 'left', status: 'inProgress' } });
+  }
+  io.notify('turn/completed', { threadId: 't1', turn: { id, status: 'completed' } });
+  return true;
+}
+"#;
+
+#[test]
+fn a_codex_background_command_stays_one_row_until_it_ends_or_the_session_does() {
+    let server = app_server(BACKGROUND_TURNS, |_| {});
+    let turn_done = |id: &str| {
+        server.events.wait_for(id, |event| {
+            event["type"] == "turn.completed" && event["turnId"] == id
+        });
+    };
+    server.start("one");
+    turn_done("one");
+    assert!(server.events.all("item.completed").is_empty());
+    let row = server.events.of_type("item.started")["itemId"].clone();
+
+    server.start("two");
+    turn_done("two");
+    assert_eq!(server.events.all("item.started").len(), 1);
+    assert_eq!(server.events.of_type("content.delta")["itemId"], row);
+    let done = server.events.all("item.completed");
+    assert_eq!(done.len(), 1, "{done:#?}");
+    assert_eq!(done[0]["itemId"], row);
+
+    server.start("three");
+    turn_done("three");
+    assert_eq!(server.events.all("item.completed").len(), 1);
+    server.session.close().expect("close");
+    server.events.of_type("session.exited");
+    let done = server.events.all("item.completed");
+    assert_eq!(done.len(), 2, "{done:#?}");
+    assert_eq!(done[1]["payload"]["status"], "error");
+}
+
+/// Two thoughts stream across each other, with a command between their ends.
+const REASONING_TURN: &str = r#"
+function handle({ method }, io) {
+  if (method !== 'turn/start') return false;
+  beginTurn(io);
+  const at = { threadId: 't1', turnId: 'turn-1' };
+  const item = (name, value) => io.notify(name, { ...at, item: value });
+  const summary = (itemId, summaryIndex, delta) =>
+    io.notify('item/reasoning/summaryTextDelta', { ...at, itemId, summaryIndex, delta });
+  const thought = (id) => ({ type: 'reasoning', id, summary: [], content: [] });
+  const command = { type: 'commandExecution', id: 'c', command: 'ls' };
+  item('item/started', thought('a'));
+  summary('a', 0, 'Plan');
+  item('item/started', thought('b'));
+  summary('b', 0, 'Other');
+  summary('a', 0, 'ning');
+  summary('a', 1, 'Next');
+  io.notify('item/reasoning/textDelta', { ...at, itemId: 'b', contentIndex: 0, delta: ' raw' });
+  item('item/completed', thought('a'));
+  item('item/started', command);
+  item('item/completed', thought('b'));
+  item('item/completed', { ...command, status: 'completed' });
+  item('item/started', thought('open'));
+  summary('open', 3, 'Cut off');
+  completeTurn(io);
+  return true;
+}
+"#;
+
+#[test]
+fn each_codex_reasoning_item_has_its_own_row_that_ends_with_it() {
+    let server = app_server(REASONING_TURN, |_| {});
+    server.start("one");
+    server.events.of_type("turn.completed");
+
+    let started = server.events.all("item.started");
+    let kinds: Vec<_> = started.iter().map(|event| &event["itemType"]).collect();
+    assert_eq!(
+        kinds,
+        ["reasoning", "reasoning", "command_execution", "reasoning"]
+    );
+    let deltas = server.events.all("content.delta");
+    let texts: Vec<String> = started
+        .iter()
+        .map(|row| {
+            deltas
+                .iter()
+                .filter(|event| event["itemId"] == row["itemId"])
+                .filter_map(|event| event["delta"].as_str())
+                .collect()
+        })
+        .collect();
+    assert_eq!(texts, ["Planning\n\nNext", "Other raw", "", "Cut off"]);
+
+    // Rows end with their items, not with the turn.
+    let completed = server.events.all("item.completed");
+    let ended: Vec<_> = completed.iter().map(|event| &event["itemId"]).collect();
+    let ids: Vec<_> = started.iter().map(|event| &event["itemId"]).collect();
+    assert_eq!(ended, [ids[0], ids[1], ids[2], ids[3]]);
+    for index in [0, 1, 3] {
+        assert!(completed[index]["payload"].is_null(), "{completed:#?}");
+    }
+    let events = lock_unpoisoned(&server.events.events);
+    let position = |kind: &str, id: &Value| {
+        events
+            .iter()
+            .position(|event| event["type"] == kind && event["itemId"] == *id)
+            .expect("row event")
+    };
+    assert!(position("item.completed", ids[0]) < position("item.started", ids[2]));
+}
+
+/// Refuses the first turn and runs the next.
+const REFUSING_TURN: &str = r#"
+let turns = 0;
+function handle({ method }, io) {
+  if (method !== 'turn/start') return false;
+  if (turns++ === 0) io.fail(-32000, 'model is overloaded');
+  else {
+    beginTurn(io);
+    completeTurn(io);
+  }
+  return true;
+}
+"#;
+
+#[test]
+fn a_refused_codex_turn_fails_and_keeps_the_session() {
+    let server = app_server(REFUSING_TURN, |_| {});
+    server.start("one");
+    let failed = server.events.of_type("turn.completed");
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(
+        server.events.of_type("error")["message"],
+        "model is overloaded"
+    );
+    server
+        .events
+        .wait_for_status((ThreadStatus::Error, ThreadAttention::Error));
+
+    server.start("two");
+    let done = server.events.wait_for("the next turn", |event| {
+        event["type"] == "turn.completed" && event["turnId"] == "two"
+    });
+    assert_eq!(done["state"], "completed");
+    assert!(server.events.all("session.exited").is_empty());
+}
+
+#[test]
+fn a_codex_app_server_that_dies_on_a_turn_ends_the_session() {
+    let server = app_server(
+        "function handle({ method }) { if (method === 'turn/start') process.exit(0); }",
+        |_| {},
+    );
+    server.start("one");
+    assert_eq!(server.events.of_type("turn.completed")["state"], "failed");
+    server.events.of_type("session.exited");
+}
+
+#[test]
+fn a_codex_turn_goes_on_when_the_context_window_cannot_be_reloaded() {
+    let server = app_server(
+        r#"
+function handle({ method }, io) {
+  if (method === 'thread/resume') io.fail(-32000, 'no rollout');
+  else if (method === 'turn/start') {
+    beginTurn(io);
+    completeTurn(io);
+  } else return false;
+  return true;
+}
+"#,
+        |_| {},
+    );
+    server
+        .session
+        .start_turn("one", "hello", Some(&json!({"contextSize":"1m"})))
+        .expect("enqueue");
+    assert_eq!(
+        server.events.of_type("turn.completed")["state"],
+        "completed"
+    );
+    assert_eq!(sent(&server.received(), "thread/resume").len(), 2);
+    assert!(server.events.all("error").is_empty());
+}
+
+#[test]
+fn codex_web_searches_carry_their_results() {
+    let events = Events::default();
+    let mut mapper = CanonicalTurnMapper::new("host");
+    let hits: Vec<Value> = (0..60)
+        .map(|n| json!({"type":"text_result", "title":format!("Page {n}"), "url":"https://a.test"}))
+        .collect();
+    let search = json!({"type":"webSearch", "id":"w", "query":"q", "results":hits});
+    map_notification(&mut mapper, &events, "item/completed", search);
+    let done = events.of_type("item.completed");
+    assert_eq!(done["payload"]["resultCount"], 60);
+    let contents = done["payload"]["result"]["contents"]
+        .as_array()
+        .expect("contents");
+    assert_eq!(contents.len(), 50);
+    assert_eq!(
+        contents[0],
+        json!({"type":"text", "text":"Page 0\nhttps://a.test"})
+    );
+}
+
+/// A turn hits a system error and then fails, with or without saying why.
+fn system_error_turn(error: &str) -> String {
+    format!(
+        r#"
+function handle({{ method }}, io) {{
+  if (method !== 'turn/start') return false;
+  beginTurn(io);
+  io.notify('thread/status/changed', {{ threadId: 't1', status: {{ type: 'systemError' }} }});
+  io.notify('turn/completed', {{ threadId: 't1', turn: {{ ...turn('failed'){error} }} }});
+  return true;
+}}
+"#
+    )
+}
+
+#[test]
+fn a_system_error_in_a_codex_turn_marks_the_thread_and_says_why() {
+    for (error, shown) in [
+        (
+            "",
+            "Codex reported a system error. The session may be out of usage or otherwise unable to continue.",
+        ),
+        (", error: { message: 'Usage limit' }", "Usage limit"),
+    ] {
+        let server = app_server(&system_error_turn(error), |_| {});
+        server.start("one");
+        server.events.of_type("turn.completed");
+        server
+            .events
+            .wait_for_status((ThreadStatus::Error, ThreadAttention::Error));
+        let errors: Vec<Value> = server
+            .events
+            .all("error")
+            .into_iter()
+            .map(|event| event["message"].clone())
+            .collect();
+        assert_eq!(errors, [json!(shown)]);
+    }
+}
+
+#[test]
+fn a_failed_codex_compaction_says_what_failed() {
+    let server = app_server(
+        r#"
+function handle({ method }, io) {
+  if (method !== 'thread/compact/start') return false;
+  io.fail(-32000, 'compaction broke');
+  return true;
+}
+"#,
+        |_| {},
+    );
+    assert_eq!(
+        server.session.control_goal("compact", None),
+        Some(Err(
+            "Codex could not compact the conversation: compaction broke".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn codex_mcp_tool_progress_updates_its_row() {
+    let events = Events::default();
+    let mut mapper = CanonicalTurnMapper::new("host");
+    let call = json!({"type":"mcpToolCall", "id":"m", "server":"docs", "tool":"search"});
+    map_notification(&mut mapper, &events, "item/started", call);
+    for item in ["m", "unknown"] {
+        let progress = json!({"threadId":"remote", "itemId":item, "message":"Page 2 of 5"});
+        map_notification(&mut mapper, &events, "item/mcpToolCall/progress", progress);
+    }
+    let updates = events.all("item.updated");
+    assert_eq!(updates.len(), 1, "{updates:#?}");
+    assert_eq!(
+        updates[0]["itemId"],
+        events.of_type("item.started")["itemId"]
+    );
+    assert_eq!(
+        updates[0]["payload"],
+        json!({"status":"running", "progress":{"summary":"Page 2 of 5"}})
+    );
+}

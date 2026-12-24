@@ -126,6 +126,7 @@ pub struct AcpRegistryContext<'a> {
     pub registry_url: &'a str,
     pub search_path_override: Option<&'a [PathBuf]>,
     pub skip_warm_probe: bool,
+    pub launch_guard: super::launch_guard::LaunchGuard,
     /// Stops the live sessions of an adapter kind.
     pub close_sessions: Option<&'a dyn Fn(&str)>,
 }
@@ -2037,7 +2038,8 @@ fn warm_registry_install(
     {
         prefetch_npx_distribution(ctx.search_path_override, agent_id, npx);
     }
-    if *target != InstallTarget::Native {
+    // The probe runs the installed agent.
+    if *target != InstallTarget::Native || ctx.launch_guard.refuses() {
         return false;
     }
 
@@ -2421,8 +2423,39 @@ mod tests {
             registry_url,
             search_path_override: None,
             skip_warm_probe: true,
+            launch_guard: crate::native_supervisor::launch_guard::LaunchGuard::default(),
             close_sessions: None,
         }
+    }
+
+    #[test]
+    fn a_refused_install_probe_does_not_run_the_agent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db");
+        let events = EventBus::new();
+        let http_agent: ureq::Agent = ureq::Agent::config_builder().build().into();
+        let mut ctx = make_ctx(&dir, &db, None, &events, &http_agent, "http://127.0.0.1:9");
+        ctx.skip_warm_probe = false;
+        ctx.launch_guard = crate::native_supervisor::launch_guard::LaunchGuard::REFUSE;
+        let marker = dir.path().join("started");
+        #[cfg(windows)]
+        let (name, body) = ("agent.cmd", "@echo off\r\necho 1 > \"%~dp0started\"\r\n");
+        #[cfg(unix)]
+        let (name, body) = (
+            "agent.sh",
+            "#!/bin/sh\necho 1 > \"$(dirname \"$0\")/started\"\n",
+        );
+        let binary = dir.path().join(name);
+        #[cfg(windows)]
+        fs::write(&binary, body).expect("fake agent");
+        #[cfg(unix)]
+        crate::test_script::write_executable(&binary, body);
+        let instance = json!({ "config": { "binary": binary } });
+
+        let probed =
+            warm_registry_install(&ctx, &json!({}), "fake", &instance, &InstallTarget::Native);
+        assert!(!probed);
+        assert!(!marker.exists(), "the agent was started");
     }
 
     #[test]

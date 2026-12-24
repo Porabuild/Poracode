@@ -16,8 +16,8 @@ use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::detection::acp_probe::{AcpProbeOptions, probe_acp_capabilities};
 use crate::native_supervisor::detection::binary::{
-    any_env_nonempty, build_probe_command, parse_semver_triplet, run_command_with_timeout,
-    spawn_interactive_probe, user_home_dir,
+    any_env_nonempty, build_probe_command, empty_probe_dir, parse_semver_triplet,
+    run_command_with_timeout, spawn_interactive_probe, user_home_dir,
 };
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, base_cap_json, build_context_size_capabilities,
@@ -29,6 +29,7 @@ use crate::native_supervisor::detection::probe_scope;
 use super::devin_models::{
     DevinVariants, build_devin_sub_providers, devin_fast_capable_family_members, devin_gui_catalog,
     devin_gui_family_selections, ensure_terminal_variant_families, parse_devin_models_json,
+    remember_launch_catalog,
 };
 
 // ── 1. Devin ────────────────────────────────────────────────────────────────
@@ -63,6 +64,32 @@ fn has_devin_credentials(content: &str) -> bool {
                 .and_then(|key| key.as_str())
                 .is_some_and(|key| !key.trim().is_empty())
         })
+}
+
+fn list_devin_models(
+    exe: &Path,
+    env: &BTreeMap<String, String>,
+) -> Option<(ProbedCapabilities, DevinVariants)> {
+    let listed = run_command_with_timeout(
+        exe,
+        &["models", "list", "--format", "json"],
+        env,
+        None,
+        Duration::from_secs(20),
+    );
+    let parsed = listed
+        .ok
+        .then(|| parse_devin_models_json(&listed.stdout))
+        .flatten();
+    if let Some((_, catalog)) = &parsed {
+        remember_launch_catalog(&catalog.families);
+    }
+    parsed
+}
+
+/// Lists the catalog for a launch that runs before detection listed it.
+pub(in crate::native_supervisor) fn load_devin_catalog(exe: &Path, env: &BTreeMap<String, String>) {
+    list_devin_models(exe, env);
 }
 
 pub fn probe_devin(
@@ -101,22 +128,14 @@ pub fn probe_devin(
         default_approval_policy: Some("bypass".to_owned()),
         bypass_permissions: Some(json!({ "approvalPolicy": "bypass" })),
         auto_approval: Some(json!({ "approvalPolicy": "smart" })),
+        utility_rank: Some(48),
         mcp_scope: Some(json!({ "terminal": "none", "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
 
     let mut variants = DevinVariants::default();
     if let Some(exe) = bin {
-        let catalog_out = run_command_with_timeout(
-            exe,
-            &["models", "list", "--format", "json"],
-            &env,
-            None,
-            Duration::from_secs(20),
-        );
-        if catalog_out.ok
-            && let Some((parsed, catalog)) = parse_devin_models_json(&catalog_out.stdout)
-        {
+        if let Some((parsed, catalog)) = list_devin_models(exe, &env) {
             caps.models = parsed.models;
             caps.default_hidden_models = parsed.default_hidden_models;
             caps.efforts = parsed.efforts;
@@ -251,6 +270,7 @@ pub fn probe_devin(
 
     ProviderStatusOverlay {
         auth_state,
+        auth_logout_supported: bin.map(|_| true),
         login_command: Some("devin auth login".to_owned()),
         update: Some(json!({
             "homebrewCask": "devin-cli",
@@ -368,7 +388,7 @@ fn probe_muse_msp(bin: &Path, env: &BTreeMap<String, String>) -> Option<MuseMspP
         bin,
         &["serve", "--no-session-log", "--trust-workspace"],
         env,
-        None,
+        empty_probe_dir().as_deref(),
     );
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -500,6 +520,57 @@ fn parse_muse_msp_responses(
     })
 }
 
+/// The skills of `muse skills list --json` as composer commands.
+fn muse_skill_commands(output: &str) -> Vec<Value> {
+    let Ok(parsed) = serde_json::from_str::<Value>(output) else {
+        return Vec::new();
+    };
+    parsed
+        .as_array()
+        .or_else(|| parsed["skills"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|skill| skill["activation"].as_str().is_none_or(|a| a == "on"))
+        .filter_map(|skill| {
+            let name = skill["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())?;
+            let scope = if skill["scope"] == "project" {
+                "project"
+            } else {
+                "global"
+            };
+            let mut command = json!({
+                "id": format!("muse-skill-{name}"),
+                "label": name,
+                "section": "skills",
+                "skillName": name,
+                "skillInvocation": format!("/skill {name}"),
+                "skillProvider": "muse",
+                "skillScope": scope,
+            });
+            let description = ["short_description", "description"]
+                .iter()
+                .find_map(|key| skill[*key].as_str().filter(|text| !text.is_empty()));
+            if let Some(description) = description {
+                command["description"] = json!(description);
+            }
+            Some(command)
+        })
+        .collect()
+}
+
+/// Muse's stored sign-in, which the launcher lets `MUSE_AUTH_PATH` move.
+fn muse_auth_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    env.get("MUSE_AUTH_PATH")
+        .cloned()
+        .or_else(|| probe_scope::host_env("MUSE_AUTH_PATH"))
+        .filter(|path| !path.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| user_home_dir().map(|home| home.join(".config/muse/auth.json")))
+}
+
 pub fn probe_muse(
     bin: Option<&Path>,
     _version: Option<&str>,
@@ -509,8 +580,8 @@ pub fn probe_muse(
     env.retain(|key, _| !key.eq_ignore_ascii_case("MUSE_NO_AUTO_UPDATE"));
     env.insert("MUSE_NO_AUTO_UPDATE".to_owned(), "1".to_owned());
 
-    let auth_file_ok = user_home_dir()
-        .and_then(|h| fs::read_to_string(h.join(".config/muse/auth.json")).ok())
+    let auth_file_ok = muse_auth_path(&env)
+        .and_then(|path| fs::read_to_string(path).ok())
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .is_some_and(|v| v["providers"].as_object().is_some_and(|p| !p.is_empty()));
     let auth_state = if any_env_nonempty(&["META_API_KEY"], &env) || auth_file_ok {
@@ -599,36 +670,10 @@ pub fn probe_muse(
             None,
             Duration::from_secs(8),
         );
-        if skills_out.ok
-            && let Ok(parsed) = serde_json::from_str::<Value>(&skills_out.stdout)
-            && let Some(arr) = parsed.as_array().or_else(|| parsed["skills"].as_array())
-        {
-            let cmds: Vec<Value> = arr
-                .iter()
-                .filter(|s| s["activation"].as_str().is_none_or(|a| a == "on"))
-                .filter_map(|s| {
-                    let name = s["name"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|n| !n.is_empty())?;
-                    let desc = s["description"].as_str().unwrap_or("");
-                    let label = if desc.is_empty() {
-                        name.to_owned()
-                    } else {
-                        format!("{name} — {desc}")
-                    };
-                    Some(json!({
-                        "id": name,
-                        "label": label,
-                        "section": "skills",
-                        "skillName": name,
-                        "skillInvocation": format!("/{name}"),
-                        "skillProvider": "Muse",
-                    }))
-                })
-                .collect();
-            if !cmds.is_empty() {
-                slash_commands = Some(cmds);
+        if skills_out.ok {
+            let commands = muse_skill_commands(&skills_out.stdout);
+            if !commands.is_empty() {
+                slash_commands = Some(commands);
             }
         }
     }
@@ -1342,6 +1387,7 @@ pub fn probe_commandcode(
         default_approval_policy: Some("yolo".to_owned()),
         bypass_permissions: Some(json!({ "approvalPolicy": "yolo" })),
         requires_workspace_local_attachments: Some(true),
+        utility_rank: Some(60),
         reports_skill_catalog: Some(supports_acp),
         presentation_modes: Some(if supports_acp {
             vec!["terminal".to_owned(), "gui".to_owned()]
@@ -1806,6 +1852,23 @@ mod tests {
     }
 
     #[test]
+    fn devin_offers_sign_out_once_installed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let home = dir.path().to_string_lossy().into_owned();
+        let env: BTreeMap<String, String> = ["APPDATA", "XDG_DATA_HOME", "HOME", "USERPROFILE"]
+            .map(|name| (name.to_owned(), home.clone()))
+            .into();
+        let missing = dir.path().join("devin");
+
+        let installed = probe_devin(Some(&missing), None, Some(&env));
+        assert_eq!(installed.auth_logout_supported, Some(true));
+        assert_eq!(
+            probe_devin(None, None, Some(&env)).auth_logout_supported,
+            None
+        );
+    }
+
+    #[test]
     fn commandcode_model_names_cache_coalesces_and_preserves_stale_public_names() {
         use std::sync::{
             Arc, Barrier,
@@ -2053,6 +2116,38 @@ mod tests {
 
     /// Losing the early reply made read-only permissions come and go, and held
     /// detection up until its deadline.
+    #[test]
+    fn muse_skills_are_invoked_through_the_skill_command() {
+        let commands = muse_skill_commands(
+            r#"{"skills":[
+                {"name":"review","scope":"project","short_description":"Short","description":"Long"},
+                {"name":"ship","scope":"user","description":"Ship it","activation":"on"},
+                {"name":"off","activation":"off"}
+            ]}"#,
+        );
+        assert_eq!(
+            commands,
+            [
+                json!({"id":"muse-skill-review","label":"review","description":"Short",
+                    "section":"skills","skillName":"review","skillInvocation":"/skill review",
+                    "skillProvider":"muse","skillScope":"project"}),
+                json!({"id":"muse-skill-ship","label":"ship","description":"Ship it",
+                    "section":"skills","skillName":"ship","skillInvocation":"/skill ship",
+                    "skillProvider":"muse","skillScope":"global"}),
+            ]
+        );
+        assert!(muse_skill_commands("not json").is_empty());
+    }
+
+    #[test]
+    fn muse_sign_in_follows_the_auth_path_override() {
+        let env = BTreeMap::from([("MUSE_AUTH_PATH".to_owned(), "/moved/auth.json".to_owned())]);
+        assert_eq!(
+            muse_auth_path(&env),
+            Some(PathBuf::from("/moved/auth.json"))
+        );
+    }
+
     #[test]
     fn muse_replies_are_kept_in_any_order() {
         let (send, replies) = std::sync::mpsc::channel();

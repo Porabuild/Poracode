@@ -3,14 +3,15 @@ use super::super::providers::account_support::credential_support;
 #[cfg(windows)]
 use super::wsl_detection::is_wsl_provider_path;
 use super::wsl_detection::{
-    WslAgent, needs_probe, probe_distro, probe_installed_with, probe_wsl_distro_batch, wsl_agents,
+    WslAgent, needs_probe, probe_distro, probe_installed_with, probe_sdk, probe_wsl_distro_batch,
+    wsl_agents,
 };
 use super::*;
 
 #[test]
 fn gemini_startup_reuses_only_compatible_dynamic_inventory() {
     let cached = json!({
-        "kind": "gemini", "installed": true, "version": "1.2.3",
+        "kind": "gemini", "installed": true, "version": "1.2.3", "authLogoutSupported": true,
         "executablePath": "fixture",
         "capabilities": { "models": [{ "id": "dynamic", "label": "Dynamic" }],
             "supportsResume": true }
@@ -24,6 +25,7 @@ fn gemini_startup_reuses_only_compatible_dynamic_inventory() {
     reuse_gemini_startup_inventory(&mut status, std::slice::from_ref(&cached));
     assert_eq!(status["capabilities"]["models"][0]["id"], "dynamic");
     assert_eq!(status["capabilities"]["supportsResume"], false);
+    assert_eq!(status["authLogoutSupported"], true);
     for (field, value) in [
         ("version", json!("2.0.0")),
         ("executablePath", json!("other")),
@@ -2103,4 +2105,44 @@ fn only_an_agent_held_to_reading_offers_a_read_only_workspace() {
             )
         );
     }
+}
+
+#[test]
+fn a_probed_profile_offers_the_models_its_settings_add() {
+    let settings = json!({"agentInstances":{"glm":{"driver":"claude", "label":"GLM",
+        "config":{"configDir":"~/p", "models":[{"id":"glm-5.2", "label":"GLM 5.2"}]}}}});
+    let instance =
+        crate::native_supervisor::detection::providers::parse_configured_agent_instances(&settings)
+            .remove(0);
+    let mut status = json!({"capabilities":{}});
+    apply_probe_overlay(
+        &mut status,
+        ProviderStatusOverlay::default(),
+        Some(&instance),
+    );
+    assert_eq!(status["kind"], json!(instance.kind));
+    let models = status["capabilities"]["models"].as_array().unwrap();
+    assert!(models.contains(&json!({"id":"glm-5.2", "label":"GLM 5.2"})));
+}
+
+#[test]
+fn a_distribution_is_asked_for_an_sdk_even_without_the_cli() {
+    let spec = find_detection_spec("grok").expect("grok spec");
+    let login_env = BTreeMap::from([("HOME".to_owned(), "/home/u".to_owned())]);
+    let distro = probe_distro("Ubuntu", login_env).expect("probe distro");
+    let mut row = json!({"kind": "grok", "installed": false, "envKind": "wsl"});
+
+    probe_sdk(
+        &WslAgent::builtin(spec),
+        &mut row,
+        &distro,
+        |kind, row, _| {
+            assert_eq!(kind, "grok");
+            let scope = crate::native_supervisor::detection::probe_scope::current();
+            assert_eq!(scope.expect("inside the distribution").name, "Ubuntu");
+            row["installed"] = json!(true);
+        },
+    );
+
+    assert_eq!(row["installed"], true);
 }

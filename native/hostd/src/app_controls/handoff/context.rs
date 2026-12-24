@@ -218,7 +218,7 @@ impl AppControlsMcpServer {
 
     /// The saved chat history, within the target's context window. `None` when
     /// the thread has no rows that fit.
-    fn transcript_context(
+    pub(in crate::app_controls) fn transcript_context(
         &self,
         thread: &Value,
         source_agent: Option<&Value>,

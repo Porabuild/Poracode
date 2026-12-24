@@ -493,7 +493,11 @@ fn strip_dp0_prefix(token: &str) -> Option<&str> {
             return Some(&trimmed[prefix.len()..]);
         }
     }
-    None
+    // `%~dp0` ends in a backslash itself.
+    lower
+        .strip_prefix("%~dp0")
+        .filter(|rest| !rest.is_empty())
+        .map(|_| &trimmed["%~dp0".len()..])
 }
 
 fn split_cmd_tokens(line: &str) -> Vec<String> {
@@ -1436,6 +1440,12 @@ SET "CLI_JS=%~dp0\node_modules\npm\bin\npm-cli.js"
 "%~dp0\app\muse.exe" %*
 "#;
         assert_eq!(extract_windows_cmd_shim_script(exe_wrapper), None);
+
+        let managed_install = "@ECHO off\r\nSETLOCAL\r\nSET \"node=node\"\r\n\"%node%\" \"%~dp0pi-launcher.js\" %*\r\nEXIT /B %ERRORLEVEL%\r\n";
+        assert_eq!(
+            extract_windows_cmd_shim_script(managed_install).as_deref(),
+            Some("pi-launcher.js")
+        );
     }
 
     #[cfg(windows)]

@@ -150,6 +150,15 @@ impl ThreadSessionService {
         }
     }
 
+    /// The developer switch that turns off what a CLI's own tools report.
+    fn tool_reports_disabled(&self) -> bool {
+        crate::settings_authority::read_compat_shared_object(
+            self.inner.settings.as_deref(),
+            Some(&self.inner.db),
+        )
+        .is_ok_and(|(document, _)| document["disableCliHookPlugin"] == true)
+    }
+
     pub(super) fn admit_agent_start(
         &self,
         thread_id: &str,
@@ -581,6 +590,8 @@ impl ThreadSessionService {
                 )
             }
             PresentationMode::Terminal => {
+                // Before anything below can run the CLI or end a live session.
+                self.inner.backend.launch_guard().check("thread-pty")?;
                 let resolved_plan = launch_plan.ok();
                 let provider = resolved_plan
                     .as_ref()
@@ -793,6 +804,7 @@ impl ThreadSessionService {
             handoff_note: None,
             mcp_title,
             launch_instructions,
+            launch_instructions_turn: None,
             computer_use_access,
             app_controls_access,
             crossagent_access,
@@ -838,6 +850,10 @@ impl ThreadSessionService {
         }
 
         let lane = launch_plan.lane;
+        let live_agent_settings = self.live_agent_settings(
+            &agent_label,
+            super::super::subagent_runs::wsl_distro(&payload["projectLocation"], &config),
+        );
         let mut extra = build_provider_extra(payload, &config);
         extra["localClaude"] = json!(local_claude);
         extra["agentSettings"] = super::launch_profile::without_secrets(agent_settings);
@@ -870,6 +886,7 @@ impl ThreadSessionService {
                 .map(str::to_owned),
             mcp_servers,
             user_mcp_servers,
+            live_agent_settings: Some(live_agent_settings),
             extra,
             client_name: "poracode".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -1148,6 +1165,7 @@ impl ThreadSessionService {
             BTreeMap::new()
         } else {
             let mut env = super::super::binary_exec::collect_sanitized_env_with_merged_path();
+            super::super::detection::binary::project_env::apply(&mut env, &cwd);
             // The launch's own variables may still choose otherwise.
             super::super::binary_exec::set_terminal_type(&mut env);
             env.insert("TERM".to_owned(), term.to_owned());
@@ -1240,6 +1258,7 @@ impl ThreadSessionService {
                     agent_settings,
                     cli_version: &cli_version,
                     browser_tools: browser_access.iter().any(|(flag, _)| *flag == "browserMcp"),
+                    user_servers: &mcp_users,
                     model_pinned: profile_args.iter().any(|arg| arg == "--model"),
                     session: match (&saved_session_id, &assigned_session_id) {
                         (Some(id), _) => TerminalSession::Resume(id),
@@ -1427,6 +1446,7 @@ impl ThreadSessionService {
             handoff_note: None,
             mcp_title: first_line_trimmed(&prompt),
             launch_instructions: None,
+            launch_instructions_turn: None,
             computer_use_access,
             app_controls_access,
             crossagent_access,
@@ -1465,6 +1485,10 @@ impl ThreadSessionService {
         };
         record.thread_mention_tools_available = record.cross_host_thread_reads_available();
 
+        let watch = prepared
+            .as_mut()
+            .and_then(|prepared| prepared.watch.take())
+            .filter(|_| !self.tool_reports_disabled());
         {
             let mut guard = lock_unpoisoned(&self.inner.state);
             // Setting a session up takes seconds. Dropping it stops its service.
@@ -1484,6 +1508,17 @@ impl ThreadSessionService {
             if let Some(sid) = provider_sid.as_deref() {
                 guard.index_session_ref(&thread_id, None, Some(sid));
             }
+        }
+
+        // Followed before the CLI opens, so no state it announces is missed.
+        if let Some(watch) = watch {
+            let inner = Arc::downgrade(&self.inner);
+            let thread_id = thread_id.clone();
+            watch(Box::new(move |state| {
+                if let Some(inner) = inner.upgrade() {
+                    apply_reported_state(&inner, &thread_id, generation, state);
+                }
+            }));
         }
 
         let mut params = ExecdStartParams::new(thread_id.clone(), resolved_cmd, launch_cwd);
@@ -1594,11 +1629,14 @@ impl ThreadSessionService {
         let inner_out = Arc::downgrade(&self.inner);
         let tid_out = thread_id.clone();
         let inst_out = term_instance_id.clone();
+        // The commit covering a character the latest output left unfinished.
+        let held = Arc::new(Mutex::new(None::<StreamCommitRef>));
+        let held_out = Arc::clone(&held);
         let on_output = Arc::new(move |chunk: ExecdOutputChunk<'_>| {
             let Some(inner) = inner_out.upgrade() else {
                 return;
             };
-            let (decoded, output_length, from_cursor, cols, state_event, submission) = {
+            let (decoded, output_length, from_cursor, cols, state_event, submission, unfinished) = {
                 let mut guard = lock_unpoisoned(&inner.state);
                 let Some(session) = guard.sessions.get_mut(&tid_out) else {
                     return;
@@ -1613,6 +1651,22 @@ impl ThreadSessionService {
                     return;
                 }
                 let text = term.utf8.push(chunk.data);
+                let unfinished = term.utf8.pending_len();
+                let mut held = lock_unpoisoned(&held_out);
+                *held = chunk
+                    .stream_commit
+                    .filter(|_| unfinished > 0)
+                    .map(|c| StreamCommitRef {
+                        execution_generation_id: c.execution_generation_id.to_owned(),
+                        stream_generation_id: c.stream_generation_id.to_owned(),
+                        scope_key: c.scope_key.to_owned(),
+                        root_id: c.root_id.to_owned(),
+                        high_water_byte: c.high_water_byte,
+                        committed_at: None,
+                        cursor: None,
+                        seq: None,
+                    });
+                drop(held);
                 if text.is_empty() {
                     return;
                 }
@@ -1643,7 +1697,7 @@ impl ThreadSessionService {
                     state_ev = Some(session.thread_state_event(false));
                 }
                 note_terminal_output(&inner, session, working_silence);
-                (text, to, from, col_opt, state_ev, submission)
+                (text, to, from, col_opt, state_ev, submission, unfinished)
             };
             dispatch_terminal_input(
                 &inner,
@@ -1680,7 +1734,9 @@ impl ThreadSessionService {
                     stream_generation_id: c.stream_generation_id.to_owned(),
                     scope_key: c.scope_key.to_owned(),
                     root_id: c.root_id.to_owned(),
-                    high_water_byte: c.high_water_byte,
+                    // Only what was decoded is saved, so a later host replays
+                    // the unfinished character whole.
+                    high_water_byte: c.high_water_byte.saturating_sub(unfinished),
                     committed_at: None,
                     cursor: Some(output_length),
                     seq: None,
@@ -1879,7 +1935,10 @@ impl ThreadSessionService {
                     tail_from,
                     tail_to,
                     tail_cols,
-                    None,
+                    lock_unpoisoned(&held).take().map(|mut commit| {
+                        commit.cursor = Some(tail_to);
+                        commit
+                    }),
                 );
             }
             let _ =

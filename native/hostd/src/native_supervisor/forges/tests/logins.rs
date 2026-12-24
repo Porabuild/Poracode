@@ -110,7 +110,11 @@ fn a_login_for_another_host_neither_names_the_forge_nor_gets_the_remote() {
             ("GITLAB_HOST", "git.other.example"),
             ("GITLAB_TOKEN", "env-token"),
         ],
-        &[],
+        // An Enterprise host `gh` is signed in to.
+        &[(
+            GH_REPOSITORY,
+            r#"{"nameWithOwner":"team/app","url":"https://git.corp.example/team/app"}"#,
+        )],
         "git@git.corp.example:team/app.git",
     );
     assert_eq!(repository["forge"], "github");

@@ -2037,6 +2037,60 @@ fn status_queue_preserves_order_across_a_long_writer_lock() {
 }
 
 #[test]
+fn a_passing_lock_does_not_cost_runtime_history() {
+    let dir = tempfile::tempdir().expect("lock fixture");
+    let path = dir.path().join("host.sqlite");
+    let db = EmbeddedDb::open(&path).expect("open");
+    let bus = EventBus::new();
+    db.arm_runtime_persistence_epoch().expect("arm");
+    db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
+              VALUES ('t','p','test','test','{}','inactive','none','2026-01-01','2026-01-01');
+        ").expect("seed");
+    // Longer than one 250 ms lock wait, shorter than the retries cover.
+    let hold = || {
+        let external = Connection::open(&path).expect("external");
+        external.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            external.execute_batch("ROLLBACK").expect("unlock");
+        })
+    };
+    let writer = hold();
+    db.touch_runtime_thread("t")
+        .expect("admitted after the lock");
+    writer.join().expect("writer");
+    let writer = hold();
+    let events = [
+        json!({"type":"item.started","itemId":"item","itemType":"assistant_message",
+        "payload":{"text":"kept"}}),
+    ];
+    assert_eq!(
+        db.apply_thread_runtime_events("t", &events, &bus),
+        Ok(Some(1))
+    );
+    writer.join().expect("writer");
+    assert_eq!(bus.current_seq(), 1);
+    assert!(
+        db.read_runtime_gap_and_notice("t")
+            .expect("gap")
+            .0
+            .is_none()
+    );
+}
+
+#[test]
+fn runtime_write_retries_end_on_a_slow_machine() {
+    let ms = std::time::Duration::from_millis;
+    let mut retries = RuntimeWriteRetries::new();
+    assert_eq!(retries.after(ms(250)), Some(ms(50)));
+    assert_eq!(retries.after(ms(1_499)), Some(ms(100)));
+    assert_eq!(retries.after(ms(1_500)), None);
+}
+
+#[test]
 fn initial_runtime_touch_under_external_lock_is_bounded() {
     let dir = tempfile::tempdir().expect("lock fixture");
     let path = dir.path().join("host.sqlite");

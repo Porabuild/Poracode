@@ -215,3 +215,52 @@ fn a_providers_own_plugin_takes_over_the_matching_skill() {
     let kept = service.prompt_segments("claude", &location, false, &json!([invoked]));
     assert_eq!(kept[0]["name"], "browse");
 }
+
+#[test]
+fn a_command_that_must_open_the_prompt_is_moved_to_the_front() {
+    let host = Host::new();
+    let own = host.skill(".claude/skills", "local", "Native");
+    let file = json!({"kind": "attachment", "path": "/tmp/a.png"});
+    let location = host.location();
+    let prompt = |agent: &str, terminal: bool, segments: Value| {
+        host.service
+            .prompt_segments(agent, &location, terminal, &segments)
+    };
+    let led = prompt(
+        "claude",
+        true,
+        json!([file, {"kind": "text", "content": " "}, own, {"kind": "text", "content": " go "}, own]),
+    );
+    assert_eq!(led[0]["invocation"], "/local");
+    assert_eq!(led[2]["invocation"], "Use the local skill.");
+    assert_eq!(led[3]["content"], "\n\n");
+    assert_eq!(led[4], file);
+    let later = prompt(
+        "claude",
+        true,
+        json!([{"kind": "text", "content": "try "}, own]),
+    );
+    assert_eq!(later[0]["content"], "try ");
+    assert_eq!(later[1]["invocation"], "Use the local skill.");
+    // The sidecar orders its own message, and other providers are untouched.
+    let order = json!([file, own]);
+    assert_eq!(prompt("claude", false, order.clone()), order);
+    assert_eq!(prompt("codex", true, order.clone())[0], file);
+}
+
+#[test]
+fn a_skill_inlined_for_a_command_provider_is_asked_for_by_name() {
+    let host = Host::new();
+    let shared = host.skill(".agents/skills", "review", "Steps");
+    let own = host.skill(".claude/skills", "local", "Native");
+    let location = host.location();
+    let mut segments = json!([shared, own]);
+    host.service
+        .request_inlined_skills("claude", &location, &mut segments);
+    assert_eq!(segments[0]["invocation"], "Use the review skill.");
+    assert_eq!(segments[1]["invocation"], "/local");
+    let mut segments = json!([shared]);
+    host.service
+        .request_inlined_skills("some-acp-agent", &location, &mut segments);
+    assert_eq!(segments[0]["invocation"], "/review");
+}

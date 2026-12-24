@@ -963,6 +963,23 @@ fn a_scan_for_one_agent_lists_the_folders_that_agent_reads() {
 }
 
 #[test]
+fn qwen_skills_follow_the_home_its_cli_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut svc = SkillsPluginsService::new(dir.path().join("data"), Arc::new(EventBus::new()));
+    let moved = dir.path().join("qwen-home");
+    let configured = moved.to_string_lossy().into_owned();
+    svc.hosts.variable = Arc::new(move |name| (name == "QWEN_HOME").then(|| configured.clone()));
+    write_skill(&moved.join("skills"), "moved", "");
+    write_skill(&dir.path().join("data/home/.qwen/skills"), "default", "");
+
+    let qwen = svc
+        .dispatch("scanSkills", &json!({"agentKind": "qwen"}))
+        .unwrap();
+    assert!(named(&qwen, "moved").is_some());
+    assert!(named(&qwen, "default").is_none());
+}
+
+#[test]
 fn unreadable_plugin_accounts_are_reported_and_left_untouched() {
     let dir = tempfile::tempdir().expect("tempdir");
     let svc = SkillsPluginsService::new(dir.path().to_path_buf(), Arc::new(EventBus::new()));
@@ -1080,4 +1097,232 @@ fn a_skill_without_frontmatter_is_told_from_one_without_a_name() {
         assert_eq!(skill["invalidReason"], reason, "{folder}");
         assert_eq!(skill["valid"], false, "{folder}");
     }
+}
+
+/// A git that "clones" by writing `files` and reports `commit` as its head.
+fn fake_git<'a>(
+    commit: &'a str,
+    files: &'a [(&'a str, &'a str)],
+    calls: &'a std::sync::Mutex<Vec<String>>,
+) -> impl Fn(&Path, &[&str]) -> Result<String, String> + 'a {
+    move |_: &Path, args: &[&str]| {
+        calls.lock().expect("calls").push(args[0].to_owned());
+        if args[0] == "clone" {
+            let target = Path::new(args[args.len() - 1]);
+            for (path, contents) in files {
+                let file = target.join(path);
+                fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+                fs::write(file, contents).expect("file");
+            }
+        }
+        Ok(format!("{commit}\n"))
+    }
+}
+
+#[test]
+fn marketplace_sources_become_the_entries_clients_read() {
+    let parsed = catalog_sources::parse(&json!({
+        "name": "raw-name",
+        "interface": { "displayName": "Shown Name" },
+        "metadata": { "pluginRoot": "./plugins" },
+        "plugins": [
+            { "name": "local", "source": "./one" },
+            { "name": "listed", "source": { "source": "local", "path": "two" } },
+            { "name": "hub", "source": { "source": "github", "repo": "o/r", "sha": "a".repeat(40) } },
+            { "name": "sub", "source": { "source": "git-subdir",
+                "url": "https://example.test/r.git", "path": "pkg", "ref": "v1" } },
+            { "name": "policy", "source": "x", "policy": { "installation": "NOT_AVAILABLE" } },
+            { "name": "needs", "source": "x", "dependencies": ["other"] },
+            { "name": "zipped", "source": { "type": "zip" } },
+            { "name": "secret", "source": { "source": "url",
+                "url": "https://me:pw@example.test/r.git" } },
+            { "name": "nothing" },
+            { "name": "Not Valid", "source": "x" },
+            { "name": "local", "source": "again" },
+        ],
+    }));
+
+    assert_eq!(parsed.name.as_deref(), Some("Shown Name"));
+    let by_name = |name: &str| {
+        parsed
+            .entries
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .expect(name)
+    };
+    assert_eq!(parsed.entries.len(), 9);
+    assert_eq!(
+        by_name("local")["source"],
+        json!({ "type": "path", "path": "./plugins/./one" })
+    );
+    assert_eq!(by_name("listed")["source"]["path"], "./plugins/two");
+    assert_eq!(
+        by_name("hub")["source"],
+        json!({ "type": "git", "url": "https://github.com/o/r.git", "path": ".",
+            "sha": "a".repeat(40) })
+    );
+    assert_eq!(by_name("sub")["source"]["ref"], "v1");
+    assert_eq!(by_name("sub")["source"]["path"], "pkg");
+    for (name, reason) in [
+        ("policy", "installation-policy"),
+        ("needs", "dependencies"),
+        ("zipped", "archive"),
+        ("secret", "source"),
+        ("nothing", "source"),
+    ] {
+        assert_eq!(by_name(name)["unavailable"], json!([reason]), "{name}");
+    }
+    assert!(!by_name("secret").to_string().contains("pw@"));
+}
+
+#[test]
+fn a_catalog_stored_with_raw_sources_is_read_in_todays_shape() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = SkillsPluginsService::new(dir.path().to_owned(), Arc::new(EventBus::new()));
+    let id = Uuid::new_v4().to_string();
+    let stored = json!({ "version": 3, "catalogs": [{
+        "id": id, "name": "c", "source": { "type": "git", "url": "https://example.test/c" },
+        "root": "", "revision": "r", "refreshedAt": 1,
+        "entries": [{ "name": "hub", "description": "", "unavailable": [],
+            "source": { "source": "github", "repo": "o/r" } }],
+    }]})
+    .to_string();
+    let path = dir.path().join("plugin-catalogs.json");
+    fs::write(&path, &stored).expect("store");
+
+    let listed = service
+        .dispatch("pluginCatalog", &json!({ "action": "list" }))
+        .expect("list");
+
+    assert_eq!(
+        listed["catalogs"][0]["entries"][0]["source"],
+        json!({ "type": "git", "url": "https://github.com/o/r.git", "path": "." })
+    );
+    // Reading leaves the file for the next change to rewrite.
+    assert_eq!(fs::read_to_string(&path).expect("store"), stored);
+}
+
+#[test]
+fn an_entry_from_another_repository_is_checked_out_once_at_its_commit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = SkillsPluginsService::new(dir.path().to_owned(), Arc::new(EventBus::new()));
+    let catalog = StoredCatalogSnapshot {
+        id: Uuid::new_v4().to_string(),
+        name: "c".into(),
+        source: json!({ "type": "git", "url": "https://example.test/c" }),
+        root: String::new(),
+        revision: "catalog-revision".into(),
+        refreshed_at: 1,
+        entries: Vec::new(),
+    };
+    let commit = "b".repeat(40);
+    let entry = json!({ "name": "demo", "unavailable": [], "source": { "type": "git",
+        "url": "https://example.test/r.git", "path": "pkg", "ref": "v1" } });
+    let calls = std::sync::Mutex::new(Vec::new());
+    let files = [("pkg/plugin.json", r#"{"name":"demo"}"#)];
+    let git = fake_git(&commit, &files, &calls);
+
+    let (folder, revision) = service
+        .catalog_package(&catalog, &entry, &git)
+        .expect("checkout");
+    assert_eq!(revision, commit);
+    assert!(folder.join("plugin.json").is_file());
+    assert_eq!(
+        *calls.lock().expect("calls"),
+        ["clone", "fetch", "reset", "rev-parse"]
+    );
+    calls.lock().expect("calls").clear();
+    service
+        .catalog_package(&catalog, &entry, &git)
+        .expect("cached");
+    assert_eq!(*calls.lock().expect("calls"), ["rev-parse"]);
+
+    // A pinned commit the clone does not land on is refused and leaves nothing.
+    let mut pinned = entry.clone();
+    pinned["source"]["sha"] = json!("c".repeat(40));
+    assert!(service.catalog_package(&catalog, &pinned, &git).is_err());
+    let cache = service.catalog_checkouts(&catalog.id).expect("cache");
+    assert_eq!(fs::read_dir(cache).expect("cache").count(), 1);
+
+    let mut escaping = entry.clone();
+    escaping["source"]["path"] = json!("../..");
+    assert!(service.catalog_package(&catalog, &escaping, &git).is_err());
+    let mut refused = entry.clone();
+    refused["unavailable"] = json!(["dependencies"]);
+    calls.lock().expect("calls").clear();
+    assert!(service.catalog_package(&catalog, &refused, &git).is_err());
+    let mut option = entry;
+    option["source"]["ref"] = json!("--upload-pack=x");
+    assert!(service.catalog_package(&catalog, &option, &git).is_err());
+    assert!(calls.lock().expect("calls").is_empty());
+}
+
+#[test]
+fn another_clients_package_brings_only_its_skills_and_servers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let roots = dir.path().join("plugins");
+    let root = roots.join("demo");
+    for (path, contents) in [
+        (
+            ".codex-plugin/plugin.json",
+            json!({ "name": "demo", "author": { "name": "A" }, "commands": "cmds",
+                "skills": "./extra/", "interface": { "displayName": "Demo" },
+                "mcpServers": { "inline": { "url": "https://example.test/mcp", "type": "http" } },
+                "extensions": { "com.poracode.client": { "alwaysEnabled": true,
+                    "builtInMcpServerIds": ["terminal"] } } })
+            .to_string(),
+        ),
+        (
+            ".mcp.json",
+            json!({ "mcpServers": {
+                "local": { "command": "node", "args": ["${CODEX_PLUGIN_ROOT}/a.js"] },
+                "keyed": { "command": "node", "env": { "K": "${API_KEY}" } },
+                "remote": { "url": "http://example.test/mcp", "type": "http" } } })
+            .to_string(),
+        ),
+        ("extra/one/SKILL.md", "---\nname: one\n---\n".to_owned()),
+        ("skills/two/SKILL.md", "---\nname: two\n---\n".to_owned()),
+    ] {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+        fs::write(file, contents).expect("file");
+    }
+
+    let loaded = load_plugin_from_directory(&root, "user", false).expect("loaded");
+
+    let names = |field: &str, key: &str| {
+        loaded[field]
+            .as_array()
+            .expect(field)
+            .iter()
+            .map(|item| item[key].as_str().expect(key).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("skills", "folder"), ["two", "one"]);
+    assert_eq!(names("mcpServers", "name"), ["local", "inline"]);
+    assert_eq!(
+        loaded["mcpServers"][0]["entry"],
+        json!({ "type": "stdio", "command": "node", "args": ["${PLUGIN_ROOT}/a.js"] })
+    );
+    assert_eq!(loaded["mcpServers"][1]["entry"]["type"], "streamable-http");
+    assert_eq!(
+        names("diagnostics", "target"),
+        ["commands", "mcp:keyed", "remote"]
+    );
+    assert_eq!(loaded["manifest"]["author"], json!({ "name": "A" }));
+    assert!(loaded["manifest"]["commands"].is_null());
+    assert_eq!(loaded["poracode"]["title"], "Demo");
+    assert_eq!(loaded["poracode"]["alwaysEnabled"], false);
+    assert_eq!(loaded["poracode"]["builtInMcpServerIds"], json!([]));
+
+    let contributed = collect_trusted_plugin_mcp(
+        &[(roots, "user")],
+        None,
+        &json!({ "installedPlugins": { "demo": { "enabled": true } } }),
+        &json!({}),
+        "linux",
+        "posix",
+    );
+    let contributed: Vec<_> = contributed.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(contributed, ["demo.local", "demo.inline"]);
 }

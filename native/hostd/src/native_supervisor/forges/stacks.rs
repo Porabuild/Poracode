@@ -572,7 +572,7 @@ impl ForgeService {
         if !remote_url_out.success() || remote_url_out.stdout.trim().is_empty() {
             return Err("Could not read git remote URL for restacking.".to_owned());
         }
-        let remote_url = remote_url_out.stdout.trim().to_owned();
+        let remote_url = url_of_repository(remote_url_out.stdout.trim(), &repo)?;
         let user_name = self.read_git_config_or_default(&repo.place, "user.name", "Poracode");
         let user_email =
             self.read_git_config_or_default(&repo.place, "user.email", "poracode@localhost");
@@ -954,6 +954,25 @@ impl ForgeService {
             "completedNumbers": completed,
         }))
     }
+}
+
+/// The remote's URL, pointed at the pull requests' repository when `gh` named
+/// another one, such as a fork's parent. Restack reads and pushes there.
+pub(super) fn url_of_repository(url: &str, repo: &ResolvedRepo) -> Result<String, String> {
+    let Some(named) = parse_forge_remote(url, &repo.remote) else {
+        return Ok(url.to_owned());
+    };
+    if named.path.eq_ignore_ascii_case(&repo.repository) {
+        return Ok(url.to_owned());
+    }
+    let bare = url.trim_end_matches('/');
+    let bare = bare.strip_suffix(".git").unwrap_or(bare);
+    bare.len()
+        .checked_sub(named.path.len())
+        .and_then(|start| Some((bare.get(..start)?, bare.get(start..)?)))
+        .filter(|(_, path)| path.eq_ignore_ascii_case(&named.path))
+        .map(|(prefix, _)| format!("{prefix}{}.git", repo.repository))
+        .ok_or_else(|| "Could not read git remote URL for restacking.".to_owned())
 }
 
 fn find_merged_parent<'a>(summaries: &'a [Value], base_branch: &str) -> Option<&'a Value> {

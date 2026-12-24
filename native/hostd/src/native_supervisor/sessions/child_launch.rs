@@ -267,6 +267,10 @@ impl ThreadSessionService {
             ),
         );
         extra["agentSettings"] = agent_settings;
+        let live_agent_settings = self.live_agent_settings(
+            driver,
+            super::super::subagent_runs::wsl_distro(&parent.location, &config),
+        );
         extra["localClaude"] = json!(local_claude);
         if let Some(profile) = local_profile {
             extra["codexLocalProfile"] = profile;
@@ -287,6 +291,7 @@ impl ThreadSessionService {
         session.user_mcp_servers = servers.saved;
         session.launch_plan = Some(plan);
         session.extra = extra;
+        session.live_agent_settings = Some(live_agent_settings);
         session.resume_session_id = request.resume.map(str::to_owned);
         Ok(ChildLaunch {
             config: session,

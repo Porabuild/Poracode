@@ -65,7 +65,7 @@ pub(crate) fn host_path(value: &str) -> PathBuf {
 
 /// The command that runs `bin` in the probed distribution, through the login
 /// shell as a launch does. One that cannot be built fails to start.
-pub(super) fn distro_command(
+pub(crate) fn distro_command(
     distro: &ProbeDistro,
     bin: &Path,
     args: &[&str],

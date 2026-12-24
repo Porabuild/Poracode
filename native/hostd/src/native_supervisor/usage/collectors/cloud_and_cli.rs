@@ -1547,23 +1547,9 @@ fn qwen_deepseek_balance(ctx: &CollectorContext) -> Option<Value> {
 }
 
 pub fn collect_qwen(ctx: &CollectorContext) -> Value {
-    let cookie = ctx.secret("cookie");
-    if cookie.is_none() {
-        if ctx.secret("apiKey").is_none()
-            && let Some(balance) = qwen_deepseek_balance(ctx)
-        {
-            return balance;
-        }
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-    }
-    // Alibaba Coding Plan console relies on browser-captured cookies + region API calls.
-    simple_snapshot(
-        &ctx.provider_id,
-        "unsupported",
-        ctx.now_ms,
-        Some("Qwen Token Plan requires active console session"),
-        None,
-    )
+    super::qwen::collect(ctx, &super::qwen::official_regions(), || {
+        qwen_deepseek_balance(ctx)
+    })
 }
 
 // ── OpenCode ───────────────────────────────────────────────────────────────

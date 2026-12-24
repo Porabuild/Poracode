@@ -3,6 +3,8 @@
 
 use serde_json::Value;
 
+pub(crate) mod brief;
+
 /// The newest binding this host understands; newer ones stay inert.
 const BINDING_VERSION: u64 = 3;
 const MAX_ROLES: usize = 64;
@@ -179,6 +181,15 @@ impl Crew {
 
     /// The full roster and rules, for `crew_instructions`.
     pub(crate) fn instructions(&self) -> String {
+        format!(
+            "[crew] The user gave this thread {} Delegate fitting work with Crossagents spawn_agent and role=<id>, then review the results yourself.{}",
+            self.named(),
+            self.rules()
+        )
+    }
+
+    /// What follows the first sentences of a brief: policy, roster, playbook.
+    fn rules(&self) -> String {
         let policy = if self.crew_only {
             " Crew only: use roles for automatic delegation; on an explicit request for other agents or models, omit role and pass user_requested=true."
         } else {
@@ -220,8 +231,7 @@ impl Crew {
             })
             .collect();
         format!(
-            "[crew] The user gave this thread {} Delegate fitting work with Crossagents spawn_agent and role=<id>, then review the results yourself.{policy}\nRoles:\n{}\n{}",
-            self.named(),
+            "{policy}\nRoles:\n{}\n{}",
             roles.join("\n"),
             self.playbook()
         )

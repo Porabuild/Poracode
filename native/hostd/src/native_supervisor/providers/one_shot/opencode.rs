@@ -9,6 +9,7 @@ pub(super) const PROVIDER: OneShotProvider = OneShotProvider {
     implicit_model: false,
     effort: true,
     fast: false,
+    variant_controls: false,
     text_only: true,
     read_only_workspace: false,
     resume: None,

@@ -678,8 +678,8 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             "projectLimit": project_limit,
             "summaries": summaries,
         });
-        let seq = i64::try_from(ctx.events.remote_seq()).unwrap_or(i64::MAX);
-        let epoch = ctx.events.remote_epoch();
+        let (epoch, seq) = ctx.events.remote_client_position();
+        let seq = i64::try_from(seq).unwrap_or(i64::MAX);
         let mut projection = json!({
             "seq": seq,
             "snapshotEpoch": epoch,
@@ -687,6 +687,10 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         });
         if let Some(workspaces) = host_workspaces(ctx) {
             projection["workspaces"] = workspaces;
+        }
+        let session_config = session_config_entries(ctx);
+        if !session_config.is_empty() {
+            projection["sessionConfigEntries"] = Value::Object(session_config);
         }
         return match db.catalog_shell_with_git(
             &json!({
@@ -713,8 +717,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             }
         },
     };
-    let snapshot_seq = ctx.events.remote_seq();
-    let snapshot_epoch = ctx.events.remote_epoch();
+    let (snapshot_epoch, snapshot_seq) = ctx.events.remote_client_position();
     let query = match thread_list_limit {
         Some(limit) => json!({ "threadListLimit": limit }),
         None => json!({}),
@@ -742,6 +745,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     for thread in &mut threads {
         strip_null_keys(thread);
     }
+    apply_session_config(&session_config_entries(ctx), &mut threads);
     let summaries = legacy
         .as_object_mut()
         .and_then(|object| object.remove("summaries"))
@@ -778,6 +782,29 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     }
     out.insert("updatedAt".to_owned(), json!(now_iso()));
     V3Response::json(200, Value::Object(out))
+}
+
+pub(super) fn session_config_entries(ctx: &V3DispatchContext<'_>) -> Map<String, Value> {
+    ctx.native_supervisor
+        .map(|supervisor| supervisor.thread_sessions().session_config_entries())
+        .unwrap_or_default()
+}
+
+/// Rows read from the database gain their live session's option pickers,
+/// unless the thread has since moved to another provider.
+pub(super) fn apply_session_config(entries: &Map<String, Value>, threads: &mut [Value]) {
+    for row in threads.iter_mut().filter_map(Value::as_object_mut) {
+        let Some(entry) = row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| entries.get(id))
+        else {
+            continue;
+        };
+        if row.get("agentKind") == entry.get("agentKind") {
+            row.insert("sessionConfigOptions".into(), entry["options"].clone());
+        }
+    }
 }
 
 fn handle_project_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {

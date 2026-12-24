@@ -10,6 +10,15 @@ use super::acp_modes::{ModeProfile, Posture, has_native, offered};
 use super::acp_profiles::UpdateReader;
 use super::canonical_mapper::CanonicalTurnMapper;
 
+/// Command Code reads files only inside its working folder.
+pub(super) const WORKSPACE_LOCAL_ATTACHMENTS: bool = true;
+
+/// Command Code answers a rejected key with an internal error whose data names
+/// the HTTP status.
+pub(super) fn rejected_sign_in(_: &str, data: Option<&Value>) -> Option<bool> {
+    (data?["status"] == 401).then_some(true)
+}
+
 fn mode(posture: &Posture<'_>, available: &[String]) -> Option<String> {
     let wanted = match posture.policy {
         _ if posture.plan => "plan",

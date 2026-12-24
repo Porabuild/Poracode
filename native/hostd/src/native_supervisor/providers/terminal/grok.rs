@@ -93,12 +93,18 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
 
 /// Only answers when the store is readable: assigning a stored id fails.
 fn never_stored(request: &TerminalLaunchRequest<'_>, id: &str) -> bool {
-    if request.scope.wsl || !is_uuid(id) {
+    let scope = request.scope;
+    // A distribution's store is only read where its files can be reached.
+    if !is_uuid(id) || (scope.wsl && scope.distro.is_none()) {
         return false;
     }
-    let Some(home) = request.scope.dir("GROK_HOME", ".grok") else {
+    let Some(home) = scope.dir("GROK_HOME", ".grok") else {
         return false;
     };
+    // A distribution that is not answering reads like an empty store.
+    if scope.wsl && !home.is_dir() {
+        return false;
+    }
     // `sessions/<encoded cwd>/<id>`; a moved project keeps the old directory.
     entries(&home.join("sessions")).is_ok_and(|projects| {
         !projects

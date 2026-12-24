@@ -933,3 +933,53 @@ fn a_child_tool_row_is_mapped_like_the_thread_s_own() {
     assert_eq!(done["payload"]["kind"], "read");
     assert_eq!(done["payload"]["result"], "body");
 }
+
+fn part(ordinal: u64, field: &str, text: &str) -> Value {
+    json!({"sessionID":"parent","assistantMessageID":"message","ordinal":ordinal,field:text})
+}
+
+#[test]
+fn a_final_text_adds_only_what_the_pieces_missed() {
+    let mut rig = Rig::new();
+    let opened = rig.root("session.text.delta", part(0, "delta", "Hel"));
+    let row = item_id(&opened[0]);
+    let tail = rig.root("session.text.ended", part(0, "text", "Hello "));
+    assert_eq!(
+        tail,
+        [
+            json!({"type":"content.delta","threadId":"thread","itemId":row,
+            "stream":"assistant_text","delta":"lo "})
+        ]
+    );
+    // The same text again, and a part that agrees, add nothing.
+    assert!(
+        rig.root("session.text.ended", part(0, "text", "Hello "))
+            .is_empty()
+    );
+    rig.root("session.text.delta", part(1, "delta", "wrold"));
+    let fixed = rig.root("session.text.ended", part(1, "text", "world"));
+    assert_eq!(
+        fixed,
+        [
+            json!({"type":"content.delta","threadId":"thread","itemId":row,
+            "stream":"assistant_text","delta":"Hello world","replace":true})
+        ]
+    );
+}
+
+#[test]
+fn a_final_text_without_pieces_is_shown_and_reasoning_ends_with_it() {
+    let mut rig = Rig::new();
+    let shown = rig.root("session.reasoning.ended", part(0, "text", "Because."));
+    let row = item_id(&shown[0]);
+    assert_eq!(shown[1]["delta"], "Because.");
+    assert_eq!(shown[2]["type"], "item.completed");
+    assert_eq!(shown[2]["itemId"], row.as_str());
+    assert!(
+        rig.root("session.text.ended", part(0, "text", ""))
+            .is_empty()
+    );
+    let reply = rig.root("session.text.ended", part(0, "text", "Done."));
+    assert_eq!(reply[0]["itemType"], "assistant_message");
+    assert_eq!(reply[1]["delta"], "Done.");
+}

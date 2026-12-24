@@ -8,7 +8,6 @@ use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,9 +20,12 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::events::EventBus;
+use crate::native_supervisor::git_workspace::exec_git_untrusted;
 use crate::native_supervisor::mcp::McpService;
 
 pub(super) mod accounts;
+mod catalog_sources;
+mod compat;
 mod import;
 mod listing;
 mod manifest;
@@ -545,7 +547,10 @@ impl SkillsPluginsService {
                 cat.revision = revision;
                 cat.entries = entries;
                 cat.refreshed_at = now_secs();
+                let checkouts = self.catalog_checkouts(&cat.id)?;
                 self.write_catalog_store(&store)?;
+                // Entries are fetched again at the new reading.
+                let _ = fs::remove_dir_all(checkouts);
                 Ok(self.catalog_result(&store.catalogs))
             }
             "remove-source" => {
@@ -555,7 +560,9 @@ impl SkillsPluginsService {
                 if let Some(pos) = store.catalogs.iter().position(|c| c.id == catalog_id) {
                     let removed = store.catalogs.remove(pos);
                     let root = self.managed_catalog_root(&removed.id, &removed.root)?;
+                    let checkouts = self.catalog_checkouts(&removed.id)?;
                     self.write_catalog_store(&store)?;
+                    let _ = fs::remove_dir_all(checkouts);
                     if root.exists() {
                         fs::remove_dir_all(&root).map_err(|e| {
                             format!("Catalog removed; failed removing its snapshot: {e}")
@@ -581,9 +588,12 @@ impl SkillsPluginsService {
                     .iter()
                     .find(|e| e["name"].as_str() == Some(entry_name))
                     .ok_or_else(|| "Catalog entry not found".to_owned())?;
-                let pkg_dir = resolve_catalog_package_dir(cat, entry)?;
+                let (pkg_dir, revision) = self.catalog_package(cat, entry, &exec_git_untrusted)?;
                 let loaded = load_plugin_from_directory(&pkg_dir, "user", true)
-                    .ok_or_else(|| "Catalog package failed validation".to_owned())?;
+                    .filter(|loaded| loaded["name"] == entry_name)
+                    .ok_or_else(|| {
+                        "Package manifest does not match its catalog entry.".to_owned()
+                    })?;
                 let digest = compute_package_digest(&pkg_dir)?;
                 let mut res = self.catalog_result(&store.catalogs);
                 if let Some(obj) = res.as_object_mut() {
@@ -592,7 +602,7 @@ impl SkillsPluginsService {
                         json!({
                             "plugin": loaded,
                             "digest": digest,
-                            "revision": cat.revision,
+                            "revision": revision,
                         }),
                     );
                 }
@@ -618,7 +628,7 @@ impl SkillsPluginsService {
                     .iter()
                     .find(|e| e["name"].as_str() == Some(entry_name))
                     .ok_or_else(|| "Catalog entry not found".to_owned())?;
-                let pkg_dir = resolve_catalog_package_dir(cat, entry)?;
+                let (pkg_dir, revision) = self.catalog_package(cat, entry, &exec_git_untrusted)?;
                 let digest = compute_package_digest(&pkg_dir)?;
                 if digest != review_digest {
                     return Err(
@@ -647,7 +657,7 @@ impl SkillsPluginsService {
                     "catalogSource": cat.source,
                     "packageSource": entry["source"],
                     "entryName": entry_name,
-                    "revision": cat.revision,
+                    "revision": revision,
                     "digest": digest,
                     "installedAt": now_secs().saturating_mul(1000),
                 });
@@ -673,6 +683,46 @@ impl SkillsPluginsService {
             }
             other => Err(format!("Unsupported pluginCatalog action: {other}")),
         }
+    }
+
+    /// Where the entries of one catalog that live elsewhere are checked out.
+    fn catalog_checkouts(&self, catalog_id: &str) -> Result<PathBuf, String> {
+        // Validates the identity before it becomes a path.
+        self.managed_catalog_root(catalog_id, "")?;
+        Ok(self
+            .base_dir
+            .join("plugin-catalogs")
+            .join("packages")
+            .join(catalog_id))
+    }
+
+    /// The folder of one entry's package, and the commit it came from.
+    fn catalog_package(
+        &self,
+        catalog: &StoredCatalogSnapshot,
+        entry: &Value,
+        git: catalog_sources::Git<'_>,
+    ) -> Result<(PathBuf, String), String> {
+        if entry["unavailable"]
+            .as_array()
+            .is_some_and(|reasons| !reasons.is_empty())
+        {
+            return Err(
+                "This catalog entry requires unsupported installation capabilities.".to_owned(),
+            );
+        }
+        if entry["source"]["type"] != "git" {
+            let folder = resolve_catalog_package_dir(catalog, entry)?;
+            return Ok((folder, catalog.revision.clone()));
+        }
+        let (checkout, revision) = catalog_sources::checkout(
+            &self.catalog_checkouts(&catalog.id)?,
+            &entry["source"],
+            catalog.refreshed_at,
+            git,
+        )?;
+        let path = entry["source"]["path"].as_str().unwrap_or(".");
+        Ok((contained_package_dir(&checkout, path)?, revision))
     }
 
     fn plugin_replacement_path(&self) -> PathBuf {
@@ -931,7 +981,7 @@ impl SkillsPluginsService {
                 "Plugin catalog store version {ver} is not supported"
             ));
         }
-        let catalogs: Vec<StoredCatalogSnapshot> = raw["catalogs"]
+        let mut catalogs: Vec<StoredCatalogSnapshot> = raw["catalogs"]
             .as_array()
             .map(|arr| {
                 arr.iter()
@@ -939,6 +989,11 @@ impl SkillsPluginsService {
                     .collect()
             })
             .unwrap_or_default();
+        for catalog in &mut catalogs {
+            for entry in &mut catalog.entries {
+                catalog_sources::normalize_stored(entry);
+            }
+        }
         Ok(PluginCatalogStore {
             version: PLUGIN_CATALOG_STORE_VERSION,
             catalogs,
@@ -962,8 +1017,12 @@ impl SkillsPluginsService {
             for entry in entries.filter_map(Result::ok) {
                 let receipt_path = entry.path().join(RECEIPT_FILE);
                 if let Ok(text) = fs::read_to_string(&receipt_path)
-                    && let Ok(val) = serde_json::from_str::<Value>(&text)
+                    && let Ok(mut val) = serde_json::from_str::<Value>(&text)
                 {
+                    // A receipt may hold the source as the marketplace wrote it.
+                    if !val["packageSource"]["type"].is_string() {
+                        val["packageSource"] = catalog_sources::source(&val["packageSource"], "").0;
+                    }
                     installations.push(val);
                 }
             }
@@ -1255,32 +1314,35 @@ fn collect_trusted_plugin_mcp(
             if candidate.parent() != Some(root.as_path()) {
                 continue;
             }
-            let Some(manifest) = [
-                "plugin.json",
-                ".agents/plugin.json",
-                ".claude-plugin/plugin.json",
-                ".cursor-plugin/plugin.json",
-            ]
-            .iter()
-            .find_map(|path| read_plugin_json(&candidate, path)) else {
-                continue;
-            };
-            let Some(name) = manifest["name"]
-                .as_str()
-                .filter(|name| is_valid_plugin_name(name))
+            let Some((path, raw)) = compat::MANIFEST_PATHS
+                .into_iter()
+                .find_map(|path| Some((path, read_plugin_json(&candidate, path)?)))
             else {
                 continue;
             };
+            let Some(name) = raw["name"]
+                .as_str()
+                .filter(|name| is_valid_plugin_name(name))
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let (manifest, adapted) = if compat::is_native(path) {
+                (raw, None)
+            } else {
+                let adapted = compat::adapt(&candidate, &raw);
+                (adapted.manifest, Some(adapted.mcp_servers))
+            };
             discovered
-                .entry(name.to_owned())
-                .or_insert((candidate, *source, manifest));
+                .entry(name)
+                .or_insert((candidate, *source, manifest, adapted));
         }
     }
     let mut names: BTreeSet<String> = installed
         .into_iter()
         .flat_map(|map| map.keys().cloned())
         .collect();
-    for (name, (_, source, manifest)) in &discovered {
+    for (name, (_, source, manifest, _)) in &discovered {
         if *source == "bundled"
             && manifest["extensions"]["com.poracode.client"]["alwaysEnabled"] == true
         {
@@ -1289,7 +1351,7 @@ fn collect_trusted_plugin_mcp(
     }
     let mut contributions = Vec::new();
     for name in names {
-        let Some((plugin_root, source, manifest)) = discovered.get(&name) else {
+        let Some((plugin_root, source, manifest, adapted)) = discovered.get(&name) else {
             continue;
         };
         let state = installed.and_then(|map| map.get(&name));
@@ -1352,13 +1414,23 @@ fn collect_trusted_plugin_mcp(
                 None => None,
             }
         };
-        let Some(mcp) = read_json("mcp.json") else {
-            continue;
+        let servers: Vec<(String, Value)> = match adapted {
+            Some(servers) => servers.clone(),
+            None => {
+                let Some(mcp) = read_json("mcp.json") else {
+                    continue;
+                };
+                let Some(servers) = mcp["mcpServers"].as_object().or_else(|| mcp.as_object())
+                else {
+                    continue;
+                };
+                servers
+                    .iter()
+                    .map(|(name, entry)| (name.clone(), entry.clone()))
+                    .collect()
+            }
         };
-        let Some(servers) = mcp["mcpServers"].as_object().or_else(|| mcp.as_object()) else {
-            continue;
-        };
-        for (server_name, entry) in servers {
+        for (server_name, entry) in &servers {
             if server_name == "$schema"
                 || !entry.is_object()
                 || !valid_plugin_mcp_name(server_name)
@@ -1435,80 +1507,48 @@ pub fn load_plugin_from_directory(
     if !root.is_dir() {
         return None;
     }
-    let manifest_candidates = [
-        root.join("plugin.json"),
-        root.join(".agents").join("plugin.json"),
-        root.join(".claude-plugin").join("plugin.json"),
-        root.join(".cursor-plugin").join("plugin.json"),
-    ];
-    let manifest_path = manifest_candidates.into_iter().find(|p| p.is_file())?;
-    let canonical_manifest = manifest_path.canonicalize().ok()?;
+    let manifest_path = compat::MANIFEST_PATHS
+        .into_iter()
+        .find(|path| root.join(path).is_file())?;
+    let canonical_manifest = root.join(manifest_path).canonicalize().ok()?;
     if !canonical_manifest.starts_with(&root) {
         return None;
     }
     let manifest_text = fs::read_to_string(&canonical_manifest).ok()?;
-    let manifest: Value = serde_json::from_str(&manifest_text).ok()?;
-    let name = manifest["name"].as_str()?;
-    if !is_valid_plugin_name(name) {
+    let mut manifest: Value = serde_json::from_str(&manifest_text).ok()?;
+    let name = manifest["name"].as_str()?.to_owned();
+    if !is_valid_plugin_name(&name) {
         return None;
     }
     let mut diagnostics: Vec<Value> = Vec::new();
     let mut skills: Vec<Value> = Vec::new();
-    let skills_dir = root.join("skills");
-    if skills_dir.is_dir()
-        && let Ok(canon_skills) = skills_dir.canonicalize()
-        && canon_skills.starts_with(&root)
-        && let Ok(children) = fs::read_dir(&canon_skills)
-    {
-        let mut child_paths: Vec<PathBuf> = children
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        child_paths.sort();
-        for folder_path in child_paths {
-            let Ok(canon_folder) = folder_path.canonicalize() else {
-                continue;
-            };
-            if !canon_folder.starts_with(&canon_skills) {
-                diagnostics.push(json!({
-                    "severity": "warning",
-                    "scope": "skill",
-                    "code": "path-escapes-root",
-                    "message": "Skill directory escapes plugin root.",
-                }));
-                continue;
-            }
-            if canon_folder.join(SKILL_FILE_NAME).is_file()
-                && let Some(folder) = canon_folder.file_name().and_then(|n| n.to_str())
-            {
-                skills.push(json!({
-                    "folder": folder,
-                    "path": canon_folder.to_string_lossy(),
-                }));
-            }
-        }
-    }
-
     let mut mcp_servers: Vec<Value> = Vec::new();
-    let mcp_path = root.join("mcp.json");
-    if mcp_path.is_file()
-        && let Ok(canon_mcp) = mcp_path.canonicalize()
-        && canon_mcp.starts_with(&root)
-        && let Ok(mcp_text) = fs::read_to_string(&canon_mcp)
-        && let Ok(mcp_json) = serde_json::from_str::<Value>(&mcp_text)
-        && let Some(servers_obj) = mcp_json["mcpServers"]
-            .as_object()
-            .or_else(|| mcp_json.as_object())
-    {
-        for (srv_name, entry) in servers_obj {
-            if srv_name != "$schema" && entry.is_object() {
-                mcp_servers.push(json!({
-                    "name": srv_name,
-                    "entry": entry,
-                }));
+    let server = |name: &str, entry: &Value| json!({ "name": name, "entry": entry });
+    if compat::is_native(manifest_path) {
+        compat::discover_skills(&root, "skills", &mut skills, &mut diagnostics);
+        if let Some(document) = read_plugin_json(&root, "mcp.json")
+            && let Some(servers) = document["mcpServers"]
+                .as_object()
+                .or_else(|| document.as_object())
+        {
+            for (server_name, entry) in servers {
+                if server_name != "$schema" && entry.is_object() {
+                    mcp_servers.push(server(server_name, entry));
+                }
             }
         }
+    } else {
+        let adapted = compat::adapt(&root, &manifest);
+        manifest = adapted.manifest;
+        diagnostics = adapted.diagnostics;
+        for folder in &adapted.skill_folders {
+            compat::discover_skills(&root, folder, &mut skills, &mut diagnostics);
+        }
+        mcp_servers = adapted
+            .mcp_servers
+            .iter()
+            .map(|(name, entry)| server(name, entry))
+            .collect();
     }
 
     let mut poracode_ext = manifest["extensions"]["com.poracode.client"]
@@ -1583,75 +1623,48 @@ fn load_catalog_source(
             let url = source["url"]
                 .as_str()
                 .ok_or_else(|| "git url is required".to_owned())?;
-            if url.chars().any(|c| c.is_control() || c.is_whitespace())
-                || !url::Url::parse(url).is_ok_and(|parsed| {
-                    parsed.scheme() == "https"
-                        && parsed.host_str().is_some()
-                        && parsed.username().is_empty()
-                        && parsed.password().is_none()
-                        && parsed.query().is_none()
-                        && parsed.fragment().is_none()
-                })
-            {
+            if !catalog_sources::is_public_repository(url) {
                 return Err(
                     "Catalog repositories require credential-free HTTPS without query or fragment."
                         .to_owned(),
                 );
             }
             let reference = source["ref"].as_str().unwrap_or("HEAD");
-            if reference.is_empty()
-                || reference.starts_with('-')
-                || reference
-                    .chars()
-                    .any(|c| c.is_control() || c.is_whitespace() || ":*?[]\\\\".contains(c))
-                || reference.contains("..")
-                || reference.contains("@{")
-            {
+            if !catalog_sources::is_plain_reference(reference) {
                 return Err("Invalid catalog Git reference.".to_owned());
             }
             if snapshot_dir.join(".git").is_dir() {
-                let fetch = Command::new("git")
-                    .current_dir(snapshot_dir)
-                    .args(["fetch", "--depth", "1", "--", url, reference])
-                    .output()
-                    .map_err(|_| "Failed to fetch catalog repository.".to_owned())?;
-                if !fetch.status.success() {
-                    return Err("Failed to fetch catalog repository.".to_owned());
-                }
-                let reset = Command::new("git")
-                    .current_dir(snapshot_dir)
-                    .args(["reset", "--hard", "FETCH_HEAD"])
-                    .output()
+                exec_git_untrusted(
+                    snapshot_dir,
+                    &["fetch", "--depth", "1", "--", url, reference],
+                )
+                .map_err(|_| "Failed to fetch catalog repository.".to_owned())?;
+                exec_git_untrusted(snapshot_dir, &["reset", "--hard", "FETCH_HEAD"])
                     .map_err(|_| "Failed to update catalog snapshot.".to_owned())?;
-                if !reset.status.success() {
-                    return Err("Failed to update catalog snapshot.".to_owned());
-                }
             } else {
-                if let Some(parent) = snapshot_dir.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let mut args = vec!["clone", "--depth", "1"];
+                let parent = snapshot_dir
+                    .parent()
+                    .ok_or_else(|| "Failed to clone catalog repository.".to_owned())?;
+                let _ = fs::create_dir_all(parent);
+                let target = snapshot_dir.to_string_lossy();
+                let mut args = vec!["clone", "--depth", "1", "--no-recurse-submodules"];
                 if let Some(r) = source["ref"].as_str() {
                     args.push("--branch");
                     args.push(r);
                 }
-                args.extend(["--", url]);
-                let out = Command::new("git")
-                    .args(&args)
-                    .arg(snapshot_dir)
-                    .output()
-                    .map_err(|e| format!("Failed running git clone: {e}"))?;
-                if !out.status.success() {
+                args.extend(["--", url, &target]);
+                let existed = snapshot_dir.exists();
+                if exec_git_untrusted(parent, &args).is_err() {
+                    // A stopped clone leaves a partial one that would be fetched into.
+                    if !existed {
+                        let _ = fs::remove_dir_all(snapshot_dir);
+                    }
                     return Err("Failed to clone catalog repository.".to_owned());
                 }
             }
-            let rev = Command::new("git")
-                .current_dir(snapshot_dir)
-                .args(["rev-parse", "--verify", "HEAD"])
-                .output()
+            let rev = exec_git_untrusted(snapshot_dir, &["rev-parse", "--verify", "HEAD"])
                 .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .map(|out| out.trim().to_owned())
                 .filter(|rev| {
                     matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
                 })
@@ -1666,6 +1679,7 @@ fn load_catalog_source(
         ".agents/plugins/marketplace.json",
         ".claude-plugin/marketplace.json",
         ".cursor-plugin/marketplace.json",
+        ".zcode-plugin/marketplace.json",
     ];
     let manifest_file = manifest_paths
         .iter()
@@ -1686,40 +1700,10 @@ fn load_catalog_source(
         .ok_or("Catalog manifest exceeds the size limit.")?;
     let parsed: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("Invalid marketplace.json: {e}"))?;
-    let name = parsed["name"].as_str().unwrap_or(&default_name).to_owned();
-    let entries: Vec<Value> = parsed["plugins"]
-        .as_array()
-        .or_else(|| parsed["entries"].as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    let ename = item["name"].as_str()?;
-                    let desc = item["description"].as_str().unwrap_or("");
-                    let src = if let Some(p) = item["source"].as_str() {
-                        json!({ "type": "path", "path": p })
-                    } else if item["source"].is_object() {
-                        item["source"].clone()
-                    } else {
-                        json!({ "type": "path", "path": format!("plugins/{ename}") })
-                    };
-                    let mut obj = Map::new();
-                    obj.insert("name".into(), json!(ename));
-                    obj.insert("description".into(), json!(desc));
-                    if let Some(ver) = item["version"].as_str() {
-                        obj.insert("version".into(), json!(ver));
-                    }
-                    if let Some(cat) = item["category"].as_str() {
-                        obj.insert("category".into(), json!(cat));
-                    }
-                    obj.insert("source".into(), src);
-                    obj.insert("unavailable".into(), json!([]));
-                    Some(Value::Object(obj))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let marketplace = catalog_sources::parse(&parsed);
+    let name = marketplace.name.unwrap_or(default_name);
 
-    Ok((name, revision, entries))
+    Ok((name, revision, marketplace.entries))
 }
 
 fn resolve_catalog_package_dir(
@@ -1737,8 +1721,14 @@ fn resolve_catalog_package_dir(
     };
     let rel = entry["source"]["path"]
         .as_str()
+        .filter(|_| entry["source"]["type"] == "path")
         .ok_or_else(|| "Unsupported catalog entry source".to_owned())?;
-    let rel_path = Path::new(rel);
+    contained_package_dir(&base, rel)
+}
+
+/// `relative` inside `base`, however either is spelled.
+fn contained_package_dir(base: &Path, relative: &str) -> Result<PathBuf, String> {
+    let rel_path = Path::new(relative);
     if rel_path.is_absolute()
         || rel_path
             .components()

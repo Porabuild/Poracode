@@ -100,6 +100,13 @@ pub(super) struct SessionActivity {
     pub(super) only_session: Option<String>,
     /// When the self-started turn counts as finished.
     pub(super) quiet_at: Option<Instant>,
+    /// The provider's own wording of a failure it writes into its reply.
+    pub(super) reply_error: Option<fn(&str) -> Option<String>>,
+    /// A failure the open turn reported that way, and whether it is one that
+    /// waiting cannot recover from. The turn then fails.
+    surfaced: Option<bool>,
+    /// Inferred nesting, for agents that do not report their sub-agents' work.
+    pub(super) sub_agents: Option<acp_sub_agents::SubAgents>,
 }
 
 impl SessionActivity {
@@ -118,7 +125,34 @@ impl SessionActivity {
             shape: None,
             only_session: None,
             quiet_at: None,
+            reply_error: None,
+            surfaced: None,
+            sub_agents: None,
         }
+    }
+
+    /// Whether the open turn has reported a failure in its reply.
+    pub(super) fn failed(&self) -> bool {
+        self.surfaced.is_some()
+    }
+
+    /// Whether it is a failure the agent will not get past.
+    pub(super) fn fatal(&self) -> bool {
+        self.surfaced == Some(true)
+    }
+
+    fn surface_error(&mut self, text: &str, view: &mut SessionView<'_>) -> bool {
+        let Some(message) = acp_errors::api_error_reply(text)
+            .or_else(|| self.reply_error.and_then(|parse| parse(text)))
+        else {
+            return false;
+        };
+        let fatal = acp_errors::is_fatal_quota(&message);
+        self.surfaced = Some(fatal || self.fatal());
+        view.mapper.close_assistant(view.sink);
+        view.mapper.close_reasoning(view.sink);
+        view.mapper.emit_error(view.sink, &message);
+        true
     }
 
     pub(super) fn publish_controls(&self, sink: &dyn ProviderEventSink, options: Option<&Value>) {
@@ -162,7 +196,7 @@ impl SessionActivity {
             SessionUpdateKind::ToolCall { .. } | SessionUpdateKind::ToolCallUpdate { .. } => {
                 !matches!(status, Some("completed" | "failed"))
             }
-            SessionUpdateKind::Other(kind) => kind == "plan",
+            SessionUpdateKind::Other(kind) => kind == "plan" || kind == "plan_update",
         }
     }
 
@@ -184,6 +218,7 @@ impl SessionActivity {
     }
 
     pub(super) fn turn_started(&mut self) {
+        self.surfaced = None;
         if let Some(reader) = &mut self.reader {
             reader.turn_started();
         }
@@ -197,7 +232,19 @@ impl SessionActivity {
         turn_id: &str,
         state: &str,
     ) {
+        let state = if self.surfaced.take().is_some() {
+            "failed"
+        } else {
+            state
+        };
+        // The thread would otherwise read as idle once the turn ends.
+        if state == "failed" {
+            sink.on_status_change(ThreadStatus::Error, ThreadAttention::Error);
+        }
         mapper.emit_turn_completed(sink, turn_id, state);
+        if let Some(sub_agents) = &mut self.sub_agents {
+            sub_agents.turn_ended();
+        }
         if let Some(reader) = &mut self.reader {
             reader.turn_finished(state, mapper, sink);
         }
@@ -225,7 +272,77 @@ impl SessionActivity {
         self.quiet_at = Some(Instant::now() + SELF_STARTED_QUIET);
     }
 
-    pub(super) fn apply(&mut self, update: &SessionUpdate, view: SessionView<'_>) {
+    /// Folds a mode or option change the agent reports into the thread's
+    /// config. Returns whether the update was one.
+    pub(super) fn follow_settings(
+        &self,
+        kind: &str,
+        payload: &Value,
+        modes: &mut acp_modes::SessionModes,
+        options: &mut Option<Value>,
+        sink: &dyn ProviderEventSink,
+    ) -> bool {
+        match kind {
+            "config_option_update" => {
+                let next = &payload["configOptions"];
+                if !next.is_array() {
+                    return true;
+                }
+                let apply =
+                    acp_config_sync::changed_controls(options.as_ref(), Some(next), self.bindings);
+                *options = Some(next.clone());
+                self.publish_controls(sink, options.as_ref());
+                if !self.replaying() {
+                    let available = modes.available(options.as_ref());
+                    sink.update_config(&mut |config| apply(config, &available));
+                }
+            }
+            "current_mode_update" => {
+                if !self.replaying()
+                    && let Some(mode) = payload["currentModeId"].as_str()
+                    && !modes.is_current(mode)
+                {
+                    modes.current = Some(mode.to_owned());
+                    let available = modes.available(options.as_ref());
+                    sink.update_config(&mut |config| {
+                        acp_config_sync::apply_mode(config, mode, &available);
+                    });
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Follows plan mode entered or left by a tool call. True when the call
+    /// moved the agent's mode.
+    pub(super) fn follow_plan_mode(
+        &mut self,
+        call_id: &str,
+        payload: &Value,
+        modes: &mut acp_modes::SessionModes,
+        options: Option<&Value>,
+        sink: &dyn ProviderEventSink,
+    ) -> bool {
+        let Some(entered) = self.plan_calls.observe(call_id, payload) else {
+            return false;
+        };
+        let available = modes.available(options);
+        modes.current = entered.then(|| {
+            acp_modes::offered(&available, &["plan", "architect"])
+                .unwrap_or_else(|| "plan".to_owned())
+        });
+        sink.update_config(&mut |config| {
+            if entered {
+                config.insert("mode".to_owned(), json!("plan"));
+            } else if config.get("mode").is_some_and(|mode| mode == "plan") {
+                config.insert("mode".to_owned(), json!("agent"));
+            }
+        });
+        true
+    }
+
+    pub(super) fn apply(&mut self, update: &SessionUpdate, mut view: SessionView<'_>) {
         if !self.accepts(update) {
             return;
         }
@@ -250,37 +367,16 @@ impl SessionActivity {
             }
             return;
         }
-        let replaying = self.replaying();
-        if kind == "config_option_update" {
-            let next = &update.payload["configOptions"];
-            if !next.is_array() {
-                return;
-            }
-            let apply =
-                acp_config_sync::changed_controls(view.options.as_ref(), Some(next), self.bindings);
-            *view.options = Some(next.clone());
-            self.publish_controls(view.sink, view.options.as_ref());
-            if !replaying {
-                let available = view.modes.available(view.options.as_ref());
-                view.sink
-                    .update_config(&mut |config| apply(config, &available));
-            }
+        if self.follow_settings(kind, &update.payload, view.modes, view.options, view.sink) {
             return;
         }
-        if replaying {
+        if self.replaying() {
             return;
         }
         match &update.kind {
-            SessionUpdateKind::Other(kind) if kind == "current_mode_update" => {
-                if let Some(mode) = update.payload["currentModeId"].as_str()
-                    && !view.modes.is_current(mode)
-                {
-                    view.modes.current = Some(mode.to_owned());
-                    let available = view.modes.available(view.options.as_ref());
-                    view.sink.update_config(&mut |config| {
-                        acp_config_sync::apply_mode(config, mode, &available);
-                    });
-                }
+            SessionUpdateKind::AgentMessageChunk(ContentBlock::Text { text })
+                if !self.muted && self.surface_error(text, &mut view) =>
+            {
                 return;
             }
             SessionUpdateKind::AgentMessageChunk(_) | SessionUpdateKind::AgentThoughtChunk(_)
@@ -293,20 +389,14 @@ impl SessionActivity {
             }
             SessionUpdateKind::ToolCall { tool_call_id }
             | SessionUpdateKind::ToolCallUpdate { tool_call_id } => {
-                if let Some(entered) = self.plan_calls.observe(tool_call_id, &update.payload) {
-                    let available = view.modes.available(view.options.as_ref());
-                    view.modes.current = entered.then(|| {
-                        acp_modes::offered(&available, &["plan", "architect"])
-                            .unwrap_or_else(|| "plan".to_owned())
-                    });
-                    view.sink.update_config(&mut |config| {
-                        if entered {
-                            config.insert("mode".to_owned(), json!("plan"));
-                        } else if config.get("mode").is_some_and(|mode| mode == "plan") {
-                            config.insert("mode".to_owned(), json!("agent"));
-                        }
-                    });
-                }
+                let options = view.options.as_ref();
+                self.follow_plan_mode(
+                    tool_call_id,
+                    &update.payload,
+                    view.modes,
+                    options,
+                    view.sink,
+                );
             }
             _ => {}
         }
@@ -369,16 +459,54 @@ impl SessionActivity {
                 .then_some(tool_call_id),
             _ => None,
         };
-        map_acp_session_update(
-            normalized.as_ref().unwrap_or(update),
-            view.mapper,
-            view.sink,
-            view.terminals,
-        );
+        let shown = normalized.as_ref().unwrap_or(update);
+        match &mut self.sub_agents {
+            Some(sub_agents) => {
+                let mut shown = shown.clone();
+                let placement = sub_agents.place(&mut shown, view.mapper);
+                if !placement.drop {
+                    sub_agents.before(&shown, view.mapper, view.sink);
+                    let counted =
+                        acp_sub_agents::SubAgents::steps(&placement, view.mapper, view.sink);
+                    map_acp_session_update(&shown, view.mapper, &counted, view.terminals);
+                    let opened = counted.opened();
+                    sub_agents.after(&shown, &placement, opened, view.mapper, view.sink);
+                }
+            }
+            None => map_acp_session_update(shown, view.mapper, view.sink, view.terminals),
+        }
         if let Some(id) = detached {
             view.mapper.detach_call(id);
         }
+        // Some agents put the provider's failure in a failed call's result.
+        if update.payload["status"] == "failed"
+            && let Some(text) = failed_call_text(&update.payload)
+        {
+            self.surface_error(&text, &mut view);
+        }
     }
+}
+
+fn failed_call_text(update: &Value) -> Option<String> {
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_owned)
+    };
+    let output = &update["rawOutput"];
+    text(output)
+        .or_else(|| {
+            ["message", "error", "text", "content"]
+                .iter()
+                .find_map(|key| text(&output[*key]))
+        })
+        .or_else(|| {
+            update["content"]
+                .as_array()?
+                .iter()
+                .find_map(|entry| text(&entry["content"]["text"]))
+        })
 }
 
 #[cfg(test)]

@@ -153,6 +153,18 @@ impl ForgeService {
         Ok(logins)
     }
 
+    /// Where the GitCafe CLI keeps its logins, on every platform.
+    pub(super) fn cafe_auth_file(
+        &self,
+        place: &Place,
+        env: &BTreeMap<String, String>,
+    ) -> Option<String> {
+        let config = set(env, "XDG_CONFIG_HOME")
+            .map(str::to_owned)
+            .or_else(|| Some(format!("{}/.config", home_directory(place, env)?)))?;
+        Some(format!("{config}/gitcafe/cafe.json"))
+    }
+
     pub(super) fn tea_config_path(
         &self,
         place: &Place,

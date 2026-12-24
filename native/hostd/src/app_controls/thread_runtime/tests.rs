@@ -124,7 +124,8 @@ fn goals_context_and_live_requests_are_read() {
         json!({"action": "live_requests", "threadId": "t"}),
     )
     .unwrap();
-    assert_eq!(requests["requests"], json!([{"requestId": "r"}]));
+    assert_eq!(requests["requests"][0]["requestId"], "r");
+    assert_eq!(requests["requests"][0]["responseMode"], "options");
     let usage = call(
         "thread_context",
         json!({"action": "usage", "threadId": "t"}),
@@ -136,6 +137,65 @@ fn goals_context_and_live_requests_are_read() {
         json!({"action": "extract", "threadId": "t"}),
     );
     assert!(error.unwrap_err().contains("no saved provider session"));
+}
+
+#[test]
+fn stored_prompts_and_the_transcript_are_read_without_private_input() {
+    let (_dir, mcp, _) = fake_mcp(|method, _| {
+        Ok(match method {
+            "getThreadSnapshots" => {
+                json!([{"threadId": "t", "status": "working", "attention": "needs_approval"}])
+            }
+            _ => Value::Null,
+        })
+    });
+    seed_thread(&mcp, "t", json!({}));
+    seed_thread(&mcp, "idle", json!({}));
+    let opened = |thread: &str| {
+        let events = [
+            json!({"type": "item.started", "threadId": thread, "itemId": "u",
+                "itemType": "user_message", "payload": {"content": [{"kind": "text", "text": "fix the build"}]}}),
+            json!({"type": "request.opened", "threadId": thread, "requestId": "r",
+                "requestType": "command_execution_approval",
+                "payload": {"summary": "Run a command", "details": {
+                    "toolName": "Bash", "description": "Runs the tests",
+                    "input": {"command": "private-input"}}}}),
+        ];
+        mcp.db
+            .apply_thread_runtime_events(thread, &events, &mcp.events)
+            .expect("seed prompt");
+    };
+    opened("t");
+    opened("idle");
+    let call = |args: Value| {
+        mcp.dispatch_tool("thread_context", &args, &caller("me"))
+            .unwrap()
+    };
+
+    let listed = call(json!({"action": "requests", "threadId": "t"}));
+    assert_eq!(listed["status"], "needs_approval");
+    assert_eq!(listed["requests"][0]["requestId"], "r");
+    assert_eq!(listed["requests"][0]["responseMode"], "options");
+    assert!(listed["requests"][0].get("details").is_none());
+    let detailed = call(
+        json!({"action": "requests", "threadId": "t", "requestId": "r", "includeDetails": true}),
+    );
+    assert_eq!(
+        detailed["requests"][0]["details"]["description"],
+        "Runs the tests"
+    );
+    assert!(!detailed.to_string().contains("private-input"));
+    let other = call(json!({"action": "requests", "threadId": "t", "requestId": "no"}));
+    assert_eq!(other["requests"], json!([]));
+    // A thread that is not waiting reports nothing to answer.
+    let idle = call(json!({"action": "requests", "threadId": "idle"}));
+    assert_eq!(idle["requests"], json!([]));
+
+    let transcript = call(json!({"action": "transcript", "threadId": "t"}));
+    assert_eq!(transcript["context"]["contentKind"], "transcript");
+    let summary = transcript["context"]["summary"].as_str().unwrap();
+    assert!(summary.contains("fix the build"), "{summary}");
+    assert!(!summary.contains("private-input"), "{summary}");
 }
 
 #[test]

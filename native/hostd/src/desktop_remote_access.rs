@@ -743,6 +743,7 @@ impl DesktopRemoteAccessController {
                 &self.deps.base_dir,
                 &bind_host,
                 explicit_port,
+                |port| remote_profile::port_held_elsewhere(&bind_host, port),
                 |port| {
                     let state = self.build_server_state(tls_config.is_some(), None, &app_version);
                     HttpServer::bind_desktop_remote_access(
@@ -846,6 +847,7 @@ impl DesktopRemoteAccessController {
         base_dir: &Path,
         bind_host: &str,
         explicit_port: Option<u16>,
+        held_elsewhere: impl Fn(u16) -> bool,
         mut bind: impl FnMut(u16) -> io::Result<T>,
     ) -> Result<T, ServiceRpcError> {
         if let Some(port) = explicit_port {
@@ -857,7 +859,14 @@ impl DesktopRemoteAccessController {
             .unwrap_or(DEFAULT_REMOTE_ACCESS_PORT);
         let failed = |err| ServiceRpcError::Failed(format!("desktop http bind failed: {err}"));
         for attempt in 0..PREFERRED_PORT_RETRY_ATTEMPTS {
-            match bind(preferred) {
+            // A port another process answers on is as taken as one the bind
+            // refuses: clients on that address would reach that process.
+            let bound = if held_elsewhere(preferred) {
+                Err(io::ErrorKind::AddrInUse.into())
+            } else {
+                bind(preferred)
+            };
+            match bound {
                 Ok(server) => return Ok(server),
                 Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
                     if attempt + 1 < PREFERRED_PORT_RETRY_ATTEMPTS {
@@ -869,7 +878,7 @@ impl DesktopRemoteAccessController {
             }
         }
         for port in DEFAULT_REMOTE_ACCESS_PORT..=REMOTE_ACCESS_PORT_RANGE_END {
-            if port == preferred {
+            if port == preferred || held_elsewhere(port) {
                 continue;
             }
             match bind(port) {
@@ -1553,6 +1562,7 @@ mod tests {
             dir.path(),
             "0.0.0.0",
             None,
+            |_| false,
             |port| {
                 attempts.push(port);
                 match port {
@@ -1575,6 +1585,7 @@ mod tests {
             dir.path(),
             "127.0.0.1",
             None,
+            |_| false,
             |port| match port {
                 0 => Ok(53000),
                 _ => Err(io::Error::from_raw_os_error(ACCESS_DENIED)),
@@ -1593,6 +1604,7 @@ mod tests {
                 dir.path(),
                 "0.0.0.0",
                 explicit,
+                |_| false,
                 |port| {
                     attempts.push(port);
                     Err::<(), _>(if explicit.is_some() {
@@ -1605,6 +1617,34 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(attempts, [explicit.unwrap_or(DEFAULT_REMOTE_ACCESS_PORT)]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_leaves_ports_another_process_answers_on() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut attempts = Vec::new();
+        let port = DesktopRemoteAccessController::bind_remote_access_port(
+            dir.path(),
+            "0.0.0.0",
+            None,
+            |port| port == 49152 || port == 49153,
+            |port| {
+                attempts.push(port);
+                Ok::<_, io::Error>(port)
+            },
+        )?;
+        assert_eq!(port, 49154);
+        assert_eq!(attempts, [49154]);
+        // An explicit port is the user's choice and is bound as asked.
+        let port = DesktopRemoteAccessController::bind_remote_access_port(
+            dir.path(),
+            "0.0.0.0",
+            Some(49152),
+            |_| true,
+            Ok::<_, io::Error>,
+        )?;
+        assert_eq!(port, 49152);
         Ok(())
     }
 

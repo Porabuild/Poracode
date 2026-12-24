@@ -9,6 +9,7 @@ use super::{
 };
 use crate::native_supervisor::hook_plugins::{HookFile, UserHooks};
 use crate::native_supervisor::pi_mcp::helper_path;
+use poracode_supervisor::ThreadStatus;
 
 pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     argv,
@@ -32,6 +33,8 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     wsl_mcp: WslMcp::Relayed,
     status: TerminalStatus {
         rules: STATUS,
+        // Its hooks report tools and the end of a turn, not what it waits for.
+        heeded_when_hooked: |status| status != ThreadStatus::Idle,
         ..TerminalStatus::NONE
     },
     takes_hooks: false,

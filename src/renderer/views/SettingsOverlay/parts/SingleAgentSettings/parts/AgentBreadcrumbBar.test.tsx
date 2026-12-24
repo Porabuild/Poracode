@@ -41,7 +41,7 @@ vi.mock("../../machineScope/useMachineProviders", async (importOriginal) => {
 });
 
 vi.mock("@/renderer/components/providers/ProviderIcon", () => ({
-  ProviderIcon: () => <span />,
+  ProviderIcon: (props: { kind: string }) => <span data-testid={`icon-${props.kind}`} />,
 }));
 
 import { AgentBreadcrumbBar } from "./AgentBreadcrumbBar";
@@ -117,6 +117,22 @@ describe("AgentBreadcrumbBar", () => {
     fireEvent.keyDown(searchInput, { key: "Enter" });
     expect(onSelectAgent).toHaveBeenCalledWith("codex");
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Switch agent" })).toBeNull());
+  });
+
+  it("shows the icon on the provider crumb and only the name on the profile crumb", () => {
+    render(
+      <AgentBreadcrumbBar
+        agentKind="claude:zai"
+        agentLabel="Claude Z.AI"
+        onBackToAgents={() => undefined}
+        onSelectAgent={() => undefined}
+      />,
+    );
+
+    const provider = screen.getByRole("button", { name: "Claude Code" });
+    expect(within(provider).getByTestId("icon-claude")).toBeInTheDocument();
+    const profile = screen.getByRole("button", { name: "Switch agent" });
+    expect(within(profile).queryByTestId(/^icon-/u)).toBeNull();
   });
 
   it("hides the back link and skips search autofocus in compact layout", async () => {

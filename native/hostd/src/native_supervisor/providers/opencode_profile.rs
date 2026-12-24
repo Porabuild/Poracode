@@ -1,5 +1,6 @@
 use serde_json::json;
 
+use super::super::detection::providers::opencode::LOCAL_PROVIDER_ID as PROVIDER_ID;
 use super::super::sessions::managed_profile_home;
 use super::profile_launch::{ProfileContext, ProfileProvider, ProfileSettings};
 
@@ -7,10 +8,6 @@ pub(super) const PROFILE: ProfileProvider = ProfileProvider {
     legacy_drivers: &[],
     launch,
 };
-
-/// The private provider a local profile registers, so upstream model ids that
-/// contain slashes reach the endpoint unchanged.
-const PROVIDER_ID: &str = "poracode-profile";
 
 fn launch(context: &ProfileContext<'_>) -> Result<ProfileSettings, String> {
     // An agent connection is configured by OpenCode itself.

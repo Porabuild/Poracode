@@ -10,6 +10,16 @@ pub(super) fn localize(
     prompt: &str,
     segments: Option<&Value>,
 ) -> Result<(String, Option<Value>), String> {
+    localize_unless(target, prompt, segments, |_| false)
+}
+
+/// [`localize`], leaving the path of a segment the host reads itself.
+fn localize_unless(
+    target: &WslTarget,
+    prompt: &str,
+    segments: Option<&Value>,
+    host_reads: impl Fn(&Value) -> bool,
+) -> Result<(String, Option<Value>), String> {
     let mut segments = segments.cloned();
     let mut renamed = Vec::new();
     for segment in segments
@@ -18,6 +28,9 @@ pub(super) fn localize(
         .into_iter()
         .flatten()
     {
+        if host_reads(segment) {
+            continue;
+        }
         let Some(host) = segment["path"].as_str().filter(|path| !path.is_empty()) else {
             continue;
         };
@@ -44,14 +57,30 @@ impl ThreadSessionInner {
         prompt: &str,
         segments: Option<&Value>,
     ) -> Result<(String, Option<Value>), String> {
-        let target = lock_unpoisoned(&self.state)
-            .sessions
-            .get(thread_id)
-            .and_then(|session| session.agent_wsl.clone());
-        match target {
-            Some(target) => localize(&target, prompt, segments),
-            None => Ok((prompt.to_owned(), segments.cloned())),
+        let unchanged = || Ok((prompt.to_owned(), segments.cloned()));
+        let (target, handle, location, config, cwd) = {
+            let state = lock_unpoisoned(&self.state);
+            let Some(session) = state.sessions.get(thread_id) else {
+                return unchanged();
+            };
+            (
+                session.agent_wsl.clone(),
+                session.structured_handle.clone(),
+                session.skill_location.clone(),
+                session.config.clone(),
+                session.cwd.clone(),
+            )
+        };
+        if let Some(target) = target {
+            return localize(&target, prompt, segments);
         }
+        // An agent in a distribution behind a process that reads on the host.
+        if let Some(host_reads) = handle.and_then(|handle| handle.host_read_attachments())
+            && let Some(target) = WslTarget::select(&location, &config, &cwd)?
+        {
+            return localize_unless(&target, prompt, segments, host_reads);
+        }
+        unchanged()
     }
 }
 
@@ -86,5 +115,25 @@ mod tests {
         );
         let other = json!([{"kind":"file", "path":r"\\wsl.localhost\Debian\f"}]);
         assert!(localize(&target, "", Some(&other)).is_err());
+    }
+
+    #[test]
+    fn a_file_the_host_reads_keeps_its_host_path() {
+        let target = WslTarget {
+            distro: "Ubuntu".to_owned(),
+            cwd: "/home/me/repo".to_owned(),
+        };
+        let segments = json!([
+            {"kind":"attachment", "path":r"C:\Users\me\a.png"},
+            {"kind":"attachment", "path":r"C:\Users\me\build.log"}
+        ]);
+        let prompt = super::super::input::format_prompt_from_segments(Some(&segments), "");
+        let (prompt, _) = localize_unless(&target, &prompt, Some(&segments), |segment| {
+            segment["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with(".png"))
+        })
+        .unwrap();
+        assert_eq!(prompt, r"@C:\Users\me\a.png @/mnt/c/Users/me/build.log");
     }
 }

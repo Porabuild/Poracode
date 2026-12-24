@@ -490,22 +490,39 @@ pub(crate) struct WsRevocation {
 
 impl WsRevocation {
     /// Register a fresh latch for `session_id`.
+    #[cfg(test)]
     pub(crate) fn register(registry: &WsRevocationRegistry, session_id: String) -> Self {
+        match Self::try_register(registry, session_id, usize::MAX) {
+            Some(registered) => registered,
+            None => unreachable!("an unbounded registration is never refused"),
+        }
+    }
+
+    /// Register a fresh latch unless `session_id` already has `max` of them.
+    pub(crate) fn try_register(
+        registry: &WsRevocationRegistry,
+        session_id: String,
+        max: usize,
+    ) -> Option<Self> {
         let entry = Arc::new(WsRevocationEntry {
             flag: Arc::new(AtomicBool::new(false)),
             wake: Mutex::new(None),
         });
-        registry
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(session_id.clone())
-            .or_default()
-            .push(Arc::clone(&entry));
-        Self {
+        {
+            let mut sessions = registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entries = sessions.entry(session_id.clone()).or_default();
+            if entries.len() >= max {
+                return None;
+            }
+            entries.push(Arc::clone(&entry));
+        }
+        Some(Self {
             registry: Arc::clone(registry),
             session_id,
             entry,
-        }
+        })
     }
 
     pub(crate) fn set_wake(&self, sender: WsWakeSender) {

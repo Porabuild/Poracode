@@ -62,13 +62,11 @@ impl GitWorkspaceService {
         start_point: Option<&str>,
     ) -> Result<String, String> {
         let Some(sp) = start_point.filter(|s| is_full_commit_oid(s)) else {
-            return Err(
-                "A frozen source branch requires a full commit hash start point.".to_owned(),
-            );
+            return Err("A frozen worktree source requires a full commit hash".to_owned());
         };
         if !self.branch_exists(location, source_branch)? {
             return Err(format!(
-                "Frozen source branch '{source_branch}' is not a local branch."
+                "Frozen worktree source is not a local branch: {source_branch}"
             ));
         }
         let source_ref = format!("refs/heads/{source_branch}^{{commit}}");
@@ -76,7 +74,9 @@ impl GitWorkspaceService {
         let source_commit = exec_git(location, &["rev-parse", "--verify", &source_ref])?;
         let start_commit = exec_git(location, &["rev-parse", "--verify", &start_ref])?;
         if source_commit.trim() != start_commit.trim() {
-            return Err(format!("Source branch '{source_branch}' moved from {sp}."));
+            return Err(format!(
+                "Source branch {source_branch} moved before the worktree was created"
+            ));
         }
         Ok(source_branch.to_owned())
     }
@@ -132,7 +132,7 @@ impl GitWorkspaceService {
         {
             if let Err(rollback_err) = self.delete_branch_with_prune_retry(location, branch, true) {
                 return Err(format!(
-                    "{err}; rollback of branch '{branch}' also failed: {rollback_err}"
+                    "Failed to record owned branch metadata: {err}. Rollback left branch {branch}: {rollback_err}"
                 ));
             }
             return Err(err);
@@ -226,7 +226,7 @@ impl GitWorkspaceService {
             .unwrap_or(false);
 
         if owner_token.is_some() && source_branch_override.is_none() {
-            return Err("A worktree owner token requires a frozen source branch.".to_owned());
+            return Err("A worktree owner requires a frozen branch source".to_owned());
         }
 
         let resolved_path = match explicit_path {
@@ -277,9 +277,7 @@ impl GitWorkspaceService {
                     resolved_start_point.as_deref(),
                     validated_source_branch.as_deref(),
                 ) else {
-                    return Err(
-                        "A worktree owner token requires a frozen source branch.".to_owned()
-                    );
+                    return Err("A worktree owner requires a frozen branch source".to_owned());
                 };
                 self.prepare_owned_branch(&location, b, sp, sb, token)?;
             }
@@ -326,7 +324,9 @@ impl GitWorkspaceService {
                     && let Some(b) = branch
                     && let Err(rb_err) = self.delete_branch_with_prune_retry(&location, b, true)
                 {
-                    return Err(format!("{err}; rollback of branch '{b}' failed: {rb_err}"));
+                    return Err(format!(
+                        "Failed to create owned worktree: {err}. Rollback left branch {b}: {rb_err}"
+                    ));
                 }
                 return Err(err);
             }
@@ -613,14 +613,13 @@ impl GitWorkspaceService {
                         && wt.branch != exp
                     {
                         return Err(format!(
-                            "Expected worktree branch '{exp}', found '{}'.",
+                            "Expected worktree branch {exp}, but found {}",
                             wt.branch
                         ));
                     }
                     if let Some(token) = expected_owner_token {
                         let Some(exp_branch) = expected_branch else {
-                            return Err("An expected worktree owner requires an expected branch."
-                                .to_owned());
+                            return Err("An expected worktree owner requires a branch".to_owned());
                         };
                         self.assert_worktree_owner(location, exp_branch, token)?;
                     }
@@ -735,7 +734,7 @@ impl GitWorkspaceService {
         let expected_branch = payload.get("expectedBranch").and_then(Value::as_str);
         let expected_owner_token = payload.get("expectedOwnerToken").and_then(Value::as_str);
         if expected_owner_token.is_some() && expected_branch.is_none() {
-            return Err("An expected worktree owner requires an expected branch.".to_owned());
+            return Err("An expected worktree owner requires a branch".to_owned());
         }
         self.watcher.unwatch_worktree(path);
         self.with_repo_lock(&location, || {

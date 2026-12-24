@@ -2,7 +2,7 @@
 
 use super::super::detection::capabilities::strip_ansi;
 use super::super::detection::status_cache::read_status_cache_at;
-use super::super::providers::{OscStatusFn, ScreenConfigFn, TerminalState};
+use super::super::providers::{OscStatusFn, ScreenConfigFn, TerminalState, terminal_provider};
 use super::*;
 use std::time::Instant;
 
@@ -24,6 +24,9 @@ pub(super) struct TerminalClock {
     changed_at: Option<Instant>,
     /// The launch carried a prompt, so the CLI may start out busy.
     prompted: bool,
+    /// The CLI reports its program status, so its title no longer counts: a
+    /// spinner can go on after the turn.
+    reports_program_status: bool,
 }
 
 impl TerminalClock {
@@ -39,13 +42,21 @@ impl TerminalClock {
     }
 }
 
+/// Whether the CLI's hooks are now the only source of `status`.
+fn hooks_decide(session: &LiveThreadSession, status: ThreadStatus) -> bool {
+    session.has_cli_hook_plugin_activity
+        && !terminal_provider(&session.provider_id)
+            .is_some_and(|terminal| (terminal.status.heeded_when_hooked)(status))
+}
+
 /// Start over the silence allowed after a chunk of output.
 pub(super) fn note_terminal_output(
     inner: &Arc<ThreadSessionInner>,
     session: &mut LiveThreadSession,
     silence: Option<Duration>,
 ) {
-    let working = session.status == ThreadStatus::Working && !session.has_cli_hook_plugin_activity;
+    let working =
+        session.status == ThreadStatus::Working && !hooks_decide(session, ThreadStatus::Idle);
     let Some(term) = session.terminal.as_mut() else {
         return;
     };
@@ -130,10 +141,10 @@ impl ThreadSessionInner {
             }
             interrupt.pending = None;
             // A CLI that ignored the key keeps its spinner turning.
-            let still_reports = !session.has_cli_hook_plugin_activity
-                && interrupt
-                    .screen_read_at
-                    .is_some_and(|at| at.elapsed() < INTERRUPT_GRACE / 2);
+            let read_lately = interrupt
+                .screen_read_at
+                .is_some_and(|at| at.elapsed() < INTERRUPT_GRACE / 2);
+            let still_reports = read_lately && !hooks_decide(session, ThreadStatus::Working);
             let busy = matches!(
                 session.status,
                 ThreadStatus::Working | ThreadStatus::NeedsApproval | ThreadStatus::NeedsReply
@@ -168,7 +179,8 @@ impl ThreadSessionInner {
             }
             clock.waiting = false;
             clock.quiet_at.take()?;
-            if session.status != ThreadStatus::Working || session.has_cli_hook_plugin_activity {
+            if session.status != ThreadStatus::Working || hooks_decide(session, ThreadStatus::Idle)
+            {
                 return None;
             }
             self.set_terminal_state(session, (ThreadStatus::Idle, ThreadAttention::None))
@@ -194,7 +206,7 @@ impl ThreadSessionInner {
             let Some((state, _)) = term.clock.pending.filter(|(_, due)| *due == at) else {
                 return;
             };
-            if session.has_cli_hook_plugin_activity {
+            if hooks_decide(session, state.0) {
                 return;
             }
             self.set_terminal_state(session, state)
@@ -250,8 +262,9 @@ fn screen_delay(
 }
 
 /// The session a status report may still change. A CLI that reports through
-/// hooks is believed over anything read from its terminal, and one launched
-/// without a prompt is not working while it starts.
+/// hooks is believed over what its terminal shows, apart from the readings its
+/// provider still heeds, and one launched without a prompt is not working while
+/// it starts.
 fn reporting_session<'a>(
     sessions: &'a mut BTreeMap<String, LiveThreadSession>,
     thread_id: &str,
@@ -259,7 +272,7 @@ fn reporting_session<'a>(
     (status, _): TerminalState,
 ) -> Option<&'a mut LiveThreadSession> {
     let session = sessions.get_mut(thread_id)?;
-    if session.generation != generation || session.has_cli_hook_plugin_activity {
+    if session.generation != generation || hooks_decide(session, status) {
         return None;
     }
     let starting = session.status == ThreadStatus::Launching
@@ -273,6 +286,35 @@ fn reporting_session<'a>(
     }
     session.terminal_interrupt.screen_read_at = Some(Instant::now());
     Some(session)
+}
+
+/// Show a state the CLI's own service announced. From the first one on it is
+/// believed over the screen, as a hook report is.
+pub(super) fn apply_reported_state(
+    inner: &Arc<ThreadSessionInner>,
+    thread_id: &str,
+    generation: ExecutionGeneration,
+    state: TerminalState,
+) {
+    let event = {
+        let mut guard = lock_unpoisoned(&inner.state);
+        let Some(session) = guard
+            .sessions
+            .get_mut(thread_id)
+            .filter(|session| session.generation == generation)
+        else {
+            return;
+        };
+        session.has_cli_hook_plugin_activity = true;
+        session.thread_status_source = "cli_hook";
+        session.terminal_interrupt.settled_by_hook();
+        session.error_message = None;
+        if (session.status, session.attention) == state {
+            return;
+        }
+        inner.set_terminal_state(session, state)
+    };
+    inner.publish_thread_state(&event);
 }
 
 /// Show a state the CLI announced.
@@ -360,8 +402,27 @@ pub(super) fn apply_terminal_osc(
     read: OscStatusFn,
     frame: &Value,
 ) {
-    let events = frame["events"].as_array().map(Vec::as_slice);
-    if let Some(state) = events.unwrap_or_default().iter().rev().find_map(read) {
+    let events = frame["events"].as_array().map_or(&[][..], Vec::as_slice);
+    let reports_program_status = {
+        let mut guard = lock_unpoisoned(&inner.state);
+        let Some(term) = guard
+            .sessions
+            .get_mut(thread_id)
+            .filter(|session| session.generation == generation)
+            .and_then(|session| session.terminal.as_mut())
+        else {
+            return;
+        };
+        term.clock.reports_program_status |=
+            events.iter().any(|event| event["kind"] == "program-status");
+        term.clock.reports_program_status
+    };
+    let state = events
+        .iter()
+        .rev()
+        .filter(|event| !reports_program_status || event["kind"] != "title")
+        .find_map(read);
+    if let Some(state) = state {
         apply_terminal_state(inner, thread_id, generation, state);
     }
 }

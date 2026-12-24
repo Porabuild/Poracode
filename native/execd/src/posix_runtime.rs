@@ -271,7 +271,9 @@ fn spawn_held(start: &Start) -> Result<(SpawnedStdio, UnixStream), ()> {
     let gate = Some((reader.as_raw_fd(), writer.as_raw_fd()));
     let spawned = match start.mode {
         StartMode::Pty => SpawnedStdio::Pty(spawn_pty(start, gate)?),
-        StartMode::Pipe => SpawnedStdio::Pipe(spawn_posix_pipe(start, gate)?),
+        StartMode::Pipe | StartMode::PipeMerged => {
+            SpawnedStdio::Pipe(spawn_posix_pipe(start, gate)?)
+        }
     };
     Ok((spawned, writer))
 }
@@ -679,7 +681,8 @@ fn spawn_pty(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<SpawnedPty, 
 }
 
 /// Spawn in a separate session. Match Windows pipe mode by keeping diagnostics
-/// out of the protocol stream, even when a diagnostic is itself valid JSON.
+/// out of the protocol stream, even when a diagnostic is itself valid JSON,
+/// unless the caller asked for a command's output and errors together.
 fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<SpawnedPipe, ()> {
     let child = ChildCommand::new(start)?;
     let stderr = File::options()
@@ -697,6 +700,11 @@ fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<Spawn
             return Err(());
         }
     };
+    let stderr_fd = if start.mode == StartMode::PipeMerged {
+        stdout_write
+    } else {
+        stderr.as_raw_fd()
+    };
     let pid = fork_child(gate);
     if pid < 0 {
         unsafe {
@@ -713,7 +721,7 @@ fn spawn_posix_pipe(start: &Start, gate: Option<(RawFd, RawFd)>) -> Result<Spawn
             }
             if libc::dup2(stdin_read, 0) < 0
                 || libc::dup2(stdout_write, 1) < 0
-                || libc::dup2(stderr.as_raw_fd(), 2) < 0
+                || libc::dup2(stderr_fd, 2) < 0
             {
                 libc::_exit(127);
             }
@@ -1339,6 +1347,15 @@ fn same_launch(a: &Execution, b: &Execution) -> bool {
 }
 fn same_live(a: &Execution, b: &Execution) -> bool {
     same_execution(a, b) && a.stream_id.eq_ignore_ascii_case(&b.stream_id)
+}
+/// Whether a request names this ended execution. A host that connects after a
+/// crash knows the launch and its lease from the inventory, but not the stream.
+fn same_final(a: &Execution, b: &Execution) -> bool {
+    if crate::protocol::protocol_version() == crate::protocol::INVENTORY_PROTOCOL_VERSION {
+        same_execution(a, b)
+    } else {
+        same_launch(a, b)
+    }
 }
 fn launch_refusal(recorded: bool) -> Value {
     // Only a committed refusal can release the host's pending claim.
@@ -2104,8 +2121,7 @@ impl Daemon {
                             .release(controller.retained.acknowledge(committed_high_water_byte));
                     }
                 } else if let Some(record) = self.finals.get_mut(&key)
-                    && same_launch(&record.execution, &execution)
-                    && (!v6 || same_live(&record.execution, &execution))
+                    && same_final(&record.execution, &execution)
                 {
                     if v6 && committed_high_water_byte > record.output.from {
                         let high = committed_high_water_byte.min(record.output.to);
@@ -2129,10 +2145,7 @@ impl Daemon {
             } => {
                 let key = execution.generation_id.to_ascii_lowercase();
                 if let Some(record) = self.finals.get(&key)
-                    && same_launch(&record.execution, &execution)
-                    && (crate::protocol::protocol_version()
-                        != crate::protocol::INVENTORY_PROTOCOL_VERSION
-                        || same_live(&record.execution, &execution))
+                    && same_final(&record.execution, &execution)
                 {
                     let position = committed_high_water_byte.max(record.output.from);
                     if position < record.output.to {
@@ -4120,6 +4133,32 @@ mod tests {
             exited && empty && child_exited,
             "close must retire the owned session"
         );
+    }
+
+    #[test]
+    fn merged_pipe_mode_returns_stderr_with_stdout_in_order() {
+        let read = |mode| {
+            let start = Start {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "echo one; echo two >&2; echo three".into()],
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                env: std::collections::BTreeMap::new(),
+                cols: 80,
+                rows: 24,
+                mode,
+            };
+            let mut spawned = spawn_posix_pipe(&start, None).unwrap();
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut spawned.reader, &mut text).unwrap();
+            let mut status = 0;
+            assert_eq!(
+                unsafe { libc::waitpid(spawned.pid as i32, &mut status, 0) },
+                spawned.pid as i32
+            );
+            text
+        };
+        assert_eq!(read(StartMode::PipeMerged), "one\ntwo\nthree\n");
+        assert_eq!(read(StartMode::Pipe), "one\nthree\n");
     }
 
     #[test]

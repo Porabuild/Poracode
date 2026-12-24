@@ -196,7 +196,7 @@ impl DurableServices {
                     stats.errors += 1;
                     self.patch_pr_watch(
                         &key,
-                        json!({ "lastError": message, "blockedReason": null }),
+                        json!({ "lastError": redact_git_error(&message), "blockedReason": null }),
                     )?;
                 }
             }
@@ -292,11 +292,19 @@ impl DurableServices {
 
     /// A source host or provider call, with the host's message on failure.
     pub(super) fn source_call(&self, method: &str, payload: Value) -> Result<Value, String> {
-        self.supervisor_request(method, payload)
-            .map_err(|error| match error {
+        self.supervisor_request(method, payload).map_err(|error| {
+            let message = match error {
                 crate::supervisor_bridge::SupervisorBridgeError::Reply(message) => message,
                 other => other.to_string(),
-            })
+            };
+            // What git printed can name a remote with its credentials, and the
+            // host's own reads only log or remember it.
+            if method.starts_with("git") || method == "getGitStatus" {
+                redact_git_error(&message)
+            } else {
+                message
+            }
+        })
     }
 
     fn host_setting(&self, key: &str) -> Value {
@@ -341,7 +349,10 @@ pub(super) fn spawn_pr_watch_loop(svc: Arc<DurableServices>) -> Result<JoinHandl
                 let watching = match svc.pr_watch_pass(full) {
                     Ok(_) => !lock_unpoisoned(&svc.pr_watch_state).checked.is_empty(),
                     Err(error) => {
-                        eprintln!("poracode-hostd: PR watch pass failed: {error}");
+                        eprintln!(
+                            "poracode-hostd: PR watch pass failed: {}",
+                            redact_git_error(&error)
+                        );
                         true
                     }
                 };

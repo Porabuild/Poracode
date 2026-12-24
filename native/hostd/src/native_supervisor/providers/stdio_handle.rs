@@ -85,6 +85,8 @@ impl StdioSessionHandle {
                         "effort",
                         "reasoningEffort",
                         "fast",
+                        "thinking",
+                        "contextSize",
                         "approvalPolicy",
                         "mode",
                     ]

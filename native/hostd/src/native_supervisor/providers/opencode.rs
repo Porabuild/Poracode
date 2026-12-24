@@ -1,15 +1,21 @@
 //! OpenCode server sessions.
 
 use super::one_shot::ServerRun;
+use super::opencode_commands::{OpenCodeCommands, OpenCodeInput, OpenCodeRequest, agent_command};
+use super::opencode_jobs::{self, OpenCodeJobControl, OpenCodeJobs};
+use super::opencode_stream::{self, Delivered, OpenCodeEventFeed, Repair};
 use super::*;
 use crate::host_admin::redact_diagnostic_line;
 use crate::native_supervisor::detection::capabilities::strip_ansi;
-
-use super::acp_content::{file_uri, is_windows_absolute, mime_for};
+use crate::native_supervisor::detection::providers::opencode::{OpenCodeApi, legacy};
 
 // ---------------------------------------------------------------------------
 // OpenCodeHttpSse lane
 // ---------------------------------------------------------------------------
+
+/// How long opening a chat waits for its commands, so that the first turn
+/// already knows them.
+const COMMANDS_OPEN_WAIT: Duration = Duration::from_secs(5);
 
 pub(super) enum OpenCodeReadyLine {
     Url(String),
@@ -238,8 +244,11 @@ pub(super) struct OpenCodeSessionHandle {
     pub(super) initial_model: Option<String>,
     pub(super) initial_effort: Option<String>,
     pub(super) applied_model: Mutex<Option<(String, String, Option<String>)>>,
-    /// The agent the session had when it opened, which may be the user's own.
-    pub(super) session_agent: Option<String>,
+    /// The agent the session had when it opened, which may be the user's own,
+    /// or the one `/agent/<id>` chose since.
+    pub(super) session_agent: Mutex<Option<String>>,
+    pub(super) commands: Arc<OpenCodeCommands>,
+    pub(super) commands_thread: Mutex<Option<JoinHandle<()>>>,
     /// The agent that runs the next turn.
     pub(super) applied_agent: Mutex<Option<String>>,
     pub(super) mcp: Mutex<opencode_mcp::OpenCodeMcp>,
@@ -251,6 +260,8 @@ pub(super) struct OpenCodeSessionHandle {
     pub(super) context: Arc<OpenCodeContext>,
     pub(super) transcript: Arc<Mutex<OpenCodeTranscript>>,
     pub(super) pending_requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
+    /// Absent when the server's address cannot take the password.
+    pub(super) jobs: Option<Arc<OpenCodeJobControl>>,
     pub(super) sse_thread: Mutex<Option<JoinHandle<()>>>,
     pub(super) stdout_thread: Mutex<Option<JoinHandle<()>>>,
     pub(super) closed: AtomicBool,
@@ -300,7 +311,8 @@ impl OpenCodeSessionHandle {
     /// Runs the next turn with the agent the thread's mode asks for.
     fn sync_agent(&self, config: &Value) -> Result<(), String> {
         let mut applied = lock_unpoisoned(&self.applied_agent);
-        let agent = opencode_agent(config, self.session_agent.as_deref());
+        let chosen = lock_unpoisoned(&self.session_agent);
+        let agent = opencode_agent(config, chosen.as_deref());
         if applied.as_deref() != Some(agent) {
             self.client
                 .switch_agent(&self.opencode_session_id, agent)
@@ -309,43 +321,21 @@ impl OpenCodeSessionHandle {
         }
         Ok(())
     }
-}
 
-/// The attachments the server can read itself, so a picture reaches the model
-/// and not only its path. Anything it may not decode stays the `@path` mention
-/// the prompt text already carries.
-fn prompt_files(segments: Option<&Value>, cwd: &str, in_wsl: bool) -> Vec<Value> {
-    segments
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|segment| matches!(segment["kind"].as_str(), Some("attachment" | "file")))
-        .filter_map(|segment| {
-            let path = segment["path"].as_str().filter(|path| !path.is_empty())?;
-            // A server in a distribution cannot open a Windows path.
-            if in_wsl && (is_windows_absolute(path) || path.starts_with('\\')) {
-                return None;
-            }
-            let mime = segment["mimeType"]
-                .as_str()
-                .filter(|mime| !mime.is_empty() && *mime != "application/octet-stream")
-                .unwrap_or_else(|| mime_for(path));
-            let readable = ["image/", "audio/", "text/"]
-                .iter()
-                .any(|kind| mime.starts_with(kind))
-                || matches!(mime, "application/json" | "application/pdf");
-            if !readable {
-                return None;
-            }
-            let absolute = if path.starts_with('/') || is_windows_absolute(path) {
-                path.to_owned()
-            } else {
-                format!("{}/{path}", cwd.trim_end_matches(['/', '\\']))
-            };
-            let name = absolute.rsplit(['/', '\\']).next().unwrap_or_default();
-            Some(json!({ "uri": file_uri(&absolute), "name": name }))
-        })
-        .collect()
+    /// Runs `/agent/<id>`, which changes the thread's agent and asks nothing.
+    fn choose_agent(&self, agent: &str) -> Result<(), String> {
+        let mut applied = lock_unpoisoned(&self.applied_agent);
+        self.client
+            .switch_agent(&self.opencode_session_id, agent)
+            .map_err(|err| err.to_string())?;
+        *applied = Some(agent.to_owned());
+        *lock_unpoisoned(&self.session_agent) = Some(agent.to_owned());
+        let mode = if agent == "plan" { "plan" } else { "agent" };
+        self.sink.update_config(&mut |config| {
+            config.insert("mode".to_owned(), json!(mode));
+        });
+        Ok(())
+    }
 }
 
 /// The agent for a thread's mode, given the one its session had. Outside plan
@@ -359,6 +349,10 @@ pub(super) fn opencode_agent<'a>(config: &Value, current: Option<&'a str>) -> &'
 }
 
 impl ProviderSessionHandle for OpenCodeSessionHandle {
+    fn accepts_turn_context(&self, _turn_id: &str, prompt: &str) -> bool {
+        !self.commands.runs_as_command(prompt)
+    }
+
     fn start_mcp_turn(
         &self,
         turn_id: &str,
@@ -401,17 +395,32 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         if self.closed.load(Ordering::Acquire) {
             return Err("OpenCode session is closed".to_owned());
         }
+        let input = OpenCodeInput::new(prompt, segments, &self.cwd, self.in_wsl);
+        let catalog = self.commands.catalog_for(&input);
+        if let Some(agent) = agent_command(prompt, &catalog) {
+            self.choose_agent(agent)?;
+            let mut mapper = CanonicalTurnMapper::new(&self.thread_id);
+            mapper.emit_turn_started(self.sink.as_ref(), turn_id);
+            mapper.emit_turn_completed(self.sink.as_ref(), turn_id, "completed");
+            return Ok(());
+        }
         self.sync_model(config)?;
         if let Some(config) = config {
             self.sync_agent(config)?;
         }
-        let _command = lock_unpoisoned(&self.command_gate);
+        let request = input.request(&catalog);
+        let gate = lock_unpoisoned(&self.command_gate);
         *lock_unpoisoned(&self.active_turn_id) = Some(turn_id.to_owned());
-        let files = prompt_files(segments, &self.cwd, self.in_wsl);
-        if let Err(err) =
-            self.client
-                .send_prompt_with_files(&self.opencode_session_id, prompt, &files, false)
-        {
+        // A command's request can stay open while it works, and Stop must not
+        // wait for it.
+        let _gate = (!matches!(request, OpenCodeRequest::Command { .. })).then_some(gate);
+        if let Err(err) = self.commands.send(
+            &self.client,
+            &self.opencode_session_id,
+            &request,
+            &input.files,
+            false,
+        ) {
             let mut turn = lock_unpoisoned(&self.active_turn_id);
             if turn.as_deref() == Some(turn_id) {
                 *turn = None;
@@ -419,6 +428,23 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             return Err(err.to_string());
         }
         Ok(())
+    }
+
+    fn session_actions(&self) -> Vec<Value> {
+        if self.jobs.is_none() || self.closed.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        vec![
+            json!({ "id": opencode_jobs::STOP_ACTION }),
+            json!({ "id": opencode_jobs::OUTPUT_ACTION }),
+        ]
+    }
+
+    fn invoke_session_action(&self, action_id: &str, payload: &Value) -> Result<Value, String> {
+        match &self.jobs {
+            Some(jobs) if !self.closed.load(Ordering::Acquire) => jobs.invoke(action_id, payload),
+            _ => Err(format!("Unknown session action: {action_id}")),
+        }
     }
 
     fn control_goal(&self, action: &str, objective: Option<&str>) -> Option<Result<(), String>> {
@@ -554,9 +580,19 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
         if prompt.trim().is_empty() {
             return Err("prompt must not be empty".to_owned());
         }
-        let files = prompt_files(segments, &self.cwd, self.in_wsl);
-        self.client
-            .send_prompt_with_files(&self.opencode_session_id, prompt, &files, true)
+        let input = OpenCodeInput::new(prompt, segments, &self.cwd, self.in_wsl);
+        let catalog = self.commands.catalog_for(&input);
+        if let Some(agent) = agent_command(prompt, &catalog) {
+            return self.choose_agent(agent);
+        }
+        self.commands
+            .send(
+                &self.client,
+                &self.opencode_session_id,
+                &input.request(&catalog),
+                &input.files,
+                true,
+            )
             .map_err(|err| err.to_string())
     }
 
@@ -686,10 +722,16 @@ impl ProviderSessionHandle for OpenCodeSessionHandle {
             self.goal_stopped.store(true, Ordering::Release);
             self.goal_signal.notify_all();
         }
+        self.commands.stop();
         if !self.pipe_writer.close()? {
             return Err("Provider process retirement was not confirmed.".to_owned());
         }
         self.context.close();
+        if let Some(handle) = lock_unpoisoned(&self.commands_thread).take()
+            && handle.thread().id() != thread::current().id()
+        {
+            let _ = handle.join();
+        }
         if let Some(handle) = lock_unpoisoned(&self.stdout_thread).take()
             && handle.thread().id() != thread::current().id()
         {
@@ -753,6 +795,8 @@ pub(super) struct OpenCodeServerProcess {
     pub(super) url: String,
     pub(super) address: SocketAddr,
     pub(super) password: Option<String>,
+    /// Set once the process's output ends.
+    pub(super) exited: Arc<AtomicBool>,
 }
 
 /// Start `command args` in the thread's OpenCode scope and wait until it reports
@@ -767,6 +811,8 @@ pub(super) fn spawn_opencode_server(
     let (reader, writer) = pipe.split();
 
     let (ready_tx, ready_rx) = mpsc::channel::<OpenCodeReadyLine>();
+    let exited = Arc::new(AtomicBool::new(false));
+    let output_ended = Arc::clone(&exited);
     let stdout_thread = thread::Builder::new()
         .name(format!("provider-opencode-stdout-{}", config.thread_id))
         .spawn(move || {
@@ -817,6 +863,7 @@ pub(super) fn spawn_opencode_server(
                     }
                 }
             }
+            output_ended.store(true, Ordering::Release);
         })
         .map_err(|err| {
             let _ = writer.close();
@@ -866,6 +913,7 @@ pub(super) fn spawn_opencode_server(
         url,
         address,
         password: ready_password,
+        exited,
     })
 }
 
@@ -991,31 +1039,53 @@ pub(super) fn open_opencode_session(
         .clone()
         .unwrap_or_else(opencode_serve_args);
 
+    let (server, client, sse_client, sse_stream, session) =
+        legacy::attach_where_saved(&config.env, |env| {
+            let mut launch = config.clone();
+            launch.env.clone_from(env);
+            let server = spawn_opencode_server(execd, &launch, command, args.clone())?;
+            let client = opencode_client(server.address, server.password.as_deref());
+            let sse_client = opencode_client(server.address, server.password.as_deref())
+                .with_timeout(OPENCODE_SSE_TIMEOUT);
+            let opened = (|| -> Result<_, legacy::AttachError> {
+                // The thread is in the earlier database: no sign-out may be
+                // pending there when it is used.
+                if *env != config.env && config.wsl.is_none() {
+                    let password = server.password.as_deref().unwrap_or_default();
+                    let api = OpenCodeApi::new(&server.url, password)
+                        .ok_or_else(|| "The OpenCode server is not on this machine.".to_owned())?;
+                    legacy::finish_sign_outs(Path::new(command), env, &api)?;
+                }
+                let stream = sse_client
+                    .subscribe_events()
+                    .map_err(|err| format!("failed to subscribe to OpenCode SSE stream: {err}"))?;
+                let session = match config.resume_session_id.as_deref() {
+                    Some(sid) => client.get_session(sid).map_err(|err| legacy::AttachError {
+                        missing_session: legacy::is_missing_session(&err, sid),
+                        message: err.to_string(),
+                    })?,
+                    None => client
+                        .create_session(&OpenCodeCreateSession::new().with_directory(&config.cwd))
+                        .map_err(|err| err.to_string())?,
+                };
+                Ok((stream, session))
+            })();
+            match opened {
+                Ok((stream, session)) => Ok((server, client, sse_client, stream, session)),
+                Err(error) => {
+                    let _ = server.writer.close();
+                    Err(error)
+                }
+            }
+        })?;
     let OpenCodeServerProcess {
         writer,
         stdout_thread,
+        url,
         address: addr,
         password: ready_password,
-        ..
-    } = spawn_opencode_server(execd, config, command, args)?;
-
-    let client = opencode_client(addr, ready_password.as_deref());
-    let sse_client =
-        opencode_client(addr, ready_password.as_deref()).with_timeout(OPENCODE_SSE_TIMEOUT);
-
-    let mut sse_stream = sse_client.subscribe_events().map_err(|err| {
-        let _ = writer.close();
-        format!("failed to subscribe to OpenCode SSE stream: {err}")
-    })?;
-
-    let session = match config.resume_session_id.as_deref() {
-        Some(sid) => client.get_session(sid),
-        None => client.create_session(&OpenCodeCreateSession::new().with_directory(&config.cwd)),
-    }
-    .map_err(|err| {
-        let _ = writer.close();
-        err.to_string()
-    })?;
+        exited: server_exited,
+    } = server;
 
     let session_agent = session.raw["agent"].as_str().map(str::to_owned);
     let opencode_session_id = session.id;
@@ -1067,6 +1137,9 @@ pub(super) fn open_opencode_session(
     let mut mapper = CanonicalTurnMapper::new(&config.thread_id);
     mapper.emit_session_started(sink.as_ref());
 
+    let commands = Arc::new(OpenCodeCommands::default());
+    let sse_commands = Arc::clone(&commands);
+
     let sse_sink = Arc::clone(&sink);
     let sse_thread_id = config.thread_id.clone();
     let sse_sid = opencode_session_id.clone();
@@ -1084,6 +1157,35 @@ pub(super) fn open_opencode_session(
     )));
     let sse_transcript = Arc::clone(&transcript);
     let sse_exited = Arc::clone(&exited_emitted);
+    let jobs = Arc::new(Mutex::new(OpenCodeJobs::new(&config.thread_id)));
+    let sse_jobs = Arc::clone(&jobs);
+    let job_control =
+        OpenCodeApi::new(&url, ready_password.as_deref().unwrap_or_default()).map(|api| {
+            Arc::new(OpenCodeJobControl {
+                api: Arc::new(api),
+                session_id: opencode_session_id.clone(),
+                cwd: config.cwd.clone(),
+                jobs,
+                sink: Arc::clone(&sink),
+            })
+        });
+    let mut feed = OpenCodeEventFeed {
+        client: sse_client,
+        stream: sse_stream,
+        session: opencode_session_id.clone(),
+        delivered: Delivered::default(),
+        queued: VecDeque::new(),
+        repair: opencode_repair(OpenCodeRepair {
+            control: job_control.clone(),
+            thread_id: config.thread_id.clone(),
+            turn: Arc::clone(&active_turn_id),
+            requests: Arc::clone(&pending_requests),
+            children: Arc::clone(&children),
+            sink: Arc::clone(&sink),
+        }),
+        stopped: Arc::clone(&goal_stopped),
+        server_exited,
+    };
 
     let sse_thread = thread::Builder::new()
         .name(format!("provider-opencode-sse-{}", config.thread_id))
@@ -1111,12 +1213,11 @@ pub(super) fn open_opencode_session(
                 });
             let mut active_turn: Option<String> = None;
             let mut goal_tools: BTreeSet<String> = BTreeSet::new();
-            while let Ok(Some(sse)) = sse_stream.next_event() {
-                let envelope: Value = serde_json::from_str(&sse.data).unwrap_or_else(|_| json!({}));
+            while let Some((name, envelope)) = feed.next() {
                 let event_type = envelope
                     .get("type")
                     .and_then(Value::as_str)
-                    .or(sse.event.as_deref())
+                    .or(name.as_deref())
                     .unwrap_or("");
                 let data = envelope.get("data").unwrap_or(&envelope);
                 let event = OpenCodeEvent {
@@ -1125,6 +1226,31 @@ pub(super) fn open_opencode_session(
                     data,
                 };
                 lock_unpoisoned(&sse_children).observe(&sse_sid, event_type, data);
+                let of_thread = |session: &str| {
+                    session == sse_sid || lock_unpoisoned(&sse_children).contains(session)
+                };
+                if event_type == "experimental.job.updated" {
+                    let info = &data["info"];
+                    let changed = {
+                        let mut jobs = lock_unpoisoned(&sse_jobs);
+                        (info["sessionID"].as_str().is_some_and(of_thread)
+                            || info["id"].as_str().is_some_and(|id| jobs.tracks(id)))
+                        .then(|| jobs.observe(info, envelope["location"]["directory"].as_str()))
+                        .flatten()
+                    };
+                    if let Some(changed) = changed {
+                        sse_sink.on_runtime_event(changed);
+                    }
+                    continue;
+                }
+                if event_type.starts_with("session.tool.")
+                    && data["sessionID"].as_str().is_some_and(of_thread)
+                {
+                    let changed = lock_unpoisoned(&sse_jobs).observe_tool(event_type, data);
+                    if let Some(changed) = changed {
+                        sse_sink.on_runtime_event(changed);
+                    }
+                }
                 let mut transcript = lock_unpoisoned(&sse_transcript);
                 if transcript.settled {
                     continue;
@@ -1171,39 +1297,32 @@ pub(super) fn open_opencode_session(
                     "session.step.started" => steps.start(data),
                     "session.execution.started" => {
                         steps.begin_execution();
+                        transcript.reply.reset();
                         transcript.errors.reset();
                         if let Some(tid) = observe_opencode_output(&mut active_turn, &sse_turn_slot)
                         {
                             mapper.emit_turn_started(sse_sink.as_ref(), &tid);
                         }
                     }
-                    "session.text.delta" => {
-                        if let Some(delta) = data
-                            .get("delta")
-                            .and_then(Value::as_str)
-                            .filter(|delta| !delta.is_empty())
-                        {
-                            if let Some(tid) =
+                    "session.text.delta"
+                    | "session.reasoning.delta"
+                    | "session.text.ended"
+                    | "session.reasoning.ended" => {
+                        let field = if event_type.ends_with(".delta") {
+                            "delta"
+                        } else {
+                            "text"
+                        };
+                        if data[field].as_str().is_some_and(|text| !text.is_empty())
+                            && let Some(tid) =
                                 observe_opencode_output(&mut active_turn, &sse_turn_slot)
-                            {
-                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
-                            }
-                            mapper.emit_text_delta(sse_sink.as_ref(), delta);
+                        {
+                            mapper.emit_turn_started(sse_sink.as_ref(), &tid);
                         }
+                        transcript.handle(&sse_sid, event, &mut mapper, sse_sink.as_ref());
                     }
-                    "session.reasoning.delta" => {
-                        if let Some(delta) = data
-                            .get("delta")
-                            .and_then(Value::as_str)
-                            .filter(|delta| !delta.is_empty())
-                        {
-                            if let Some(tid) =
-                                observe_opencode_output(&mut active_turn, &sse_turn_slot)
-                            {
-                                mapper.emit_turn_started(sse_sink.as_ref(), &tid);
-                            }
-                            mapper.emit_reasoning_delta(sse_sink.as_ref(), delta);
-                        }
+                    "session.inbox.enqueued" => {
+                        sse_commands.inbox_enqueued(data, &mut mapper, sse_sink.as_ref());
                     }
                     "session.tool.input.started" | "session.tool.called" => {
                         if event_type == "session.tool.input.started"
@@ -1406,6 +1525,10 @@ pub(super) fn open_opencode_session(
                 }
             }
             lock_unpoisoned(&sse_transcript).close(&mapper, sse_sink.as_ref());
+            let cleared = lock_unpoisoned(&sse_jobs).reset();
+            if let Some(cleared) = cleared {
+                sse_sink.on_runtime_event(cleared);
+            }
             {
                 let _goals = lock_unpoisoned(&sse_goals);
                 goal_stopped.store(true, Ordering::Release);
@@ -1421,6 +1544,10 @@ pub(super) fn open_opencode_session(
             let _ = writer.close();
             format!("failed to spawn OpenCode SSE reader thread: {err}")
         })?;
+
+    // The host skips its own additions for a command it has been told about.
+    let commands_thread = commands.discover(&client, &config.cwd, &sink);
+    commands.catalog(COMMANDS_OPEN_WAIT);
 
     Ok(Arc::new(OpenCodeSessionHandle {
         command_gate: Mutex::new(()),
@@ -1439,7 +1566,9 @@ pub(super) fn open_opencode_session(
         initial_effort: config.reasoning_effort.clone(),
         applied_model: Mutex::new(None),
         applied_agent: Mutex::new(session_agent.clone()),
-        session_agent,
+        session_agent: Mutex::new(session_agent),
+        commands,
+        commands_thread: Mutex::new(commands_thread),
         mcp: Mutex::new(mcp),
         pipe_writer: writer,
         active_turn_id,
@@ -1448,12 +1577,85 @@ pub(super) fn open_opencode_session(
         context,
         transcript,
         pending_requests,
+        jobs: job_control,
         sse_thread: Mutex::new(Some(sse_thread)),
         stdout_thread: Mutex::new(Some(stdout_thread)),
         closed: AtomicBool::new(false),
         exited_emitted,
         sink,
     }))
+}
+
+/// What reading a thread back after a reconnect needs.
+struct OpenCodeRepair {
+    control: Option<Arc<OpenCodeJobControl>>,
+    thread_id: String,
+    turn: Arc<Mutex<Option<String>>>,
+    requests: Arc<Mutex<HashMap<String, OpenCodePendingRequest>>>,
+    children: Arc<Mutex<OpenCodeChildren>>,
+    sink: Arc<dyn ProviderEventSink>,
+}
+
+/// Reconcile the thread with its server: its jobs, its open requests and what
+/// its turn did meanwhile.
+fn opencode_repair(context: OpenCodeRepair) -> Repair {
+    Box::new(move |delivered| {
+        let Some(control) = &context.control else {
+            return Default::default();
+        };
+        if let Err(error) = control.resync() {
+            eprintln!("[opencode] background jobs were not reconciled: {error}");
+        }
+        let running = lock_unpoisoned(&context.children).running();
+        let session = &control.session_id;
+        let mut snapshot = match opencode_stream::read_snapshot(&control.api, session, &running) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                eprintln!("[opencode] the thread was not reconciled: {error}");
+                return Default::default();
+            }
+        };
+        let request_id = |kind: &str, request: &Value| {
+            format!(
+                "opencode-{kind}:{}",
+                request["id"].as_str().unwrap_or_default()
+            )
+        };
+        let listed: HashSet<String> = snapshot
+            .permissions
+            .iter()
+            .map(|permission| request_id("perm", permission))
+            .chain(snapshot.forms.iter().map(|form| request_id("form", form)))
+            .collect();
+        // What the server no longer holds was settled during the gap, and what
+        // the pane already shows is not opened again.
+        let (stale, shown): (Vec<String>, HashSet<String>) = {
+            let requests = lock_unpoisoned(&context.requests);
+            let stale = requests
+                .iter()
+                .filter(|(id, request)| {
+                    (request.session_id == *session || running.contains(&request.session_id))
+                        && !listed.contains(*id)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            (stale, requests.keys().cloned().collect())
+        };
+        cancel_opencode_pending_requests(
+            &context.requests,
+            context.sink.as_ref(),
+            &context.thread_id,
+            stale,
+        );
+        snapshot
+            .permissions
+            .retain(|permission| !shown.contains(&request_id("perm", permission)));
+        snapshot
+            .forms
+            .retain(|form| !shown.contains(&request_id("form", form)));
+        let waiting = lock_unpoisoned(&context.turn).is_some();
+        opencode_stream::recovery_events(session, &snapshot, delivered, waiting)
+    })
 }
 
 #[cfg(test)]
@@ -1509,33 +1711,5 @@ mod startup_tests {
             !error.contains("hunter2") && !error.contains("abc123"),
             "{error}"
         );
-    }
-}
-
-#[cfg(test)]
-mod attachment_tests {
-    use super::*;
-
-    #[test]
-    fn readable_attachments_travel_as_files_and_others_stay_mentions() {
-        let segments = json!([
-            {"kind":"text", "content":"look"},
-            {"kind":"attachment", "path":"/tmp/shot.png", "mimeType":"image/png"},
-            {"kind":"file", "path":"notes.md"},
-            {"kind":"attachment", "path":"/tmp/archive.bin"},
-        ]);
-        assert_eq!(
-            prompt_files(Some(&segments), "/work", false),
-            [
-                json!({"uri":"file:///tmp/shot.png", "name":"shot.png"}),
-                json!({"uri":"file:///work/notes.md", "name":"notes.md"}),
-            ]
-        );
-        let windows = json!([{"kind":"attachment", "path":"C:\\Users\\a b\\shot.png"}]);
-        assert_eq!(
-            prompt_files(Some(&windows), "/work", false),
-            [json!({"uri":"file://C:/Users/a%20b/shot.png", "name":"shot.png"})]
-        );
-        assert!(prompt_files(Some(&windows), "/work", true).is_empty());
     }
 }

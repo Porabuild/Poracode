@@ -11,6 +11,56 @@ use std::time::Duration;
 
 use super::probe_scope;
 
+pub(crate) mod project_env;
+
+/// `<data root>/agent-probe`, named by the host that owns the data root.
+static PROBE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub(crate) fn set_probe_root(data_root: &Path) {
+    let mut dir = PROBE_DIR.lock().unwrap_or_else(|p| p.into_inner());
+    *dir = Some(data_root.join("agent-probe"));
+}
+
+/// The empty folder capability probes run in on macOS and Linux. Some CLIs
+/// index their working folder, and in a home folder that brings up macOS
+/// privacy prompts. `None` on Windows, in a distribution, and when this user
+/// cannot have such a folder.
+pub(crate) fn empty_probe_dir() -> Option<PathBuf> {
+    if cfg!(windows) || probe_scope::current().is_some() {
+        return None;
+    }
+    let dir = PROBE_DIR
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()?;
+    own_directory(&dir).then_some(dir)
+}
+
+/// Create `dir` for this user alone. A link, or another user's folder, is
+/// refused.
+fn own_directory(dir: &Path) -> bool {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let Ok(metadata) = builder.create(dir).and_then(|()| fs::symlink_metadata(dir)) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid has no preconditions.
+        if metadata.uid() != unsafe { libc::geteuid() } {
+            return false;
+        }
+        if metadata.is_dir() && fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).is_err()
+        {
+            return false;
+        }
+    }
+    metadata.is_dir()
+}
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -74,6 +124,7 @@ pub fn parse_semver_triplet(version: &str) -> Option<(u32, u32, u32)> {
 }
 
 pub fn invalidate_binary_caches() {
+    project_env::clear();
     #[cfg(not(windows))]
     if let Some(m) = PRIMED_POSIX_ENV.get()
         && let Ok(mut g) = m.lock()
@@ -192,30 +243,42 @@ pub(crate) fn login_env_script() -> String {
 }
 
 /// Read the environment printed by [`login_env_script`], ignoring shell noise.
+/// A line that does not name a variable continues the value above it.
 pub(crate) fn parse_login_env(stdout: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    let mut in_block = false;
-    for line in stdout.lines() {
-        let trimmed = line.trim_end_matches('\r');
-        if trimmed == LOGIN_ENV_START {
-            in_block = true;
-            continue;
-        }
-        if trimmed == LOGIN_ENV_END {
-            break;
-        }
-        if !in_block {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=')
-            && !k.is_empty()
-            && !k.contains(char::is_whitespace)
-            && !k.starts_with("BASH_FUNC_")
-        {
-            map.insert(k.to_owned(), v.to_owned());
+    let mut lines: Vec<&str> = stdout
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .skip_while(|line| *line != LOGIN_ENV_START)
+        .skip(1)
+        .take_while(|line| *line != LOGIN_ENV_END)
+        .collect();
+    // The script ends the dump with an empty line of its own.
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    let mut map = BTreeMap::<String, String>::new();
+    let mut current: Option<String> = None;
+    for line in lines {
+        if line.starts_with("BASH_FUNC_") {
+            current = None;
+        } else if let Some((key, value)) = line.split_once('=').filter(|(key, _)| env_name(key)) {
+            map.insert(key.to_owned(), value.to_owned());
+            current = Some(key.to_owned());
+        } else if let Some(value) = current.as_ref().and_then(|key| map.get_mut(key)) {
+            value.push('\n');
+            value.push_str(line);
         }
     }
     map
+}
+
+/// Whether `key` names a variable. `+` and `/` are left out so that a line of
+/// base64 inside a multiline value is not mistaken for one.
+fn env_name(key: &str) -> bool {
+    key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-:@".contains(&b))
 }
 
 /// The login-shell environment, when an earlier call already captured it.
@@ -231,7 +294,7 @@ pub(crate) fn posix_login_shell_env() -> Option<BTreeMap<String, String>> {
     if let Some(cached) = guard.as_ref() {
         return cached.clone();
     }
-    let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+    let shell = project_env::user_shell();
     let home = user_home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
     let script = login_env_script();
     let out = run_raw_command_with_timeout(
@@ -239,7 +302,7 @@ pub(crate) fn posix_login_shell_env() -> Option<BTreeMap<String, String>> {
         &["-l", "-i", "-c", &script],
         &BTreeMap::new(),
         Some(&home),
-        Duration::from_secs(5),
+        Duration::from_secs(15),
     );
     let parsed = if out.ok {
         let map = parse_login_env(&out.stdout);
@@ -1071,6 +1134,28 @@ pub fn extract_semver_like(text: &str) -> Option<String> {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capability_probes_get_a_folder_of_their_own_in_the_data_root() {
+        let root = tempfile::tempdir().expect("root");
+        let dir = root.path().join("data/agent-probe");
+        assert!(own_directory(&dir));
+        assert!(own_directory(&dir), "an existing folder is reused");
+        let file = root.path().join("taken");
+        fs::write(&file, "").expect("file");
+        assert!(!own_directory(&file));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&dir).expect("folder").permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(&dir, &link).expect("link");
+            assert!(!own_directory(&link), "a link is refused");
+            set_probe_root(root.path());
+            assert_eq!(empty_probe_dir(), Some(root.path().join("agent-probe")));
+        }
+    }
 
     #[test]
     fn bounded_probes_recognize_prefixed_versions_and_prefer_full_triplets() {

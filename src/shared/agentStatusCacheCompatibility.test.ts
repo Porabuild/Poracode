@@ -346,14 +346,11 @@ describe("decodeAgentStatusCache", () => {
     });
     const decoded = decodeAgentStatusCache({
       version: 95,
-      windows: ["devin", "devin:work", "opencode", "antigravity"].map(row),
+      windows: ["devin", "devin:work", "opencode", "copilot"].map(row),
       wsl: ["devin", "opencode"].map((kind) => ({ ...row(kind), envKind: "wsl" })),
     });
     expect(decoded.state).toBe("available");
-    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual([
-      "opencode",
-      "antigravity",
-    ]);
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["opencode", "copilot"]);
     expect(decoded.statuses.wsl.map((status) => status.kind)).toEqual(["opencode"]);
     expect(decoded.statuses.fromCache).toBe(false);
   });

@@ -1,6 +1,8 @@
 //! Codex app-server sessions.
 
+use super::codex_items::{codex_mcp_progress, codex_reasoning_delta, codex_system_error};
 use super::*;
+use poracode_supervisor::codex_client::{CodexClientError, server_error_text};
 
 pub(super) fn send_oob_steer_line(
     writer: &ExecdPipeWriter,
@@ -113,22 +115,7 @@ pub(super) fn codex_goal_request(
 }
 
 pub(super) fn codex_context_tokens(raw: &str) -> Option<u32> {
-    let input = raw.trim().replace(',', "");
-    let (number, scale) = match input.as_bytes().last() {
-        Some(b'k' | b'K') => (input[..input.len() - 1].trim_end(), 1_000.0),
-        Some(b'm' | b'M') => (input[..input.len() - 1].trim_end(), 1_000_000.0),
-        _ => (input.as_str(), 1.0),
-    };
-    if number.starts_with('.')
-        || number.ends_with('.')
-        || !number.bytes().all(|c| c.is_ascii_digit() || c == b'.')
-    {
-        return None;
-    }
-    let tokens = (number.parse::<f64>().ok()? * scale).round();
-    (1_000.0..=10_000_000.0)
-        .contains(&tokens)
-        .then_some(tokens as u32)
+    super::super::context_windows::parse_tokens(raw)
 }
 
 pub(super) struct CodexPromptSettings {
@@ -427,12 +414,22 @@ pub(super) fn codex_item_payload(kind: &str, source: &Value, completed: bool) ->
                     }
                 }
             }
-            if completed && let Some(result) = source.get("result").or_else(|| source.get("output"))
-            {
-                payload["result"] = result.clone();
+            if completed {
+                if let Some(entries) = source["results"]
+                    .as_array()
+                    .or_else(|| source["content"].as_array())
+                {
+                    payload["resultCount"] = json!(entries.len());
+                }
+                if let Some(contents) = codex_web_results(&source["results"]) {
+                    payload["result"] = json!({"contents": contents});
+                } else if let Some(result) = source.get("result").or_else(|| source.get("output")) {
+                    payload["result"] = result.clone();
+                }
             }
             payload
         }
+        "reasoning" if !completed => json!({}),
         "command_execution" => {
             let mut payload =
                 json!({"command":source["command"].as_str().unwrap_or_default(), "status":status});
@@ -495,13 +492,35 @@ pub(super) fn codex_item_payload(kind: &str, source: &Value, completed: bool) ->
             };
             let mut payload =
                 json!({"path":path.unwrap_or_default(), "changeKind":kind, "status":status});
-            if let Some(changes) = source.get("changes").filter(|v| v.is_array()) {
-                payload[if completed { "result" } else { "args" }] = changes.clone();
+            if let Some(changes) = changes {
+                if let Some(summary) = codex_diff_summary(changes) {
+                    payload["diffSummary"] = summary;
+                }
+                // The diff view reads the changes from an object.
+                payload[if completed { "result" } else { "args" }] = json!({"changes": changes});
             }
             payload
         }
         _ => Value::Null,
     }
+}
+
+/// The title and address of each web search hit, for the expanded row.
+fn codex_web_results(results: &Value) -> Option<Vec<Value>> {
+    let contents: Vec<Value> = results
+        .as_array()?
+        .iter()
+        .filter_map(|entry| {
+            let text = ["title", "url"]
+                .iter()
+                .filter_map(|key| entry[*key].as_str().filter(|text| !text.trim().is_empty()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.is_empty()).then(|| json!({"type":"text", "text":text}))
+        })
+        .take(50)
+        .collect();
+    (!contents.is_empty()).then_some(contents)
 }
 
 /// Dynamic tool calls and image items, which share the plain tool row.
@@ -592,6 +611,7 @@ fn codex_item_kind(item: &Value) -> Option<&'static str> {
         "fileChange" => "file_change",
         "mcpToolCall" => "mcp_tool_call",
         "webSearch" => "web_search",
+        "reasoning" => "reasoning",
         "dynamicToolCall" => "dynamic_tool_call",
         "imageView" | "imageGeneration" => "image_view",
         _ => return None,
@@ -607,6 +627,9 @@ pub(super) fn codex_typed_item(
 ) -> String {
     if let Some((id, _, _)) = mapper.codex_typed_items.get(provider_id) {
         return id.clone();
+    }
+    if let Some(row) = mapper.codex_items.stopped_row(provider_id) {
+        return row.clone();
     }
     let id = format!("codex-item-{}", Uuid::new_v4());
     sink.on_runtime_event(json!({
@@ -627,7 +650,8 @@ pub(super) fn codex_typed_delta(
     stream: &str,
     delta: &str,
 ) {
-    if delta.is_empty() {
+    // Late output must not reopen a command that a failed turn closed.
+    if delta.is_empty() || mapper.codex_items.stopped_row(provider_id).is_some() {
         return;
     }
     let id = codex_typed_item(mapper, sink, provider_id, kind, &Value::Null);
@@ -647,14 +671,17 @@ pub(super) fn codex_typed_complete(
     kind: &'static str,
     source: &Value,
 ) {
+    if let Some(row) = mapper.codex_items.finish(provider_id) {
+        finish_stopped_command(&mapper.thread_id, sink, &row, source);
+        return;
+    }
     codex_typed_item(mapper, sink, provider_id, kind, source);
     if let Some((id, _, seen)) = mapper.codex_typed_items.remove(provider_id) {
         let fallback = match kind {
             "assistant_message" => codex_message_text(source).map(|text| ("assistant_text", text)),
-            "command_execution" => source["aggregatedOutput"]
-                .as_str()
-                .or_else(|| source["formattedOutput"].as_str())
-                .map(|text| ("command_output", text)),
+            "command_execution" => {
+                codex_command_output(source).map(|text| ("command_output", text))
+            }
             _ => None,
         };
         if !seen
@@ -664,7 +691,9 @@ pub(super) fn codex_typed_complete(
             sink.on_runtime_event(json!({"type":"content.delta", "threadId":mapper.thread_id,
                 "itemId":id, "stream":stream, "delta":delta}));
         }
-        let mut payload = if kind == "assistant_message" && codex_reply_form(source).is_none() {
+        let mut payload = if kind == "reasoning"
+            || kind == "assistant_message" && codex_reply_form(source).is_none()
+        {
             Value::Null
         } else {
             codex_item_payload(kind, source, true)
@@ -722,10 +751,10 @@ pub(super) fn map_codex_notification(
             }
             // Input steered into the running turn answers what was asked.
             if item.raw["type"] == "userMessage" {
-                mapper.codex_items.reply_pending = false;
+                answer_reply_form(mapper, sink);
             }
             if codex_reply_form(&item.raw).is_some() {
-                mapper.codex_items.reply_pending = true;
+                note_reply_form(mapper, sink);
             }
             if let Some(kind) = codex_item_kind(&item.raw) {
                 let already_started = mapper.codex_typed_items.contains_key(&item.id);
@@ -776,7 +805,7 @@ pub(super) fn map_codex_notification(
             if codex_reply_form(&item.raw).is_some()
                 && mapper.codex_typed_items.contains_key(&item.id)
             {
-                mapper.codex_items.reply_pending = true;
+                note_reply_form(mapper, sink);
             }
             if let Some(kind) = codex_item_kind(&item.raw) {
                 codex_typed_complete(mapper, sink, &item.id, kind, &item.raw);
@@ -1018,9 +1047,10 @@ pub(super) fn map_codex_notification(
             } else if matches!(
                 method.as_str(),
                 "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta"
-            ) && let Some(delta) = params.get("delta").and_then(Value::as_str)
-            {
-                mapper.emit_reasoning_delta(sink, delta);
+            ) {
+                codex_reasoning_delta(mapper, sink, method, params);
+            } else if method == "item/mcpToolCall/progress" {
+                codex_mcp_progress(mapper, sink, params);
             } else if method == "item/plan/delta"
                 && let Some(delta) = params.get("delta").and_then(Value::as_str)
             {
@@ -1035,9 +1065,17 @@ pub(super) fn map_codex_notification(
     }
 }
 
+/// The new status, when the notification changes that of `thread`.
+fn codex_thread_status<'a>(notif: &'a CodexNotification, thread: &str) -> Option<&'a Value> {
+    let CodexNotification::Other { method, params } = notif else {
+        return None;
+    };
+    (method == "thread/status/changed" && params["threadId"] == thread).then(|| &params["status"])
+}
+
 /// Why a turn failed, shown before the turn ends.
 pub(super) fn emit_codex_turn_error(
-    mapper: &CanonicalTurnMapper,
+    mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
     turn: &poracode_supervisor::codex_client::CodexTurn,
 ) {
@@ -1049,11 +1087,14 @@ pub(super) fn emit_codex_turn_error(
 }
 
 fn emit_codex_error(
-    mapper: &CanonicalTurnMapper,
+    mapper: &mut CanonicalTurnMapper,
     sink: &dyn ProviderEventSink,
     message: &str,
     error: &Value,
 ) {
+    if !mapper.codex_items.errors_shown.insert(message.to_owned()) {
+        return;
+    }
     if is_codex_auth_error(&error["codexErrorInfo"]) {
         mapper.emit_auth_error(sink, message);
     } else {
@@ -1240,8 +1281,17 @@ pub(super) fn open_codex_session(
     if restricted && (!config.mcp_servers.is_empty() || !config.user_mcp_servers.is_empty()) {
         return Err("Restricted Codex sessions cannot use MCP servers.".into());
     }
-    let sidecar_config = if restricted || config.wsl.is_some() {
+    let sidecar_config = if restricted {
         None
+    } else if let Some(target) = &config.wsl {
+        let scope = super::terminal::SessionScope {
+            cwd: target.cwd.clone(),
+            command: command.to_owned(),
+            env: codex_wsl_env(&config.env)?,
+            wsl: true,
+            distro: super::terminal::Distro::resolve(&target.distro),
+        };
+        super::terminal::codex_sidecar_overrides(&scope, &config.user_mcp_servers)
     } else {
         codex_bundled_sidecars::overrides(
             &config.env,
@@ -1476,15 +1526,10 @@ pub(super) fn open_codex_session(
                                     applied_window = requested.window;
                                 }
                                 Ok(false) => {}
-                                Err(err) => {
-                                    mapper.emit_error(worker_sink.as_ref(), &err.to_string());
-                                    mapper.emit_turn_completed(
-                                        worker_sink.as_ref(),
-                                        &turn_id,
-                                        "failed",
-                                    );
-                                    break;
-                                }
+                                // The turn reports whether the thread still works.
+                                Err(err) => eprintln!(
+                                    "poracode-hostd: Codex context window reload failed: {err}"
+                                ),
                             }
                         }
                         params.settings = settings
@@ -1514,6 +1559,11 @@ pub(super) fn open_codex_session(
                         let mut on_notif = |notif: &CodexNotification| {
                             worker_voice.notification(notif, &voice_writer);
                             requests.observe(notif);
+                            if let Some(status) = codex_thread_status(notif, &worker_codex_tid)
+                                && status["type"] == "systemError"
+                            {
+                                codex_system_error(&mut mapper, worker_sink.as_ref(), status);
+                            }
                             sub_agents.notification(
                                 notif,
                                 &worker_codex_tid,
@@ -1554,7 +1604,11 @@ pub(super) fn open_codex_session(
                         match outcome {
                             Ok(outcome) => {
                                 *lock_unpoisoned(&worker_turn_slot) = None;
-                                emit_codex_turn_error(&mapper, worker_sink.as_ref(), &outcome.turn);
+                                emit_codex_turn_error(
+                                    &mut mapper,
+                                    worker_sink.as_ref(),
+                                    &outcome.turn,
+                                );
                                 let state = match outcome.turn.status.as_str() {
                                     "interrupted" => "interrupted",
                                     "cancelled" => "cancelled",
@@ -1577,6 +1631,28 @@ pub(super) fn open_codex_session(
                                     worker_sink.as_ref(),
                                     &turn_id,
                                     state,
+                                );
+                            }
+                            // A refused or unanswered request leaves the connection usable.
+                            Err(
+                                err
+                                @ (CodexClientError::Rpc { .. } | CodexClientError::TimedOut(_)),
+                            ) => {
+                                *lock_unpoisoned(&worker_turn_slot) = None;
+                                emit_codex_error(
+                                    &mut mapper,
+                                    worker_sink.as_ref(),
+                                    server_error_text(&err.to_string()),
+                                    &Value::Null,
+                                );
+                                // Before the turn ends, so it never looks finished.
+                                worker_sink
+                                    .on_status_change(ThreadStatus::Error, ThreadAttention::Error);
+                                complete_codex_turn(
+                                    &mut mapper,
+                                    worker_sink.as_ref(),
+                                    &turn_id,
+                                    "failed",
                                 );
                             }
                             Err(err) => {
@@ -1667,7 +1743,7 @@ pub(super) fn open_codex_session(
                                 {
                                     *lock_unpoisoned(&worker_turn_slot) = None;
                                     autonomous_turn = None;
-                                    emit_codex_turn_error(&mapper, worker_sink.as_ref(), turn);
+                                    emit_codex_turn_error(&mut mapper, worker_sink.as_ref(), turn);
                                     let state = match turn.status.as_str() {
                                         "interrupted" => "interrupted",
                                         "cancelled" => "cancelled",
@@ -1703,6 +1779,13 @@ pub(super) fn open_codex_session(
                                     let failed = params["status"]["type"] == "systemError";
                                     if let Some(turn) = autonomous_turn.take() {
                                         *lock_unpoisoned(&worker_turn_slot) = None;
+                                        if failed {
+                                            codex_system_error(
+                                                &mut mapper,
+                                                worker_sink.as_ref(),
+                                                &params["status"],
+                                            );
+                                        }
                                         complete_codex_turn(
                                             &mut mapper,
                                             worker_sink.as_ref(),
@@ -1737,6 +1820,8 @@ pub(super) fn open_codex_session(
                 }
             }
             requests.cancel_all();
+            sub_agents.end_session(worker_sink.as_ref());
+            mapper.end_codex_session(worker_sink.as_ref());
             emit_session_exited_once(
                 &worker_exited,
                 worker_sink.as_ref(),
@@ -1874,7 +1959,13 @@ pub(super) fn open_codex_session(
                 request("thread/goal/clear", json!({"threadId":goal_thread_id}))?;
             }
         }
-        request(method, params).map(|_| ())
+        request(method, params).map(|_| ()).map_err(|error| {
+            if action != "compact" {
+                return error;
+            }
+            let detail = server_error_text(&error);
+            format!("Codex could not compact the conversation: {detail}")
+        })
     });
 
     let steer_fn: SteerSessionFn =

@@ -23,14 +23,15 @@ pub fn normalize_forge_host(value: &str) -> Result<String, String> {
     } else {
         format!("https://{value}")
     };
-    let url = Url::parse(&candidate).map_err(|_| "Invalid forge host URL".to_owned())?;
+    let url = Url::parse(&candidate)
+        .map_err(|_| "Source host must be an HTTPS URL without credentials.".to_owned())?;
     if !url.scheme().eq_ignore_ascii_case("https")
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err("Invalid forge host URL".to_owned());
+        return Err("Source host must be an HTTPS URL without credentials.".to_owned());
     }
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }

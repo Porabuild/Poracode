@@ -244,3 +244,85 @@ fn losing_the_sidecar_fails_the_items_it_left_open() {
         assert_eq!(payload["status"], expected, "{id}");
     }
 }
+
+/// A sidecar chat whose session reports when it has settled.
+fn settling_chat(h: &Harness) -> (Arc<SidecarBridgeSink>, Arc<MockProviderHandle>, String) {
+    lock_unpoisoned(&h.backend.next_state).reports_settled_status = true;
+    sidecar_chat(h)
+}
+
+/// The end of a turn as the sidecar sends it.
+fn end_turn(bridge: &SidecarBridgeSink, turn: &str, status: Option<&str>) {
+    forward(
+        bridge,
+        json!({"type":"turn.completed","turnId":turn,"state":"completed"}),
+    );
+    if let Some(status) = status {
+        bridge.on_session_status("sidecar-session", status, None, None);
+    }
+    bridge.on_turn_completed("sidecar-session", turn, Some("end_turn"));
+}
+
+fn started_prompts(handle: &MockProviderHandle) -> Vec<String> {
+    handle
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::StartTurn { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_thread_keeps_working_until_its_background_work_ends() {
+    let h = harness();
+    let (bridge, handle, turn) = settling_chat(&h);
+    h.service
+        .dispatch(
+            "queueThreadFollowUp",
+            &json!({"threadId":"t","prompt":"queued","config":{}}),
+        )
+        .expect("queue");
+
+    end_turn(&bridge, &turn, None);
+    assert_eq!(status(&h), "working");
+    assert_eq!(started_prompts(&handle), ["first"]);
+
+    bridge.on_session_status("sidecar-session", "idle", Some("none"), None);
+    assert_eq!(started_prompts(&handle), ["first", "queued"]);
+}
+
+#[test]
+fn a_message_sent_during_background_work_starts_a_turn() {
+    for method in ["sendThreadInput", "setPendingSteer"] {
+        let h = harness();
+        let (bridge, handle, turn) = settling_chat(&h);
+        end_turn(&bridge, &turn, None);
+
+        h.service
+            .dispatch(method, &json!({"threadId":"t","prompt":"next","config":{}}))
+            .expect(method);
+
+        assert_eq!(started_prompts(&handle), ["first", "next"], "{method}");
+        assert_eq!(status(&h), "working", "{method}");
+    }
+}
+
+#[test]
+fn a_turn_without_a_provider_end_still_settles_the_thread() {
+    for (reason, expected) in [("completed_without_turn", "idle"), ("failed", "error")] {
+        let h = harness();
+        let (bridge, _, turn) = settling_chat(&h);
+        if expected == "error" {
+            bridge.on_error(None, "turn_failed", "Not signed in.", false);
+        }
+        bridge.on_turn_completed("sidecar-session", &turn, Some(reason));
+
+        let snapshot = h.service.thread_snapshot("t").expect("session");
+        assert_eq!(snapshot["status"], expected, "{reason}");
+        if expected == "error" {
+            assert_eq!(snapshot["errorMessage"], "Not signed in.");
+        }
+    }
+}

@@ -71,6 +71,7 @@ use super::execd_client::{
 use super::sidecar_host::{SidecarManager, SidecarSessionSink};
 use super::user_mcp::{UserMcpServer, UserMcpTransport};
 
+mod acp_local_images;
 mod acp_modes;
 mod acp_profiles;
 mod acp_selection;
@@ -79,18 +80,20 @@ mod antigravity_acp_shape;
 mod antigravity_background;
 mod antigravity_child_rows;
 mod antigravity_dock;
+mod antigravity_native_mcp;
 mod antigravity_reader;
+mod antigravity_reply_errors;
 mod antigravity_subagents;
 mod antigravity_task_reports;
 mod antigravity_transcript;
 mod antigravity_turn_hold;
-mod bypass_relaunch;
 #[path = "codex_bundled_sidecars.rs"]
 mod codex_bundled_sidecars;
-pub(crate) use codex_bundled_sidecars::browser_skill_args;
+pub(crate) use codex_bundled_sidecars::{browser_skill_args, override_args, overrides_in};
 mod codex_usage;
 mod codex_voice_transcript;
 mod commandcode_acp;
+mod copilot_acp;
 mod cursor_sdk;
 mod factory_acp;
 mod factory_transcripts;
@@ -103,6 +106,8 @@ mod kimi_background;
 #[path = "opencode_mcp.rs"]
 mod opencode_mcp;
 mod qoder_acp;
+mod qwen_acp;
+mod workspace_attachments;
 use codex_voice_transcript::CodexVoiceTranscript;
 
 pub(crate) mod account_support;
@@ -118,6 +123,7 @@ mod acp_permissions;
 mod acp_questions;
 mod acp_recovery;
 mod acp_steering;
+mod acp_sub_agents;
 mod acp_terminals;
 mod acp_tool_calls;
 mod acp_usage;
@@ -125,6 +131,7 @@ mod canonical_mapper;
 pub(crate) mod child_access;
 mod claude_account;
 mod claude_import;
+mod claude_sidecar;
 mod claude_stream;
 mod codex;
 mod codex_account;
@@ -147,13 +154,17 @@ mod devin_profile;
 mod devin_steering;
 mod devin_view;
 mod fx_account;
+mod fx_native_mcp;
 mod gemini_account;
 mod gemini_import;
 mod gemini_profile;
-mod grok_acp;
+pub(crate) mod grok_acp;
 mod grok_acp_shape;
+mod grok_native_mcp;
 pub(crate) mod grok_profile;
+mod grok_selection;
 mod kimi_account;
+mod kimi_native_mcp;
 mod kimi_trust;
 mod line_diff;
 mod mcp_config;
@@ -162,31 +173,39 @@ mod muse;
 mod muse_child_rows;
 mod muse_commands;
 mod muse_items;
+mod muse_native_mcp;
 mod muse_requests;
 mod muse_subagent_log;
 mod muse_subagent_monitor;
 mod muse_subagents;
+pub(crate) mod native_mcp_support;
 pub(crate) mod one_shot;
 mod opencode;
 mod opencode_account;
 mod opencode_children;
+pub(crate) mod opencode_commands;
 mod opencode_context;
 mod opencode_goals;
+mod opencode_jobs;
 mod opencode_native_plugins;
 mod opencode_packages;
 mod opencode_profile;
 mod opencode_rows;
+mod opencode_stream;
 mod opencode_subagents;
 mod opencode_tools;
 mod opencode_usage;
 mod pi;
 mod pi_dialogs;
 mod pi_extensions;
+mod pi_tools;
 mod pipe_io;
 pub(crate) mod profile_launch;
 mod qwen_acp_shape;
 mod qwen_acp_tasks;
+mod relaunch;
 mod request_broker;
+pub(crate) mod runtime_selection;
 mod sdk_runtime;
 mod session_follow;
 pub(crate) mod session_import;
@@ -206,8 +225,9 @@ use canonical_mapper::*;
 use claude_stream::*;
 pub(crate) use codex::*;
 use codex_items::{
-    CodexItemState, codex_advisory, codex_compaction, codex_image_preview, codex_reply_form,
-    complete_codex_turn,
+    CodexItemState, answer_reply_form, codex_advisory, codex_command_output, codex_compaction,
+    codex_diff_summary, codex_image_preview, codex_reply_form, complete_codex_turn,
+    finish_stopped_command, note_reply_form,
 };
 pub(crate) use codex_launch::*;
 use codex_requests::CodexRequests;
@@ -235,6 +255,8 @@ pub(crate) use sdk_runtime::{sidecar_provider_id, structured_session_plan};
 pub(crate) use sidecar_bridge::*;
 use stdio_handle::*;
 pub(crate) use worker::launch_cli_version;
+/// Prefixes under which a provider's command names hold a `/`.
+pub(crate) const COMMAND_NAMESPACES: &[&str] = &[opencode_commands::AGENT_NAMESPACE];
 /// How a sidecar SDK signs in with an API key from its environment.
 pub(super) struct SidecarAccount {
     pub(super) key_env: &'static str,
@@ -257,6 +279,26 @@ impl SidecarAccount {
             .filter_map(|name| env.get(name))
             .map(|value| value.trim())
             .find(|key| !key.is_empty())
+    }
+}
+
+/// What a provider's SDK sidecar can do beyond the shared lane. Each provider
+/// declares its own, and one that declares nothing gets none of it.
+pub(super) struct SidecarSupport {
+    /// The SDK sends a PDF's content to the model as it does an image's, so the
+    /// host reads one that the agent cannot open by its path.
+    pub(super) documents: bool,
+    /// The SDK can be given MCP servers when it runs inside a distribution.
+    pub(super) wsl_mcp: bool,
+}
+
+pub(super) fn sidecar_support(provider: &str) -> &'static SidecarSupport {
+    match provider {
+        claude_sidecar::PROVIDER => &claude_sidecar::SUPPORT,
+        _ => &SidecarSupport {
+            documents: false,
+            wsl_mcp: false,
+        },
     }
 }
 
@@ -300,6 +342,10 @@ pub(super) fn sidecar_account(provider: &str) -> Option<&'static SidecarAccount>
         _ => return None,
     })
 }
+/// Lines an edit tool's input adds and removes, for a transcript's tool row.
+pub(super) fn edit_line_counts(input: &serde_json::Value) -> Option<(u64, u64)> {
+    acp_tool_calls::diff_counts(input)
+}
 /// Every hooks file in the user's home that this app has written into, by
 /// provider.
 pub(super) fn hook_files() -> impl Iterator<Item = (&'static str, &'static HookFile)> {
@@ -317,7 +363,8 @@ use worker::*;
 const DEFAULT_PIPE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const PIPE_BACKPRESSURE_WAIT: Duration = Duration::from_millis(250);
 const OPENCODE_READY_TIMEOUT: Duration = Duration::from_secs(15);
-const OPENCODE_SSE_TIMEOUT: Duration = Duration::from_secs(86_400);
+// The server sends a keepalive every 15 s; two missed ones mean a dead stream.
+const OPENCODE_SSE_TIMEOUT: Duration = Duration::from_secs(45);
 const DEFAULT_ACP_TERMINAL_OUTPUT_LIMIT: usize = 512 * 1024;
 const MAX_ACP_TERMINALS_PER_SESSION: usize = 32;
 
@@ -471,6 +518,10 @@ pub fn default_class1_acp_manifests() -> Vec<AcpProviderManifest> {
 // Public ProviderExecutor contract
 // ---------------------------------------------------------------------------
 
+/// `agentSettings.<provider>` as the host holds them now. A process that fixed
+/// a choice at launch asks again before it takes another turn.
+pub(crate) type LiveAgentSettings = Arc<dyn Fn() -> Value + Send + Sync>;
+
 /// Configuration for opening a structured provider session via [`ProviderExecutor`].
 #[derive(Clone)]
 pub struct ProviderSessionConfig {
@@ -512,6 +563,8 @@ pub struct ProviderSessionConfig {
     /// MCP servers forwarded to ACP sessions when supported.
     pub mcp_servers: Vec<McpServer>,
     pub(crate) user_mcp_servers: Vec<UserMcpServer>,
+    /// `None` without host settings: `extra["agentSettings"]` then stands.
+    pub(crate) live_agent_settings: Option<LiveAgentSettings>,
     /// Additional provider-neutral launch metadata forwarded from the session config.
     pub extra: Value,
     /// Client name advertised during protocol handshakes.
@@ -549,6 +602,7 @@ impl ProviderSessionConfig {
             reasoning_effort: None,
             mcp_servers: Vec::new(),
             user_mcp_servers: Vec::new(),
+            live_agent_settings: None,
             extra: Value::Null,
             client_name: "poracode".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -663,6 +717,22 @@ pub trait ProviderSessionHandle: Send + Sync {
     /// Runtime lane serving this session.
     fn lane(&self) -> RuntimeLane;
 
+    /// Set when the host reads some of a turn's attachments itself and sends
+    /// their content, even to an agent in a distribution: whether it reads this
+    /// one. `None` when the agent opens every file.
+    fn host_read_attachments(&self) -> Option<fn(&Value) -> bool> {
+        None
+    }
+
+    /// Asked with the user's prompt before the host puts context (history,
+    /// instructions, saved notes) in front of it for `turn_id`. `false` leaves
+    /// the prompt as it is, for one the session runs as a command of its own. A
+    /// session that records the prompt apart from what the model reads keeps
+    /// `prompt` for that turn here.
+    fn accepts_turn_context(&self, _turn_id: &str, _prompt: &str) -> bool {
+        true
+    }
+
     /// Finishes the rows that would otherwise stay open after the session is
     /// gone. Called while the host still accepts its events, before `close`.
     fn settle_open_rows(&self) {}
@@ -706,6 +776,12 @@ pub trait ProviderSessionHandle: Send + Sync {
     /// Whether the reply to a steer always opens a message of its own. The one
     /// being written then goes on above the steer instead of below it.
     fn steer_keeps_message(&self) -> bool {
+        false
+    }
+
+    /// Whether the session reports when it has settled. A clean turn end can
+    /// leave background work that the thread is still waiting for.
+    fn reports_settled_status(&self) -> bool {
         false
     }
 
@@ -805,6 +881,7 @@ pub struct ProviderExecutor {
     one_shots: Mutex<Vec<(String, Weak<AtomicBool>)>>,
     /// The editor's diagnostics, for the agents that ask the host for them.
     diagnostics: Option<super::lsp::diagnostics::Source>,
+    launch_guard: super::launch_guard::LaunchGuard,
     disposed: AtomicBool,
 }
 
@@ -822,8 +899,20 @@ impl ProviderExecutor {
             active_sessions: Mutex::new(Vec::new()),
             one_shots: Mutex::new(Vec::new()),
             diagnostics: None,
+            launch_guard: super::launch_guard::LaunchGuard::default(),
             disposed: AtomicBool::new(false),
         }
+    }
+
+    /// Refuse agent processes as `guard` says.
+    #[must_use]
+    pub(crate) fn with_launch_guard(mut self, guard: super::launch_guard::LaunchGuard) -> Self {
+        self.launch_guard = guard;
+        self
+    }
+
+    pub(crate) fn launch_guard(&self) -> super::launch_guard::LaunchGuard {
+        self.launch_guard
     }
 
     /// Serve sessions' diagnostics requests from `source`.
@@ -866,6 +955,7 @@ impl ProviderExecutor {
         if config.cwd.trim().is_empty() {
             return Err("cwd must not be empty".to_owned());
         }
+        self.launch_guard.check("thread-structured")?;
 
         let plan = self
             .dispatcher
@@ -895,6 +985,10 @@ impl ProviderExecutor {
                 &mut config,
                 plan.manifest.as_ref().map(|m| m.binary.as_str()),
             )?;
+            // A distribution has its own login shell.
+            if config.wsl.is_none() {
+                super::detection::binary::project_env::apply_under(&mut config.env, &config.cwd);
+            }
         }
 
         let handle: Arc<dyn ProviderSessionHandle> = match plan.lane {
@@ -940,6 +1034,7 @@ impl ProviderExecutor {
         if cancel_flag.load(Ordering::Acquire) {
             return Err("one-shot prompt cancelled before start".to_owned());
         }
+        self.launch_guard.check("one-shot")?;
         let plan = self
             .dispatcher
             .resolve(&request.kind)

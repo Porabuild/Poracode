@@ -234,9 +234,35 @@ fn transient_receive_error(error: &io::Error) -> bool {
     )
 }
 
+/// Let the socket share port 5353 with the system responder. macOS also needs
+/// `SO_REUSEPORT` for that; `socket2` only exposes it behind a feature.
+fn share_port(socket: &Socket) -> io::Result<()> {
+    socket.set_reuse_address(true)?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let enabled: libc::c_int = 1;
+        // SAFETY: the descriptor is owned by `socket` for the whole call, and
+        // the option value is a `c_int` whose size is passed alongside it.
+        let result = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_REUSEPORT,
+                std::ptr::from_ref(&enabled).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 fn bind_socket() -> io::Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    socket.set_reuse_address(true)?;
+    share_port(&socket)?;
     socket.bind(&SockAddr::from(SocketAddrV4::new(
         Ipv4Addr::UNSPECIFIED,
         MDNS_PORT,
@@ -484,8 +510,26 @@ fn parse_service_query(packet: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
     use super::*;
     use base64::Engine;
+
+    /// A second responder, as `mDNSResponder` is on macOS, can hold the port.
+    #[test]
+    fn two_sockets_can_share_one_multicast_port() {
+        let open = || {
+            let socket =
+                Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).expect("socket");
+            share_port(&socket).expect("share");
+            socket
+        };
+        let loopback = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+        let first = open();
+        first.bind(&SockAddr::from(loopback)).expect("first bind");
+        let bound = first.local_addr().expect("address");
+        open().bind(&bound).expect("second bind");
+    }
 
     #[test]
     fn the_environment_switch_overrides_the_default_policy() {

@@ -67,7 +67,10 @@ fn session_grants_bind_identity_restrict_tools_and_revoke() {
         _ => None,
     }
     .expect("HTTP grant required");
-    let headers = vec![("authorization".into(), headers[0].value.clone())];
+    let headers = vec![
+        ("authorization".into(), headers[0].value.clone()),
+        ("host".into(), "127.0.0.1".into()),
+    ];
     assert_ne!(headers[0].1, "Bearer secret-mcp-token");
     assert_eq!(
         server
@@ -128,9 +131,10 @@ fn crossagent_policy_reenable_requires_a_fresh_grant() {
     let first = issue().expect("initial grant");
     let headers = |access: &AppControlsSessionAccess| {
         match access.server() {
-            McpServer::Http { headers, .. } => {
-                Some(vec![("authorization".into(), headers[0].value.clone())])
-            }
+            McpServer::Http { headers, .. } => Some(vec![
+                ("authorization".into(), headers[0].value.clone()),
+                ("host".into(), "127.0.0.1".into()),
+            ]),
             _ => None,
         }
         .expect("HTTP grant required")
@@ -191,9 +195,10 @@ fn crossagent_grants_are_separate_and_follow_policy() {
     let revoked = cross.revocation();
     let headers = |grant: &AppControlsSessionAccess| {
         match grant.server() {
-            McpServer::Http { headers, .. } => {
-                Some(vec![("authorization".into(), headers[0].value.clone())])
-            }
+            McpServer::Http { headers, .. } => Some(vec![
+                ("authorization".into(), headers[0].value.clone()),
+                ("host".into(), "127.0.0.1".into()),
+            ]),
             _ => None,
         }
         .expect("HTTP grant required")
@@ -593,10 +598,13 @@ fn settings_authority_blocks_privacy_write_by_default() {
         "POST",
         "/mcp",
         "",
-        &[(
-            "authorization".to_owned(),
-            "Bearer secret-mcp-token".to_owned(),
-        )],
+        &[
+            (
+                "authorization".to_owned(),
+                "Bearer secret-mcp-token".to_owned(),
+            ),
+            ("host".to_owned(), "127.0.0.1".to_owned()),
+        ],
         call.to_string().as_bytes(),
     );
     assert_eq!(resp.status, 200);
@@ -624,10 +632,13 @@ fn settings_authority_blocks_privacy_write_by_default() {
         "POST",
         "/mcp",
         "",
-        &[(
-            "authorization".to_owned(),
-            "Bearer secret-mcp-token".to_owned(),
-        )],
+        &[
+            (
+                "authorization".to_owned(),
+                "Bearer secret-mcp-token".to_owned(),
+            ),
+            ("host".to_owned(), "127.0.0.1".to_owned()),
+        ],
         ok_call.to_string().as_bytes(),
     );
     let body2: Value = serde_json::from_slice(&resp2.body).expect("json");
@@ -704,7 +715,7 @@ fn mcp_only_accepts_advertised_tools_as_direct_calls() {
 fn mcp_enforces_auth_initialize_tools_list_and_read_only_gateway() {
     let (_dir, mcp) = test_mcp();
     // Unauthorized -> 401
-    let unauth = mcp.handle_http_request("POST", "/mcp", "", &[], b"{}");
+    let unauth = mcp.handle_http_request("POST", "/mcp", "", &[host_header("127.0.0.1")], b"{}");
     assert_eq!(unauth.status, 401);
 
     // Initialize -> 200 with protocolVersion 2025-03-26
@@ -712,7 +723,10 @@ fn mcp_enforces_auth_initialize_tools_list_and_read_only_gateway() {
         "POST",
         "/mcp",
         "",
-        &[("x-poracode-token".to_owned(), "secret-mcp-token".to_owned())],
+        &[
+            ("x-poracode-token".to_owned(), "secret-mcp-token".to_owned()),
+            ("host".to_owned(), "127.0.0.1".to_owned()),
+        ],
         br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
     );
     assert_eq!(init.status, 200);
@@ -724,7 +738,10 @@ fn mcp_enforces_auth_initialize_tools_list_and_read_only_gateway() {
         "POST",
         "/mcp",
         "",
-        &[("authorization".to_owned(), "Bearer secret-mcp-token".to_owned())],
+        &[
+            ("authorization".to_owned(), "Bearer secret-mcp-token".to_owned()),
+            ("host".to_owned(), "127.0.0.1".to_owned()),
+        ],
         br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"poracode_read","arguments":{"operation":"update_settings","params":{"patch":{"themeMode":"light"}}}}}"#,
     );
     let bad_json: Value = serde_json::from_slice(&bad_read.body).expect("bad read json");
@@ -1060,4 +1077,125 @@ fn discovery_lists_names_then_summaries_then_schemas() {
         "{error}"
     );
     assert!(error.contains("\"providerId\""), "{error}");
+}
+
+fn host_header(value: &str) -> (String, String) {
+    ("host".to_owned(), value.to_owned())
+}
+
+#[test]
+fn mcp_answers_only_localhost_and_address_host_headers() {
+    let (_dir, mcp) = test_mcp();
+    let token = (
+        "authorization".to_owned(),
+        "Bearer secret-mcp-token".to_owned(),
+    );
+    let status = |headers: &[(String, String)]| {
+        mcp.handle_http_request(
+            "POST",
+            "/mcp",
+            "",
+            headers,
+            br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+        )
+        .status
+    };
+    for host in [
+        "127.0.0.1:1234",
+        "localhost",
+        "LocalHost:80",
+        "[::1]:9",
+        "172.20.0.1:5",
+    ] {
+        assert_eq!(status(&[token.clone(), host_header(host)]), 200, "{host}");
+    }
+    for host in [
+        "",
+        "attacker.example",
+        "attacker.example:80",
+        "localhost.attacker.example",
+        "user@127.0.0.1",
+        "127.0.0.1/path",
+    ] {
+        assert_eq!(status(&[token.clone(), host_header(host)]), 403, "{host}");
+    }
+    assert_eq!(status(std::slice::from_ref(&token)), 403);
+}
+
+#[test]
+fn mcp_listener_refuses_a_foreign_host_header_and_another_port() {
+    let (_dir, server) = test_mcp();
+    let server = Arc::new(server);
+    let addr = server.start("127.0.0.1").expect("start listener");
+    let send = |host: String| {
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#;
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        write!(
+            client,
+            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer secret-mcp-token\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("request");
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).expect("reply");
+        reply
+    };
+    assert!(send(addr.to_string()).starts_with("HTTP/1.1 200 "));
+    assert!(send(format!("localhost:{}", addr.port())).starts_with("HTTP/1.1 200 "));
+    let other = addr.port().wrapping_add(1).max(1);
+    for host in [
+        format!("attacker.example:{}", addr.port()),
+        format!("127.0.0.1:{other}"),
+    ] {
+        let reply = send(host);
+        assert!(reply.starts_with("HTTP/1.1 403 Forbidden"), "{reply}");
+    }
+    server.stop();
+}
+
+#[test]
+fn published_tool_schemas_use_only_keywords_gemini_accepts() {
+    fn check(tool: &str, schema: &Value) {
+        let node = schema.as_object().expect("schema object");
+        for (key, child) in node {
+            assert!(
+                !matches!(
+                    key.as_str(),
+                    "oneOf" | "anyOf" | "allOf" | "const" | "additionalProperties" | "$ref"
+                ),
+                "{tool}: {key}"
+            );
+            match key.as_str() {
+                "properties" => child
+                    .as_object()
+                    .expect("properties")
+                    .values()
+                    .for_each(|property| check(tool, property)),
+                "items" => check(tool, child),
+                "type" => assert!(child.is_string(), "{tool}: {child}"),
+                _ => {}
+            }
+        }
+    }
+    let (_dir, mcp) = test_mcp();
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let identity = McpThreadIdentity::default();
+    let app = mcp
+        .handle_jsonrpc_message(&list, &identity)
+        .expect("app tools");
+    let cross = mcp
+        .handle_crossagent_message(&list, &identity, "unused")
+        .expect("crossagent tools");
+    for reply in [&app, &cross] {
+        let tools = reply["result"]["tools"].as_array().expect("tools");
+        assert!(!tools.is_empty());
+        for tool in tools {
+            let name = tool["name"].as_str().expect("name");
+            assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
+            check(name, &tool["inputSchema"]);
+        }
+    }
 }

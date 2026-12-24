@@ -219,6 +219,13 @@ impl ThreadSessionInner {
         if let Some(context) = self.app_model_context(thread_id) {
             input.append_unless_command(&context);
         }
+        let crew = self.owed_crew_brief(thread_id, handle, config);
+        let before = input.prompt.len();
+        if let Some(crew) = &crew {
+            input.append_unless_command(&crew.text);
+        }
+        // A command goes out alone, so the crew text is still owed.
+        let crew = crew.filter(|_| input.prompt.len() != before);
         let (prompt, segments) =
             self.with_inline_skills(thread_id, &input.prompt, input.segments.as_ref());
         match self
@@ -226,7 +233,12 @@ impl ThreadSessionInner {
             .and_then(|(prompt, segments)| {
                 handle.steer_segmented_turn(turn_id, &prompt, Some(config), segments.as_ref())
             }) {
-            Ok(()) => true,
+            Ok(()) => {
+                if let Some(crew) = crew {
+                    self.crew_briefs.delivered(thread_id, crew);
+                }
+                true
+            }
             Err(error) => {
                 eprintln!("poracode-hostd: steer for {thread_id} was not accepted: {error}");
                 false

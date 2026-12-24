@@ -68,7 +68,10 @@ change by setting `_meta.poracodeGoal` on the update; `goal_commands` marks
 agents whose goal is only visible in the `/goal` prompts. `update_shape` and
 `permission_normalizer` rewrite a whole session update or permission request
 before the shared code reads it, and `prepare_workspace` readies the project
-folder before the agent starts. `config_options` rewrites every list of config
+folder before the agent starts. `confirms_selection` marks agents
+that can accept a new model but keep the old one, `reply_error` reads failures in
+an agent's own wording, and `reports_sub_agent_work` marks adapters that show
+their sub-agents' work themselves. `config_options` rewrites every list of config
 options the agent reports, on session open, in setter replies and in updates,
 before anything picks controls from it. An `update_shape` hook nests a sub-agent's own updates under the
 call that runs it by setting `_meta.poracodeParentCall`. It keeps a call whose
@@ -85,6 +88,9 @@ session started with them gets no answer from the host, and a turn that crosses
 the full-bypass line starts the process again and resumes the conversation
 (`providers/bypass_relaunch.rs`). `ProviderSessionHandle::needs_relaunch` tells
 the sessions layer not to steer such a turn into the running process.
+`stop_ends_process` marks an agent whose cancel reaches only a prompt in flight:
+stopping work it started itself ends the process, and the next turn resumes the
+conversation in a new one.
 `dropped_session` recognizes an agent that lost a live session it can still
 reopen: the worker reopens it and sends the prompt once more, or ends the
 session when it cannot (`providers/acp_recovery.rs`). `reply_watch` (with
@@ -146,7 +152,8 @@ for the Node sidecar code. A provider consists of these parts:
   `native_supervisor/detection_usage.rs`: `kind`, `label`, binaries, version
   args, auth env vars and files, login command, update and installer commands,
   `base_spawn_env`, presentation modes, and default models, efforts, approval
-  policies and sandbox modes.
+  policies and sandbox modes. `mcp_max_blocking_call_ms` is the longest a
+  blocking host tool call may stay open before the agent's client gives up.
 - **Runtime lane** — `native/crates/poracode-supervisor/src/dispatcher.rs`: its
   own protocol (`CLASS2_PROVIDERS`), the Node sidecar (`CLASS3_PROVIDERS`), or an
   ACP manifest (`default_class1_acp_manifests()` in
@@ -159,7 +166,8 @@ for the Node sidecar code. A provider consists of these parts:
   `native_supervisor/providers/terminal/<kind>.rs`, listed in
   `terminal_provider` (`providers/terminal.rs`): argv and environment, session
   ids, MCP and hook attachment, output status rules and OSC parsing, and the
-  launch prompt. `sessions/launch.rs` composes it.
+  launch prompt. `heeded_when_hooked` names the screen readings that still count
+  while hooks report status, for a CLI whose hooks do not tell the whole turn. `sessions/launch.rs` composes it.
 - **Utility runs** — a `OneShotProvider` in
   `native_supervisor/providers/one_shot/<kind>.rs` (titles, commit messages,
   judging, review guides). Set `read_only_workspace` only when the command holds

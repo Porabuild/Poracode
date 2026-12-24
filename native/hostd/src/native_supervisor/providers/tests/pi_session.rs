@@ -293,3 +293,66 @@ function handle(message) {
             .any(|event| event["delta"] == "queued work")
     );
 }
+
+#[test]
+fn tool_rows_say_what_the_tool_did_and_show_its_result() {
+    let pi = pi_host(
+        r#"
+function handle(message) {
+  if (message.type !== 'prompt') return false;
+  accept(message);
+  event('agent_start');
+  const run = (toolCallId, toolName, args, result, isError = false) => {
+    event('tool_execution_start', { toolCallId, toolName, args });
+    event('tool_execution_end', { toolCallId, toolName, result, isError });
+  };
+  const said = (value) => ({ content: [{ type: 'text', text: value }] });
+  const picture = { content: [{ type: 'image', mimeType: 'image/png', data: 'AAAA' }] };
+  const app = { content: [{ type: 'resource', resource: {
+    uri: 'ui://fixture/chart', mimeType: 'text/html;profile=mcp-app', text: '<h1>Chart</h1>',
+  } }] };
+  run('edit', 'edit', { path: 'a.txt' }, said('edited'));
+  run('shot', 'read', { path: 'shot.png' }, picture);
+  run('own', 'read', { path: '/home/u/.poracode/attachments/t/shot.png' }, picture);
+  run('app', 'mcp__charts__draw', {}, { ...said('a chart'), details: app });
+  run('agent', 'mcp__crossagents__spawn_agent', {}, said('started'), true);
+  event('tool_execution_start', { toolCallId: 'sh', toolName: 'bash', args: { command: 'x' } });
+  event('tool_execution_update', { toolCallId: 'sh', toolName: 'bash', partialResult: said('half') });
+  event('tool_execution_end', { toolCallId: 'sh', toolName: 'bash', result: said('whole') });
+  settle();
+  return true;
+}
+"#,
+    );
+    pi.start("one", "hello");
+    assert_eq!(pi.events.turn_ended("one"), "completed");
+    let all = pi.events.all();
+    let rows = |kind: &str| -> Vec<Value> {
+        all.iter()
+            .filter(|event| event["type"] == kind && !event["payload"]["kind"].is_null())
+            .cloned()
+            .collect()
+    };
+    let started = rows("item.started");
+    let ended = rows("item.completed");
+    let kinds: Vec<_> = started.iter().map(|row| &row["payload"]["kind"]).collect();
+    assert_eq!(kinds, ["edit", "read", "read", "other", "other", "execute"]);
+    assert_eq!(ended.len(), started.len());
+    assert_eq!(ended[0]["payload"]["result"], "edited");
+    assert_eq!(
+        ended[1]["payload"]["images"],
+        json!(["data:image/png;base64,AAAA"])
+    );
+    assert!(ended[2]["payload"]["images"].is_null());
+    assert_eq!(started[3]["itemType"], "mcp_tool_call");
+    assert_eq!(started[3]["payload"]["serverId"], "charts");
+    assert_eq!(
+        ended[3]["payload"]["result"]["content"][0]["resource"]["uri"],
+        "ui://fixture/chart"
+    );
+    assert_eq!(ended[4]["payload"]["isSubAgent"], true);
+    assert_eq!(ended[4]["payload"]["isCrossagent"], true);
+    assert_eq!(ended[4]["payload"]["status"], "error");
+    assert_eq!(rows("item.updated")[0]["payload"]["result"], "half");
+    assert_eq!(ended[5]["payload"]["result"], "whole");
+}

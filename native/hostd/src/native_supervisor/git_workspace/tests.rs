@@ -3230,3 +3230,149 @@ fn a_project_snapshot_reports_pull_request_availability_from_the_remote() {
     // Needs no `gh`.
     assert_eq!(available(), json!(true));
 }
+
+#[test]
+fn a_background_fetch_failure_carries_no_credential_to_the_log_or_the_status() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let added = Command::new("git")
+        .args(["remote", "add", "origin", "./missing?token=SECRET123"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(added.success());
+    let (svc, _) = make_service(tmp.path());
+
+    let error = svc
+        .handle_git_fetch(&json!({
+            "projectLocation": posix_loc(&repo),
+            "remote": "origin",
+            "background": true,
+        }))
+        .unwrap_err();
+
+    assert!(error.contains("<redacted>"), "{error}");
+    assert!(!error.contains("SECRET123"), "{error}");
+    let problems = svc.fetch_problems.lock().unwrap();
+    let message = &problems.values().next().unwrap().message;
+    assert!(message.starts_with("fatal:"), "{message}");
+    assert!(!message.contains("SECRET123"), "{message}");
+}
+
+#[test]
+fn git_on_an_untrusted_repository_uses_no_user_configuration_hooks_or_local_transport() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    let marker = tmp.path().join("hook-ran");
+    let hook = repo.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = format!(
+        "#!/bin/sh\ntouch '{}'\n",
+        marker.to_string_lossy().replace('\\', "/")
+    );
+    fs::write(&hook, script).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    super::exec_git_untrusted(&repo, &["checkout", "-q", "-b", "other"]).unwrap();
+    assert!(!marker.exists(), "a repository hook ran");
+
+    let settings = super::exec_git_untrusted(&repo, &["config", "--list", "--show-scope"]).unwrap();
+    assert!(
+        settings
+            .lines()
+            .all(|line| line.starts_with("local\t") || line.starts_with("command\t")),
+        "user or system configuration was read"
+    );
+
+    let source = url::Url::from_directory_path(&repo).unwrap().to_string();
+    let target = tmp.path().join("clone");
+    let refused = super::exec_git_untrusted(
+        tmp.path(),
+        &["clone", "-q", "--", &source, &target.to_string_lossy()],
+    )
+    .unwrap_err();
+    assert!(refused.contains("not allowed"), "{refused}");
+}
+
+/// Clients translate a host refusal only when it is exactly a catalog string.
+#[test]
+fn a_refused_pull_and_merge_speak_the_message_catalog() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    fs::write(repo.join("README.md"), "local edit\n").unwrap();
+    let (svc, _) = make_service(tmp.path());
+
+    let reply = svc
+        .dispatch(
+            "gitPullFromSource",
+            &json!({ "worktreeLocation": posix_loc(&repo), "sourceBranch": "main" }),
+        )
+        .unwrap();
+
+    assert_eq!(
+        reply["error"],
+        "Local changes need to be stashed before pulling from main"
+    );
+    let catalog = include_str!("../../../../../src/shared/messages.ts");
+    for message in [
+        "Local changes need to be stashed before pulling from {branch}",
+        "Pull did not complete. Your local changes remain in a Poracode stash.",
+        "Re-applying local changes has conflicts",
+        "Merge has conflicts",
+        "Experiment candidate no longer descends from its frozen base commit",
+        "Experiment judge returned an invalid response shape",
+        "This project has no supported source-host remote.",
+        "A review or comment body is required.",
+    ] {
+        assert!(catalog.contains(message), "{message}");
+    }
+}
+
+#[test]
+fn a_failed_fetch_warns_every_worktree_tracking_that_remote() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    let git = |args: &[&str]| {
+        let run = Command::new("git").args(args).current_dir(&repo).output();
+        assert!(run.expect("run git").status.success(), "git {args:?}");
+    };
+    let linked = tmp.path().join("linked");
+    git(&["worktree", "add", "-b", "topic", &linked.to_string_lossy()]);
+    let missing = tmp.path().join("missing").to_string_lossy().into_owned();
+    git(&["remote", "add", "origin", &missing]);
+    let (svc, _) = make_service(tmp.path());
+    let location = |path: &Path| ProjectLocation::deserialize(posix_loc(path)).unwrap();
+    let warned = |path: &Path, tracking: &str| {
+        let mut status = non_repo_status();
+        status.is_repo = true;
+        status.tracking = tracking.to_owned();
+        svc.attach_fetch_problem(&location(path), &mut status);
+        status.remote_fetch_problem.map(|problem| problem.remote)
+    };
+
+    svc.handle_git_fetch(&json!({ "projectLocation": posix_loc(&repo) }))
+        .expect_err("the remote does not exist");
+
+    assert_eq!(warned(&linked, "origin/main").as_deref(), Some("origin"));
+    assert_eq!(warned(&linked, "").as_deref(), Some("origin"));
+    // Another remote's failure says nothing about this branch.
+    assert_eq!(warned(&linked, "upstream/main"), None);
+    svc.record_fetch_problem(
+        &location(&repo),
+        "upstream",
+        "git_admission_wait_timeout: busy",
+    );
+    assert_eq!(warned(&repo, "upstream/main"), None);
+    svc.clear_fetch_problem(&location(&linked), "origin");
+    assert_eq!(warned(&repo, "origin/main"), None);
+    svc.clean_shutdown();
+}

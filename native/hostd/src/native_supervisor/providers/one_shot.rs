@@ -104,6 +104,9 @@ pub(super) struct OneShotCall<'a> {
     pub(super) lane: OneShotLane,
     /// The model belongs to the selected profile.
     pub(super) pinned: bool,
+    /// The CLI about to run and its environment, for what it must be asked.
+    pub(super) command: &'a str,
+    pub(super) env: &'a BTreeMap<String, String>,
     pub(super) wsl: bool,
 }
 
@@ -161,6 +164,9 @@ pub(super) struct OneShotProvider {
     pub(super) implicit_model: bool,
     pub(super) effort: bool,
     pub(super) fast: bool,
+    /// Effort and Fast are part of the model id. A run takes the ones the user
+    /// picked; the host adds no effort of its own.
+    pub(super) variant_controls: bool,
     pub(super) text_only: bool,
     /// The [`OneShotLane::ReadOnlyWorkspace`] command is enforced by the agent,
     /// so it may be run on a checkout nobody trusts.
@@ -183,6 +189,7 @@ impl OneShotProvider {
             implicit_model: false,
             effort: false,
             fast: false,
+            variant_controls: false,
             text_only: false,
             read_only_workspace: false,
             resume: None,
@@ -293,8 +300,9 @@ pub(crate) fn run(
         ));
     }
     // A single-model profile takes no model controls.
-    let unsupported = (effort.is_some() && (!provider.effort || pinned.is_some()))
-        || (selection.fast == Some(true) && (!provider.fast || pinned.is_some()))
+    let takes = |control: bool| (control || provider.variant_controls) && pinned.is_none();
+    let unsupported = (effort.is_some() && !takes(provider.effort))
+        || (selection.fast == Some(true) && !takes(provider.fast))
         || selection.thinking.is_some()
         || selection
             .context_size
@@ -347,6 +355,10 @@ pub(crate) fn run(
         Some(_) => BTreeMap::new(),
         None => binary_exec::collect_sanitized_env_with_merged_path(),
     };
+    if wsl.is_none() {
+        // The project's shell, also when the command runs in a scratch folder.
+        super::super::detection::binary::project_env::apply(&mut env, &request.cwd);
+    }
     override_env(&mut env, &request.profile.env);
     super::super::detection_usage::apply_base_spawn_env(kind, &mut env);
     let command_name = launch_command(
@@ -389,6 +401,8 @@ pub(crate) fn run(
         lane,
         pinned: pinned.is_some(),
         wsl: wsl.is_some(),
+        command: command_name,
+        env: &env,
     })?;
     override_env(&mut env, &command.env);
     binary_exec::bypass_proxy_for_loopback(&mut env);

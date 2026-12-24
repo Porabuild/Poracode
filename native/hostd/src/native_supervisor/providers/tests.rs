@@ -2363,6 +2363,7 @@ mod acp_errors;
 mod acp_files;
 mod acp_followed_sessions;
 mod acp_meta_tools;
+mod acp_parity;
 mod acp_permissions;
 mod acp_questions;
 mod acp_sessions;
@@ -3408,7 +3409,7 @@ fn a_failed_codex_turn_says_why() {
         }
     }
     let sink = Sink(Mutex::new(Vec::new()));
-    let mapper = CanonicalTurnMapper::new("host");
+    let mut mapper = CanonicalTurnMapper::new("host");
     let turn = |status: &str, info: Value| poracode_supervisor::codex_client::CodexTurn {
         id: "turn".into(),
         status: status.into(),
@@ -3416,11 +3417,49 @@ fn a_failed_codex_turn_says_why() {
         raw: json!({"error": {"message": "no luck", "codexErrorInfo": info}}),
     };
     let rejected = json!({"httpConnectionFailed": {"httpStatusCode": 401}});
-    emit_codex_turn_error(&mapper, &sink, &turn("failed", json!("usageLimitExceeded")));
-    emit_codex_turn_error(&mapper, &sink, &turn("failed", rejected));
-    emit_codex_turn_error(&mapper, &sink, &turn("interrupted", Value::Null));
+    emit_codex_turn_error(
+        &mut mapper,
+        &sink,
+        &turn("failed", json!("usageLimitExceeded")),
+    );
+    // The same failure reported again within the turn is one row.
+    emit_codex_turn_error(
+        &mut mapper,
+        &sink,
+        &turn("failed", json!("usageLimitExceeded")),
+    );
+    // A later turn that fails the same way says so again.
+    mapper.codex_items.errors_shown.clear();
+    emit_codex_turn_error(&mut mapper, &sink, &turn("failed", rejected));
+    emit_codex_turn_error(&mut mapper, &sink, &turn("interrupted", Value::Null));
     let error = json!({"type":"error", "threadId":"host", "message":"no luck"});
     let mut sign_in = error.clone();
     sign_in["reason"] = json!("auth_required");
     assert_eq!(*lock_unpoisoned(&sink.0), [error, sign_in]);
+}
+
+#[test]
+fn a_codex_question_asks_for_attention_while_the_turn_runs() {
+    use super::*;
+    struct Sink(Mutex<Vec<(ThreadStatus, ThreadAttention)>>);
+    impl ProviderEventSink for Sink {
+        fn on_runtime_event(&self, _: Value) {}
+        fn on_status_change(&self, status: ThreadStatus, attention: ThreadAttention) {
+            lock_unpoisoned(&self.0).push((status, attention));
+        }
+    }
+    let sink = Sink(Mutex::new(Vec::new()));
+    let mut mapper = CanonicalTurnMapper::new("host");
+    note_reply_form(&mut mapper, &sink);
+    note_reply_form(&mut mapper, &sink);
+    assert!(mapper.codex_items.reply_pending);
+    answer_reply_form(&mut mapper, &sink);
+    answer_reply_form(&mut mapper, &sink);
+    assert_eq!(
+        *lock_unpoisoned(&sink.0),
+        [
+            (ThreadStatus::Working, ThreadAttention::NeedsReply),
+            (ThreadStatus::Working, ThreadAttention::None),
+        ]
+    );
 }

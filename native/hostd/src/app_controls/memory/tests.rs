@@ -139,7 +139,10 @@ fn a_thread_named_in_the_url_is_not_trusted() {
     let grant = server.session_access("t", None, &[]).unwrap();
     let headers = match grant.server() {
         poracode_supervisor::acp_client::McpServer::Http { headers, .. } => {
-            vec![("authorization".to_owned(), headers[0].value.clone())]
+            vec![
+                ("authorization".to_owned(), headers[0].value.clone()),
+                ("host".to_owned(), "127.0.0.1".to_owned()),
+            ]
         }
         _ => panic!("HTTP grant required"),
     };

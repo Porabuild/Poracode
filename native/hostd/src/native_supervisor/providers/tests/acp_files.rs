@@ -1,6 +1,7 @@
 //! What the host reads, writes and runs on behalf of an ACP agent stays inside
 //! the thread's workspace.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::super::*;
@@ -22,10 +23,11 @@ fn handler(state: &Path, project: &Path) -> HostAcpHandler {
             None,
         ),
         auto_approve: false,
-        agent_dirs: &[],
+        agent_dirs: Vec::new(),
         call_args: Default::default(),
         normalize_request: None,
         normalize_call: None,
+        elicitation: None,
         reply_watch: None,
         extension: None,
     }
@@ -215,10 +217,11 @@ const HOME: &str = if cfg!(windows) {
 };
 
 fn allows(root: &str, agent_dirs: &[&str], rest: &str, access: AcpAccess) -> bool {
+    let agent_dirs: Vec<String> = agent_dirs.iter().map(|dir| (*dir).to_owned()).collect();
     let workspace = AcpWorkspace {
         root,
         wsl: None,
-        agent_dirs,
+        agent_dirs: &agent_dirs,
     };
     workspace
         .authorize(&format!("{HOME}/{rest}"), access)
@@ -251,6 +254,40 @@ fn skill_folders_are_read_only_and_the_provider_folder_is_writable() {
 }
 
 #[test]
+fn a_profile_folder_is_the_agents_in_place_of_the_home_one() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let root = dir.path().to_string_lossy().into_owned();
+    let env = BTreeMap::from([(
+        "GROK_HOME".to_owned(),
+        format!(
+            "{HOME}{0}data{0}grok-profiles{0}ns{0}work",
+            std::path::MAIN_SEPARATOR
+        ),
+    )]);
+    let dirs = acp_profiles::home_dirs("grok", &env);
+    let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+    for (rest, open) in [
+        ("data/grok-profiles/ns/work/sessions/plan.md", true),
+        ("data/grok-profiles/ns/work", false),
+        ("data/grok-profiles/ns/other/auth.json", false),
+        (".grok/auth.json", false),
+    ] {
+        assert_eq!(allows(&root, &dirs, rest, AcpAccess::Write), open, "{rest}");
+        assert!(!allows(&root, &dirs, rest, AcpAccess::Terminal), "{rest}");
+    }
+    // Any other `GROK_HOME` opens only the usual folder.
+    let separator = std::path::MAIN_SEPARATOR;
+    for home in [
+        HOME.to_owned(),
+        format!("{HOME}{separator}grok-profiles{separator}..{separator}.."),
+    ] {
+        let env = BTreeMap::from([("GROK_HOME".to_owned(), home)]);
+        assert_eq!(acp_profiles::home_dirs("grok", &env), [".grok"]);
+    }
+    assert!(acp_profiles::home_dirs("kimi", &env).is_empty());
+}
+
+#[test]
 fn a_thread_on_the_home_directory_is_not_restricted() {
     for access in [AcpAccess::Read, AcpAccess::Write, AcpAccess::Terminal] {
         assert!(allows(HOME, &[], ".ssh/config", access));
@@ -280,4 +317,13 @@ fn a_missing_project_skill_falls_back_to_the_users_copy() {
     for other in ["src/main.rs", ".agents/skills", "../.agents/skills/a/b"] {
         assert_eq!(workspace.global_skill(other), None, "{other}");
     }
+}
+
+#[test]
+fn a_file_that_is_not_utf8_is_still_read() {
+    let mut workspace = workspace();
+    let file = workspace.project.join("latin.txt");
+    std::fs::write(&file, b"caf\xe9\n").expect("file");
+    let read = workspace.read(&file.to_string_lossy()).expect("read");
+    assert_eq!(read["content"], "caf\u{fffd}\n");
 }

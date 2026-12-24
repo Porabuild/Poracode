@@ -58,7 +58,7 @@ impl ThreadSessionService {
             (
                 session.presentation_mode,
                 session.generation,
-                session.status,
+                session.send_status(),
                 session.active_turn_id.clone(),
                 session.pending_steer.is_some(),
                 session

@@ -316,6 +316,7 @@ pub fn probe_gemini(
         mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
+    let mut auth_logout_supported = None;
 
     if let Some(exe) = bin {
         let opts = AcpProbeOptions {
@@ -326,6 +327,7 @@ pub fn probe_gemini(
             ..AcpProbeOptions::default()
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            auth_logout_supported = acp.auth_logout_supported.then_some(true);
             let has_models = !acp.models.is_empty();
             if !acp.models.is_empty() {
                 caps.models = acp.models;
@@ -415,6 +417,7 @@ pub fn probe_gemini(
     ProviderStatusOverlay {
         label: Some("Gemini".to_owned()),
         auth_state: Some(auth_state),
+        auth_logout_supported,
         login_command: Some("gemini /auth".to_owned()),
         auth_methods: Some(vec![json!({
             "type": "terminal",
@@ -1232,6 +1235,16 @@ fn apply_grok_catalog(caps: &mut ProbedCapabilities, acp: &AcpProbeResult) {
     if !fast.is_empty() {
         caps.fast_models = Some(fast);
     }
+    if let Some(thinking) = &acp.thinking_models {
+        let mut thinking: Vec<String> = thinking
+            .iter()
+            .map(|id| folded.get(id.as_str()).map_or(id.as_str(), |base| base))
+            .map(str::to_owned)
+            .collect();
+        thinking.sort();
+        thinking.dedup();
+        caps.thinking_models = Some(thinking);
+    }
     let mut model_efforts = Map::new();
     let mut defaults = Map::new();
     let mut efforts = Vec::new();
@@ -1435,6 +1448,12 @@ pub fn probe_grok(
         local_identity,
         probe.as_ref().and_then(|p| p.auth_state.as_deref()),
     );
+    // The CLI's own account report is newer than what its auth file holds.
+    let provider_metadata = probe
+        .as_ref()
+        .filter(|_| auth_state == "authenticated")
+        .and_then(|probe| build_grok_provider_metadata(probe.acp_meta.as_ref()))
+        .or(provider_metadata);
     let mut caps = ProbedCapabilities {
         models: if auth_state == "authenticated" {
             [
@@ -1480,6 +1499,9 @@ pub fn probe_grok(
     if let Some(acp) = probe.filter(|_| auth_state == "authenticated") {
         if !acp.models.is_empty() {
             apply_grok_catalog(&mut caps, &acp);
+            crate::native_supervisor::providers::grok_acp::remember_fast_models(
+                caps.fast_models.clone().unwrap_or_default(),
+            );
         }
         if !acp.slash_commands.is_empty() {
             caps.slash_commands = Some(acp.slash_commands);
@@ -1487,6 +1509,13 @@ pub fn probe_grok(
     }
     let mut term_cat = base_cap_json(&caps);
     term_cat["runtimeLabel"] = json!("CLI");
+    // The browser sign-in returns to a port on the machine that opened it,
+    // which a distribution does not receive, so it signs in with a device code.
+    let login_command = if probe_scope::current().is_some() {
+        "grok login --device-auth"
+    } else {
+        "grok login"
+    };
     let mut gui_cat = base_cap_json(&caps);
     gui_cat["runtimeLabel"] = json!("ACP");
     gui_cat["presentationMode"] = json!("gui");
@@ -1500,7 +1529,7 @@ pub fn probe_grok(
         "presentationMode": "gui",
         "capabilities": gui_cat,
         "preferTerminalLogin": true,
-        "loginCommand": "grok login",
+        "loginCommand": login_command,
         "authLogoutSupported": true,
     });
     if let Some(v) = version {
@@ -1520,7 +1549,7 @@ pub fn probe_grok(
         presentation_auth_states: Some(json!({"terminal":auth_state, "gui":auth_state})),
         presentation_auth_uses_provider_login: Some(json!({"gui":true})),
         auth_state: Some(auth_state),
-        login_command: Some("grok login".to_owned()),
+        login_command: Some(login_command.to_owned()),
         prefer_terminal_login: Some(true),
         auth_methods: Some(vec![json!({
             "id": "grok-terminal-login",
@@ -1552,6 +1581,17 @@ fn kimi_thought_level_choices(levels: &[String], model_id: &str) -> Vec<String> 
         return sort_efforts_canonical(&real_tiers);
     }
     levels.to_vec()
+}
+
+fn has_kimi_oauth_token(kimi_home: &Path) -> bool {
+    fs::read(kimi_home.join("credentials/kimi-code.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .is_some_and(|token| {
+            ["access_token", "accessToken"]
+                .iter()
+                .any(|key| token[key].as_str().is_some_and(|value| !value.is_empty()))
+        })
 }
 
 pub fn probe_kimi(
@@ -1598,11 +1638,17 @@ pub fn probe_kimi(
             "preferDeclaredApprovalPolicy": true,
         })),
         auto_approval: Some(json!({ "approvalPolicy": "yolo" })),
+        utility_rank: Some(45),
         mcp_scope: Some(json!({ "terminal": "launch", "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
+    let mut auth_logout_supported = None;
 
     if let Some(exe) = bin {
+        // A CLI without the ACP `logout` is signed out by removing this token.
+        if kimi_home.as_deref().is_some_and(has_kimi_oauth_token) {
+            auth_logout_supported = Some(true);
+        }
         let opts = AcpProbeOptions {
             args: &["acp"],
             env,
@@ -1610,6 +1656,9 @@ pub fn probe_kimi(
             ..AcpProbeOptions::default()
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
+            if acp.auth_logout_supported {
+                auth_logout_supported = Some(true);
+            }
             if !acp.models.is_empty() {
                 caps.models = acp.models;
             }
@@ -1705,6 +1754,7 @@ pub fn probe_kimi(
 
     ProviderStatusOverlay {
         auth_state,
+        auth_logout_supported,
         login_command: Some("kimi acp --login".to_owned()),
         prefer_terminal_login: Some(true),
         auth_methods: Some(vec![json!({
@@ -1755,6 +1805,21 @@ fn shorten_factory_token_rate(desc: &str) -> Option<String> {
     }
 }
 
+/// Droid's long price note becomes the short rate, with the note on hover.
+fn describe_factory_model(mut model: Value) -> Value {
+    if let Some(desc) = model["description"].as_str().map(str::to_owned)
+        && let Some(short) = shorten_factory_token_rate(&desc)
+        && let Some(obj) = model.as_object_mut()
+    {
+        obj.insert("description".into(), Value::String(short));
+        obj.insert("tooltipDescription".into(), Value::String(desc));
+    }
+    model
+}
+
+/// The registry's id for Droid: an instance under it is probed as Droid.
+const FACTORY_REGISTRY_AGENT: &str = "factory-droid";
+
 pub fn probe_factory(
     bin: Option<&Path>,
     _version: Option<&str>,
@@ -1789,6 +1854,7 @@ pub fn probe_factory(
         live_input_mode: Some("server".to_owned()),
         presentation_mode: Some("gui".to_owned()),
         presentation_modes: Some(vec!["gui".to_owned()]),
+        utility_rank: Some(100),
         mcp_scope: Some(json!({ "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
@@ -1807,20 +1873,7 @@ pub fn probe_factory(
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
             if !acp.models.is_empty() {
-                caps.models = acp
-                    .models
-                    .into_iter()
-                    .map(|mut m| {
-                        if let Some(desc) = m["description"].as_str().map(str::to_owned)
-                            && let Some(short) = shorten_factory_token_rate(&desc)
-                            && let Some(obj) = m.as_object_mut()
-                        {
-                            obj.insert("description".into(), Value::String(short));
-                            obj.insert("tooltipDescription".into(), Value::String(desc));
-                        }
-                        m
-                    })
-                    .collect();
+                caps.models = acp.models.into_iter().map(describe_factory_model).collect();
             }
             if acp.efforts.is_some() {
                 caps.efforts = acp.efforts;
@@ -1965,6 +2018,7 @@ pub fn probe_deepseek(
         bypass_permissions: Some(json!({ "approvalPolicy": "bypassPermissions" })),
         auto_approval: Some(json!({ "approvalPolicy": "auto-review" })),
         reads_image_attachments_from_host: Some(false),
+        utility_rank: Some(49),
         live_input_mode: Some("server".to_owned()),
         presentation_mode: Some("gui".to_owned()),
         presentation_modes: Some(vec!["gui".to_owned()]),
@@ -2056,7 +2110,7 @@ pub fn probe_deepseek(
 // ── 9. Generic ACP (`acp-generic:<id>`) ─────────────────────────────────────
 
 fn apply_acp_registry_npx_args_override(agent_id: &str, args: &[String]) -> Vec<String> {
-    if agent_id != "factory-droid" {
+    if agent_id != FACTORY_REGISTRY_AGENT {
         return args.to_vec();
     }
     let mut out = args.to_vec();
@@ -2175,15 +2229,24 @@ pub fn probe_acp_generic_instance(instance: &ConfiguredAgentInstance, timeout: D
 
     if let Some(ref exe) = resolved_bin {
         let arg_refs: Vec<&str> = effective_args.iter().map(String::as_str).collect();
+        let droid = instance.id == FACTORY_REGISTRY_AGENT;
         let opts = AcpProbeOptions {
             args: &arg_refs,
             env: instance.env.clone(),
             timeout,
+            extract_model_thought_levels_fn: if droid {
+                Some(extract_factory_thought_levels)
+            } else {
+                None
+            },
+            preserve_empty_model_efforts: droid,
             ..AcpProbeOptions::default()
         };
         if let Some(acp) = probe_acp_capabilities(exe, &opts) {
             caps.models = if acp.models.is_empty() {
                 fallback_models
+            } else if droid {
+                acp.models.into_iter().map(describe_factory_model).collect()
             } else {
                 acp.models
             };
@@ -2583,6 +2646,7 @@ mod tests {
                 json!({"id": "other-build-fast", "label": "Other Fast"}),
                 json!({"id": "grok-4.6", "label": "Grok 4.6"}),
             ],
+            thinking_models: Some(vec!["grok-4.7-build-fast".into(), "grok-4.7".into()]),
             ..AcpProbeResult::default()
         };
         probe.model_metadata.insert("grok-4.7".into(), json!({
@@ -2594,6 +2658,7 @@ mod tests {
         assert_eq!(caps.models.len(), 3);
         assert_eq!(caps.models[1]["id"], "other-build-fast");
         assert_eq!(caps.fast_models, Some(vec!["grok-4.7".into()]));
+        assert_eq!(caps.thinking_models, Some(vec!["grok-4.7".into()]));
         assert_eq!(
             caps.model_efforts.as_ref().unwrap()["grok-4.7"],
             json!(["low", "high", "xhigh"])
@@ -2676,6 +2741,30 @@ mod tests {
             assert_eq!(presentations[surface]["models"], json!(caps.models));
             assert_eq!(presentations[surface]["modelEfforts"]["grok-4.7"][0], "low");
         }
+    }
+
+    #[test]
+    fn grok_signs_in_with_a_device_code_inside_a_distribution() {
+        let dir = tempfile::tempdir().expect("temporary home");
+        let env = BTreeMap::from([(
+            "GROK_HOME".to_owned(),
+            dir.path().to_string_lossy().into_owned(),
+        )]);
+        let distro = std::sync::Arc::new(probe_scope::ProbeDistro {
+            name: "fixture".to_owned(),
+            env: BTreeMap::new(),
+            home: dir.path().to_path_buf(),
+        });
+        let status =
+            probe_scope::run_in(Some(distro), || probe_grok(None, false, None, Some(&env)));
+        assert_eq!(
+            status.login_command.as_deref(),
+            Some("grok login --device-auth")
+        );
+        assert_eq!(
+            status.runtime_variants.expect("runtimes")["acp"]["loginCommand"],
+            "grok login --device-auth"
+        );
     }
 
     #[test]
@@ -2845,5 +2934,90 @@ mod tests {
             ),
             "authenticated"
         );
+    }
+
+    /// Probes read sign-in files from `home` alone, never from this account.
+    fn with_home<T>(home: &Path, probe: impl FnOnce() -> T) -> T {
+        let distro = probe_scope::ProbeDistro {
+            name: "Ubuntu".to_owned(),
+            env: BTreeMap::new(),
+            home: home.to_path_buf(),
+        };
+        probe_scope::run_in(Some(std::sync::Arc::new(distro)), probe)
+    }
+
+    #[test]
+    fn automatic_helper_ranks_do_not_depend_on_an_install() {
+        let dir = tempfile::tempdir().expect("dir");
+        with_home(dir.path(), || {
+            for (kind, rank) in [
+                ("kimi", 45),
+                ("devin", 48),
+                ("deepseek", 49),
+                ("commandcode", 60),
+                ("factory", 100),
+            ] {
+                let overlay =
+                    super::super::probe_provider_runtime(kind, None, None, None).expect("probe");
+                assert_eq!(overlay.capabilities.utility_rank, Some(rank), "{kind}");
+            }
+        });
+    }
+
+    #[test]
+    fn kimi_offers_sign_out_for_a_saved_oauth_token() {
+        let dir = tempfile::tempdir().expect("dir");
+        let credentials = dir.path().join(".kimi-code/credentials");
+        fs::create_dir_all(&credentials).expect("folder");
+        let token = credentials.join("kimi-code.json");
+        let missing = dir.path().join("kimi");
+        let offered = |bin| with_home(dir.path(), || probe_kimi(bin, None, None));
+
+        fs::write(&token, r#"{"refresh_token":"fixture"}"#).expect("token");
+        assert_eq!(offered(Some(missing.as_path())).auth_logout_supported, None);
+        fs::write(&token, r#"{"access_token":"fixture"}"#).expect("token");
+        assert_eq!(
+            offered(Some(missing.as_path())).auth_logout_supported,
+            Some(true)
+        );
+        assert_eq!(offered(None).auth_logout_supported, None);
+    }
+
+    #[test]
+    fn gemini_offers_sign_out_when_its_agent_advertises_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let replies = [
+            r#"{"jsonrpc":"2.0","id":1,"result":{"agentCapabilities":{"auth":{"logout":{}}}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#,
+        ];
+        #[cfg(windows)]
+        let script = {
+            let script = dir.path().join("gemini.cmd");
+            let body = format!(
+                "@echo off\r\nif not \"%1\"==\"--acp\" exit /b 1\r\nset /p request=\r\necho {}\r\n\
+                 set /p request=\r\necho {}\r\nset /p request=\r\n",
+                replies[0], replies[1]
+            );
+            fs::write(&script, body).expect("script");
+            script
+        };
+        #[cfg(unix)]
+        let script = {
+            let script = dir.path().join("gemini");
+            let body = format!(
+                "#!/bin/sh\n[ \"$1\" = --acp ] || exit 1\nread -r request\nprintf '%s\\n' '{}'\n\
+                 read -r request\nprintf '%s\\n' '{}'\nread -r request\n",
+                replies[0], replies[1]
+            );
+            crate::test_script::write_executable(&script, &body);
+            script
+        };
+        let home = dir.path().to_string_lossy().into_owned();
+        let env: BTreeMap<String, String> = ["GEMINI_CLI_HOME", "CLOUDSDK_CONFIG", "HOME"]
+            .map(|name| (name.to_owned(), home.clone()))
+            .into();
+
+        let overlay = probe_gemini(Some(&script), None, Some(&env));
+        assert_eq!(overlay.auth_logout_supported, Some(true));
     }
 }

@@ -1,3 +1,5 @@
+use crate::native_supervisor::detection::providers::devin_models;
+
 use super::{
     Composer, LaunchPrompt, NO_DISTRO_BROWSER, Paste, SessionIds, SessionScope, SessionStore,
     StoredSession, TerminalArgv, TerminalLaunchRequest, TerminalProvider, TerminalSession,
@@ -60,12 +62,21 @@ fn argv(request: &TerminalLaunchRequest<'_>) -> TerminalArgv {
     launch.push(&["--respect-workspace-trust", "false"]);
     launch.push(&["--permission-mode", permission]);
     // The cloud CLI picks its own default model.
-    launch.flag(
-        "--model",
-        request
-            .model()
-            .filter(|model| *model != "devin-cloud-native-default"),
-    );
+    let model = request
+        .model()
+        .filter(|model| *model != "devin-cloud-native-default");
+    // Effort, Fast, thinking and context are part of the model id. Without a
+    // listed variant the picked model is launched as it is.
+    let variant = model.and_then(|model| {
+        let pick = devin_models::LaunchPick {
+            effort: request.effort(),
+            fast: request.config["fast"].as_bool(),
+            thinking: request.config["thinking"].as_bool(),
+            context: request.config["contextSize"].as_str(),
+        };
+        devin_models::launch_variant(model, pick).ok().flatten()
+    });
+    launch.flag("--model", variant.as_deref().or(model));
     if let TerminalSession::Resume(id) = request.session {
         launch.trailing = vec!["--resume".to_owned(), id.to_owned()];
     }

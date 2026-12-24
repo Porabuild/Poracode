@@ -45,6 +45,7 @@ fn launch_session(
         config: &json!({}),
         cli_version: &|| None,
         browser_tools: false,
+        user_servers: &[],
         agent_settings: &Value::Null,
         model_pinned: false,
         hooked: false,
@@ -78,6 +79,7 @@ fn launch_with(provider: &str, config: Value, agent_settings: Value, pinned: boo
         config: &config,
         cli_version: &|| None,
         browser_tools: false,
+        user_servers: &[],
         agent_settings: &agent_settings,
         model_pinned: pinned,
         hooked: false,
@@ -305,8 +307,68 @@ fn claude_applies_the_saved_agent_settings() {
         },
         cli_version: &|| None,
         browser_tools: false,
+        user_servers: &[],
     });
     assert!(has(&inside.options, &["--no-chrome"]));
+}
+
+#[test]
+fn a_codex_terminal_starts_without_the_apps_desktop_control_plugins() {
+    let dir = tempfile::tempdir().expect("directory");
+    let home = dir.path().join("codex");
+    let distro_home = dir.path().join("home/user/.codex");
+    let config = "[plugins.\"computer-use@openai-bundled\"]\nenabled = true\n\
+        [plugins.\"github@openai-curated\"]\nenabled = true\n\
+        [mcp_servers.node_repl]\ncommand = \"cua_node\"\n";
+    for home in [&home, &distro_home] {
+        std::fs::create_dir_all(home).expect("home");
+        std::fs::write(home.join("config.toml"), config).expect("config");
+    }
+    let start = |scope: &SessionScope| {
+        let codex = terminal_provider("codex").expect("codex");
+        (codex.argv)(&TerminalLaunchRequest {
+            config: &json!({}),
+            agent_settings: &Value::Null,
+            cli_version: &|| None,
+            browser_tools: false,
+            user_servers: &[],
+            model_pinned: false,
+            hooked: false,
+            session: TerminalSession::Fresh,
+            scope,
+        })
+        .options
+    };
+    let native = SessionScope {
+        cwd: dir.path().to_string_lossy().into_owned(),
+        command: String::new(),
+        env: BTreeMap::from([("CODEX_HOME".into(), home.to_string_lossy().into_owned())]),
+        wsl: false,
+        distro: None,
+    };
+    let inside = SessionScope {
+        cwd: "/work".into(),
+        command: String::new(),
+        env: Default::default(),
+        wsl: true,
+        distro: Some(Distro {
+            name: "Ubuntu".into(),
+            root: dir.path().to_path_buf(),
+            home: "/home/user".into(),
+        }),
+    };
+    for scope in [&native, &inside] {
+        let args = start(scope);
+        assert!(has(
+            &args,
+            &[
+                "-c",
+                "plugins.\"computer-use@openai-bundled\".enabled=false"
+            ]
+        ));
+        assert!(has(&args, &["-c", "mcp_servers.node_repl.enabled=false"]));
+        assert!(!args.iter().any(|arg| arg.contains("github")));
+    }
 }
 
 #[test]
@@ -488,6 +550,37 @@ fn grok_assigns_an_id_again_when_its_session_was_never_stored() {
     write(stored.join("log"), "");
     let options = launch_session("grok", TerminalSession::Resume(id), &scope).options;
     assert!(has(&options, &["-r", id]), "{options:?}");
+}
+
+#[test]
+fn grok_reads_the_store_of_a_reachable_distribution() {
+    let root = TempDir::new().expect("distribution");
+    let mut scope = scope_at(root.path());
+    scope.wsl = true;
+    scope.env.clear();
+    let id = "0b9f3f0e-3c39-4a57-9d55-000000000002";
+    let resumed = |scope: &SessionScope, flag: &str| {
+        let options = launch_session("grok", TerminalSession::Resume(id), scope).options;
+        assert!(has(&options, &[flag, id]), "{options:?}");
+    };
+    // Its files cannot be reached: nothing is assumed.
+    resumed(&scope, "-r");
+    scope.distro = Some(Distro {
+        name: "test".to_owned(),
+        root: root.path().to_path_buf(),
+        home: "/home/me".to_owned(),
+    });
+    resumed(&scope, "-r");
+    write(root.path().join("home/me/.grok/sessions/other/keep"), "");
+    resumed(&scope, "-s");
+    write(
+        root.path()
+            .join("home/me/.grok/sessions/moved")
+            .join(id)
+            .join("log"),
+        "",
+    );
+    resumed(&scope, "-r");
 }
 
 #[test]
@@ -743,6 +836,8 @@ fn terminal_notifications_are_read_per_provider() {
         ("fx", program("clear", None), None),
         ("qwen", notify("4;3"), Some(ThreadStatus::Working)),
         ("codex", notify("All done."), Some(ThreadStatus::Idle)),
+        ("codex", title("\u{2807} Task"), Some(ThreadStatus::Working)),
+        ("codex", program("idle", None), Some(ThreadStatus::Idle)),
         (
             "codex",
             notify("Plan mode prompt: implement?"),
@@ -781,6 +876,7 @@ fn codex_launches_carry_the_configured_sub_agent_defaults() {
         config: &json!({}),
         cli_version: &|| Some("0.167.0".to_owned()),
         browser_tools: false,
+        user_servers: &[],
         agent_settings: &settings,
         model_pinned: false,
         hooked: false,
@@ -813,6 +909,7 @@ fn codex_terminals_enable_goals_on_a_cli_that_has_them() {
             config: &json!({}),
             cli_version: &cli_version,
             browser_tools: false,
+            user_servers: &[],
             agent_settings: &Value::Null,
             model_pinned: false,
             hooked: false,
@@ -844,6 +941,7 @@ fn claude_hooks_and_session_flags_share_one_settings_file() {
             config: &config,
             cli_version: &|| None,
             browser_tools: false,
+            user_servers: &[],
             agent_settings: &Value::Null,
             model_pinned: false,
             hooked,

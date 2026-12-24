@@ -39,6 +39,8 @@ fn build(kind: &str, lane: OneShotLane) -> OneShotCommand {
         lane,
         pinned: false,
         wsl: false,
+        command: "cli",
+        env: &std::collections::BTreeMap::new(),
     })
     .expect("command")
 }
@@ -185,6 +187,8 @@ fn agents_without_a_protocol_model_list_run_their_own_print_command() {
             lane: OneShotLane::Project,
             pinned: false,
             wsl: false,
+            command: "cli",
+            env: &std::collections::BTreeMap::new(),
         })
         .expect("command")
         .args

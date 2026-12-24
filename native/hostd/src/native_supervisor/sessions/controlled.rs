@@ -1,6 +1,7 @@
 //! Turns and requests that another thread or app controls.
 
 use super::*;
+use crate::native_supervisor::request_forms::build_app_thread_reply;
 
 impl ThreadSessionService {
     // -----------------------------------------------------------------------
@@ -413,7 +414,12 @@ impl ThreadSessionService {
         if guard.sessions.contains_key(thread_id) {
             return Err(format!("Thread {thread_id} already has a live session."));
         }
-        if guard.controlled_executions.len() >= MAX_CONTROLLED_EXECUTIONS {
+        let reserved = guard
+            .controlled_executions
+            .values()
+            .filter(|exec| !exec.confirmed)
+            .count();
+        if reserved >= MAX_CONTROLLED_EXECUTIONS {
             return Err(
                 "Too many reserved thread executions. Cancel unused executions before preparing another."
                     .to_owned(),
@@ -472,6 +478,13 @@ impl ThreadSessionService {
             if let Some(exec) = guard.controlled_executions.get_mut(operation_id) {
                 exec.confirmed = true;
             }
+            guard.retired_executions.push_back(operation_id.to_owned());
+            if guard.retired_executions.len() > MAX_RETIRED_EXECUTIONS
+                && let Some(oldest) = guard.retired_executions.pop_front()
+            {
+                guard.controlled_executions.remove(&oldest);
+                guard.reservations.remove(&oldest);
+            }
             if guard.controlled_owners.get(&thread_id).map(String::as_str) == Some(operation_id) {
                 guard.controlled_owners.remove(&thread_id);
             }
@@ -492,69 +505,4 @@ impl ThreadSessionService {
         }
         Ok(())
     }
-}
-
-pub(super) fn build_app_thread_reply(
-    request_payload: &Value,
-    reply: &Value,
-) -> Result<Value, String> {
-    let kind = req_str(reply, "kind")?;
-    let details = request_payload.get("details");
-    let is_form = details.and_then(|d| d.get("mode")).and_then(Value::as_str) == Some("form");
-    if is_form {
-        return match kind {
-            "dismiss" => Ok(json!({ "action": "decline" })),
-            "form" => {
-                let values = reply
-                    .get("values")
-                    .filter(|v| v.is_object())
-                    .cloned()
-                    .ok_or_else(|| "values must be an object".to_owned())?;
-                Ok(json!({
-                    "action": "accept",
-                    "content": values,
-                }))
-            }
-            _ => Err("This request requires a structured form reply.".to_owned()),
-        };
-    }
-
-    let is_questions = details
-        .and_then(|d| d.get("questions"))
-        .and_then(Value::as_array)
-        .is_some();
-    if is_questions {
-        return match kind {
-            "dismiss" => Ok(json!({ "action": "cancel" })),
-            "questions" => {
-                let answers = reply
-                    .get("answers")
-                    .filter(|v| v.is_object())
-                    .cloned()
-                    .ok_or_else(|| "answers must be an object".to_owned())?;
-                Ok(json!({ "answers": answers }))
-            }
-            _ => Err("This request requires answers by question ID.".to_owned()),
-        };
-    }
-
-    if kind != "options" {
-        return Err("Choose an option from the pending request.".to_owned());
-    }
-    let option_ids = reply
-        .get("optionIds")
-        .and_then(Value::as_array)
-        .filter(|arr| !arr.is_empty())
-        .ok_or_else(|| "optionIds must be a non-empty array".to_owned())?;
-    let first = option_ids
-        .first()
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "optionIds entries must be non-empty strings".to_owned())?;
-    let mut out = Map::new();
-    out.insert("optionId".to_owned(), json!(first));
-    if option_ids.len() > 1 {
-        out.insert("optionIds".to_owned(), Value::Array(option_ids.clone()));
-    }
-    Ok(Value::Object(out))
 }

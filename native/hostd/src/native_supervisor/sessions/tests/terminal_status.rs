@@ -154,6 +154,31 @@ fn a_model_switched_inside_the_cli_reaches_the_thread() {
 }
 
 #[test]
+fn a_title_that_spins_on_does_not_undo_the_program_status() {
+    fn read(event: &Value) -> Option<(ThreadStatus, ThreadAttention)> {
+        if event["state"] == "idle" {
+            Some((ThreadStatus::Idle, ThreadAttention::None))
+        } else {
+            Some((ThreadStatus::Working, ThreadAttention::Working))
+        }
+    }
+    let terminal = Terminal::start("qwen");
+    terminal.matched("working", "busy");
+    assert!(terminal.wait_for(ThreadStatus::Working, Duration::from_secs(5)));
+    let generation = lock_unpoisoned(&terminal.h.service.inner.state).sessions["t"].generation;
+    let report = |event: Value| {
+        let frame = json!({"events":[event]});
+        apply_terminal_osc(&terminal.h.service.inner, "t", generation, read, &frame);
+        terminal.status()
+    };
+    let spinner = json!({"kind":"title", "code":0, "text":"\u{2807} Task"});
+    assert_eq!(report(spinner.clone()), ThreadStatus::Working);
+    let done = json!({"kind":"program-status", "code":7501, "state":"idle"});
+    assert_eq!(report(done), ThreadStatus::Idle);
+    assert_eq!(report(spinner), ThreadStatus::Idle);
+}
+
+#[test]
 fn progress_that_stops_without_a_notice_ends_the_turn() {
     let terminal = Terminal::start("qwen");
     terminal.progress_started();
@@ -277,4 +302,36 @@ fn a_cli_that_draws_progress_only_for_known_terminals_is_told_it_runs_in_one() {
     .expect("CLI exit");
     let recorded = cli.args();
     assert!(recorded.contains("term=iTerm.app"), "{recorded}");
+}
+
+impl Terminal {
+    /// The CLI's first hook event, saying a turn is running.
+    fn hooked(&self) {
+        let body = json!({"protocolVersion": 1, "agentKind": "copilot", "pluginVersion": "1.0.3",
+            "threadId": "t", "ts": 1_700_000_000_123u64, "intent": "session.turn_started"});
+        self.h
+            .service
+            .accept_hook_event(body.to_string().as_bytes())
+            .expect("accept hook");
+    }
+}
+
+#[test]
+fn a_cli_whose_hooks_never_end_a_turn_still_ends_it_on_screen() {
+    let terminal = Terminal::start("copilot");
+    terminal.hooked();
+    assert_eq!(terminal.status(), ThreadStatus::Working);
+    terminal.matched("idle", "? for shortcuts");
+    assert!(terminal.wait_for(ThreadStatus::Idle, Duration::from_secs(5)));
+    terminal.matched("needs_approval", "Permission request (shell)");
+    assert!(terminal.wait_for(ThreadStatus::NeedsApproval, Duration::from_secs(5)));
+}
+
+#[test]
+fn hooks_that_tell_the_whole_turn_are_believed_over_the_screen() {
+    let terminal = Terminal::start("qwen");
+    terminal.hooked();
+    terminal.matched("idle", "? for shortcuts");
+    let silence = silence_of("qwen").expect("fallback");
+    assert!(!terminal.wait_for(ThreadStatus::Idle, silence + Duration::from_secs(1)));
 }

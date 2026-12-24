@@ -16,7 +16,6 @@
   "native/hostd/src/http/forward.rs": 1,
   "native/hostd/src/native_supervisor/binary_exec.rs": 2,
   "native/hostd/src/native_supervisor/detection_usage.rs": 53,
-  "native/hostd/src/native_supervisor/mcp.rs": 5,
   "native/hostd/src/native_supervisor/mcp/discovery.rs": 24,
   "native/hostd/src/native_supervisor/providers.rs": 23,
   "native/hostd/src/native_supervisor/sessions.rs": 5,

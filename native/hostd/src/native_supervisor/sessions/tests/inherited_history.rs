@@ -68,7 +68,7 @@ fn started_prompts(handle: &MockProviderHandle) -> Vec<String> {
 }
 
 #[test]
-fn a_fork_hands_its_history_to_the_first_accepted_prompt_only() {
+fn a_fork_owes_its_history_until_the_agent_answers() {
     let h = Harness::new(vec![fake_manifest("mock-acp")]);
     let root = h._dir.path();
     source_chat(&h.db, &h.events, root, "mock-acp");
@@ -109,6 +109,39 @@ fn a_fork_hands_its_history_to_the_first_accepted_prompt_only() {
         !typed.as_str().unwrap().contains("independent fork"),
         "{typed}"
     );
+
+    // A queued prompt that fails unanswered, for a missing sign-in say, leaves
+    // the history owed to the next one.
+    let handle = h.backend.latest_handle();
+    let end_turn = |state: &str| {
+        let turn_id = lock_unpoisoned(&h.service.inner.state).sessions["fork"]
+            .active_turn_id
+            .clone()
+            .expect("turn");
+        handle
+            .sink
+            .on_runtime_event(json!({"type":"turn.completed", "turnId":turn_id, "state":state}));
+    };
+    let send = |prompt: &str| {
+        h.service
+            .dispatch(
+                "sendThreadInput",
+                &json!({"threadId":"fork", "prompt":prompt, "config":{}}),
+            )
+            .expect("send");
+        started_prompts(&handle).pop().expect("prompt")
+    };
+    end_turn("failed");
+    let retry = send("Retry");
+    assert!(retry.contains("Noted: heron."), "{retry}");
+    assert!(retry.ends_with("\n\nRetry"), "{retry}");
+
+    // Once the agent has answered, even a turn that then fails had the history.
+    handle.sink.on_runtime_event(
+        json!({"type":"item.started", "itemId":"a", "itemType":"assistant_message"}),
+    );
+    end_turn("failed");
+    assert_eq!(send("And now?"), "And now?");
 
     // The next launch owes nothing.
     h.service

@@ -69,6 +69,21 @@ pub const MSP_SCHEMA_FINGERPRINT: &str =
 /// Per-process contributor-mode variable read by `muse serve`.
 pub const MUSE_CONTRIBUTOR_MODE_ENV: &str = "MUSE_CONTRIBUTOR_MODE";
 
+/// Ids of the commands this host sent. Muse repeats them on the messages they
+/// submit, which the chat already shows.
+pub type MuseSentCommands = Arc<Mutex<VecDeque<String>>>;
+
+/// Remembers one sent command.
+pub fn record_sent_command(sent: &MuseSentCommands, command_id: &str) {
+    let mut sent = sent
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if sent.len() == 256 {
+        sent.pop_front();
+    }
+    sent.push_back(command_id.to_owned());
+}
+
 /// Official models with a verified contributor (training-data) variant.
 pub const MUSE_CONTRIBUTOR_MODELS: [&str; 4] = [
     "muse-spark-1.3",
@@ -599,6 +614,7 @@ pub struct MuseClient<R, W> {
     reasoning_fields: HashMap<String, String>,
     selected_model: Option<String>,
     oob_waiters: crate::json_lines::OobResponseWaiters,
+    sent_commands: MuseSentCommands,
 }
 
 impl<R: Read, W: Write> MuseClient<R, W> {
@@ -618,12 +634,18 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             reasoning_fields: HashMap::new(),
             selected_model: None,
             oob_waiters: Arc::new(Mutex::new(HashMap::new())),
+            sent_commands: MuseSentCommands::default(),
         }
     }
 
     /// Borrow the out-of-band response waiter map for async `turn/steer` delivery.
     pub fn oob_waiters(&self) -> crate::json_lines::OobResponseWaiters {
         Arc::clone(&self.oob_waiters)
+    }
+
+    /// The ids of the commands sent, shared with writers beside the client.
+    pub fn sent_commands(&self) -> MuseSentCommands {
+        Arc::clone(&self.sent_commands)
     }
 
     /// The writer side, for tests and diagnostics.
@@ -833,7 +855,9 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         }
         let result = self.request("session/resume", params)?;
         let session = parse_session_result(&result)?;
-        self.selected_model = outbound_model.or_else(|| session.model_id.clone());
+        // A host may keep the recorded model over the requested one. Only what
+        // it reports counts, so `set_model` corrects it.
+        self.selected_model.clone_from(&session.model_id);
         Ok(session)
     }
 
@@ -845,14 +869,16 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         prompt: &str,
         on_event: &mut dyn FnMut(&MuseEvent),
     ) -> Result<MuseTurnCompletion, MuseClientError> {
-        self.send_prompt_with_effort(session_id, prompt, None, on_event)
+        self.send_prompt_with_effort(session_id, prompt, prompt, None, on_event)
     }
 
-    /// Send one prompt with a per-turn reasoning effort.
+    /// Send one prompt with a per-turn reasoning effort. Muse records
+    /// `display_text` as what the user wrote.
     pub fn send_prompt_with_effort(
         &mut self,
         session_id: &str,
         prompt: &str,
+        display_text: &str,
         reasoning_effort: Option<&str>,
         on_event: &mut dyn FnMut(&MuseEvent),
     ) -> Result<MuseTurnCompletion, MuseClientError> {
@@ -866,7 +892,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             "commandId": command_id,
             "sessionId": session_id,
             "input": [{ "type": "text", "text": prompt }],
-            "displayText": prompt
+            "displayText": display_text
         });
         if let Some(effort) = reasoning_effort {
             params["reasoningEffort"] = json!(effort);
@@ -1347,10 +1373,19 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                     raw: params.clone(),
                 }));
             }
-            _ => events.push(MuseEvent::Notification {
-                method: method.to_owned(),
-                params: params.clone(),
-            }),
+            _ => {
+                // Changed by Muse or another client: the next switch starts
+                // from what the session runs now.
+                if method == "session/modelChanged"
+                    && let Some(model) = params["modelId"].as_str().filter(|id| !id.is_empty())
+                {
+                    self.selected_model = Some(model.to_owned());
+                }
+                events.push(MuseEvent::Notification {
+                    method: method.to_owned(),
+                    params: params.clone(),
+                });
+            }
         }
         Ok(events)
     }
@@ -1418,23 +1453,39 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             other => MuseTurnStatus::Unknown(other.to_owned()),
         };
         let error_value = params.get("error").filter(|error| error.is_object());
-        let error = error_value.map(|error| MuseTurnError {
-            kind: error
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .to_owned(),
-            message: error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("Muse turn failed")
-                .to_owned(),
-            retryable: error.get("retryable").and_then(Value::as_bool),
-            quota: error
-                .get("quota")
-                .filter(|quota| quota.is_object())
-                .cloned(),
-        });
+        let reason = params
+            .get("reason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty());
+        let error = error_value
+            .map(|error| MuseTurnError {
+                kind: error
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned(),
+                message: error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .or(reason)
+                    .unwrap_or("Muse turn failed")
+                    .to_owned(),
+                retryable: error.get("retryable").and_then(Value::as_bool),
+                quota: error
+                    .get("quota")
+                    .filter(|quota| quota.is_object())
+                    .cloned(),
+            })
+            .or_else(|| {
+                // A failure can be explained by its reason alone.
+                let reason = reason.filter(|_| status == MuseTurnStatus::Failed)?;
+                Some(MuseTurnError {
+                    kind: "unknown".to_owned(),
+                    message: reason.to_owned(),
+                    retryable: None,
+                    quota: None,
+                })
+            });
         let model_access_failure = match (&status, &error, error_value) {
             (MuseTurnStatus::Failed, Some(error), Some(raw_error)) => {
                 classify_model_access_failure(
@@ -1532,6 +1583,9 @@ impl<R: Read, W: Write> MuseClient<R, W> {
     }
 
     fn send_message(&mut self, message: &Value) -> Result<(), MuseClientError> {
+        if let Some(command) = message["params"]["commandId"].as_str() {
+            record_sent_command(&self.sent_commands, command);
+        }
         crate::json_lines::write_message(&mut self.writer, message)?;
         Ok(())
     }
@@ -1957,8 +2011,16 @@ fn response_matches(frame_id: &Value, expected: u64) -> bool {
 /// requests. Its reply may arrive after the reader stopped waiting.
 pub const MUSE_CHILD_READ_PREFIX: &str = "poracode-child-read-";
 
+/// Id prefix of an approval or question answer written beside the client's own
+/// requests.
+pub const MUSE_REQUEST_PREFIX: &str = "poracode-request-";
+
+/// Starts the error of an answer to an approval that was already decided,
+/// followed by the decision that stands.
+pub const MUSE_ALREADY_RESOLVED: &str = "approvalAlreadyResolved:";
+
 /// The text handed to an out-of-band waiter. A child read is told the error
-/// kind, which it has to branch on.
+/// kind, and an answer the winning decision, which they have to branch on.
 fn oob_error(id: &Value, method: &str, error: &Value) -> String {
     let parsed = parse_rpc_error(method, error);
     if let MuseClientError::Rpc(error) = &parsed
@@ -1968,6 +2030,18 @@ fn oob_error(id: &Value, method: &str, error: &Value) -> String {
         && let Some(kind) = &error.kind
     {
         return kind.clone();
+    }
+    if let MuseClientError::Rpc(error) = &parsed
+        && id
+            .as_str()
+            .is_some_and(|id| id.starts_with(MUSE_REQUEST_PREFIX))
+        && error.kind.as_deref() == Some("approvalAlreadyResolved")
+        && let Some(decision) = error
+            .data
+            .as_ref()
+            .and_then(|data| data["resolution"]["decision"].as_str())
+    {
+        return format!("{MUSE_ALREADY_RESOLVED}{decision}");
     }
     parsed.to_string()
 }

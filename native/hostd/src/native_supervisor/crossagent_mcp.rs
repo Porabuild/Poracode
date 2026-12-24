@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 mod delegation;
 mod discovery;
+pub(crate) mod keepalive;
 mod reads;
 #[cfg(test)]
 mod session_tests;

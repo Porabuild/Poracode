@@ -33,7 +33,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   if (method === 'initialize') {
     io.reply({ serverInfo: { name: 'muse', version: '1' }, schema: { version: 1 } });
   } else if (method === 'model/list') io.reply({ models: [], providerId: '' });
-  else if (method === 'session/start') io.reply({ session: { sessionId: 's1' } });
+  else if (method === 'session/start' || method === 'session/resume')
+    io.reply({ session: { sessionId: 's1' } });
   else if (method !== undefined && id !== undefined) io.reply({});
 });
 const beginTurn = (io, turnId = 'turn-1') => {
@@ -48,9 +49,15 @@ const completeTurn = (io, turnId = 'turn-1', terminal = 'completed') =>
 pub(super) struct Events {
     events: Mutex<Vec<Value>>,
     changed: Condvar,
+    /// What the agent changed in the thread config.
+    config: Mutex<serde_json::Map<String, Value>>,
 }
 
 impl ProviderEventSink for Events {
+    fn update_config(&self, change: &mut dyn FnMut(&mut serde_json::Map<String, Value>)) {
+        change(&mut lock_unpoisoned(&self.config));
+    }
+
     fn on_runtime_event(&self, event: Value) {
         lock_unpoisoned(&self.events).push(event);
         self.changed.notify_all();
@@ -466,6 +473,19 @@ fn launched(muse: &MuseHost) -> (Value, String) {
 }
 
 #[test]
+fn a_resumed_session_takes_the_saved_model_and_approval_mode() {
+    let muse = muse_host(TURNS, |config| {
+        config.resume_session_id = Some("s1".to_owned());
+        config.model = Some("muse-ember-1.0".to_owned());
+    });
+    let chosen = muse.wait_received("model", |line| line["method"] == "session/setModel");
+    assert_eq!(chosen["params"]["model"]["modelId"], "muse-ember-1.0");
+    // No saved approval mode never reads as approve-all.
+    let mode = muse.wait_received("mode", |line| line["method"] == "session/setApprovalMode");
+    assert_ne!(mode["params"]["mode"], "allowAll");
+}
+
+#[test]
 fn contributor_mode_follows_the_consent_setting() {
     let opted_in = muse_host(TURNS, |config| {
         config.model = Some("muse-spark-1.3-contributor".to_owned());
@@ -474,14 +494,16 @@ fn contributor_mode_follows_the_consent_setting() {
     let (mode, start) = launched(&opted_in);
     assert_eq!(mode, "1");
     assert!(start.contains("muse-spark-1.3-contributor"), "{start}");
+    // A model without a contributor variant needs a Standard process.
     opted_in
         .session
         .start_turn("one", "hi", Some(&json!({"model":"muse-ember-1.0"})))
         .expect("enqueue");
-    assert_eq!(opted_in.events.turn_ended("one"), "failed");
+    assert_eq!(opted_in.events.turn_ended("one"), "completed");
+    assert_eq!(opted_in.process_modes(), ["1", "0"]);
     assert_eq!(
-        opted_in.events.of_type("error")["message"],
-        "Muse contributor mode changed for this model. Restart the thread to apply it."
+        opted_in.params("session/resume")["modelId"],
+        "muse-ember-1.0"
     );
 
     let declined = muse_host(TURNS, |config| {
@@ -493,6 +515,242 @@ fn contributor_mode_follows_the_consent_setting() {
     let (mode, start) = launched(&declined);
     assert_eq!(mode, "0");
     assert!(!start.contains("-contributor"), "{start}");
+}
+
+/// Records the contributor mode of the process that receives each turn or goal
+/// control. `HOLD` keeps a turn open until `.done` appears; a `.done` file also
+/// makes an idle process start a turn of its own.
+const CONSENT: &str = r#"
+const record = (kind) =>
+  fs.appendFileSync(trace, JSON.stringify({ [kind]: process.env.MUSE_CONTRIBUTOR_MODE }) + '\n');
+const when = (run) => {
+  const poll = setInterval(() => {
+    if (!fs.existsSync(__filename + '.done')) return;
+    clearInterval(poll);
+    run();
+  }, 20);
+};
+function handle({ method, params }, io) {
+  if (method === 'goal/resume') {
+    record('goal');
+    io.reply({});
+    return true;
+  }
+  if (method !== 'turn/start') return false;
+  record('turn');
+  beginTurn(io);
+  const text = JSON.stringify(params);
+  if (text.includes('HOLD')) when(() => completeTurn(io));
+  else completeTurn(io);
+  if (text.includes('SELF'))
+    when(() => {
+      io.notify('turn/started', { turnId: 'self-1' });
+      completeTurn(io, 'self-1');
+    });
+  return true;
+}
+"#;
+
+/// The host's consent setting, as the running session reads it.
+#[derive(Clone, Default)]
+struct Consent {
+    off: Arc<AtomicBool>,
+    /// How often the session's worker has read the setting.
+    worker_reads: Arc<AtomicUsize>,
+    /// Whether one of those reads was off.
+    seen_off: Arc<AtomicBool>,
+    /// Off for the worker only: it changed after the turn was queued.
+    worker_only: bool,
+}
+
+impl Consent {
+    fn configure(&self, config: &mut ProviderSessionConfig) {
+        let consent = self.clone();
+        config.model = Some("muse-spark-1.3-contributor".to_owned());
+        config.extra = json!({"agentSettings":{"allowModelTraining":true}});
+        config.live_agent_settings = Some(Arc::new(move || {
+            let worker = thread::current()
+                .name()
+                .is_some_and(|name| name.starts_with("provider-muse-"));
+            let off = consent.off.load(Ordering::Acquire) && (worker || !consent.worker_only);
+            if worker {
+                consent.worker_reads.fetch_add(1, Ordering::AcqRel);
+                if off {
+                    consent.seen_off.store(true, Ordering::Release);
+                }
+            }
+            json!({"allowModelTraining": !off})
+        }));
+    }
+
+    fn set(&self, allowed: bool) {
+        self.off.store(!allowed, Ordering::Release);
+    }
+
+    /// The worker reads once before a turn and once after it, so two reads
+    /// after one turn mean it is idle again.
+    fn wait_idle_after_one_turn(&self) {
+        wait_until("an idle worker", || {
+            self.worker_reads.load(Ordering::Acquire) >= 2
+        });
+    }
+
+    fn wait_seen_off(&self) {
+        wait_until("the worker to see the opt-out", || {
+            self.seen_off.load(Ordering::Acquire)
+        });
+    }
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !done() {
+        assert!(Instant::now() < deadline, "no {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+impl MuseHost {
+    /// The mode each `muse serve` was started in.
+    fn process_modes(&self) -> Vec<String> {
+        self.recorded("env")
+    }
+
+    fn recorded(&self, kind: &str) -> Vec<String> {
+        self.received()
+            .iter()
+            .filter_map(|line| line[kind].as_str().map(str::to_owned))
+            .collect()
+    }
+}
+
+fn consent_host(consent: &Consent) -> MuseHost {
+    muse_host(CONSENT, |config| consent.configure(config))
+}
+
+#[test]
+fn a_turn_after_opting_out_never_reaches_the_contributor_process() {
+    let consent = Consent::default();
+    let muse = consent_host(&consent);
+    muse.start("one", "hello");
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+
+    consent.set(false);
+    muse.start("two", "again");
+    assert_eq!(muse.events.turn_ended("two"), "completed");
+
+    assert_eq!(muse.recorded("turn"), ["1", "0"]);
+    assert_eq!(muse.process_modes(), ["1", "0"]);
+    let resume = muse.params("session/resume");
+    assert_eq!(resume["sessionId"], "s1");
+    assert_eq!(resume["modelId"], "muse-spark-1.3");
+    assert!(
+        muse.events
+            .all()
+            .iter()
+            .all(|event| event["type"] != "session.exited")
+    );
+}
+
+#[test]
+fn a_steer_after_opting_out_waits_for_the_next_turn() {
+    let consent = Consent::default();
+    let muse = consent_host(&consent);
+    muse.start("one", "HOLD");
+    muse.wait_received("turn/start", |line| line["method"] == "turn/start");
+    consent.set(false);
+    assert!(muse.session.needs_relaunch(&json!({})));
+    muse.session
+        .steer_turn("one", "more", Some(&json!({})))
+        .expect_err("a steer is new input to the contributor process");
+    assert!(
+        muse.received()
+            .iter()
+            .all(|line| line["method"] != "turn/steer")
+    );
+    muse.finish_child();
+    muse.events.turn_ended("one");
+}
+
+#[test]
+fn opting_out_during_a_turn_stops_the_contributor_process_after_it() {
+    let consent = Consent::default();
+    let muse = consent_host(&consent);
+    muse.start("one", "HOLD");
+    muse.wait_received("turn/start", |line| line["method"] == "turn/start");
+    consent.set(false);
+    muse.finish_child();
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    consent.wait_seen_off();
+
+    // Opted in again: only a stopped process needs replacing.
+    consent.set(true);
+    wait_until("a stopped process", || {
+        muse.session.needs_relaunch(&json!({}))
+    });
+    muse.start("two", "again");
+    assert_eq!(muse.events.turn_ended("two"), "completed");
+    assert_eq!(muse.process_modes(), ["1", "1"]);
+    assert!(
+        muse.events
+            .all()
+            .iter()
+            .all(|event| event["type"] != "session.exited")
+    );
+}
+
+#[test]
+fn a_turn_the_contributor_process_starts_after_opting_out_stops_it() {
+    let consent = Consent::default();
+    let muse = consent_host(&consent);
+    muse.start("one", "SELF");
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    consent.wait_idle_after_one_turn();
+    consent.set(false);
+    muse.finish_child();
+    consent.wait_seen_off();
+
+    muse.start("two", "again");
+    assert_eq!(muse.events.turn_ended("two"), "completed");
+    assert_eq!(muse.recorded("turn"), ["1", "0"]);
+    assert!(
+        muse.events
+            .all()
+            .iter()
+            .all(|event| event["turnId"] != "self-1")
+    );
+}
+
+#[test]
+fn a_turn_queued_as_consent_goes_off_is_refused() {
+    let consent = Consent {
+        worker_only: true,
+        ..Consent::default()
+    };
+    consent.set(false);
+    let muse = consent_host(&consent);
+    muse.start("one", "hello");
+    assert_eq!(muse.events.turn_ended("one"), "failed");
+    let error = muse.events.of_type("error");
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("training was turned off")),
+        "{error}"
+    );
+    assert!(muse.recorded("turn").is_empty());
+}
+
+#[test]
+fn a_goal_resumed_after_opting_out_runs_in_standard_mode() {
+    let consent = Consent::default();
+    let muse = consent_host(&consent);
+    consent.set(false);
+    muse.session
+        .control_goal("resume", None)
+        .expect("goal support")
+        .expect("resumed");
+    assert_eq!(muse.recorded("goal"), ["0"]);
 }
 
 #[test]
@@ -857,14 +1115,23 @@ handle = (message, io) => {
     let muse = muse_host(&format!("{CHILDREN}\n{resume}"), |config| {
         config.resume_session_id = Some("s1".to_owned());
     });
-    // The stored row is written over with what the child has done since.
-    let row = muse.events.wait_for("restored row", |event| {
-        event["type"] == "item.updated" && event["itemId"] == "tool-spawn-1"
-    });
-    assert_eq!(row["payload"]["subAgentStatus"], "completed");
+    // The stored row is written over with what the child has done since, under
+    // the id this host gives it and the bare one the Node host gave it.
+    for id in ["tool-spawn-1", "spawn-1"] {
+        muse.events.wait_for("restored row", |event| {
+            event["type"] == "item.updated"
+                && event["itemId"] == id
+                && event["payload"]["subAgentStatus"] == "completed"
+        });
+    }
     muse.events.wait_for("child text", |event| {
         event["itemId"] == "tool-spawn-1/c1/m1" && event["delta"] == "Hello"
     });
+    // Neither may add a row beside the stored one.
+    assert!(muse.events.all().iter().all(|event| {
+        event["type"] != "item.started"
+            || (event["itemId"] != "tool-spawn-1" && event["itemId"] != "spawn-1")
+    }));
 }
 
 #[test]
@@ -887,4 +1154,238 @@ fn a_muse_without_the_mcp_grant_starts_and_names_the_servers_it_lacks() {
     let trace = fs::read_to_string(&host.trace).expect("trace");
     assert!(trace.contains("session/start"), "{trace}");
     assert!(!trace.contains("docs-server"), "{trace}");
+}
+
+#[test]
+fn a_command_keeps_its_prompt_and_context_stays_out_of_the_display_text() {
+    let muse = muse_host(COMMANDS_OR_PROMPT, |_| {});
+    assert!(!muse.session.accepts_turn_context("goal", "/goal ship it"));
+    assert!(!muse.session.accepts_turn_context("compact", "/compact"));
+    assert!(muse.session.accepts_turn_context("one", "hello"));
+    muse.start("one", "Saved notes\n\nhello");
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    let turn = muse.params("turn/start");
+    assert_eq!(turn["input"][0]["text"], "Saved notes\n\nhello");
+    assert_eq!(turn["displayText"], "hello");
+}
+
+const COMMANDS_OR_PROMPT: &str = r#"
+function handle({ method }, io) {
+  if (method !== 'turn/start') return false;
+  beginTurn(io);
+  completeTurn(io);
+  return true;
+}
+"#;
+
+#[test]
+fn a_failed_turn_shows_its_reason_whoever_started_it() {
+    let muse = muse_host(
+        r#"
+function handle({ method }, io) {
+  const fail = (turnId, reason) =>
+    io.notify('turn/completed', { turnId, terminal: 'failed', reason });
+  if (method === 'session/start') {
+    io.reply({ session: { sessionId: 's1' } });
+    setTimeout(() => {
+      io.notify('turn/started', { turnId: 'own' });
+      fail('own', 'the goal broke');
+    }, 100);
+    return true;
+  }
+  if (method !== 'turn/start') return false;
+  beginTurn(io);
+  fail('turn-1', 'out of credits');
+  return true;
+}
+"#,
+        |_| {},
+    );
+    muse.events
+        .wait_for("the error of Muse's own turn", |event| {
+            event["type"] == "error" && event["message"] == "the goal broke"
+        });
+    muse.start("one", "hello");
+    assert_eq!(muse.events.turn_ended("one"), "failed");
+    muse.events.wait_for("the error of the prompt", |event| {
+        event["type"] == "error" && event["message"] == "out of credits"
+    });
+}
+
+#[test]
+fn messages_completed_without_deltas_are_shown_once_each() {
+    let muse = muse_host(
+        r#"
+function handle({ method }, io) {
+  if (method !== 'turn/start') return false;
+  beginTurn(io);
+  const item = (event, itemId, kind, text) =>
+    io.notify(`item/${event}`, { item: {
+      itemId, kind, text, status: event === 'completed' ? 'completed' : 'inProgress',
+    } });
+  item('completed', 'r1', 'reasoning', 'why');
+  item('completed', 'm1', 'agentMessage', 'first');
+  item('completed', 'm2', 'agentMessage', 'second');
+  item('started', 'm3', 'agentMessage', '');
+  io.notify('item/delta', { itemId: 'm3', delta: 'third' });
+  item('completed', 'm3', 'agentMessage', 'third');
+  completeTurn(io);
+  return true;
+}
+"#,
+        |_| {},
+    );
+    muse.start("one", "hello");
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    let deltas: Vec<Value> = muse
+        .events
+        .all()
+        .into_iter()
+        .filter(|event| event["type"] == "content.delta")
+        .collect();
+    let texts: Vec<&str> = deltas.iter().filter_map(|d| d["delta"].as_str()).collect();
+    assert_eq!(texts, ["why", "first", "second", "third"]);
+    let rows: std::collections::HashSet<&str> =
+        deltas.iter().filter_map(|d| d["itemId"].as_str()).collect();
+    assert_eq!(rows.len(), 4, "{deltas:#?}");
+}
+
+#[test]
+fn an_approval_decided_elsewhere_settles_quietly() {
+    let muse = muse_host(
+        r#"
+const earlier = handle;
+handle = (message, io) => {
+  if (message.method !== 'approval/decide') return earlier(message, io);
+  io.fail(-32000, 'already resolved', {
+    kind: 'approvalAlreadyResolved', resolution: { decision: 'approved' },
+  });
+  setTimeout(() => completeTurn(io), 300);
+  return true;
+};
+"#
+        .replace(
+            "const earlier = handle;",
+            &format!("{APPROVAL}\nconst earlier = handle;"),
+        )
+        .as_str(),
+        |_| {},
+    );
+    muse.start("one", "hello");
+    let request = muse.events.of_type("request.opened");
+    muse.respond(&request, json!({"optionId":"deny"}));
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    let events = muse.events.all();
+    let count = |kind: &str| events.iter().filter(|event| event["type"] == kind).count();
+    assert_eq!(count("error"), 0, "{events:#?}");
+    assert_eq!(count("request.opened"), 1, "{events:#?}");
+    assert_eq!(count("request.resolved"), 1, "{events:#?}");
+}
+
+#[test]
+fn a_prompt_sent_by_another_client_is_painted_once() {
+    let muse = muse_host(
+        r#"
+function handle({ method, params }, io) {
+  if (method !== 'turn/start') return false;
+  beginTurn(io);
+  const said = (itemId, commandId, displayText) =>
+    io.notify('item/completed', { item: {
+      itemId, kind: 'userMessage', status: 'completed', commandId, displayText,
+      text: 'context ' + displayText,
+    } });
+  said('u1', params.commandId, 'mine');
+  said('u2', 'elsewhere', 'theirs');
+  said('u2', 'elsewhere', 'theirs');
+  completeTurn(io);
+  return true;
+}
+"#,
+        |_| {},
+    );
+    muse.start("one", "mine");
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    let painted: Vec<Value> = muse
+        .events
+        .all()
+        .into_iter()
+        .filter(|event| event["itemType"] == "user_message")
+        .collect();
+    assert_eq!(painted.len(), 1, "{painted:#?}");
+    assert_eq!(painted[0]["itemId"], "u2");
+    assert_eq!(
+        painted[0]["payload"]["content"],
+        json!([{"kind":"text","text":"theirs"}])
+    );
+}
+
+#[test]
+fn a_model_or_mode_changed_elsewhere_reaches_the_composer_and_the_approvals() {
+    let muse = muse_host(
+        r#"
+const earlier = handle;
+handle = (message, io) => {
+  if (message.method !== 'turn/start') return earlier(message, io);
+  io.notify('session/modelChanged', { modelId: 'muse-next' });
+  io.notify('session/modelChanged', { sessionId: 'child', modelId: 'muse-child' });
+  io.notify('session/approvalModeChanged', { mode: 'allowAll', commandId: 'elsewhere' });
+  return earlier(message, io);
+};
+"#
+        .replace(
+            "const earlier = handle;",
+            &format!("{APPROVAL}\nconst earlier = handle;"),
+        )
+        .as_str(),
+        |_| {},
+    );
+    muse.start("one", "hello");
+    assert_eq!(muse.events.turn_ended("one"), "completed");
+    assert_eq!(muse.params("approval/decide")["choiceId"], "allow");
+    let config = lock_unpoisoned(&muse.events.config).clone();
+    assert_eq!(config["model"], "muse-next");
+    assert_eq!(config["approvalPolicy"], "never");
+}
+
+#[test]
+fn the_images_of_a_tool_result_reach_its_row() {
+    let muse = muse_host(
+        r#"
+function handle({ method }, io) {
+  const log = __dirname + '/session.jsonl';
+  if (method === 'session/start') {
+    io.reply({ session: { sessionId: 's1', path: log } });
+    return true;
+  }
+  if (method !== 'turn/start') return false;
+  beginTurn(io);
+  fs.appendFileSync(log, JSON.stringify({
+    schema_version: 1, payload_schema_version: 1, payload_type: 'runtime.session',
+    stream: { kind: 'session', id: 's1' },
+    payload: { kind: 'run', run_id: 'turn-1', event: {
+      kind: 'tool_result_model_visible_content', call_id: 'call-1', content: [
+        { kind: 'image', media_type: 'image/svg+xml', base64_data: 'PHN2Zz4=' },
+        { kind: 'image', media_type: 'image/png', base64_data: 'iVBORw0KGgo=' },
+      ],
+    } },
+  }) + '\n');
+  io.notify('item/completed', { item: {
+    itemId: 'shot', kind: 'toolCall', tool: 'take_image', status: 'completed',
+    callId: 'call-1', turnId: 'turn-1',
+  } });
+  completeTurn(io);
+  return true;
+}
+"#,
+        |_| {},
+    );
+    muse.start("one", "hello");
+    let row = muse.events.wait_for("images", |event| {
+        event["type"] == "item.updated" && event["payload"]["images"].is_array()
+    });
+    assert_eq!(row["itemId"], "tool-shot");
+    assert_eq!(
+        row["payload"]["images"],
+        json!(["data:image/png;base64,iVBORw0KGgo="])
+    );
 }
