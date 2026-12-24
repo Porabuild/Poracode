@@ -109,6 +109,31 @@ void test("uncertain and classifier changes run every qualification lane", () =>
   assert.deepEqual(classifyChanges([]), fullScope());
 });
 
+void test("classifier edits keep the fast tier on PRs and leave the full matrix to master", () => {
+  for (const path of ["scripts/ci-change-scope.mjs", "scripts/ci-pr-evidence.mjs"]) {
+    assert.partialDeepStrictEqual(pullRequestScope([path], true), {
+      preflight: true,
+      core: true,
+      testProjects: "node",
+      hostServices: false,
+      nativeAndroid: false,
+      nativeIos: false,
+      nativeShared: false,
+      nativeServerInstall: false,
+    });
+    // Other files in the same PR still select their own lanes.
+    assert.partialDeepStrictEqual(pullRequestScope([path, "native/hostd/src/http.rs"], true), {
+      hostServices: true,
+      hostServicesRunners: ["ubuntu-latest"],
+      gitHelper: false,
+    });
+  }
+  assert.equal(
+    pullRequestScope(["scripts/ci-change-scope.mjs", "unrecognized-root/file.txt"], true).preflight,
+    false,
+  );
+});
+
 void test("renderer-fast manifest changes use the Vitest configuration's CI scope", () => {
   const configScope = classifyChanges(["vitest.config.ts"]);
   assert.equal(configScope.testProjects, "all");
@@ -448,6 +473,7 @@ void test("PR preflight keeps checks fast and Linux-only while integration runs 
   );
   assert.equal(pullRequestScope(["protocol/remote/v3/schema.json"], true).nativeShared, true);
   assert.equal(pullRequestScope(["protocol/remote/v3/schema.json"], true).nativeAndroid, true);
+  assert.equal(pullRequestScope(["protocol/remote/v3/schema.json"], true).nativeIos, false);
 
   // package.json-only edits defer Android Compose and nativeShared to master on preflight PRs,
   // while android/ edits still run Android Compose immediately on PRs.

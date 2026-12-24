@@ -247,6 +247,9 @@ void test("PRs scope fast feedback while integration runs cover the combined tre
     nativeIos: true,
     testPerf: true,
   });
+  for (const path of ["ios/App/App.swift", "protocol/remote/v3/schema.json"]) {
+    assert.equal(pullRequestScope([path], true).nativeIos, false, path);
+  }
   assert.equal(
     pullRequestScope(["src/server/cli.ts", "src/renderer/App.tsx"], true).testProjects,
     "all",

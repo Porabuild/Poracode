@@ -63,6 +63,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   const hostWriterSource = commit("native/hostdb-writer/src/main.rs");
   const hostdSource = commit("native/hostd/src/main.rs");
   const hostWriterPrepare = commit("scripts/prepare-hostdb-writer.mjs");
+  const selection = commit("scripts/ci-change-scope.mjs");
   git(root, "init", "--quiet", checkout);
   git(checkout, "remote", "add", "origin", origin);
   const output = join(root, "outputs");
@@ -166,20 +167,46 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     native_full: "true",
     native_ios_ui: "false",
   });
-  for (const [event, ref, full] of [
-    ["pull_request", "refs/pull/42/merge", "false"],
-    ["push", "refs/heads/poracode/v2", "false"],
-    ["push", master, "true"],
+  // PRs never wait for a macOS runner: iOS checks start on the master push.
+  for (const [event, ref, full, ios, compile] of [
+    ["pull_request", "refs/pull/42/merge", "false", "false", "false"],
+    ["push", "refs/heads/poracode/v2", "false", "true", "true"],
+    ["push", master, "true", "true", "false"],
   ]) {
     assert.partialDeepStrictEqual(classify(event, ref, renderer, head), {
-      native_ios: "true",
+      native_ios: ios,
       native_ios_app_tests: String(ref === master),
-      native_ios_compile: String(ref !== master),
+      native_ios_compile: compile,
       native_android: "false",
       native_full: full,
       native_ios_ui: "false",
     });
   }
+  // An edit to the check selection stays fast on the PR and runs everything on master.
+  assert.partialDeepStrictEqual(
+    classify("pull_request", "refs/pull/42/merge", hostWriterPrepare, selection),
+    {
+      preflight: "true",
+      core: "true",
+      host_services: "false",
+      native_ios: "false",
+      native_full: "false",
+      native_server_install: "false",
+    },
+  );
+  const selectionPush = classify("push", master, hostWriterPrepare, selection);
+  assert.partialDeepStrictEqual(selectionPush, {
+    host_services: "true",
+    native_android: "true",
+    native_ios_app_tests: "true",
+    native_shared: "true",
+    native_server_install: "true",
+  });
+  assert.deepEqual(JSON.parse(selectionPush.host_services_runners), [
+    "ubuntu-latest",
+    "windows-latest",
+    "macos-latest",
+  ]);
   const relayGlue = classify("pull_request", "refs/pull/42/merge", head, glue);
   assert.equal(relayGlue.mcp_relay, "true");
   assert.deepEqual(JSON.parse(relayGlue.mcp_relay_runners), ["ubuntu-latest"]);
@@ -333,7 +360,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   ]);
   assert.partialDeepStrictEqual(
     classify("pull_request", "refs/pull/42/merge", renderer, head, "", "native-ci"),
-    { preflight: "true", core: "false", native_ios: "true", native_ios_compile: "true" },
+    { preflight: "true", core: "false", native_ios: "false", native_ios_compile: "false" },
   );
   assert.partialDeepStrictEqual(
     classify("pull_request", "refs/pull/42/merge", head, glue, "", "native-ci"),
@@ -414,7 +441,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   assert.partialDeepStrictEqual(qualified("native-ci", "pull_request"), {
     native_android: "false",
     native_android_runtime: "false",
-    native_ios: "true",
+    native_ios: "false",
     native_ios_app_tests: "false",
     native_ios_ui: "false",
   });
