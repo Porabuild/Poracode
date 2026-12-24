@@ -10,6 +10,11 @@ import {
 } from "./imageThumbDownsample";
 
 describe("coverCropRect", () => {
+  it("keeps the top left when aligned to the start", () => {
+    expect(coverCropRect(1920, 1080, 96, 64, "start")).toMatchObject({ sx: 0, sy: 0, sh: 1080 });
+    expect(coverCropRect(800, 1200, 96, 64, "start")).toMatchObject({ sx: 0, sy: 0, sw: 800 });
+  });
+
   it("crops the sides of a wider source to match the destination aspect", () => {
     // 1920×1080 (16:9) into 96×64 (3:2) — keep full height, clip left/right.
     expect(coverCropRect(1920, 1080, 96, 64)).toEqual({

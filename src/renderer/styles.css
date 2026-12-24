@@ -7041,12 +7041,12 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   flex-shrink: 0;
 }
 
-/* A wide canvas area starts at its left edge: its middle is often blank. */
+/* A canvas area starts at its top left: the middle of a long one is often blank. */
 .poracode-attachment-chip__thumb--area {
   width: auto;
   min-width: 1.6em;
   max-width: 3.6em;
-  object-position: left center;
+  object-position: left top;
 }
 
 .poracode-attachment-chip__icon {

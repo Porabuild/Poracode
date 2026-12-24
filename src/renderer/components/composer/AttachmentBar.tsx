@@ -130,13 +130,6 @@ export function ComputerUseChip(props: {
 const ATTACHMENT_THUMB_CSS_PX = 32;
 
 /**
- * A canvas area's thumb shows the area from its left edge. The default thumbnail
- * keeps only the center, so scale the whole area instead, with enough pixels
- * left for a wide one that is cropped to the thumb's width.
- */
-const AREA_THUMB_OPTIONS = { fit: "contain", resolutionScale: 4 } as const;
-
-/**
  * Attachment thumbnail with environment keyed readiness (R3): a host-held path
  * on an environment resolves through its subscription instead of waiting for
  * an unrelated rerender. Direct/ssh (no readiness) keep the sync URL.
@@ -190,7 +183,8 @@ function AttachmentImage(props: {
   // thumbnail so there is no large raster left to rescale.
   const { displaySrc, onLoad, onError } = useDownsampledImageSrc(url, ATTACHMENT_THUMB_CSS_PX, {
     cacheVariant: thumbVariant,
-    ...(thumbVariant === "area" ? AREA_THUMB_OPTIONS : {}),
+    // A canvas area starts at its top left: the middle of a long one is often blank.
+    ...(thumbVariant === "area" ? { align: "start" } : {}),
   });
   // The watched node has to stay mounted. Swapping a skeleton for an <img>
   // rebinds the viewport observer; its first report says the new node is off

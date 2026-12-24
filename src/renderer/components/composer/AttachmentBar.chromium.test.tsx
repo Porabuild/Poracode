@@ -6,20 +6,32 @@ import { AttachmentBar } from "./AttachmentBar";
 
 afterEach(cleanup);
 
-/** A picture that is red at its left edge and white everywhere else. */
+/** A picture with a red top left corner on white, as most of a page area is blank. */
 function pictureUrl(width: number, height: number): string {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext("2d")!;
+  const corner = Math.min(width, height) / 2;
   context.fillStyle = "white";
   context.fillRect(0, 0, width, height);
   context.fillStyle = "red";
-  context.fillRect(0, 0, width / 10, height);
+  context.fillRect(0, 0, corner, corner);
   return canvas.toDataURL("image/png");
 }
 
-async function renderThumb(size: [number, number], prompt?: string) {
+/** Whether the picture's top left corner is still the red one. */
+function startsRed(image: HTMLImageElement): boolean {
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const context = canvas.getContext("2d")!;
+  context.drawImage(image, 0, 0);
+  const [red = 0, green = 255] = context.getImageData(3, 3, 1, 1).data;
+  return red > 200 && green < 60;
+}
+
+async function renderThumb(size: readonly [number, number], prompt?: string) {
   const { container } = renderWithI18n(
     <AttachmentBar
       attachments={[
@@ -38,26 +50,29 @@ async function renderThumb(size: [number, number], prompt?: string) {
   const image = container.querySelector<HTMLImageElement>(".poracode-attachment-chip__thumb")!;
   // The full picture is swapped for a small copy once it has loaded.
   await waitFor(() => expect(image.src).toMatch(/^blob:/));
-  await waitFor(() => expect(image.naturalWidth).toBeGreaterThan(0));
+  await waitFor(() => expect(image.complete && image.naturalWidth > 0).toBe(true));
   const chip = container.querySelector<HTMLElement>(".poracode-attachment-chip")!;
   return { image, box: image.getBoundingClientRect(), chipHeight: chip.offsetHeight };
 }
 
-it("shows a wide canvas area from its left edge, in a wider thumb", async () => {
-  const { image, box, chipHeight } = await renderThumb([1760, 400], "Make the price bigger");
-  expect(box.width).toBeGreaterThan(box.height * 2);
-  expect(getComputedStyle(image).objectPosition).toBe("0% 50%");
-  // The small copy still holds the whole area, at least as sharp as the thumb.
-  expect(image.naturalWidth / image.naturalHeight).toBeCloseTo(4.4, 0);
-  expect(image.naturalHeight).toBeGreaterThanOrEqual(Math.floor(box.height));
+it.each([
+  { shape: "toolbar", size: [2400, 200], isWide: true },
+  { shape: "card", size: [1760, 400], isWide: true },
+  { shape: "square", size: [400, 400], isWide: false },
+  { shape: "column", size: [400, 1760], isWide: false },
+  { shape: "sidebar", size: [200, 2400], isWide: false },
+] as const)("shows a canvas area from its top left: $shape", async ({ size, isWide }) => {
+  const { image, box, chipHeight } = await renderThumb(size, "Tidy this up");
+  expect(startsRed(image)).toBe(true);
+  expect(getComputedStyle(image).objectPosition).toBe("0% 0%");
+  // One picture pixel per device pixel: neither blurred nor rescaled again.
+  expect(Math.abs(image.naturalWidth - box.width * devicePixelRatio)).toBeLessThanOrEqual(1);
+  expect(Math.abs(image.naturalHeight - box.height * devicePixelRatio)).toBeLessThanOrEqual(1);
+  expect(box.width / box.height > 2).toBe(isWide);
+  expect(box.width).toBeGreaterThanOrEqual(box.height - 1);
 
   cleanup();
-  const plain = await renderThumb([1760, 400]);
+  const plain = await renderThumb(size);
   expect(chipHeight).toBe(plain.chipHeight);
   expect(plain.box.width).toBeCloseTo(plain.box.height, 0);
-});
-
-it("keeps the square thumb for a tall canvas area", async () => {
-  const { box } = await renderThumb([400, 1760], "Shorten this column");
-  expect(box.width).toBeCloseTo(box.height, 0);
 });
