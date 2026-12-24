@@ -208,6 +208,8 @@ struct UsageInner {
     rate_limit_attempts: Mutex<HashMap<String, u32>>,
     in_flight: Mutex<HashMap<String, Arc<InFlightEntry>>>,
     shutdown: AtomicBool,
+    /// Set for good: no credential is read and no quota is asked for.
+    collection_disabled: AtomicBool,
     timer_wakeup: Condvar,
     timer_lock: Mutex<RefreshState>,
 }
@@ -253,6 +255,7 @@ impl UsageService {
             rate_limit_attempts: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashMap::new()),
             shutdown: AtomicBool::new(false),
+            collection_disabled: AtomicBool::new(false),
             timer_wakeup: Condvar::new(),
             timer_lock: Mutex::new(RefreshState::default()),
         });
@@ -288,8 +291,19 @@ impl UsageService {
         }
     }
 
-    pub fn set_secret_storage_key(&self, key_b64: &str) {
-        self.inner.secrets.set_key_base64(key_b64);
+    /// Turn collection off before anything asks for usage.
+    pub fn disable_collection(&self) {
+        self.inner
+            .collection_disabled
+            .store(true, Ordering::Release);
+    }
+
+    /// What every read answers while collection is off.
+    fn disabled_response(&self) -> Option<Value> {
+        self.inner
+            .collection_disabled
+            .load(Ordering::Acquire)
+            .then(|| json!({ "snapshots": [], "fromCache": false }))
     }
 
     pub fn secret_store(&self) -> &Arc<UsageSecretStore> {
@@ -352,6 +366,9 @@ impl UsageService {
     }
 
     pub fn get_provider_usage(&self, params: &Value) -> Result<Value, String> {
+        if let Some(response) = self.disabled_response() {
+            return Ok(response);
+        }
         self.ensure_auto_refresh_started();
         let settings_doc = if self.inner.snapshots.lock().is_ok_and(|g| g.is_empty()) {
             self.inner.read_settings_and_prune_cache()
@@ -388,6 +405,9 @@ impl UsageService {
     }
 
     pub fn refresh_provider_usage(&self, params: &Value) -> Result<Value, String> {
+        if let Some(response) = self.disabled_response() {
+            return Ok(response);
+        }
         self.ensure_auto_refresh_started();
         let requested_ids = parse_requested_provider_ids(params);
         let force = params["force"].as_bool() == Some(true);
@@ -489,7 +509,7 @@ impl UsageInner {
         if let Ok(encoded) = serde_json::to_string(&cache) {
             let tmp = path.with_extension("tmp");
             if fs::write(&tmp, &encoded).is_ok() {
-                let _ = fs::rename(&tmp, &path);
+                let _ = crate::private_file::rename(&tmp, &path);
             }
         }
     }
@@ -617,6 +637,22 @@ impl UsageInner {
             apply_cost_visibility(snap, settings);
         }
         out
+    }
+
+    /// The distributions of enabled WSL projects.
+    fn wsl_project_distros(&self) -> Vec<String> {
+        let projects = self.db.execute_op("read_projects", &json!({}));
+        projects
+            .ok()
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|project| project["disabled"] != true)
+            .filter(|project| project["location"]["kind"] == "wsl")
+            .filter_map(|project| project["location"]["distro"].as_str())
+            .map(str::to_owned)
+            .collect()
     }
 
     fn needs_background_refresh(&self, settings_doc: &Value, selected_ids: &[String]) -> bool {
@@ -813,6 +849,7 @@ impl UsageInner {
         };
 
         let targets = self.build_targets(&settings_doc, requested_ids);
+        let wsl = Arc::new(collectors::WslSignIns::system(self.wsl_project_distros()));
         let now_ms = epoch_ms_now();
 
         let worker_count = targets.len().clamp(1, 6);
@@ -856,6 +893,8 @@ impl UsageInner {
                             env_overrides: target.env_overrides.clone(),
                             now_ms: epoch_ms_now(),
                             isolated_home: target.isolated_home,
+                            home: None,
+                            wsl: Some(Arc::clone(&wsl)),
                         };
                         let mut collect = target.spec.collect;
                         if let Some(explicit) = collectors::explicit_collector(&target.provider_id)
@@ -1216,6 +1255,18 @@ fn is_mock_agents_mode() -> bool {
     std::env::var("PORACODE_MOCK_AGENTS").is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes"))
 }
 
+/// Whether this host process may collect usage. A development session, such as
+/// managed QA, can ask for none; a packaged app ignores the request.
+#[must_use]
+pub fn collection_enabled_from_env() -> bool {
+    collection_enabled(|name| std::env::var(name).ok())
+}
+
+fn collection_enabled(var: impl Fn(&str) -> Option<String>) -> bool {
+    var("PORACODE_DISABLE_USAGE_COLLECTION").as_deref() != Some("1")
+        || !super::launch_guard::is_dev_session(&var)
+}
+
 pub fn ensure_cache_dir_for_base(base_dir: &Path) -> PathBuf {
     let dir = base_dir.join("cache");
     let _ = fs::create_dir_all(&dir);
@@ -1245,6 +1296,46 @@ mod tests {
         let events = Arc::new(EventBus::new());
         let svc = UsageService::new(dir.path().to_path_buf(), db, None, events);
         (dir, svc)
+    }
+
+    #[test]
+    fn only_a_development_session_can_turn_collection_off() {
+        let enabled = |vars: &[(&str, &str)]| {
+            collection_enabled(|name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+        };
+        let off = ("PORACODE_DISABLE_USAGE_COLLECTION", "1");
+        assert!(!enabled(&[off, ("PORACODE_IS_DEV", "1")]));
+        assert!(!enabled(&[
+            off,
+            ("VITE_DEV_SERVER_URL", "http://127.0.0.1:1")
+        ]));
+        assert!(enabled(&[off]));
+        assert!(enabled(&[("PORACODE_IS_DEV", "1")]));
+    }
+
+    #[test]
+    fn disabled_collection_answers_nothing_and_starts_no_worker() {
+        let (dir, svc) = test_usage_service();
+        let cached = json!({ "providerId": "claude", "status": "ok", "fetchedAt": 1 });
+        svc.inner.snapshots.lock().unwrap().insert(
+            "claude".to_owned(),
+            CachedUsage {
+                scope: None,
+                value: cached,
+            },
+        );
+        svc.disable_collection();
+        let empty = json!({ "snapshots": [], "fromCache": false });
+        let params = json!({ "providerIds": ["claude"], "force": true });
+        assert_eq!(svc.get_provider_usage(&params).unwrap(), empty);
+        assert_eq!(svc.refresh_provider_usage(&params).unwrap(), empty);
+        assert_eq!(svc.refresh_provider_usage(&json!({})).unwrap(), empty);
+        assert!(svc.timer_thread.lock().unwrap().is_none());
+        assert!(!dir.path().join("cache").join("usage-cache.json").exists());
     }
 
     #[test]
@@ -1395,7 +1486,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = UsageSecretStore::new(dir.path().to_path_buf());
         let key_bytes = [0x42u8; 32];
-        store.set_key_base64(&STANDARD.encode(key_bytes));
+        store
+            .set_key_base64(&STANDARD.encode(key_bytes))
+            .expect("key");
 
         store
             .set_usage_secret("qoder", "cookie", "session=abc123; Path=/")
@@ -1566,7 +1659,9 @@ mod tests {
     fn extracts_profile_targets_and_decrypts_sealed_env() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = UsageSecretStore::new(dir.path().to_path_buf());
-        store.set_key_base64(&STANDARD.encode([7u8; 32]));
+        store
+            .set_key_base64(&STANDARD.encode([7u8; 32]))
+            .expect("key");
         let sealed = store.encrypt_value("secret-home").unwrap();
 
         let settings = json!({

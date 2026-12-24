@@ -181,19 +181,18 @@ pub(super) fn watch_vision(
                     continue;
                 };
                 drop(out);
-                let vision = cu
-                    .as_ref()
-                    .and_then(|cu| cu.read_vision(&thread_id, true, true))
-                    .or_else(|| {
-                        options.native_request.as_ref().and_then(|request| {
-                            request(
-                                "agent-vision",
-                                json!({"threadId":thread_id,"preview":true,"streaming":true}),
-                            )
-                            .ok()
-                        })
-                    })
-                    .unwrap_or(Value::Null);
+                let desktop = |preview: bool| {
+                    let payload = json!({"threadId":thread_id,"preview":preview,"streaming":true});
+                    options.native_request.as_ref()?("agent-vision", payload).ok()
+                };
+                let vision = crate::computer_use::read_thread_vision(
+                    cu.as_deref(),
+                    desktop,
+                    &thread_id,
+                    true,
+                    true,
+                )
+                .unwrap_or(Value::Null);
                 let mut out = lock_outbound(&socket);
                 if out.closed
                     || out.revoked.load(std::sync::atomic::Ordering::Acquire)

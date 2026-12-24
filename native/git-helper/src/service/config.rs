@@ -9,7 +9,7 @@ use gix_config::{
 };
 use gix_glob::wildmatch::Mode;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::CStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -429,16 +429,6 @@ fn serialize(entry: &Entry, output: &mut String) {
     output.push('\n');
 }
 
-unsafe extern "C" {
-    // Public libgit2 sys/config.h API, absent from git2-rs's generated bindings.
-    fn git_config_backend_from_string(
-        out: *mut *mut libgit2_sys::git_config_backend,
-        data: *const c_char,
-        len: usize,
-        options: *mut c_void,
-    ) -> c_int;
-}
-
 fn in_memory(data: &[u8], repo: &Repository) -> Result<Config, Error> {
     let config = Config::new()?;
     let mut backend = std::ptr::null_mut();
@@ -446,7 +436,7 @@ fn in_memory(data: &[u8], repo: &Repository) -> Result<Config, Error> {
     // backend. Null options select documented defaults. Successful add_backend
     // transfers ownership to Config; on failure we free the unattached backend.
     unsafe {
-        if git_config_backend_from_string(
+        if libgit2_sys::git_config_backend_from_string(
             &mut backend,
             data.as_ptr().cast(),
             data.len(),

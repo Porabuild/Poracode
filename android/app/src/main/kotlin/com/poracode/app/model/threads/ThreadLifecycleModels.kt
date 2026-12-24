@@ -216,6 +216,30 @@ sealed interface ThreadLifecycleCommand {
     data class Delete(override val threadId: String) : ThreadLifecycleCommand {
         override fun wireBody() = body("delete")
     }
+
+    data class LinkPullRequest(
+        override val threadId: String,
+        val link: JsonObject,
+        val force: Boolean? = null,
+    ) : ThreadLifecycleCommand {
+        override fun wireBody() = body("link-pull-request") {
+            put("link", link)
+            force?.let { put("force", it) }
+        }
+    }
+
+    data class UnlinkPullRequest(
+        override val threadId: String,
+        val projectId: String,
+        val repository: String,
+        val prNumber: Long,
+    ) : ThreadLifecycleCommand {
+        override fun wireBody() = body("unlink-pull-request") {
+            put("projectId", projectId)
+            put("repository", repository)
+            put("prNumber", prNumber)
+        }
+    }
 }
 
 private fun body(kind: String, fields: JsonObjectBuilder.() -> Unit = {}): JsonObject =

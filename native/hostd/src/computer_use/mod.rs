@@ -494,6 +494,30 @@ pub fn parse_pooled_identity_response(
         .map_err(|e| e.to_string())
 }
 
+/// The preview for a thread. Computer use is observed here and the browser
+/// surfaces by the desktop app, so the one that acted last is shown.
+pub(crate) fn read_thread_vision(
+    computer: Option<&ComputerUseService>,
+    desktop: impl Fn(bool) -> Option<Value>,
+    thread_id: &str,
+    preview: bool,
+    streaming: bool,
+) -> Option<Value> {
+    // Metadata only: asking which one is newer must not capture anything.
+    let computer = computer.and_then(|service| {
+        let seen = service.read_vision(thread_id, false, streaming)?;
+        Some((service, seen["updatedAt"].as_u64()))
+    });
+    let Some((service, seen)) = computer else {
+        return desktop(preview);
+    };
+    if desktop(false).is_some_and(|other| other["updatedAt"].as_u64() > seen) {
+        desktop(preview)
+    } else {
+        service.read_vision(thread_id, preview, streaming)
+    }
+}
+
 impl Drop for ComputerUseService {
     fn drop(&mut self) {
         self.dispose();
@@ -710,6 +734,34 @@ mod tests {
                 .is_some()
         );
         service.dispose();
+    }
+
+    #[test]
+    fn thread_preview_follows_the_surface_that_acted_last() {
+        let service = ComputerUseService::new();
+        service
+            .vision
+            .begin("t", "click", None, None)
+            .finish(false, None, None);
+        let at = service.read_vision("t", false, false).expect("computer")["updatedAt"]
+            .as_u64()
+            .expect("time");
+        let read = |browser_at: u64| {
+            read_thread_vision(
+                Some(&service),
+                |_| Some(json!({ "source": "browser", "updatedAt": browser_at })),
+                "t",
+                true,
+                false,
+            )
+            .expect("preview")["source"]
+                .clone()
+        };
+        assert_eq!(read(at + 1), "browser");
+        assert_eq!(read(at - 1), "computer");
+        // A desktop app with nothing to show never hides computer use.
+        let alone = read_thread_vision(Some(&service), |_| Some(Value::Null), "t", true, false);
+        assert_eq!(alone.expect("preview")["source"], "computer");
     }
 
     #[test]

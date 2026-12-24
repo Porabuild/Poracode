@@ -13,59 +13,64 @@ on:
       - native/**/.cargo/config.toml
       - native/**/rust-toolchain.toml
       - .github/workflows/warm-ci-caches.yml
-      - android/settings.gradle.kts
-      - android/build.gradle.kts
-      - android/app/build.gradle.kts
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: warm-ci-caches-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   BUN_INSTALL_GLOBAL_STORE: "0"
 
 jobs:
   warm_gradle:
-    name: Warm Android Gradle cache
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    if: github.event_name != 'push'
+    uses: ./.github/workflows/warm-gradle.yml
+
+  # Master reuses queue evidence and usually runs host_services only on Linux.
+  # Match the PR job ID, debug profile and workspace for the other two runners.
+  host_services:
+    name: Warm host service dependencies (${{ matrix.os }})
+    if: github.ref == 'refs/heads/master'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup Java
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          distribution: temurin
-          java-version: "21"
+          toolchain: 1.100.1
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Cache Rust build
+        id: host-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          packages: ""
+          workspaces: native
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          prefix-key: host-services-ci
 
-      - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-read-only: ${{ github.ref != 'refs/heads/master' }}
-
-      - name: Install Android 17 SDK
-        run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
-
-      - name: Warm Gradle dependency and transform caches
-        working-directory: android
-        run: >-
-          ./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest
-          --no-daemon --stacktrace --max-workers=3
-          -Pkotlin.compiler.execution.strategy=in-process
-          "-Dorg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8"
+      - name: Warm host check and build dependencies
+        if: steps.host-cache.outputs.cache-hit != 'true'
+        working-directory: native
+        shell: bash
+        run: |
+          cargo check --locked --all-targets --all-features \
+            -p poracode-hostdb-writer -p poracode-hostd -p poracode-usage-scanner \
+            -p poracode-supervisor -p poracode-cli -p poracode-relay -p poracode-chrome-native-host
+          cargo build --locked -p poracode-execd -p poracode-hostd
 
   warm_bun_and_fast_rust:
     name: Warm Bun and fast-CI Rust caches (${{ matrix.os }})
+    concurrency:
+      group: warm-ci-caches-${{ github.ref }}-${{ matrix.os }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:

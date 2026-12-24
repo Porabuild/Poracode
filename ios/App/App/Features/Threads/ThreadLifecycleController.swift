@@ -117,6 +117,23 @@ final class ThreadLifecycleController {
     )
   }
 
+  func unlinkPullRequest(
+    projectID: String,
+    repository: String,
+    prNumber: Int,
+    target: ThreadLifecycleTarget? = nil
+  ) async {
+    await run(
+      .unlinkPullRequest(
+        projectID: projectID,
+        repository: repository,
+        prNumber: prNumber
+      ),
+      action: .unlinkPullRequest,
+      capturedTarget: target
+    )
+  }
+
   func archive() {
     guard let target else { return }
     pendingDestructiveIntent = .archive(target: target)

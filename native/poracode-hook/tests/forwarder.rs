@@ -25,9 +25,10 @@ const GEMINI_SPEC: &str =
     include_str!("../../../src/supervisor/agents/gemini/plugin/hook-spec.json");
 const GROK_SPEC: &str = include_str!("../../../src/supervisor/agents/grok/plugin/hook-spec.json");
 const QODER_SPEC: &str = include_str!("../../../src/supervisor/agents/qoder/plugin/hook-spec.json");
+const QWEN_SPEC: &str = include_str!("../../../src/supervisor/agents/qwen/plugin/hook-spec.json");
 
 #[test]
-fn all_seven_provider_specs_parse() -> Result<(), Box<dyn std::error::Error>> {
+fn all_provider_specs_parse() -> Result<(), Box<dyn std::error::Error>> {
     for (kind, raw) in [
         ("claude", CLAUDE_SPEC),
         ("codex", CODEX_SPEC),
@@ -36,6 +37,7 @@ fn all_seven_provider_specs_parse() -> Result<(), Box<dyn std::error::Error>> {
         ("gemini", GEMINI_SPEC),
         ("grok", GROK_SPEC),
         ("qoder", QODER_SPEC),
+        ("qwen", QWEN_SPEC),
     ] {
         let parsed = HookSpec::from_json(raw)?;
         assert_eq!(parsed.agent_kind, kind);
@@ -355,6 +357,23 @@ fn grok_rules_lowercase_events_and_notifications() -> Result<(), Box<dyn std::er
     let extra = spec.build_extra("Stop", Some(&payload));
     assert_eq!(extra.get("tool"), Some(&json!("bash")));
     assert_eq!(extra.get("agentTimestamp"), Some(&json!("2026-01-01")));
+    Ok(())
+}
+
+#[test]
+fn qwen_preview_lifecycle_tracks_the_same_session() -> Result<(), Box<dyn std::error::Error>> {
+    let spec = HookSpec::from_json(QWEN_SPEC)?;
+    for (event, intent) in [
+        ("SessionStart", "session.started"),
+        ("UserPromptSubmit", "session.turn_started"),
+        ("PermissionRequest", "session.needs_approval"),
+        ("Stop", "session.turn_finished"),
+        ("StopFailure", "session.turn_errored"),
+    ] {
+        let payload = json!({"session_id":"preview-session","hook_event_name":event});
+        assert_eq!(spec.session_id_for(Some(&payload)), Some("preview-session"));
+        assert_eq!(spec.intent_for(event, Some(&payload), false), Some(intent));
+    }
     Ok(())
 }
 

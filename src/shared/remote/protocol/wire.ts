@@ -228,6 +228,12 @@ export type RemoteHttpErrorPayload = z.infer<typeof remoteHttpErrorSchema>;
 export const remoteGitCallPayloadSchema = z.object({
   procedure: z.string().min(1),
   payload: z.unknown(),
+  fileRevisions: z
+    .object({
+      version: z.literal(1),
+      paths: z.array(z.string().min(1).max(4096)).min(1).max(32),
+    })
+    .optional(),
 });
 export type RemoteGitCallPayload = z.infer<typeof remoteGitCallPayloadSchema>;
 

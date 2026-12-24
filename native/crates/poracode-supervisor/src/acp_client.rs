@@ -23,7 +23,7 @@
 //! [`SessionUpdateKind::Other`], and an unknown content-block type becomes
 //! [`ContentBlock::Unknown`], so a newer agent payload cannot abort a turn.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
@@ -110,6 +110,9 @@ pub struct AgentCapabilities {
     /// Session lifecycle capabilities (`resume`, `close`, ...).
     #[serde(default)]
     pub session_capabilities: SessionCapabilities,
+    /// Vendor extensions the agent advertises.
+    #[serde(default, rename = "_meta", skip_serializing_if = "Value::is_null")]
+    pub meta: Value,
 }
 
 /// Session lifecycle capabilities advertised during `initialize`.
@@ -205,6 +208,9 @@ pub struct InitializeResponse {
     /// Authentication methods offered by the agent, kept opaque.
     #[serde(default)]
     pub auth_methods: Vec<Value>,
+    /// Extensions on the initialization result itself, separate from agentCapabilities.
+    #[serde(default, rename = "_meta")]
+    pub meta: Value,
 }
 
 /// A validated `session/prompt` response.
@@ -213,6 +219,12 @@ pub struct InitializeResponse {
 pub struct PromptResponse {
     /// Why the turn stopped (`end_turn`, `max_tokens`, `cancelled`, ...).
     pub stop_reason: String,
+    /// Optional token counts. A malformed sample must not invalidate the turn.
+    #[serde(default)]
+    pub usage: Value,
+    /// Optional provider-specific response metadata.
+    #[serde(default, rename = "_meta")]
+    pub meta: Value,
 }
 
 /// One variable in a stdio MCP server environment.
@@ -235,23 +247,11 @@ pub struct HttpHeader {
     pub value: String,
 }
 
-/// An MCP server passed to `session/new`.
+/// An MCP server passed to `session/new`. ACP requires every list, also when
+/// empty, and gives stdio servers no `type`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum McpServer {
-    /// A stdio MCP server.
-    Stdio {
-        /// Server name.
-        name: String,
-        /// Executable to run.
-        command: String,
-        /// Static arguments.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        args: Vec<String>,
-        /// Environment overrides.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        env: Vec<EnvVariable>,
-    },
     /// A streamable HTTP MCP server.
     Http {
         /// Server name.
@@ -259,7 +259,6 @@ pub enum McpServer {
         /// Server URL.
         url: String,
         /// Extra headers.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         headers: Vec<HttpHeader>,
     },
     /// An SSE MCP server.
@@ -269,8 +268,19 @@ pub enum McpServer {
         /// Server URL.
         url: String,
         /// Extra headers.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         headers: Vec<HttpHeader>,
+    },
+    /// A stdio MCP server.
+    #[serde(untagged)]
+    Stdio {
+        /// Server name.
+        name: String,
+        /// Executable to run.
+        command: String,
+        /// Static arguments.
+        args: Vec<String>,
+        /// Environment overrides.
+        env: Vec<EnvVariable>,
     },
 }
 
@@ -539,6 +549,40 @@ pub trait AcpClientHandler {
         Err(RpcError::method_not_found("terminal/wait_for_exit"))
     }
 
+    /// A `session/prompt` was written.
+    fn prompt_sent(&mut self) {}
+
+    /// Asked while a prompt waits, after each message and whenever the reader
+    /// reports `WouldBlock`. True ends the wait: the agent has finished its
+    /// reply and answers the request later.
+    fn reply_ended_out_of_band(&mut self) -> bool {
+        false
+    }
+
+    /// `session/update` parameters the handler has on its own, asked while a
+    /// prompt waits, after each message and whenever the reader reports
+    /// `WouldBlock`.
+    fn ready_updates(&mut self) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// Take over a request whose answer is not ready yet. A handler that
+    /// returns true writes the response for `id` to the agent itself, while
+    /// updates and other requests keep being served.
+    fn defer_reply(&mut self, _id: &Value, _method: &str, _params: &Value) -> bool {
+        false
+    }
+
+    /// A notification outside the protocol.
+    fn extension_notification(&mut self, _method: &str, _params: &Value) -> Extension {
+        Extension::default()
+    }
+
+    /// The answer to a request an [`Extension`] asked for.
+    fn extension_response(&mut self, _method: &str, _outcome: Result<Value, String>) -> Extension {
+        Extension::default()
+    }
+
     /// Reply to a `terminal/kill` request.
     fn terminal_kill(&mut self, _params: Value) -> Result<Value, RpcError> {
         Err(RpcError::method_not_found("terminal/kill"))
@@ -548,6 +592,23 @@ pub trait AcpClientHandler {
     fn terminal_release(&mut self, _params: Value) -> Result<Value, RpcError> {
         Err(RpcError::method_not_found("terminal/release"))
     }
+
+    /// Reply to an `elicitation/create` request. Elicitation is always
+    /// advertised, so a client with no way to ask declines.
+    fn elicitation(&mut self, _params: Value) -> Result<Value, RpcError> {
+        Ok(json!({ "action": "decline" }))
+    }
+}
+
+/// What a handler makes of a vendor message: session updates to show, and a
+/// request of its own to send.
+#[derive(Debug, Default)]
+pub struct Extension {
+    /// `session/update` parameters.
+    pub updates: Vec<Value>,
+    /// A method and its parameters, answered through
+    /// [`AcpClientHandler::extension_response`].
+    pub request: Option<(String, Value)>,
 }
 
 /// An [`AcpClientHandler`] that supports no client-side methods.
@@ -555,6 +616,13 @@ pub trait AcpClientHandler {
 pub struct NoopHandler;
 
 impl AcpClientHandler for NoopHandler {}
+
+/// A reply read off the wire: its id and outcome.
+type InboundResponse = (Value, Result<Value, String>);
+
+/// Whether an agent's error says it no longer holds the session it was asked
+/// about, given the error's code, message and data.
+pub type DroppedSessionCheck = fn(code: i64, message: &str, data: Option<&Value>) -> bool;
 
 /// A blocking ACP client over a [`Read`]/[`Write`] pair.
 ///
@@ -568,6 +636,17 @@ pub struct AcpClient<R, W> {
     writer: W,
     next_id: u64,
     oob_waiters: crate::json_lines::OobResponseWaiters,
+    /// Command lists that arrived while a request had nobody to hear them.
+    unheard: VecDeque<SessionUpdate>,
+    dropped_check: Option<DroppedSessionCheck>,
+    session_dropped: bool,
+    config_options_shape: Option<fn(&mut Value)>,
+    /// Prompts whose wait ended before their answer.
+    unanswered: HashSet<String>,
+    late_reply: bool,
+    /// Extension requests waiting for their answer: id to method.
+    asked: HashMap<String, String>,
+    initialize_meta: Option<Value>,
 }
 
 impl<R: Read, W: Write> AcpClient<R, W> {
@@ -578,6 +657,14 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             writer,
             next_id: 1,
             oob_waiters: Arc::new(Mutex::new(HashMap::new())),
+            unheard: VecDeque::new(),
+            dropped_check: None,
+            session_dropped: false,
+            config_options_shape: None,
+            unanswered: HashSet::new(),
+            late_reply: false,
+            asked: HashMap::new(),
+            initialize_meta: None,
         }
     }
 
@@ -587,6 +674,43 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     }
 
     /// The writer side, for tests and diagnostics.
+    /// Send `meta` as the `_meta` of `initialize`, for an agent that turns
+    /// its own extensions on there.
+    pub fn set_initialize_meta(&mut self, meta: Value) {
+        self.initialize_meta = Some(meta);
+    }
+
+    /// Recognize errors of an agent that drops live sessions.
+    pub fn set_dropped_session_check(&mut self, check: DroppedSessionCheck) {
+        self.dropped_check = Some(check);
+    }
+
+    /// Rewrite every `configOptions` list the agent reports, whether in the
+    /// answer to a request or in a session update.
+    pub fn set_config_options_shape(&mut self, shape: fn(&mut Value)) {
+        self.config_options_shape = Some(shape);
+    }
+
+    fn shape_config_options(&self, holder: &mut Value) {
+        if let Some(shape) = self.config_options_shape
+            && let Some(options) = holder.get_mut("configOptions")
+            && options.is_array()
+        {
+            shape(options);
+        }
+    }
+
+    /// Whether [`Self::pump_idle`] read the answer to a prompt whose wait had
+    /// ended, since the last call.
+    pub fn take_late_reply(&mut self) -> bool {
+        std::mem::take(&mut self.late_reply)
+    }
+
+    /// Whether a request was answered that way since the last call.
+    pub fn take_dropped_session(&mut self) -> bool {
+        std::mem::take(&mut self.session_dropped)
+    }
+
     pub fn writer(&self) -> &W {
         &self.writer
     }
@@ -610,17 +734,21 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         client_info: &ClientInfo,
         capabilities: AcpClientCapabilities,
     ) -> Result<InitializeResponse, AcpClientError> {
-        let params = json!({
+        let mut params = json!({
             "protocolVersion": PROTOCOL_VERSION,
             "clientCapabilities": {
                 "fs": {
                     "readTextFile": capabilities.fs_read,
                     "writeTextFile": capabilities.fs_write
                 },
-                "terminal": capabilities.terminal
+                "terminal": capabilities.terminal,
+                "elicitation": { "form": {}, "url": {} }
             },
             "clientInfo": client_info
         });
+        if let Some(meta) = &self.initialize_meta {
+            params["_meta"] = meta.clone();
+        }
         let result = self.request("initialize", params)?;
         let response: InitializeResponse = serde_json::from_value(result).map_err(|error| {
             AcpClientError::InvalidMessage(format!("invalid ACP initialize response: {error}"))
@@ -702,6 +830,24 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             &mut |_| {},
             handler,
         )
+    }
+
+    /// Switch the session to one of its advertised modes (`session/set_mode`),
+    /// serving agent requests made while it does.
+    pub fn session_set_mode_with_handler(
+        &mut self,
+        session_id: &str,
+        mode_id: &str,
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<(), AcpClientError> {
+        ensure_session_id(session_id)?;
+        self.request_streaming_with_handler(
+            "session/set_mode",
+            json!({"sessionId":session_id, "modeId":mode_id}),
+            &mut |_| {},
+            handler,
+        )?;
+        Ok(())
     }
 
     /// Set the model for agents using the legacy ACP model method.
@@ -895,9 +1041,29 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             handler,
             on_sent,
         )?;
-        serde_json::from_value(result).map_err(|error| {
-            AcpClientError::InvalidMessage(format!("invalid ACP session/prompt response: {error}"))
-        })
+        parse_prompt_response(result)
+    }
+
+    /// Wait for the answer to a `session/prompt` written outside this client,
+    /// dispatching what the agent sends meanwhile. Remove its waiter first.
+    pub fn session_prompt_reply(
+        &mut self,
+        request_id: &str,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<PromptResponse, AcpClientError> {
+        let result = self.receive_response(&json!(request_id), true, on_update, handler)?;
+        parse_prompt_response(result)
+    }
+
+    /// Read a pending extension response while continuing to dispatch session updates.
+    pub fn extension_reply(
+        &mut self,
+        request_id: &str,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<Value, AcpClientError> {
+        self.receive_response(&json!(request_id), false, on_update, handler)
     }
 
     /// Cancel the in-flight turn for a session.
@@ -910,9 +1076,58 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, AcpClientError> {
-        let mut ignore = |_: &SessionUpdate| {};
+        let mut commands = None;
+        let mut keep_commands = |update: &SessionUpdate| {
+            if update.payload["sessionUpdate"] == "available_commands_update" {
+                commands = Some(update.clone());
+            }
+        };
         let mut handler = NoopHandler;
-        self.request_streaming_with_handler(method, params, &mut ignore, &mut handler)
+        let result =
+            self.request_streaming_with_handler(method, params, &mut keep_commands, &mut handler);
+        self.unheard.extend(commands);
+        result
+    }
+
+    /// Whether something is waiting that [`Self::pump_idle`] can handle
+    /// without reading from the transport.
+    pub fn has_buffered_input(&self) -> bool {
+        !self.unheard.is_empty() || self.reader.buffer().contains(&b'\n')
+    }
+
+    /// Handle one line the agent sent while no request was waiting: a session
+    /// update, one of its own requests, or a late reply. It reads one line, so
+    /// call it once there is something to read. False once the agent has
+    /// closed the stream.
+    pub fn pump_idle(
+        &mut self,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<bool, AcpClientError> {
+        use crate::json_lines::ObjectLine;
+        if let Some(update) = self.unheard.pop_front() {
+            on_update(&update);
+            return Ok(true);
+        }
+        let line = crate::json_lines::read_object_line(&mut self.reader, |line, message| {
+            AcpClientError::MalformedJson { line, message }
+        })?;
+        match line {
+            ObjectLine::Object(message) => {
+                if let Some((id, outcome)) = self.serve_inbound(&message, on_update, handler)? {
+                    if self.unanswered.remove(&id.to_string()) {
+                        self.late_reply = true;
+                        return Ok(true);
+                    }
+                    // Nothing is waiting, so only an out-of-band request can
+                    // still claim its reply.
+                    crate::json_lines::try_deliver_oob_response(&self.oob_waiters, &id, outcome);
+                }
+                Ok(true)
+            }
+            ObjectLine::Skipped => Ok(true),
+            ObjectLine::Closed => Ok(false),
+        }
     }
 
     fn request_streaming_with_handler(
@@ -944,79 +1159,180 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             "params": params
         }))?;
         on_sent();
+        let prompt = method == "session/prompt";
+        if prompt {
+            handler.prompt_sent();
+        }
+        self.receive_response(&json!(id), prompt, on_update, handler)
+    }
 
+    fn receive_response(
+        &mut self,
+        id: &Value,
+        prompt: bool,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<Value, AcpClientError> {
         loop {
-            let message = self.read_message()?;
-            let object = message.as_object().ok_or_else(|| {
-                AcpClientError::InvalidMessage("JSON-RPC message must be an object".to_owned())
-            })?;
-            if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-                return Err(AcpClientError::InvalidMessage(
-                    "JSON-RPC message is missing jsonrpc 2.0".to_owned(),
-                ));
+            if prompt {
+                for params in handler.ready_updates() {
+                    on_update(&parse_session_update(&params)?);
+                }
             }
-
-            if let Some(raw_method) = object.get("method") {
-                let method_name = raw_method.as_str().ok_or_else(|| {
-                    AcpClientError::InvalidMessage("JSON-RPC method must be a string".to_owned())
-                })?;
-                if let Some(request_id) = object.get("id") {
-                    // Agent-initiated request: dispatch it to the handler and
-                    // answer with its result or error.
-                    let params = object.get("params").cloned().unwrap_or(Value::Null);
-                    self.dispatch_agent_request(request_id.clone(), method_name, params, handler)?;
+            if prompt && handler.reply_ended_out_of_band() {
+                self.unanswered.insert(id.to_string());
+                return Ok(json!({ "stopReason": "end_turn" }));
+            }
+            let message = match self.read_message() {
+                Err(AcpClientError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
                     continue;
                 }
-                if method_name == "session/update" {
-                    let params = object.get("params").ok_or_else(|| {
-                        AcpClientError::InvalidMessage(
-                            "session/update notification is missing params".to_owned(),
-                        )
-                    })?;
-                    let update = parse_session_update(params)?;
-                    on_update(&update);
+                // One broken line must not end a running turn: the agent is
+                // told, and the answer is still waited for.
+                Err(AcpClientError::MalformedJson { message, .. }) if prompt => {
+                    eprintln!("[acp] ignored a malformed message: {message}");
+                    self.send_message(&json!({
+                        "jsonrpc": "2.0",
+                        "id": null,
+                        "error": { "code": -32700, "message": "Parse error" }
+                    }))?;
+                    continue;
                 }
+                message => message?,
+            };
+            let Some((response_id, outcome)) = self.serve_inbound(&message, on_update, handler)?
+            else {
                 continue;
-            }
-
-            let response_id = object.get("id").ok_or_else(|| {
-                AcpClientError::InvalidMessage("JSON-RPC response is missing an id".to_owned())
-            })?;
-            if response_id.as_u64() != Some(id) {
-                // Grok can send a synthetic reload reply between prompt turns.
-                if response_id.as_str() == Some("skills-reload") {
+            };
+            if response_id != *id {
+                if self.unanswered.remove(&response_id.to_string()) {
                     continue;
                 }
-                let oob_outcome = if let Some(error) = object.get("error") {
-                    Err(parse_rpc_error(error).to_string())
-                } else {
-                    Ok(object.get("result").cloned().unwrap_or(Value::Null))
-                };
-                if crate::json_lines::try_deliver_oob_response(
-                    &self.oob_waiters,
-                    response_id,
-                    oob_outcome,
-                ) {
+                // Grok can send a synthetic reload reply between prompt turns.
+                if response_id.as_str() == Some("skills-reload")
+                    || crate::json_lines::try_deliver_oob_response(
+                        &self.oob_waiters,
+                        &response_id,
+                        outcome,
+                    )
+                {
                     continue;
                 }
                 return Err(AcpClientError::InvalidMessage(format!(
                     "unexpected JSON-RPC response id {response_id}, expected {id}"
                 )));
             }
-            if let Some(error) = object.get("error") {
-                return Err(parse_rpc_error(error));
+            if let Some(error) = message.get("error") {
+                let error = parse_rpc_error(error);
+                if let AcpClientError::Rpc {
+                    code,
+                    message,
+                    data,
+                } = &error
+                    && self
+                        .dropped_check
+                        .is_some_and(|check| check(*code, message, data.as_ref()))
+                {
+                    self.session_dropped = true;
+                }
+                return Err(error);
             }
-            let result = object.get("result").ok_or_else(|| {
+            let result = message.get("result").ok_or_else(|| {
                 AcpClientError::InvalidMessage(
                     "JSON-RPC response carries neither result nor error".to_owned(),
                 )
             })?;
-            return Ok(result.clone());
+            let mut result = result.clone();
+            self.shape_config_options(&mut result);
+            return Ok(result);
         }
     }
 
+    /// Serve an agent request or notification. A response is returned to the
+    /// caller as its id and outcome.
+    fn serve_inbound(
+        &mut self,
+        message: &Value,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+        handler: &mut dyn AcpClientHandler,
+    ) -> Result<Option<InboundResponse>, AcpClientError> {
+        let object = message.as_object().ok_or_else(|| {
+            AcpClientError::InvalidMessage("JSON-RPC message must be an object".to_owned())
+        })?;
+        if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Err(AcpClientError::InvalidMessage(
+                "JSON-RPC message is missing jsonrpc 2.0".to_owned(),
+            ));
+        }
+
+        if let Some(raw_method) = object.get("method") {
+            let method_name = raw_method.as_str().ok_or_else(|| {
+                AcpClientError::InvalidMessage("JSON-RPC method must be a string".to_owned())
+            })?;
+            if let Some(request_id) = object.get("id") {
+                // Agent-initiated request: dispatch it to the handler and
+                // answer with its result or error.
+                let params = object.get("params").cloned().unwrap_or(Value::Null);
+                self.dispatch_agent_request(request_id.clone(), method_name, params, handler)?;
+            } else if method_name == "session/update" {
+                let params = object.get("params").ok_or_else(|| {
+                    AcpClientError::InvalidMessage(
+                        "session/update notification is missing params".to_owned(),
+                    )
+                })?;
+                let mut update = parse_session_update(params)?;
+                self.shape_config_options(&mut update.payload);
+                on_update(&update);
+            } else {
+                let params = object.get("params").unwrap_or(&Value::Null);
+                let made = handler.extension_notification(method_name, params);
+                self.run_extension(made, on_update)?;
+            }
+            return Ok(None);
+        }
+
+        let response_id = object.get("id").ok_or_else(|| {
+            AcpClientError::InvalidMessage("JSON-RPC response is missing an id".to_owned())
+        })?;
+        let outcome = match object.get("error") {
+            Some(error) => Err(parse_rpc_error(error).to_string()),
+            None => Ok(object.get("result").cloned().unwrap_or(Value::Null)),
+        };
+        if let Some(method) = self.asked.remove(&response_id.to_string()) {
+            let made = handler.extension_response(&method, outcome);
+            self.run_extension(made, on_update)?;
+            return Ok(None);
+        }
+        Ok(Some((response_id.clone(), outcome)))
+    }
+
+    fn run_extension(
+        &mut self,
+        made: Extension,
+        on_update: &mut dyn FnMut(&SessionUpdate),
+    ) -> Result<(), AcpClientError> {
+        for params in &made.updates {
+            on_update(&parse_session_update(params)?);
+        }
+        let Some((method, params)) = made.request else {
+            return Ok(());
+        };
+        let id = self.next_id;
+        self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
+            AcpClientError::InvalidMessage("JSON-RPC request id overflow".to_owned())
+        })?;
+        self.send_message(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }))?;
+        self.asked.insert(json!(id).to_string(), method);
+        Ok(())
+    }
+
     fn read_message(&mut self) -> Result<Value, AcpClientError> {
-        crate::json_lines::read_message(
+        crate::json_lines::read_object_message(
             &mut self.reader,
             AcpClientError::Closed,
             |line, message| AcpClientError::MalformedJson { line, message },
@@ -1024,11 +1340,7 @@ impl<R: Read, W: Write> AcpClient<R, W> {
     }
 
     fn send_message(&mut self, message: &Value) -> Result<(), AcpClientError> {
-        serde_json::to_writer(&mut self.writer, message).map_err(|error| {
-            AcpClientError::InvalidMessage(format!("could not encode JSON-RPC message: {error}"))
-        })?;
-        self.writer.write_all(b"\n")?;
-        self.writer.flush()?;
+        crate::json_lines::write_message(&mut self.writer, message)?;
         Ok(())
     }
 
@@ -1047,6 +1359,9 @@ impl<R: Read, W: Write> AcpClient<R, W> {
         params: Value,
         handler: &mut dyn AcpClientHandler,
     ) -> Result<(), AcpClientError> {
+        if handler.defer_reply(&id, method, &params) {
+            return Ok(());
+        }
         let outcome = match method {
             "session/request_permission" => handler.request_permission(params),
             "fs/read_text_file" => handler.fs_read_text_file(params),
@@ -1056,6 +1371,7 @@ impl<R: Read, W: Write> AcpClient<R, W> {
             "terminal/wait_for_exit" => handler.terminal_wait_for_exit(params),
             "terminal/kill" => handler.terminal_kill(params),
             "terminal/release" => handler.terminal_release(params),
+            "elicitation/create" => handler.elicitation(params),
             _ => Err(RpcError::method_not_found(method)),
         };
         match outcome {
@@ -1316,6 +1632,12 @@ struct NewSessionResponse {
     session_id: String,
 }
 
+fn parse_prompt_response(result: Value) -> Result<PromptResponse, AcpClientError> {
+    serde_json::from_value(result).map_err(|error| {
+        AcpClientError::InvalidMessage(format!("invalid ACP session/prompt response: {error}"))
+    })
+}
+
 fn ensure_session_id(session_id: &str) -> Result<(), AcpClientError> {
     if session_id.is_empty() {
         return Err(AcpClientError::EmptySessionId);
@@ -1323,7 +1645,8 @@ fn ensure_session_id(session_id: &str) -> Result<(), AcpClientError> {
     Ok(())
 }
 
-fn parse_session_update(params: &Value) -> Result<SessionUpdate, AcpClientError> {
+/// Reads the parameters of a `session/update`.
+pub fn parse_session_update(params: &Value) -> Result<SessionUpdate, AcpClientError> {
     let session_id = params
         .get("sessionId")
         .and_then(Value::as_str)
@@ -1417,6 +1740,16 @@ mod tests {
 
     fn client_with_raw_input(input: &str) -> AcpClient<Cursor<Vec<u8>>, Vec<u8>> {
         AcpClient::new(Cursor::new(input.as_bytes().to_vec()), Vec::new())
+    }
+
+    #[test]
+    fn a_broken_line_during_a_prompt_does_not_fail_it() {
+        let reply = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}});
+        let mut client = client_with_raw_input(&format!("{{not json\n{reply}\n"));
+        let response = client
+            .session_prompt("s1", &[ContentBlock::text("hello")], &mut |_| {})
+            .expect("the prompt is answered");
+        assert_eq!(response.stop_reason, "end_turn");
     }
 
     #[test]
@@ -1801,6 +2134,11 @@ mod tests {
                     value: "Bearer token".to_owned(),
                 }],
             },
+            McpServer::Sse {
+                name: "events".to_owned(),
+                url: "https://example.test/sse".to_owned(),
+                headers: Vec::new(),
+            },
         ];
 
         let session_id = client
@@ -1812,18 +2150,42 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["method"], "session/new");
         assert_eq!(requests[0]["params"]["cwd"], "/work/project");
-        assert_eq!(requests[0]["params"]["mcpServers"][0]["type"], "stdio");
-        assert_eq!(requests[0]["params"]["mcpServers"][0]["name"], "poracode");
-        assert_eq!(requests[0]["params"]["mcpServers"][0]["args"][0], "--stdio");
-        assert_eq!(requests[0]["params"]["mcpServers"][1]["type"], "http");
         assert_eq!(
-            requests[0]["params"]["mcpServers"][1]["url"],
-            "https://example.test/mcp"
+            requests[0]["params"]["mcpServers"],
+            json!([
+                {"name": "poracode", "command": "poracode-mcp", "args": ["--stdio"], "env": []},
+                {"type": "http", "name": "remote", "url": "https://example.test/mcp",
+                    "headers": [{"name": "Authorization", "value": "Bearer token"}]},
+                {"type": "sse", "name": "events", "url": "https://example.test/sse", "headers": []},
+            ])
         );
-        assert_eq!(
-            requests[0]["params"]["mcpServers"][1]["headers"][0]["value"],
-            "Bearer token"
-        );
+    }
+
+    #[test]
+    fn session_resume_preserves_required_empty_mcp_arrays() {
+        let mut client = scripted(&[json!({"jsonrpc":"2.0","id":1,"result":{}})]);
+        let servers = [
+            McpServer::stdio("local", "tool", vec![]),
+            McpServer::Http {
+                name: "remote".to_owned(),
+                url: "https://example.test/mcp".to_owned(),
+                headers: vec![],
+            },
+            McpServer::Sse {
+                name: "events".to_owned(),
+                url: "https://example.test/sse".to_owned(),
+                headers: vec![],
+            },
+        ];
+        client
+            .session_resume("existing", "/work/project", &servers, &mut |_| {})
+            .expect("session/resume");
+        let requests = written_messages(client.writer());
+        let sent = &requests[0]["params"]["mcpServers"];
+        assert_eq!(sent[0]["args"], json!([]));
+        assert_eq!(sent[0]["env"], json!([]));
+        assert_eq!(sent[1]["headers"], json!([]));
+        assert_eq!(sent[2]["headers"], json!([]));
     }
 
     #[test]
@@ -1917,7 +2279,7 @@ mod tests {
         lines.push(json!({
             "jsonrpc": "2.0",
             "id": 1,
-            "result": { "stopReason": "end_turn" }
+            "result": { "stopReason": "end_turn", "usage": {"totalTokens": 42} }
         }));
         let mut client = scripted(&lines);
         let mut seen = Vec::new();
@@ -1929,6 +2291,7 @@ mod tests {
             .expect("session/prompt");
 
         assert_eq!(response.stop_reason, "end_turn");
+        assert_eq!(response.usage["totalTokens"], 42);
         assert_eq!(seen.len(), 6);
         assert_eq!(seen[0].session_id, "session-1");
         assert_eq!(
@@ -2076,6 +2439,132 @@ mod tests {
             assert_eq!(messages[index + 1]["id"], 100 + index as u64);
             assert!(messages[index + 1].get("error").is_none());
         }
+    }
+
+    #[test]
+    fn elicitation_is_advertised_and_answered() {
+        let mut client = scripted(&[
+            initialize_response(PROTOCOL_VERSION),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 70,
+                "method": "elicitation/create",
+                "params": { "sessionId": "session-1", "mode": "form", "message": "Name?" }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": { "stopReason": "end_turn" }
+            }),
+        ]);
+        client
+            .initialize(&ClientInfo::new("poracode", "0.1.0"))
+            .expect("initialize");
+        client
+            .session_prompt_with_handler("session-1", &[], &mut |_| {}, &mut NoopHandler)
+            .expect("session/prompt");
+
+        let messages = written_messages(client.writer());
+        assert_eq!(
+            messages[0]["params"]["clientCapabilities"]["elicitation"],
+            json!({ "form": {}, "url": {} })
+        );
+        // A client with no way to ask turns the request down.
+        assert_eq!(messages[2]["id"], 70);
+        assert_eq!(messages[2]["result"], json!({ "action": "decline" }));
+    }
+
+    #[test]
+    fn idle_lines_are_served_one_at_a_time() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": "session-1", "update": {"sessionUpdate": "plan"}}
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "terminal/create",
+                "params": {"sessionId": "session-1"}
+            }),
+            json!({"jsonrpc": "2.0", "id": "late", "result": {}}),
+        ]);
+        let mut updates = 0;
+        let mut handler = FailingHandler;
+        for _ in 0..3 {
+            assert!(
+                client
+                    .pump_idle(&mut |_| updates += 1, &mut handler)
+                    .expect("idle line")
+            );
+        }
+        assert_eq!(updates, 1);
+        assert_eq!(written_messages(client.writer())[0]["id"], 9);
+        assert!(
+            !client
+                .pump_idle(&mut |_| {}, &mut handler)
+                .expect("closed stream")
+        );
+    }
+
+    #[test]
+    fn commands_sent_while_the_session_opens_are_kept() {
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": "session-1", "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{"name": "init"}]
+                }}
+            }),
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"sessionId": "session-1"}}),
+        ]);
+        client
+            .session_new_outcome("/work", &[])
+            .expect("session/new");
+        assert!(client.has_buffered_input());
+        let mut heard = Vec::new();
+        client
+            .pump_idle(
+                &mut |update| heard.push(update.payload.clone()),
+                &mut NoopHandler,
+            )
+            .expect("kept update");
+        assert_eq!(heard[0]["availableCommands"][0]["name"], "init");
+        assert!(!client.has_buffered_input());
+    }
+
+    #[test]
+    fn a_deferred_reply_is_left_to_the_handler() {
+        struct Deferring(Vec<Value>);
+        impl AcpClientHandler for Deferring {
+            fn defer_reply(&mut self, id: &Value, method: &str, _params: &Value) -> bool {
+                self.0.push(id.clone());
+                method == "terminal/wait_for_exit"
+            }
+        }
+        let mut client = scripted(&[
+            json!({
+                "jsonrpc": "2.0",
+                "id": 70,
+                "method": "terminal/wait_for_exit",
+                "params": { "sessionId": "session-1" }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "stopReason": "end_turn" }
+            }),
+        ]);
+        let mut handler = Deferring(Vec::new());
+        client
+            .session_prompt_with_handler("session-1", &[], &mut |_| {}, &mut handler)
+            .expect("session/prompt");
+
+        assert_eq!(handler.0, [json!(70)]);
+        assert_eq!(written_messages(client.writer()).len(), 1);
     }
 
     #[test]
@@ -2232,6 +2721,31 @@ mod tests {
     }
 
     #[test]
+    fn a_steer_reply_is_awaited_after_the_prompt_it_joined() {
+        let mut client = scripted(&[
+            json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}),
+            json!({
+                "jsonrpc":"2.0",
+                "method":"session/update",
+                "params":{"sessionId":"s1","update":{
+                    "sessionUpdate":"agent_message_chunk",
+                    "content":{"type":"text","text":"steered"}
+                }}
+            }),
+            json!({"jsonrpc":"2.0","id":"poracode-steer-1","result":{"stopReason":"end_turn"}}),
+        ]);
+        let mut updates = 0;
+        let mut on_update = |_: &SessionUpdate| updates += 1;
+        client
+            .session_prompt("s1", &[ContentBlock::text("hello")], &mut on_update)
+            .expect("prompt");
+        client
+            .session_prompt_reply("poracode-steer-1", &mut on_update, &mut NoopHandler)
+            .expect("steer reply");
+        assert_eq!(updates, 1);
+    }
+
+    #[test]
     fn session_cancel_sends_a_json_rpc_notification() {
         let mut client = scripted(&[]);
         client.session_cancel("session-1").expect("session/cancel");
@@ -2245,10 +2759,22 @@ mod tests {
     }
 
     #[test]
+    fn text_an_agent_prints_to_stdout_is_skipped() {
+        let input = format!(
+            "Welcome to the agent!\n\n[warn] slow start\n\u{feff}  {}\n",
+            initialize_response(PROTOCOL_VERSION)
+        );
+        let mut client = client_with_raw_input(&input);
+        client
+            .initialize(&ClientInfo::new("poracode", "0.1.0"))
+            .expect("initialize");
+    }
+
+    #[test]
     fn malformed_json_lines_are_reported_with_the_offending_line() {
-        let mut client = client_with_raw_input("not json\n");
+        let mut client = client_with_raw_input("{not json\n");
         match client.initialize(&ClientInfo::new("poracode", "0.1.0")) {
-            Err(AcpClientError::MalformedJson { line, .. }) => assert_eq!(line, "not json"),
+            Err(AcpClientError::MalformedJson { line, .. }) => assert_eq!(line, "{not json"),
             other => panic!("expected a malformed JSON error, got {other:?}"),
         }
     }

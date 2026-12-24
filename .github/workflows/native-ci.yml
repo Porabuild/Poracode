@@ -9,6 +9,7 @@ on:
         default: full
   pull_request:
     branches: [master]
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
     branches: [master]
@@ -20,8 +21,9 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer branch push has its own diff and cannot replace a pending check for an older one.
-  group: native-${{ github.workflow }}-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.run_id || github.event.pull_request.number || github.ref }}
+  # Master runs never overlap. A newer push replaces the one still waiting, and the
+  # classifier covers every commit since the last green run, so no merge goes untested.
+  group: native-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -62,7 +64,8 @@ jobs:
           CI_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
           CI_HEAD_SHA: ${{ github.sha }}
           CI_WORKFLOW: native-ci
-          GITHUB_TOKEN: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) && github.token || '' }}
+          CI_PR_DRAFT: ${{ github.event.pull_request.draft && 'true' || 'false' }}
+          GITHUB_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.token || '' }}
           CI_QUALIFICATION: ${{ inputs.qualification }}
         run: node scripts/ci-change-scope.mjs
 
@@ -762,7 +765,9 @@ jobs:
           emulator-options: -no-window -gpu software -feature GLDirectMem,HasSharedSlotsHostMemoryAllocator -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           working-directory: android
-          script: node ../scripts/native-e2e.mjs android-real
+          script: |
+            bash ../scripts/ci-android-system-dialogs.sh
+            node ../scripts/native-e2e.mjs android-real
 
       - name: Upload Android 17 runtime evidence
         if: ${{ !cancelled() }}

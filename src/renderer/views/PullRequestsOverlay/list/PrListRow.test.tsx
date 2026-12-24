@@ -41,4 +41,31 @@ describe("PrListRow", () => {
     expect(screen.getByTitle("bug")).toBeInTheDocument();
     expect(screen.getByTitle("ui")).toBeInTheDocument();
   });
+
+  it("shows the queued position pill and stack pill when present", () => {
+    const queuedEntry = {
+      ...entry,
+      summary: {
+        ...entry.summary,
+        pr: {
+          ...entry.summary.pr,
+          isInMergeQueue: true,
+          mergeQueue: { state: "QUEUED", position: 2 },
+        },
+      },
+    } as unknown as PullRequestEntry;
+
+    render(
+      <PrListRow
+        entry={queuedEntry}
+        selected={false}
+        showRepository={false}
+        stackPosition={{ position: 1, size: 3 }}
+        onOpen={vi.fn<() => void>()}
+      />,
+    );
+
+    expect(screen.getByText("Queued #2")).toBeInTheDocument();
+    expect(screen.getByText("Stack 1/3")).toBeInTheDocument();
+  });
 });

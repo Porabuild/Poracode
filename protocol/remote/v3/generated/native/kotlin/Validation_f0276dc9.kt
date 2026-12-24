@@ -81,6 +81,10 @@ internal val schema_522b0d7f41276332: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("hash", "message"), properties = mapOf("conflictFiles" to schema_0f732b9fceb2c6ac, "hash" to schema_bf0b727f7b1c6d07, "message" to schema_bf0b727f7b1c6d07, "reapplyConflicting" to schema_feeb8bb50144d96d, "stashPreserved" to schema_feeb8bb50144d96d, "stashReapplied" to schema_feeb8bb50144d96d), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_527bf71e495d59a1: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("base", "kind", "position", "size"), properties = mapOf("base" to schema_36fea325bf1aca70, "kind" to schema_f4e43b71651c06ad, "number" to schema_23e05d248383ea40, "position" to schema_23e05d248383ea40, "size" to schema_23e05d248383ea40), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_52895aaaf2e8a0f2: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("attachmentCount", "git", "itemCount", "turnCount"), properties = mapOf("attachmentCount" to schema_56aa0e45cbdce0d0, "git" to schema_6fc62da359394b16, "itemCount" to schema_56aa0e45cbdce0d0, "turnCount" to schema_56aa0e45cbdce0d0), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -147,10 +151,6 @@ internal val schema_5465dd986b32b774: RemoteSchema by lazy {
 
 internal val schema_547dd82d60a1e7f9: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("workflowView"), properties = mapOf("workflowView" to schema_885827b9aadf94b6), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_54a2e4dee77b5a5d: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("projectPullRequestLists", "projects", "pullRequestKeyByBranch", "pullRequests", "revision", "targets"), properties = mapOf("projectPullRequestLists" to schema_d8ae5c3a60a788cd, "projects" to schema_7d94c1958a3475eb, "pullRequestKeyByBranch" to schema_e51d77fd6734b53a, "pullRequests" to schema_fcec19cd11bed7c3, "revision" to schema_56aa0e45cbdce0d0, "targets" to schema_570f9b8b352606f6), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_54be2f48901b300b: RemoteSchema by lazy {

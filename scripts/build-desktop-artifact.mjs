@@ -429,6 +429,8 @@ async function main() {
     ...process.env,
     PORACODE_CHANNEL: channel,
     PORACODE_RELEASE_CHANNEL: channel,
+    PORACODE_RELEASE_BUILD: "1",
+    PORACODE_NATIVE_CARGO_PROFILE: process.env.PORACODE_NATIVE_CARGO_PROFILE || "release",
   };
 
   // 1. Build dist artifacts unless caller already did it.
@@ -813,14 +815,6 @@ extraResources:${desktopCliResources}${ptyOwnerResources}${execdResources}${cred
       - "**/*"
   - from: resources/plugins
     to: plugins
-    filter:
-      - "**/*"
-  # Immutable preassembled SSH runtime archive (C3/S3). Built by
-  # scripts/build-ssh-runtime-archive.mjs from the frozen closure before
-  # packaging; the desktop loader prefers it and only stages a bundle when it
-  # is absent or built from different sources.
-  - from: resources/ssh-runtime-archive
-    to: ssh-runtime-archive
     filter:
       - "**/*"
   - from: build/icon${runtimeIconSuffix}.png

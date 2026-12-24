@@ -214,6 +214,45 @@ pub fn collect_sanitized_env_with_merged_path() -> BTreeMap<String, String> {
     env_map
 }
 
+/// PTY output is drawn by an xterm, whatever terminal the host was started from.
+pub fn set_terminal_type(env: &mut BTreeMap<String, String>) {
+    env.insert("TERM".to_owned(), "xterm-256color".to_owned());
+    env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
+}
+
+/// Agents reach this host's MCP servers on loopback, so a configured proxy must
+/// not capture those requests.
+pub fn bypass_proxy_for_loopback(env: &mut BTreeMap<String, String>) {
+    let proxied = env.iter().any(|(key, value)| {
+        ["http_proxy", "https_proxy", "all_proxy"]
+            .iter()
+            .any(|name| key.eq_ignore_ascii_case(name))
+            && !value.is_empty()
+    });
+    if !proxied {
+        return;
+    }
+    let mut hosts: Vec<String> = Vec::new();
+    let saved = env
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("no_proxy"))
+        .flat_map(|(_, value)| value.split(','));
+    for host in saved.chain(["127.0.0.1", "localhost", "::1"]) {
+        let host = host.trim();
+        if !host.is_empty() && !hosts.iter().any(|known| known.eq_ignore_ascii_case(host)) {
+            hosts.push(host.to_owned());
+        }
+    }
+    // `*` already bypasses everything.
+    if hosts.iter().any(|host| host == "*") {
+        return;
+    }
+    let hosts = hosts.join(",");
+    env.retain(|key, _| !key.eq_ignore_ascii_case("no_proxy"));
+    env.insert("NO_PROXY".to_owned(), hosts.clone());
+    env.insert("no_proxy".to_owned(), hosts);
+}
+
 #[cfg(windows)]
 pub fn is_windows_app_execution_alias(path: &Path) -> bool {
     let norm = path
@@ -454,7 +493,11 @@ fn strip_dp0_prefix(token: &str) -> Option<&str> {
             return Some(&trimmed[prefix.len()..]);
         }
     }
-    None
+    // `%~dp0` ends in a backslash itself.
+    lower
+        .strip_prefix("%~dp0")
+        .filter(|rest| !rest.is_empty())
+        .map(|_| &trimmed["%~dp0".len()..])
 }
 
 fn split_cmd_tokens(line: &str) -> Vec<String> {
@@ -594,6 +637,60 @@ pub fn resolve_launch_command(command: &str, args: &[String]) -> (String, Vec<St
     let resolved = resolve_binary(command).unwrap_or_else(|| PathBuf::from(command));
     let (prog, final_args) = resolve_launch_for_binary(&resolved, args);
     (prog.to_string_lossy().into_owned(), final_args)
+}
+
+/// Resolve a command an agent asks the host to run. Without arguments, agents
+/// send a whole shell line, such as `git status && ls`, as the command.
+pub fn resolve_shell_line(command: &str, args: &[String]) -> (String, Vec<String>) {
+    if !args.is_empty() || resolve_binary(command).is_some() {
+        return resolve_launch_command(command, args);
+    }
+    #[cfg(windows)]
+    {
+        use base64::Engine as _;
+
+        let shell = resolve_binary("pwsh")
+            .unwrap_or_else(|| windows_system_command(r"WindowsPowerShell\v1.0\powershell.exe"));
+        // -EncodedCommand otherwise reports 1 for any failing native command.
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; {command}\nif (-not $?) {{ if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; exit 1 }}"
+        );
+        let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+        let args = [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+        ];
+        let args = args.map(str::to_owned).into_iter().chain([encoded]);
+        (shell.to_string_lossy().into_owned(), args.collect())
+    }
+    #[cfg(not(windows))]
+    {
+        let bash = Path::new("/bin/bash");
+        let shell = if bash.is_file() {
+            "/bin/bash"
+        } else {
+            "/bin/sh"
+        };
+        (shell.to_owned(), vec!["-c".to_owned(), command.to_owned()])
+    }
+}
+
+/// Whether launching `command` goes through a Windows shell, which re-parses
+/// the arguments.
+pub fn launches_through_shell(command: &str) -> bool {
+    let (program, _) = resolve_launch_command(command, &[]);
+    cfg!(windows)
+        && Path::new(&program)
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .is_some_and(|stem| {
+                ["cmd", "powershell", "pwsh"]
+                    .iter()
+                    .any(|shell| stem.eq_ignore_ascii_case(shell))
+            })
 }
 
 pub fn hidden_command(program: impl AsRef<OsStr>) -> Command {
@@ -873,6 +970,17 @@ pub fn run_command_with_input(
     run_command_bounded(cmd, timeout, input, cancel, 1024 * 1024)
 }
 
+/// [`run_command_with_input`] for replies that can be large, such as diffs.
+pub fn run_command_with_io(
+    cmd: Command,
+    timeout: Duration,
+    input: &[u8],
+    max_output_bytes: usize,
+) -> Result<Output, String> {
+    let cancel = tokio::sync::Notify::new();
+    run_command_bounded(cmd, timeout, input, &cancel, max_output_bytes)
+}
+
 fn run_command_bounded(
     cmd: Command,
     timeout: Duration,
@@ -1095,6 +1203,13 @@ pub(super) mod probe_job {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_inherited_terminal_type_is_replaced() {
+        let mut env = BTreeMap::from([("TERM".to_owned(), "dumb".to_owned())]);
+        set_terminal_type(&mut env);
+        assert_eq!(env["TERM"], "xterm-256color");
+    }
+
     #[test]
     fn bounded_probe_can_run_inside_an_existing_runtime() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1325,6 +1440,12 @@ SET "CLI_JS=%~dp0\node_modules\npm\bin\npm-cli.js"
 "%~dp0\app\muse.exe" %*
 "#;
         assert_eq!(extract_windows_cmd_shim_script(exe_wrapper), None);
+
+        let managed_install = "@ECHO off\r\nSETLOCAL\r\nSET \"node=node\"\r\n\"%node%\" \"%~dp0pi-launcher.js\" %*\r\nEXIT /B %ERRORLEVEL%\r\n";
+        assert_eq!(
+            extract_windows_cmd_shim_script(managed_install).as_deref(),
+            Some("pi-launcher.js")
+        );
     }
 
     #[cfg(windows)]

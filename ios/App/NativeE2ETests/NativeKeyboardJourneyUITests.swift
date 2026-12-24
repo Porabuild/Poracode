@@ -368,15 +368,43 @@ extension NativeFamilyJourneyUITests {
     let gitOperation = "procedure:getGitStatus"
     let gitReadsBeforeShortcut = try await journalCount(hostID: "primary", operationID: gitOperation)
     try await typeNativeE2EKey("g", modifiers: [.command, .shift])
-    let gitOpened = app.buttons["native-e2e.git.panel-menu"].waitForExistence(timeout: 5)
+    let changes = app.buttons["native-e2e.git.panel-menu"]
+    let gitOpened = changes.waitForExistence(timeout: 5)
+    var lostShortcut = ""
     if !gitOpened {
       keyboardProof("git-shortcut-not-opened")
       let hierarchy = XCTAttachment(string: app.debugDescription)
       hierarchy.name = "git-shortcut-ui-hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
+      let gitReads = try await journalCount(hostID: "primary", operationID: gitOperation) - gitReadsBeforeShortcut
+      lostShortcut = await describeLostGitShortcut(changes: changes, file: file, search: search)
+      lostShortcut += " Git status was read \(gitReads) times after the first press."
     }
-    XCTAssertTrue(gitOpened)
+    XCTAssertTrue(gitOpened, lostShortcut)
     try await waitForJournal(hostID: "primary", operationID: gitOperation, count: gitReadsBeforeShortcut + 1)
     keyboardProof("git-opened-with-shortcut")
+  }
+
+  /// Tells a lost key press from a command that is missing alone or with the others.
+  private func describeLostGitShortcut(
+    changes: XCUIElement, file: XCUIElement, search: XCUIElement
+  ) async -> String {
+    if await shortcutOpens(changes, key: "g", modifiers: [.command, .shift]) {
+      return "Command-Shift-G opened Changes only on the second press."
+    }
+    if await shortcutOpens(file, key: "e", modifiers: [.command, .shift]) {
+      return "Command-Shift-G did nothing twice, but Command-Shift-E opened Files."
+    }
+    if await shortcutOpens(search, key: "k", modifiers: .command) {
+      return "The thread's shortcuts did nothing, but Command-K opened Search."
+    }
+    return "No shortcut did anything."
+  }
+
+  private func shortcutOpens(
+    _ element: XCUIElement, key: String, modifiers: XCUIElement.KeyModifierFlags
+  ) async -> Bool {
+    do { try await typeNativeE2EKey(key, modifiers: modifiers) } catch { return false }
+    return element.waitForExistence(timeout: 5)
   }
 
   private func closeKeyboardEditorPage() {
@@ -593,10 +621,11 @@ extension NativeFamilyJourneyUITests {
     try await keyboardKey(0x0F, command: true, shift: true)
     try await poll { self.keyboardComposerSummary.contains("Plan") }
     XCTAssertEqual(prompt.value as? String, "Keep this focused draft", "The plan shortcut must not insert or send a newline")
-    try await keyboardKey(0x13, command: true)
-    try await poll { !self.keyboardComposerSummary.contains("Ask When Needed") }
+    // a913ac2646: the draft starts on Trusted and the shortcut toggles it.
     try await keyboardKey(0x13, command: true)
     try await poll { self.keyboardComposerSummary.contains("Ask When Needed") }
+    try await keyboardKey(0x13, command: true)
+    try await poll { self.keyboardComposerSummary.contains("Trusted") }
     keyboardProof("composer-shortcuts-edit-selections")
 
     try await keyboardKey(0x10, command: true, shift: true)

@@ -52,4 +52,7 @@
     <string name="forge_review_timeline_renamed">%1$s から %2$s に名前を変更しました</string>
     <string name="forge_review_timeline_system">システムイベント</string>
     <string name="forge_review_timeline_separator">" · "</string>
+    <string name="forge_review_timeline_queued">マージキューに追加しました</string>
+    <string name="forge_review_timeline_dequeued">マージキューから削除されました</string>
+    <string name="forge_review_timeline_dequeued_reason">マージキューから削除されました: %1$s</string>
 </resources>

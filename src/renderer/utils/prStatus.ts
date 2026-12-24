@@ -238,6 +238,7 @@ export function combineChecksStatus(
 
 export type PrStatusPhrase =
   | "draft"
+  | "queued"
   | "merged"
   | "closed"
   | "checks-pending"
@@ -253,15 +254,17 @@ export function describePrStatus(
   state: PrState | null | undefined,
   checksStatus: string | undefined,
   mergeStatus?: PrMergeStatus | null,
+  isInMergeQueue?: boolean,
 ): PrStatusPhrase {
   if (state === "draft") return "draft";
   if (state === "merged") return "merged";
   if (state === "closed") return "closed";
+  if (isInMergeQueue && state === "open") return "queued";
   if (isPrBlockedOnlyByPendingChecks(checksStatus, mergeStatus)) return "checks-pending";
   if (isPrBlockedOnlyByPendingReview(checksStatus, mergeStatus)) return "awaiting-review";
   if (isPrMergeBlocked(mergeStatus)) return "blocked";
   if (mergeStatus?.mergeStateStatus === "BEHIND") return "behind";
-  const tone = getPrStatusTone(state ?? undefined, checksStatus, mergeStatus);
+  const tone = getPrStatusTone(state ?? undefined, checksStatus, mergeStatus, isInMergeQueue);
   if (tone === "danger") return "checks-failed";
   if (mergeStatus?.mergeStateStatus === "UNSTABLE" || tone === "warning") return "checks-pending";
   if (checksStatus) return "checks-passed";
@@ -270,6 +273,7 @@ export function describePrStatus(
 
 export const PR_STATUS_LABEL: Record<PrStatusPhrase, MessageDescriptor> = {
   draft: msg`Draft`,
+  queued: msg`Queued`,
   merged: msg`Merged`,
   closed: msg`Closed`,
   "checks-pending": msg`Checks pending`,
@@ -285,10 +289,12 @@ export function getPrStatusTone(
   state: PrState | undefined,
   checksStatus: string | undefined,
   mergeStatus?: PrMergeStatus | null,
+  isInMergeQueue?: boolean,
 ): PrStatusTone {
   if (state === "merged") return "merged";
   if (state === "draft") return "draft";
   if (state === "closed") return "danger";
+  if (isInMergeQueue && state === "open") return "warning";
   if (isPrBlockedOnlyByPendingChecks(checksStatus, mergeStatus)) return "warning";
   if (isPrBlockedOnlyByPendingReview(checksStatus, mergeStatus)) return "warning";
   if (isPrMergeBlocked(mergeStatus)) return "danger";
@@ -370,3 +376,21 @@ export const PR_TONE_TEXT_CLASS: Record<PrStatusTone, string> = {
   warning: "text-warning",
   success: "text-success",
 };
+
+export type NormalizedMergeQueueRemovalReason =
+  | "checks-failed"
+  | "merge-conflict"
+  | "manual"
+  | "stale"
+  | "other";
+
+export function normalizeMergeQueueRemovalReason(
+  reason: string | null | undefined,
+): NormalizedMergeQueueRemovalReason {
+  const normalized = reason?.trim().toLowerCase().replaceAll("_", "-");
+  if (normalized === "checks-failed") return "checks-failed";
+  if (normalized === "merge-conflict") return "merge-conflict";
+  if (normalized === "manual" || normalized === "manually-removed") return "manual";
+  if (normalized === "stale") return "stale";
+  return "other";
+}

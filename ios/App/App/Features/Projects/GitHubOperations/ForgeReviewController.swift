@@ -132,6 +132,11 @@ final class ForgeReviewController {
         next[operation] = try await gateway.callForge(operation, payload: payload, lease: context.lease)
         guard owns(owner, context) else { return }
       }
+      if let stack = try? await gateway.callForge(.forgeGetPrStack, payload: payload, lease: context.lease),
+        owns(owner, context) {
+        next[.forgeGetPrStack] = stack
+      }
+      guard owns(owner, context) else { return }
       documents = next
       loading = false
       isCached = false
@@ -180,6 +185,12 @@ final class ForgeReviewController {
       mutating = false
       if operation == .forgeSetPrFileViewed { documents[.forgeGetPrViewedFiles] = result }
       else if operation == .forgeWritePrReviewGuide { documents[.forgeGetPrReviewGuide] = result }
+      else if operation == .forgeLinkPrStack || operation == .forgeRestackPr {
+        if let stackValue = result["stack"] {
+          documents[.forgeGetPrStack] = GitHubDocument(value: .object(["stack": stackValue]))
+        }
+        await refresh()
+      }
       else { await refresh() }
       if owns(owner, context), let reviewPayload = self.payload(), let scope = ForgeReviewDiskCache.scope(context, payload: reviewPayload) { await cache.write(scope, documents: documents) }
       return true
@@ -236,6 +247,72 @@ final class ForgeReviewController {
   func convertToDraft() async -> Bool {
     guard offers("convertToDraft") else { return false }
     return await mutate(.forgeConvertPrToDraft, fields: [:])
+  }
+
+  @discardableResult
+  func enqueuePr(expectedHeadSha: String? = nil, expectedTarget: ForgeReviewTarget? = nil) async -> Bool {
+    guard offers("mergeQueue") else { return false }
+    var fields: [String: GitHubJSONValue] = [:]
+    if let expectedHeadSha, !expectedHeadSha.isEmpty {
+      fields["expectedHeadSha"] = .string(expectedHeadSha)
+    }
+    return await mutate(.forgeEnqueuePr, fields: fields, expectedTarget: expectedTarget)
+  }
+
+  @discardableResult
+  func dequeuePr(expectedTarget: ForgeReviewTarget? = nil) async -> Bool {
+    guard offers("mergeQueue") else { return false }
+    return await mutate(.forgeDequeuePr, fields: [:], expectedTarget: expectedTarget)
+  }
+
+  @discardableResult
+  func linkPrStack(expectedTarget: ForgeReviewTarget? = nil) async -> Bool {
+    guard offers("stacks") else { return false }
+    return await mutate(.forgeLinkPrStack, fields: [:], expectedTarget: expectedTarget)
+  }
+
+  @discardableResult
+  func restackPr(
+    expectedLayers: [(number: Int64, headBranch: String, headSha: String)],
+    targetBaseBranch: String? = nil,
+    expectedTarget: ForgeReviewTarget? = nil
+  ) async -> Bool {
+    guard offers("stackActions"), !expectedLayers.isEmpty else { return false }
+    var fields: [String: GitHubJSONValue] = [
+      "expectedLayers": .array(expectedLayers.map { layer in
+        .object([
+          "number": .integer(layer.number),
+          "headBranch": .string(layer.headBranch),
+          "headSha": .string(layer.headSha),
+        ])
+      }),
+    ]
+    if let targetBaseBranch, !targetBaseBranch.isEmpty {
+      fields["targetBaseBranch"] = .string(targetBaseBranch)
+    }
+    return await mutate(.forgeRestackPr, fields: fields, expectedTarget: expectedTarget)
+  }
+
+  @discardableResult
+  func mergePrStack(
+    expectedLayers: [(number: Int64, headBranch: String, headSha: String)],
+    method: String,
+    stackNumber: Int64? = nil,
+    expectedTarget: ForgeReviewTarget? = nil
+  ) async -> Bool {
+    guard offers("stackActions"), !expectedLayers.isEmpty else { return false }
+    var fields: [String: GitHubJSONValue] = [
+      "expectedLayers": .array(expectedLayers.map { layer in
+        .object([
+          "number": .integer(layer.number),
+          "headBranch": .string(layer.headBranch),
+          "headSha": .string(layer.headSha),
+        ])
+      }),
+      "method": .string(method),
+    ]
+    if let stackNumber { fields["stackNumber"] = .integer(stackNumber) }
+    return await mutate(.forgeMergePrStack, fields: fields, expectedTarget: expectedTarget)
   }
 
   func viewedFingerprint(_ path: String) -> String? {

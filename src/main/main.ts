@@ -13,6 +13,7 @@ import { captureMainException, initializeMainSentry } from "./diagnostics/sentry
 import { legacyProductNameFor } from "@/shared/legacyProductPaths";
 import { shouldUseMockKeychain } from "./mockKeychain";
 import { configureLinuxDesktopSwitches } from "./linuxDesktopEnv";
+import { disableWindowsCameraAccess } from "./windowsCameraAccess";
 import { resolveElectronUserDataPath } from "./userDataPath";
 import { installProcessStdioErrorHandlers } from "./processStdio";
 import { resolveDesktopHostRootPaths } from "@/shared/hostOwnership/hostRootPaths";
@@ -69,6 +70,7 @@ if (useMockKeychain) {
 if (process.platform === "win32") {
   app.commandLine.appendSwitch("force-color-profile", "srgb");
 }
+disableWindowsCameraAccess(app.commandLine);
 configureLinuxDesktopSwitches({
   commandLine: app.commandLine,
   useMockKeychain,

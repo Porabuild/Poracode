@@ -1,4 +1,4 @@
-import { useDeferredValue, useRef, useState, type KeyboardEvent } from "react";
+import { useDeferredValue, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Search, X } from "lucide-react";
@@ -9,7 +9,6 @@ import {
 import { useMenuSearchAutofocus } from "@/renderer/components/common/ProviderModelMenu/parts/useMenuSearchAutofocus";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import {
-  computeSetAllVisibilityUpdates,
   computeTargetToggleUpdates,
   countVisibleModels,
   modelGroupCheckState,
@@ -21,24 +20,112 @@ import {
 import type { ModelVisibilityEntry } from "./modelVisibilityGroups";
 import {
   MobileFilterChip,
-  ModelOptionRow,
   ProviderRailButton,
   SurfaceTabButton,
 } from "./ProviderModelVisibilityControls";
-import { CheckStateHint, VisibilityCheckIndicator } from "./VisibilityCheckIndicator";
+import { VisibilityCheckIndicator, type CheckStateLabels } from "./VisibilityCheckIndicator";
+import {
+  VIRTUALIZE_THRESHOLD,
+  VirtualizedVisibilityListbox,
+  VisibilityOptionEntry,
+  findOptionElementById,
+  type FlatVisibilityEntry,
+} from "./VisibilityVirtualListbox";
 
-export function ProviderModelVisibilityPopover(props: {
+function buildHiddenMap(
+  hiddenIdsByKey: Readonly<Record<string, readonly string[] | undefined>>,
+): Map<string, ReadonlySet<string>> {
+  return new Map<string, ReadonlySet<string>>(
+    Object.entries(hiddenIdsByKey).map(([key, ids]) => [key, new Set(ids ?? [])]),
+  );
+}
+
+function isFocusableEntry(entry: FlatVisibilityEntry): boolean {
+  return entry.kind !== "plain";
+}
+
+function buildFocusedEntries(
+  scopeItems: readonly VisibilityListItem[],
+  isSearching: boolean,
+  showSurfaceBadges: boolean,
+  formatPlainLabel: (
+    label: Extract<VisibilityListItem, { type: "header-plain" }>["label"],
+  ) => string,
+): FlatVisibilityEntry[] {
+  let activeSubRows: ReadonlySet<VisibilityModelRow> | undefined;
+  return scopeItems.map((item, index) => {
+    if (item.type === "header-plain") {
+      activeSubRows = undefined;
+      return {
+        kind: "plain",
+        id: item.id,
+        label: formatPlainLabel(item.label),
+      };
+    }
+    if (item.type === "header-sub") {
+      activeSubRows = new Set(item.modelRows);
+      const prev = scopeItems[index - 1];
+      const hasTopDivider = Boolean(!isSearching && prev?.type === "model" && prev.isPrimary);
+      return {
+        kind: "sub",
+        id: item.id,
+        label: item.label,
+        modelRows: item.modelRows,
+        ...(hasTopDivider ? { hasTopDivider: true } : {}),
+      };
+    }
+    const isUnderSub = Boolean(!isSearching && activeSubRows?.has(item));
+    if (!isUnderSub) activeSubRows = undefined;
+    return {
+      kind: "model",
+      id: item.id,
+      row: item,
+      indent: isUnderSub,
+      showSubLabel: isSearching,
+      showSurfaceBadges,
+    };
+  });
+}
+
+function buildCrossProviderEntries(
+  matchingGroups: readonly {
+    group: ProviderVisibilityGroup;
+    matches: readonly VisibilityModelRow[];
+  }[],
+): FlatVisibilityEntry[] {
+  const entries: FlatVisibilityEntry[] = [];
+  for (const { group, matches } of matchingGroups) {
+    const showSurfaceBadges = group.surfaces.length > 1;
+    entries.push({
+      kind: "provider",
+      id: `search-provider:${group.kind}`,
+      group,
+      matches,
+    });
+    for (const row of matches) {
+      entries.push({
+        kind: "model",
+        id: row.id,
+        row,
+        indent: false,
+        showSubLabel: true,
+        showSurfaceBadges,
+      });
+    }
+  }
+  return entries;
+}
+
+function ProviderModelVisibilityPanel(props: {
   groups: readonly ProviderVisibilityGroup[];
-  hiddenIdsByKey: Readonly<Record<string, readonly string[] | undefined>>;
+  hiddenByKey: ReadonlyMap<string, ReadonlySet<string>>;
   onHiddenIdsChange: (updates: ReadonlyMap<string, string[]>) => void;
   listAriaLabel: string;
-  triggerClassName?: string;
-  isDisabled?: boolean;
+  mobile: boolean;
+  onClose: () => void;
 }) {
-  const { groups, hiddenIdsByKey, onHiddenIdsChange, listAriaLabel } = props;
+  const { groups, hiddenByKey, onHiddenIdsChange, listAriaLabel, mobile, onClose } = props;
   const { t } = useLingui();
-  const { mobile } = useResponsiveMenu();
-  const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [selectedKind, setSelectedKind] = useState<string | null>(groups[0]?.kind ?? null);
   const [searchScopeKind, setSearchScopeKind] = useState<string | null>(null);
@@ -47,29 +134,31 @@ export function ProviderModelVisibilityPopover(props: {
   const deferredSearch = useDeferredValue(search);
   const searchRef = useRef<HTMLInputElement>(null);
   const listboxRef = useRef<HTMLDivElement>(null);
+  const scrollToIndexRef = useRef<((index: number) => void) | null>(null);
+  const focusFrameRef = useRef<number | null>(null);
 
-  const [prevOpen, setPrevOpen] = useState(isOpen);
-  if (prevOpen !== isOpen) {
-    setPrevOpen(isOpen);
-    if (!isOpen) {
-      setSearch("");
-      setSearchScopeKind(null);
-      setSurfaceByKind({});
-      setFocusedOptionId(null);
-    }
-  }
+  useEffect(() => {
+    return () => {
+      if (focusFrameRef.current !== null) {
+        cancelAnimationFrame(focusFrameRef.current);
+        focusFrameRef.current = null;
+      }
+    };
+  }, []);
 
-  useMenuSearchAutofocus(isOpen, mobile, searchRef);
+  useMenuSearchAutofocus(true, mobile, searchRef);
 
-  const hiddenByKey = new Map<string, ReadonlySet<string>>(
-    Object.entries(hiddenIdsByKey).map(([key, ids]) => [key, new Set(ids ?? [])]),
-  );
-
-  const totalCount = groups.reduce((sum, group) => sum + group.unifiedModels.length, 0);
-  const visibleCount = groups.reduce(
-    (sum, group) => sum + countVisibleModels(group.unifiedModels, hiddenByKey),
-    0,
-  );
+  const checkStateLabels: CheckStateLabels = {
+    all: t`Checked`,
+    some: t`Partially checked`,
+    none: t`Unchecked`,
+  };
+  const fastModeLabel = t`Supports Fast mode`;
+  const allFilterLabel = t({
+    message: "All",
+    context: "modelVisibilityFilter",
+    comment: "Filter chip showing all providers or all model surfaces",
+  });
 
   const activeKind =
     selectedKind && groups.some((group) => group.kind === selectedKind)
@@ -100,11 +189,54 @@ export function ProviderModelVisibilityPopover(props: {
 
   const showCrossProviderSearch = multiProvider && isSearching && effectiveSearchScope === null;
 
-  const allFilterLabel = t({
-    message: "All",
-    context: "modelVisibilityFilter",
-    comment: "Filter chip showing all providers or all model surfaces",
-  });
+  const focusedGroup =
+    multiProvider && isSearching
+      ? matchingGroups.find(({ group }) => group.kind === effectiveSearchScope)?.group
+      : groups.find((group) => group.kind === activeKind);
+
+  const rawSurfaceId = focusedGroup ? (surfaceByKind[focusedGroup.kind] ?? "all") : "all";
+  const effectiveSurface =
+    focusedGroup && rawSurfaceId !== "all"
+      ? focusedGroup.surfaces.find((surface) => surface.id === rawSurfaceId)
+      : undefined;
+  const activeSurfaceId = effectiveSurface?.id ?? "all";
+  const providerQueryHit = Boolean(
+    focusedGroup && isSearching && focusedGroup.searchText.includes(query),
+  );
+
+  const focusedScopeModels: readonly VisibilityModelRow[] = focusedGroup
+    ? isSearching && !providerQueryHit
+      ? (effectiveSurface ? effectiveSurface.models : focusedGroup.unifiedModels).filter((model) =>
+          model.searchText.includes(query),
+        )
+      : effectiveSurface
+        ? effectiveSurface.models
+        : focusedGroup.unifiedModels
+    : [];
+  const focusedScopeItems: readonly VisibilityListItem[] = focusedGroup
+    ? isSearching
+      ? focusedScopeModels
+      : effectiveSurface
+        ? effectiveSurface.items
+        : focusedGroup.unifiedItems
+    : [];
+
+  const activeScopeModels: readonly VisibilityModelRow[] = showCrossProviderSearch
+    ? matchingGroups.flatMap(({ matches }) => matches)
+    : focusedGroup
+      ? focusedScopeModels
+      : [];
+  const scopeLabel =
+    !showCrossProviderSearch && focusedGroup
+      ? multiProvider
+        ? effectiveSurface
+          ? `${focusedGroup.label} · ${effectiveSurface.label}`
+          : focusedGroup.label
+        : effectiveSurface?.label
+      : undefined;
+
+  const visibleCount = countVisibleModels(activeScopeModels, hiddenByKey);
+  const totalCount = activeScopeModels.length;
 
   function toggleTargets(targets: readonly ModelVisibilityEntry[], nextHidden: boolean) {
     const updates = computeTargetToggleUpdates(targets, nextHidden, hiddenByKey);
@@ -125,97 +257,93 @@ export function ProviderModelVisibilityPopover(props: {
     );
   }
 
-  function setAllHidden(hideAll: boolean) {
-    const updates = computeSetAllVisibilityUpdates(groups, hideAll);
-    if (updates.size > 0) onHiddenIdsChange(updates);
+  function setScopeHidden(hideAll: boolean) {
+    if (activeScopeModels.length === 0) return;
+    toggleTargets(
+      activeScopeModels.flatMap((row) => row.targets),
+      hideAll,
+    );
   }
 
-  function focusListboxOption(index: number) {
-    const options = listboxRef.current?.querySelectorAll<HTMLElement>('[role="option"]');
-    if (!options || options.length === 0) return;
-    const clamped = Math.max(0, Math.min(options.length - 1, index));
-    const target = options[clamped];
-    if (!target) return;
-    const optionId = target.dataset.optionId;
-    if (optionId) setFocusedOptionId(optionId);
-    target.focus();
+  function focusEntry(
+    entries: readonly FlatVisibilityEntry[],
+    index: number,
+    direction: 1 | -1 = 1,
+  ): boolean {
+    if (focusFrameRef.current !== null) {
+      cancelAnimationFrame(focusFrameRef.current);
+      focusFrameRef.current = null;
+    }
+    if (entries.length === 0 || index < 0 || index >= entries.length) return false;
+    let cursor = index;
+    while (cursor >= 0 && cursor < entries.length) {
+      const candidate = entries[cursor];
+      if (candidate && isFocusableEntry(candidate)) {
+        setFocusedOptionId(candidate.id);
+        if (entries.length > VIRTUALIZE_THRESHOLD && scrollToIndexRef.current) {
+          scrollToIndexRef.current(cursor);
+        }
+        const existing = findOptionElementById(listboxRef.current, candidate.id);
+        if (existing) {
+          existing.focus();
+          return true;
+        }
+        focusFrameRef.current = requestAnimationFrame(() => {
+          focusFrameRef.current = null;
+          findOptionElementById(listboxRef.current, candidate.id)?.focus();
+        });
+        return true;
+      }
+      cursor += direction;
+    }
+    return false;
   }
 
-  function handleOptionNavigationKey(event: KeyboardEvent<HTMLElement>) {
-    const options = listboxRef.current
-      ? [...listboxRef.current.querySelectorAll<HTMLElement>('[role="option"]')]
-      : [];
-    if (options.length === 0) return;
-    const currentIdx = options.indexOf(event.currentTarget);
-    if (currentIdx < 0) return;
+  const scrollScopeKey = `${activeKind ?? ""}\0${activeSurfaceId}\0${effectiveSearchScope ?? ""}\0${query}`;
+  const prevScrollScopeRef = useRef(scrollScopeKey);
+  useEffect(() => {
+    if (prevScrollScopeRef.current === scrollScopeKey) return;
+    prevScrollScopeRef.current = scrollScopeKey;
+    if (listboxRef.current) listboxRef.current.scrollTop = 0;
+  }, [listboxRef, scrollScopeKey]);
+
+  function handleOptionNavigationKey(
+    event: KeyboardEvent<HTMLElement>,
+    entries: readonly FlatVisibilityEntry[],
+    currentIdx: number,
+  ) {
+    if (entries.length === 0 || currentIdx < 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      focusListboxOption(currentIdx + 1);
+      focusEntry(entries, currentIdx + 1, 1);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      if (currentIdx === 0) searchRef.current?.focus();
-      else focusListboxOption(currentIdx - 1);
+      if (!focusEntry(entries, currentIdx - 1, -1)) searchRef.current?.focus();
     } else if (event.key === "Home") {
       event.preventDefault();
-      focusListboxOption(0);
+      focusEntry(entries, 0, 1);
     } else if (event.key === "End") {
       event.preventDefault();
-      focusListboxOption(options.length - 1);
+      focusEntry(entries, entries.length - 1, -1);
     }
   }
 
-  const isDisabled = props.isDisabled === true;
-  const trigger = (
-    <Button
-      variant="secondary"
-      size="sm"
-      aria-label={listAriaLabel}
-      isDisabled={isDisabled}
-      className={props.triggerClassName ?? "tabular-nums"}
-      {...(mobile
-        ? {
-            onPress: () => {
-              if (!isDisabled) setIsOpen(true);
-            },
-          }
-        : {})}
-    >
-      <span className="tabular-nums">{`${visibleCount} / ${totalCount}`}</span>
-    </Button>
-  );
-
-  const focusedGroup =
-    multiProvider && isSearching
-      ? matchingGroups.find(({ group }) => group.kind === effectiveSearchScope)?.group
-      : groups.find((group) => group.kind === activeKind);
-
-  const rawSurfaceId = focusedGroup ? (surfaceByKind[focusedGroup.kind] ?? "all") : "all";
-  const effectiveSurface =
-    focusedGroup && rawSurfaceId !== "all"
-      ? focusedGroup.surfaces.find((surface) => surface.id === rawSurfaceId)
-      : undefined;
-  const activeSurfaceId = effectiveSurface?.id ?? "all";
-  const providerQueryHit = Boolean(
-    focusedGroup && isSearching && focusedGroup.searchText.includes(query),
-  );
+  const showSurfaceBadges = activeSurfaceId === "all" && (focusedGroup?.surfaces.length ?? 0) > 1;
+  const activeEntries = showCrossProviderSearch
+    ? buildCrossProviderEntries(matchingGroups)
+    : focusedGroup
+      ? buildFocusedEntries(focusedScopeItems, isSearching, showSurfaceBadges, (label) => t(label))
+      : [];
 
   function renderFocusedPane(group: ProviderVisibilityGroup) {
-    const baseModels = effectiveSurface ? effectiveSurface.models : group.unifiedModels;
-    const baseItems = effectiveSurface ? effectiveSurface.items : group.unifiedItems;
-    const scopeModels =
-      isSearching && !providerQueryHit
-        ? baseModels.filter((model) => model.searchText.includes(query))
-        : baseModels;
-    const scopeItems: readonly VisibilityListItem[] = isSearching ? scopeModels : baseItems;
-
-    const scopeVisible = countVisibleModels(scopeModels, hiddenByKey);
-    const scopeTotal = scopeModels.length;
-    const scopeState = modelGroupCheckState(scopeModels, hiddenByKey);
-    const showSurfaceBadges = activeSurfaceId === "all" && group.surfaces.length > 1;
+    const scopeVisible = countVisibleModels(focusedScopeModels, hiddenByKey);
+    const scopeTotal = focusedScopeModels.length;
+    const scopeState = modelGroupCheckState(focusedScopeModels, hiddenByKey);
     const activeTabIndexId =
-      focusedOptionId && scopeItems.some((item) => item.id === focusedOptionId)
+      focusedOptionId &&
+      activeEntries.some((item) => item.id === focusedOptionId && isFocusableEntry(item))
         ? focusedOptionId
-        : scopeItems[0]?.id;
+        : activeEntries.find(isFocusableEntry)?.id;
 
     const surfaceTabIds = ["all", ...group.surfaces.map((surface) => surface.id)];
 
@@ -238,8 +366,6 @@ export function ProviderModelVisibilityPopover(props: {
       tabs?.[nextIdx]?.focus();
     }
 
-    let activeSubRows: ReadonlySet<VisibilityModelRow> | undefined;
-
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <button
@@ -248,7 +374,7 @@ export function ProviderModelVisibilityPopover(props: {
           aria-checked={scopeState === "all" ? "true" : scopeState === "none" ? "false" : "mixed"}
           aria-label={effectiveSurface ? `${group.label} · ${effectiveSurface.label}` : group.label}
           disabled={scopeTotal === 0}
-          onClick={() => toggleRows(scopeModels)}
+          onClick={() => toggleRows(focusedScopeModels)}
           className="group flex shrink-0 items-center gap-2 border-b border-border/40 bg-overlay px-3 py-2 text-left transition-colors hover:bg-[var(--row-hover)] disabled:opacity-50"
         >
           <VisibilityCheckIndicator state={scopeState} />
@@ -305,10 +431,26 @@ export function ProviderModelVisibilityPopover(props: {
           </div>
         ) : null}
 
-        {scopeItems.length === 0 ? (
+        {activeEntries.length === 0 ? (
           <div className="px-3 py-6 text-center text-sm text-muted">
             <Trans>No models found</Trans>
           </div>
+        ) : activeEntries.length > VIRTUALIZE_THRESHOLD ? (
+          <VirtualizedVisibilityListbox
+            entries={activeEntries}
+            listboxRef={listboxRef}
+            scrollToIndexRef={scrollToIndexRef}
+            listAriaLabel={listAriaLabel}
+            mobile={mobile}
+            hiddenByKey={hiddenByKey}
+            activeTabIndexId={activeTabIndexId}
+            fastModeLabel={fastModeLabel}
+            checkStateLabels={checkStateLabels}
+            onFocusOption={setFocusedOptionId}
+            onNavigateKey={(event, index) => handleOptionNavigationKey(event, activeEntries, index)}
+            onToggleRow={toggleRow}
+            onToggleRows={toggleRows}
+          />
         ) : (
           <div
             ref={listboxRef}
@@ -316,59 +458,25 @@ export function ProviderModelVisibilityPopover(props: {
             aria-label={listAriaLabel}
             aria-multiselectable="true"
             className={`poracode-menu no-scrollbar min-h-0 flex-1 overflow-y-auto py-1${
-              mobile ? " m-sheet-list pb-[calc(0.75rem+env(safe-area-inset-bottom))]" : ""
+              mobile ? " m-sheet-list" : ""
             }`}
           >
-            {scopeItems.map((item) => {
-              if (item.type === "header-sub") {
-                activeSubRows = new Set(item.modelRows);
-                const subState = modelGroupCheckState(item.modelRows, hiddenByKey);
-                const subVisible = countVisibleModels(item.modelRows, hiddenByKey);
-                return (
-                  <div
-                    key={item.id}
-                    data-option-id={item.id}
-                    role="option"
-                    tabIndex={item.id === activeTabIndexId ? 0 : -1}
-                    aria-selected={subState === "all"}
-                    onFocus={() => setFocusedOptionId(item.id)}
-                    onClick={() => toggleRows(item.modelRows)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        toggleRows(item.modelRows);
-                        return;
-                      }
-                      handleOptionNavigationKey(event);
-                    }}
-                    className="poracode-menu-item group mx-1.5 mt-1 flex !min-h-6 cursor-default items-center gap-2 rounded-2xl px-2 font-medium uppercase tracking-wider text-muted/80 first:mt-0"
-                  >
-                    <VisibilityCheckIndicator state={subState} size="sm" />
-                    <span className="min-w-0 flex-1 truncate text-[10px]">{item.label}</span>
-                    <span className="shrink-0 tabular-nums text-[10px] font-normal text-muted/60">
-                      {subVisible}/{item.modelRows.length}
-                    </span>
-                    <CheckStateHint state={subState} />
-                  </div>
-                );
-              }
-              const isUnderSub = Boolean(!isSearching && activeSubRows?.has(item));
-              if (!isUnderSub) activeSubRows = undefined;
-              return (
-                <ModelOptionRow
-                  key={item.id}
-                  row={item}
-                  state={modelRowCheckState(item, hiddenByKey)}
-                  tabIndex={item.id === activeTabIndexId ? 0 : -1}
-                  indent={isUnderSub}
-                  showSubLabel={isSearching}
-                  showSurfaceBadges={showSurfaceBadges}
-                  onFocus={() => setFocusedOptionId(item.id)}
-                  onNavigateKey={handleOptionNavigationKey}
-                  onToggle={() => toggleRow(item)}
-                />
-              );
-            })}
+            {activeEntries.map((entry, index) => (
+              <VisibilityOptionEntry
+                key={entry.id}
+                entry={entry}
+                index={index}
+                hiddenByKey={hiddenByKey}
+                activeTabIndexId={activeTabIndexId}
+                fastModeLabel={fastModeLabel}
+                checkStateLabels={checkStateLabels}
+                mobile={mobile}
+                onFocusOption={setFocusedOptionId}
+                onNavigateKey={(event, idx) => handleOptionNavigationKey(event, activeEntries, idx)}
+                onToggleRow={toggleRow}
+                onToggleRows={toggleRows}
+              />
+            ))}
           </div>
         )}
       </div>
@@ -384,14 +492,48 @@ export function ProviderModelVisibilityPopover(props: {
       );
     }
 
-    const crossOptionIds = matchingGroups.flatMap(({ group, matches }) => [
-      `search-provider:${group.kind}`,
-      ...matches.map((row) => row.id),
-    ]);
     const activeTabIndexId =
-      focusedOptionId && crossOptionIds.includes(focusedOptionId)
+      focusedOptionId &&
+      activeEntries.some((entry) => entry.id === focusedOptionId && isFocusableEntry(entry))
         ? focusedOptionId
-        : crossOptionIds[0];
+        : activeEntries.find(isFocusableEntry)?.id;
+
+    if (activeEntries.length > VIRTUALIZE_THRESHOLD) {
+      return (
+        <VirtualizedVisibilityListbox
+          entries={activeEntries}
+          listboxRef={listboxRef}
+          scrollToIndexRef={scrollToIndexRef}
+          listAriaLabel={listAriaLabel}
+          mobile={mobile}
+          hiddenByKey={hiddenByKey}
+          activeTabIndexId={activeTabIndexId}
+          fastModeLabel={fastModeLabel}
+          checkStateLabels={checkStateLabels}
+          onFocusOption={setFocusedOptionId}
+          onNavigateKey={(event, index) => handleOptionNavigationKey(event, activeEntries, index)}
+          onToggleRow={toggleRow}
+          onToggleRows={toggleRows}
+        />
+      );
+    }
+
+    const groupedEntrySections: {
+      group: ProviderVisibilityGroup;
+      headerIndex: number;
+      rowIndices: number[];
+    }[] = [];
+    let runningIndex = 0;
+    for (const { group, matches } of matchingGroups) {
+      const headerIndex = runningIndex;
+      runningIndex += 1;
+      const rowIndices: number[] = [];
+      for (let i = 0; i < matches.length; i += 1) {
+        rowIndices.push(runningIndex);
+        runningIndex += 1;
+      }
+      groupedEntrySections.push({ group, headerIndex, rowIndices });
+    }
 
     return (
       <div
@@ -400,61 +542,47 @@ export function ProviderModelVisibilityPopover(props: {
         aria-label={listAriaLabel}
         aria-multiselectable="true"
         className={`poracode-menu no-scrollbar min-h-0 flex-1 overflow-y-auto py-1${
-          mobile ? " m-sheet-list pb-[calc(0.75rem+env(safe-area-inset-bottom))]" : ""
+          mobile ? " m-sheet-list" : ""
         }`}
       >
-        {matchingGroups.map(({ group, matches }) => {
-          const groupState = modelGroupCheckState(matches, hiddenByKey);
-          const groupVisible = countVisibleModels(matches, hiddenByKey);
-          const showSurfaceBadges = group.surfaces.length > 1;
-          const groupOptionId = `search-provider:${group.kind}`;
+        {groupedEntrySections.map(({ group, headerIndex, rowIndices }) => {
+          const headerEntry = activeEntries[headerIndex]!;
           return (
             <div key={group.kind} role="group" aria-label={group.label} className="mb-1 last:mb-0">
-              <div
-                data-option-id={groupOptionId}
-                role="option"
-                tabIndex={groupOptionId === activeTabIndexId ? 0 : -1}
-                aria-selected={groupState === "all"}
-                onFocus={() => setFocusedOptionId(groupOptionId)}
-                onClick={() => toggleRows(matches)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    toggleRows(matches);
-                    return;
-                  }
-                  handleOptionNavigationKey(event);
-                }}
-                className="poracode-menu-item group mx-1.5 mb-0.5 mt-1.5 flex h-7 cursor-default items-center gap-2 border-b border-border/50 bg-overlay px-2 text-xs font-semibold text-foreground first:mt-0"
-              >
-                <VisibilityCheckIndicator state={groupState} />
-                <ProviderIcon
-                  kind={group.kind}
-                  {...(group.icon ? { icon: group.icon } : {})}
-                  fallbackLabel={group.label}
-                  tone="active"
-                  className="size-3.5 shrink-0"
-                />
-                <span className="min-w-0 flex-1 truncate">{group.label}</span>
-                <span className="shrink-0 tabular-nums text-[10px] font-normal text-muted">
-                  {groupVisible}/{matches.length}
-                </span>
-                <CheckStateHint state={groupState} />
-              </div>
-              {matches.map((row) => (
-                <ModelOptionRow
-                  key={row.id}
-                  row={row}
-                  state={modelRowCheckState(row, hiddenByKey)}
-                  tabIndex={row.id === activeTabIndexId ? 0 : -1}
-                  indent={false}
-                  showSubLabel
-                  showSurfaceBadges={showSurfaceBadges}
-                  onFocus={() => setFocusedOptionId(row.id)}
-                  onNavigateKey={handleOptionNavigationKey}
-                  onToggle={() => toggleRow(row)}
-                />
-              ))}
+              <VisibilityOptionEntry
+                entry={headerEntry}
+                index={headerIndex}
+                hiddenByKey={hiddenByKey}
+                activeTabIndexId={activeTabIndexId}
+                fastModeLabel={fastModeLabel}
+                checkStateLabels={checkStateLabels}
+                mobile={mobile}
+                onFocusOption={setFocusedOptionId}
+                onNavigateKey={(event, idx) => handleOptionNavigationKey(event, activeEntries, idx)}
+                onToggleRow={toggleRow}
+                onToggleRows={toggleRows}
+              />
+              {rowIndices.map((entryIndex) => {
+                const entry = activeEntries[entryIndex]!;
+                return (
+                  <VisibilityOptionEntry
+                    key={entry.id}
+                    entry={entry}
+                    index={entryIndex}
+                    hiddenByKey={hiddenByKey}
+                    activeTabIndexId={activeTabIndexId}
+                    fastModeLabel={fastModeLabel}
+                    checkStateLabels={checkStateLabels}
+                    mobile={mobile}
+                    onFocusOption={setFocusedOptionId}
+                    onNavigateKey={(event, idx) =>
+                      handleOptionNavigationKey(event, activeEntries, idx)
+                    }
+                    onToggleRow={toggleRow}
+                    onToggleRows={toggleRows}
+                  />
+                );
+              })}
             </div>
           );
         })}
@@ -604,14 +732,8 @@ export function ProviderModelVisibilityPopover(props: {
     );
   }
 
-  const content = (
-    <div
-      className={
-        multiProvider
-          ? "flex min-h-0 flex-1 flex-col overflow-hidden"
-          : "flex max-h-[28rem] min-h-0 flex-1 flex-col overflow-hidden"
-      }
-    >
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
         <Search className="size-3.5 shrink-0 text-muted" />
         <input
@@ -630,7 +752,7 @@ export function ProviderModelVisibilityPopover(props: {
             if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === "ArrowDown") {
               event.preventDefault();
-              focusListboxOption(0);
+              focusEntry(activeEntries, 0);
               return;
             }
             if (event.key === "Escape") {
@@ -639,7 +761,7 @@ export function ProviderModelVisibilityPopover(props: {
                 setSearch("");
                 setSearchScopeKind(null);
               } else {
-                setIsOpen(false);
+                onClose();
               }
             }
           }}
@@ -661,24 +783,27 @@ export function ProviderModelVisibilityPopover(props: {
       </div>
 
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/40 px-3 py-1.5 text-[10px] uppercase tracking-wider text-muted/80">
-        <span className="tabular-nums">
+        <span className="min-w-0 truncate tabular-nums">
+          {scopeLabel ? `${scopeLabel} · ` : null}
           <Trans>
             {visibleCount} of {totalCount} visible
           </Trans>
         </span>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
-            className="text-foreground/70 transition-colors hover:text-foreground"
-            onClick={() => setAllHidden(false)}
+            disabled={totalCount === 0}
+            className="text-foreground/70 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+            onClick={() => setScopeHidden(false)}
           >
             <Trans>Show all</Trans>
           </button>
           <span className="text-muted/40">·</span>
           <button
             type="button"
-            className="text-foreground/70 transition-colors hover:text-foreground"
-            onClick={() => setAllHidden(true)}
+            disabled={totalCount === 0}
+            className="text-foreground/70 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+            onClick={() => setScopeHidden(true)}
           >
             <Trans>Hide all</Trans>
           </button>
@@ -692,7 +817,7 @@ export function ProviderModelVisibilityPopover(props: {
             ? renderCrossProviderSearchPane()
             : focusedGroup
               ? renderFocusedPane(focusedGroup)
-              : null}
+              : renderCrossProviderSearchPane()}
         </div>
       ) : (
         <div className="flex min-h-0 flex-1">
@@ -706,11 +831,53 @@ export function ProviderModelVisibilityPopover(props: {
       )}
     </div>
   );
+}
+
+export function ProviderModelVisibilityPopover(props: {
+  groups: readonly ProviderVisibilityGroup[];
+  hiddenIdsByKey: Readonly<Record<string, readonly string[] | undefined>>;
+  onHiddenIdsChange: (updates: ReadonlyMap<string, string[]>) => void;
+  listAriaLabel: string;
+  triggerClassName?: string;
+  isDisabled?: boolean;
+}) {
+  const { groups, hiddenIdsByKey, onHiddenIdsChange, listAriaLabel } = props;
+  const { mobile } = useResponsiveMenu();
+  const [isOpen, setIsOpen] = useState(false);
+
+  const hiddenByKey = buildHiddenMap(hiddenIdsByKey);
+  const allTotalCount = groups.reduce((sum, group) => sum + group.unifiedModels.length, 0);
+  const allVisibleCount = groups.reduce(
+    (sum, group) => sum + countVisibleModels(group.unifiedModels, hiddenByKey),
+    0,
+  );
+  const multiProvider = groups.length > 1;
+  const isDisabled = props.isDisabled === true;
+  const open = isOpen && !isDisabled;
+
+  const trigger = (
+    <Button
+      variant="secondary"
+      size="sm"
+      aria-label={listAriaLabel}
+      isDisabled={isDisabled}
+      className={props.triggerClassName ?? "tabular-nums"}
+      {...(mobile
+        ? {
+            onPress: () => {
+              if (!isDisabled) setIsOpen(true);
+            },
+          }
+        : {})}
+    >
+      <span className="tabular-nums">{`${allVisibleCount} / ${allTotalCount}`}</span>
+    </Button>
+  );
 
   return (
     <ResponsiveMenuSurface
-      isOpen={isOpen && !isDisabled}
-      onOpenChange={(open) => setIsOpen(open && !isDisabled)}
+      isOpen={open}
+      onOpenChange={(nextOpen) => setIsOpen(nextOpen && !isDisabled)}
       label={listAriaLabel}
       trigger={trigger}
       placement="bottom end"
@@ -722,10 +889,19 @@ export function ProviderModelVisibilityPopover(props: {
       dialogClassName={
         multiProvider
           ? "flex h-[28rem] max-h-[inherit] flex-col overflow-hidden !p-0"
-          : "flex max-h-[inherit] flex-col overflow-hidden !p-0"
+          : "flex max-h-[min(28rem,inherit)] flex-col overflow-hidden !p-0"
       }
     >
-      {content}
+      {open ? (
+        <ProviderModelVisibilityPanel
+          groups={groups}
+          hiddenByKey={hiddenByKey}
+          onHiddenIdsChange={onHiddenIdsChange}
+          listAriaLabel={listAriaLabel}
+          mobile={mobile}
+          onClose={() => setIsOpen(false)}
+        />
+      ) : null}
     </ResponsiveMenuSurface>
   );
 }

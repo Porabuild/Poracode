@@ -386,7 +386,7 @@ fn desktop_ipc_starts_with_zero_node_processes_and_serves_native_rpcs() {
                     wsl_helpers_dir: root.join("wsl").to_string_lossy().into_owned(),
                     bundled_skills_dir: None,
                     bundled_plugins_dir: None,
-                    secret_storage_key: "test-key".into(),
+                    secret_storage_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=".into(),
                     prefer_ui_responsiveness: Some(true),
                 },
                 desktop: Some(DesktopInitConfig {
@@ -787,6 +787,7 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
         scrollback,
         sessions,
     ));
+    let seeded = Arc::clone(&db);
     let mcp = AppControlsMcpServer::new(
         "mcp-tok".to_owned(),
         "2.0.0".to_owned(),
@@ -796,8 +797,27 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
         None,
     )
     .with_native_supervisor(Arc::clone(&native));
+    // The tools name a catalog project and the calling thread, never a path.
+    seeded
+        .execute_op(
+            "upsert_project",
+            &json!({"project": {"id": "p", "name": "Project", "location": location,
+                "createdAt": "2026-01-01T00:00:00.000Z"}, "sortOrder": 0}),
+        )
+        .expect("seed project");
+    let thread = json!({"id": "t", "projectId": "p", "title": "t", "agentKind": "sample",
+        "config": {"model": "m"}, "status": "idle", "attention": "none",
+        "canResumeWithConfig": false, "archived": false, "done": false, "starred": false,
+        "presentationMode": "gui", "createdAt": "2026-01-01T00:00:00.000Z",
+        "updatedAt": "2026-01-01T00:00:00.000Z"});
+    seeded
+        .upsert_thread(&thread, 0, &EventBus::new())
+        .expect("seed thread");
 
-    let mcp_headers = [("authorization".to_owned(), "Bearer mcp-tok".to_owned())];
+    let mcp_headers = [
+        ("authorization".to_owned(), "Bearer mcp-tok".to_owned()),
+        ("host".to_owned(), "127.0.0.1".to_owned()),
+    ];
     let init_body = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -822,7 +842,7 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
         "method": "tools/call",
         "params": {
             "name": "git_status",
-            "arguments": { "projectLocation": location },
+            "arguments": { "projectId": "p" },
         }
     })
     .to_string();
@@ -849,7 +869,13 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
         }
     })
     .to_string();
-    let term_call = mcp.handle_http_request("POST", "/mcp", "", &mcp_headers, term_body.as_bytes());
+    let term_call = mcp.handle_http_request(
+        "POST",
+        "/mcp",
+        "thread=t",
+        &mcp_headers,
+        term_body.as_bytes(),
+    );
     assert_eq!(
         term_call.status,
         200,

@@ -121,6 +121,7 @@ interface SharedSettingsState extends SharedSettings {
   setAgentSecretSetting: (agentKind: string, key: string, value: string) => Promise<boolean>;
   setModelHidden: (agentKind: string, modelId: string, hidden: boolean) => void;
   setHiddenModels: (agentKind: string, hiddenIds: string[]) => void;
+  setHiddenModelsBatch: (updates: ReadonlyMap<string, readonly string[]>) => void;
   setAgentDisabled: (agentKind: string, disabled: boolean) => void;
   setCrossagentProviderPaused: (agentKind: string, paused: boolean) => void;
   setCrossagentHiddenModels: (agentKind: string, hiddenIds: string[]) => void;
@@ -481,7 +482,23 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
   },
   setHiddenModels: (agentKind, hiddenIds) => {
     const current = get().hiddenModels;
-    set({ hiddenModels: { ...current, [agentKind]: hiddenIds } });
+    const prev = current[agentKind];
+    if (prev !== undefined && stringArrayEqual(prev, hiddenIds)) return;
+    set({ hiddenModels: { ...current, [agentKind]: [...hiddenIds] } });
+    persistSettings(selectSharedSettings(get()));
+  },
+  setHiddenModelsBatch: (updates) => {
+    if (updates.size === 0) return;
+    const current = get().hiddenModels;
+    let next: Record<string, string[]> | undefined;
+    for (const [key, hiddenIds] of updates) {
+      const prev = current[key];
+      if (prev !== undefined && stringArrayEqual(prev, hiddenIds)) continue;
+      if (!next) next = { ...current };
+      next[key] = [...hiddenIds];
+    }
+    if (!next) return;
+    set({ hiddenModels: next });
     persistSettings(selectSharedSettings(get()));
   },
   setAgentDisabled: (agentKind, disabled) => {
@@ -1228,15 +1245,57 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
   },
 }));
 
+function stringArrayEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function jsonValueEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!jsonValueEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bRecord, key)) return false;
+    if (!jsonValueEqual(aRecord[key], bRecord[key])) return false;
+  }
+  return true;
+}
+
 bindSharedSettingsBridge({
   getSettings: () => useSharedSettings.getState(),
   isHydrated: () => useSharedSettings.getState().sharedSettingsHydrated,
   mergeState: (partial, hydrated) => {
-    useSharedSettings.setState((state) => ({
-      ...state,
-      ...partial,
-      sharedSettingsHydrated: hydrated,
-    }));
+    useSharedSettings.setState((state) => {
+      let next: SharedSettingsState | undefined;
+      for (const [key, value] of Object.entries(partial) as Array<
+        [keyof SharedSettings, SharedSettings[keyof SharedSettings]]
+      >) {
+        if (jsonValueEqual(state[key], value)) continue;
+        if (!next) next = { ...state };
+        (next as unknown as Record<string, unknown>)[key] = value;
+      }
+      if (state.sharedSettingsHydrated !== hydrated) {
+        if (!next) next = { ...state };
+        next.sharedSettingsHydrated = hydrated;
+      }
+      return next ?? state;
+    });
   },
   subscribeHydrated: (listener) =>
     useSharedSettings.subscribe((state) => {

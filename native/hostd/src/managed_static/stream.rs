@@ -15,7 +15,9 @@ type Body = Box<dyn Read + Send>;
 const CHUNK: usize = 64 * 1024;
 pub(crate) type HttpBody = UnsyncBoxBody<Bytes, io::Error>;
 
-fn prepare(request: Value) -> io::Result<(Value, Body)> {
+/// Select the representation of one allowlisted asset: head rewrite, cache
+/// policy, gzip or byte range. A null head means nothing servable is there.
+pub(crate) fn prepare(request: Value) -> io::Result<(Value, Body)> {
     let root = request["webRoot"]
         .as_str()
         .filter(|r| !r.is_empty())

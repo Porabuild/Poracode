@@ -249,6 +249,9 @@ export const THREAD_START_REMOTE_REQUEST_TIMEOUT_MS = 10 * 60_000;
 /** Worktree requests can wait behind another repository mutation before checkout. */
 export const WORKTREE_ADD_REMOTE_REQUEST_TIMEOUT_MS = 11 * 60_000;
 
+/** A first connection downloads and installs the server on the SSH machine. */
+export const ENVIRONMENT_CONNECT_REMOTE_REQUEST_TIMEOUT_MS = 10 * 60_000;
+
 export function defaultClientMetadata(): RemoteClientMetadata {
   const userAgent = globalThis.navigator?.userAgent;
   const isMobile = userAgent ? /\bMobile\b/i.test(userAgent) : false;

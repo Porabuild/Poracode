@@ -366,6 +366,7 @@ export function createSnapshotProjectionActions(deps: SnapshotProjectionActionDe
     forgetBoundedHistoryThreadByViewId(viewThreadId),
   );
 
+  const statusReads = new WeakMap<RemoteDesktopClient, number>();
   const patchBoundedAgentStatuses = async (
     connectionKey: string,
     statusesPromise: Promise<RemoteServerRuntime["agentStatuses"]>,
@@ -518,10 +519,40 @@ export function createSnapshotProjectionActions(deps: SnapshotProjectionActionDe
 
     refreshServer: async (
       desktopId: string,
-      options: { readonly includeAgentStatuses?: boolean } = {},
+      options: {
+        readonly includeAgentStatuses?: boolean;
+        readonly agentStatusesOnly?: boolean;
+      } = {},
     ): Promise<void> => {
       const server = get().servers.find((entry) => remoteConnectionKey(entry) === desktopId);
       if (!server) return;
+      const readStatuses = (client: RemoteDesktopClient, isCurrent: () => boolean) => {
+        const seq = (statusReads.get(client) ?? 0) + 1;
+        statusReads.set(client, seq);
+        const current = () => isCurrent() && statusReads.get(client) === seq;
+        const promise = client
+          .agentStatuses({ omitSlashCommands: true })
+          .then((statuses) =>
+            current()
+              ? refreshSlashCommandCatalogs(server.endpoint, statuses, (kind) =>
+                  client.agentSlashCommands(kind).then((result) => result.commands),
+                )
+              : statuses,
+          );
+        return { promise, current };
+      };
+      if (options.agentStatusesOnly) {
+        const generation = currentRemoteServerGeneration(desktopId);
+        const client = clientForServer(server);
+        const read = readStatuses(
+          client,
+          () =>
+            currentRemoteServerGeneration(desktopId) === generation &&
+            findServer(desktopId)?.endpoint === server.endpoint,
+        );
+        await patchBoundedAgentStatuses(desktopId, read.promise, read.current);
+        return;
+      }
       // A debounced refresh may already be pending; this immediate refresh
       // supersedes it so we don't fire a second GET moments later.
       clearRemoteServerRefreshTimer(desktopId);
@@ -562,18 +593,8 @@ export function createSnapshotProjectionActions(deps: SnapshotProjectionActionDe
         // the previous session must not be resumed across the gap.
         if (cached()?.status !== "online") beginBoundedCatalogAttempt(desktopId);
         const includeAgentStatuses = options.includeAgentStatuses !== false;
-        const agentStatusesPromise: Promise<RemoteServerRuntime["agentStatuses"]> =
-          includeAgentStatuses
-            ? client
-                .agentStatuses({ omitSlashCommands: true })
-                .then((statuses) =>
-                  isLatest()
-                    ? refreshSlashCommandCatalogs(server.endpoint, statuses, (kind) =>
-                        client.agentSlashCommands(kind).then((result) => result.commands),
-                      )
-                    : statuses,
-                )
-            : Promise.resolve(cached()?.agentStatuses);
+        const statusRead = includeAgentStatuses ? readStatuses(client, isLatest) : undefined;
+        const agentStatusesPromise = statusRead?.promise ?? Promise.resolve(undefined);
         // The request starts eagerly so it overlaps the shell probe, but the
         // probe may throw or be superseded before anything awaits this
         // promise. Mark its rejection observed at creation: the awaited
@@ -600,7 +621,8 @@ export function createSnapshotProjectionActions(deps: SnapshotProjectionActionDe
             }
             recordHostWorkspaces(desktopId, bounded.page.workspaces);
             installBoundedShellPage(desktopId, bounded.page, removalMark);
-            await patchBoundedAgentStatuses(desktopId, agentStatusesPromise, isLatest);
+            if (statusRead)
+              await patchBoundedAgentStatuses(desktopId, statusRead.promise, statusRead.current);
             if (!isLatest()) return;
             syncDesktopBrowserBridgeClient(get());
             return;
@@ -610,9 +632,8 @@ export function createSnapshotProjectionActions(deps: SnapshotProjectionActionDe
         const snapshotPromise = client.snapshot({
           threadListPageLimit: REMOTE_SHELL_THREAD_PAGE_LIMIT,
         });
-        const [snapshot, agentStatuses] = includeAgentStatuses
-          ? await Promise.all([snapshotPromise, agentStatusesPromise])
-          : [await snapshotPromise, cached()?.agentStatuses];
+        const [snapshot, result] = await Promise.all([snapshotPromise, agentStatusesPromise]);
+        const agentStatuses = statusRead?.current() ? result : cached()?.agentStatuses;
         // Drop a stale (superseded) result so out-of-order resolutions don't
         // regress the UI or the seq cursor.
         if (!isLatest() || crossedEpochChange()) return;

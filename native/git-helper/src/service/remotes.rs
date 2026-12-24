@@ -4,12 +4,7 @@ use git2::{Config, Error, ErrorCode, Repository};
 
 pub(super) fn output(repo: &Repository, config: &Config) -> Result<String, Error> {
     let remotes = repo.remotes()?;
-    let mut names = Vec::new();
-    for name in remotes.iter() {
-        if let Some(name) = name? {
-            names.push(name);
-        }
-    }
+    let mut names = remotes.iter().collect::<Result<Vec<_>, _>>()?;
     names.sort_unstable();
     let mut output = String::new();
     for name in names {

@@ -13,7 +13,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DTransferU2DCommandU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DCommandResponse_7f35bace73> = .init(id: "route.thread-transfer-command.response", schema: RemoteSchemas.schema_7f35bace73965f73)
+  static let routeU2EThreadU2DTransferU2DCommandU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DCommandResponse_404288757c> = .init(id: "route.thread-transfer-command.response", schema: RemoteSchemas.schema_404288757ce05560)
 }
 
 public extension RemoteRootCodecs {

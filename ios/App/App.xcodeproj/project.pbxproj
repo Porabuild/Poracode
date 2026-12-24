@@ -143,6 +143,8 @@
 		PU2000000000000000000008 /* PullRequestReviewActionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = PU1000000000000000000008 /* PullRequestReviewActionSheet.swift */; };
 		PU2000000000000000000009 /* PullRequestDiffView.swift in Sources */ = {isa = PBXBuildFile; fileRef = PU1000000000000000000009 /* PullRequestDiffView.swift */; };
 		PU2000000000000000000010 /* PullRequestReviewSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = PU1000000000000000000010 /* PullRequestReviewSections.swift */; };
+		PU2000000000000000000014 /* PullRequestStackSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = PU1000000000000000000014 /* PullRequestStackSection.swift */; };
+		PU2000000000000000000015 /* PullRequestReviewPageActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = PU1000000000000000000015 /* PullRequestReviewPageActions.swift */; };
 		PU2000000000000000000011 /* PullRequestReviewMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = PU1000000000000000000011 /* PullRequestReviewMetadata.swift */; };
 		PU2000000000000000000012 /* PullRequestReviewMetadataViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = PU1000000000000000000012 /* PullRequestReviewMetadataViews.swift */; };
 		PU2000000000000000000013 /* PullRequestMetadataSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = PU1000000000000000000013 /* PullRequestMetadataSheets.swift */; };
@@ -1022,6 +1024,7 @@
 		5C400000000000000000001A /* RichChatRightPanelTabStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000001A /* RichChatRightPanelTabStrip.swift */; };
 		5C400000000000000000001B /* RichChatStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000001B /* RichChatStatusView.swift */; };
 		5C400000000000000000001C /* RichChatThreadInfoCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000001C /* RichChatThreadInfoCard.swift */; };
+		5C400000000000000000002B /* RichChatChangesCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000002B /* RichChatChangesCard.swift */; };
 		5C400000000000000000001D /* RichChatThreadView+Helpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000001D /* RichChatThreadView+Helpers.swift */; };
 		5C400000000000000000001E /* RichChatBackgroundTaskDetailsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000001E /* RichChatBackgroundTaskDetailsView.swift */; };
 		5C400000000000000000001F /* RichChatComposerControlsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C300000000000000000001F /* RichChatComposerControlsSheet.swift */; };
@@ -1214,6 +1217,8 @@
 		PU1000000000000000000008 /* PullRequestReviewActionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PullRequestReviewActionSheet.swift; sourceTree = "<group>"; };
 		PU1000000000000000000009 /* PullRequestDiffView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PullRequestDiffView.swift; sourceTree = "<group>"; };
 		PU1000000000000000000010 /* PullRequestReviewSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PullRequestReviewSections.swift; sourceTree = "<group>"; };
+		PU1000000000000000000014 /* PullRequestStackSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PullRequestStackSection.swift; sourceTree = "<group>"; };
+		PU1000000000000000000015 /* PullRequestReviewPageActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PullRequestReviewPageActions.swift; sourceTree = "<group>"; };
 		PU1000000000000000000011 /* PullRequestReviewMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PullRequestReviewMetadata.swift; sourceTree = "<group>"; };
 		PU1000000000000000000012 /* PullRequestReviewMetadataViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PullRequestReviewMetadataViews.swift; sourceTree = "<group>"; };
 		PU1000000000000000000013 /* PullRequestMetadataSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PullRequestMetadataSheets.swift; sourceTree = "<group>"; };
@@ -2094,6 +2099,7 @@
 		5C300000000000000000001A /* RichChatRightPanelTabStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatRightPanelTabStrip.swift; sourceTree = "<group>"; };
 		5C300000000000000000001B /* RichChatStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatStatusView.swift; sourceTree = "<group>"; };
 		5C300000000000000000001C /* RichChatThreadInfoCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatThreadInfoCard.swift; sourceTree = "<group>"; };
+		5C300000000000000000002B /* RichChatChangesCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatChangesCard.swift; sourceTree = "<group>"; };
 		5C300000000000000000001D /* RichChatThreadView+Helpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RichChatThreadView+Helpers.swift"; sourceTree = "<group>"; };
 		5C300000000000000000001E /* RichChatBackgroundTaskDetailsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatBackgroundTaskDetailsView.swift; sourceTree = "<group>"; };
 		5C300000000000000000001F /* RichChatComposerControlsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatComposerControlsSheet.swift; sourceTree = "<group>"; };
@@ -3719,6 +3725,8 @@
 				PU1000000000000000000008 /* PullRequestReviewActionSheet.swift */,
 				PU1000000000000000000009 /* PullRequestDiffView.swift */,
 				PU1000000000000000000010 /* PullRequestReviewSections.swift */,
+				PU1000000000000000000014 /* PullRequestStackSection.swift */,
+				PU1000000000000000000015 /* PullRequestReviewPageActions.swift */,
 				PU1000000000000000000011 /* PullRequestReviewMetadata.swift */,
 				PU1000000000000000000012 /* PullRequestReviewMetadataViews.swift */,
 				PU1000000000000000000013 /* PullRequestMetadataSheets.swift */,
@@ -3916,6 +3924,7 @@
 				5C300000000000000000001A /* RichChatRightPanelTabStrip.swift */,
 				5C300000000000000000001B /* RichChatStatusView.swift */,
 				5C300000000000000000001C /* RichChatThreadInfoCard.swift */,
+				5C300000000000000000002B /* RichChatChangesCard.swift */,
 			);
 			path = Components;
 			sourceTree = "<group>";
@@ -4651,6 +4660,8 @@
 				PU2000000000000000000008 /* PullRequestReviewActionSheet.swift in Sources */,
 				PU2000000000000000000009 /* PullRequestDiffView.swift in Sources */,
 				PU2000000000000000000010 /* PullRequestReviewSections.swift in Sources */,
+				PU2000000000000000000014 /* PullRequestStackSection.swift in Sources */,
+				PU2000000000000000000015 /* PullRequestReviewPageActions.swift in Sources */,
 				PU2000000000000000000011 /* PullRequestReviewMetadata.swift in Sources */,
 				PU2000000000000000000012 /* PullRequestReviewMetadataViews.swift in Sources */,
 				PU2000000000000000000013 /* PullRequestMetadataSheets.swift in Sources */,
@@ -4943,6 +4954,7 @@
 				5C400000000000000000001A /* RichChatRightPanelTabStrip.swift in Sources */,
 				5C400000000000000000001B /* RichChatStatusView.swift in Sources */,
 				5C400000000000000000001C /* RichChatThreadInfoCard.swift in Sources */,
+				5C400000000000000000002B /* RichChatChangesCard.swift in Sources */,
 				5C400000000000000000001D /* RichChatThreadView+Helpers.swift in Sources */,
 				5C400000000000000000001E /* RichChatBackgroundTaskDetailsView.swift in Sources */,
 				5C400000000000000000001F /* RichChatComposerControlsSheet.swift in Sources */,

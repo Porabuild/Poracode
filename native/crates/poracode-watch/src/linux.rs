@@ -5,12 +5,11 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io::ErrorKind as IoErrorKind;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 
-use notify::event::{EventKind, ModifyKind, RemoveKind};
+use notify::event::{EventKind, ModifyKind, RemoveKind, RenameMode};
 use notify::{ErrorKind, Event, PathOp, RecursiveMode, WatchPathConfig, Watcher};
 
 use crate::{Roots, TreeWatcher};
@@ -55,24 +54,24 @@ impl TreeWatcher {
         roots: impl IntoIterator<Item = &'a Path>,
     ) -> notify::Result<()> {
         let roots = Roots::new(roots);
-        let changed: Vec<PathBuf> = {
+        let (changed, added) = {
             let mut current = self.noise.0.write().unwrap_or_else(PoisonError::into_inner);
-            let changed = current
+            let changed: BTreeSet<PathBuf> = current
                 .kinds
                 .keys()
                 .chain(roots.kinds.keys())
                 .filter(|root| current.kinds.get(*root) != roots.kinds.get(*root))
                 .cloned()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
                 .collect();
+            let mut added = changed.clone();
+            added.retain(|root| roots.kinds.contains_key(root));
             *current = roots;
-            changed
+            (changed, added)
         };
         for root in &changed {
             self.release_unwanted(root);
         }
-        for root in changed {
+        for root in added {
             // Start at the highest folder on the way that is not watched yet.
             let mut start = root.clone();
             for parent in root.ancestors().skip(1) {
@@ -110,6 +109,8 @@ impl TreeWatcher {
     pub fn follow(&mut self, event: &Event) -> notify::Result<()> {
         let removed = match event.kind {
             EventKind::Create(_) => false,
+            // The two halves of this rename were reported before it.
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => return Ok(()),
             EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => true,
             _ => return Ok(()),
         };
@@ -145,10 +146,11 @@ impl TreeWatcher {
             // Watch a level before listing it: a folder created meanwhile is
             // then either in the listing or in an event.
             self.register(&level)?;
-            level = level
-                .iter()
-                .flat_map(|folder| child_folders(folder))
-                .collect();
+            let mut children = Vec::new();
+            for folder in &level {
+                add_child_folders(folder, &mut children)?;
+            }
+            level = children;
         }
         Ok(())
     }
@@ -165,14 +167,18 @@ impl TreeWatcher {
             let Err(error) = self.watcher.update_paths(ops) else {
                 break;
             };
-            let Some(origin) = error.origin else {
-                return Err(error.source);
-            };
-            self.folders.watched.remove(origin.as_path());
-            if !is_unreachable(&error.source) {
-                return Err(error.source);
+            if let Some(folder) = &error.origin
+                && !matches!(error.source.kind, ErrorKind::MaxFilesWatch)
+            {
+                // It vanished or cannot be watched. The others still can.
+                self.folders.watched.remove(folder.as_path());
+                ops = error.remaining;
+                continue;
             }
-            ops = error.remaining;
+            for op in error.origin.iter().chain(&error.remaining) {
+                self.folders.watched.remove(op.as_path());
+            }
+            return Err(error.source);
         }
         Ok(())
     }
@@ -196,26 +202,16 @@ impl TreeWatcher {
         for folder in &folders {
             self.folders.watched.remove(folder);
         }
-        let mut ops: Vec<PathOp> = folders.into_iter().map(PathOp::Unwatch).collect();
-        // The kernel drops the watch of a deleted folder by itself, so notify
-        // may no longer know the path.
-        while !ops.is_empty()
+        let ops: Vec<PathOp> = folders.into_iter().map(PathOp::Unwatch).collect();
+        // notify already forgot the folders that were deleted or moved away.
+        // Each failed batch copies its rest, so go on one by one.
+        if !ops.is_empty()
             && let Err(error) = self.watcher.update_paths(ops)
         {
-            ops = error.remaining;
+            for op in error.remaining {
+                let _ = self.watcher.unwatch(op.as_path());
+            }
         }
-    }
-}
-
-/// A folder that vanished during the walk, or that this user cannot read.
-fn is_unreachable(error: &notify::Error) -> bool {
-    match &error.kind {
-        ErrorKind::PathNotFound => true,
-        ErrorKind::Io(error) => matches!(
-            error.kind(),
-            IoErrorKind::NotFound | IoErrorKind::PermissionDenied
-        ),
-        _ => false,
     }
 }
 
@@ -223,13 +219,23 @@ fn is_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }
 
-fn child_folders(folder: &Path) -> Vec<PathBuf> {
-    // A folder that cannot be listed has nothing to watch below it.
-    fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| entry.path())
-        .collect()
+fn add_child_folders(folder: &Path, children: &mut Vec<PathBuf>) -> notify::Result<()> {
+    const ENFILE: i32 = 23;
+    const EMFILE: i32 = 24;
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        // Out of file handles, so a later attempt can succeed.
+        Err(error) if matches!(error.raw_os_error(), Some(ENFILE | EMFILE)) => {
+            return Err(error.into());
+        }
+        // A folder that cannot be listed has nothing to watch below it.
+        Err(_) => return Ok(()),
+    };
+    children.extend(
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path()),
+    );
+    Ok(())
 }

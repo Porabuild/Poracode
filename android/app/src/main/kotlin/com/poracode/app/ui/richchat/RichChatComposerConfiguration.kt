@@ -296,8 +296,7 @@ internal class RichChatComposerControlCatalog(
         val nextEffort = configuration.effort?.takeIf { it in efforts }
             ?: defaultEffort(modelId)?.takeIf { it in efforts }
         val nextContext = configuration.contextSize?.takeIf { it in contexts }
-            ?: contexts.firstOrNull()
-            ?: capabilities["defaultContextSize"].composerStringValue()
+            ?: defaultContext(modelId)
         return configuration.copy(
             model = modelId,
             effort = nextEffort,
@@ -307,7 +306,14 @@ internal class RichChatComposerControlCatalog(
         )
     }
 
-    private fun defaultEffort(modelId: String): String? {
+    /** The first size a model lists for itself, else the agent's default. */
+    fun defaultContext(modelId: String): String? {
+        val own = (capabilities["modelContextSizes"] as? JsonObject)?.get(modelId) as? JsonArray
+        return contextOptions(modelId).firstOrNull()?.id.takeIf { !own.isNullOrEmpty() }
+            ?: capabilities["defaultContextSize"].composerStringValue()
+    }
+
+    fun defaultEffort(modelId: String): String? {
         if (modelId == live?.nativeModelId) return live?.effort?.currentValue
         val perModel = capabilities["modelDefaultEfforts"] as? JsonObject
         return perModel?.get(modelId).composerStringValue()

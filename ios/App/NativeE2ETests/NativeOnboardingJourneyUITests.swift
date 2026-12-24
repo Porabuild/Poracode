@@ -39,12 +39,7 @@ extension NativeFamilyJourneyUITests {
       XCTAssertNotEqual(maskedToken, fixtureToken)
       let keyboard = app.keyboards.firstMatch
       let clearOfKeyboard = NSPredicate { _, _ in
-        let keyboardFrame = keyboard.exists ? keyboard.frame.intersection(self.app.frame) : .null
-        return error.isHittable && submit.isHittable
-          && error.frame.minY - token.frame.maxY >= 16
-          && !submit.frame.insetBy(dx: -16, dy: -16).intersects(error.frame)
-          && !submit.frame.intersects(keyboardFrame)
-          && !error.frame.intersects(keyboardFrame)
+        self.pairingErrorIsClearOfKeyboard() && error.isHittable && submit.isHittable
       }
       let keyboardResult = XCTWaiter.wait(for: [XCTNSPredicateExpectation(
         predicate: clearOfKeyboard, object: app)], timeout: 5)
@@ -58,5 +53,32 @@ extension NativeFamilyJourneyUITests {
       XCTAssertEqual(keyboardResult, .completed)
       app.terminate()
     }
+  }
+
+  /// Validation and Connect are apart from each other, the input and the keyboard.
+  /// One snapshot holds every frame: on a hosted simulator a query for each of them
+  /// can take longer than the wait around this check.
+  private func pairingErrorIsClearOfKeyboard() -> Bool {
+    guard let screen = try? app.snapshot(),
+      let token = firstFrame(.secureTextField, "native-e2e.pair.token", in: screen),
+      let error = firstFrame(.staticText, "native-e2e.pair.error", in: screen),
+      let submit = firstFrame(.button, "native-e2e.pair.submit", in: screen) else { return false }
+    let keyboard = firstFrame(.keyboard, nil, in: screen)?.intersection(screen.frame) ?? .null
+    return error.minY - token.maxY >= 16
+      && !submit.insetBy(dx: -16, dy: -16).intersects(error)
+      && !submit.intersects(keyboard)
+      && !error.intersects(keyboard)
+  }
+
+  private func firstFrame(
+    _ type: XCUIElement.ElementType, _ identifier: String?, in element: any XCUIElementSnapshot
+  ) -> CGRect? {
+    if element.elementType == type, identifier == nil || element.identifier == identifier {
+      return element.frame
+    }
+    for child in element.children {
+      if let frame = firstFrame(type, identifier, in: child) { return frame }
+    }
+    return nil
   }
 }

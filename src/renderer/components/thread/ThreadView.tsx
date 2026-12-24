@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { Tooltip } from "@heroui/react";
+import { CircleCheck, X } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import type {
   AgentStatus,
@@ -108,6 +109,7 @@ function areThreadViewPropsEqual(prev: ThreadViewProps, next: ThreadViewProps): 
     prev.secondaryDragHandleRef === next.secondaryDragHandleRef &&
     prev.droppableRef === next.droppableRef &&
     prev.installedAgents === next.installedAgents &&
+    (prev.onMarkDone === undefined) === (next.onMarkDone === undefined) &&
     prev.onContinueInProvider === next.onContinueInProvider &&
     prev.onSubmitInput === next.onSubmitInput &&
     prev.onOpenProjectRelativePath === next.onOpenProjectRelativePath &&
@@ -362,6 +364,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
   // Inline rename withdraws the activator: the input must stay an ordinary,
   // selectable control with no draggable ancestor.
   const paneDraggable = dragHandleRef !== undefined && !renaming;
+  const markDoneLabel = thread.done ? t`Unmark Done` : t`Mark Done`;
   const alignClass =
     paneAlign === "right" ? "ml-auto" : paneAlign === "left" ? "mr-auto" : "mx-auto";
   const paddingClass = "px-2";
@@ -474,6 +477,21 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
                   data-poracode-thread-header-controls=""
                   className="poracode-thread-header-controls ml-auto flex shrink-0 items-center"
                 >
+                  {/* The compact layout offers this in its own thread sheet. */}
+                  {onMarkDone && !compactLayout ? (
+                    <Tooltip delay={0}>
+                      <ThreadActionIconButton
+                        aria-label={markDoneLabel}
+                        className={
+                          thread.done ? "text-success" : "text-muted/60 hover:text-foreground"
+                        }
+                        onPress={() => onMarkDone()}
+                      >
+                        <CircleCheck className="size-3.5" />
+                      </ThreadActionIconButton>
+                      <Tooltip.Content>{markDoneLabel}</Tooltip.Content>
+                    </Tooltip>
+                  ) : null}
                   {/* No `sessionRef` gate — see "continue-in" in the thread
                       action menu: no session is exactly when the transcript
                       fallback matters. */}

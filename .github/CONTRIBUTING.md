@@ -11,8 +11,8 @@ By contributing, you agree your work is licensed under the [Apache License 2.0](
 
 ## Local setup
 
-You'll need Node `>= 26.13.0` (see `.nvmrc`) and the Bun preview pinned in `package.json#packageManager`.
-Run `node scripts/setup-bun.mjs --run install --frozen-lockfile` to bootstrap the pinned Bun and install dependencies. The pinned preview provides the built-in checker, linter, and formatter.
+You'll need Node `>= 26.13.0` (see `.nvmrc`) and the Bun version pinned in `package.json#packageManager`.
+Run `node scripts/setup-bun.mjs --run install --frozen-lockfile` to bootstrap the pinned Bun and install dependencies. It provides the built-in checker, linter, and formatter.
 
 ```bash
 git clone https://github.com/<your-username>/poracode.git
@@ -50,9 +50,9 @@ Release packaging does not build in WSL: CI stages the Linux x64 and arm64 musl 
 3. Write commit subjects and the PR title as [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): subject`, imperative, lowercase, no trailing period, 72 characters or fewer. Prefix the issue number when there is one: `#123 fix(sidebar): show worktree identity while pending`.
 4. Before pushing, follow the [verification guide](../.agents/skills/verify/SKILL.md). For ordinary edits run `bun run checks` and `bun run test --since origin/master` (use the upstream base ref for a fork). Shared runtime, IPC, native/Rust, migration, dependency, build or test configuration changes need `bun run verify`. Keep the commit hooks enabled.
 5. Open a PR against `master` and fill in the template. Start the body with `Closes #123` when it resolves an issue. Add screenshots when they help review a visible UI change (before/after when existing UI looks different), and list only the checks you actually ran.
-6. Resolve blocking review threads and let the required checks finish. When a merge queue is active, it tests the PR together with earlier entries against the latest base. Wait for GitHub to confirm the merge.
+6. Resolve blocking review threads and let the required checks finish. PR checks cover the affected surfaces, mostly on Linux; the full cross-platform matrix runs on `master` after the merge.
 
-Update your branch for conflicts, integration fixes or a strict direct-merge requirement. Avoid repeated base merges while the queue is handling integration. Agents follow the same flow through the skills in `.agents/skills/`.
+Update your branch only for conflicts or integration fixes. A branch does not need to be up to date with `master` to merge. Agents follow the same flow through the skills in `.agents/skills/`.
 
 ## Code style & deeper docs
 

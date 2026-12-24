@@ -43,7 +43,7 @@ import com.poracode.app.ui.components.PoracodeTagChip
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTheme
 
-internal enum class PullRequestListFilter { All, Open, Draft, Merged, Closed }
+internal enum class PullRequestListFilter { All, Open, Queued, Draft, Merged, Closed }
 
 internal fun filterPullRequestRows(
     rows: List<PullRequestRow>,
@@ -56,6 +56,7 @@ internal fun filterPullRequestRows(
         val matchesState = when (filter) {
             PullRequestListFilter.All -> true
             PullRequestListFilter.Open -> stateLower == "open" && !row.isDraft
+            PullRequestListFilter.Queued -> row.isInMergeQueue && stateLower == "open" && !row.isDraft
             PullRequestListFilter.Draft -> row.isDraft || stateLower == "draft"
             PullRequestListFilter.Merged -> stateLower == "merged"
             PullRequestListFilter.Closed -> stateLower == "closed"
@@ -191,12 +192,15 @@ private fun GithubPullRequestListRow(
     val authorInitial = row.author?.trim()?.firstOrNull()?.uppercase()
     val relativeTime = remember(row.updatedAt) { formatCompactRelativeTime(row.updatedAt) }
     val stateLower = row.state.lowercase()
+    val isQueued = row.isInMergeQueue && stateLower == "open" && !row.isDraft
     val stateIcon = when {
+        isQueued -> PoracodeIcons.Schedule
         stateLower == "merged" -> PoracodeIcons.Merge
         stateLower == "closed" -> PoracodeIcons.Block
         else -> PoracodeIcons.CallSplit
     }
     val stateTint = when {
+        isQueued -> colors.warning
         stateLower == "merged" -> colors.foreground
         stateLower == "closed" -> colors.danger
         row.isDraft || stateLower == "draft" -> colors.muted
@@ -219,7 +223,7 @@ private fun GithubPullRequestListRow(
             ) {
                 Icon(
                     stateIcon,
-                    contentDescription = row.state,
+                    contentDescription = if (isQueued) stringResource(R.string.github_pr_queued) else row.state,
                     modifier = Modifier.size(16.dp),
                     tint = stateTint,
                 )
@@ -237,6 +241,29 @@ private fun GithubPullRequestListRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.muted,
                     )
+                }
+            }
+            if (isQueued || (row.stackPosition != null && row.stackSize != null && row.stackSize > 1L)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isQueued) {
+                        val pos = row.mergeQueuePosition?.takeIf { it > 0L }
+                        PoracodeTagChip(
+                            text = if (pos != null) {
+                                stringResource(R.string.github_pr_queued_position, pos)
+                            } else {
+                                stringResource(R.string.github_pr_queued)
+                            },
+                            selected = true,
+                        )
+                    }
+                    if (row.stackPosition != null && row.stackSize != null && row.stackSize > 1L) {
+                        PoracodeTagChip(
+                            text = stringResource(R.string.github_stack_pill, row.stackPosition, row.stackSize),
+                        )
+                    }
                 }
             }
             Row(
@@ -316,6 +343,7 @@ private fun GithubPullRequestListRow(
 private fun PullRequestListFilter.labelRes(): Int = when (this) {
     PullRequestListFilter.All -> R.string.hub_filter_all
     PullRequestListFilter.Open -> R.string.hub_filter_open
+    PullRequestListFilter.Queued -> R.string.workspace_pr_filter_queued
     PullRequestListFilter.Draft -> R.string.hub_filter_draft
     PullRequestListFilter.Merged -> R.string.workspace_pr_filter_merged
     PullRequestListFilter.Closed -> R.string.workspace_pr_filter_closed

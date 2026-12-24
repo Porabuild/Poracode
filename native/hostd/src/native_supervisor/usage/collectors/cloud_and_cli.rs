@@ -7,11 +7,15 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::native_supervisor::binary_exec::{
-    command_for_binary, resolve_binary, run_command_with_timeout,
-};
+use crate::native_supervisor::binary_exec::{command_for_binary, run_command_with_timeout};
 
 use super::super::ring_layouts::rings_from_candidate_lists;
+use super::grok_token;
+use super::grok_web;
+use super::kimi_token;
+use super::muse_dashboard;
+use super::opencode_web;
+use super::token_file;
 use super::{
     CollectorContext, HttpReply, clamp_percent, http_request, json_f64, parse_retry_after,
     simple_snapshot, to_epoch_ms,
@@ -65,61 +69,52 @@ const GROK_BILLING_ENDPOINT: &str = "https://cli-chat-proxy.grok.com/v1/billing"
 const GROK_CREDITS_ENDPOINT: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 const GROK_SETTINGS_ENDPOINT: &str = "https://cli-chat-proxy.grok.com/v1/settings";
 
-fn pick_first_str(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        if let Some(s) = obj.get(*key).and_then(Value::as_str).map(str::trim)
-            && !s.is_empty()
-        {
-            return Some(s.to_owned());
-        }
-    }
-    None
+const GROK_ENDPOINTS: GrokEndpoints<'_> = GrokEndpoints {
+    billing: GROK_BILLING_ENDPOINT,
+    credits: GROK_CREDITS_ENDPOINT,
+    settings: GROK_SETTINGS_ENDPOINT,
+    token: grok_token::TOKEN_ENDPOINT,
+    web: grok_web::ENDPOINT,
+};
+
+struct GrokEndpoints<'a> {
+    billing: &'a str,
+    credits: &'a str,
+    settings: &'a str,
+    token: &'a str,
+    web: &'a str,
 }
 
-fn resolve_grok_bearer(ctx: &CollectorContext) -> Option<String> {
+/// Where the CLI keeps its login, unless an API key is configured instead.
+fn grok_auth_path(ctx: &CollectorContext) -> Option<PathBuf> {
+    if let Some(home) = ctx.env_var("GROK_HOME") {
+        Some(PathBuf::from(home).join("auth.json"))
+    } else if ctx.isolated_home {
+        None
+    } else {
+        Some(ctx.home_dir()?.join(".grok").join("auth.json"))
+    }
+}
+
+/// The token to send, and the CLI's login file when it came from there.
+fn resolve_grok_bearer(
+    ctx: &CollectorContext,
+    token_endpoint: &str,
+) -> Option<(String, Option<PathBuf>)> {
     for var in ["GROK_API_KEY", "XAI_API_KEY"] {
         if let Some(val) = ctx.env_var(var) {
-            return Some(val);
+            return Some((val, None));
         }
     }
-    let auth_path = if let Some(home) = ctx.env_var("GROK_HOME") {
-        PathBuf::from(home).join("auth.json")
-    } else if !ctx.isolated_home {
-        ctx.home_dir()?.join(".grok").join("auth.json")
-    } else {
-        return None;
-    };
-    let raw = fs::read_to_string(auth_path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    let obj = val.as_object()?;
-    let token_keys = [
-        "access_token",
-        "accessToken",
-        "token",
-        "api_key",
-        "apiKey",
-        "session_token",
-        "jwt",
-        "key",
-    ];
-    if let Some(direct) = pick_first_str(obj, &token_keys) {
-        return Some(direct);
+    let path = grok_auth_path(ctx)?;
+    if let Some(token) = grok_token::current(&ctx.http, token_endpoint, &path, ctx.now_ms, None) {
+        return Some((token, Some(path)));
     }
-    // OIDC-era CLI stores entries under "<issuer>::<client_id>" sub-objects.
-    let mut best: Option<(u64, String)> = None;
-    for sub in obj.values().filter_map(Value::as_object) {
-        if let Some(tok) = pick_first_str(sub, &token_keys) {
-            let exp = sub
-                .get("expires_at")
-                .or_else(|| sub.get("expiresAt"))
-                .and_then(to_epoch_ms)
-                .unwrap_or(0);
-            if best.as_ref().is_none_or(|(b_exp, _)| exp >= *b_exp) {
-                best = Some((exp, tok));
-            }
-        }
-    }
-    best.map(|(_, t)| t)
+    let token = ctx
+        .wsl()?
+        .outputs(r#"cat "$HOME/.grok/auth.json" 2>/dev/null"#)
+        .find_map(|auth| grok_token::access_token(&auth))?;
+    Some((token, None))
 }
 
 fn grok_billing_has_data(billing: &Value, now_ms: u64) -> bool {
@@ -151,26 +146,13 @@ fn grok_billing_has_data(billing: &Value, now_ms: u64) -> bool {
     false
 }
 
-pub fn parse_grok_usage(billing: &Value, settings: Option<&Value>, now_ms: u64) -> Value {
-    let cfg = &billing["config"];
-    let limit = json_f64(&cfg["monthlyLimit"]["val"]).filter(|l| *l > 0.0);
-    let used = json_f64(&cfg["used"]["val"]);
-    let used_pct = json_f64(&cfg["creditUsagePercent"])
-        .filter(|p| (0.0..=100.0).contains(p))
-        .or_else(|| {
-            if let (Some(l), Some(u)) = (limit, used) {
-                Some((u / l) * 100.0)
-            } else {
-                None
-            }
-        })
-        .unwrap_or(0.0);
-    let period_start = to_epoch_ms(&cfg["currentPeriod"]["start"])
-        .or_else(|| to_epoch_ms(&cfg["billingPeriodStart"]));
-    let resets_at =
-        to_epoch_ms(&cfg["currentPeriod"]["end"]).or_else(|| to_epoch_ms(&cfg["billingPeriodEnd"]));
-
-    let label = match (period_start, resets_at) {
+/// The cycle's length names it; a reset alone cannot tell a near month from a week.
+fn grok_window_label(
+    period_start: Option<u64>,
+    resets_at: Option<u64>,
+    now_ms: u64,
+) -> &'static str {
+    match (period_start, resets_at) {
         (Some(s), Some(e)) if e > s => {
             let days = (e - s) as f64 / 86_400_000.0;
             if days <= 10.0 {
@@ -190,7 +172,29 @@ pub fn parse_grok_usage(billing: &Value, settings: Option<&Value>, now_ms: u64) 
             }
         }
         _ => "Credits",
-    };
+    }
+}
+
+pub fn parse_grok_usage(billing: &Value, settings: Option<&Value>, now_ms: u64) -> Value {
+    let cfg = &billing["config"];
+    let limit = json_f64(&cfg["monthlyLimit"]["val"]).filter(|l| *l > 0.0);
+    let used = json_f64(&cfg["used"]["val"]);
+    let used_pct = json_f64(&cfg["creditUsagePercent"])
+        .filter(|p| (0.0..=100.0).contains(p))
+        .or_else(|| {
+            if let (Some(l), Some(u)) = (limit, used) {
+                Some((u / l) * 100.0)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0.0);
+    let period_start = to_epoch_ms(&cfg["currentPeriod"]["start"])
+        .or_else(|| to_epoch_ms(&cfg["billingPeriodStart"]));
+    let resets_at =
+        to_epoch_ms(&cfg["currentPeriod"]["end"]).or_else(|| to_epoch_ms(&cfg["billingPeriodEnd"]));
+
+    let label = grok_window_label(period_start, resets_at, now_ms);
 
     let mut w = Map::new();
     w.insert("id".into(), json!("monthly"));
@@ -221,29 +225,108 @@ pub fn parse_grok_usage(billing: &Value, settings: Option<&Value>, now_ms: u64) 
 }
 
 pub fn collect_grok(ctx: &CollectorContext) -> Value {
-    let bearer = resolve_grok_bearer(ctx);
-    let Some(token) = bearer else {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-    };
-    let auth = format!("Bearer {token}");
-    let get = |url: &str| -> Result<HttpReply, String> {
-        http_request(
-            &ctx.http,
-            "GET",
-            url,
-            &[
-                ("Authorization", &auth),
-                ("Accept", "application/json"),
-                ("x-xai-client", "xai-grok-cli"),
-            ],
-            None,
-        )
-    };
+    collect_grok_from(ctx, &GROK_ENDPOINTS)
+}
 
-    let mut reply = match get(GROK_CREDITS_ENDPOINT) {
+/// The CLI login first: it alone names the plan and the credit amounts, and can
+/// be renewed. The grok.com browser session covers whoever has no usable one.
+fn collect_grok_from(ctx: &CollectorContext, endpoints: &GrokEndpoints<'_>) -> Value {
+    let by_token = grok_token_quota(ctx, endpoints);
+    if let Some(snapshot) = &by_token
+        && snapshot["status"] == "ok"
+    {
+        return snapshot.clone();
+    }
+    let missing = || simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    let Some(cookie) = ctx.secret("cookie") else {
+        return by_token.unwrap_or_else(missing);
+    };
+    match grok_web::fetch(&ctx.http, endpoints.web, &cookie, ctx.now_ms) {
+        Ok(quota) => {
+            let label = grok_window_label(quota.period_start, quota.resets_at, ctx.now_ms);
+            let mut window = json!({
+                "id": "monthly", "label": label,
+                "usedPercent": clamp_percent(quota.used_percent), "unit": "credits"
+            });
+            if let Some(reset) = quota.resets_at {
+                window["resetsAt"] = json!(reset);
+            }
+            let mut snapshot = json!({
+                "providerId": ctx.provider_id, "status": "ok",
+                "windows": [window], "fetchedAt": ctx.now_ms
+            });
+            // The session names no plan; a token the proxy has not refused may.
+            if !by_token.is_some_and(|snapshot| snapshot["status"] == "auth-missing")
+                && let Some(settings) = grok_settings(ctx, endpoints)
+                && let Some(plan) = settings["subscription_tier_display"].as_str()
+                && !plan.trim().is_empty()
+            {
+                snapshot["plan"] = json!(plan.trim());
+            }
+            snapshot
+        }
+        // A verdict on the CLI login is the one the user can act on. A blip
+        // keeps the stored session rather than reading as signed out.
+        Err(failure) => match (by_token.filter(|s| s["status"] != "error"), failure) {
+            (Some(verdict), _) => verdict,
+            (None, grok_web::Failure::SignedOut) => missing(),
+            (None, grok_web::Failure::Unavailable(detail)) => simple_snapshot(
+                &ctx.provider_id,
+                "error",
+                ctx.now_ms,
+                Some(&format!("grok.com session check failed ({detail})")),
+                None,
+            ),
+        },
+    }
+}
+
+fn grok_get(ctx: &CollectorContext, token: &str, url: &str) -> Result<HttpReply, String> {
+    let auth = format!("Bearer {token}");
+    let headers = [
+        ("Authorization", auth.as_str()),
+        ("Accept", "application/json"),
+        ("x-xai-client", "xai-grok-cli"),
+    ];
+    http_request(&ctx.http, "GET", url, &headers, None)
+}
+
+fn grok_settings(ctx: &CollectorContext, endpoints: &GrokEndpoints<'_>) -> Option<Value> {
+    let (token, _) = resolve_grok_bearer(ctx, endpoints.token)?;
+    let reply = grok_get(ctx, &token, endpoints.settings).ok()?;
+    (200..300)
+        .contains(&reply.status)
+        .then(|| serde_json::from_str(&reply.body).ok())
+        .flatten()
+}
+
+/// `None` without a CLI token or API key.
+fn grok_token_quota(ctx: &CollectorContext, endpoints: &GrokEndpoints<'_>) -> Option<Value> {
+    let (mut token, auth_path) = resolve_grok_bearer(ctx, endpoints.token)?;
+    let send = |token: &str, url: &str| grok_get(ctx, token, url);
+
+    let mut first = send(&token, endpoints.credits);
+    if first
+        .as_ref()
+        .is_ok_and(|reply| matches!(reply.status, 401 | 403))
+        && let Some(path) = auth_path.as_deref()
+        && let Some(renewed) =
+            grok_token::current(&ctx.http, endpoints.token, path, ctx.now_ms, Some(&token))
+    {
+        token = renewed;
+        first = send(&token, endpoints.credits);
+    }
+    let get = |url: &str| send(&token, url);
+    let mut reply = match first {
         Ok(r) => r,
         Err(err) => {
-            return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
+            return Some(simple_snapshot(
+                &ctx.provider_id,
+                "error",
+                ctx.now_ms,
+                Some(&err),
+                None,
+            ));
         }
     };
     let mut parsed = serde_json::from_str::<Value>(&reply.body).ok();
@@ -251,57 +334,57 @@ pub fn collect_grok(ctx: &CollectorContext) -> Value {
         && parsed
             .as_ref()
             .is_none_or(|b| !grok_billing_has_data(b, ctx.now_ms));
-    if needs_plain_fallback && let Ok(plain_reply) = get(GROK_BILLING_ENDPOINT) {
+    if needs_plain_fallback && let Ok(plain_reply) = get(endpoints.billing) {
         reply = plain_reply;
         parsed = serde_json::from_str::<Value>(&reply.body).ok();
     }
 
     if reply.status == 401 || reply.status == 403 {
-        return simple_snapshot(
+        return Some(simple_snapshot(
             &ctx.provider_id,
             "auth-missing",
             ctx.now_ms,
             Some(&format!("token rejected ({})", reply.status)),
             None,
-        );
+        ));
     }
     if reply.status == 429 {
-        return simple_snapshot(
+        return Some(simple_snapshot(
             &ctx.provider_id,
             "rate-limited",
             ctx.now_ms,
             None,
             parse_retry_after(&reply.headers, ctx.now_ms),
-        );
+        ));
     }
     if !(200..300).contains(&reply.status) {
-        return simple_snapshot(
+        return Some(simple_snapshot(
             &ctx.provider_id,
             "error",
             ctx.now_ms,
             Some(&format!("HTTP {}", reply.status)),
             None,
-        );
+        ));
     }
     let Some(billing_json) = parsed.filter(|b| grok_billing_has_data(b, ctx.now_ms)) else {
-        return simple_snapshot(
+        return Some(simple_snapshot(
             &ctx.provider_id,
             "error",
             ctx.now_ms,
             Some("missing billing data"),
             None,
-        );
+        ));
     };
 
-    let settings_json = get(GROK_SETTINGS_ENDPOINT)
+    let settings_json = get(endpoints.settings)
         .ok()
         .filter(|r| (200..300).contains(&r.status))
         .and_then(|r| serde_json::from_str::<Value>(&r.body).ok());
-    ctx.with_provider_id(parse_grok_usage(
+    Some(ctx.with_provider_id(parse_grok_usage(
         &billing_json,
         settings_json.as_ref(),
         ctx.now_ms,
-    ))
+    )))
 }
 
 // ── Kimi Code ──────────────────────────────────────────────────────────────
@@ -376,15 +459,14 @@ fn kimi_cli_identity(home: &std::path::Path) -> Option<(String, String)> {
     ))
 }
 
-fn resolve_kimi_token(ctx: &CollectorContext) -> Option<(String, Option<String>, bool)> {
-    if let Some(secret) = ctx.secret("apiKey") {
-        return Some((secret, None, false));
-    }
-    for var in ["KIMI_CODE_API_KEY", "KIMI_API_KEY"] {
-        if let Some(val) = ctx.env_var(var) {
-            return Some((val, ctx.env_var("KIMI_CODE_BASE_URL"), false));
-        }
-    }
+struct KimiLogin {
+    home: PathBuf,
+    name: String,
+    base: String,
+}
+
+/// The CLI's configured OAuth login, unless a key or endpoint override replaces it.
+fn kimi_cli_login(ctx: &CollectorContext) -> Option<KimiLogin> {
     if ctx.isolated_home
         || ctx.env_var("KIMI_CODE_BASE_URL").is_some()
         || ctx.env_var("KIMI_CODE_OAUTH_HOST").is_some()
@@ -394,24 +476,44 @@ fn resolve_kimi_token(ctx: &CollectorContext) -> Option<(String, Option<String>,
     }
     let home = ctx.home_dir()?.join(".kimi-code");
     let (name, base) = kimi_cli_identity(&home)?;
-    let raw: Value = serde_json::from_slice(
-        &fs::read(home.join("credentials").join(format!("{name}.json"))).ok()?,
-    )
-    .ok()?;
-    let token = raw["access_token"]
-        .as_str()
-        .or_else(|| raw["accessToken"].as_str())?
-        .trim();
-    let expiry = json_f64(&raw["expires_at"]).or_else(|| json_f64(&raw["expiresAt"]))?;
-    let expiry_ms = if expiry < 1_000_000_000_000.0 {
-        expiry * 1000.0
-    } else {
-        expiry
+    Some(KimiLogin { home, name, base })
+}
+
+/// A working token for the CLI's login. `rejected` forces a renewal.
+fn kimi_cli_token(
+    ctx: &CollectorContext,
+    login: &KimiLogin,
+    oauth_host: Option<&str>,
+    rejected: Option<&str>,
+) -> Result<Option<String>, String> {
+    let path = login
+        .home
+        .join("credentials")
+        .join(format!("{}.json", login.name));
+    let stored = token_file::read(&path);
+    let Some((_, saved)) = stored else {
+        return Ok(None);
     };
-    if token.is_empty() || !expiry_ms.is_finite() || expiry_ms <= ctx.now_ms as f64 + 60_000.0 {
-        return None;
+    if let Some(token) = kimi_token::fresh(&saved, ctx.now_ms)
+        && rejected != Some(token.as_str())
+    {
+        return Ok(Some(token));
     }
-    Some((token.to_owned(), Some(base), true))
+    // The identity check admits only Kimi's own hosts.
+    let own_host = login
+        .base
+        .trim_end_matches("/coding/v1")
+        .replacen("://api.", "://auth.", 1);
+    kimi_token::renew(
+        &kimi_token::Renewal {
+            http: &ctx.http,
+            oauth_host: oauth_host.unwrap_or(&own_host),
+            home: &login.home,
+            name: &login.name,
+            now_ms: ctx.now_ms,
+        },
+        rejected,
+    )
 }
 
 fn format_kimi_plan(level: Option<&str>) -> Option<String> {
@@ -545,45 +647,93 @@ pub fn parse_kimi_usage(body: &Value, now_ms: u64) -> Value {
     Value::Object(snap)
 }
 
+/// Test servers stand in for Kimi's hosts.
+#[derive(Default)]
+struct KimiEndpoints<'a> {
+    usages: Option<&'a str>,
+    oauth_host: Option<&'a str>,
+}
+
 pub fn collect_kimi(ctx: &CollectorContext) -> Value {
-    let Some((token, base_url, cli_identity)) = resolve_kimi_token(ctx) else {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-    };
-    let endpoint = match base_url {
-        Some(base) => {
-            let trimmed = base.trim_end_matches('/');
-            if trimmed.ends_with("/coding/v1") {
-                format!("{trimmed}/usages")
-            } else if trimmed.ends_with("/coding") {
-                format!("{trimmed}/v1/usages")
-            } else {
-                format!("{trimmed}/coding/v1/usages")
+    collect_kimi_from(ctx, &KimiEndpoints::default())
+}
+
+fn collect_kimi_from(ctx: &CollectorContext, endpoints: &KimiEndpoints<'_>) -> Value {
+    let auth_missing = || simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    let failed =
+        |error: &str| simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(error), None);
+    let api_key = ctx.secret("apiKey").map(|key| (key, None)).or_else(|| {
+        let key = ["KIMI_CODE_API_KEY", "KIMI_API_KEY"]
+            .iter()
+            .find_map(|var| ctx.env_var(var))?;
+        Some((key, ctx.env_var("KIMI_CODE_BASE_URL")))
+    });
+    let (mut token, base_url, login) = match api_key {
+        Some((key, base)) => (key, base, None),
+        None => {
+            let Some(login) = kimi_cli_login(ctx) else {
+                return auth_missing();
+            };
+            match kimi_cli_token(ctx, &login, endpoints.oauth_host, None) {
+                Ok(Some(token)) => (token, Some(login.base.clone()), Some(login)),
+                Ok(None) => return auth_missing(),
+                Err(error) => return failed(&error),
             }
         }
-        None => KIMI_USAGES_ENDPOINT.to_owned(),
     };
-    let auth = format!("Bearer {token}");
-    let device_id = cli_identity
-        .then(|| ctx.home_dir())
-        .flatten()
-        .and_then(|home| fs::read_to_string(home.join(".kimi-code/device_id")).ok())
+    let endpoint = endpoints.usages.map_or_else(
+        || match base_url {
+            Some(base) => {
+                let trimmed = base.trim_end_matches('/');
+                if trimmed.ends_with("/coding/v1") {
+                    format!("{trimmed}/usages")
+                } else if trimmed.ends_with("/coding") {
+                    format!("{trimmed}/v1/usages")
+                } else {
+                    format!("{trimmed}/coding/v1/usages")
+                }
+            }
+            None => KIMI_USAGES_ENDPOINT.to_owned(),
+        },
+        str::to_owned,
+    );
+    let device_id = login
+        .as_ref()
+        .and_then(|login| fs::read_to_string(login.home.join("device_id")).ok())
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty());
-    let mut headers = vec![
-        ("Authorization", auth.as_str()),
-        ("Accept", "application/json"),
-    ];
-    if cli_identity {
-        headers.push(("X-Msh-Platform", "kimi_code_cli"));
-        if let Some(id) = device_id.as_deref() {
-            headers.push(("X-Msh-Device-Id", id));
+    let request = |token: &str| {
+        let auth = format!("Bearer {token}");
+        let mut headers = vec![
+            ("Authorization", auth.as_str()),
+            ("Accept", "application/json"),
+        ];
+        if login.is_some() {
+            headers.push(("X-Msh-Platform", "kimi_code_cli"));
+            if let Some(id) = device_id.as_deref() {
+                headers.push(("X-Msh-Device-Id", id));
+            }
+        }
+        http_request(&ctx.http, "GET", &endpoint, &headers, None)
+    };
+    let mut reply = request(&token);
+    if reply
+        .as_ref()
+        .is_ok_and(|reply| matches!(reply.status, 401 | 403))
+        && let Some(login) = &login
+    {
+        match kimi_cli_token(ctx, login, endpoints.oauth_host, Some(&token)) {
+            Ok(Some(renewed)) => {
+                token = renewed;
+                reply = request(&token);
+            }
+            Ok(None) => {}
+            Err(error) => return failed(&error),
         }
     }
-    let reply = match http_request(&ctx.http, "GET", &endpoint, &headers, None) {
+    let reply = match reply {
         Ok(r) => r,
-        Err(err) => {
-            return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
-        }
+        Err(err) => return failed(&err),
     };
     if reply.status == 401 || reply.status == 403 {
         return simple_snapshot(
@@ -1107,101 +1257,129 @@ pub fn collect_qoder(ctx: &CollectorContext) -> Value {
 
 // ── Factory Droid ──────────────────────────────────────────────────────────
 
-const FACTORY_BILLING_LIMITS_ENDPOINT: &str = "https://api.factory.ai/api/billing/limits";
-const FACTORY_AUTH_ME_ENDPOINT: &str = "https://app.factory.ai/api/app/auth/me";
-const FACTORY_WORKOS_CLIENT_ID: &str = "client_01HNM792M5G5G1A2THWPXKFMXB";
-const FACTORY_WORKOS_AUTH_URL: &str = "https://api.workos.com/user_management/authenticate";
+const FACTORY_ENDPOINTS: FactoryEndpoints<'_> = FactoryEndpoints {
+    billing_limits: "https://api.factory.ai/api/billing/limits",
+    auth_me: "https://app.factory.ai/api/app/auth/me",
+    sign_in: "https://api.workos.com/user_management/authenticate",
+};
+
+struct FactoryEndpoints<'a> {
+    billing_limits: &'a str,
+    auth_me: &'a str,
+    sign_in: &'a str,
+}
 
 pub fn collect_factory(ctx: &CollectorContext) -> Value {
-    let mut bearer = ctx
+    collect_factory_from(ctx, &FACTORY_ENDPOINTS)
+}
+
+fn collect_factory_from(ctx: &CollectorContext, endpoints: &FactoryEndpoints<'_>) -> Value {
+    let auth_missing = || simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    let fetch = |token: &str| fetch_factory_usage(ctx, endpoints, token);
+    if let Some(key) = ctx
         .secret("apiKey")
-        .or_else(|| ctx.env_var("FACTORY_API_KEY"));
-    if bearer.is_none()
-        && let Some(refresh_tok) = ctx.secret("refreshToken")
+        .or_else(|| ctx.env_var("FACTORY_API_KEY"))
     {
-        let body = json!({
-            "client_id": FACTORY_WORKOS_CLIENT_ID,
-            "grant_type": "refresh_token",
-            "refresh_token": refresh_tok,
-        })
-        .to_string();
-        if let Ok(reply) = http_request(
-            &ctx.http,
-            "POST",
-            FACTORY_WORKOS_AUTH_URL,
-            &[("Content-Type", "application/json")],
-            Some(&body),
-        ) && (200..300).contains(&reply.status)
-            && let Ok(parsed) = serde_json::from_str::<Value>(&reply.body)
-            && let Some(access) = parsed["access_token"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        {
-            if let Some(new_rt) = parsed["refresh_token"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                ctx.set_secret("refreshToken", new_rt);
-            }
-            bearer = Some(access.to_owned());
-        }
-    } else if bearer.is_none() {
-        // A failed configured refresh must never switch to the CLI account.
-        bearer = super::factory_credentials::read_factory_cli_token(ctx);
+        return fetch(&key).unwrap_or_else(|rejected| rejected);
     }
-    let Some(token) = bearer else {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    // The names the in-app browser sign-in stores its tokens under.
+    let stored = |key| {
+        ctx.secret(key)
+            .and_then(|raw| super::factory_credentials::unwrap_token(&raw))
     };
+    let Some(refresh_token) = stored("refresh-token") else {
+        // A configured sign-in that fails must never switch to the CLI account.
+        return super::factory_credentials::read_factory_cli_token(ctx)
+            .map_or_else(auth_missing, |token| {
+                fetch(&token).unwrap_or_else(|rejected| rejected)
+            });
+    };
+    // Each refresh rotates the refresh token, so use the access token while it lasts.
+    if let Some(access) = stored("access-token")
+        && super::factory_credentials::likely_valid(&access, ctx.now_ms)
+        && let Ok(snapshot) = fetch(&access)
+    {
+        return snapshot;
+    }
+    match super::factory_credentials::refresh(&ctx.http, endpoints.sign_in, &refresh_token) {
+        Ok(tokens) => {
+            ctx.set_secret("access-token", &tokens.access);
+            if let Some(rotated) = &tokens.refresh {
+                ctx.set_secret("refresh-token", rotated);
+            }
+            fetch(&tokens.access).unwrap_or_else(|rejected| rejected)
+        }
+        Err(super::factory_credentials::RefreshError::Invalid) => auth_missing(),
+        Err(super::factory_credentials::RefreshError::Transient) => simple_snapshot(
+            &ctx.provider_id,
+            "error",
+            ctx.now_ms,
+            Some("WorkOS token refresh failed"),
+            None,
+        ),
+    }
+}
+
+/// `Err` is the snapshot for a token Factory rejected.
+fn fetch_factory_usage(
+    ctx: &CollectorContext,
+    endpoints: &FactoryEndpoints<'_>,
+    token: &str,
+) -> Result<Value, Value> {
     let auth = format!("Bearer {token}");
     let reply = match http_request(
         &ctx.http,
         "GET",
-        FACTORY_BILLING_LIMITS_ENDPOINT,
+        endpoints.billing_limits,
         &[("Authorization", &auth), ("Accept", "application/json")],
         None,
     ) {
         Ok(r) => r,
         Err(err) => {
-            return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
+            return Ok(simple_snapshot(
+                &ctx.provider_id,
+                "error",
+                ctx.now_ms,
+                Some(&err),
+                None,
+            ));
         }
     };
     if reply.status == 401 || reply.status == 403 {
-        return simple_snapshot(
+        return Err(simple_snapshot(
             &ctx.provider_id,
             "auth-missing",
             ctx.now_ms,
             Some(&format!("token rejected ({})", reply.status)),
             None,
-        );
+        ));
     }
     if reply.status == 429 {
-        return simple_snapshot(
+        return Ok(simple_snapshot(
             &ctx.provider_id,
             "rate-limited",
             ctx.now_ms,
             None,
             parse_retry_after(&reply.headers, ctx.now_ms),
-        );
+        ));
     }
     if !(200..300).contains(&reply.status) {
-        return simple_snapshot(
+        return Ok(simple_snapshot(
             &ctx.provider_id,
             "error",
             ctx.now_ms,
             Some(&format!("HTTP {}", reply.status)),
             None,
-        );
+        ));
     }
     let Ok(parsed) = serde_json::from_str::<Value>(&reply.body) else {
-        return simple_snapshot(
+        return Ok(simple_snapshot(
             &ctx.provider_id,
             "error",
             ctx.now_ms,
             Some("invalid JSON response"),
             None,
-        );
+        ));
     };
 
     let mut windows = Vec::new();
@@ -1248,7 +1426,7 @@ pub fn collect_factory(ctx: &CollectorContext) -> Value {
     let me = http_request(
         &ctx.http,
         "GET",
-        FACTORY_AUTH_ME_ENDPOINT,
+        endpoints.auth_me,
         &[("Authorization", &auth), ("Accept", "application/json")],
         None,
     )
@@ -1272,7 +1450,7 @@ pub fn collect_factory(ctx: &CollectorContext) -> Value {
             snap.insert("authenticatedAs".into(), json!(email));
         }
     }
-    Value::Object(snap)
+    Ok(Value::Object(snap))
 }
 
 // ── Qwen (Alibaba Coding Plan) ─────────────────────────────────────────────
@@ -1369,23 +1547,9 @@ fn qwen_deepseek_balance(ctx: &CollectorContext) -> Option<Value> {
 }
 
 pub fn collect_qwen(ctx: &CollectorContext) -> Value {
-    let cookie = ctx.secret("cookie");
-    if cookie.is_none() {
-        if ctx.secret("apiKey").is_none()
-            && let Some(balance) = qwen_deepseek_balance(ctx)
-        {
-            return balance;
-        }
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
-    }
-    // Alibaba Coding Plan console relies on browser-captured cookies + region API calls.
-    simple_snapshot(
-        &ctx.provider_id,
-        "unsupported",
-        ctx.now_ms,
-        Some("Qwen Token Plan requires active console session"),
-        None,
-    )
+    super::qwen::collect(ctx, &super::qwen::official_regions(), || {
+        qwen_deepseek_balance(ctx)
+    })
 }
 
 // ── OpenCode ───────────────────────────────────────────────────────────────
@@ -1526,16 +1690,44 @@ fn parse_opencode_go_windows(parsed: &Value) -> Option<Vec<Value>> {
 }
 
 pub fn collect_opencode(ctx: &CollectorContext) -> Value {
-    let Some(api_key) = resolve_opencode_go_key(ctx) else {
-        let has_cookie = ctx.secret("cookie").is_some();
-        return simple_snapshot(
-            &ctx.provider_id,
-            if has_cookie { "ok" } else { "auth-missing" },
-            ctx.now_ms,
-            None,
-            None,
-        );
+    collect_opencode_from(ctx, opencode_web::BASE_URL)
+}
+
+/// Go windows from the API key, else from the browser session, which alone
+/// knows the Zen balance.
+fn collect_opencode_from(ctx: &CollectorContext, web: &str) -> Value {
+    let by_key = opencode_go_quota(ctx);
+    let session = ctx
+        .secret("cookie")
+        .and_then(|cookie| opencode_web::session(&ctx.http, web, &cookie, ctx.now_ms));
+    let balance = session.as_ref().and_then(|session| session.balance);
+    let from_session = |plan: &str, windows: &[Value]| {
+        json!({
+            "providerId": ctx.provider_id, "status": "ok", "plan": plan,
+            "windows": windows, "fetchedAt": ctx.now_ms
+        })
     };
+    let mut snapshot = match (by_key, session) {
+        (Some(by_key), _) if by_key["status"] == "ok" => by_key,
+        (_, Some(session)) if !session.go_windows.is_empty() => {
+            from_session("OpenCode Go", &session.go_windows)
+        }
+        // A key without server windows surfaces its failure, so the last
+        // successful reading is retained.
+        (Some(by_key), _) => by_key,
+        (None, Some(_)) => from_session("Zen", &[]),
+        (None, None) => simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None),
+    };
+    if let Some(balance) = balance {
+        snapshot["credits"] =
+            json!({"balance": balance, "currency": "USD", "label": "Zen balance"});
+    }
+    snapshot
+}
+
+/// `None` without a Go API key.
+fn opencode_go_quota(ctx: &CollectorContext) -> Option<Value> {
+    let api_key = resolve_opencode_go_key(ctx)?;
     let auth = format!("Bearer {api_key}");
     let reply = match http_request(
         &ctx.http,
@@ -1546,53 +1738,59 @@ pub fn collect_opencode(ctx: &CollectorContext) -> Value {
     ) {
         Ok(r) => r,
         Err(err) => {
-            return simple_snapshot(&ctx.provider_id, "error", ctx.now_ms, Some(&err), None);
+            return Some(simple_snapshot(
+                &ctx.provider_id,
+                "error",
+                ctx.now_ms,
+                Some(&err),
+                None,
+            ));
         }
     };
     if reply.status == 401 || reply.status == 403 {
-        return simple_snapshot(
+        return Some(simple_snapshot(
             &ctx.provider_id,
             "auth-missing",
             ctx.now_ms,
             Some(&format!("OpenCode Go key rejected ({})", reply.status)),
             None,
-        );
+        ));
     }
     if reply.status == 429 {
-        return simple_snapshot(
+        return Some(simple_snapshot(
             &ctx.provider_id,
             "rate-limited",
             ctx.now_ms,
             None,
             parse_retry_after(&reply.headers, ctx.now_ms),
-        );
+        ));
     }
     if !(200..300).contains(&reply.status) {
-        return simple_snapshot(
+        return Some(simple_snapshot(
             &ctx.provider_id,
             "error",
             ctx.now_ms,
             Some(&format!("HTTP {}", reply.status)),
             None,
-        );
+        ));
     }
     let Ok(parsed) = serde_json::from_str::<Value>(&reply.body) else {
-        return simple_snapshot(
+        return Some(simple_snapshot(
             &ctx.provider_id,
             "error",
             ctx.now_ms,
             Some("invalid JSON response"),
             None,
-        );
+        ));
     };
     let Some(windows) = parse_opencode_go_windows(&parsed) else {
-        return simple_snapshot(
+        return Some(simple_snapshot(
             &ctx.provider_id,
             "error",
             ctx.now_ms,
             Some("OpenCode Go usage response missing core windows"),
             None,
-        );
+        ));
     };
     let mut snap = Map::new();
     snap.insert("providerId".into(), json!(ctx.provider_id));
@@ -1600,7 +1798,7 @@ pub fn collect_opencode(ctx: &CollectorContext) -> Value {
     snap.insert("windows".into(), Value::Array(windows));
     snap.insert("fetchedAt".into(), json!(ctx.now_ms));
     snap.insert("plan".into(), json!("OpenCode Go"));
-    Value::Object(snap)
+    Some(Value::Object(snap))
 }
 
 // ── Antigravity quota reports ──────────────────────────────────────────────
@@ -1908,7 +2106,7 @@ pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
             None,
         )
     };
-    let Some(bin) = resolve_binary("agy") else {
+    let Some(bin) = ctx.resolve_cli("agy") else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
     // Old versions may interpret unknown subcommands as user prompts.
@@ -1969,7 +2167,37 @@ pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
 // ── Muse (`muse usage --json`) ─────────────────────────────────────────────
 
 pub fn collect_muse(ctx: &CollectorContext) -> Value {
-    let Some(bin) = resolve_binary("muse") else {
+    collect_muse_from(ctx, muse_dashboard::API_URL)
+}
+
+/// The CLI's quota, plus the linked team's spend whatever the CLI said.
+fn collect_muse_from(ctx: &CollectorContext, dashboard: &str) -> Value {
+    let mut snapshot = muse_quota(ctx);
+    if let Some(cost) = muse_dashboard::spend(ctx, dashboard) {
+        snapshot["cost"] = cost;
+    }
+    snapshot
+}
+
+fn muse_quota(ctx: &CollectorContext) -> Value {
+    let native = collect_native_muse(ctx);
+    if native["status"] != "auth-missing" {
+        return native;
+    }
+    // Signed in only inside a distribution: its own CLI reports the quota.
+    ctx.wsl()
+        .into_iter()
+        .flat_map(|wsl| {
+            wsl.outputs("cd /tmp && MUSE_NO_AUTO_UPDATE=1 muse usage --json 2>/dev/null")
+        })
+        .filter_map(|printed| serde_json::from_str::<Value>(&printed).ok())
+        .map(|report| parse_muse_usage(&report, &ctx.provider_id, ctx.now_ms))
+        .find(|snapshot| snapshot["status"] != "auth-missing")
+        .unwrap_or(native)
+}
+
+fn collect_native_muse(ctx: &CollectorContext) -> Value {
+    let Some(bin) = ctx.resolve_cli("muse") else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
     let args = vec!["usage".to_owned(), "--json".to_owned()];
@@ -2467,7 +2695,7 @@ mod cli_usage_tests {
 }
 
 pub fn collect_fx(ctx: &CollectorContext) -> Value {
-    let Some(bin) = resolve_binary("fx") else {
+    let Some(bin) = ctx.resolve_cli("fx") else {
         return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
     };
     let args = vec![
@@ -2537,6 +2765,8 @@ mod antigravity_tests {
                 .collect(),
             now_ms: 123,
             isolated_home: true,
+            home: Some(dir.path().to_path_buf()),
+            wsl: None,
         };
         let snapshot = collect_antigravity(&ctx);
         assert_eq!(snapshot["providerId"], "antigravity");
@@ -2544,5 +2774,323 @@ mod antigravity_tests {
         assert_eq!(snapshot["windows"], json!([]));
         assert_eq!(snapshot["fetchedAt"], 123);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod factory_sign_in_tests {
+    use super::super::test_server::{context, server};
+    use super::*;
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use std::sync::{Arc, Mutex};
+
+    /// A loopback server that refreshes a token and reports an empty quota.
+    fn factory_server() -> (String, Arc<Mutex<Vec<String>>>) {
+        server(|request| {
+            if request.starts_with("POST /sign-in") {
+                (200, r#"{"access_token":"fresh","refresh_token":"rotated"}"#)
+            } else if request.contains("Bearer stale") {
+                (401, "{}")
+            } else {
+                (200, r#"{"limits":{}}"#)
+            }
+        })
+    }
+
+    #[test]
+    fn factory_uses_the_browser_sign_in_and_rotates_it_only_when_needed() {
+        let (base, seen) = factory_server();
+        let root = tempfile::tempdir().expect("root");
+        let ctx = context("factory", root.path());
+        let urls = ["billing", "me", "sign-in"].map(|path| format!("{base}/{path}"));
+        let endpoints = FactoryEndpoints {
+            billing_limits: &urls[0],
+            auth_me: &urls[1],
+            sign_in: &urls[2],
+        };
+        // The names the sign-in window stores.
+        ctx.set_secret("refresh-token", "original");
+        let expired = format!("x.{}.y", URL_SAFE_NO_PAD.encode(r#"{"exp":1}"#));
+        ctx.set_secret("access-token", &expired);
+
+        let snapshot = collect_factory_from(&ctx, &endpoints);
+
+        assert_eq!(snapshot["status"], "ok");
+        assert_eq!(ctx.secret("access-token").as_deref(), Some("fresh"));
+        assert_eq!(ctx.secret("refresh-token").as_deref(), Some("rotated"));
+        let refreshes = |seen: &Mutex<Vec<String>>| {
+            let seen = seen.lock().unwrap();
+            seen.iter()
+                .filter(|r| r.starts_with("POST /sign-in"))
+                .count()
+        };
+        assert_eq!(refreshes(&seen), 1);
+
+        // A token that still works is not traded in.
+        assert_eq!(collect_factory_from(&ctx, &endpoints)["status"], "ok");
+        assert_eq!(refreshes(&seen), 1);
+
+        // A rejected one is.
+        ctx.set_secret("access-token", "stale");
+        assert_eq!(collect_factory_from(&ctx, &endpoints)["status"], "ok");
+        assert_eq!(refreshes(&seen), 2);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod renewal_tests {
+    use super::super::test_server::{context, server};
+    use super::*;
+
+    #[test]
+    fn grok_renews_an_expired_login_and_keeps_the_file_shape() {
+        let (base, seen) = server(|request| {
+            if request.starts_with("POST /token") {
+                (
+                    200,
+                    r#"{"access_token":"fresh","refresh_token":"rotated","expires_in":3600}"#,
+                )
+            } else {
+                (200, r#"{"config":{"creditUsagePercent":10}}"#)
+            }
+        });
+        let home = tempfile::tempdir().expect("home");
+        let path = home.path().join("auth.json");
+        fs::write(
+            &path,
+            r#"{"issuer::client-1":{"key":"old","refresh_token":"original","expires_at":5,"email":"a@b"}}"#,
+        )
+        .expect("auth");
+        let mut ctx = context("grok", home.path());
+        ctx.env_overrides.insert(
+            "GROK_HOME".into(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        let url = |path: &str| format!("{base}/{path}");
+        let (billing, credits, settings, token) = (
+            url("billing"),
+            url("credits"),
+            url("settings"),
+            url("token"),
+        );
+
+        let snapshot = collect_grok_from(
+            &ctx,
+            &GrokEndpoints {
+                billing: &billing,
+                credits: &credits,
+                settings: &settings,
+                token: &token,
+                web: "",
+            },
+        );
+
+        assert_eq!(snapshot["status"], "ok");
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("auth")).expect("json");
+        let entry = &stored["issuer::client-1"];
+        assert_eq!(entry["key"], "fresh");
+        assert_eq!(entry["refresh_token"], "rotated");
+        assert_eq!(entry["expires_at"], (ctx.now_ms + 3_600_000) / 1000);
+        assert_eq!(entry["email"], "a@b");
+        let seen = seen.lock().unwrap();
+        // Requests carry tokens, so a failure must not print them.
+        assert!(seen[0].contains("client_id=client-1"));
+        assert!(seen[1].contains("Bearer fresh"));
+    }
+
+    #[test]
+    fn kimi_renews_a_rejected_token_once() {
+        let (base, seen) = server(|request| {
+            if request.starts_with("POST /api/oauth/token") {
+                (
+                    200,
+                    r#"{"access_token":"fresh","refresh_token":"rotated","expires_in":900}"#,
+                )
+            } else if request.contains("Bearer revoked") {
+                (401, "{}")
+            } else {
+                (200, r#"{"usage":{"limit":100,"used":10}}"#)
+            }
+        });
+        let home = tempfile::tempdir().expect("home");
+        let cli = home.path().join(".kimi-code");
+        fs::create_dir_all(cli.join("credentials")).expect("dirs");
+        fs::write(
+            cli.join("config.toml"),
+            "[providers.\"managed:kimi-code\"]\n[providers.\"managed:kimi-code\".oauth]\n\
+             storage = \"file\"\nkey = \"oauth/kimi-code\"\n",
+        )
+        .expect("config");
+        let path = cli.join("credentials/kimi-code.json");
+        fs::write(
+            &path,
+            r#"{"access_token":"revoked","refresh_token":"original","expires_at":9999999999}"#,
+        )
+        .expect("credential");
+        let ctx = context("kimi", home.path());
+        let usages = format!("{base}/usages");
+
+        let snapshot = collect_kimi_from(
+            &ctx,
+            &KimiEndpoints {
+                usages: Some(&usages),
+                oauth_host: Some(&base),
+            },
+        );
+
+        assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("file")).expect("json");
+        assert_eq!(stored["access_token"], "fresh");
+        assert_eq!(stored["refresh_token"], "rotated");
+        assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod browser_session_tests {
+    use super::super::test_server::{context, server};
+    use super::*;
+    use base64::Engine as _;
+
+    /// `{1: {1: 42.5, 5: {1: 1900000000}}}` as one `grpc-web-text` frame.
+    fn credits_frame() -> &'static str {
+        let mut config = vec![0x0d];
+        config.extend(42.5_f32.to_le_bytes());
+        let reset = [0x08, 0x80, 0xe6, 0xfe, 0x89, 0x07];
+        config.extend([0x2a, reset.len() as u8]);
+        config.extend(reset);
+        let mut message = vec![0x0a, config.len() as u8];
+        message.extend(config);
+        let mut frame = vec![0, 0, 0, 0, message.len() as u8];
+        frame.extend(message);
+        Box::leak(
+            base64::engine::general_purpose::STANDARD
+                .encode(frame)
+                .into_boxed_str(),
+        )
+    }
+
+    fn signed_in(provider: &str, home: &std::path::Path, cookie: &str) -> CollectorContext {
+        let ctx = context(provider, home);
+        assert!(
+            ctx.secrets
+                .set_key_base64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                .is_ok()
+        );
+        ctx.set_secret("cookie", cookie);
+        ctx
+    }
+
+    #[test]
+    fn a_grok_browser_session_reports_credits_without_a_cli_login() {
+        let frame = credits_frame();
+        let (base, seen) = server(move |_| (200, frame));
+        let home = tempfile::tempdir().expect("home");
+        let ctx = signed_in("grok", home.path(), "sso=session");
+        let (web, cli) = (format!("{base}/web"), format!("{base}/cli"));
+
+        let snapshot = collect_grok_from(
+            &ctx,
+            &GrokEndpoints {
+                billing: &cli,
+                credits: &cli,
+                settings: &cli,
+                token: &cli,
+                web: &web,
+            },
+        );
+
+        assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        assert_eq!(snapshot["windows"][0]["usedPercent"], 42.5);
+        assert_eq!(snapshot["windows"][0]["resetsAt"], 1_900_000_000_000_u64);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("POST /web"));
+    }
+
+    #[test]
+    fn an_opencode_browser_session_reports_go_windows_and_zen_balance() {
+        let (base, _) = server(|request| {
+            if !request.contains("cookie: auth=live\r\n") {
+                (401, "{}")
+            } else if request.contains("x-server-id: def39973") {
+                (200, r#"[{id:"wrk_1"}]"#)
+            } else if request.contains("x-server-id: 7abeebee") {
+                (
+                    200,
+                    "rollingUsage:$R[1]={usagePercent:10,resetInSec:60},weeklyUsage:{usagePercent:20}",
+                )
+            } else {
+                (200, "balance:1250000000,monthlyLimit:null")
+            }
+        });
+        let home = tempfile::tempdir().expect("home");
+        let ctx = signed_in("opencode", home.path(), "theme=dark; auth=live");
+
+        let snapshot = collect_opencode_from(&ctx, &base);
+
+        assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        assert_eq!(snapshot["windows"][0]["usedPercent"], 10.0);
+        assert_eq!(snapshot["windows"][0]["resetsAt"], 1_000_000 + 60_000);
+        assert_eq!(snapshot["windows"][1]["usedPercent"], 20.0);
+        assert_eq!(snapshot["credits"]["balance"], 12.5);
+        assert_eq!(snapshot["credits"]["label"], "Zen balance");
+
+        ctx.set_secret("cookie", "auth=stale");
+        assert_eq!(collect_opencode_from(&ctx, &base)["status"], "auth-missing");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod muse_spend_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::super::test_server::{context, server};
+    use super::*;
+
+    #[test]
+    fn a_linked_dashboard_adds_billed_spend_and_backs_off_alone() {
+        let served = AtomicUsize::new(0);
+        let (base, seen) = server(move |_| {
+            if served.fetch_add(1, Ordering::SeqCst) == 0 {
+                (
+                    200,
+                    r#"{"metric":"usage_billable_cost","series":[
+                        {"type":"TOTAL","data_points":[{"value":"1000000000"},
+                            {"value":{"formatted_amount":"$2.50"}}]},
+                        {"type":"MODEL","data_points":[{"value":900}]}]}"#,
+                )
+            } else {
+                (429, "{}")
+            }
+        });
+        let home = tempfile::tempdir().expect("home");
+        let ctx = context("muse", home.path());
+        assert!(
+            ctx.secrets
+                .set_key_base64("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                .is_ok()
+        );
+        assert!(collect_muse_from(&ctx, &base).get("cost").is_none());
+        ctx.set_secret("cookie", "session=muse");
+        ctx.set_secret("teamId", "42");
+
+        for _ in 0..3 {
+            let snapshot = collect_muse_from(&ctx, &base);
+            assert_eq!(snapshot["cost"]["amount"], 12.5, "{snapshot}");
+            assert_eq!(snapshot["cost"]["period"], "30d");
+        }
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "the rate limit is honoured");
+        assert!(seen[0].starts_with(
+            "GET /portal/teams/42/usage?metric=USAGE_BILLABLE_COST&start_date=1969-12-03&end_date=1970-01-01"
+        ));
     }
 }

@@ -265,4 +265,146 @@ class GithubPullRequestProjectionTest {
         assertTrue(definition.inputs.single().required)
         assertNull(buildJsonObject { put("definition", buildJsonObject { }) }.workflowDefinition())
     }
+
+    @Test
+    fun detailsAndStackProjectMergeQueueRemovalAndLegacyDefaults() {
+        val legacy = buildJsonObject {
+            put("details", buildJsonObject {
+                put("number", 10)
+                put("title", "Legacy")
+                put("body", "")
+                put("baseBranch", "main")
+                put("headBranch", "feat")
+                put("additions", 0)
+                put("deletions", 0)
+                put("changedFiles", 0)
+            })
+        }.pullRequestDetails()
+        checkNotNull(legacy)
+        assertFalse(legacy.isInMergeQueue)
+        assertFalse(legacy.isMergeQueueEnabled)
+        assertNull(legacy.mergeQueue)
+        assertNull(legacy.mergeQueueRemoval)
+        assertNull(legacy.stack)
+
+        val sha = "b".repeat(40)
+        val doc = buildJsonObject {
+            put("pr", buildJsonObject {
+                put("number", 42)
+                put("headSha", sha)
+                put("isInMergeQueue", true)
+                put("isMergeQueueEnabled", true)
+                put("mergeQueue", buildJsonObject {
+                    put("state", "awaiting-checks")
+                    put("position", 2)
+                    put("estimatedTimeToMerge", 120)
+                })
+            })
+            put("details", buildJsonObject {
+                put("number", 42)
+                put("title", "Queued PR")
+                put("body", "")
+                put("baseBranch", "main")
+                put("headBranch", "feat-2")
+                put("additions", 3)
+                put("deletions", 1)
+                put("changedFiles", 1)
+                put("isInMergeQueue", false)
+                put("mergeQueueRemoval", buildJsonObject {
+                    put("id", "rem-1")
+                    put("removedAt", "2026-10-01T10:00:00Z")
+                    put("reason", "checks-failed")
+                })
+                put("stack", buildJsonObject {
+                    put("kind", "native")
+                    put("number", 5)
+                    put("base", "main")
+                    put("layers", JsonArray(listOf(
+                        buildJsonObject {
+                            put("number", 41)
+                            put("title", "Base")
+                            put("state", "open")
+                            put("headBranch", "feat-1")
+                            put("baseBranch", "main")
+                        },
+                        buildJsonObject {
+                            put("number", 42)
+                            put("title", "Top")
+                            put("state", "open")
+                            put("isInMergeQueue", true)
+                            put("headBranch", "feat-2")
+                            put("baseBranch", "feat-1")
+                            put("headSha", sha)
+                        },
+                    )))
+                })
+            })
+        }
+        val details = checkNotNull(doc.pullRequestDetails())
+        assertFalse(details.isInMergeQueue)
+        assertTrue(details.isMergeQueueEnabled)
+        assertEquals(sha, details.headSha)
+        assertEquals(2L, details.mergeQueue?.position)
+        assertEquals(120L, details.mergeQueue?.estimatedTimeToMerge)
+        assertEquals("rem-1", details.mergeQueueRemoval?.id)
+        assertEquals("checks-failed", details.mergeQueueRemoval?.reason)
+        assertEquals(listOf(41L, 42L), details.stack?.layers?.map { it.number })
+        assertTrue(details.stack?.layers?.last()?.isInMergeQueue == true)
+
+        val nullReason = buildJsonObject {
+            put("details", buildJsonObject {
+                put("number", 43)
+                put("title", "Ejected")
+                put("body", "")
+                put("baseBranch", "main")
+                put("headBranch", "feat-3")
+                put("mergeQueueRemoval", buildJsonObject {
+                    put("id", "rem-2")
+                    put("removedAt", "2026-10-01T11:00:00Z")
+                })
+            })
+        }.pullRequestDetails()
+        assertEquals("rem-2", nullReason?.mergeQueueRemoval?.id)
+        assertNull(nullReason?.mergeQueueRemoval?.reason)
+
+        val stackDoc = buildJsonObject {
+            put("stack", buildJsonObject {
+                put("kind", "derived")
+                put("base", "main")
+                put("layers", JsonArray(emptyList()))
+            })
+        }
+        assertEquals("derived", stackDoc.pullRequestStack()?.kind)
+    }
+
+    @Test
+    fun listRowsDecodeQueueAndStackMembershipFields() {
+        val rows = buildJsonObject {
+            put("pullRequests", JsonArray(listOf(
+                buildJsonObject {
+                    put("headBranch", "feat-2")
+                    put("pr", buildJsonObject {
+                        put("number", 42)
+                        put("title", "Top")
+                        put("state", "open")
+                        put("isInMergeQueue", true)
+                        put("isMergeQueueEnabled", true)
+                        put("mergeQueue", buildJsonObject { put("state", "queued"); put("position", 3) })
+                        put("stack", buildJsonObject { put("kind", "native"); put("position", 2); put("size", 3); put("base", "main") })
+                    })
+                },
+                buildJsonObject {
+                    put("headBranch", "legacy")
+                    put("pr", buildJsonObject { put("number", 1); put("title", "Old"); put("state", "open") })
+                },
+            )))
+        }.pullRequestRows()
+        assertTrue(rows[0].isInMergeQueue)
+        assertTrue(rows[0].isMergeQueueEnabled)
+        assertEquals(3L, rows[0].mergeQueuePosition)
+        assertEquals(2L, rows[0].stackPosition)
+        assertEquals(3L, rows[0].stackSize)
+        assertFalse(rows[1].isInMergeQueue)
+        assertNull(rows[1].stackPosition)
+    }
 }

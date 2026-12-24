@@ -210,8 +210,11 @@ impl ComputerUseVisionStore {
         };
         entry.id = next_id;
         entry.state_rev = 0;
+        // The time says when the surface last acted, which picks the preview.
+        if entry.state.status == "running" {
+            entry.state.updated_at = now;
+        }
         entry.state.status = "idle";
-        entry.state.updated_at = now;
         entry.capture = None;
         entry.pending = None;
     }
@@ -1761,11 +1764,13 @@ mod tests {
         assert_eq!(meta["status"], "idle");
         assert!(meta.get("image").is_none());
 
-        // Stop clears capture fn so advancing clock does not capture again
-        store.stop("t1");
+        // Stop clears capture fn so advancing clock does not capture again.
+        // A finished action keeps its time: it did not act again.
         now.fetch_add(2_000, Ordering::SeqCst);
+        store.stop("t1");
         let after_stop = store.read("t1", true, false).expect("idle after stop");
         assert_eq!(after_stop["status"], "idle");
+        assert_eq!(after_stop["updatedAt"], meta["updatedAt"]);
         assert_eq!(capture_count.load(Ordering::SeqCst), 2);
 
         // Idle expiry after 5 minutes

@@ -1,0 +1,12 @@
+# Applies to every Cargo command run from `native/` or a directory below it.
+
+[build]
+# Keep intermediate and incremental output inside this checkout, even when a
+# machine-wide CARGO_TARGET_DIR is set. Cargo identifies workspace crates by
+# relative path and compares file times, so worktrees that share intermediates
+# can silently link each other's code.
+build-dir = "target"
+
+[registry]
+# Skip releases younger than the dependency policy in native-helpers.md allows.
+global-min-publish-age = "7 days"

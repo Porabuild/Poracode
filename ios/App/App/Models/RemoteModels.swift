@@ -312,6 +312,46 @@ struct RemoteSessionRef: Codable, Sendable, Hashable {
     }
 }
 
+struct RemoteThreadPullRequestLink: Codable, Sendable, Hashable, Identifiable {
+    struct MergeQueueRef: Codable, Sendable, Hashable {
+        var state: String
+        var position: Int? = nil
+        var estimatedTimeToMerge: Int? = nil
+    }
+
+    struct StackRef: Codable, Sendable, Hashable {
+        var kind: String? = nil
+        var number: Int? = nil
+        var position: Int
+        var size: Int
+        var base: String? = nil
+    }
+
+    var projectId: String
+    var repository: String
+    var number: Int
+    var url: String
+    var source: String
+    var headBranch: String? = nil
+    var baseBranch: String? = nil
+    var title: String? = nil
+    var state: String? = nil
+    var isDraft: Bool? = nil
+    var isInMergeQueue: Bool? = nil
+    var mergeQueue: MergeQueueRef? = nil
+    var additions: Int? = nil
+    var deletions: Int? = nil
+    var checksStatus: String? = nil
+    var reviewDecision: String? = nil
+    var mergeable: String? = nil
+    var mergeStateStatus: String? = nil
+    var stack: StackRef? = nil
+    var linkedAt: String
+    var updatedAt: String
+
+    var id: String { "\(projectId):\(repository.lowercased())#\(number)" }
+}
+
 struct RemoteThread: Codable, Sendable, Identifiable, Hashable {
     var forkedFrom: JSONValue? = nil
     var id: String
@@ -356,6 +396,8 @@ struct RemoteThread: Codable, Sendable, Identifiable, Hashable {
     var groupName: String?
     /// Live structured-session identity; absent on older hosts.
     var sessionRef: RemoteSessionRef?
+    /// Linked pull requests persisted on the host; absent on older hosts.
+    var pullRequests: [RemoteThreadPullRequestLink]? = nil
     /// Readonly host projection. Absence is unknown, never permission to launch or mutate.
     @WorkspaceDirectoryProjection var additionalDirectories: [ProjectLocation]? = nil
     @WorkspaceGrantRevisionProjection var workspaceGrantRevision: Int64? = nil

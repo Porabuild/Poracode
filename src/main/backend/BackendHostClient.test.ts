@@ -1569,6 +1569,8 @@ describe("BackendHostClient", () => {
     expect(args).toContain("--delegated-owner");
     expect(args).toContain("--build-version");
     expect(args).toContain("2.0.0-nightly.1");
+    expect(args).toContain("--host-control");
+    expect(args[args.indexOf("--profile-namespace") + 1]).toBe("/profile");
     expect(args).toContain("--owner-generation");
     expect(args).toContain("11111111-1111-4111-8111-111111111111");
   });

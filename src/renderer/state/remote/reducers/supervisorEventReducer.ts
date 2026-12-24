@@ -22,6 +22,10 @@ import {
   forgetThreadRuntimeWindow,
 } from "@/renderer/state/chatRuntimePersister";
 import { clearRuntimeItemStoreSelectorCacheForThread } from "@/renderer/components/thread/ChatPane/chatPaneSelectors";
+import {
+  inspectWindowedAppend,
+  type PlainStreamInspection,
+} from "@/renderer/components/thread/ChatPane/parts/items/longPlainText";
 import { useThreadFollowUpQueueStore } from "@/renderer/state/threadFollowUpQueueStore";
 import { RuntimeEventQueue, type RuntimeEventQueueBatch } from "@/renderer/state/runtimeEventQueue";
 import { invalidateRuntimeHistoryRead } from "@/renderer/state/runtimeHistoryBoundary";
@@ -279,6 +283,7 @@ export function createSupervisorEventReducer(
   let recoveryGeneration = 0;
   const pendingContentOmissions = new Map<string, number>();
   let runtimeFlushHandle: number | null = null;
+  let textBatchTimer: ReturnType<typeof setTimeout> | null = null;
   let backgroundRuntimeFlushHandle: ReturnType<typeof setTimeout> | null = null;
   let runtimeDrainContinuationHandle: ReturnType<typeof setTimeout> | null = null;
   let runtimeDrainContinuationFlush: (() => void) | null = null;
@@ -354,17 +359,50 @@ export function createSupervisorEventReducer(
     else runFlush();
   };
 
-  const schedulePendingRuntimeEvents = (): void => {
+  let lastInspection: { threadId: string; itemId: string; value: PlainStreamInspection } | null =
+    null;
+  const canBatchText = (threadId: string): boolean => {
+    const event = queue.singlePendingEvent(threadId);
+    if (event?.type !== "content.delta" || event.stream !== "assistant_text" || event.replace) {
+      return false;
+    }
+    const item = useAppStore.getState().runtimeItemsByIdByThread[threadId]?.[event.itemId];
+    if (item?.type !== "assistant_message") return false;
+    const text = item.streams.assistant_text ?? "";
+    const previous =
+      lastInspection?.threadId === threadId && lastInspection.itemId === event.itemId
+        ? lastInspection.value
+        : null;
+    const { batch, inspection } = inspectWindowedAppend(text, event.delta, previous);
+    lastInspection = inspection ? { threadId, itemId: event.itemId, value: inspection } : null;
+    return batch;
+  };
+
+  const schedulePendingRuntimeEvents = (textDeadline = false): void => {
     let hasForeground = false;
     let hasBackground = false;
+    let waitForText = !textDeadline;
     for (const threadId of queue.threadIds()) {
       if (isRuntimeHistoryReadHeld(threadId)) continue;
-      if (isForegroundRuntimeThread(threadId)) hasForeground = true;
-      else hasBackground = true;
-      if (hasForeground && hasBackground) break;
+      if (isForegroundRuntimeThread(threadId)) {
+        hasForeground = true;
+        waitForText &&= canBatchText(threadId);
+      } else hasBackground = true;
+      if (hasForeground && hasBackground && !waitForText) break;
     }
 
-    if (hasForeground && runtimeFlushHandle === null) {
+    // A raw reply reflows its entire text window. Let one more append share
+    // that layout, but never postpone completion, replacement or another row.
+    if (textBatchTimer !== null && (!hasForeground || !waitForText)) {
+      clearTimeout(textBatchTimer);
+      textBatchTimer = null;
+    }
+    if (hasForeground && runtimeFlushHandle === null && waitForText) {
+      textBatchTimer ??= setTimeout(() => {
+        textBatchTimer = null;
+        schedulePendingRuntimeEvents(true);
+      }, 50);
+    } else if (hasForeground && runtimeFlushHandle === null) {
       runtimeFlushHandle = requestAnimationFrame(() => {
         runtimeFlushHandle = null;
         flushPendingRuntimeEvents(isForegroundRuntimeThread, true);
@@ -537,8 +575,15 @@ export function createSupervisorEventReducer(
       }
     }
     if (batches.length === 0) return;
-    for (const batch of batches)
+    for (const batch of batches) {
+      if (
+        lastInspection?.threadId === batch.threadId &&
+        batch.events.some((event) => event.type !== "content.delta" || event.replace)
+      ) {
+        lastInspection = null;
+      }
       notePendingThreadInputCanonicalEvents(batch.threadId, batch.events);
+    }
     // A batch intake's sequences arbitrate recovery exactly like a dispatched frame's.
     if (options?.rendererSequence !== undefined && config.onSequencedEvent)
       for (const batch of batches)
@@ -768,16 +813,21 @@ export function createSupervisorEventReducer(
   const installScheduling = (): (() => void) => {
     installReadBarrierListener();
     if (removeSchedulingListeners) return removeSchedulingListeners;
-    const unsubscribe = useAppStore.subscribe((state) => state.view, schedulePendingRuntimeEvents);
-    document.addEventListener("visibilitychange", schedulePendingRuntimeEvents);
+    const reschedule = () => schedulePendingRuntimeEvents(true);
+    const unsubscribe = useAppStore.subscribe((state) => state.view, reschedule);
+    document.addEventListener("visibilitychange", reschedule);
     removeSchedulingListeners = () => {
       unsubscribe();
-      document.removeEventListener("visibilitychange", schedulePendingRuntimeEvents);
+      document.removeEventListener("visibilitychange", reschedule);
     };
     return removeSchedulingListeners;
   };
 
   const clear = (): void => {
+    if (textBatchTimer !== null) {
+      clearTimeout(textBatchTimer);
+      textBatchTimer = null;
+    }
     removeReadBarrierListener?.();
     removeReadBarrierListener = null;
     if (runtimeFlushHandle !== null) {
@@ -796,6 +846,7 @@ export function createSupervisorEventReducer(
     removeSchedulingListeners?.();
     removeSchedulingListeners = null;
     queue.clear();
+    lastInspection = null;
     runtimeRecoveryInFlight.clear();
     runtimeRecoveryInvalidated.clear();
     recoveryRetries.clear();

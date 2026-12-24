@@ -11,6 +11,7 @@ import { ModelVisibilitySection } from "./ModelVisibilitySection";
 
 const envMocks = vi.hoisted(() => ({
   mobile: false,
+  catalogBuildCount: 0,
   machine: {
     id: "local",
     kind: "local" as MachineDescriptor["kind"],
@@ -19,6 +20,19 @@ const envMocks = vi.hoisted(() => ({
     ref: { host: "local" as const, env: { kind: "native" as const } },
   } as MachineDescriptor,
 }));
+
+vi.mock("./modelVisibilityCatalog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./modelVisibilityCatalog")>();
+  return {
+    ...actual,
+    buildProviderVisibilityCatalog: (
+      ...args: Parameters<typeof actual.buildProviderVisibilityCatalog>
+    ) => {
+      envMocks.catalogBuildCount += 1;
+      return actual.buildProviderVisibilityCatalog(...args);
+    },
+  };
+});
 
 vi.mock("@/renderer/state/machines", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/renderer/state/machines")>();
@@ -384,5 +398,348 @@ describe("ModelVisibilitySection", () => {
     const searchStrip = screen.getByRole("group", { name: "Providers" });
     expect(within(searchStrip).queryAllByRole("tab")).toHaveLength(0);
     expect(within(searchStrip).getAllByRole("button")).toHaveLength(3);
+  });
+
+  it("scopes Hide all and Show all to the focused provider, surface tab, and scope label", async () => {
+    const orbit = makeOrbitDualAgent();
+    const nova: AgentStatus = {
+      kind: "nova",
+      label: "Nova",
+      installed: true,
+      authState: "authenticated",
+      capabilities: makeCapabilities({
+        models: [
+          { id: "nova-pro", label: "Nova Pro" },
+          { id: "nova-mini", label: "Nova Mini" },
+        ],
+      }),
+    };
+    useAgentStatusesStore.setState({ agentStatuses: [orbit, nova] });
+    useSharedSettings.setState({ providerOrder: ["orbit", "nova"] });
+
+    render(<ModelVisibilitySection />);
+    fireEvent.click(screen.getByRole("button", { name: "Visible models" }));
+
+    await screen.findByRole("group", { name: "Providers" });
+    expect(screen.getByText("Orbit · 3 of 3 visible")).toBeInTheDocument();
+
+    // Hide all on Orbit leaves Nova completely untouched.
+    fireEvent.click(screen.getByRole("button", { name: "Hide all" }));
+    expect(useSharedSettings.getState().hiddenModels).toEqual({
+      orbit: ["shared-model", "cli-only-model"],
+      "orbit-acp": ["shared-model", "chat-only-model"],
+    });
+    expect(screen.getByText("Orbit · 0 of 3 visible")).toBeInTheDocument();
+
+    // Switch to ACP surface tab and Show all: restores only ACP, keeps CLI hidden and Nova untouched.
+    const surfaceTabs = screen.getByRole("tablist", { name: "Model surface" });
+    fireEvent.click(within(surfaceTabs).getByRole("tab", { name: /ACP/ }));
+    expect(screen.getByText("Orbit · ACP · 0 of 2 visible")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(useSharedSettings.getState().hiddenModels).toEqual({
+      orbit: ["shared-model", "cli-only-model"],
+      "orbit-acp": [],
+    });
+    expect(screen.getByText("Orbit · ACP · 2 of 2 visible")).toBeInTheDocument();
+  });
+
+  it("scopes Hide all and Show all to cross-provider search, narrowed rail selection, and disables on zero matches", async () => {
+    const orbit = makeOrbitDualAgent();
+    const peer: AgentStatus = {
+      kind: "peer",
+      label: "Peer Agent",
+      installed: true,
+      authState: "authenticated",
+      capabilities: makeCapabilities({
+        models: [
+          { id: "peer-shared", label: "Shared Model" },
+          { id: "peer-other", label: "Other Model" },
+        ],
+      }),
+    };
+    useAgentStatusesStore.setState({ agentStatuses: [orbit, peer] });
+    useSharedSettings.setState({ providerOrder: ["orbit", "peer"] });
+
+    render(<ModelVisibilitySection />);
+    fireEvent.click(screen.getByRole("button", { name: "Visible models" }));
+    const searchInput = await screen.findByRole("textbox", { name: "Search models" });
+
+    // Cross-provider search for "shared" matches Orbit (shared-model) + Peer (peer-shared).
+    await act(async () => {
+      fireEvent.change(searchInput, { target: { value: "shared" } });
+    });
+    expect(screen.getByText("2 of 2 visible")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Hide all" }));
+    expect(useSharedSettings.getState().hiddenModels).toEqual({
+      orbit: ["shared-model"],
+      "orbit-acp": ["shared-model"],
+      peer: ["peer-shared"],
+    });
+
+    // Narrow to Peer Agent via the search rail, then Show all: restores only peer-shared.
+    const searchRail = screen.getByRole("group", { name: "Providers" });
+    fireEvent.click(within(searchRail).getByRole("button", { name: /Peer Agent/ }));
+    expect(screen.getByText("Peer Agent · 0 of 1 visible")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(useSharedSettings.getState().hiddenModels).toEqual({
+      orbit: ["shared-model"],
+      "orbit-acp": ["shared-model"],
+      peer: [],
+    });
+
+    // Zero matches disables both Hide all and Show all.
+    await act(async () => {
+      fireEvent.change(searchInput, { target: { value: "no-such-model-xyz" } });
+    });
+    expect(screen.getByRole("button", { name: "Show all" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Hide all" })).toBeDisabled();
+  });
+
+  it("scopes Hide all and Show all on mobile compact sheet without touching other providers", async () => {
+    envMocks.mobile = true;
+    const orbit = makeOrbitDualAgent();
+    const nova: AgentStatus = {
+      kind: "nova",
+      label: "Nova",
+      installed: true,
+      authState: "authenticated",
+      capabilities: makeCapabilities({ models: [{ id: "nova-1", label: "Nova 1" }] }),
+    };
+    useAgentStatusesStore.setState({ agentStatuses: [orbit, nova] });
+    useSharedSettings.setState({ providerOrder: ["orbit", "nova"] });
+
+    render(<ModelVisibilitySection />);
+    fireEvent.click(screen.getByRole("button", { name: "Visible models" }));
+    await screen.findByRole("group", { name: "Providers" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide all" }));
+    expect(useSharedSettings.getState().hiddenModels).toEqual({
+      orbit: ["shared-model", "cli-only-model"],
+      "orbit-acp": ["shared-model", "chat-only-model"],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(useSharedSettings.getState().hiddenModels).toEqual({
+      orbit: [],
+      "orbit-acp": [],
+    });
+  });
+
+  it("does not rebuild the provider catalog when toggling models rapidly", async () => {
+    const orbit = makeOrbitDualAgent();
+    useAgentStatusesStore.setState({ agentStatuses: [orbit] });
+
+    render(<ModelVisibilitySection />);
+    fireEvent.click(screen.getByRole("button", { name: "Visible models" }));
+    const listbox = await screen.findByRole("listbox", { name: "Visible models" });
+
+    const buildsBefore = envMocks.catalogBuildCount;
+    fireEvent.click(within(listbox).getByRole("option", { name: /Shared Model/ }));
+    fireEvent.click(within(listbox).getByRole("option", { name: /CLI Only Model/ }));
+    fireEvent.click(within(listbox).getByRole("option", { name: /Chat Only Model/ }));
+
+    expect(envMocks.catalogBuildCount).toBe(buildsBefore);
+    expect(useSharedSettings.getState().hiddenModels).toEqual({
+      orbit: ["shared-model", "cli-only-model"],
+      "orbit-acp": ["shared-model", "chat-only-model"],
+    });
+  });
+
+  it("renders primary choices above sub-provider headers and Models divider, skipping plain headers in counts and keyboard navigation", async () => {
+    const { registerPrimaryModelChoices } =
+      await import("@/renderer/components/providers/modelPickerLayout");
+    const providerManifest = await import("@/renderer/components/providers/providerManifest");
+    registerPrimaryModelChoices("featured-agent", (caps) => [
+      ...caps.models.filter((m) => m.id === "adaptive").map((m) => m.id),
+      ...caps.models.filter((m) => m.id === "fusion-a").map((m) => m.id),
+    ]);
+    const spy = vi.spyOn(providerManifest, "getProviderManifest").mockReturnValue({
+      kind: "featured-agent",
+      label: { id: "Featured" },
+      order: 10,
+      showSubProvidersBeforeUngrouped: true,
+    });
+    try {
+      const agent: AgentStatus = {
+        kind: "featured-agent",
+        label: "Featured",
+        installed: true,
+        authState: "authenticated",
+        capabilities: makeCapabilities({
+          models: [
+            { id: "other-1", label: "Other 1" },
+            { id: "adaptive", label: "Adaptive" },
+            { id: "fusion-a", label: "Fusion (A)" },
+            { id: "fusion-b", label: "Fusion (B)" },
+            { id: "fam-a-reg", label: "Group A Medium" },
+            { id: "fam-a-prio", label: "Group A Priority" },
+            { id: "fam-b", label: "Group B" },
+          ],
+          subProviders: [{ id: "special", label: "Special" }],
+          modelSubProvider: {
+            "fam-a-reg": "special",
+            "fam-a-prio": "special",
+            "fam-b": "special",
+          },
+          modelFamilies: [
+            {
+              model: "fusion-a",
+              label: "Fusion",
+              bindings: { effort: "config", fast: "config" },
+              selectors: [
+                {
+                  id: "sidekick",
+                  labelKey: "modelSelection.sidekick",
+                  options: [
+                    { id: "a", label: "A" },
+                    { id: "b", label: "B" },
+                  ],
+                },
+              ],
+              members: [
+                { model: "fusion-a", selections: { sidekick: "a" } },
+                { model: "fusion-b", selections: { sidekick: "b" } },
+              ],
+            },
+            {
+              model: "fam-a-reg",
+              label: "Group A",
+              bindings: { effort: "config", fast: "model" },
+              selectors: [],
+              members: [
+                { model: "fam-a-reg", selections: {}, fast: false },
+                { model: "fam-a-prio", selections: {}, fast: true },
+              ],
+            },
+          ],
+        }),
+      };
+      useAgentStatusesStore.setState({ agentStatuses: [agent] });
+
+      render(<ModelVisibilitySection />);
+      fireEvent.click(screen.getByRole("button", { name: "Visible models" }));
+      const listbox = await screen.findByRole("listbox", { name: "Visible models" });
+
+      // Total excludes the non-interactive Models divider (5 models: Adaptive, Fusion, Group A, Group B, Other 1).
+      expect(screen.getByText("5 of 5 visible")).toBeInTheDocument();
+
+      const options = within(listbox).getAllByRole("option");
+      expect(options.map((el) => el.textContent?.replaceAll(/\s+/g, " ").trim())).toEqual([
+        expect.stringContaining("Adaptive"),
+        expect.stringContaining("Fusion"),
+        expect.stringContaining("Special"),
+        expect.stringContaining("Group A"),
+        expect.stringContaining("Group B"),
+        expect.stringContaining("Other 1"),
+      ]);
+      // Models divider is rendered as non-interactive presentation row between Group B and Other 1.
+      const divider = within(listbox).getByRole("presentation");
+      expect(divider).toHaveTextContent("Models");
+
+      // Keyboard ArrowDown from Group B skips the presentation Models divider straight to Other 1.
+      const groupB = options[4]!;
+      const other1 = options[5]!;
+      act(() => {
+        groupB.focus();
+      });
+      fireEvent.keyDown(groupB, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(other1);
+      // ArrowUp from Other 1 skips the divider straight back to Group B.
+      fireEvent.keyDown(other1, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(groupB);
+
+      // Toggling the Special section header hides every member UID in that group (including Priority member).
+      fireEvent.click(options[2]!);
+      expect(useSharedSettings.getState().hiddenModels).toEqual({
+        "featured-agent": ["fam-a-reg", "fam-a-prio", "fam-b"],
+      });
+      expect(screen.getByText("3 of 5 visible")).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("returns focus to search on ArrowUp from index 0 and resets scrollTop on scope switch", async () => {
+    const orbit = makeOrbitDualAgent();
+    const peer: AgentStatus = {
+      kind: "peer",
+      label: "Peer Agent",
+      installed: true,
+      authState: "authenticated",
+      capabilities: makeCapabilities({ models: [{ id: "peer-1", label: "Peer 1" }] }),
+    };
+    useAgentStatusesStore.setState({ agentStatuses: [orbit, peer] });
+
+    render(<ModelVisibilitySection />);
+    fireEvent.click(screen.getByRole("button", { name: "Visible models" }));
+    const searchInput = await screen.findByRole("textbox", { name: "Search models" });
+    const listbox = screen.getByRole("listbox", { name: "Visible models" });
+
+    fireEvent.keyDown(searchInput, { key: "ArrowDown" });
+    const firstOption = document.activeElement as HTMLElement;
+    expect(firstOption).toHaveAttribute("role", "option");
+    fireEvent.keyDown(firstOption, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(searchInput);
+
+    listbox.scrollTop = 180;
+    const rail = screen.getByRole("group", { name: "Providers" });
+    fireEvent.click(within(rail).getByRole("button", { name: /Peer Agent/ }));
+    expect(screen.getByRole("listbox", { name: "Visible models" }).scrollTop).toBe(0);
+
+    listbox.scrollTop = 120;
+    fireEvent.click(within(rail).getByRole("button", { name: /Orbit/ }));
+    expect(screen.getByRole("listbox", { name: "Visible models" }).scrollTop).toBe(0);
+
+    const tabs = screen.getByRole("tablist", { name: "Model surface" });
+    listbox.scrollTop = 90;
+    fireEvent.click(within(tabs).getByRole("tab", { name: /ACP/ }));
+    expect(screen.getByRole("listbox", { name: "Visible models" }).scrollTop).toBe(0);
+
+    listbox.scrollTop = 60;
+    await act(async () => {
+      fireEvent.change(searchInput, { target: { value: "shared" } });
+    });
+    expect(screen.getByRole("listbox", { name: "Visible models" }).scrollTop).toBe(0);
+  });
+
+  it("gives the virtualized mobile spacer shrink-0, omits duplicate bottom padding, and pins the active tabIndex option", async () => {
+    envMocks.mobile = true;
+    // jsdom reports 0x0 for clientWidth/clientHeight, which overrides initialRect in
+    // @tanstack/virtual-core's observeElementRect and prevents any virtual items from mounting.
+    const widthSpy = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(400);
+    const heightSpy = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(360);
+    try {
+      const manyModels = Array.from({ length: 120 }, (_, i) => ({
+        id: `m-${String(i).padStart(3, "0")}`,
+        label: `Model ${i}`,
+      }));
+      useAgentStatusesStore.setState({
+        agentStatuses: [
+          {
+            kind: "bulk",
+            label: "Bulk Provider",
+            installed: true,
+            authState: "authenticated",
+            capabilities: makeCapabilities({ models: manyModels }),
+          },
+        ],
+      });
+
+      render(<ModelVisibilitySection />);
+      fireEvent.click(screen.getByRole("button", { name: "Visible models" }));
+      const listbox = await screen.findByRole("listbox", { name: "Visible models" });
+      expect(listbox).toHaveClass("m-sheet-list");
+      expect(listbox.className).not.toContain("pb-[calc(0.75rem+env(safe-area-inset-bottom))]");
+
+      const spacer = listbox.firstElementChild as HTMLElement;
+      expect(spacer).toHaveClass("shrink-0");
+      // Exactly one roving-tabIndex option stays mounted initially.
+      const tabbable = Array.from(
+        listbox.querySelectorAll<HTMLElement>('[role="option"][tabindex="0"]'),
+      );
+      expect(tabbable).toHaveLength(1);
+    } finally {
+      widthSpy.mockRestore();
+      heightSpy.mockRestore();
+    }
   });
 });

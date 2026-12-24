@@ -54,10 +54,45 @@ fn drops_only_what_every_containing_root_ignores() {
         assert!(drops(dropped.clone()), "{}", dropped.display());
     }
 
+    let folder =
+        |kind: EventKind, path: &str| filter.drops(&Event::new(kind).add_path(project.join(path)));
+    for kind in [
+        EventKind::Create(CreateKind::Folder),
+        EventKind::Remove(RemoveKind::Folder),
+    ] {
+        assert!(!folder(kind, ".git/worktrees/topic"));
+        assert!(!folder(kind, "node_modules"));
+        assert!(folder(kind, "node_modules/pkg"));
+        assert!(folder(kind, ".git/objects/ab"));
+    }
+    assert!(drops(project.join(".git/worktrees/topic")));
+
     let ignored = project.join("node_modules/a");
     assert!(!filter.drops(&change(&[ignored.clone(), project.join("a")])));
     assert!(!filter.drops(&change(&[])));
     assert!(!filter.drops(&change(&[ignored]).set_flag(Flag::Rescan)));
+}
+
+#[test]
+fn a_linked_checkout_counts_only_when_it_comes_or_goes() {
+    let noise = |kind, name| git_event_noise(&Event::new(kind), name);
+    for kind in [
+        EventKind::Create(CreateKind::Folder),
+        EventKind::Remove(RemoveKind::Folder),
+    ] {
+        assert!(!noise(kind, "worktrees/topic"));
+        assert!(noise(kind, "worktrees/topic/logs/refs"));
+        assert!(noise(kind, "objects/ab"));
+        assert!(!noise(kind, "refs/heads/feature"));
+    }
+    for kind in [
+        EventKind::Modify(ModifyKind::Any),
+        EventKind::Create(CreateKind::File),
+    ] {
+        assert!(noise(kind, "worktrees/topic"));
+        assert!(noise(kind, "index.lock"));
+        assert!(!noise(kind, "worktrees/topic/HEAD"));
+    }
 }
 
 #[cfg(windows)]
@@ -276,6 +311,55 @@ mod folders {
 
         fixture.set_roots(&[]);
         assert_eq!(fixture.watched(), ["", ".poracode"]);
+    }
+
+    #[test]
+    fn follows_linked_checkouts_that_come_go_and_return() {
+        let mut fixture = Fixture::new(&[".git/worktrees", "src"]);
+        fixture.watch(&[]);
+        let topic = ".git/worktrees/topic";
+        for round in ["first", "second"] {
+            fs::create_dir(fixture.root.join(topic)).unwrap();
+            fixture.follow_until(topic);
+            assert!(fixture.watched().contains(&topic.to_owned()), "{round}");
+            fixture.assert_sees(".git/worktrees/topic/HEAD");
+            fs::remove_dir_all(fixture.root.join(topic)).unwrap();
+            fixture.assert_sees("marker");
+            assert_eq!(
+                fixture.watched(),
+                ["", ".git", ".git/worktrees", "src"],
+                "{round}"
+            );
+        }
+    }
+
+    #[test]
+    fn dropping_a_root_never_watches_what_it_ignored() {
+        let mut fixture = Fixture::new(&["app/node_modules/pkg", "app/src", "lib"]);
+        let app = fixture.root.join("app");
+        fixture.watcher.set_roots([app.as_path()]).unwrap();
+        fixture.watcher.watch(&app).unwrap();
+        assert_eq!(fixture.watched(), ["app", "app/src"]);
+        // Owners set the new roots first and unwatch the old one after that.
+        fixture.watcher.set_roots([]).unwrap();
+        assert_eq!(fixture.watched(), ["app", "app/src"]);
+        fixture.watcher.unwatch(&app).unwrap();
+        assert!(fixture.watched().is_empty());
+    }
+
+    #[test]
+    fn one_folder_that_cannot_be_watched_does_not_cost_the_others() {
+        let mut fixture = Fixture::new(&["src"]);
+        // Two halves that exceed the kernel's path limit only when joined.
+        let half: PathBuf = std::iter::repeat_n("d".repeat(250), 10).collect();
+        let outer = fixture.root.join("outer").join(&half);
+        let inner = fixture.root.join("inner");
+        fs::create_dir_all(&outer).unwrap();
+        fs::create_dir_all(inner.join(&half)).unwrap();
+        fs::rename(&inner, outer.join("inner")).unwrap();
+        fixture.watch(&[]);
+        assert!(fixture.watcher.folders.watched_count() > 10);
+        fixture.assert_sees("src/a.rs");
     }
 
     #[test]

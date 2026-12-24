@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use poracode_supervisor::RuntimeLane;
+use poracode_supervisor::acp_client::McpServer;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
@@ -25,6 +26,50 @@ pub enum McpApprovalMode {
 }
 
 impl UserMcpServer {
+    /// A built-in server in the shape of a saved one.
+    pub(super) fn from_builtin(server: &McpServer) -> Self {
+        let (name, transport) = match server {
+            McpServer::Stdio {
+                name,
+                command,
+                args,
+                env,
+            } => (
+                name,
+                UserMcpTransport::Stdio {
+                    command: command.clone(),
+                    args: args.clone(),
+                    env: env
+                        .iter()
+                        .map(|entry| (entry.name.clone(), entry.value.clone()))
+                        .collect(),
+                    cwd: None,
+                },
+            ),
+            McpServer::Http { name, url, headers } | McpServer::Sse { name, url, headers } => {
+                let url = url.clone();
+                let headers = headers
+                    .iter()
+                    .map(|entry| (entry.name.clone(), entry.value.clone()))
+                    .collect();
+                let transport = if matches!(server, McpServer::Http { .. }) {
+                    UserMcpTransport::Http { url, headers }
+                } else {
+                    UserMcpTransport::Sse { url, headers }
+                };
+                (name, transport)
+            }
+        };
+        Self {
+            id: name.clone(),
+            name: name.clone(),
+            timeout_ms: super::providers::builtin_mcp_timeout_ms(name),
+            disabled_tools: Vec::new(),
+            approval_mode: None,
+            transport,
+        }
+    }
+
     pub(super) fn settings_name(&self) -> String {
         let normalized = self.name.replace('.', "_");
         let normalized = normalized.trim_matches('_');
@@ -244,9 +289,26 @@ fn project_servers(
     Ok(resolved)
 }
 
+/// One enabled saved server, or nothing when it is disabled or invalid.
+pub(super) fn parse_saved(saved: &Value) -> Option<UserMcpServer> {
+    project_servers(std::slice::from_ref(saved), &[], &Value::Null)
+        .ok()?
+        .pop()
+}
+
 pub(super) fn wrap_relay(server: &mut UserMcpServer, relay_path: &str) {
     let stdio = server.disabled_tools.is_empty()
         && matches!(server.transport, UserMcpTransport::Stdio { .. });
+    wrap(server, relay_path, stdio);
+}
+
+/// The relay's full proxy even for stdio, which also keeps the host's
+/// environment from the server.
+pub(super) fn wrap_filter(server: &mut UserMcpServer, relay_path: &str) {
+    wrap(server, relay_path, false);
+}
+
+fn wrap(server: &mut UserMcpServer, relay_path: &str, stdio: bool) {
     let config = json!({
         "version": if stdio { 1 } else { 3 },
         "server": {"name":server.name,"timeoutMs":server.timeout_ms,"transport":server.transport},
@@ -261,6 +323,67 @@ pub(super) fn wrap_relay(server: &mut UserMcpServer, relay_path: &str) {
         command: relay_path.to_owned(),
         args: Vec::new(),
         env: BTreeMap::from([(key.to_owned(), URL_SAFE_NO_PAD.encode(config.to_string()))]),
+        cwd: None,
+    };
+    server.disabled_tools.clear();
+}
+
+/// Gives a Streamable HTTP server to an agent as a stdio server: the relay
+/// passes every message through and applies the disabled tools. Other
+/// transports are left as they are.
+pub(super) fn wrap_http_relay(server: &mut UserMcpServer, relay_path: &str) {
+    let UserMcpTransport::Http { url, headers } = &server.transport else {
+        return;
+    };
+    let config = json!({
+        "version": 1,
+        "url": url,
+        "headers": headers,
+        "timeoutMs": server.timeout_ms,
+        "disabledTools": server.disabled_tools,
+    });
+    server.transport = UserMcpTransport::Stdio {
+        command: relay_path.to_owned(),
+        args: Vec::new(),
+        env: BTreeMap::from([(
+            "PORACODE_MCP_HTTP_RELAY_CONFIG".to_owned(),
+            URL_SAFE_NO_PAD.encode(config.to_string()),
+        )]),
+        cwd: None,
+    };
+    server.disabled_tools.clear();
+}
+
+/// Puts the server behind the relay that trims tool schemas, for an agent whose
+/// model rejects deeper ones or patterns it cannot compile.
+pub(super) fn wrap_schema_limits(server: &mut UserMcpServer, relay_path: &str, max_depth: usize) {
+    let filtering = !server.disabled_tools.is_empty();
+    let mut config = json!({
+        "version": 3,
+        "maxSchemaDepth": max_depth,
+        "omitInvalidSchemaPatterns": true,
+        "server": {"name":server.name,"timeoutMs":server.timeout_ms,"transport":server.transport},
+        "disabledTools": server.disabled_tools,
+    });
+    let mut env = BTreeMap::new();
+    if !filtering {
+        config["schemaOnly"] = json!(true);
+        // The schema-only relay hands its own environment on to a stdio server.
+        if let UserMcpTransport::Stdio {
+            env: server_env, ..
+        } = &server.transport
+        {
+            env.clone_from(server_env);
+        }
+    }
+    env.insert(
+        "PORACODE_MCP_FILTER_CONFIG_V3".to_owned(),
+        URL_SAFE_NO_PAD.encode(config.to_string()),
+    );
+    server.transport = UserMcpTransport::Stdio {
+        command: relay_path.to_owned(),
+        args: Vec::new(),
+        env,
         cwd: None,
     };
     server.disabled_tools.clear();
@@ -328,6 +451,36 @@ pub(crate) fn resolve(
         .map(Vec::as_slice)
         .unwrap_or_default();
     Ok((project_servers(global, local, overrides)?, project))
+}
+
+/// Open sealed environment values and headers. A server whose secret cannot be
+/// opened is left out, so it never receives the stored ciphertext, and its name
+/// is returned.
+pub(super) fn open_secrets(
+    secrets: &crate::secret_keyring::SecretKeyring,
+    servers: &mut Vec<UserMcpServer>,
+) -> Vec<String> {
+    let mut locked = Vec::new();
+    servers.retain_mut(|server| {
+        let values = match &mut server.transport {
+            UserMcpTransport::Stdio { env, .. } => env,
+            UserMcpTransport::Http { headers, .. } | UserMcpTransport::Sse { headers, .. } => {
+                headers
+            }
+        };
+        match secrets.open_all(values) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!(
+                    "[hostd] MCP server {} was not started: {error}",
+                    server.name
+                );
+                locked.push(server.name.clone());
+                false
+            }
+        }
+    });
+    locked
 }
 
 pub(super) fn apply_cached_tokens(service: &super::mcp::McpService, servers: &mut [UserMcpServer]) {
@@ -548,7 +701,7 @@ mod tests {
         let service = super::super::mcp::McpService::new(dir.path().to_path_buf(), db, events);
         fs::write(
             dir.path().join("mcp-oauth.json"),
-            r#"{"version":1,"servers":{"https://example.test/mcp":{"accessToken":"cached","savedAtMs":1},"https://example.test/expired":{"accessToken":"expired","savedAtMs":1,"expiresAtMs":1}}}"#,
+            r#"{"version":1,"servers":{"https://example.test/mcp":{"accessToken":"cached","tokenEndpoint":"https://example.test/token","savedAtMs":1},"https://example.test/expired":{"accessToken":"expired","tokenEndpoint":"https://example.test/token","savedAtMs":1,"expiresAtMs":1}}}"#,
         )
         .expect("write synthetic OAuth store");
         let servers = [

@@ -16,10 +16,12 @@ import {
   helperBinaries,
   hostdScriptInputs,
   isMain,
+  nativeCargoEnv,
   nativeSourceFingerprint,
   recordFreshness,
   resolveCargoProfile,
   run,
+  withNativeBuildGateSync,
 } from "./lib/native-helper-prepare.mjs";
 
 const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -323,65 +325,76 @@ export function runPrebuild(options, { repoRoot = defaultRepoRoot, env = process
     throw new Error("--export-dir requires a single --target");
   }
 
-  for (const triple of options.targets) {
-    const { platform, arch } = triplePlatformAndArch(triple);
-    run(nativeRoot, "rustup", ["target", "add", triple]);
-    const buildEnv = cargoBuildEnv(platform, { arch, triple }, env);
-    const groups = buildCargoGroups(specs, triple);
-    for (const group of groups) {
-      const args = [
-        "build",
-        "--profile",
-        profile,
-        "--locked",
-        "--target",
-        triple,
-        ...(group.configPath ? ["--config", group.configPath] : []),
-        ...(platform === "win" && group.specs.some((spec) => spec.packageName === "poracode-hostd")
-          ? ["--features", "poracode-hostd/windows-desktop"]
-          : []),
-        ...group.specs.flatMap((spec) => ["--package", spec.packageName]),
-      ];
-      console.log(
-        `[prebuild-native-workspace] ${triple} (${profile}): building ${group.specs.map((s) => s.packageName).join(", ")}`,
-      );
-      run(nativeRoot, "cargo", args, { env: buildEnv });
-    }
+  withNativeBuildGateSync(
+    (gateEnv) => {
+      const gatedEnv = nativeCargoEnv({ ...env, ...gateEnv });
+      for (const triple of options.targets) {
+        const { platform, arch } = triplePlatformAndArch(triple);
+        run(nativeRoot, "rustup", ["target", "add", triple]);
+        const buildEnv = cargoBuildEnv(platform, { arch, triple }, gatedEnv);
+        const groups = buildCargoGroups(specs, triple);
+        for (const group of groups) {
+          const args = [
+            "build",
+            "--profile",
+            profile,
+            "--locked",
+            "--target",
+            triple,
+            ...(group.configPath ? ["--config", group.configPath] : []),
+            ...(platform === "win" &&
+            group.specs.some((spec) => spec.packageName === "poracode-hostd")
+              ? ["--features", "poracode-hostd/windows-desktop"]
+              : []),
+            ...group.specs.flatMap((spec) => ["--package", spec.packageName]),
+          ];
+          console.log(
+            `[prebuild-native-workspace] ${triple} (${profile}): building ${group.specs.map((s) => s.packageName).join(", ")}`,
+          );
+          run(nativeRoot, "cargo", args, { env: buildEnv });
+        }
 
-    // Per-crate builds resolve different Cargo features and recompile the batch.
-    // Fast qualification stages this job's binaries before prepare runs --hello.
-    if (options.set === "server-host" && profile === "ci-release" && options.targets.length === 1) {
-      stagePrebuiltBinaries({
-        repoRoot,
-        specs,
-        stageFrom: join(targetDirectory, triple, profile),
-        stageTargetId:
-          platform === "mac"
-            ? "darwin-universal"
-            : NATIVE_HELPER_TARGETS[platform].find((target) => target.triple === triple)?.id,
-        profile,
-        targetDirectory,
-        macHostArchOnly: platform === "mac",
-      });
-    }
+        // Per-crate builds resolve different Cargo features and recompile the batch.
+        // Fast qualification stages this job's binaries before prepare runs --hello.
+        if (
+          options.set === "server-host" &&
+          profile === "ci-release" &&
+          options.targets.length === 1
+        ) {
+          stagePrebuiltBinaries({
+            repoRoot,
+            specs,
+            stageFrom: join(targetDirectory, triple, profile),
+            stageTargetId:
+              platform === "mac"
+                ? "darwin-universal"
+                : NATIVE_HELPER_TARGETS[platform].find((target) => target.triple === triple)?.id,
+            profile,
+            targetDirectory,
+            macHostArchOnly: platform === "mac",
+          });
+        }
 
-    if (options.exportDir) {
-      const exportRoot = resolve(repoRoot, options.exportDir);
-      mkdirSync(exportRoot, { recursive: true });
-      const ext = platform === "win" ? ".exe" : "";
-      const id = platform === "win" ? `win32-${arch}` : platform;
-      const binaries = specs.flatMap((spec) => helperBinaries(spec.binaryName, id));
-      for (const binary of binaries) {
-        const source = builtBinary(targetDirectory, triple, profile, binary, ext);
-        const dest = join(exportRoot, `${binary}${ext}`);
-        mkdirSync(dirname(dest), { recursive: true });
-        copyBuiltBinary(source, dest);
+        if (options.exportDir) {
+          const exportRoot = resolve(repoRoot, options.exportDir);
+          mkdirSync(exportRoot, { recursive: true });
+          const ext = platform === "win" ? ".exe" : "";
+          const id = platform === "win" ? `win32-${arch}` : platform;
+          const binaries = specs.flatMap((spec) => helperBinaries(spec.binaryName, id));
+          for (const binary of binaries) {
+            const source = builtBinary(targetDirectory, triple, profile, binary, ext);
+            const dest = join(exportRoot, `${binary}${ext}`);
+            mkdirSync(dirname(dest), { recursive: true });
+            copyBuiltBinary(source, dest);
+          }
+          console.log(
+            `[prebuild-native-workspace] exported ${binaries.length} binaries -> ${exportRoot}`,
+          );
+        }
       }
-      console.log(
-        `[prebuild-native-workspace] exported ${binaries.length} binaries -> ${exportRoot}`,
-      );
-    }
-  }
+    },
+    { command: `prebuild-native-workspace (${options.set})`, cwd: repoRoot, env },
+  );
 }
 
 if (isMain(import.meta.url)) {

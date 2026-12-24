@@ -7,12 +7,11 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::{Map, Value, json};
 
 use crate::app_controls::{
-    contains_mcp_redaction, redact_mcp_server, redact_shared_settings,
-    restore_redacted_mcp_transport,
+    contains_mcp_redaction, redact_mcp_server, restore_redacted_mcp_transport,
 };
 use crate::auth::{AuthenticatedSession, OPERATOR_SCOPES};
 use crate::db::{EmbeddedDb, ProjectMcpEditError, ProjectNotesSave};
-use crate::http::launch_plan_json;
+use crate::host_memory::MemorySettings;
 use crate::managed_upload::{MAX_CHUNK_BYTES, MAX_PARALLEL_CHUNKS, MAX_UPLOAD_BYTES};
 use poracode_hostdb_writer::writer::now_iso;
 
@@ -56,8 +55,8 @@ pub fn handle(
         "mcp-settings-read" => handle_mcp_settings_read(ctx),
         "mcp-settings-command" => handle_mcp_settings_command(req, ctx),
         "mcp-settings-operation" => handle_mcp_settings_operation(req, ctx),
-        "agent-profiles-read" => handle_agent_profiles_read(ctx),
-        "agent-profiles-command" => handle_agent_profiles_command(req, ctx),
+        "agent-profiles-read" => super::agent_profiles::read(ctx),
+        "agent-profiles-command" => super::agent_profiles::command(req, ctx),
         "memory-catalog" => handle_memory_catalog(req, ctx),
         "memory-sync" => handle_memory_sync(req, ctx),
         _ => V3Response::error(404, "not_found", "Remote endpoint not found."),
@@ -640,6 +639,19 @@ pub(crate) fn handle_shell_snapshot_response(
     handle_shell_snapshot(req, ctx)
 }
 
+/// The host's workspaces by id and name, which clients use to place its
+/// projects. Settings that cannot be read must not fail the snapshot.
+fn host_workspaces(ctx: &V3DispatchContext<'_>) -> Option<Value> {
+    let (settings, _) =
+        crate::settings_authority::read_compat_shared_object(ctx.settings, ctx.db).ok()?;
+    let named = |workspace: &Value| {
+        let field = |key: &str| workspace[key].as_str().filter(|value| !value.is_empty());
+        Some(json!({ "id": field("id")?, "name": field("name")? }))
+    };
+    let workspaces = settings["workspaces"].as_array();
+    Some(workspaces.map_or_else(|| json!([]), |list| list.iter().filter_map(named).collect()))
+}
+
 fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
@@ -666,12 +678,20 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             "projectLimit": project_limit,
             "summaries": summaries,
         });
-        let seq = i64::try_from(ctx.events.remote_seq()).unwrap_or(i64::MAX);
-        let epoch = ctx.events.remote_epoch();
-        let projection = json!({
+        let (epoch, seq) = ctx.events.remote_client_position();
+        let seq = i64::try_from(seq).unwrap_or(i64::MAX);
+        let mut projection = json!({
             "seq": seq,
             "snapshotEpoch": epoch,
+            "gitState": ctx.events.git_snapshot(),
         });
+        if let Some(workspaces) = host_workspaces(ctx) {
+            projection["workspaces"] = workspaces;
+        }
+        let session_config = session_config_entries(ctx);
+        if !session_config.is_empty() {
+            projection["sessionConfigEntries"] = Value::Object(session_config);
+        }
         return match db.catalog_shell_with_git(
             &json!({
                 "projection": projection,
@@ -697,8 +717,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
             }
         },
     };
-    let snapshot_seq = ctx.events.remote_seq();
-    let snapshot_epoch = ctx.events.remote_epoch();
+    let (snapshot_epoch, snapshot_seq) = ctx.events.remote_client_position();
     let query = match thread_list_limit {
         Some(limit) => json!({ "threadListLimit": limit }),
         None => json!({}),
@@ -726,6 +745,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     for thread in &mut threads {
         strip_null_keys(thread);
     }
+    apply_session_config(&session_config_entries(ctx), &mut threads);
     let summaries = legacy
         .as_object_mut()
         .and_then(|object| object.remove("summaries"))
@@ -733,6 +753,7 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         .unwrap_or_else(|| json!({}));
     let mut out = Map::new();
     out.insert("snapshotSeq".to_owned(), json!(snapshot_seq));
+    out.insert("gitState".to_owned(), ctx.events.git_snapshot());
     out.insert("snapshotEpoch".to_owned(), json!(snapshot_epoch));
     out.insert("projects".to_owned(), Value::Array(projects));
     if let Some(cursor) = legacy
@@ -756,8 +777,34 @@ fn handle_shell_snapshot(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         },
     );
     out.insert("threads".to_owned(), Value::Array(threads));
+    if let Some(workspaces) = host_workspaces(ctx) {
+        out.insert("workspaces".to_owned(), workspaces);
+    }
     out.insert("updatedAt".to_owned(), json!(now_iso()));
     V3Response::json(200, Value::Object(out))
+}
+
+pub(super) fn session_config_entries(ctx: &V3DispatchContext<'_>) -> Map<String, Value> {
+    ctx.native_supervisor
+        .map(|supervisor| supervisor.thread_sessions().session_config_entries())
+        .unwrap_or_default()
+}
+
+/// Rows read from the database gain their live session's option pickers,
+/// unless the thread has since moved to another provider.
+pub(super) fn apply_session_config(entries: &Map<String, Value>, threads: &mut [Value]) {
+    for row in threads.iter_mut().filter_map(Value::as_object_mut) {
+        let Some(entry) = row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| entries.get(id))
+        else {
+            continue;
+        };
+        if row.get("agentKind") == entry.get("agentKind") {
+            row.insert("sessionConfigOptions".into(), entry["options"].clone());
+        }
+    }
 }
 
 fn handle_project_list(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -824,8 +871,8 @@ fn normalize_agent_statuses_response(val: Value, omit_slash: bool) -> Value {
         let mut items = entry.and_then(Value::as_array).cloned().unwrap_or_default();
         if omit_slash {
             for item in &mut items {
-                if let Some(item_obj) = item.as_object_mut() {
-                    item_obj.remove("slashCommands");
+                if let Some(capabilities) = item["capabilities"].as_object_mut() {
+                    capabilities.remove("slashCommands");
                 }
             }
         }
@@ -854,14 +901,21 @@ fn normalize_agent_statuses_response(val: Value, omit_slash: bool) -> Value {
     Value::Object(out)
 }
 
+/// The host's agents, with those of every distribution a project lives in.
+/// Detection looks inside a distribution only once it is named here.
+fn agent_statuses(ctx: &V3DispatchContext<'_>) -> Option<Result<Value, V3Response>> {
+    let distros = match ctx.db.map(EmbeddedDb::enabled_wsl_distros).transpose() {
+        Ok(distros) => distros.unwrap_or_default(),
+        Err(error) => return Some(Err(V3Response::error(500, "database_error", &error))),
+    };
+    ctx.call_supervisor_opt("getAgentStatuses", json!({ "wslDistros": distros }))
+}
+
 fn handle_agent_statuses(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
     let omit_slash = req
         .query_param("slashCommands")
         .is_some_and(|v| v == "0" || v == "false");
-    if let Some(res) = ctx.call_supervisor_opt(
-        "getAgentStatuses",
-        json!({ "omitSlashCommands": omit_slash }),
-    ) {
+    if let Some(res) = agent_statuses(ctx) {
         return match res {
             Ok(val) => V3Response::json(200, normalize_agent_statuses_response(val, omit_slash)),
             Err(resp) => resp,
@@ -885,26 +939,28 @@ fn handle_agent_slash_commands(
         Ok(k) => k,
         Err(resp) => return resp,
     };
-    if let Some(result) = ctx.call_supervisor_opt("getAgentSlashCommands", json!({ "kind": kind }))
-    {
-        return match result {
-            Ok(val) => V3Response::json(200, val),
-            Err(resp) => resp,
-        };
-    }
-    if let Some(dispatcher) = ctx.provider_dispatcher
-        && let Ok(plan) = dispatcher.resolve(kind)
-    {
-        return V3Response::json(
-            200,
-            json!({
-                "kind": kind,
-                "commands": [],
-                "plan": launch_plan_json(&plan),
-            }),
+    let statuses = match agent_statuses(ctx) {
+        Some(Ok(statuses)) => statuses,
+        Some(Err(response)) => return response,
+        None => Value::Null,
+    };
+    let Some(agent) = ["windows", "wsl"]
+        .into_iter()
+        .filter_map(|environment| statuses[environment].as_array())
+        .flatten()
+        .find(|agent| agent["kind"] == *kind)
+    else {
+        return V3Response::error(
+            404,
+            "agent_not_found",
+            &format!("No detected agent \"{kind}\"."),
         );
-    }
-    V3Response::json(200, json!({ "kind": kind, "commands": [] }))
+    };
+    let commands = agent["capabilities"]["slashCommands"].as_array();
+    V3Response::json(
+        200,
+        json!({ "kind": kind, "commands": commands.cloned().unwrap_or_default() }),
+    )
 }
 
 fn computer_use_target_dir() -> Option<&'static str> {
@@ -1284,9 +1340,10 @@ fn remote_settings(raw: &Value) -> Value {
         settings[format!("{prefix}Effort")] = json!("");
         settings[format!("{prefix}Fast")] = json!(false);
     }
-    if let (Value::Object(out), Value::Object(stored)) =
-        (&mut settings, redact_shared_settings(raw))
-    {
+    if let (Value::Object(out), Value::Object(stored)) = (
+        &mut settings,
+        crate::settings_authority::remote_settings_view(raw),
+    ) {
         out.extend(stored);
     }
     settings
@@ -1365,7 +1422,7 @@ fn handle_settings_write(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         ctx.settings,
         ctx.db,
         ctx.events,
-        &patch,
+        &crate::settings_authority::remote_settings_patch(&patch),
         expected,
         true,
         true,
@@ -1498,24 +1555,6 @@ fn read_mcp_scope(
             Ok((servers, loc))
         }
     }
-}
-
-fn publish_remote_projects_changed(db: &EmbeddedDb, events: &crate::events::EventBus) {
-    let projects = db
-        .execute_op("read_projects", &json!({}))
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .map(|mut arr| {
-            for p in &mut arr {
-                sanitize_remote_project(p);
-            }
-            arr
-        })
-        .unwrap_or_default();
-    events.publish(json!({
-        "type": "remote-projects-changed",
-        "projects": projects,
-    }));
 }
 
 fn same_mcp_server_name(left: &str, right: &str) -> bool {
@@ -1731,8 +1770,11 @@ where
         }
         McpScope::Project(pid) => match db.edit_project_mcp_servers(pid, edit) {
             Ok(changed) => {
-                if changed {
-                    publish_remote_projects_changed(db, events);
+                if changed
+                    && let Err(message) =
+                        crate::project_commands::publish_projects_changed(db, events)
+                {
+                    eprintln!("could not announce a project change: {message}");
                 }
                 Ok(())
             }
@@ -2112,44 +2154,10 @@ fn handle_mcp_settings_operation(req: &V3Request<'_>, ctx: &V3DispatchContext<'_
     }
 }
 
-fn handle_agent_profiles_read(ctx: &V3DispatchContext<'_>) -> V3Response {
-    let db = match ctx.require_db() {
-        Ok(d) => d,
-        Err(resp) => return resp,
-    };
-    match crate::settings_authority::read_compat_shared_object(ctx.settings, Some(db)) {
-        Ok((obj, _)) => {
-            let profiles = obj
-                .get("agentInstances")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            V3Response::json(200, json!({ "profiles": profiles }))
-        }
-        Err(_) => V3Response::error(500, "database_error", "The host database read failed."),
-    }
-}
-
-fn handle_agent_profiles_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
-    let body = match req.json_body() {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    match ctx.call_supervisor("manageModelProviders", body) {
-        Ok(val) => V3Response::json(200, val),
-        Err(resp) => resp,
-    }
-}
-
-fn memory_settings(ctx: &V3DispatchContext<'_>) -> Result<Value, V3Response> {
+fn memory_settings(ctx: &V3DispatchContext<'_>) -> Result<MemorySettings, V3Response> {
     let (settings, _) = crate::settings_authority::read_compat_shared_object(ctx.settings, ctx.db)
         .map_err(|_| V3Response::error(500, "database_error", "The host database read failed."))?;
-    let memory = &settings["memory"];
-    Ok(json!({
-        "enabled": memory["enabled"].as_bool().unwrap_or(false),
-        "learning": memory["learning"].as_bool().unwrap_or(true),
-        "syncEnabled": memory["syncEnabled"].as_bool().unwrap_or(true),
-        "captureTiming": memory["captureTiming"].as_str().filter(|timing| matches!(*timing, "settle-90s" | "custom" | "lifecycle")).unwrap_or("settle-2m"),
-    }))
+    Ok(MemorySettings::from_shared(&settings))
 }
 
 fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -2164,38 +2172,40 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
     let Some(action) = body.get("action").and_then(Value::as_str) else {
         return V3Response::error(400, "invalid_request", "action is required.");
     };
+    if matches!(action, "status" | "list")
+        && let Some(id) = body["projectId"].as_str()
+    {
+        match db.execute_op("read_project", &json!({ "id": id })) {
+            Ok(Value::Null) => return memory_refusal("project_not_found"),
+            Ok(_) => {}
+            Err(err) => return V3Response::error(400, &err.code, &err.message),
+        }
+    }
+    let mut read = body.clone();
+    if matches!(action, "status" | "list") {
+        read["repoKey"] = json!(crate::host_memory::repo_key_of(db, &body));
+    }
     let res = match action {
         "status" => {
-            let mut status = match memory_settings(ctx) {
+            let settings = match memory_settings(ctx) {
                 Ok(settings) => settings,
                 Err(resp) => return resp,
             };
-            db.execute_op("read_memory_status", &body).map(|row| {
-                if let (Value::Object(fields), Value::Object(counts)) = (&mut status, row) {
-                    fields.extend(counts);
-                }
-                status
-            })
-        }
-        "list" => db.execute_op("read_memory_entries", &body),
-        "save" => {
-            let mut params = body
-                .get("entry")
-                .and_then(Value::as_object)
-                .cloned()
-                .or_else(|| body.as_object().cloned())
-                .unwrap_or_default();
-            if !params.contains_key("now") {
-                params.insert("now".to_owned(), json!(now_iso()));
+            match crate::host_memory::status(db, &settings, &read) {
+                Ok(status) => Ok(status),
+                Err(message) => return V3Response::error(400, "database_error", &message),
             }
-            db.execute_op("save_user_memory", &Value::Object(params))
         }
-        "delete" => db
-            .execute_op("delete_memory_entry", &body)
-            .map(|_| json!({ "ok": true })),
-        "thread-mode" => db.execute_op("set_memory_thread_state", &body),
-        "suggestions" => db.execute_op("read_memory_suggestions", &body),
-        "undo" => db.execute_op("undo_memory_dream", &body),
+        "list" => db.execute_op("read_memory_entries", &read),
+        "save" | "delete" => match edit_memory_catalog(db, action, &body) {
+            Ok(result) => match result["refusal"].as_str() {
+                Some(refusal) => return memory_refusal(refusal),
+                None => Ok(result),
+            },
+            Err(err) => Err(err),
+        },
+        // The contract offers clients nothing else: undo, thread modes and
+        // suggestions belong to the desktop and to agents.
         _ => {
             return V3Response::error(
                 400,
@@ -2208,6 +2218,45 @@ fn handle_memory_catalog(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3
         Ok(val) => V3Response::json(200, json!({ "action": action, "result": val })),
         Err(err) => V3Response::error(400, &err.code, &err.message),
     }
+}
+
+/// A save or delete from a client whose copy may be old, checked by the writer
+/// against the row it would change.
+fn edit_memory_catalog(
+    db: &EmbeddedDb,
+    action: &str,
+    body: &Value,
+) -> Result<Value, poracode_hostdb_writer::writer::OpError> {
+    let fields = body
+        .get("entry")
+        .filter(|entry| action == "save" && entry.is_object())
+        .unwrap_or(body);
+    let mut input = fields.clone();
+    input["action"] = json!(action);
+    // Project memories follow the repository, so the host names it.
+    let repo_key = input["projectId"]
+        .as_str()
+        .filter(|_| action == "delete" || (input["scope"] == "project" && input["id"].is_null()))
+        .and_then(|id| crate::host_memory::repo_key(db, id).ok().flatten());
+    input["repoKey"] = json!(repo_key);
+    let now = json!(now_iso());
+    if action == "save" {
+        input["now"] = now;
+    } else {
+        input["deletedAt"] = now;
+        input["recordTombstone"] = json!(true);
+    }
+    db.execute_op("edit_memory_catalog", &input)
+}
+
+fn memory_refusal(refusal: &str) -> V3Response {
+    let (status, message) = match refusal {
+        "project_not_found" => (404, "Project not found."),
+        "memory_not_found" => (404, "Memory not found."),
+        "memory_scope_conflict" => (409, "The memory scope has changed."),
+        _ => (400, "Choose a valid memory scope."),
+    };
+    V3Response::error(status, refusal, message)
 }
 
 fn handle_memory_sync(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
@@ -2230,7 +2279,7 @@ fn handle_memory_sync(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
         Ok(settings) => settings,
         Err(resp) => return resp,
     };
-    if settings["enabled"] != true || settings["syncEnabled"] != true {
+    if !settings.enabled || !settings.sync_enabled {
         return V3Response::json(
             200,
             json!({"synced":false,"state":{"entries":[],"tombstones":[]}}),
@@ -2260,781 +2309,4 @@ fn handle_memory_sync(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Res
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used, clippy::unwrap_used)]
-
-    use super::*;
-    use crate::auth::{AuthStore, OPERATOR_SCOPES};
-    use crate::db::EmbeddedDb;
-    use crate::events::EventBus;
-    use crate::http_v3::{REMOTE_PROTOCOL_VERSION_HEADER, dispatch_v3_api};
-
-    fn test_ctx<'a>(
-        db: &'a EmbeddedDb,
-        auth: &'a AuthStore,
-        events: &'a EventBus,
-        host_mode: &'a str,
-    ) -> (V3DispatchContext<'a>, String) {
-        let (pairing, _, _) = auth
-            .mint_pairing_with_options(
-                crate::auth::PairingOptions {
-                    scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
-                    label: None,
-                    ttl_ms: crate::auth::PAIRING_TTL_MS,
-                    ephemeral: false,
-                    session_ttl_ms: None,
-                },
-                false,
-            )
-            .expect("mint");
-        let token = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange")["accessToken"]
-            .as_str()
-            .expect("token")
-            .to_owned();
-        let ctx = V3DispatchContext {
-            owner_generation: "gen-1",
-            desktop_id: "desk-1",
-            host_label: "Host",
-            host_mode,
-            app_version: "1.0.0",
-            http_base_url: "http://127.0.0.1:8080",
-            ws_base_url: "ws://127.0.0.1:8080/ws",
-            direct_loopback_peer: true,
-            forwards: None,
-            environments: None,
-            db: Some(db),
-            auth: Some(auth),
-            events,
-            native_supervisor: None,
-            supervisor_bridge: None,
-            supervisor_sessions: None,
-            provider_dispatcher: None,
-            settings: None,
-            base_dir: None,
-            durable: None,
-            uploads: None,
-            local_images: None,
-            image_store: None,
-            child_media: None,
-            uptime_ms: 0,
-            requests_total: 0,
-            ws_active: 0,
-            helpers: None,
-            service_support: None,
-            native_requests: None,
-            host_capabilities: None,
-            computer_use: None,
-        };
-        (ctx, token)
-    }
-
-    #[test]
-    fn catalog_read_refusals_preserve_status_and_client_error_shape() {
-        let map = |failure| {
-            map_catalog_read_result(json!({"$poracodeReadFailure": failure}), false, None)
-        };
-        let body =
-            json!({"error":{"code":"legacy_read_too_large"},"legacyRead":{"resource":"catalog"}});
-        let legacy = map(json!({"kind":"legacy-too-large","body": body}));
-        assert_eq!(legacy.status, 503);
-        assert_eq!(
-            legacy.headers,
-            vec![("Retry-After".to_owned(), "1".to_owned())]
-        );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&legacy.body).expect("legacy"),
-            body
-        );
-        let missing = map(
-            json!({"kind":"http","code":"thread_not_found","status":404,"message":"Thread not found."}),
-        );
-        assert_eq!(missing.status, 404);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&missing.body).expect("error")["error"]["code"],
-            "thread_not_found"
-        );
-        for resource in ["project", "thread"] {
-            let cursor = map(json!({"kind":"catalog-cursor","resource":resource}));
-            assert_eq!(cursor.status, 400);
-            assert_eq!(
-                serde_json::from_slice::<Value>(&cursor.body).expect("cursor")["error"]["code"],
-                format!("invalid_{resource}_cursor")
-            );
-        }
-    }
-
-    #[test]
-    fn conversation_search_rejects_invalid_cursors_and_never_falls_back_to_unfiltered_results() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = tmp.path().join("state.sqlite");
-        let db = EmbeddedDb::open(&path).expect("db");
-        let auth = AuthStore::open(&tmp.path().join("auth.json"));
-        let events = EventBus::new();
-        let (ctx, token) = test_ctx(&db, &auth, &events, "helper");
-        let headers = [
-            ("authorization".to_owned(), format!("Bearer {token}")),
-            (
-                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-                crate::REMOTE_PROTOCOL_VERSION.to_string(),
-            ),
-        ];
-        let search = |params: &[(&str, &str)]| {
-            let query: Vec<_> = params
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect();
-            let response = dispatch_v3_api(
-                &V3Request {
-                    method: "GET",
-                    path: "/api/search/conversations",
-                    query: &query,
-                    headers: &headers,
-                    body: &[],
-                },
-                &ctx,
-            )
-            .expect("matched search");
-            (
-                response.status,
-                serde_json::from_slice::<Value>(&response.body).expect("json"),
-            )
-        };
-        let query = [
-            ("version", "1"),
-            ("query", "needle"),
-            ("projectId", "scope"),
-        ];
-        rusqlite::Connection::open(&path)
-            .expect("connection")
-            .execute_batch(
-                r#"INSERT INTO projects(id,name,location_kind,location_path,created_at)
-                   VALUES ('scope','Search','posix','/search','2026-01-01');
-                   INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at)
-                   VALUES ('t','scope','Search','test','{}','inactive','none','2026-01-01','2026-01-01');
-                   WITH RECURSIVE items(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM items WHERE i<33)
-                   INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload,streams)
-                   SELECT 't','item'||i,i,'user_message','completed',
-                     '{"content":[{"kind":"text","text":"needle"}]}','{}' FROM items;"#,
-            )
-            .expect("seed pending messages");
-        let mut page = query.to_vec();
-        page.push(("limit", "50"));
-        for (count, indexing) in [(32, true), (33, false)] {
-            let (status, body) = search(&page);
-            assert_eq!(status, 200, "{body}");
-            assert_eq!(body["indexing"], indexing);
-            assert_eq!(body["entries"].as_array().unwrap().len(), count);
-        }
-        assert_eq!(search(&query[1..]).0, 400);
-        assert_eq!(search(&[("version", "2"), ("query", "needle")]).0, 400);
-        for (key, value) in [
-            ("limit", "0"),
-            ("limit", "51"),
-            ("limit", "bad"),
-            ("includeArchived", "yes"),
-        ] {
-            let mut invalid = query.to_vec();
-            invalid.push((key, value));
-            assert_eq!(search(&invalid).0, 400);
-        }
-        let mut invalid = query.to_vec();
-        invalid.push(("cursor", "wrong"));
-        let (status, body) = search(&invalid);
-        assert_eq!(status, 400);
-        assert_eq!(body["error"]["code"], "invalid_search_cursor");
-        rusqlite::Connection::open(&path)
-            .expect("connection")
-            .execute_batch("DROP TABLE conversation_search_pending")
-            .expect("break search index");
-        let (status, body) = search(&query);
-        assert_eq!(status, 500);
-        assert_eq!(body["error"]["code"], "database_error");
-        assert!(body.get("results").is_none());
-        db.clean_shutdown();
-    }
-
-    #[test]
-    fn settings_write_rejects_malformed_version_without_mutation() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
-        let auth = AuthStore::open(&tmp.path().join("auth.json"));
-        let events = EventBus::new();
-        let (ctx, _) = test_ctx(&db, &auth, &events, "helper");
-        db.update_shared_settings(&json!({"themeMode": "light"}), Some(0), &events)
-            .expect("initial settings");
-        for version in [
-            json!(true),
-            json!(1.5),
-            json!("invalid"),
-            json!(-1),
-            json!({}),
-        ] {
-            let body = serde_json::to_vec(&json!({
-                "expectedVersion": version, "settings": {"themeMode": "dark"}
-            }))
-            .expect("body");
-            let response = handle_settings_write(
-                &V3Request {
-                    method: "PUT",
-                    path: "/api/settings",
-                    query: &[],
-                    headers: &[],
-                    body: &body,
-                },
-                &ctx,
-            );
-            assert_eq!(response.status, 400);
-        }
-        let body = serde_json::to_vec(&json!({
-            "version": "0", "settings": {"themeMode": "dark"}
-        }))
-        .expect("body");
-        let response = handle_settings_write(
-            &V3Request {
-                method: "PUT",
-                path: "/api/settings",
-                query: &[],
-                headers: &[],
-                body: &body,
-            },
-            &ctx,
-        );
-        assert_eq!(response.status, 409);
-        let settings = db.settings().expect("settings");
-        assert_eq!(settings["version"], 1);
-        assert_eq!(settings["settings"]["themeMode"], "light");
-    }
-
-    #[test]
-    fn environment_descriptor_and_bounded_or_legacy_snapshots_omit_nulls() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
-        let auth = AuthStore::open(&tmp.path().join("auth.json"));
-        let events = EventBus::new();
-
-        db.upsert_project(
-            &json!({
-                "id": "p1",
-                "name": "Repo",
-                "location": { "kind": "posix", "path": "/tmp/repo" },
-                "icon": Value::Null,
-                "createdAt": "2026-01-01T00:00:00.000Z"
-            }),
-            0,
-            &events,
-        )
-        .expect("project");
-
-        for (index, id) in ["t1", "t2"].into_iter().enumerate() {
-            db.upsert_thread(
-                &json!({
-                    "id": id, "projectId": "p1", "title": id, "agentKind": "claude",
-                    "config": {"model": "sonnet"}, "status": "idle", "attention": "none",
-                    "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z"
-                }),
-                index as i64,
-                &events,
-            )
-            .expect("thread");
-        }
-
-        let (ctx_helper, token) = test_ctx(&db, &auth, &events, "helper");
-        let env_helper = build_environment_descriptor(&ctx_helper);
-        assert!(env_helper["capabilities"]["boundedReads"].is_object());
-        assert!(env_helper["capabilities"]["runtimeHistoryNotices"].is_object());
-        assert!(env_helper["capabilities"]["catalogMutations"].is_object());
-        assert!(env_helper["capabilities"]["flatThreadReorder"].is_object());
-        assert!(env_helper["capabilities"]["threadHistoryResume"].is_object());
-        let device_workspace = if crate::device_workspace::live_preview_available() {
-            json!({ "versions": [1], "livePreview": { "versions": [1], "modes": ["h264"] } })
-        } else {
-            json!({ "versions": [1] })
-        };
-        assert_eq!(
-            env_helper["capabilities"]["deviceWorkspace"],
-            device_workspace
-        );
-        assert!(env_helper["capabilities"]["experiments"].is_null());
-
-        let (ctx_desktop, _) = test_ctx(&db, &auth, &events, "desktop");
-        let env_desktop = build_environment_descriptor(&ctx_desktop);
-        assert_eq!(env_desktop["hostMode"], json!("desktop"));
-        assert_eq!(
-            env_desktop["capabilities"]["deviceWorkspace"],
-            device_workspace
-        );
-        assert_eq!(env_helper["hostMode"], json!("helper"));
-        assert!(env_desktop["capabilities"]["experiments"].is_null());
-
-        let headers = vec![
-            ("authorization".to_owned(), format!("Bearer {token}")),
-            (
-                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-                crate::REMOTE_PROTOCOL_VERSION.to_string(),
-            ),
-        ];
-
-        for query in [vec![], vec![("reads".to_owned(), "bounded-v1".to_owned())]] {
-            let resp = dispatch_v3_api(
-                &V3Request {
-                    method: "GET",
-                    path: "/api/snapshot",
-                    query: &query,
-                    headers: &headers,
-                    body: &[],
-                },
-                &ctx_desktop,
-            )
-            .expect("matched snapshot");
-            assert_eq!(resp.status, 200);
-            let body: Value = serde_json::from_slice(&resp.body).expect("json");
-            assert!(body["snapshotSeq"].is_u64());
-            assert!(body["snapshotEpoch"].is_string());
-            assert!(body["runtimeSummariesByThread"].is_object());
-            assert!(body["gitSummariesByThread"].is_object());
-            assert!(body["updatedAt"].is_string());
-            assert!(body["projects"][0].get("icon").is_none());
-        }
-
-        let page = dispatch_v3_api(
-            &V3Request {
-                method: "GET",
-                path: "/api/snapshot",
-                query: &[("threadLimit".to_owned(), "1".to_owned())],
-                headers: &headers,
-                body: &[],
-            },
-            &ctx_desktop,
-        )
-        .expect("matched legacy snapshot");
-        assert_eq!(page.status, 200);
-        let page: Value = serde_json::from_slice(&page.body).expect("page json");
-        assert_eq!(page["threads"].as_array().expect("threads").len(), 1);
-        assert_eq!(page["threads"][0]["id"], "t1");
-        assert!(
-            page["threadsNextCursor"]
-                .as_str()
-                .is_some_and(|cursor| !cursor.is_empty())
-        );
-        assert!(page["runtimeSummariesByThread"].is_object());
-
-        let statuses = dispatch_v3_api(
-            &V3Request {
-                method: "GET",
-                path: "/api/agent-statuses",
-                query: &[],
-                headers: &headers,
-                body: &[],
-            },
-            &ctx_desktop,
-        )
-        .expect("matched agent statuses");
-        assert_eq!(statuses.status, 200);
-        let status_body: Value = serde_json::from_slice(&statuses.body).expect("status json");
-        assert!(status_body["windows"].is_array());
-        assert!(status_body["wsl"].is_array());
-        assert!(status_body["updatedAt"].is_string());
-    }
-
-    #[test]
-    fn mcp_settings_read_command_compare_and_set_project_and_move_round_trip() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
-        let auth = AuthStore::open(&tmp.path().join("auth.json"));
-        let events = EventBus::new();
-
-        db.upsert_project(
-            &json!({
-                "id": "smoke-project",
-                "name": "project",
-                "location": { "kind": "posix", "path": "/tmp/project" },
-                "createdAt": "2026-01-01T00:00:00.000Z"
-            }),
-            0,
-            &events,
-        )
-        .expect("project");
-
-        let (ctx, token) = test_ctx(&db, &auth, &events, "desktop");
-        let headers = vec![
-            ("authorization".to_owned(), format!("Bearer {token}")),
-            (
-                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-                crate::REMOTE_PROTOCOL_VERSION.to_string(),
-            ),
-        ];
-
-        // 1. compare-and-set-project adds smoke_external to project settings
-        let external_srv = json!({
-            "id": "srv-ext",
-            "name": "smoke_external",
-            "transport": {
-                "type": "stdio",
-                "command": "npx",
-                "args": ["-y", "smoke-ext"],
-                "env": { "API_KEY": "real-secret" }
-            }
-        });
-        let cas_add = serde_json::to_vec(&json!({
-            "kind": "compare-and-set-project",
-            "scope": { "kind": "project", "projectId": "smoke-project" },
-            "serverId": "srv-ext",
-            "expected": Value::Null,
-            "desired": external_srv,
-        }))
-        .expect("cas add body");
-        let cas_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/settings/mcp-servers/command",
-                query: &[],
-                headers: &headers,
-                body: &cas_add,
-            },
-            &ctx,
-        )
-        .expect("matched cas add");
-        assert_eq!(cas_resp.status, 200);
-        let cas_json: Value = serde_json::from_slice(&cas_resp.body).expect("cas json");
-        assert_eq!(cas_json, json!({ "servers": [] }));
-
-        // 2. GET /api/projects/smoke-project/settings returns smoke_external redacted
-        let proj_settings = dispatch_v3_api(
-            &V3Request {
-                method: "GET",
-                path: "/api/projects/smoke-project/settings",
-                query: &[],
-                headers: &headers,
-                body: &[],
-            },
-            &ctx,
-        )
-        .expect("matched project settings");
-        assert_eq!(proj_settings.status, 200);
-        let proj_json: Value = serde_json::from_slice(&proj_settings.body).expect("proj json");
-        assert_eq!(proj_json["mcpServers"][0]["name"], json!("smoke_external"));
-        assert_eq!(
-            proj_json["mcpServers"][0]["transport"]["env"]["API_KEY"],
-            json!("«redacted»")
-        );
-
-        // 3. Stale expected conflicts with 409 mcp_project_edit_conflict
-        let cas_conflict = serde_json::to_vec(&json!({
-            "kind": "compare-and-set-project",
-            "scope": { "kind": "project", "projectId": "smoke-project" },
-            "serverId": "srv-ext",
-            "expected": Value::Null,
-            "desired": external_srv,
-        }))
-        .expect("cas conflict body");
-        let conflict_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/settings/mcp-servers/command",
-                query: &[],
-                headers: &headers,
-                body: &cas_conflict,
-            },
-            &ctx,
-        )
-        .expect("matched cas conflict");
-        assert_eq!(conflict_resp.status, 409);
-
-        // 4. move project -> global, then GET /api/settings/mcp-servers, then upsert with «redacted» secret preserved
-        let move_body = serde_json::to_vec(&json!({
-            "kind": "move",
-            "source": { "kind": "project", "projectId": "smoke-project" },
-            "destination": { "kind": "global" },
-            "serverId": "srv-ext",
-        }))
-        .expect("move body");
-        let move_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/settings/mcp-servers/command",
-                query: &[],
-                headers: &headers,
-                body: &move_body,
-            },
-            &ctx,
-        )
-        .expect("matched move");
-        assert_eq!(move_resp.status, 200);
-        let move_json: Value = serde_json::from_slice(&move_resp.body).expect("move json");
-        assert_eq!(move_json["servers"][0]["name"], json!("smoke_external"));
-        assert_eq!(
-            move_json["servers"][0]["transport"]["env"]["API_KEY"],
-            json!("«redacted»")
-        );
-
-        let read_resp = dispatch_v3_api(
-            &V3Request {
-                method: "GET",
-                path: "/api/settings/mcp-servers",
-                query: &[],
-                headers: &headers,
-                body: &[],
-            },
-            &ctx,
-        )
-        .expect("matched read");
-        assert_eq!(read_resp.status, 200);
-        let read_json: Value = serde_json::from_slice(&read_resp.body).expect("read json");
-        assert_eq!(read_json["servers"][0]["id"], json!("srv-ext"));
-
-        let mut edited = read_json["servers"][0].clone();
-        edited["name"] = json!("smoke_external_renamed");
-        let upsert_body = serde_json::to_vec(&json!({
-            "kind": "upsert",
-            "scope": { "kind": "global" },
-            "server": edited,
-        }))
-        .expect("upsert body");
-        let upsert_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/settings/mcp-servers/command",
-                query: &[],
-                headers: &headers,
-                body: &upsert_body,
-            },
-            &ctx,
-        )
-        .expect("matched upsert");
-        assert_eq!(upsert_resp.status, 200);
-        let stored_global = read_global_mcp_servers(None, &db).expect("stored global");
-        assert_eq!(stored_global[0]["name"], json!("smoke_external_renamed"));
-        assert_eq!(
-            stored_global[0]["transport"]["env"]["API_KEY"],
-            json!("real-secret")
-        );
-
-        // 5. Move back to project, then delete via compare-and-set-project desired: null
-        let move_back = serde_json::to_vec(&json!({
-            "kind": "move",
-            "source": { "kind": "global" },
-            "destination": { "kind": "project", "projectId": "smoke-project" },
-            "serverId": "srv-ext",
-        }))
-        .expect("move back body");
-        let move_back_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/settings/mcp-servers/command",
-                query: &[],
-                headers: &headers,
-                body: &move_back,
-            },
-            &ctx,
-        )
-        .expect("matched move back");
-        assert_eq!(move_back_resp.status, 200);
-
-        let proj_settings_after = dispatch_v3_api(
-            &V3Request {
-                method: "GET",
-                path: "/api/projects/smoke-project/settings",
-                query: &[],
-                headers: &headers,
-                body: &[],
-            },
-            &ctx,
-        )
-        .expect("matched proj settings after");
-        let proj_after_json: Value =
-            serde_json::from_slice(&proj_settings_after.body).expect("proj after json");
-        let cas_del = serde_json::to_vec(&json!({
-            "kind": "compare-and-set-project",
-            "scope": { "kind": "project", "projectId": "smoke-project" },
-            "serverId": "srv-ext",
-            "expected": proj_after_json["mcpServers"][0],
-            "desired": Value::Null,
-        }))
-        .expect("cas del");
-        let del_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/settings/mcp-servers/command",
-                query: &[],
-                headers: &headers,
-                body: &cas_del,
-            },
-            &ctx,
-        )
-        .expect("matched cas del");
-        assert_eq!(del_resp.status, 200);
-        let proj_raw_final = read_project_raw(&db, "smoke-project").expect("final project");
-        assert_eq!(proj_raw_final["mcpServers"], json!([]));
-    }
-
-    #[test]
-    fn memory_catalog_save_list_and_delete_round_trip() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let db = EmbeddedDb::open(&tmp.path().join("state.sqlite")).expect("db");
-        let auth = AuthStore::open(&tmp.path().join("auth.json"));
-        let events = EventBus::new();
-
-        db.upsert_project(
-            &json!({
-                "id": "mem-project",
-                "name": "project",
-                "location": { "kind": "posix", "path": "/tmp/mem-project" },
-                "createdAt": "2026-01-01T00:00:00.000Z"
-            }),
-            0,
-            &events,
-        )
-        .expect("project");
-
-        let (ctx, token) = test_ctx(&db, &auth, &events, "desktop");
-        let headers = vec![
-            ("authorization".to_owned(), format!("Bearer {token}")),
-            (
-                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-                crate::REMOTE_PROTOCOL_VERSION.to_string(),
-            ),
-        ];
-
-        let save_body = serde_json::to_vec(&json!({
-            "action": "save",
-            "entry": {
-                "scope": "project",
-                "projectId": "mem-project",
-                "category": "project",
-                "summary": "Use the fixture ledger",
-                "body": "Use the fixture ledger",
-                "polarity": "fact",
-                "pinned": false,
-            }
-        }))
-        .expect("save body");
-        let save_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/memory/catalog",
-                query: &[],
-                headers: &headers,
-                body: &save_body,
-            },
-            &ctx,
-        )
-        .expect("matched save");
-        assert_eq!(save_resp.status, 200);
-        let save_json: Value = serde_json::from_slice(&save_resp.body).expect("save json");
-        assert_eq!(save_json["action"], json!("save"));
-        let entry_id = save_json["result"]["id"]
-            .as_str()
-            .expect("saved id")
-            .to_owned();
-
-        let list_body = serde_json::to_vec(&json!({
-            "action": "list",
-            "projectId": "mem-project",
-        }))
-        .expect("list body");
-        let list_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/memory/catalog",
-                query: &[],
-                headers: &headers,
-                body: &list_body,
-            },
-            &ctx,
-        )
-        .expect("matched list");
-        assert_eq!(list_resp.status, 200);
-        let list_json: Value = serde_json::from_slice(&list_resp.body).expect("list json");
-        assert_eq!(list_json["action"], json!("list"));
-        assert_eq!(list_json["result"], json!([save_json["result"]]));
-
-        let delete_body = serde_json::to_vec(&json!({
-            "action": "delete",
-            "id": entry_id,
-        }))
-        .expect("delete body");
-        let delete_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/memory/catalog",
-                query: &[],
-                headers: &headers,
-                body: &delete_body,
-            },
-            &ctx,
-        )
-        .expect("matched delete");
-        assert_eq!(delete_resp.status, 200);
-        let delete_json: Value = serde_json::from_slice(&delete_resp.body).expect("delete json");
-        assert_eq!(
-            delete_json,
-            json!({ "action": "delete", "result": { "ok": true } })
-        );
-    }
-
-    #[test]
-    fn computer_use_available_in_root_checks_manifest_and_binary() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        assert!(!computer_use_available_in_root(
-            root,
-            "win32-x64",
-            "poracode-computer-use.exe"
-        ));
-
-        std::fs::write(
-            root.join("manifest.json"),
-            r#"{"targets":["win32-x64","darwin-universal"]}"#,
-        )
-        .expect("write manifest");
-        // Manifest declares win32-x64, but binary does not exist yet.
-        assert!(!computer_use_available_in_root(
-            root,
-            "win32-x64",
-            "poracode-computer-use.exe"
-        ));
-        // linux-arm64 is absent from targets.
-        assert!(!computer_use_available_in_root(
-            root,
-            "linux-arm64",
-            "poracode-computer-use"
-        ));
-
-        let bin_dir = root.join("win32-x64");
-        std::fs::create_dir_all(&bin_dir).expect("mkdir");
-        std::fs::write(bin_dir.join("poracode-computer-use.exe"), b"helper").expect("write helper");
-        assert!(computer_use_available_in_root(
-            root,
-            "win32-x64",
-            "poracode-computer-use.exe"
-        ));
-    }
-
-    #[test]
-    fn computer_use_available_from_hostd_sibling_resources_layout() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let exe_dir = dir.path().join("resources").join("hostd").join("linux-x64");
-        std::fs::create_dir_all(&exe_dir).expect("mkdir hostd exe dir");
-        let cu_root = dir.path().join("resources").join("computer-use-helper");
-        std::fs::create_dir_all(cu_root.join("linux-x64")).expect("mkdir cu target dir");
-        std::fs::write(
-            cu_root.join("manifest.json"),
-            r#"{"targets":["linux-x64"]}"#,
-        )
-        .expect("write manifest");
-        std::fs::write(
-            cu_root.join("linux-x64").join("poracode-computer-use"),
-            b"helper",
-        )
-        .expect("write binary");
-
-        let resolved_root = exe_dir.join("..").join("..").join("computer-use-helper");
-        assert!(computer_use_available_in_root(
-            &resolved_root,
-            "linux-x64",
-            "poracode-computer-use"
-        ));
-    }
-}
+mod tests;

@@ -303,10 +303,20 @@ msgstr "{0} はオフラインです。最後に確認したステータスを�
 msgid "{0} isn't available, so {1} stays the lead."
 msgstr "{0} は利用できないため、{1} がリードのままです。"
 
+#. placeholder {0}: stack.layers.length
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "{0} layers"
+msgstr "{0} レイヤー"
+
 #. placeholder {0}: summary.maxLabel
 #: src/renderer/components/thread/ThreadContextDock.tsx
 msgid "{0} limit"
 msgstr "{0}制限"
+
+#. placeholder {0}: badge.count
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrBadge.tsx
+msgid "{0} linked pull requests"
+msgstr "{0} 件のリンクされたプルリクエスト"
 
 #. placeholder {0}: Math.ceil(item.downloadBytes / 1_000_000)
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -948,6 +958,10 @@ msgstr "@scope/plugin@version"
 msgid "/skill-creator-poracode Create a new managed skill for {destinationLabel}."
 msgstr "/skill-creator-poracode {destinationLabel} 用の新しい管理対象スキルを作成してください。"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "#123 or https://github.com/owner/repo/pull/123"
+msgstr "#123 または https://github.com/owner/repo/pull/123"
+
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 msgid "© {currentYear} Serhii Vecherenko. All rights reserved."
 msgstr "©{currentYear}セルヒイ・ヴェチェレンコ。無断転載を禁じます。"
@@ -962,11 +976,16 @@ msgstr "+{0}"
 msgid "+{0} more"
 msgstr "他 +{0} 件"
 
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolFilesPreview.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/components/thread/ThreadToolTerminalPreview.tsx
 msgid "+{hidden} more"
 msgstr "他 +{hidden} 件"
+
+#: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
+msgid "<0/> added this to the merge queue"
+msgstr "<0/> がこれをマージキューに追加しました"
 
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
 msgid "<0/> changed the base branch"
@@ -1031,6 +1050,15 @@ msgstr "<0/> がラベル <1/> を削除しました"
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
 msgid "<0/> removed the review request for <1>{reviewer}</1>"
 msgstr "<0/> が <1>{reviewer}</1> へのレビューリクエストを取り消しました"
+
+#: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
+msgid "<0/> removed this from the merge queue"
+msgstr "<0/> がこれをマージキューから削除しました"
+
+#. placeholder {0}: event.text.replaceAll(/[-_]/gu, " ")
+#: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
+msgid "<0/> removed this from the merge queue ({0})"
+msgstr "<0/> がこれをマージキューから削除しました ({0})"
 
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEventPhrase.tsx
 msgid "<0/> renamed this"
@@ -1708,6 +1736,14 @@ msgstr "お気に入りに追加"
 msgid "Add to Home Screen"
 msgstr "ホーム画面に追加"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
+msgid "Add to merge queue"
+msgstr "マージキューに追加"
+
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 msgid "Add to review"
 msgstr "レビューに追加"
@@ -1733,10 +1769,19 @@ msgstr "ワークスペースを追加"
 msgid "Added"
 msgstr "追加"
 
+#. placeholder {0}: prData.number
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Added pull request #{0} to the merge queue."
+msgstr "プルリクエスト #{0} をマージキューに追加しました。"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Additional arguments passed to each new Terminal-panel shell. Quote values containing spaces."
 msgstr "新しいターミナルパネルのシェルごとに渡す追加引数です。空白を含む値は引用符で囲んでください。"
+
+#: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
+msgid "Adds this pull request to the merge queue so checks run against the latest base branch before merging."
+msgstr "マージ前に最新のベースブランチに対してチェックを実行できるよう、このプルリクエストをマージキューに追加します。"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.tsx
 msgid "Adjust your project filter."
@@ -3240,6 +3285,7 @@ msgstr "この画面ではこのモデル設定を使用できません"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/MainView/parts/AppOverlays.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
@@ -3250,6 +3296,7 @@ msgstr "この画面ではこのモデル設定を使用できません"
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeConfirm.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrTitleBlock.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrCommentBody.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrEditSheet.tsx
@@ -3460,6 +3507,7 @@ msgstr "このスレッドで変更"
 msgid "Changelog"
 msgstr "変更履歴"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
 #: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
@@ -3610,6 +3658,8 @@ msgstr "選択したデバイスからのライブ入力レベルを確認しま
 msgid "Check the supported languages before downloading."
 msgstr "ダウンロードする前にサポートされている言語を確認してください。"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Checked"
 msgstr "チェック済み"
@@ -4051,10 +4101,6 @@ msgstr "行をクリックしてコメントします。行番号をドラッグ
 msgid "Click a shortcut to record a new key, or ＋ to add another."
 msgstr "ショートカットをクリックして新しいキーを記録するか、＋で別のキーを追加します。"
 
-#: src/renderer/components/thread/ThreadHeaderPromptTitle.tsx
-#~ msgid "Click to scroll to prompt"
-#~ msgstr "クリックしてプロンプトまでスクロール"
-
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -4407,6 +4453,7 @@ msgstr "折りたたむ"
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "Collapse {label}"
 msgstr "{label}を折りたたむ"
@@ -5279,6 +5326,10 @@ msgstr "Tailscale URL をコピー"
 msgid "Copy uncommitted changes here (keeps them on this branch)"
 msgstr "コミットされていない変更をここにコピーします (このブランチに保持します)"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+msgid "Copy URL"
+msgstr "URL をコピー"
+
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostModelDialog.tsx
 msgid "Cost"
@@ -5337,6 +5388,10 @@ msgstr "クリップボードにコピーできませんでした。"
 msgid "Could not create the project folder."
 msgstr "プロジェクトフォルダーを作成できませんでした。"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Could not determine repository. Paste the full pull request URL."
+msgstr "リポジトリを特定できませんでした。完全なプルリクエスト URL を貼り付けてください。"
+
 #: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Could not extract context."
@@ -5349,6 +5404,10 @@ msgstr "コミットメッセージを生成できませんでした:{detail}"
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 msgid "Could not import this theme. Use a version 1 theme JSON file under 32 KB with a name and valid light and dark palettes."
 msgstr "このテーマをインポートできませんでした。名前と有効なライト・ダークパレットを含む、32 KB未満のバージョン1のテーマJSONファイルを使用してください。"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Could not link pull request."
+msgstr "プルリクエストをリンクできませんでした。"
 
 #. placeholder {0}: failure.project.name
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
@@ -5623,6 +5682,7 @@ msgid "Create one from a template, then pick it under Poracode in the model pick
 msgstr "テンプレートから作成し、モデルピッカーの Poracode で選択してください。"
 
 #: src/renderer/components/plugins/pluginCopy.ts
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
@@ -7430,6 +7490,10 @@ msgstr "ペルソナ ID を入力するか、現在の選択を維持してく�
 msgid "Enter a port from 1 to 65535."
 msgstr "1～65535 のポートを入力してください。"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Enter a pull request number or URL."
+msgstr "プルリクエスト番号または URL を入力してください。"
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Enter a repository URL."
 msgstr "リポジトリの URL を入力します。"
@@ -7604,6 +7668,11 @@ msgstr "推定額とプロバイダー報告の費用は同じ使用量の別の
 msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
 msgstr "推定には、正確なモデルIDに対応する標準API速度の保存済み・日付付きUSD定価を使用します。サブスクリプション、個別割引、速度追加料金、ツール、税金は含まれません。最初に確認された料金の記録日より前には適用されません。"
 
+#. placeholder {0}: formatEta(mergeQueue.estimatedTimeToMerge)
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "ETA {0}"
+msgstr "推定時間 {0}"
+
 #: src/renderer/views/SchedulesView/parts/ScheduleExecutionSection.tsx
 msgid "Evaluate the result after every iteration."
 msgstr "各反復の後に結果を評価します。"
@@ -7718,6 +7787,7 @@ msgstr "拡大する"
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadArtifactsDock.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 msgid "Expand {label}"
 msgstr "{label}を展開する"
@@ -8230,6 +8300,10 @@ msgstr "絞り込みと並べ替え"
 #: src/renderer/views/PullRequestsOverlay/list/PrCompactListBar.tsx
 msgid "Filter and sort ({count} active)"
 msgstr "絞り込みと並べ替え（{count} 件適用中）"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Filter by #number, title, or branch"
+msgstr "#番号、タイトル、ブランチで絞り込む"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
 msgid "Filter by project"
@@ -10067,6 +10141,7 @@ msgstr "インストール済み、オフ"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Installing"
 msgstr "インストール中"
@@ -10542,6 +10617,10 @@ msgstr "行コメントはレビュー全体に対してのみ使用でき、個
 msgid "Lines {0}–{1}"
 msgstr "{0}–{1} 行目"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Link"
+msgstr "リンク"
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Link as the same project"
 msgstr "同じプロジェクトとしてリンク"
@@ -10550,6 +10629,20 @@ msgstr "同じプロジェクトとしてリンク"
 msgid "Link copied"
 msgstr "リンクをコピーしました"
 
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Link on GitHub"
+msgstr "GitHub でリンク"
+
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
+msgid "Link PR…"
+msgstr "PR をリンク…"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Link pull request"
+msgstr "プルリクエストをリンク"
+
 #: src/renderer/components/skills/SkillImportModal.tsx
 msgid "Link to source"
 msgstr "ソースにリンク"
@@ -10557,6 +10650,15 @@ msgstr "ソースにリンク"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Linked"
 msgstr "リンク済み"
+
+#. placeholder {0}: badge.primaryLink.number
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrBadge.tsx
+msgid "Linked pull request #{0}"
+msgstr "リンク済みプルリクエスト #{0}"
+
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Linked pull request stack."
+msgstr "プルリクエストスタックをリンクしました。"
 
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Linux"
@@ -10992,6 +11094,14 @@ msgstr "低コストの並列ワーカー：一度に検索、編集、確認の
 msgid "Lower brightness on supported displays while the cover is visible, then restore the previous brightness when the Mac locks again."
 msgstr "保護画面の表示中は対応ディスプレイの輝度を下げ、Mac が再びロックされると元の輝度に戻します。"
 
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Lower layers include a closed PR."
+msgstr "下位レイヤーにクローズ済みの PR が含まれています。"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Lower layers include a draft PR."
+msgstr "下位レイヤーにドラフト PR が含まれています。"
+
 #: src/renderer/views/SettingsOverlay/parts/ArchivedThreadsMachinePicker.tsx
 msgid "Machine"
 msgstr "マシン"
@@ -11168,6 +11278,7 @@ msgid "Mark as viewed"
 msgstr "確認済みにする"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "完了マークを付ける"
@@ -11544,6 +11655,10 @@ msgstr "マージの準備状況"
 msgid "Merge requested. Refresh to check its progress."
 msgstr "マージをリクエストしました。更新して進行状況を確認してください。"
 
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Merge stack"
+msgstr "スタックをマージ"
+
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "Merge status"
 msgstr "マージの状況"
@@ -11571,6 +11686,16 @@ msgstr "ワークツリーをマージ"
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 msgid "Merged"
 msgstr "マージ済み"
+
+#. placeholder {0}: result.completedNumbers.length
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Merged {0} layer(s). Refresh to check status."
+msgstr "{0} レイヤーをマージしました。ステータスを確認するには更新してください。"
+
+#. placeholder {0}: result.completedNumbers.length
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Merged {0} pull request(s)."
+msgstr "{0} 件のプルリクエストをマージしました。"
 
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "Merged pull requests"
@@ -11793,10 +11918,12 @@ msgstr "モデルサーフェス"
 msgid "Model usage"
 msgstr "モデルの使用状況"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/buildItems.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/primaryModelRows.ts
 #: src/renderer/components/common/ProviderModelMenu/parts/WindowedProviderModelList.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
+#: src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.ts
 msgid "Models"
 msgstr "モデル"
 
@@ -11870,6 +11997,7 @@ msgstr "その他の PR オプション"
 msgid "More providers"
 msgstr "その他のプロバイダー"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "More pull request options"
 msgstr "その他のプルリクエストオプション"
@@ -12120,6 +12248,10 @@ msgstr "ネイティブMCP設定を更新しました。新しいCLIセッショ
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Native Providers"
 msgstr "ネイティブプロバイダー"
+
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Native stacks are unavailable for this repository."
+msgstr "このリポジトリではネイティブスタックは利用できません。"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Native support"
@@ -12711,6 +12843,7 @@ msgstr "一致するラベルはありません。"
 msgid "No matching providers."
 msgstr "一致するプロバイダーがありません。"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 msgid "No matching pull requests."
 msgstr "条件に一致するプルリクエストはありません。"
@@ -13115,6 +13248,7 @@ msgstr "{unlinkedNames} とはまだ共有されていません。一致して�
 
 #: src/renderer/components/providers/usageFormat.ts
 #: src/renderer/components/providers/UsageTooltipBody.tsx
+#: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "Not signed in"
 msgstr "サインインしていません"
 
@@ -13566,6 +13700,7 @@ msgid "Open fullscreen"
 msgstr "全画面で開く"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 msgid "Open Git"
 msgstr "Git を開く"
 
@@ -13667,6 +13802,10 @@ msgstr "新しいタブを開く"
 msgid "Open new threads as a full page or a side-by-side panel."
 msgstr "新しいスレッドをページ全体または並べて表示するパネルとして開きます。"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+msgid "Open on forge"
+msgstr "ホストで開く"
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "Open on GitHub"
@@ -13721,6 +13860,10 @@ msgstr "未処理のリクエスト"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/structuredElicitation.tsx
 msgid "Open required URL"
 msgstr "必要なURLを開く"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+msgid "Open review"
+msgstr "レビューを開く"
 
 #. placeholder {0}: review.author.login
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineEntryRow.tsx
@@ -13905,6 +14048,10 @@ msgstr "オプション"
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 msgid "or"
 msgstr "または"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Or enter a PR number or URL"
+msgstr "または PR 番号か URL を入力"
 
 #: src/renderer/utils/projectIconColors.ts
 msgid "Orange"
@@ -14159,6 +14306,8 @@ msgstr "この会話の履歴の一部がサーバー上で失われ、表示で
 msgid "Partial"
 msgstr "一部のみ"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Partially checked"
 msgstr "一部チェック済み"
@@ -15312,14 +15461,19 @@ msgstr "ソースからプル ({0})"
 msgid "Pull Rebase ({behind})"
 msgstr "プルリベース ({behind})"
 
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 msgid "Pull request"
 msgstr "プルリクエスト"
 
-#. placeholder {0}: pr.state
-#: src/renderer/components/thread/CompactThreadWorkspaceBar.tsx
-msgid "Pull request {0}"
-msgstr "プルリクエスト {0}"
+#. placeholder {0}: item.number
+#. placeholder {0}: link.number
+#: src/renderer/components/thread/ThreadInfoButton.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrListPopover.tsx
+msgid "Pull request #{0}"
+msgstr "プルリクエスト #{0}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Pull request #{number} was created, but marking it as draft failed. Refresh before changing its state."
@@ -15338,6 +15492,7 @@ msgstr "プルリクエストのデフォルト"
 msgid "Pull request details"
 msgstr "プルリクエストの詳細"
 
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 msgid "Pull request options"
 msgstr "プルリクエストのオプション"
@@ -15347,8 +15502,12 @@ msgstr "プルリクエストのオプション"
 msgid "Pull request sections"
 msgstr "プルリクエストのセクション"
 
+#: src/renderer/components/thread/ThreadInfoButton.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/sidebarShortcuts.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrListPopover.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PullRequestsOverlay.tsx
@@ -15406,14 +15565,38 @@ msgstr "質問"
 msgid "Queue"
 msgstr "キューに入れる"
 
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Queue entry cannot be merged."
+msgstr "キュー項目はマージできません。"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Queue entry locked while merging."
+msgstr "マージ中のためキュー項目はロックされています。"
+
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 msgid "Queue message"
 msgstr "メッセージをキューに入れる"
 
+#: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
+#: src/renderer/components/thread/ThreadInfoButton.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
+#: src/renderer/views/PullRequestsOverlay/list/PrListRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Queued"
 msgstr "キュー待ち"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ThreadPrListSection.tsx
+#: src/renderer/views/PullRequestsOverlay/list/PrListRow.tsx
+msgid "Queued #{queuePos}"
+msgstr "キュー待ち #{queuePos}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Queued follow-up not found: {id}."
@@ -15426,6 +15609,10 @@ msgstr "キューに入ったフォローアップ"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Queued follow-ups are only supported for chat threads."
 msgstr "キューに入ったフォローアップはチャットスレッドでのみサポートされています。"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Queued for merge."
+msgstr "マージキューに入っています。"
 
 #. placeholder {0}: update.targetVersion
 #: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
@@ -15574,6 +15761,10 @@ msgstr "レビュー準備完了"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Ready for Review"
 msgstr "レビューの準備完了"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Ready to merge from queue."
+msgstr "キューからマージする準備ができています。"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Ready. New pairing codes will advertise the Tailscale HTTPS URL when serve is active."
@@ -15775,6 +15966,10 @@ msgstr "実行を更新"
 #: src/renderer/components/skills/SkillsManager.tsx
 msgid "Refresh skills"
 msgstr "スキルを更新"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Refresh to load head commits before merging the stack."
+msgstr "スタックをマージする前に更新して head コミットを読み込んでください。"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "Refresh workflow runs"
@@ -16011,6 +16206,14 @@ msgstr "お気に入りから削除"
 msgid "Remove from group"
 msgstr "グループから削除"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/PullRequestsOverlay/compact/PrCompactMergeAction.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/PrMergeControls.tsx
+#: src/renderer/views/PullRequestsOverlay/detail/header/usePrStateChange.ts
+msgid "Remove from merge queue"
+msgstr "マージキューから削除"
+
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
@@ -16118,6 +16321,44 @@ msgstr "このプラグインとそのサービスアカウントをPoracodeか�
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 msgid "Remove worktree?"
 msgstr "ワークツリーを削除しますか?"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
+msgid "Removed from merge queue"
+msgstr "マージキューから削除されました"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
+msgid "Removed from merge queue: checks failed"
+msgstr "マージキューから削除されました: チェックが失敗しました"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Removed from merge queue: checks failed."
+msgstr "マージキューから削除されました: チェックが失敗しました。"
+
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
+msgid "Removed from merge queue: merge conflict"
+msgstr "マージキューから削除されました: マージコンフリクト"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Removed from merge queue: merge conflict."
+msgstr "マージキューから削除されました: マージコンフリクト。"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Removed from merge queue."
+msgstr "マージキューから削除されました。"
+
+#. placeholder {0}: prData.number
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Removed pull request #{0} from the merge queue."
+msgstr "プルリクエスト #{0} をマージキューから削除しました。"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -16493,6 +16734,20 @@ msgstr "エージェントのリクエストに応答"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserDeviceToolbar.tsx
 msgid "Responsive"
 msgstr "レスポンシブ"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Restack"
+msgstr "リスタック"
+
+#. placeholder {0}: restackPins.length
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Restack {0} pull requests?"
+msgstr "{0} 件のプルリクエストをリスタックしますか？"
+
+#. placeholder {0}: result.updatedCount
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Restacked {0} layer(s)."
+msgstr "{0} レイヤーをリスタックしました。"
 
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 msgid "Restart Poracode"
@@ -17632,6 +17887,10 @@ msgstr "プロバイダーを検索"
 msgid "Search providers…"
 msgstr "プロバイダーを検索…"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
+msgid "Search pull requests"
+msgstr "プルリクエストを検索"
+
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Search recent chats"
 msgstr "最近のチャットを検索"
@@ -18316,6 +18575,7 @@ msgstr "キーボードを表示"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Show less"
@@ -18342,6 +18602,7 @@ msgstr "モデルの候補を表示"
 #: src/renderer/commands/EverythingSearchResults.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/UserMessage.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadGoalDock.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentPromptSection.tsx
 msgid "Show more"
@@ -18971,6 +19232,49 @@ msgstr "SSH ポート（任意）"
 msgid "SSH target"
 msgstr "SSH 接続先"
 
+#. placeholder {0}: item.stack.position
+#. placeholder {0}: resolvedStack.position
+#. placeholder {0}: stack.position
+#. placeholder {1}: item.stack.size
+#. placeholder {1}: resolvedStack.size
+#. placeholder {1}: stack.size
+#: src/renderer/components/thread/ThreadInfoButton.tsx
+#: src/renderer/components/thread/ThreadPrRow.tsx
+#: src/renderer/components/thread/ThreadToolGitPreview.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadPrListPopover.tsx
+msgid "Stack {0}/{1}"
+msgstr "スタック {0}/{1}"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackPill.tsx
+msgid "Stack {position}/{size}"
+msgstr "スタック {position}/{size}"
+
+#. placeholder {0}: stack.number
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Stack #{0}"
+msgstr "スタック #{0}"
+
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Stack is already up to date."
+msgstr "スタックはすでに最新です。"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackPill.tsx
+msgid "Stack layer {position} of {size}"
+msgstr "スタックレイヤー {position}/{size}"
+
+#. placeholder {0}: result.queuedNumber
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Stack merge paused: #{0} is in the merge queue."
+msgstr "スタックマージを一時停止しました: #{0} がマージキューに入っています。"
+
+#: src/renderer/hooks/usePrWriteActions.ts
+msgid "Stack merge queued."
+msgstr "スタックマージをキューに追加しました。"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "Stacked pull requests"
+msgstr "スタックされたプルリクエスト"
+
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictGroup.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileRow.tsx
@@ -19455,7 +19759,7 @@ msgstr "サポート:"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
-#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 msgid "Supports Fast mode"
 msgstr "高速モードに対応"
 
@@ -20159,6 +20463,10 @@ msgid "The goal can't do that in its current state."
 msgstr "現在のゴールの状態ではこの操作はできません。"
 
 #: src/renderer/i18n/sharedMessages.ts
+msgid "The Grok Build SDK requires an API key. Configure it in Poracode or set CURSOR_API_KEY."
+msgstr "Grok Build SDK には API キーが必要です。Poracode で設定するか、CURSOR_API_KEY を指定してください。"
+
+#: src/renderer/i18n/sharedMessages.ts
 msgid "The guide did not cover every changed file or contained an invalid excerpt. Rewrite the guide."
 msgstr "ガイドにすべての変更ファイルが含まれていないか、無効な抜粋が含まれています。ガイドを書き直してください。"
 
@@ -20451,6 +20759,10 @@ msgid "The selected repository no longer matches this project's source remote. R
 msgstr "選択したリポジトリは、このプロジェクトのソースリモートと一致しなくなりました。続行する前に更新してください。"
 
 #: src/renderer/i18n/sharedMessages.ts
+msgid "The selected SDK profile requires {variable}."
+msgstr "選択した SDK プロファイルには {variable} が必要です。"
+
+#: src/renderer/i18n/sharedMessages.ts
 msgid "The selected source account does not match the project's remote."
 msgstr "選択したソースアカウントはプロジェクトのリモートと一致しません。"
 
@@ -20692,6 +21004,10 @@ msgstr "これらのサーバーはプラグインが提供します。プラグ
 #: src/renderer/components/thread/ThreadComposer.tsx
 msgid "Thinking"
 msgstr "思考中"
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This {agent} version cannot use MCP servers, so this chat started without them: {servers}."
+msgstr "このバージョンの {agent} は MCP サーバーを使用できないため、次のサーバーなしでこのチャットを開始しました: {servers}。"
 
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "This agent cannot run completion checks. Choose another agent or remove the stop condition."
@@ -21015,6 +21331,10 @@ msgstr "キュー内のこの追加メッセージは変更されました。保
 #: src/renderer/i18n/sharedMessages.ts
 msgid "This queued follow-up is already being sent."
 msgstr "このキューに入ったフォローアップはすでに送信中です。"
+
+#: src/renderer/views/PullRequestsOverlay/detail/PrStackSection.tsx
+msgid "This rebases each open layer onto its updated parent in an isolated workspace and pushes with lease."
+msgstr "開いている各レイヤーを分離されたワークスペースで更新後の親ブランチにリベースし、lease 付きでプッシュします。"
 
 #: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 msgid "This removes later messages and restores files when a checkpoint snapshot is available."
@@ -22085,6 +22405,8 @@ msgstr "利用できないプロジェクト"
 msgid "Unavailable provider"
 msgstr "利用できないプロバイダー"
 
+#: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
+#: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/VisibilityCheckIndicator.tsx
 msgid "Unchecked"
 msgstr "チェック解除"
@@ -22159,6 +22481,10 @@ msgstr "不明なプロセス"
 msgid "Unlimited"
 msgstr "無制限"
 
+#: src/renderer/components/thread/ThreadPrRow.tsx
+msgid "Unlink from thread"
+msgstr "スレッドからリンク解除"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Unload idle threads after"
@@ -22173,6 +22499,7 @@ msgid "Unload Thread"
 msgstr "スレッドをアンロード"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "完了のマークを外す"
@@ -22468,6 +22795,7 @@ msgstr "更新: {formattedUpdatedAt}"
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpNativeProviderCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderOrderRows.tsx
 msgid "Updating"
 msgstr "更新中"
@@ -23116,6 +23444,10 @@ msgstr "バックグラウンドタスクを待機中"
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "Waiting for checks to finish."
 msgstr "チェックの完了を待っています。"
+
+#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+msgid "Waiting for merge queue checks."
+msgstr "マージキューのチェックを待っています。"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/devices/LiveDevicePreview.tsx

@@ -44,6 +44,13 @@ struct RichChatControlPanel: View {
   private var filesAndArtifacts: RichChatThreadFilesAndArtifacts {
     RichChatThreadFilesAndArtifacts.extract(from: items)
   }
+  private var changesPresentation: RichChatChangesPresentation {
+    RichChatChangesPresentation(
+      thread: thread,
+      project: project,
+      gitSummary: gitSummary
+    )
+  }
   private var threadInfoPresentation: RichChatThreadInfoPresentation {
     RichChatThreadInfoPresentation(
       thread: thread,
@@ -85,6 +92,7 @@ struct RichChatControlPanel: View {
       case .media: !galleryImages.isEmpty || !galleryVideos.isEmpty
       case .files: !filesAndArtifacts.files.isEmpty
       case .artifacts: !filesAndArtifacts.artifacts.isEmpty
+      case .changes: changesPresentation.isVisible
       case .info: thread != nil || project != nil
       case .context: thread != nil
       case .usage: providerUsage != nil
@@ -146,6 +154,10 @@ struct RichChatControlPanel: View {
   @ViewBuilder
   private func sectionHeaderSummary(for id: RichChatInspectorSectionID, collapsed: Bool) -> some View {
     switch id {
+    case .changes:
+      if collapsed {
+        RichChatChangesHeaderSummary(presentation: changesPresentation)
+      }
     case .info:
       if collapsed, let summaryText = threadInfoPresentation.collapsedSummaryText {
         RichChatThreadInfoSummaryPill(
@@ -211,6 +223,8 @@ struct RichChatControlPanel: View {
       )
     case .backgroundTasks:
       RichChatBackgroundTasksPanel(suite: suite, tasks: tasks, canOperate: canOperate, embedded: true)
+    case .changes:
+      RichChatChangesCard(presentation: changesPresentation)
     case .info:
       RichChatThreadInfoCard(
         thread: thread,
@@ -259,6 +273,7 @@ struct RichChatControlPanel: View {
     case .crew: crew?.name ?? RichChatStrings.crew
     case .agents: RichChatStrings.delegatedAgents
     case .backgroundTasks: RichChatStrings.backgroundTasks
+    case .changes: ToolPresentationStrings.label("changes")
     case .info: HomeStrings.threadInfo
     case .context: RichChatStrings.contextWindow
     case .usage: SettingsUIStrings.usageTitle
@@ -275,6 +290,7 @@ struct RichChatControlPanel: View {
     case .crew: "person.2"
     case .agents: "person.2"
     case .backgroundTasks: "gearshape.2"
+    case .changes: "arrow.triangle.branch"
     case .info: "folder"
     case .context: "gauge.with.dots.needle.50percent"
     case .usage: "chart.bar"
@@ -294,12 +310,16 @@ struct RichChatControlPanel: View {
     case .media: (galleryImages.count + galleryVideos.count).formatted()
     case .files: filesAndArtifacts.files.count.formatted()
     case .artifacts: filesAndArtifacts.artifacts.count.formatted()
-    case .info, .context, .usage: nil
+    case .changes, .info, .context, .usage: nil
     }
   }
 
   private func accessibilitySummary(for id: RichChatInspectorSectionID) -> String? {
     switch id {
+    case .changes:
+      changesPresentation.hasLocalChanges
+        ? "+\(changesPresentation.totalInsertions) −\(changesPresentation.totalDeletions)"
+        : nil
     case .info: threadInfoPresentation.collapsedSummaryText
     case .context: contextPresentation.collapsedAccessibilitySummary
     case .usage: usageSummary?.accessibilityText

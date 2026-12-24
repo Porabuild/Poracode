@@ -45,4 +45,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">Запуск #%1$d · спроба %2$d · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">У черзі</string>
+    <string name="github_pr_queued_position">У черзі #%1$d</string>
+    <string name="github_merge_queue_add">Додати до черги злиття</string>
+    <string name="github_merge_queue_remove">Прибрати з черги злиття</string>
+    <string name="github_merge_queue_confirm_notice">Додає цей pull request до черги злиття, щоб перевірки запускалися на останній базовій гілці перед злиттям.</string>
+    <string name="github_merge_queue_removed">Прибрано з черги злиття</string>
+    <string name="github_merge_queue_removed_checks_failed">Прибрано з черги злиття: перевірки не пройдено</string>
+    <string name="github_merge_queue_removed_conflict">Прибрано з черги злиття: конфлікт злиття</string>
+    <string name="github_stack_pill">Стек %1$d/%2$d</string>
+    <string name="github_stack_title">Згруповані у стек pull request</string>
+    <string name="github_stack_number">Стек #%1$d</string>
+    <string name="github_stack_link">Зв’язати на GitHub</string>
+    <string name="github_stack_restack">Перезібрати стек</string>
+    <string name="github_stack_restack_confirm_title">Перезібрати стек із %1$d pull request?</string>
+    <string name="github_stack_restack_confirm_message">Виконується rebase кожного відкритого шару на оновлений батьківський в ізольованій області та push із lease.</string>
+    <string name="github_stack_merge">Злити стек</string>
+    <string name="github_stack_draft_blocker">Нижні шари містять чернетку PR.</string>
+    <string name="github_stack_closed_blocker">Нижні шари містять закритий PR.</string>
+    <string name="github_stack_missing_sha_blocker">Оновіть дані, щоб завантажити head-коміти перед злиттям стека.</string>
+    <string name="github_linked_pull_requests">Пов’язані pull request</string>
+    <string name="github_unlink_from_thread">Відв’язати від гілки</string>
 </resources>

@@ -71,7 +71,12 @@ export class AgentVisionService {
     const entry = this.entries.get(threadId);
     if (entry)
       this.entries.set(threadId, {
-        state: { ...entry.state, status: "idle", updatedAt: Date.now() },
+        // The time says when this surface last acted, which picks the preview.
+        state: {
+          ...entry.state,
+          status: "idle",
+          updatedAt: entry.state.status === "running" ? Date.now() : entry.state.updatedAt,
+        },
         lastCapture: entry.lastCapture,
       });
   }

@@ -99,6 +99,23 @@ void test("allows pipes, sized readers and reasoned exceptions", () => {
   );
 });
 
+void test("accepts an unchanged exception comment above a changed line", () => {
+  const diff = (comment) =>
+    [
+      "+++ b/native/example/src/lib.rs",
+      "@@ -7,3 +7,3 @@",
+      ` ${comment}`,
+      "-let reader = BufReader::new(file);",
+      "+let mut reader = BufReader::new(file);",
+      " reader.read_line(&mut header)?;",
+    ].join("\n");
+  assert.deepEqual(reviewAddedLines(diff("// perf-ok: the header is a single short line")), []);
+  assert.deepEqual(
+    reviewAddedLines(diff("let path = header_path();")).map(({ line }) => line),
+    [8],
+  );
+});
+
 void test("warns about full JSON parses of lines without blocking them", () => {
   const lines = [
     "+++ b/native/example/src/lib.rs",

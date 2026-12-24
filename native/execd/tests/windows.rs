@@ -552,7 +552,8 @@ impl Service {
                 "lease-renewal-v1",
                 "execution-readoption-v1",
                 "stream-writeback-v1",
-                "pipe-custody-v1"
+                "pipe-custody-v1",
+                "pipe-stderr-merge-v1"
             ])
         );
         let (_, frames) = mpsc::channel();
@@ -1070,14 +1071,14 @@ fn child_process_fixture_helper() {
             std::io::stdout().flush().unwrap();
             thread::sleep(Duration::from_secs(5));
         }
-        "pipe_echo" | "hidden_pipe_echo" => {
-            if mode == "hidden_pipe_echo" {
-                // SAFETY: this queries only the current process's console.
-                let window = unsafe { windows::Win32::System::Console::GetConsoleWindow() };
-                assert!(
-                    window.0.is_null(),
-                    "background shell child acquired a console window"
-                );
+        "pipe_echo" => {
+            // A detached provider also has no window, but its console children
+            // would create one. Require a console they can inherit.
+            // SAFETY: both calls query only the current process's console.
+            unsafe {
+                use windows::Win32::System::Console::{GetConsoleCP, GetConsoleWindow};
+                assert_ne!(GetConsoleCP(), 0, "pipe process is detached");
+                assert!(GetConsoleWindow().0.is_null(), "pipe process has a window");
             }
             let mut input = vec![0; PIPE_ECHO_PAYLOAD.len()];
             std::io::stdin().read_exact(&mut input).unwrap();
@@ -3502,7 +3503,7 @@ fn live_prior_service_identity_blocks_inventory_without_signalling_it() {
 }
 
 #[test]
-fn crash_with_absent_job_and_exited_root_stays_unresolved() {
+fn crash_with_absent_job_and_exited_root_frees_the_scope() {
     let dir = Dir::new();
     let mut s = Service::new(&dir, "create");
     s.open(1);
@@ -3560,20 +3561,23 @@ fn crash_with_absent_job_and_exited_root_stays_unresolved() {
             barrier["items"][0]["creationTicks"],
             started["creationTicks"]
         );
-        assert_eq!(barrier["items"][0]["state"], "unresolved");
-        assert!(barrier["items"][0]["proof"].is_null());
+        assert_eq!(barrier["items"][0]["state"], "retired");
+        assert_eq!(barrier["items"][0]["proof"]["kernelEmpty"], true);
     }
     replacement.shutdown();
     drop(replacement);
     let mut reopened = Service::new(&dir, "open");
     let barrier = reopened.open(1);
-    assert_eq!(barrier["items"][0]["state"], "unresolved");
-    assert!(barrier["items"][0]["proof"].is_null());
+    assert_eq!(barrier["items"][0]["state"], "retired");
     reopened.start(&execution(2), "scope", "exit 0");
-    let error = reopened.next();
-    assert_eq!(error["type"], "error");
-    assert_eq!(error["code"], "protocol");
-    assert!(!reopened.wait().success());
+    loop {
+        let frame = reopened.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        if frame["type"] == "retired" {
+            break;
+        }
+    }
+    reopened.shutdown();
     unsafe {
         CloseHandle(process).unwrap();
     }
@@ -3620,7 +3624,7 @@ fn close_reports_retirement_only_after_root_process_is_signaled() {
 }
 
 #[test]
-fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
+fn earlier_exited_child_without_a_retained_handle_stays_unresolved_until_its_executor_ends() {
     let dir = Dir::new();
     let mut service = Service::new(&dir, "create");
     service.open(1);
@@ -3750,11 +3754,19 @@ fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
     assert!(inventory["items"][0]["proof"].is_null());
     service.shutdown();
     drop(service);
-    drop(job);
+    // While anyone holds the job, it still cannot account for every member.
     let mut replacement = Service::new(&dir, "open");
     let barrier = replacement.open(1);
     assert_eq!(barrier["items"][0]["state"], "unresolved");
     assert!(barrier["items"][0]["proof"].is_null());
+    replacement.shutdown();
+    drop(replacement);
+    // Closing it for good ended every member, known or not.
+    drop(job);
+    let mut replacement = Service::new(&dir, "open");
+    let barrier = replacement.open(1);
+    assert_eq!(barrier["items"][0]["state"], "retired");
+    assert_eq!(barrier["items"][0]["proof"]["kernelEmpty"], true);
     replacement.shutdown();
 }
 
@@ -4139,10 +4151,7 @@ fn pty_bridge_reports_exit_while_a_descendant_holds_the_console() {
 #[test]
 fn background_shell_child_stays_hidden_and_retires() {
     let mut env = environment();
-    env.insert(
-        "PORACODE_EXECD_CHILD_MODE".into(),
-        "hidden_pipe_echo".into(),
-    );
+    env.insert("PORACODE_EXECD_CHILD_MODE".into(), "pipe_echo".into());
     assert_pipe_echo_retires(
         PathBuf::from(std::env::var_os("ComSpec").unwrap()),
         vec![
@@ -4193,6 +4202,43 @@ fn wsl_pipe_forwards_stdin_and_retires_the_job() {
         ],
         environment(),
     );
+}
+
+/// A command an agent runs returns its errors with its output, in order.
+#[test]
+fn merged_pipe_start_returns_stderr_with_stdout() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    service.send(
+        "start",
+        merge(
+            merge(authority(1, AUTHORITY), execution(1)),
+            json!({
+                "scopeKey": "pipe-merged", "mode": "pipe-merged", "command": "cmd.exe",
+                "args": ["/d", "/c", "echo first& echo second>&2& echo third"],
+                "cwd": std::env::current_dir().unwrap(), "env": environment(),
+                "cols": 80, "rows": 24
+            }),
+        ),
+    );
+    let mut output = Vec::new();
+    let mut cursor = 0;
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error", "{frame}");
+        match frame["type"].as_str().unwrap() {
+            "output" => append_output(&frame, &mut cursor, &mut output),
+            "retired" => break,
+            _ => {}
+        }
+    }
+    let text = String::from_utf8(output).unwrap();
+    assert_eq!(
+        text.split_whitespace().collect::<Vec<_>>(),
+        ["first", "second", "third"]
+    );
+    service.shutdown();
 }
 
 fn assert_pipe_echo_retires(

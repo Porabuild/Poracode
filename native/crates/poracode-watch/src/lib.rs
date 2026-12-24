@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
+use notify::event::{CreateKind, EventKind, RemoveKind};
 use notify::{Config, Event, EventKindMask, RecommendedWatcher, Watcher};
 use poracode_paths::watch::{git_noise, project_noise};
 
@@ -49,7 +50,7 @@ fn folded(path: &Path) -> Cow<'_, Path> {
     Cow::Borrowed(path)
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct Roots {
     kinds: HashMap<PathBuf, RootKind>,
     /// Folders above a root. One can sit inside an ignored folder of another
@@ -96,6 +97,22 @@ impl Roots {
     }
 }
 
+fn adds_or_removes_folder(event: &Event) -> bool {
+    matches!(
+        event.kind,
+        EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder)
+    )
+}
+
+/// Whether `event` changes nothing that matters at `name` in a Git directory.
+///
+/// Adding or removing a linked checkout does matter: the files Git wrote first
+/// can be older than the watch on their folder. Later updates of that folder
+/// itself stay noise.
+pub fn git_event_noise(event: &Event, name: &str) -> bool {
+    git_noise(name) && (!adds_or_removes_folder(event) || git_noise(&format!("{name}/")))
+}
+
 /// The current roots, shared with the notify callback.
 #[derive(Clone, Debug, Default)]
 struct NoiseFilter(Arc<RwLock<Roots>>);
@@ -106,8 +123,13 @@ impl NoiseFilter {
         if event.need_rescan() || event.paths.is_empty() {
             return false;
         }
+        // A folder can matter although its own entry does not.
+        let folder = adds_or_removes_folder(event);
         let roots = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        event.paths.iter().all(|path| roots.ignores(path, false))
+        event
+            .paths
+            .iter()
+            .all(|path| roots.ignores(path, false) && (!folder || roots.ignores(path, true)))
     }
 }
 

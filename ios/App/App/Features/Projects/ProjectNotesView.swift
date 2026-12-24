@@ -96,11 +96,11 @@ struct ProjectNotesView: View {
           message: ProjectManagementStrings.notesConflict,
           systemImage: "exclamationmark.triangle",
           tone: .warning,
-          actionTitle: ProjectManagementStrings.loadSavedNotes
+          actionTitle: ProjectManagementStrings.loadSavedNotes,
+          actionIdentifier: "native-e2e.notes.load-saved"
         ) {
           Task { await controller.load(identity, discardDraft: true) }
         }
-        .accessibilityIdentifier("native-e2e.notes.load-saved")
         .padding()
       } else if let failure = state.failure {
         ProjectFailureBanner(failure: failure)

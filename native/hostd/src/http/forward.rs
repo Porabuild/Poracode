@@ -39,7 +39,7 @@ pub(super) fn dispatch(
 ) -> Option<Dispatch> {
     let hop = request.header("x-poracode-relay-request");
     if let Some(value) = hop
-        && (!peer.ip().is_loopback()
+        && (!super::is_local_dispatch_peer(peer, state)
             || repeated(request, "x-poracode-relay-request")
             || !secret_matches(value, &state.relay_hop))
     {
@@ -187,6 +187,29 @@ fn child(
 mod tests {
     use super::*;
     use crate::http::parse_request;
+
+    #[test]
+    fn a_listener_bound_to_one_address_accepts_the_relay_hop_from_it() {
+        let mut state = ServerState::new("test".into(), serde_json::json!({}));
+        // Documentation addresses: nothing is bound or dialed.
+        let bound = SocketAddr::from(([192, 0, 2, 10], 8080));
+        state.listen = Some(bound);
+        let relayed = |peer: [u8; 4], marker: &str| {
+            let raw = format!(
+                "GET /healthz HTTP/1.1\r\nHost: 192.0.2.10:8080\r\nX-Poracode-Relay-Request: {marker}\r\n\r\n"
+            );
+            let request = parse_request(raw.as_bytes(), Vec::new());
+            let peer = SocketAddr::from((peer, 50000));
+            (
+                dispatch(&request, peer, &state).is_none(),
+                super::super::is_relay_hop(&request, peer, &state),
+            )
+        };
+        assert_eq!(relayed([192, 0, 2, 10], &state.relay_hop), (true, true));
+        assert_eq!(relayed([127, 0, 0, 1], &state.relay_hop), (true, true));
+        assert_eq!(relayed([192, 0, 2, 11], &state.relay_hop), (false, false));
+        assert_eq!(relayed([192, 0, 2, 10], "invalid"), (false, false));
+    }
 
     #[test]
     fn stale_authorities_and_untrusted_dispatch_never_serve_host_routes() {

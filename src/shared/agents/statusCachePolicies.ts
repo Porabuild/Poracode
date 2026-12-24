@@ -4,21 +4,21 @@ export const acpGenericStatusCachePolicy = { kind: "acp-generic", minimumVersion
 
 export const antigravityStatusCachePolicy = {
   kind: "antigravity",
-  minimumVersion: 94,
+  minimumVersion: 99,
   retiredKinds: [LEGACY_ANTIGRAVITY_ACP_KIND],
 } as const;
 
-export const claudeStatusCachePolicy = { kind: "claude", minimumVersion: 93 };
+export const claudeStatusCachePolicy = { kind: "claude", minimumVersion: 98 };
 
 export const codexStatusCachePolicy = { kind: "codex", minimumVersion: 94 };
 
 export const commandCodeStatusCachePolicy = { kind: "commandcode", minimumVersion: 94 };
 
-export const copilotStatusCachePolicy = { kind: "copilot", minimumVersion: 93 };
+export const copilotStatusCachePolicy = { kind: "copilot", minimumVersion: 95 };
 
 export const deepSeekStatusCachePolicy = { kind: "deepseek", minimumVersion: 93 };
 
-export const devinStatusCachePolicy = { kind: "devin", minimumVersion: 94 };
+export const devinStatusCachePolicy = { kind: "devin", minimumVersion: 96 };
 
 export const factoryStatusCachePolicy = { kind: "factory", minimumVersion: 93 };
 
@@ -28,7 +28,7 @@ export const geminiStatusCachePolicy = { kind: "gemini", minimumVersion: 93 };
 
 export const grokStatusCachePolicy = {
   kind: "grok",
-  minimumVersion: 94,
+  minimumVersion: 97,
   retiredKinds: ["cursor", "acp-generic:cursor"],
 } as const;
 
@@ -42,4 +42,4 @@ export const piStatusCachePolicy = { kind: "pi", minimumVersion: 93 };
 
 export const qoderStatusCachePolicy = { kind: "qoder", minimumVersion: 94 };
 
-export const qwenStatusCachePolicy = { kind: "qwen", minimumVersion: 94 };
+export const qwenStatusCachePolicy = { kind: "qwen", minimumVersion: 97 };

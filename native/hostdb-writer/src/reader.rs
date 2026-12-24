@@ -263,7 +263,7 @@ fn required_json_column(raw: &str, column: &str) -> OpResult<Value> {
 /// closely enough for the read projection: strict keys, literal
 /// version/kind, owner shape, nonempty model, and a nonempty carrier map with
 /// exact value types.
-pub(crate) fn is_recognized_selection_binding(value: &Value) -> bool {
+pub fn is_recognized_selection_binding(value: &Value) -> bool {
     let Some(record) = value.as_object() else {
         return false;
     };
@@ -590,7 +590,8 @@ fn wsl_drvfs_to_windows_path(linux_path: &str) -> Option<String> {
     ))
 }
 
-fn project_icon_cache_key(
+/// What a cached icon was resolved for: `{folder}|auto` or `{folder}|file:{path}`.
+pub fn project_icon_cache_key(
     id: &str,
     icon: Option<&str>,
     location_kind: &str,
@@ -926,10 +927,12 @@ fn thread_value(row: ThreadRow) -> OpResult<Value> {
 /// Read the admin response before releasing the edit transaction.
 pub(crate) fn edited_thread(conn: &Connection, id: &str) -> OpResult<Value> {
     let sql = format!("SELECT {THREAD_COLUMNS} FROM threads WHERE id=?");
-    thread_value(
+    let mut thread = thread_value(
         conn.query_row(&sql, [id], read_thread_row)
             .map_err(sql_failed)?,
-    )
+    )?;
+    crate::writer::thread_pull_requests::attach_for_thread(conn, &mut thread)?;
+    Ok(thread)
 }
 
 /// Full thread catalog, ordered exactly like `dbGetThreads`.
@@ -941,6 +944,7 @@ pub fn op_read_threads(conn: &Connection, _params: &Value) -> OpResult<Value> {
     for row in rows {
         threads.push(thread_value(row.map_err(sql_failed)?)?);
     }
+    crate::writer::thread_pull_requests::attach_for_threads(conn, &mut threads)?;
     Ok(Value::Array(threads))
 }
 
@@ -1413,7 +1417,7 @@ ORDER BY position DESC
 LIMIT ?"#;
 
 pub(crate) mod schedule_runs;
-pub use schedule_runs::op_read_schedule_runs;
+pub use schedule_runs::{op_read_schedule_runs, schedule_run_result};
 
 // ── Thread pages, runtime history, and legacy thread catalog ─────────
 
@@ -1568,6 +1572,7 @@ pub fn op_read_threads_page(conn: &Connection, params: &Value) -> OpResult<Value
     for row in rows {
         threads.push(thread_value(row.thread)?);
     }
+    crate::writer::thread_pull_requests::attach_for_threads(conn, &mut threads)?;
     Ok(serde_json::json!({
         "threads": threads,
         "nextCursor": next_cursor.map_or(Value::Null, Value::String),
@@ -1666,6 +1671,7 @@ pub fn op_read_legacy_thread_catalog(conn: &Connection, params: &Value) -> OpRes
     for row in rows {
         threads.push(thread_value(row.thread)?);
     }
+    crate::writer::thread_pull_requests::attach_for_threads(&tx, &mut threads)?;
     tx.commit().map_err(sql_failed)?;
     Ok(serde_json::json!({
         "threads": threads,
@@ -1844,7 +1850,22 @@ fn runtime_item_value(
         "state".into(),
         Value::String(runtime_item_state(&row.state).to_string()),
     );
-    if let Some(payload) = parsed_payload(row.payload.as_deref()) {
+    if let Some(mut payload) = parsed_payload(row.payload.as_deref()) {
+        // Older hosts dropped the source. Only attachment segments carried a MIME type.
+        if row.item_type == "user_message"
+            && let Some(blocks) = payload.get_mut("content").and_then(Value::as_array_mut)
+        {
+            for block in blocks {
+                if block["kind"] == "file"
+                    && block.get("source").is_none()
+                    && block["mimeType"]
+                        .as_str()
+                        .is_some_and(|mime| mime.starts_with("image/"))
+                {
+                    block["source"] = Value::from("attachment");
+                }
+            }
+        }
         item.insert("payload".into(), payload);
     }
     if let Some(streams) = streams {
@@ -1870,6 +1891,17 @@ pub fn stage_thread_transfer(database: &std::path::Path, params: &Value) -> OpRe
 
 #[path = "reader/inline_images.rs"]
 pub(crate) mod inline_images;
+
+/// The history reference projection, for a payload already persisted but still
+/// travelling inline on a live event.
+pub fn reference_inline_images(thread_id: &str, item_id: &str, payload: &mut Value) {
+    inline_images::reference_inline_images(
+        thread_id,
+        item_id,
+        payload,
+        &mut inline_images::Previews::default(),
+    );
+}
 
 /// Map rows to the persisted wire shape in one database snapshot.
 fn materialize_runtime_items(
@@ -4530,6 +4562,7 @@ fn catalog_thread_phase1(
     order: &str,
     limit: i64,
     cursor: Option<&str>,
+    ids_only: bool,
 ) -> OpResult<Option<CatalogPhase1Page>> {
     if !(1..=CATALOG_PAGE_MAX_LIMIT).contains(&limit) {
         return Ok(None);
@@ -4611,6 +4644,25 @@ fn catalog_thread_phase1(
     } else {
         format!("WHERE {}", conditions.join(" AND "))
     };
+    if ids_only {
+        // The inventory cursor only uses the id. Stay on the primary-key
+        // index and pack the escaped strings without the full row envelope.
+        let sql = format!(
+            "SELECT t.id, 0, '', '', 0, {}, {} FROM threads t {where_sql} ORDER BY t.id LIMIT ?",
+            guarded_escaped_bytes("t.id"),
+            guarded_escaped_code_points("t.id")
+        );
+        bind.push(bind_int(limit + 1));
+        let (mut rows, more_beyond_window) = read_catalog_phase1_rows(conn, &sql, &bind, limit)?;
+        for row in &mut rows {
+            row.bound_wire_bytes = row.lower_bound_wire_bytes + 3;
+        }
+        return Ok(Some(CatalogPhase1Page {
+            rows,
+            more_beyond_window,
+            frontier,
+        }));
+    }
     let sql = format!(
         "SELECT t.id, t.sort_order, t.updated_at, t.created_at, \
          {} AS bound_wire, {} AS lower_wire, {} AS lower_cps \
@@ -4917,6 +4969,7 @@ fn catalog_threads_by_ids(conn: &Connection, ids: &[String]) -> OpResult<Vec<Val
             threads.push(thread_value(row)?);
         }
     }
+    crate::writer::thread_pull_requests::attach_for_threads(conn, &mut threads)?;
     Ok(threads)
 }
 
@@ -5126,7 +5179,9 @@ fn catalog_thread_page(
     let Some(summaries) = negotiation.get("summaries").and_then(Value::as_bool) else {
         return Ok(None);
     };
-    let Some(phase1) = catalog_thread_phase1(conn, mode, order, limit, cursor)? else {
+    let ids_only =
+        mode == "inventory" && negotiation.get("inventoryIds") == Some(&Value::Bool(true));
+    let Some(phase1) = catalog_thread_phase1(conn, mode, order, limit, cursor, ids_only)? else {
         return Ok(cursor.map(|_| catalog::cursor_error("thread")));
     };
     let (packed, pack_has_more) = pack_catalog_rows(&phase1.rows, limit, caps.soft_pack_wire);
@@ -5135,11 +5190,6 @@ fn catalog_thread_page(
         return Ok(Some(error));
     }
     let ids: Vec<String> = packed.iter().map(|row| row.id.clone()).collect();
-    let mut threads = catalog_threads_by_ids(conn, &ids)?;
-    if overlay_catalog_threads(&mut threads, projection).is_none() {
-        return Ok(None);
-    }
-    catalog::order_rows(&mut threads, false);
     let next_cursor = if has_more {
         match packed.last() {
             Some(last) => {
@@ -5158,6 +5208,30 @@ fn catalog_thread_page(
     } else {
         None
     };
+    if ids_only {
+        // The parallel manual-order walk owns row contents. Keep the same
+        // inventory frontier and cursor, without loading configs or Git state.
+        let mut page = serde_json::json!({
+            "reads": CATALOG_READS_CAPABILITY, "threads": [], "inventoryIds": ids,
+            "runtimeSummariesByThread": {}, "nextCursor": next_cursor,
+        });
+        if cursor.is_none()
+            && let Some(frontier) = phase1.frontier
+        {
+            page["inventoryFrontier"] = Value::String(frontier);
+        }
+        let raw = format!("{}\n", json_string(&page));
+        return Ok(Some(if catalog_body_fits(&raw, &caps) {
+            Value::String(raw)
+        } else {
+            refusal::exact_refusal("thread", None, &raw, &caps)
+        }));
+    }
+    let mut threads = catalog_threads_by_ids(conn, &ids)?;
+    if overlay_catalog_threads(&mut threads, projection).is_none() {
+        return Ok(None);
+    }
+    catalog::order_rows(&mut threads, false);
     let mut page = Map::new();
     page.insert("threads".into(), Value::Array(threads.clone()));
     page.insert(
@@ -5291,7 +5365,8 @@ fn catalog_shell_page_body(
     if git_summaries.is_none() && git_for_ids.is_none() {
         return Ok(None);
     }
-    let Some(thread_phase1) = catalog_thread_phase1(conn, "page", order, limit, None)? else {
+    let Some(thread_phase1) = catalog_thread_phase1(conn, "page", order, limit, None, false)?
+    else {
         return Ok(None);
     };
     let (thread_pack, thread_pack_more) =
@@ -5710,6 +5785,8 @@ pub fn op_read_legacy_shell_catalog(conn: &Connection, params: &Value) -> OpResu
         }
         (read_all_projects(&tx)?, (threads, None))
     };
+    let mut threads = threads;
+    crate::writer::thread_pull_requests::attach_for_threads(&tx, &mut threads)?;
     let summary_ids: Vec<String> = threads
         .iter()
         .filter(|thread| thread.get("archived").and_then(Value::as_bool) != Some(true))
@@ -7902,6 +7979,36 @@ mod tests {
             "a malformed cursor is refused"
         );
         assert!(read_op(&conn, "read_threads_page", json!({})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn read_user_message_recovers_legacy_image_attachments() -> Result<(), String> {
+        let conn = migrated_memory_db()?;
+        seed_thread(&conn)?;
+        let payload = json!({"content":[
+            {"kind":"file","path":r"C:\attachments\draft-123\Image 1.png","mimeType":"image/png"},
+            {"kind":"file","path":"reference.png"},
+            {"kind":"file","path":"explicit.png","mimeType":"image/png","source":"mention"}
+        ]});
+        insert_runtime_item(
+            &conn,
+            "u1",
+            0,
+            "user_message",
+            "completed",
+            Some(&payload.to_string()),
+            "{}",
+            None,
+        )?;
+        let items = read_op(
+            &conn,
+            "read_thread_runtime_items",
+            json!({"threadId": "t1"}),
+        )?;
+        let mut expected = payload;
+        expected["content"][0]["source"] = json!("attachment");
+        assert_eq!(items[0]["payload"], expected);
         Ok(())
     }
 

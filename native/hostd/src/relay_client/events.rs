@@ -270,7 +270,7 @@ pub(super) struct Events(Arc<State>);
 
 impl Events {
     pub(super) fn new(target: EventTarget, writer: Arc<Mutex<RelayTransport>>) -> io::Result<Self> {
-        let socket = lock(&writer).socket().try_clone()?;
+        let socket = lock(&writer).socket().try_clone_private()?;
         let state = Arc::new(State {
             channels: Mutex::new(HashMap::new()),
             outbound: Mutex::new(Outbound::default()),
@@ -557,7 +557,7 @@ fn save_socket(channel: &Channel, socket: &TcpStream) -> Option<()> {
     if channel.closed.load(Ordering::SeqCst) {
         return None;
     }
-    *saved = Some(socket.try_clone().ok()?);
+    *saved = Some(socket.try_clone_private().ok()?);
     Some(())
 }
 

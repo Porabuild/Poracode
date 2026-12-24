@@ -19,6 +19,7 @@
     <string name="home_edit_workspace">Edytuj obszar roboczy</string>
     <string name="home_workspace_name_placeholder">Nazwa obszaru roboczego</string>
     <string name="settings_pinned_shortcuts">Przypięte ustawienia</string>
+    <string name="inspector_changes">Zmiany</string>
     <string name="inspector_tab_info">Info o wątku</string>
     <string name="inspector_show">Pokaż inspektor</string>
     <string name="inspector_hide">Ukryj inspektor</string>

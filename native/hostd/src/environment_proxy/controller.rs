@@ -1,6 +1,7 @@
 use super::{
     MAX_ENVIRONMENTS, check_environment_id_collisions, check_expected_revision, identity,
-    load_store, lock_for, node_environment_projection, records, store, store_error, trust,
+    load_store, lock_for, node_environment_projection, observed, observed::Failure, records, store,
+    store_error, trust,
 };
 use crate::forward_registry::ForwardLifetime;
 use crate::http_v3::{V3Request, V3Response};
@@ -33,6 +34,10 @@ pub struct EnvironmentRuntime {
     retired: Arc<Condvar>,
     reconnects: Arc<Reconnects>,
     pub(crate) suppression: EnvironmentReconnectSuppression,
+    /// Environments whose next connect may replace the running remote server.
+    /// Only an explicit upgrade adds one, and one connect consumes it.
+    upgrades: Arc<Mutex<std::collections::HashSet<String>>>,
+    observed: Arc<observed::Observations>,
 }
 
 fn busy() -> V3Response {
@@ -350,6 +355,33 @@ impl EnvironmentRuntime {
         self.reconnects.changed.notify_all();
     }
 
+    /// An explicit upgrade of a connectable environment permits one replacing
+    /// connect. A change to where or whether it connects withdraws that.
+    fn note_upgrade(&self, route: &str, id: &str, previous: Option<&Value>, result: &Value) {
+        if route == "environment-upgrade"
+            && result["desired"] == "enabled"
+            && result["trust"]["state"] == "pinned"
+        {
+            self.upgrades
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.to_owned());
+        } else if previous.is_some_and(|old| {
+            ["target", "port", "credentialRef", "desired", "trust"]
+                .iter()
+                .any(|key| old[*key] != result[*key])
+        }) {
+            self.take_upgrade(id);
+        }
+    }
+
+    fn take_upgrade(&self, id: &str) -> bool {
+        self.upgrades
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
+    }
+
     fn cancel_reconnect(&self, id: &str) {
         let mut state = self
             .reconnects
@@ -489,8 +521,25 @@ impl EnvironmentRuntime {
         let mut projection = node_environment_projection(record).ok_or_else(unavailable)?;
         if self.target(record).is_some() {
             projection["state"] = json!("connected");
+        } else {
+            self.observed.overlay(record, &mut projection);
         }
         Ok(projection)
+    }
+
+    fn observe_refusal(&self, id: &str, error: &EnvironmentConnectError, cancelled: &AtomicBool) {
+        if cancelled.load(Ordering::Acquire) {
+            self.observed.forget(id);
+            return;
+        }
+        let (failure, reason) = match error {
+            EnvironmentConnectError::HostKeyMismatch => (Failure::HostKeyMismatch, None),
+            EnvironmentConnectError::Explained(reason) => {
+                (Failure::Transport, Some(reason.as_str()))
+            }
+            EnvironmentConnectError::Failed => (Failure::Transport, None),
+        };
+        self.observed.failed(id, failure, reason);
     }
 
     fn retire(&self, record: &Value) -> Result<(), V3Response> {
@@ -785,6 +834,10 @@ impl EnvironmentRuntime {
                         .insert(id.to_owned());
                 }
                 self.retire(record)?;
+                if let Some(id) = id {
+                    self.take_upgrade(id);
+                    self.observed.forget(id);
+                }
                 return Ok(V3Response::json(
                     200,
                     json!({"environment":self.project(record)?}),
@@ -803,6 +856,9 @@ impl EnvironmentRuntime {
                 if crate::managed_ssh::custody::verify_readable(record["credentialRef"].as_str())
                     .is_err()
                 {
+                    if let Some(id) = id {
+                        self.observed.failed(id, Failure::CredentialMissing, None);
+                    }
                     return Err(V3Response::error(
                         409,
                         "environment_credential_missing",
@@ -810,27 +866,36 @@ impl EnvironmentRuntime {
                     ));
                 }
                 let pairing = route == "environment-pairing";
+                let upgrade = id.is_some_and(|id| self.take_upgrade(id));
+                let target = id.ok_or_else(conflict)?;
+                self.observed.connecting(target);
                 let connected = service
-                    .connect_environment(record, pairing, &cancelled)
-                    .map_err(|error| {
-                        if error == EnvironmentConnectError::HostKeyMismatch {
-                            return V3Response::error(
-                                409,
-                                "environment_trust_mismatch",
-                                "The host key changed.",
-                            );
+                    .connect_environment(record, pairing, upgrade, &cancelled)
+                    .inspect_err(|error| self.observe_refusal(target, error, &cancelled))
+                    .map_err(|error| match error {
+                        EnvironmentConnectError::HostKeyMismatch => V3Response::error(
+                            409,
+                            "environment_trust_mismatch",
+                            "The host key changed.",
+                        ),
+                        EnvironmentConnectError::Explained(reason) => {
+                            V3Response::error(502, "environment_connect_failed", &reason)
                         }
-                        V3Response::error(
+                        EnvironmentConnectError::Failed => V3Response::error(
                             502,
                             "environment_connect_failed",
                             "The verified SSH connection failed.",
-                        )
+                        ),
                     })?;
                 let published = if cancelled.load(Ordering::Acquire) {
                     Err(conflict())
                 } else {
                     self.publish(root, record, &connected, pairing, is_scheduled)
                 };
+                match &published {
+                    Ok(_) => self.observed.forget(target),
+                    Err(_) => self.observed.settle(target),
+                }
                 if published.is_err() {
                     self.retire(record)?;
                 } else if !is_scheduled && let Some(id) = id {
@@ -878,25 +943,35 @@ impl EnvironmentRuntime {
         drop(state);
         drop(access);
         drop(guard);
+        // An earlier attempt may have saved this runtime already, so an upgrade
+        // reconnects even when the record does not change.
+        let upgrading = route == "environment-upgrade";
         if let Some(old) = previous.as_ref()
-            && [
-                "target",
-                "port",
-                "credentialRef",
-                "desired",
-                "trust",
-                "runtime",
-                "legacyConnectionIds",
-            ]
-            .iter()
-            .any(|k| old[*k] != result[*k])
+            && (upgrading
+                || [
+                    "target",
+                    "port",
+                    "credentialRef",
+                    "desired",
+                    "trust",
+                    "runtime",
+                    "legacyConnectionIds",
+                ]
+                .iter()
+                .any(|k| old[*k] != result[*k]))
         {
             if let Some(id) = id {
                 self.cancel_reconnect(id);
+                self.observed.forget(id);
             }
             self.retire(old)?;
         }
-        if changed && !result.is_null() && reconnect_after_change(route, previous.as_ref(), &result)
+        if let Some(id) = id {
+            self.note_upgrade(route, id, previous.as_ref(), &result);
+        }
+        if (changed || upgrading)
+            && !result.is_null()
+            && reconnect_after_change(route, previous.as_ref(), &result)
         {
             self.schedule_reconnect(&result);
         }
@@ -931,6 +1006,12 @@ impl EnvironmentRuntime {
             .environment_lifetime(record, endpoint)
             .ok_or_else(unavailable)?;
         let desktop = identity::verify(endpoint, record).map_err(|error| {
+            let failure = if error == identity::VerifyError::Unreachable {
+                Failure::Transport
+            } else {
+                Failure::IdentityChanged
+            };
+            self.observed.failed(id, failure, None);
             if is_scheduled && error == identity::VerifyError::Unreachable {
                 return unavailable();
             }
@@ -964,7 +1045,9 @@ impl EnvironmentRuntime {
         if state.stopping {
             return Err(conflict());
         }
-        records::pin_child(current, &desktop)?;
+        records::pin_child(current, &desktop).inspect_err(|_| {
+            self.observed.failed(id, Failure::IdentityChanged, None);
+        })?;
         let updated = current.clone();
         if &updated != record {
             store::write(root, &all).map_err(|_| unavailable())?;
@@ -1005,6 +1088,57 @@ impl EnvironmentRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_explicit_upgrade_permits_one_replacing_connect() {
+        let runtime = EnvironmentRuntime::default();
+        let record = json!({"desired":"enabled","trust":{"state":"pinned"}});
+        for route in ["environment-create", "environment-update"] {
+            runtime.note_upgrade(route, "e", None, &record);
+            assert!(!runtime.take_upgrade("e"));
+        }
+        runtime.note_upgrade("environment-upgrade", "e", Some(&record), &record);
+        assert!(!runtime.take_upgrade("other"));
+        assert!(runtime.take_upgrade("e"));
+        assert!(!runtime.take_upgrade("e"));
+
+        let disabled = json!({"desired":"disabled","trust":{"state":"pinned"}});
+        runtime.note_upgrade("environment-upgrade", "e", Some(&disabled), &disabled);
+        assert!(!runtime.take_upgrade("e"));
+
+        runtime.note_upgrade("environment-upgrade", "e", Some(&record), &record);
+        runtime.note_upgrade("environment-update", "e", Some(&record), &disabled);
+        assert!(!runtime.take_upgrade("e"));
+    }
+
+    #[test]
+    fn a_failed_connect_is_shown_with_its_reason_until_it_is_cancelled() {
+        let runtime = EnvironmentRuntime::default();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let record = json!({
+            "environmentId": id, "revision": 1, "label": "l", "target": "user@host",
+            "trust": {"state": "unknown"}, "runtime": {"hash": "a".repeat(64)},
+            "legacyConnectionIds": [], "desired": "enabled",
+            "createdAt": 1, "updatedAt": 1,
+        });
+        let project = || {
+            runtime
+                .project(&record)
+                .unwrap_or_else(|_| unreachable!("valid"))
+        };
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(project()["state"], "disconnected");
+        let refusal = EnvironmentConnectError::Explained("Port 22 refused.".to_owned());
+        runtime.observe_refusal(id, &refusal, &cancelled);
+        assert_eq!(project()["state"], "error");
+        assert_eq!(project()["lastError"]["message"], "Port 22 refused.");
+        runtime.observe_refusal(id, &EnvironmentConnectError::HostKeyMismatch, &cancelled);
+        assert_eq!(project()["state"], "hostkey-mismatch");
+        cancelled.store(true, Ordering::Release);
+        runtime.observe_refusal(id, &EnvironmentConnectError::Failed, &cancelled);
+        assert_eq!(project()["state"], "disconnected");
+        assert!(project().get("lastError").is_none());
+    }
 
     #[test]
     fn reconnect_only_retries_transient_failures() {

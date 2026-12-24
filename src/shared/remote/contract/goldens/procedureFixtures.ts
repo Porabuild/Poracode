@@ -256,6 +256,12 @@ export const REMOTE_PROCEDURE_RESULT_FIXTURES = {
   forgeGetPrCommitDiff: { diff: "" },
   forgeSetPrReaction: undefined,
   forgeSubmitPrReviewDraft: undefined,
+  forgeEnqueuePr: undefined,
+  forgeDequeuePr: undefined,
+  forgeGetPrStack: { stack: null },
+  forgeLinkPrStack: { stack: null },
+  forgeRestackPr: { updatedCount: 0, stack: null },
+  forgeMergePrStack: { status: "merged", completedNumbers: [12] },
   forgeGetPrDetails: {
     details: {
       number: 12,

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use poracode_supervisor::acp_client::McpServer;
 use serde_json::Value;
@@ -10,13 +10,14 @@ pub(super) fn prepare(
     servers: &mut [UserMcpServer],
     builtins: &[McpServer],
     files: &mut Vec<PrivateMcpFile>,
+    own: Option<&BTreeSet<String>>,
 ) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
     let relay = if servers.is_empty() {
         None
     } else {
         Some(super::mcp::launch_relay_path()?)
     };
-    prepare_with_relay(servers, builtins, relay.as_deref(), files)
+    prepare_with_relay(servers, builtins, relay.as_deref(), files, own)
 }
 
 fn prepare_with_relay(
@@ -24,6 +25,7 @@ fn prepare_with_relay(
     builtins: &[McpServer],
     relay: Option<&str>,
     files: &mut Vec<PrivateMcpFile>,
+    own: Option<&BTreeSet<String>>,
 ) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
     for server in servers.iter_mut() {
         let relay = relay.ok_or_else(|| "MCP relay is unavailable.".to_owned())?;
@@ -50,8 +52,32 @@ fn prepare_with_relay(
     let (builtin, builtin_env) =
         super::providers::codex_builtin_mcp_config(builtins, relay, files)?;
     env.extend(builtin_env);
+    Ok((overrides([users, builtin], servers, own)?, env))
+}
+
+/// Servers that are already stdio servers the CLI can start, as its `-c`
+/// overrides.
+pub(super) fn prepare_relayed(
+    servers: &[UserMcpServer],
+    own: Option<&BTreeSet<String>>,
+) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
+    let (users, env) = super::providers::codex_user_mcp_config(servers)?;
+    Ok((overrides([users], servers, own)?, env))
+}
+
+fn overrides<const N: usize>(
+    configs: [Option<Value>; N],
+    servers: &[UserMcpServer],
+    own: Option<&BTreeSet<String>>,
+) -> Result<Vec<String>, String> {
     let mut args = Vec::new();
-    for config in [users, builtin].into_iter().flatten() {
+    for mut config in configs {
+        if let Some(own) = own {
+            super::providers::use_codex_names(&mut config, servers, own);
+        }
+        let Some(config) = config else {
+            continue;
+        };
         let entries = config
             .as_object()
             .ok_or_else(|| "Invalid MCP configuration.".to_owned())?;
@@ -67,7 +93,9 @@ fn prepare_with_relay(
                     | "url"
                     | "bearer_token_env_var"
                     | "tool_timeout_sec"
-                    | "startup_timeout_sec" => value.to_string(),
+                    | "startup_timeout_sec"
+                    | "default_tools_approval_mode"
+                    | "enabled" => value.to_string(),
                     "env" if value.as_object().is_some_and(|map| map.is_empty()) => continue,
                     "env_http_headers" => {
                         let headers = value
@@ -94,7 +122,7 @@ fn prepare_with_relay(
             }
         }
     }
-    Ok((args, env))
+    Ok(args)
 }
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
@@ -112,6 +140,33 @@ mod tests {
             approval_mode: None,
             transport,
         }
+    }
+
+    #[test]
+    fn only_delegation_tools_run_without_asking() {
+        let builtin = |name: &str| McpServer::Http {
+            name: name.to_owned(),
+            url: "http://127.0.0.1:1234/mcp".to_owned(),
+            headers: vec![poracode_supervisor::acp_client::HttpHeader {
+                name: "Authorization".to_owned(),
+                value: "Bearer token".to_owned(),
+            }],
+        };
+        let (args, _) = prepare_with_relay(
+            &mut [],
+            &[builtin("crossagents"), builtin("poracode")],
+            None,
+            &mut Vec::new(),
+            None,
+        )
+        .expect("prepare");
+        let approved: Vec<_> = args
+            .iter()
+            .filter(|arg| arg.contains("default_tools_approval_mode"))
+            .collect();
+        assert_eq!(approved.len(), 1, "{approved:?}");
+        assert!(approved[0].starts_with("mcp_servers.poracode_crossagents_"));
+        assert!(approved[0].ends_with(".default_tools_approval_mode=\"approve\""));
     }
 
     #[test]
@@ -139,6 +194,7 @@ mod tests {
             }],
             Some("/trusted/relay"),
             &mut files,
+            None,
         )
         .expect("prepare");
         assert!(args.iter().all(|arg| {
@@ -201,7 +257,7 @@ mod tests {
         .collect();
         let mut files = Vec::new();
         let (args, env) =
-            prepare_with_relay(&mut [], &builtins, Some("/trusted/relay"), &mut files)
+            prepare_with_relay(&mut [], &builtins, Some("/trusted/relay"), &mut files, None)
                 .expect("prepare");
         assert_eq!(files.len(), 1);
         assert!(args.iter().all(|arg| {
@@ -259,7 +315,8 @@ mod tests {
                 &mut [],
                 &[builtins[0].clone(), builtins[0].clone()],
                 Some("/trusted/relay"),
-                &mut files
+                &mut files,
+                None
             )
             .is_err()
         );
@@ -272,8 +329,14 @@ mod tests {
                 *url = endpoint.to_owned();
             }
             assert!(
-                prepare_with_relay(&mut [], &[invalid], Some("/trusted/relay"), &mut files)
-                    .is_err()
+                prepare_with_relay(
+                    &mut [],
+                    &[invalid],
+                    Some("/trusted/relay"),
+                    &mut files,
+                    None
+                )
+                .is_err()
             );
         }
     }
@@ -287,7 +350,7 @@ mod tests {
             env: BTreeMap::new(),
             cwd: None,
         })];
-        let error = prepare_with_relay(&mut servers, &[], Some("/trusted/relay"), &mut files)
+        let error = prepare_with_relay(&mut servers, &[], Some("/trusted/relay"), &mut files, None)
             .expect_err("oversize");
         assert!(error.contains("1 MiB"));
         assert!(files.is_empty());
@@ -319,8 +382,9 @@ mod tests {
         });
         let mut servers = [stdio, restricted, sse, query];
         let mut files = Vec::new();
-        let (args, env) = prepare_with_relay(&mut servers, &[], Some("/trusted/relay"), &mut files)
-            .expect("prepare");
+        let (args, env) =
+            prepare_with_relay(&mut servers, &[], Some("/trusted/relay"), &mut files, None)
+                .expect("prepare");
         assert_eq!(files.len(), 4);
         assert!(env.is_empty());
         assert!(args.iter().all(|arg| {
@@ -362,7 +426,8 @@ mod tests {
                 })],
                 &[],
                 None,
-                &mut Vec::new()
+                &mut Vec::new(),
+                None
             )
             .is_err()
         );

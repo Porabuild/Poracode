@@ -47,9 +47,63 @@ fn manager_for(base_dir: &Path) -> Arc<Mutex<TransferState>> {
     let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
     Arc::clone(guard.entry(key).or_insert_with(|| {
         let root_parent = base_dir.join("cache").join("thread-transfers");
+        remove_orphaned_staging(&root_parent);
         let root = root_parent.join(format!("{}-{}", std::process::id(), Uuid::new_v4()));
         Arc::new(Mutex::new(TransferState::new(root)))
     }))
+}
+
+/// Each process stages under its own `<pid>-<id>` folder, so those of exited
+/// processes hold packages nothing can finish or expire.
+fn remove_orphaned_staging(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let owner = name
+            .to_str()
+            .and_then(|name| name.split('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok())
+            .filter(|pid| *pid > 0);
+        if owner.is_some_and(process_alive) {
+            continue;
+        }
+        let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => fs::remove_dir_all(entry.path()),
+            _ => fs::remove_file(entry.path()),
+        };
+        if let Err(error) = removed {
+            eprintln!("poracode-hostd: could not remove a stale transfer: {error}");
+        }
+    }
+}
+
+/// A process this one may not inspect still counts as running.
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 only probes existence and permission.
+    let reachable = unsafe { libc::kill(pid, 0) } == 0;
+    reachable || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: a successful handle is closed right here and never shared.
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(handle) => {
+            // SAFETY: `handle` was just opened and is closed exactly once.
+            let _ = unsafe { CloseHandle(handle) };
+            true
+        }
+        Err(error) => error.code() == E_ACCESSDENIED,
+    }
 }
 
 #[derive(Clone)]
@@ -1641,8 +1695,13 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
                 let data = pkg
                     .read_part(part_name, MAX_ATTACHMENT_BYTES)
                     .map_err(|e| V3Response::error(400, "thread_transfer_invalid_package", &e))?;
-                let saved = save_transferred_attachment(base_dir, thread_id, file_name, &data)
-                    .map_err(|e| V3Response::error(500, "transfer_failed", &e))?;
+                let saved = crate::managed_upload::save_attachment(
+                    &base_dir.join("attachments"),
+                    thread_id,
+                    file_name,
+                    &data,
+                )
+                .map_err(|e| V3Response::error(500, "transfer_failed", &e.to_string()))?;
                 moved_paths.insert(source_path.to_owned(), saved.to_string_lossy().into_owned());
                 saved_attachments.push(saved);
             }
@@ -1666,8 +1725,9 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
                     json!(bundle_path.to_string_lossy()),
                 );
             }
-            let git_res =
-                ctx.call_supervisor("threadTransferImportGit", Value::Object(import_payload))?;
+            let mut import_payload = Value::Object(import_payload);
+            crate::http_v3::workspace::place_new_worktree(ctx, &mut import_payload);
+            let git_res = ctx.call_supervisor("threadTransferImportGit", import_payload)?;
             imported_git = Some(git_res);
         }
 
@@ -1865,6 +1925,8 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
                 "kind": "remote-threads-changed",
                 "threadIds": [thread_id],
             }));
+            drop(mgr);
+            prepare_moved_worktree(ctx, project_id, &result);
             V3Response::json(200, result)
         }
         Err(err_resp) => {
@@ -1889,6 +1951,20 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
             }
             err_resp
         }
+    }
+}
+
+/// The move is committed, so a failed preparation is only reported.
+fn prepare_moved_worktree(ctx: &V3DispatchContext<'_>, project_id: &str, result: &Value) {
+    let Some(path) = result["worktreePath"].as_str() else {
+        return;
+    };
+    let body = json!({ "projectId": project_id, "worktreePath": path });
+    if let Err(response) = crate::http_v3::threads::prepare_worktree(ctx, &body) {
+        eprintln!(
+            "poracode-hostd: could not prepare a moved worktree: {}",
+            String::from_utf8_lossy(&response.body)
+        );
     }
 }
 
@@ -2025,52 +2101,6 @@ fn collect_owned_attachments(
     Ok(out)
 }
 
-fn save_transferred_attachment(
-    base_dir: &Path,
-    thread_id: &str,
-    file_name: &str,
-    data: &[u8],
-) -> Result<PathBuf, String> {
-    let safe_thread: String = thread_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let safe_name: String = Path::new(file_name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("attachment")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(120)
-        .collect();
-    let dir = base_dir.join("attachments").join(safe_thread);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let dest = dir.join(format!("{}-{safe_name}", Uuid::new_v4()));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&dest)
-        .map_err(|e| e.to_string())?;
-    if let Err(error) = f.write_all(data).and_then(|_| f.flush()) {
-        drop(f);
-        let _ = fs::remove_file(&dest);
-        return Err(error.to_string());
-    }
-    Ok(dest)
-}
-
 fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2100,552 +2130,4 @@ fn iso_now() -> String {
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
-mod tests {
-    use super::*;
-    use crate::auth::{AuthStore, PAIRING_TTL_MS, PairingOptions};
-    use crate::db::EmbeddedDb;
-    use crate::events::EventBus;
-    use crate::http_v3::dispatch_v3_api;
-    use flate2::Compression;
-    use flate2::write::GzEncoder;
-
-    #[test]
-    fn operation_leases_bound_each_direction_and_serialize_commits() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let base = temp.path();
-        let mut exports = Vec::new();
-        for index in 0..MAX_ACTIVE_PER_DIRECTION {
-            exports.push(
-                acquire_operation(
-                    base,
-                    Direction::Export,
-                    &format!("export-{index}"),
-                    true,
-                    None,
-                )
-                .expect("export lease"),
-            );
-        }
-        assert!(
-            matches!(acquire_operation(base, Direction::Export, "extra", true, None), Err(response) if response.status == 429)
-        );
-        let commit = acquire_operation(base, Direction::Import, "import-1", true, Some("thread-1"))
-            .expect("commit lease");
-        assert!(
-            matches!(acquire_operation(base, Direction::Import, "import-1", false, None), Err(response) if response.status == 409)
-        );
-        assert!(
-            matches!(acquire_operation(base, Direction::Import, "import-2", false, Some("thread-1")), Err(response) if response.status == 409)
-        );
-        let other = acquire_operation(base, Direction::Import, "import-2", true, Some("thread-2"))
-            .expect("other lease");
-        drop(commit);
-        assert!(
-            acquire_operation(base, Direction::Import, "import-1", false, Some("thread-1")).is_ok()
-        );
-        drop(other);
-        drop(exports);
-        assert!(acquire_operation(base, Direction::Export, "extra", true, None).is_ok());
-    }
-
-    fn make_gzip_items(items_json: &str) -> Vec<u8> {
-        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
-        enc.write_all(items_json.as_bytes()).expect("gz");
-        enc.finish().expect("finish")
-    }
-
-    fn make_header(thread_id: &str, attachments: Value, git: Value) -> Map<String, Value> {
-        let mut m = Map::new();
-        m.insert("createdAt".to_owned(), json!("2026-01-01T00:00:00.000Z"));
-        m.insert(
-            "source".to_owned(),
-            json!({ "hostId": "src-host", "hostLabel": "Source" }),
-        );
-        m.insert(
-            "thread".to_owned(),
-            json!({
-                "id": thread_id,
-                "title": "Transfer Thread",
-                "agentKind": "claude",
-                "config": {},
-                "presentationMode": "gui",
-                "createdAt": "2026-01-01T00:00:00.000Z",
-                "starred": false,
-            }),
-        );
-        m.insert(
-            "transcript".to_owned(),
-            json!({
-                "throughItemId": "item-1",
-                "turns": [],
-            }),
-        );
-        m.insert("git".to_owned(), git);
-        m.insert("attachments".to_owned(), attachments);
-        m
-    }
-
-    fn auth_headers(auth: &AuthStore) -> Vec<(String, String)> {
-        let (pairing, _, _) = auth
-            .mint_pairing_with_options(
-                PairingOptions {
-                    scopes: vec!["session:operate".to_owned()],
-                    label: None,
-                    ttl_ms: PAIRING_TTL_MS,
-                    ephemeral: false,
-                    session_ttl_ms: None,
-                },
-                false,
-            )
-            .expect("mint");
-        let tok = auth
-            .exchange_pairing(&pairing, None, None)
-            .expect("exchange")["accessToken"]
-            .as_str()
-            .expect("token")
-            .to_owned();
-        vec![
-            ("authorization".to_owned(), format!("Bearer {tok}")),
-            (
-                crate::http_v3::REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-                crate::REMOTE_PROTOCOL_VERSION.to_string(),
-            ),
-        ]
-    }
-
-    #[test]
-    fn pctxfr01_roundtrip_and_tamper_rejection() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let pkg_path = dir.path().join("test.pkg");
-        let gz = make_gzip_items(
-            r#"[{"id":"item-1","type":"user_message","state":"completed","payload":{"content":[{"kind":"text","text":"hello"}]},"streams":{}}]"#,
-        );
-        let hdr = make_header("t-src", json!([]), Value::Null);
-        let written = write_thread_transfer_package(
-            &pkg_path,
-            hdr,
-            &[PackagePartInput {
-                name: "items",
-                source: PackagePartSource::Bytes(&gz),
-            }],
-        )
-        .expect("write pkg");
-
-        let opened = open_thread_transfer_package(&pkg_path).expect("open pkg");
-        let read_gz = opened.read_part("items", 1024 * 1024).expect("read part");
-        assert_eq!(read_gz, gz);
-        assert_eq!(sha256_file(&pkg_path).expect("sha"), written.sha256);
-
-        // Corrupt the last byte in the part payload -> read_part must fail SHA check.
-        let mut bytes = fs::read(&pkg_path).expect("read raw");
-        let last = bytes.len() - 1;
-        bytes[last] ^= 0xff;
-        fs::write(&pkg_path, &bytes).expect("write tampered");
-        let tampered = open_thread_transfer_package(&pkg_path).expect("header still valid");
-        let err = tampered
-            .read_part("items", 1024 * 1024)
-            .expect_err("corrupt part must fail");
-        assert!(err.contains("corrupt"), "err: {err}");
-    }
-
-    #[test]
-    fn export_refuses_missing_owned_attachments_and_ignores_external_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("attachments");
-        fs::create_dir(&root).unwrap();
-        let missing = root.join("missing").to_string_lossy().into_owned();
-        assert!(collect_owned_attachments(&[missing], &root).is_err());
-        assert!(
-            collect_owned_attachments(&["unrelated".to_owned()], &root)
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn chunked_upload_whole_package_sha_commit_idempotent_replay_and_rollback() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
-        let auth = AuthStore::open(&dir.path().join("auth.json"));
-        let events = Arc::new(EventBus::new());
-        let headers = auth_headers(&auth);
-
-        let proj_dir = dir.path().join("proj-a");
-        fs::create_dir_all(&proj_dir).expect("mkdir proj");
-        db.upsert_project(
-            &json!({
-                "id": "proj-1",
-                "name": "Proj A",
-                "location": { "kind": "posix", "path": proj_dir.to_string_lossy() },
-                "createdAt": "2026-01-01T00:00:00.000Z"
-            }),
-            0,
-            &events,
-        )
-        .expect("upsert project");
-
-        let ctx = V3DispatchContext {
-            owner_generation: "gen-1",
-            desktop_id: "desk-1",
-            host_label: "TargetHost",
-            host_mode: "desktop",
-            app_version: "1.0.0",
-            http_base_url: "http://127.0.0.1:8080",
-            ws_base_url: "ws://127.0.0.1:8080/ws",
-            direct_loopback_peer: true,
-            db: Some(&db),
-            auth: Some(&auth),
-            events: &events,
-            native_supervisor: None,
-            supervisor_bridge: None,
-            supervisor_sessions: None,
-            provider_dispatcher: None,
-            settings: None,
-            base_dir: Some(dir.path()),
-            durable: None,
-            uploads: None,
-            local_images: None,
-            image_store: None,
-            child_media: None,
-            uptime_ms: 0,
-            requests_total: 0,
-            ws_active: 0,
-            helpers: None,
-            service_support: None,
-            native_requests: None,
-            host_capabilities: None,
-            forwards: None,
-            environments: None,
-            computer_use: None,
-        };
-
-        let items_gz = make_gzip_items(
-            r#"[{"id":"item-1","type":"user_message","state":"completed","payload":{"content":[{"kind":"text","text":"moved msg"},{"kind":"file","path":"/old/att.txt","name":"att.txt"}]},"streams":{}}]"#,
-        );
-        let pkg_file = dir.path().join("built.pkg");
-        let att_data = b"attachment-payload";
-        let written = write_thread_transfer_package(
-            &pkg_file,
-            make_header(
-                "src-thread-1",
-                json!([{
-                    "part": "attachment-0",
-                    "fileName": "att.txt",
-                    "sourcePath": "/old/att.txt"
-                }]),
-                Value::Null,
-            ),
-            &[
-                PackagePartInput {
-                    name: "items",
-                    source: PackagePartSource::Bytes(&items_gz),
-                },
-                PackagePartInput {
-                    name: "attachment-0",
-                    source: PackagePartSource::Bytes(att_data),
-                },
-            ],
-        )
-        .expect("build pkg");
-        let full_bytes = fs::read(&pkg_file).expect("read pkg");
-        assert!(full_bytes.len() > 20);
-        let mid = full_bytes.len() / 2;
-
-        // Multi-chunk upload passing WHOLE-PACKAGE sha256 on each chunk (per contract).
-        let transfer_id = "transfer-alpha-01";
-        let path_c1 = format!("/api/thread-transfers/{transfer_id}/package");
-        let oversized = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: &path_c1,
-                query: &[
-                    ("offset".into(), "0".into()),
-                    ("total".into(), "1".into()),
-                    ("sha256".into(), written.sha256.clone()),
-                ],
-                headers: &headers,
-                body: &full_bytes[..mid],
-            },
-            &ctx,
-        )
-        .expect("oversized first chunk");
-        assert_eq!(oversized.status, 409);
-        assert!(
-            manager_for(dir.path())
-                .lock()
-                .expect("lock")
-                .imports
-                .is_empty()
-        );
-        let r1 = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: &path_c1,
-                query: &[
-                    ("offset".to_owned(), "0".to_owned()),
-                    ("total".to_owned(), written.byte_length.to_string()),
-                    ("sha256".to_owned(), written.sha256.clone()),
-                ],
-                headers: &headers,
-                body: &full_bytes[..mid],
-            },
-            &ctx,
-        )
-        .expect("chunk 1");
-        assert_eq!(r1.status, 200);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&r1.body).expect("json")["received"],
-            mid as u64
-        );
-
-        let r2 = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: &format!("/api/thread-transfers/{transfer_id}/package"),
-                query: &[
-                    ("offset".to_owned(), mid.to_string()),
-                    ("total".to_owned(), written.byte_length.to_string()),
-                    ("sha256".to_owned(), written.sha256.clone()),
-                ],
-                headers: &headers,
-                body: &full_bytes[mid..],
-            },
-            &ctx,
-        )
-        .expect("chunk 2");
-        assert_eq!(r2.status, 200);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&r2.body).expect("json")["received"],
-            written.byte_length
-        );
-
-        let commit_body = serde_json::to_vec(&json!({
-            "kind": "commit",
-            "transferId": transfer_id,
-            "threadId": "dest-thread-1",
-            "projectId": "proj-1",
-            "byteLength": written.byte_length,
-            "sha256": written.sha256,
-        }))
-        .expect("commit body");
-        let committed = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/thread-transfers/command",
-                query: &[],
-                headers: &headers,
-                body: &commit_body,
-            },
-            &ctx,
-        )
-        .expect("commit");
-        assert_eq!(
-            committed.status,
-            200,
-            "commit body: {}",
-            String::from_utf8_lossy(&committed.body)
-        );
-        let commit_json: Value = serde_json::from_slice(&committed.body).expect("json");
-        assert_eq!(commit_json["kind"], "commit");
-        assert_eq!(commit_json["replayed"], false);
-        assert_eq!(commit_json["thread"]["id"], "dest-thread-1");
-        assert!(db.thread_exists("dest-thread-1"));
-
-        // Replay of same commit returns replayed: true cleanly.
-        let replayed = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/thread-transfers/command",
-                query: &[],
-                headers: &headers,
-                body: &commit_body,
-            },
-            &ctx,
-        )
-        .expect("replay");
-        assert_eq!(replayed.status, 200);
-        let replay_json: Value = serde_json::from_slice(&replayed.body).expect("json");
-        assert_eq!(replay_json["replayed"], true);
-
-        let mut mismatched: Value = serde_json::from_slice(&commit_body).expect("commit json");
-        mismatched["sha256"] = json!("a".repeat(64));
-        let mismatched = serde_json::to_vec(&mismatched).expect("mismatched commit");
-        let rejected = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/thread-transfers/command",
-                query: &[],
-                headers: &headers,
-                body: &mismatched,
-            },
-            &ctx,
-        )
-        .expect("mismatched replay");
-        assert_eq!(rejected.status, 409);
-
-        // Corrupt package sha on a second transfer aborts cleanly with 400 and abort cleans up.
-        let bad_id = "transfer-badsha-02";
-        let _ = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: &format!("/api/thread-transfers/{bad_id}/package"),
-                query: &[
-                    ("offset".to_owned(), "0".to_owned()),
-                    ("total".to_owned(), full_bytes.len().to_string()),
-                    ("sha256".to_owned(), "a".repeat(64)),
-                ],
-                headers: &headers,
-                body: &full_bytes,
-            },
-            &ctx,
-        )
-        .expect("upload bad");
-        let bad_commit = serde_json::to_vec(&json!({
-            "kind": "commit",
-            "transferId": bad_id,
-            "threadId": "dest-thread-2",
-            "projectId": "proj-1",
-            "byteLength": full_bytes.len(),
-            "sha256": "a".repeat(64),
-        }))
-        .expect("bad commit");
-        let bad_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/thread-transfers/command",
-                query: &[],
-                headers: &headers,
-                body: &bad_commit,
-            },
-            &ctx,
-        )
-        .expect("bad commit resp");
-        assert_eq!(bad_resp.status, 400);
-        assert!(!db.thread_exists("dest-thread-2"));
-
-        let abort_body = serde_json::to_vec(&json!({
-            "kind": "abort",
-            "transferId": bad_id,
-        }))
-        .expect("abort");
-        let abort_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/thread-transfers/command",
-                query: &[],
-                headers: &headers,
-                body: &abort_body,
-            },
-            &ctx,
-        )
-        .expect("abort");
-        assert_eq!(abort_resp.status, 200);
-
-        // Now describe, plan, export, chunked read, and release dest-thread-1.
-        let desc_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/thread-transfers/command",
-                query: &[],
-                headers: &headers,
-                body: &serde_json::to_vec(
-                    &json!({ "kind": "describe", "threadId": "dest-thread-1" }),
-                )
-                .unwrap(),
-            },
-            &ctx,
-        )
-        .expect("describe");
-        assert_eq!(desc_resp.status, 200);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&desc_resp.body).unwrap()["source"]["threadId"],
-            "dest-thread-1"
-        );
-
-        let export_id = "transfer-export-03";
-        let unavailable = cmd_export(
-            &ctx,
-            &json!({"transferId": export_id, "threadId": "dest-thread-1"}),
-        );
-        assert_eq!(unavailable.status, 503);
-        let supervisor = crate::native_supervisor::NativeSupervisor::new_direct(
-            dir.path().join("home"),
-            Arc::clone(&db),
-            Arc::clone(&events),
-            Arc::new(
-                crate::scrollback::TerminalScrollbackPersistence::with_defaults(Arc::clone(&db)),
-            ),
-            Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
-        );
-        let ctx = V3DispatchContext {
-            native_supervisor: Some(&supervisor),
-            ..ctx
-        };
-        let export_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/thread-transfers/command",
-                query: &[],
-                headers: &headers,
-                body: &serde_json::to_vec(&json!({
-                    "kind": "export",
-                    "transferId": export_id,
-                    "threadId": "dest-thread-1",
-                    "haves": [],
-                }))
-                .unwrap(),
-            },
-            &ctx,
-        )
-        .expect("export");
-        assert_eq!(
-            export_resp.status,
-            200,
-            "export body: {}",
-            String::from_utf8_lossy(&export_resp.body)
-        );
-        let export_json: Value = serde_json::from_slice(&export_resp.body).unwrap();
-        let exported_len = export_json["byteLength"].as_u64().unwrap();
-        assert!(exported_len > 12);
-
-        let read_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/thread-transfers/command",
-                query: &[],
-                headers: &headers,
-                body: &serde_json::to_vec(&json!({
-                    "kind": "read",
-                    "transferId": export_id,
-                    "offset": 0,
-                    "length": 8,
-                }))
-                .unwrap(),
-            },
-            &ctx,
-        )
-        .expect("read");
-        assert_eq!(read_resp.status, 200);
-        let read_json: Value = serde_json::from_slice(&read_resp.body).unwrap();
-        assert_eq!(
-            STANDARD
-                .decode(read_json["data"].as_str().unwrap())
-                .unwrap(),
-            b"PCTXFR01"
-        );
-
-        let release_resp = dispatch_v3_api(
-            &V3Request {
-                method: "POST",
-                path: "/api/thread-transfers/command",
-                query: &[],
-                headers: &headers,
-                body: &serde_json::to_vec(&json!({ "kind": "release", "transferId": export_id }))
-                    .unwrap(),
-            },
-            &ctx,
-        )
-        .expect("release");
-        assert_eq!(release_resp.status, 200);
-    }
-}
+mod tests;

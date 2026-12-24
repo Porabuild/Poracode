@@ -12,6 +12,7 @@
 //! [`BACKEND_HOST_PROTOCOL_VERSION`] (currently 19, tracking
 //! `CLIENT_HOST_HOP_VERSION` in `src/shared/clientHostHop.ts`).
 
+use crate::socket::PrivateClone as _;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hint::black_box;
@@ -1540,7 +1541,7 @@ impl DesktopIpcChannel {
     pub fn from_tcp_stream(stream: TcpStream) -> io::Result<Self> {
         let _ = stream.set_nodelay(true);
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-        let writer = stream.try_clone()?;
+        let writer = stream.try_clone_private()?;
         let tcp_read_control = ReadControl::new(stream)?;
         let closer_stream = Arc::clone(&tcp_read_control);
         Ok(Self {
@@ -2062,7 +2063,7 @@ impl DesktopIpcClient {
     ) -> Result<Self, DesktopIpcError> {
         let stream = TcpStream::connect(addr)?;
         let _ = stream.set_nodelay(true);
-        let writer = stream.try_clone()?;
+        let writer = stream.try_clone_private()?;
         let reader_stream = ReadControl::new(stream)?;
         let closer_stream = Arc::clone(&reader_stream);
         let reader = TcpReader(Arc::clone(&reader_stream));

@@ -63,6 +63,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   const hostWriterSource = commit("native/hostdb-writer/src/main.rs");
   const hostdSource = commit("native/hostd/src/main.rs");
   const hostWriterPrepare = commit("scripts/prepare-hostdb-writer.mjs");
+  const selection = commit("scripts/ci-change-scope.mjs");
   git(root, "init", "--quiet", checkout);
   git(checkout, "remote", "add", "origin", origin);
   const output = join(root, "outputs");
@@ -73,7 +74,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     after = renderer,
     qualification = "",
     workflow = "",
-    queue = false,
+    draft = false,
   ) => {
     writeFileSync(output, "");
     execFileSync(process.execPath, [workflow ? join(root, "classifier.mjs") : classifier], {
@@ -87,8 +88,9 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
         GITHUB_STEP_SUMMARY: join(root, "summary"),
         GITHUB_SHA: after,
         GITHUB_TOKEN: workflow ? "fixture" : "",
-        GITHUB_REPOSITORY: queue ? "owner/repo" : "",
+        GITHUB_REPOSITORY: "owner/repo",
         CI_WORKFLOW: workflow,
+        CI_PR_DRAFT: draft ? "true" : "false",
         CI_BASE_SHA: before,
         CI_HEAD_SHA: after,
         CI_QUALIFICATION: qualification,
@@ -144,11 +146,12 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     native_android: "true",
   });
   assert.partialDeepStrictEqual(classify("pull_request", "refs/pull/42/merge"), {
-    web_build: "true",
-    test_projects: "all",
+    preflight: "true",
+    web_build: "false",
+    test_projects: "renderer",
     native_ios: "false",
     native_ios_ui: "false",
-    native_full: "true",
+    native_full: "false",
   });
   assert.partialDeepStrictEqual(classify("push", master), {
     core: "true",
@@ -164,20 +167,46 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     native_full: "true",
     native_ios_ui: "false",
   });
-  for (const [event, ref, full] of [
-    ["pull_request", "refs/pull/42/merge", "true"],
-    ["push", "refs/heads/poracode/v2", "false"],
-    ["push", master, "true"],
+  // PRs never wait for a macOS runner: iOS checks start on the master push.
+  for (const [event, ref, full, ios, compile] of [
+    ["pull_request", "refs/pull/42/merge", "false", "false", "false"],
+    ["push", "refs/heads/poracode/v2", "false", "true", "true"],
+    ["push", master, "true", "true", "false"],
   ]) {
     assert.partialDeepStrictEqual(classify(event, ref, renderer, head), {
-      native_ios: "true",
+      native_ios: ios,
       native_ios_app_tests: String(ref === master),
-      native_ios_compile: String(ref !== master),
+      native_ios_compile: compile,
       native_android: "false",
       native_full: full,
       native_ios_ui: "false",
     });
   }
+  // An edit to the check selection stays fast on the PR and runs everything on master.
+  assert.partialDeepStrictEqual(
+    classify("pull_request", "refs/pull/42/merge", hostWriterPrepare, selection),
+    {
+      preflight: "true",
+      core: "true",
+      host_services: "false",
+      native_ios: "false",
+      native_full: "false",
+      native_server_install: "false",
+    },
+  );
+  const selectionPush = classify("push", master, hostWriterPrepare, selection);
+  assert.partialDeepStrictEqual(selectionPush, {
+    host_services: "true",
+    native_android: "true",
+    native_ios_app_tests: "true",
+    native_shared: "true",
+    native_server_install: "true",
+  });
+  assert.deepEqual(JSON.parse(selectionPush.host_services_runners), [
+    "ubuntu-latest",
+    "windows-latest",
+    "macos-latest",
+  ]);
   const relayGlue = classify("pull_request", "refs/pull/42/merge", head, glue);
   assert.equal(relayGlue.mcp_relay, "true");
   assert.deepEqual(JSON.parse(relayGlue.mcp_relay_runners), ["ubuntu-latest"]);
@@ -195,38 +224,28 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     "windows-latest",
     "macos-latest",
   ]);
-  const hostWriterRust = classify(
-    "pull_request",
-    "refs/pull/42/merge",
-    execdPrepare,
-    hostWriterSource,
-  );
+  const hostWriterRust = classify("push", master, execdPrepare, hostWriterSource);
   assert.equal(hostWriterRust.host_services, "true");
   assert.deepEqual(JSON.parse(hostWriterRust.host_services_runners), [
     "ubuntu-latest",
     "windows-latest",
     "macos-latest",
   ]);
-  const hostdRust = classify("pull_request", "refs/pull/42/merge", hostWriterSource, hostdSource);
+  const hostdRust = classify("push", master, hostWriterSource, hostdSource);
   assert.equal(hostdRust.host_services, "true");
   assert.deepEqual(JSON.parse(hostdRust.host_services_runners), [
     "ubuntu-latest",
     "windows-latest",
     "macos-latest",
   ]);
-  const hostWriterPrepareOnly = classify(
-    "pull_request",
-    "refs/pull/42/merge",
-    hostdSource,
-    hostWriterPrepare,
-  );
+  const hostWriterPrepareOnly = classify("push", master, hostdSource, hostWriterPrepare);
   assert.equal(hostWriterPrepareOnly.host_services, "true");
   assert.deepEqual(JSON.parse(hostWriterPrepareOnly.host_services_runners), ["ubuntu-latest"]);
   for (const [before, after] of [
     [shim, workspace],
     [workspace, foundation],
   ]) {
-    const shared = classify("pull_request", "refs/pull/42/merge", before, after);
+    const shared = classify("push", master, before, after);
     assert.equal(shared.rust_helper, "true");
     assert.equal(shared.mcp_relay, "true");
     assert.equal(shared.git_helper, "true");
@@ -273,9 +292,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   writeFileSync(
     join(root, "ci-pr-evidence.mjs"),
     `
-    export function requiresMergeQueue(repository, token) {
-      return repository === "owner/repo" && token === "fixture";
-    }
+    export const lastGreenMaster = () => process.env.CI_BASE_SHA;
     export function previousPrRun(context) {
       return context.tree === "${tree}" && context.before === "${base}" &&
         context.after === "${hostWriterPrepare}" ? 42 : null;
@@ -285,33 +302,83 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   const qualified = (workflow, event = "push", before = base) =>
     classify(event, master, before, hostWriterPrepare, "", workflow);
   assert.partialDeepStrictEqual(
-    classify("pull_request", "refs/pull/42/merge", base, renderer, "", "ci", true),
-    { preflight: "true", web_build: "false", core: "true", test_projects: "renderer" },
+    classify("pull_request", "refs/pull/42/merge", base, renderer, "", "ci"),
+    {
+      preflight: "true",
+      web_build: "false",
+      browser_layout: "true",
+      core: "true",
+      test_projects: "renderer",
+    },
+  );
+  // Draft PRs skip all heavy CI lanes until marked ready for review, while still
+  // emitting a valid tree and preflight=true so draft runs can never qualify master.
+  assert.partialDeepStrictEqual(
+    classify("pull_request", "refs/pull/42/merge", base, hostdSource, "", "ci", true),
+    {
+      tree,
+      preflight: "true",
+      core: "false",
+      web_build: "false",
+      browser_layout: "false",
+      host_services: "false",
+      rust_helper: "false",
+    },
   );
   assert.partialDeepStrictEqual(
-    classify("pull_request", "refs/pull/42/merge", renderer, head, "", "native-ci", true),
-    { preflight: "true", core: "false", native_ios: "true", native_ios_compile: "true" },
+    classify("pull_request", "refs/pull/42/merge", base, hostdSource, "", "native-ci", true),
+    {
+      tree,
+      preflight: "true",
+      native_shared: "false",
+      native_android: "false",
+      native_ios: "false",
+      native_server_install: "false",
+    },
+  );
+  // Ready PRs run Rust matrices on Linux only and defer native_shared + non-UI
+  // browser_layout to the master push; integration runs restore full 3-OS.
+  const hostdPreflight = classify(
+    "pull_request",
+    "refs/pull/42/merge",
+    hostWriterSource,
+    hostdSource,
+    "",
+    "ci",
+  );
+  assert.equal(hostdPreflight.preflight, "true");
+  assert.equal(hostdPreflight.host_services, "true");
+  assert.equal(hostdPreflight.browser_layout, "false");
+  assert.deepEqual(JSON.parse(hostdPreflight.host_services_runners), ["ubuntu-latest"]);
+  const hostdQueue = classify("merge_group", queueRef, hostWriterSource, hostdSource, "", "ci");
+  assert.equal(hostdQueue.preflight, "false");
+  assert.equal(hostdQueue.browser_layout, "true");
+  assert.deepEqual(JSON.parse(hostdQueue.host_services_runners), [
+    "ubuntu-latest",
+    "windows-latest",
+    "macos-latest",
+  ]);
+  assert.partialDeepStrictEqual(
+    classify("pull_request", "refs/pull/42/merge", renderer, head, "", "native-ci"),
+    { preflight: "true", core: "false", native_ios: "false", native_ios_compile: "false" },
   );
   assert.partialDeepStrictEqual(
-    classify("pull_request", "refs/pull/42/merge", head, glue, "", "native-ci", true),
+    classify("pull_request", "refs/pull/42/merge", head, glue, "", "native-ci"),
     {
       preflight: "true",
       native_full: "false",
       native_server_install: "false",
-      native_shared: "true",
+      native_shared: "false",
     },
   );
+  assert.partialDeepStrictEqual(classify("merge_group", queueRef, head, glue, "", "native-ci"), {
+    preflight: "false",
+    native_full: "true",
+    native_server_install: "false",
+    native_shared: "true",
+  });
   assert.partialDeepStrictEqual(
-    classify("merge_group", queueRef, head, glue, "", "native-ci", true),
-    {
-      preflight: "false",
-      native_full: "true",
-      native_server_install: "false",
-      native_shared: "true",
-    },
-  );
-  assert.partialDeepStrictEqual(
-    classify("merge_group", queueRef, hostdSource, hostWriterPrepare, "", "native-ci", true),
+    classify("merge_group", queueRef, hostdSource, hostWriterPrepare, "", "native-ci"),
     {
       preflight: "false",
       native_full: "true",
@@ -339,9 +406,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   writeFileSync(
     join(root, "ci-pr-evidence.mjs"),
     `
-    export function requiresMergeQueue(repository, token) {
-      return repository === "owner/repo" && token === "fixture";
-    }
+    export const lastGreenMaster = () => process.env.CI_BASE_SHA;
     export function previousPrRun(context) {
       if (context.tree === "${tree}" && context.before === "${base}" && context.after === "${hostWriterPrepare}") return 42;
       if (context.tree === "${glueTree}" && context.before === "${head}" && context.after === "${glue}") return 43;
@@ -354,12 +419,29 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     native_shared: "false",
     native_server_install: "true",
   });
+  // A master run replaced while waiting never checked its own push, so the next run
+  // starts from the last green commit instead of the previous push.
+  const stub = readFileSync(join(root, "ci-pr-evidence.mjs"), "utf8");
+  const withLastGreen = (value) =>
+    writeFileSync(
+      join(root, "ci-pr-evidence.mjs"),
+      `export const lastGreenMaster = () => ${JSON.stringify(value)};
+       export const previousPrRun = () => null;`,
+    );
+  const batched = () => classify("push", master, head, glue, "", "native-ci");
+  withLastGreen(head);
+  assert.partialDeepStrictEqual(batched(), { native_ios: "false", native_shared: "true" });
+  withLastGreen(renderer);
+  assert.partialDeepStrictEqual(batched(), { native_ios: "true", native_shared: "true" });
+  withLastGreen(null);
+  assert.partialDeepStrictEqual(batched(), { native_ios: "true", native_android: "true" });
+  writeFileSync(join(root, "ci-pr-evidence.mjs"), stub);
   git(checkout, "checkout", "--detach", hostWriterPrepare);
   assert.equal(qualified("native-ci", "push", renderer).native_ios, "true");
   assert.partialDeepStrictEqual(qualified("native-ci", "pull_request"), {
     native_android: "false",
     native_android_runtime: "false",
-    native_ios: "true",
+    native_ios: "false",
     native_ios_app_tests: "false",
     native_ios_ui: "false",
   });
@@ -384,7 +466,7 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
       push.native_android_runtime,
       pushOnlyAndroidRuntime ? "true" : push.native_android,
     );
-    assert.deepEqual(classify("pull_request", "refs/pull/42/merge", before, after), {
+    assert.deepEqual(classify("merge_group", queueRef, before, after), {
       ...push,
       native_android_runtime: "false",
       native_ios_compile: push.native_ios,
@@ -395,9 +477,9 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   assert.partialDeepStrictEqual(relayGlue, {
     native_android: "false",
     native_ios: "false",
-    native_shared: "true",
+    native_shared: "false",
     native_server_install: "false",
-    native_full: "true",
+    native_full: "false",
   });
   for (const target of ["android", "ios", "mobile"]) {
     assert.partialDeepStrictEqual(classify("workflow_dispatch", master, base, renderer, target), {
@@ -452,6 +534,12 @@ void test("both classifiers receive PR, queue and push bounds, and mobile releas
   const native = loadWorkflow("native-ci");
   const core = loadWorkflow("ci");
   for (const workflow of [core, native]) {
+    assert.deepEqual(workflow.on.pull_request.types, [
+      "opened",
+      "synchronize",
+      "reopened",
+      "ready_for_review",
+    ]);
     assert.deepEqual(workflow.on.merge_group, {
       types: ["checks_requested"],
       branches: ["master"],
@@ -460,14 +548,25 @@ void test("both classifiers receive PR, queue and push bounds, and mobile releas
     const step = workflow.jobs.changes.steps.find((entry) => entry.id === "scope");
     assert.equal(step.run, "node scripts/ci-change-scope.mjs");
     assert.equal(
+      step.env.CI_PR_DRAFT,
+      "${{ github.event.pull_request.draft && 'true' || 'false' }}",
+    );
+    assert.equal(
       step.env.CI_BASE_SHA,
       "${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}",
     );
     assert.equal(step.env.CI_HEAD_SHA, "${{ github.sha }}");
-    assert.match(workflow.concurrency.group, /github\.run_id/u);
+    // Pushes to master share a group, so the newest waiting run replaces older ones.
+    assert.doesNotMatch(workflow.concurrency.group, /github\.run_id/u);
+    assert.match(workflow.concurrency.group, /github\.event_name/u);
+    assert.equal(
+      step.env.GITHUB_TOKEN,
+      "${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.token || '' }}",
+    );
   }
   for (const name of [
     "core",
+    "browser_layout",
     "website",
     "tui",
     "test_perf",

@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { toolPresentationCatalogSlotSchema } from "../../contracts/toolPresentation";
 import {
+  prMergeQueueEntrySchema,
   terminalSizeSchema,
   terminalSnapshotSchema,
   threadContextUsageSchema,
+  threadPullRequestLinkSchema,
 } from "../../contracts";
 import { gitStatePatchSchema } from "../../gitState";
 
@@ -879,8 +881,11 @@ export const remoteThreadGitSummarySchema = z.object({
       url: z.string(),
       isDraft: z.boolean(),
       checksStatus: z.string().optional(),
+      isInMergeQueue: z.boolean().optional(),
+      mergeQueue: prMergeQueueEntrySchema.optional(),
     })
     .nullable(),
+  pullRequests: z.array(threadPullRequestLinkSchema).optional(),
   /** Last failed background fetch of a remote; absent while fetches succeed. */
   remoteFetchProblem: z
     .object({

@@ -81,6 +81,8 @@ export function AgentEnvironmentRow(props: {
   runtimes?: AgentEnvironmentRuntimes | undefined;
   authMethods: ReadonlyArray<AgentOwnedAuthMethod | AgentTerminalAuthMethod>;
   canLogout: boolean;
+  /** Another runtime of this agent works without this login, so it is no warning. */
+  loginOptional?: boolean;
   authPending: boolean;
   isDisabled?: boolean;
   pendingMessage: string | undefined;
@@ -187,7 +189,8 @@ export function AgentEnvironmentRow(props: {
       : undefined;
   const previewCommandLine = previewCommand ? formatUpdateCommandLine(previewCommand) : undefined;
 
-  const description = isMissing
+  const loginRequired = isMissing && props.loginOptional !== true;
+  const description = loginRequired
     ? defaultMethod
       ? t`Complete ${defaultMethod.name} sign-in.`
       : t`${props.agentLabel} needs authentication.`
@@ -271,7 +274,12 @@ export function AgentEnvironmentRow(props: {
               </Tooltip.Content>
             </Tooltip>
           ) : null}
-          {isMissing && (
+          {isMissing && !loginRequired ? (
+            <span className="whitespace-nowrap text-[11px] font-normal text-muted/60">
+              <Trans>Not signed in</Trans>
+            </span>
+          ) : null}
+          {loginRequired && (
             <span className="text-warning flex items-center gap-1.5 whitespace-nowrap text-[11px] font-normal">
               <AlertTriangle className="size-3" />
               <Trans>Login required</Trans>

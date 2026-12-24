@@ -36,6 +36,7 @@ import { withCopyToastAction } from "@/renderer/components/ui/toastContent";
 import { resolveUtilitySelection } from "@/renderer/utils/utilitySelection";
 import { resolveFastValue } from "@/renderer/components/thread/threadDraftViewHelpers";
 import { usePrWriteActions } from "@/renderer/hooks/usePrWriteActions";
+import { linkThreadPullRequest, threadPrLinkFromPrData } from "@/renderer/actions/threadPrActions";
 import {
   runGitMergeToSource,
   runGitPullFromSource,
@@ -59,6 +60,7 @@ export interface UseGitReviewActionsArgs {
   effectivePrKey: string | undefined;
   sourceBranch: string | null;
   defaultPrTargetBranch: string | null;
+  threadId?: string | undefined;
 }
 
 const TOAST_DETAIL_MAX_LINES = 12;
@@ -111,6 +113,7 @@ export function useGitReviewActions(args: UseGitReviewActionsArgs) {
     effectivePrKey,
     sourceBranch,
     defaultPrTargetBranch,
+    threadId,
   } = args;
 
   // Apply an in-place tweak to the cached status. Used by post-action
@@ -783,6 +786,17 @@ export function useGitReviewActions(args: UseGitReviewActionsArgs) {
       if (effectivePrKey) {
         useGitStore.getState().setPrData(effectivePrKey, pr);
       }
+      if (threadId) {
+        const link = threadPrLinkFromPrData({
+          projectId: project.id,
+          pr,
+          source: "created",
+          headBranch: effectiveBranch,
+        });
+        if (link) {
+          void linkThreadPullRequest(threadId, link, { force: true }).catch(() => undefined);
+        }
+      }
       patch(storeKey, { prTitle: "", prBody: "", prGen: null });
       onRefresh();
     } catch (err) {
@@ -914,6 +928,8 @@ export function useGitReviewActions(args: UseGitReviewActionsArgs) {
     handleCommitAndCreatePr,
     handlePushAndCreatePr,
     handleMergePr: writeActions.handleMergePr,
+    handleEnqueuePr: writeActions.handleEnqueuePr,
+    handleDequeuePr: writeActions.handleDequeuePr,
     handleClosePr: writeActions.handleClosePr,
     handleMarkPrReady: writeActions.handleMarkPrReady,
     handleUpdatePrBranch: writeActions.handleUpdatePrBranch,

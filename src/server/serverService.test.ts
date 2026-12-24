@@ -46,6 +46,21 @@ import {
 } from "./serverUpgradeLock";
 import type { WindowsServiceRequest, WindowsServiceRun } from "./windowsServiceManager";
 
+// Keep real prefix locks, but give the simulated service a stable process
+// identity without starting PowerShell for each lifecycle operation.
+vi.mock(import("./serverUpgradeLock"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    acquireServerUpgradeLock: (input: Parameters<typeof acquireServerUpgradeLock>[0]) =>
+      actual.acquireServerUpgradeLock({
+        processIdentity: "fixture-only",
+        readIdentity: () => "fixture-only",
+        ...input,
+      }),
+  };
+});
+
 const roots: string[] = [];
 describe("service command help", () => {
   it("exposes only install/removal flags supported by the selected action", () => {

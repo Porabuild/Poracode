@@ -69,6 +69,29 @@ pub const MSP_SCHEMA_FINGERPRINT: &str =
 /// Per-process contributor-mode variable read by `muse serve`.
 pub const MUSE_CONTRIBUTOR_MODE_ENV: &str = "MUSE_CONTRIBUTOR_MODE";
 
+/// Ids of the commands this host sent. Muse repeats them on the messages they
+/// submit, which the chat already shows.
+pub type MuseSentCommands = Arc<Mutex<VecDeque<String>>>;
+
+/// Remembers one sent command.
+pub fn record_sent_command(sent: &MuseSentCommands, command_id: &str) {
+    let mut sent = sent
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if sent.len() == 256 {
+        sent.pop_front();
+    }
+    sent.push_back(command_id.to_owned());
+}
+
+/// Official models with a verified contributor (training-data) variant.
+pub const MUSE_CONTRIBUTOR_MODELS: [&str; 4] = [
+    "muse-spark-1.3",
+    "muse-spark-1.2",
+    "muse-wonder-1.0",
+    "muse-wonder-full-1.0",
+];
+
 /// Contributor posture a Muse host process was launched with.
 ///
 /// Muse fixes the posture per process, so a client never switches modes on a
@@ -82,6 +105,17 @@ pub enum MuseMode {
 }
 
 impl MuseMode {
+    /// The mode for a model under the user's training consent. A model without
+    /// a verified contributor variant stays Standard.
+    pub fn for_model(model: &str, opted_in: bool) -> Self {
+        let base = muse_standard_base_model_id(model);
+        if opted_in && MUSE_CONTRIBUTOR_MODELS.contains(&base.as_str()) {
+            Self::Contributor
+        } else {
+            Self::Standard
+        }
+    }
+
     /// Value the host reads from [`MUSE_CONTRIBUTOR_MODE_ENV`].
     pub const fn env_value(self) -> &'static str {
         match self {
@@ -288,6 +322,10 @@ pub struct MuseSession {
     pub raw: Value,
     /// Goal from the session or its resume snapshot.
     pub goal: Option<Value>,
+    /// Todo list from the resume snapshot or the session.
+    pub todo_list: Option<Value>,
+    /// Transcript items of the resume snapshot, oldest first.
+    pub history_items: Vec<Value>,
 }
 
 /// Phase of an MSP item lifecycle notification.
@@ -310,6 +348,8 @@ pub struct MuseItem {
     pub kind: String,
     /// Provider status word, verbatim.
     pub status: Option<String>,
+    /// Lifecycle phase of the notification that carried the item.
+    pub phase: MuseItemPhase,
     /// Visible text for message and reasoning items.
     pub text: Option<String>,
     /// Raw item object.
@@ -574,6 +614,7 @@ pub struct MuseClient<R, W> {
     reasoning_fields: HashMap<String, String>,
     selected_model: Option<String>,
     oob_waiters: crate::json_lines::OobResponseWaiters,
+    sent_commands: MuseSentCommands,
 }
 
 impl<R: Read, W: Write> MuseClient<R, W> {
@@ -593,12 +634,18 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             reasoning_fields: HashMap::new(),
             selected_model: None,
             oob_waiters: Arc::new(Mutex::new(HashMap::new())),
+            sent_commands: MuseSentCommands::default(),
         }
     }
 
     /// Borrow the out-of-band response waiter map for async `turn/steer` delivery.
     pub fn oob_waiters(&self) -> crate::json_lines::OobResponseWaiters {
         Arc::clone(&self.oob_waiters)
+    }
+
+    /// The ids of the commands sent, shared with writers beside the client.
+    pub fn sent_commands(&self) -> MuseSentCommands {
+        Arc::clone(&self.sent_commands)
     }
 
     /// The writer side, for tests and diagnostics.
@@ -675,15 +722,17 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         client_name: &str,
         client_version: &str,
     ) -> Result<MuseInitialize, MuseClientError> {
-        self.initialize_with_capabilities(client_name, client_version, &[])
+        self.initialize_with_capabilities(client_name, client_version, &[], false)
     }
 
-    /// Run the MSP handshake requesting `requested_capabilities`.
+    /// Run the MSP handshake requesting `requested_capabilities`. The
+    /// permission profile methods need `experimental_api`.
     pub fn initialize_with_capabilities(
         &mut self,
         client_name: &str,
         client_version: &str,
         requested_capabilities: &[&str],
+        experimental_api: bool,
     ) -> Result<MuseInitialize, MuseClientError> {
         if client_name.trim().is_empty() || client_version.trim().is_empty() {
             return Err(invalid("MSP client name and version must not be empty"));
@@ -692,7 +741,10 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             "clientInfo": { "name": client_name, "version": client_version }
         });
         if !requested_capabilities.is_empty() {
-            params["capabilities"] = json!({ "requestedCapabilities": requested_capabilities });
+            params["capabilities"]["requestedCapabilities"] = json!(requested_capabilities);
+        }
+        if experimental_api {
+            params["capabilities"]["experimentalApi"] = json!(true);
         }
         let result = self.request("initialize", params)?;
         let initialize = parse_initialize_result(&result)?;
@@ -704,6 +756,35 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         }
         self.notify("initialized", Value::Null)?;
         Ok(initialize)
+    }
+
+    /// The host's own read-only permission profile, when it has one.
+    pub fn read_only_profile(&mut self) -> Result<Option<String>, MuseClientError> {
+        let result = self.request("permissionProfile/list", json!({}))?;
+        Ok(result["profiles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|profile| profile["available"] != false)
+            .filter_map(|profile| profile["profileId"].as_str())
+            .find(|id| matches!(*id, ":read-only" | "read-only"))
+            .map(str::to_owned))
+    }
+
+    /// Change when the host asks before it runs a tool.
+    pub fn set_approval_mode(
+        &mut self,
+        session_id: &str,
+        mode: MuseApprovalMode,
+    ) -> Result<(), MuseClientError> {
+        ensure_session_id(session_id)?;
+        self.request(
+            "session/setApprovalMode",
+            json!({
+                "commandId": mint_command_id(), "sessionId": session_id, "mode": mode.as_str()
+            }),
+        )?;
+        Ok(())
     }
 
     /// Create a session and return its host identity.
@@ -774,7 +855,9 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         }
         let result = self.request("session/resume", params)?;
         let session = parse_session_result(&result)?;
-        self.selected_model = outbound_model.or_else(|| session.model_id.clone());
+        // A host may keep the recorded model over the requested one. Only what
+        // it reports counts, so `set_model` corrects it.
+        self.selected_model.clone_from(&session.model_id);
         Ok(session)
     }
 
@@ -786,14 +869,16 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         prompt: &str,
         on_event: &mut dyn FnMut(&MuseEvent),
     ) -> Result<MuseTurnCompletion, MuseClientError> {
-        self.send_prompt_with_effort(session_id, prompt, None, on_event)
+        self.send_prompt_with_effort(session_id, prompt, prompt, None, on_event)
     }
 
-    /// Send one prompt with a per-turn reasoning effort.
+    /// Send one prompt with a per-turn reasoning effort. Muse records
+    /// `display_text` as what the user wrote.
     pub fn send_prompt_with_effort(
         &mut self,
         session_id: &str,
         prompt: &str,
+        display_text: &str,
         reasoning_effort: Option<&str>,
         on_event: &mut dyn FnMut(&MuseEvent),
     ) -> Result<MuseTurnCompletion, MuseClientError> {
@@ -807,7 +892,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             "commandId": command_id,
             "sessionId": session_id,
             "input": [{ "type": "text", "text": prompt }],
-            "displayText": prompt
+            "displayText": display_text
         });
         if let Some(effort) = reasoning_effort {
             params["reasoningEffort"] = json!(effort);
@@ -823,14 +908,35 @@ impl<R: Read, W: Write> MuseClient<R, W> {
         let mut acknowledged = false;
         let mut started_emitted = false;
         let mut early_completion: Option<MuseTurnCompletion> = None;
+        // Requests that arrived while a command awaited its reply.
+        while let Some(event) = self.deferred_events.pop_front() {
+            on_event(&event);
+        }
+        // An accepted steer can be injected inline, or start a new native
+        // turn after the current model call. Both belong to this submission.
+        let mut steers = HashSet::new();
+        let mut echoed = HashSet::new();
         loop {
             let raw = self.read_next()?;
             match classify_frame(&raw)? {
                 MuseFrame::Response { id, result, error } => {
                     if !response_matches(id, request_id) {
                         self.record_goal_turn(id, result)?;
+                        if id
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("poracode-steer-"))
+                            && error.is_none()
+                            && let Some(reply) = result
+                            && reply["status"] == "accepted"
+                            && reply["turnId"].as_str() == expected_turn.as_deref()
+                            && let Some(command) =
+                                reply["commandId"].as_str().filter(|id| !id.is_empty())
+                            && !echoed.contains(command)
+                        {
+                            steers.insert(command.to_owned());
+                        }
                         let oob_outcome = match error {
-                            Some(err) => Err(parse_rpc_error("turn/steer", err).to_string()),
+                            Some(err) => Err(oob_error(id, "turn/steer", err)),
                             None => Ok(result.cloned().unwrap_or(Value::Null)),
                         };
                         if crate::json_lines::try_deliver_oob_response(
@@ -881,8 +987,26 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                     if !belongs_to_session(&params, session_id) {
                         continue;
                     }
+                    if matches!(method, "item/started" | "item/completed")
+                        && let Some(id) = params["item"]["commandId"].as_str()
+                    {
+                        echoed.insert(id.to_owned());
+                        steers.remove(id);
+                    }
                     if method == "turn/started" {
                         let turn_id = required_string(&params, "turnId")?;
+                        let command = params["commandId"].as_str();
+                        if acknowledged && expected_turn.is_none() {
+                            if !command.is_some_and(|id| steers.remove(id))
+                                && !steers.remove(&turn_id)
+                            {
+                                continue;
+                            }
+                        } else if !acknowledged && command.is_some_and(|id| id != command_id) {
+                            // A resumed or queued predecessor can still be active
+                            // before this turn/start receives its own acknowledgement.
+                            continue;
+                        }
                         let is_ours = expected_turn
                             .as_deref()
                             .is_none_or(|expected| expected == turn_id);
@@ -903,6 +1027,12 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                         let is_expected =
                             expected_turn.as_deref() == Some(completion.turn_id.as_str());
                         if acknowledged && is_expected {
+                            if completion.status == MuseTurnStatus::Completed && !steers.is_empty()
+                            {
+                                expected_turn = None;
+                                started_emitted = false;
+                                continue;
+                            }
                             on_event(&MuseEvent::TurnCompleted(Box::new(completion.clone())));
                             return Ok(completion);
                         }
@@ -995,7 +1125,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 MuseFrame::Response { id, result, error } => {
                     self.record_goal_turn(id, result)?;
                     let outcome = match error {
-                        Some(error) => Err(parse_rpc_error("goal", error).to_string()),
+                        Some(error) => Err(oob_error(id, "request", error)),
                         None => Ok(result.cloned().unwrap_or(Value::Null)),
                     };
                     if crate::json_lines::try_deliver_oob_response(&self.oob_waiters, id, outcome) {
@@ -1070,14 +1200,20 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 }
             }
             MuseFrame::ServerRequest { id, method, params } => {
-                self.answer_server_request(id, method, &params)?
+                self.answer_server_request(id, method, &params)?;
+                on_event(&MuseEvent::Request(MuseServerRequest {
+                    id: Some(id.clone()),
+                    method: method.to_owned(),
+                    params,
+                    raw: raw.clone(),
+                }));
             }
             MuseFrame::Response { id, result, error } => {
                 let goal = id
                     .as_str()
                     .is_some_and(|id| id.starts_with("poracode-goal-"));
                 let outcome = match error {
-                    Some(error) => Err(parse_rpc_error("goal", error).to_string()),
+                    Some(error) => Err(oob_error(id, "request", error)),
                     None => Ok(result.cloned().unwrap_or(Value::Null)),
                 };
                 let value = goal.then(|| outcome.as_ref().ok().cloned()).flatten();
@@ -1089,6 +1225,23 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             MuseFrame::Unknown => {}
         }
         Ok(None)
+    }
+
+    /// Run one session command such as `session/compact`. A reply that misses
+    /// the reader deadline is discarded when it arrives.
+    pub fn session_command(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, MuseClientError> {
+        let id = self.next_id;
+        let result = self.request(method, params);
+        if let Err(MuseClientError::Io(error)) = &result
+            && error.kind() == io::ErrorKind::TimedOut
+        {
+            self.abandoned_requests.insert(id);
+        }
+        result
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, MuseClientError> {
@@ -1108,6 +1261,19 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                     error,
                 } => {
                     if !response_matches(response_id, id) {
+                        // An answer or a steer sent beside this command.
+                        self.record_goal_turn(response_id, result)?;
+                        let outcome = match error {
+                            Some(error) => Err(oob_error(response_id, method, error)),
+                            None => Ok(result.cloned().unwrap_or(Value::Null)),
+                        };
+                        if crate::json_lines::try_deliver_oob_response(
+                            &self.oob_waiters,
+                            response_id,
+                            outcome,
+                        ) {
+                            continue;
+                        }
                         return Err(invalid(format!(
                             "unexpected Muse response id {response_id}, expected {id}"
                         )));
@@ -1186,7 +1352,7 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                 let raw_item = params
                     .get("item")
                     .ok_or_else(|| invalid(format!("{method} is missing the item object")))?;
-                let (item, tool_call) = self.parse_item(raw_item, phase)?;
+                let (item, tool_call) = parse_item(raw_item, phase)?;
                 self.item_kinds
                     .insert(item.item_id.clone(), item.kind.clone());
                 events.push(MuseEvent::Item(Box::new(item)));
@@ -1207,39 +1373,21 @@ impl<R: Read, W: Write> MuseClient<R, W> {
                     raw: params.clone(),
                 }));
             }
-            _ => events.push(MuseEvent::Notification {
-                method: method.to_owned(),
-                params: params.clone(),
-            }),
+            _ => {
+                // Changed by Muse or another client: the next switch starts
+                // from what the session runs now.
+                if method == "session/modelChanged"
+                    && let Some(model) = params["modelId"].as_str().filter(|id| !id.is_empty())
+                {
+                    self.selected_model = Some(model.to_owned());
+                }
+                events.push(MuseEvent::Notification {
+                    method: method.to_owned(),
+                    params: params.clone(),
+                });
+            }
         }
         Ok(events)
-    }
-
-    fn parse_item(
-        &mut self,
-        raw_item: &Value,
-        phase: MuseItemPhase,
-    ) -> Result<(MuseItem, Option<MuseToolCallUpdate>), MuseClientError> {
-        let item_id = required_string(raw_item, "itemId")?;
-        let kind = required_string(raw_item, "kind")?;
-        let status = raw_item
-            .get("status")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let text = item_text(raw_item, &kind);
-        let tool_call = (kind == "toolCall")
-            .then(|| parse_tool_call(raw_item, &item_id, phase))
-            .transpose()?;
-        Ok((
-            MuseItem {
-                item_id,
-                kind,
-                status,
-                text,
-                raw: raw_item.clone(),
-            },
-            tool_call,
-        ))
     }
 
     fn parse_delta(&mut self, params: &Value) -> Option<MuseContentDelta> {
@@ -1305,23 +1453,39 @@ impl<R: Read, W: Write> MuseClient<R, W> {
             other => MuseTurnStatus::Unknown(other.to_owned()),
         };
         let error_value = params.get("error").filter(|error| error.is_object());
-        let error = error_value.map(|error| MuseTurnError {
-            kind: error
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .to_owned(),
-            message: error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("Muse turn failed")
-                .to_owned(),
-            retryable: error.get("retryable").and_then(Value::as_bool),
-            quota: error
-                .get("quota")
-                .filter(|quota| quota.is_object())
-                .cloned(),
-        });
+        let reason = params
+            .get("reason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty());
+        let error = error_value
+            .map(|error| MuseTurnError {
+                kind: error
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned(),
+                message: error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .or(reason)
+                    .unwrap_or("Muse turn failed")
+                    .to_owned(),
+                retryable: error.get("retryable").and_then(Value::as_bool),
+                quota: error
+                    .get("quota")
+                    .filter(|quota| quota.is_object())
+                    .cloned(),
+            })
+            .or_else(|| {
+                // A failure can be explained by its reason alone.
+                let reason = reason.filter(|_| status == MuseTurnStatus::Failed)?;
+                Some(MuseTurnError {
+                    kind: "unknown".to_owned(),
+                    message: reason.to_owned(),
+                    retryable: None,
+                    quota: None,
+                })
+            });
         let model_access_failure = match (&status, &error, error_value) {
             (MuseTurnStatus::Failed, Some(error), Some(raw_error)) => {
                 classify_model_access_failure(
@@ -1419,10 +1583,10 @@ impl<R: Read, W: Write> MuseClient<R, W> {
     }
 
     fn send_message(&mut self, message: &Value) -> Result<(), MuseClientError> {
-        serde_json::to_writer(&mut self.writer, message)
-            .map_err(|error| invalid(format!("could not encode Muse MSP message: {error}")))?;
-        self.writer.write_all(b"\n")?;
-        self.writer.flush()?;
+        if let Some(command) = message["params"]["commandId"].as_str() {
+            record_sent_command(&self.sent_commands, command);
+        }
+        crate::json_lines::write_message(&mut self.writer, message)?;
         Ok(())
     }
 }
@@ -1511,7 +1675,52 @@ fn parse_session_result(result: &Value) -> Result<MuseSession, MuseClientError> 
                     .filter(|goal| !goal.is_null())
                     .cloned()
             }),
+        todo_list: result
+            .pointer("/history/snapshot/state/todoList")
+            .filter(|todos| !todos.is_null())
+            .or_else(|| session.get("todoList").filter(|todos| !todos.is_null()))
+            .cloned(),
+        history_items: history_items(result),
     })
+}
+
+/// The transcript items of a `session/resume` or `session/read` result.
+pub fn history_items(result: &Value) -> Vec<Value> {
+    result
+        .pointer("/history/items")
+        .filter(|items| !items.is_null())
+        .or_else(|| result.pointer("/history/snapshot/state/items"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// One transcript item, plus its tool-call view when it is a tool call.
+pub fn parse_item(
+    raw_item: &Value,
+    phase: MuseItemPhase,
+) -> Result<(MuseItem, Option<MuseToolCallUpdate>), MuseClientError> {
+    let item_id = required_string(raw_item, "itemId")?;
+    let kind = required_string(raw_item, "kind")?;
+    let status = raw_item
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let text = item_text(raw_item, &kind);
+    let tool_call = (kind == "toolCall")
+        .then(|| parse_tool_call(raw_item, &item_id, phase))
+        .transpose()?;
+    Ok((
+        MuseItem {
+            item_id,
+            kind,
+            status,
+            phase,
+            text,
+            raw: raw_item.clone(),
+        },
+        tool_call,
+    ))
 }
 
 fn parse_tool_call(
@@ -1796,6 +2005,45 @@ fn response_matches(frame_id: &Value, expected: u64) -> bool {
         Value::String(text) => text == &expected.to_string(),
         _ => false,
     }
+}
+
+/// Id prefix of a child transcript read written beside the client's own
+/// requests. Its reply may arrive after the reader stopped waiting.
+pub const MUSE_CHILD_READ_PREFIX: &str = "poracode-child-read-";
+
+/// Id prefix of an approval or question answer written beside the client's own
+/// requests.
+pub const MUSE_REQUEST_PREFIX: &str = "poracode-request-";
+
+/// Starts the error of an answer to an approval that was already decided,
+/// followed by the decision that stands.
+pub const MUSE_ALREADY_RESOLVED: &str = "approvalAlreadyResolved:";
+
+/// The text handed to an out-of-band waiter. A child read is told the error
+/// kind, and an answer the winning decision, which they have to branch on.
+fn oob_error(id: &Value, method: &str, error: &Value) -> String {
+    let parsed = parse_rpc_error(method, error);
+    if let MuseClientError::Rpc(error) = &parsed
+        && id
+            .as_str()
+            .is_some_and(|id| id.starts_with(MUSE_CHILD_READ_PREFIX))
+        && let Some(kind) = &error.kind
+    {
+        return kind.clone();
+    }
+    if let MuseClientError::Rpc(error) = &parsed
+        && id
+            .as_str()
+            .is_some_and(|id| id.starts_with(MUSE_REQUEST_PREFIX))
+        && error.kind.as_deref() == Some("approvalAlreadyResolved")
+        && let Some(decision) = error
+            .data
+            .as_ref()
+            .and_then(|data| data["resolution"]["decision"].as_str())
+    {
+        return format!("{MUSE_ALREADY_RESOLVED}{decision}");
+    }
+    parsed.to_string()
 }
 
 fn parse_rpc_error(method: &str, error: &Value) -> MuseClientError {
@@ -2173,7 +2421,7 @@ mod tests {
     fn initialize_requests_capabilities_and_rejects_schema_drift() {
         let mut client = scripted(MuseMode::Standard, &[initialize_response()]);
         client
-            .initialize_with_capabilities("poracode", "1.0.0", &["sessionMcp"])
+            .initialize_with_capabilities("poracode", "1.0.0", &["sessionMcp"], false)
             .expect("initialize with capabilities");
         let messages = written_messages(client.writer());
         assert_eq!(
@@ -2252,6 +2500,40 @@ mod tests {
             servers
         );
     }
+    #[test]
+    fn read_only_needs_an_available_native_profile() {
+        let profiles = |rows: Value| {
+            let mut client = scripted(
+                MuseMode::Standard,
+                &[response(1, json!({ "profiles": rows }))],
+            );
+            client.read_only_profile().expect("profiles")
+        };
+        assert_eq!(
+            profiles(json!([{"profileId":":workspace"}, {"profileId":":read-only"}])).as_deref(),
+            Some(":read-only")
+        );
+        assert_eq!(
+            profiles(json!([{"profileId":":read-only", "available":false}])),
+            None
+        );
+    }
+
+    #[test]
+    fn approval_mode_changes_on_a_live_session() {
+        let mut client = scripted(
+            MuseMode::Standard,
+            &[response(1, json!({"status":"accepted"}))],
+        );
+        client
+            .set_approval_mode("session-1", MuseApprovalMode::PromptUnmatched)
+            .expect("set mode");
+        let messages = written_messages(client.writer());
+        assert_eq!(messages[0]["method"], "session/setApprovalMode");
+        assert_eq!(messages[0]["params"]["mode"], "promptUnmatched");
+        assert_eq!(messages[0]["params"]["sessionId"], "session-1");
+    }
+
     #[test]
     fn set_model_uses_catalog_provider_and_profile() {
         let mut client = scripted(
@@ -3226,6 +3508,93 @@ mod tests {
             Some(MuseEvent::ToolCall(tool)) if tool.item_id == "item-2"
         ));
         assert!(client.next_event().expect("closed").is_none());
+    }
+
+    #[test]
+    fn steer_can_arrive_inline_or_start_a_follow_up_before_the_next_prompt() {
+        for inline in [false, true] {
+            let done = |turn| {
+                notification(
+                    "turn/completed",
+                    json!({
+                        "sessionId":"s","turnId":turn,"terminal":"completed"
+                    }),
+                )
+            };
+            let mut messages = vec![
+                turn_start_response(1, "one", "started"),
+                json!({"jsonrpc":"2.0","id":"poracode-steer-1","result":{
+                    "status":"accepted","turnId":"one","commandId":"follow"
+                }}),
+            ];
+            if inline {
+                messages.push(notification(
+                    "item/completed",
+                    json!({"sessionId":"s","item":{
+                        "itemId":"user","kind":"userMessage","commandId":"follow","steered":true
+                    }}),
+                ));
+            }
+            messages.push(done("one"));
+            if !inline {
+                messages.push(notification(
+                    "turn/started",
+                    json!({
+                        "sessionId":"s","turnId":"next","commandId":"follow"
+                    }),
+                ));
+                messages.push(done("next"));
+            }
+            messages.extend([turn_start_response(2, "two", "started"), done("two")]);
+            let mut client = scripted(MuseMode::Standard, &messages);
+            let mut started = Vec::new();
+            let completion = client
+                .send_prompt("s", "hello", &mut |event| {
+                    if let MuseEvent::TurnStarted { turn_id, .. } = event {
+                        started.push(turn_id.clone());
+                    }
+                })
+                .expect("steered");
+            assert_eq!(completion.turn_id, if inline { "one" } else { "next" });
+            assert_eq!(started.len(), if inline { 1 } else { 2 });
+            assert_eq!(
+                client
+                    .send_prompt("s", "again", &mut |_| {})
+                    .expect("next prompt")
+                    .turn_id,
+                "two"
+            );
+        }
+    }
+
+    #[test]
+    fn resumed_predecessor_cannot_claim_a_queued_prompt() {
+        let mut client = scripted(
+            MuseMode::Standard,
+            &[
+                notification(
+                    "turn/started",
+                    json!({"sessionId":"s","turnId":"old","commandId":"previous"}),
+                ),
+                turn_start_response(1, "new", "queued"),
+                notification(
+                    "turn/completed",
+                    json!({"sessionId":"s","turnId":"old","terminal":"completed"}),
+                ),
+                notification("turn/started", json!({"sessionId":"s","turnId":"new"})),
+                notification(
+                    "turn/completed",
+                    json!({"sessionId":"s","turnId":"new","terminal":"completed"}),
+                ),
+            ],
+        );
+        assert_eq!(
+            client
+                .send_prompt("s", "again", &mut |_| {})
+                .expect("queued")
+                .turn_id,
+            "new"
+        );
     }
 
     #[test]

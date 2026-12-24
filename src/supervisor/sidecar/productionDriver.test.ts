@@ -1,3 +1,5 @@
+import type { RuntimeEvent } from "@/shared/contracts";
+import { attachErrorDetails, msg } from "@/shared/messages";
 import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -21,6 +23,10 @@ type SessionFactoryFn = (input: CreateStructuredSessionInput) => Promise<Structu
 
 const claudeCreateStructuredSession = vi.fn<SessionFactoryFn>();
 const cursorCreateGrokSdkSession = vi.fn<SessionFactoryFn>();
+const primeProjectShellEnv = vi.fn<(cwd: string) => Promise<undefined>>();
+
+// A real probe would start the user's login shell.
+vi.mock("@/supervisor/agents/base/processRuntime", () => ({ primeProjectShellEnv }));
 
 vi.mock("@/supervisor/agents/claude/sdkSession", () => ({
   ClaudeSdkSession: {
@@ -369,19 +375,93 @@ describe("createProductionSidecarDriver", () => {
       sessionId: "s",
       turnId: "steer",
       prompt: "pivot",
+      segments: [{ kind: "attachment", path: "/work/shot.png" }],
       config: { model: "other", effort: "high" },
     });
-    expect(steerTurn).toHaveBeenCalledWith("pivot", { model: "other", effort: "high" }, undefined, {
-      userMessageItemId: "steer",
-    });
+    expect(steerTurn).toHaveBeenCalledWith(
+      "pivot",
+      { model: "other", effort: "high" },
+      [{ kind: "attachment", path: "/work/shot.png" }],
+      { userMessageItemId: "steer" },
+    );
     await submit("two");
-    expect(fake.startTurn).toHaveBeenNthCalledWith(1, "hello", {
-      model: "new",
-      mode: "plan",
-      fast: true,
-    });
-    expect(fake.startTurn).toHaveBeenNthCalledWith(2, "hello", { model: "launch" });
+    expect(fake.startTurn).toHaveBeenNthCalledWith(
+      1,
+      "hello",
+      { model: "new", mode: "plan", fast: true },
+      undefined,
+    );
+    expect(fake.startTurn).toHaveBeenNthCalledWith(2, "hello", { model: "launch" }, undefined);
     await driver.shutdown?.();
+  });
+
+  it("starts the provider with the host's saved agent settings", async () => {
+    const fake = makeFakeHandle();
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+      agentSettings: { chromeIntegration: false, scrollSpeed: "3" },
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    expect(claudeCreateStructuredSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentSettings: { chromeIntegration: false, scrollSpeed: "3" },
+      }),
+    );
+    harness.close();
+    await harness.loop;
+  });
+
+  it("runs a provider session action and explains a failed one", async () => {
+    const invokeSessionAction = vi
+      .fn<NonNullable<StructuredSessionHandle["invokeSessionAction"]>>()
+      .mockResolvedValueOnce({ output: "done" })
+      .mockRejectedValueOnce(new Error("task is gone"));
+    const fake = makeFakeHandle({ invokeSessionAction });
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    const invoke = (rpcId: string) =>
+      harness.send({
+        type: "invoke_session_action",
+        rpcId,
+        sessionId: "s",
+        actionId: "background-task.output.v1",
+        payload: { taskId: "task" },
+      });
+    invoke("one");
+    await expect(harness.nextEvent()).resolves.toEqual({
+      type: "rpc_result",
+      rpcId: "one",
+      sessionId: "s",
+      ok: true,
+      result: { output: "done" },
+    });
+    expect(invokeSessionAction).toHaveBeenCalledWith("background-task.output.v1", {
+      taskId: "task",
+    });
+    invoke("two");
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      rpcId: "two",
+      ok: false,
+      error: attachErrorDetails(msg("thread.sessionActionFailed"), "task is gone"),
+    });
+    harness.close();
+    await harness.loop;
   });
 
   it("releases only the ended session and reuses its capacity", async () => {
@@ -536,30 +616,36 @@ describe("createProductionSidecarDriver", () => {
   it.each([true, false])("streams one tool result (denied=%s)", async (denied) => {
     const claudeFake = makeFakeHandle();
     const cursorFake = makeFakeHandle();
+    const emitted: RuntimeEvent[] = [];
     claudeFake.startTurn.mockImplementation(async () => {
-      const listener = claudeFake.getListener();
-      listener?.onRuntimeEvent?.({
+      const listener = {
+        onRuntimeEvent: (event: RuntimeEvent) => {
+          emitted.push(event);
+          claudeFake.getListener()?.onRuntimeEvent?.(event);
+        },
+      };
+      listener.onRuntimeEvent({
         type: "item.started",
         threadId: "t-claude",
         itemId: "tool-1",
         itemType: "tool_call",
         payload: { name: "Read", args: { path: "README.md" }, status: "running" },
       });
-      listener?.onRuntimeEvent?.({
+      listener.onRuntimeEvent({
         type: "content.delta",
         threadId: "t-claude",
         itemId: "msg-1",
         stream: "assistant_text",
         delta: "hello ",
       });
-      listener?.onRuntimeEvent?.({
+      listener.onRuntimeEvent({
         type: "content.delta",
         threadId: "t-claude",
         itemId: "reason-1",
         stream: "reasoning_text",
         delta: "thinking",
       });
-      listener?.onRuntimeEvent?.({
+      listener.onRuntimeEvent({
         type: "usage.spent",
         threadId: "t-claude",
         usage: {
@@ -571,13 +657,13 @@ describe("createProductionSidecarDriver", () => {
         },
       });
       if (denied)
-        listener?.onRuntimeEvent?.({
+        listener.onRuntimeEvent({
           type: "item.updated",
           threadId: "t-claude",
           itemId: "tool-1",
           payload: { status: "error", result: { text: "User declined tool execution" } },
         });
-      listener?.onRuntimeEvent?.({
+      listener.onRuntimeEvent({
         type: "item.completed",
         threadId: "t-claude",
         itemId: "tool-1",
@@ -585,7 +671,7 @@ describe("createProductionSidecarDriver", () => {
           ? {}
           : { payload: { name: "Read", status: "success", result: { text: "contents" } } }),
       });
-      listener?.onRuntimeEvent?.({
+      listener.onRuntimeEvent({
         type: "turn.completed",
         threadId: "t-claude",
         turnId: "turn-1",
@@ -661,59 +747,14 @@ describe("createProductionSidecarDriver", () => {
       prompt: "inspect readme",
     });
 
-    expect(await harness.nextEvent()).toEqual({
-      type: "tool_call",
-      sessionId: "sess-claude",
-      turnId: "turn-1",
-      toolCallId: "tool-1",
-      name: "Read",
-      status: "running",
-      input: { path: "README.md" },
-    });
-    expect(await harness.nextEvent()).toEqual({
-      type: "text_delta",
-      sessionId: "sess-claude",
-      turnId: "turn-1",
-      delta: "hello ",
-    });
-    expect(await harness.nextEvent()).toEqual({
-      type: "runtime_event",
-      sessionId: "sess-claude",
-      turnId: "turn-1",
-      event: {
-        type: "content.delta",
-        threadId: "t-claude",
-        itemId: "reason-1",
-        stream: "reasoning_text",
-        delta: "thinking",
-      },
-    });
-    expect(await harness.nextEvent()).toEqual({
-      type: "runtime_event",
-      sessionId: "sess-claude",
-      turnId: "turn-1",
-      event: {
-        type: "usage.spent",
-        threadId: "t-claude",
-        usage: {
-          counterKind: "per-call",
-          counter: 12,
-          scopeId: "scope",
-          epoch: 0,
-          sampleId: "sample",
-        },
-      },
-    });
-    expect(await harness.nextEvent()).toEqual({
-      type: "tool_call",
-      sessionId: "sess-claude",
-      turnId: "turn-1",
-      toolCallId: "tool-1",
-      name: "Read",
-      status: denied ? "failed" : "completed",
-      input: { path: "README.md" },
-      result: { text: denied ? "User declined tool execution" : "contents" },
-    });
+    // Every canonical event arrives as the provider reported it.
+    for (let index = 0; index < (denied ? 7 : 6); index += 1) {
+      expect(await harness.nextEvent()).toEqual({
+        type: "runtime_event",
+        sessionId: "sess-claude",
+        event: emitted[index],
+      });
+    }
     expect(await harness.nextEvent()).toEqual({
       type: "turn_completed",
       sessionId: "sess-claude",
@@ -761,6 +802,121 @@ describe("createProductionSidecarDriver", () => {
     expect(claudeCreateStructuredSession).not.toHaveBeenCalled();
     expect(cursorCreateGrokSdkSession).not.toHaveBeenCalled();
 
+    await driver.shutdown?.();
+  });
+
+  it("keeps a profile session's error reasons and drops its launch values", async () => {
+    const startTurn = vi
+      .fn<NonNullable<StructuredSessionHandle["startTurn"]>>()
+      .mockRejectedValue(new Error("Usage limit reached for /profiles/work (key fixture-key)"));
+    const fake = makeFakeHandle({ startTurn });
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+      profileEnv: { CLAUDE_CONFIG_DIR: "/profiles/work", API_KEY: "fixture-key" },
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+
+    fake.getListener()!.onRuntimeEvent!({
+      type: "warning",
+      threadId: "t",
+      message: "Retrying after a rate limit in /profiles/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      event: { message: "Retrying after a rate limit in <redacted>" },
+    });
+    fake.getListener()!.onRuntimeEvent!({
+      type: "error",
+      threadId: "t",
+      message: "Please sign in again: fixture-key",
+      reason: "auth_required",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      event: { message: "Please sign in again: <redacted>", reason: "auth_required" },
+    });
+    harness.send({ type: "send_prompt", sessionId: "s", turnId: "one", prompt: "hello" });
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "error",
+      message: "Usage limit reached for <redacted> (key <redacted>)",
+    });
+    harness.close();
+    await harness.loop;
+  });
+
+  it("reads the project's shell environment before starting the provider", async () => {
+    const order: string[] = [];
+    primeProjectShellEnv.mockImplementationOnce(async (cwd) => {
+      order.push(cwd);
+      return undefined;
+    });
+    claudeCreateStructuredSession.mockImplementationOnce(async () => {
+      order.push("provider");
+      return makeFakeHandle().handle;
+    });
+    const driver = createProductionSidecarDriver();
+    await driver.startSession({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work/project",
+    });
+    expect(order).toEqual(["/work/project", "provider"]);
+    await driver.shutdown?.();
+  });
+
+  it("reports a session's slash commands when they change", async () => {
+    const fake = makeFakeHandle();
+    claudeCreateStructuredSession.mockResolvedValueOnce(fake.handle);
+    const harness = createHarness(createProductionSidecarDriver());
+    await harness.nextEvent();
+    harness.send({
+      type: "start_session",
+      sessionId: "s",
+      threadId: "t",
+      providerId: "claude",
+      cwd: "/work",
+    });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ type: "session_started" });
+    const slashCommands = [{ id: "ship", label: "ship", description: "Ship it" }];
+    const update = { status: "idle", attention: "none", slashCommands } as const;
+
+    fake.getListener()!.onUpdate(update);
+    await expect(harness.nextEvent()).resolves.toMatchObject({
+      type: "session_status",
+      slashCommands,
+    });
+    // Every update repeats the inventory; only a change needs the wire.
+    fake.getListener()!.onUpdate(update);
+    await expect(harness.nextEvent()).resolves.not.toHaveProperty("slashCommands");
+    fake.getListener()!.onUpdate({ ...update, slashCommands: [] });
+    await expect(harness.nextEvent()).resolves.toMatchObject({ slashCommands: [] });
+    harness.close();
+    await harness.loop;
+  });
+
+  it("keeps many chat sessions open by default", async () => {
+    claudeCreateStructuredSession.mockImplementation(async () => makeFakeHandle().handle);
+    const driver = createProductionSidecarDriver();
+    for (let index = 0; index < 64; index++) {
+      await expect(
+        Promise.resolve(
+          driver.startSession({
+            type: "start_session",
+            sessionId: `s-${index}`,
+            threadId: `t-${index}`,
+            providerId: "claude",
+            cwd: "/tmp/project",
+          }),
+        ),
+      ).resolves.toBeUndefined();
+    }
     await driver.shutdown?.();
   });
 
@@ -890,10 +1046,14 @@ describe("createProductionSidecarDriver", () => {
       presentation: "notice",
     });
     expect(await harness.nextEvent()).toEqual({
-      type: "session_warning",
+      type: "runtime_event",
       sessionId: "s-notice",
-      message: "Claude could not save its session transcript.",
-      presentation: "notice",
+      event: {
+        type: "warning",
+        threadId: "t-notice",
+        message: "Claude could not save its session transcript.",
+        presentation: "notice",
+      },
     });
     harness.close();
     await harness.loop;
@@ -961,11 +1121,15 @@ describe("createProductionSidecarDriver", () => {
       payload: { summary: "Name?", details: { question: "Name?" } },
     });
     expect(await harness.nextEvent()).toEqual({
-      type: "request_opened",
+      type: "runtime_event",
       sessionId: "s-ctrl",
-      requestId: "req-9",
-      method: "tool_user_input",
-      params: { summary: "Name?", details: { question: "Name?" } },
+      event: {
+        type: "request.opened",
+        threadId: "t-ctrl",
+        requestId: "req-9",
+        requestType: "tool_user_input",
+        payload: { summary: "Name?", details: { question: "Name?" } },
+      },
     });
 
     harness.send({
@@ -986,13 +1150,18 @@ describe("createProductionSidecarDriver", () => {
     listener?.onRuntimeEvent?.({
       type: "request.resolved",
       threadId: "t-ctrl",
-      requestId: "req-9" as never,
-      method: "item/tool/requestUserInput",
-    } as never);
-    expect(await harness.nextEvent()).toEqual({
-      type: "request_resolved",
-      sessionId: "s-ctrl",
       requestId: "req-9",
+      outcome: "accepted",
+    });
+    expect(await harness.nextEvent()).toEqual({
+      type: "runtime_event",
+      sessionId: "s-ctrl",
+      event: {
+        type: "request.resolved",
+        threadId: "t-ctrl",
+        requestId: "req-9",
+        outcome: "accepted",
+      },
     });
 
     harness.send({
@@ -1364,7 +1533,7 @@ describe("createProductionSidecarDriver", () => {
     expect(await harness.nextEvent()).toMatchObject({ type: "turn_completed", turnId: "first" });
     harness.send({ type: "send_prompt", sessionId: "s", turnId: "second", prompt: "second" });
     await vi.waitFor(() =>
-      expect(fake.startTurn).toHaveBeenCalledWith("second", { model: "auto" }),
+      expect(fake.startTurn).toHaveBeenCalledWith("second", { model: "auto" }, undefined),
     );
     pending.reject(new Error("late update failure"));
     await new Promise<void>((resolve) => setTimeout(resolve, 0));

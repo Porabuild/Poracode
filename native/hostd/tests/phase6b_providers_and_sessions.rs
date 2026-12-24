@@ -112,6 +112,7 @@ fn make_supervisor_with(
         dispatcher.map(Arc::new),
         sidecar_config,
     ));
+    sup.set_skill_home(dir.join("home"));
     (sup, sessions, rx)
 }
 
@@ -735,7 +736,7 @@ fn class3_on_demand_sidecar_spawns_lazily_and_reaps_back_to_stopped_when_idle() 
         "fake-sidecar.sh",
         r#"#!/bin/sh
 set -eu
-printf '%s\n' '{"type":"hello","protocolVersion":4,"sidecarVersion":"test"}'
+printf '%s\n' '{"type":"hello","protocolVersion":6,"sidecarVersion":"test"}'
 while IFS= read -r line; do
   case "$line" in
     *'"type":"hello"'*)
@@ -747,7 +748,7 @@ while IFS= read -r line; do
     *'"type":"send_prompt"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
       tid=$(printf '%s' "$line" | sed -n 's/.*"turnId":"\([^"]*\)".*/\1/p')
-      printf '{"type":"text_delta","sessionId":"%s","turnId":"%s","delta":"sidecar-e2e-ok"}\n' "$sid" "$tid"
+      printf '{"type":"runtime_event","sessionId":"%s","event":{"type":"content.delta","itemId":"a","stream":"assistant_text","delta":"sidecar-e2e-ok"}}\n' "$sid"
       printf '{"type":"turn_completed","sessionId":"%s","turnId":"%s","stopReason":"end_turn"}\n' "$sid" "$tid"
       ;;
     *'"type":"shutdown"'*)

@@ -13,8 +13,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
+use crate::agent_profiles;
 use crate::auth::AuthStore;
 use crate::db::{EmbeddedDb, SettingsUpdateError};
 use crate::events::EventBus;
@@ -128,6 +129,15 @@ impl fmt::Display for ServiceRpcError {
 
 impl std::error::Error for ServiceRpcError {}
 
+impl From<crate::durable::ScheduleError> for ServiceRpcError {
+    fn from(error: crate::durable::ScheduleError) -> Self {
+        match error {
+            crate::durable::ScheduleError::Invalid(message) => Self::InvalidPayload(message),
+            other => Self::Failed(other.to_string()),
+        }
+    }
+}
+
 /// Authority/service seam implemented by the host composition for `call-service`.
 pub trait DesktopHostContext: Send + Sync {
     // ── Settings ──────────────────────────────────────────────────────
@@ -140,6 +150,9 @@ pub trait DesktopHostContext: Send + Sync {
             .map(|_| crate::computer_use::extract_locked_use_flags(&settings)))
     }
     fn set_shared_settings(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
+    fn current_settings_sequence(&self) -> Option<u64> {
+        None
+    }
     fn settings_transaction_mutate(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
     fn settings_transaction_snapshot(&self) -> Result<Value, ServiceRpcError>;
     fn set_agent_secret_setting(&self, payload: &Value) -> Result<Value, ServiceRpcError>;
@@ -251,7 +264,6 @@ pub struct EmbeddedServiceSupport {
     pub events: Arc<EventBus>,
     update_status: Mutex<Option<Value>>,
     renderer_window_present: AtomicBool,
-    git_summaries: Mutex<Option<Value>>,
 }
 
 impl EmbeddedServiceSupport {
@@ -269,7 +281,6 @@ impl EmbeddedServiceSupport {
             events,
             update_status: Mutex::new(None),
             renderer_window_present: AtomicBool::new(false),
-            git_summaries: Mutex::new(None),
         }
     }
 
@@ -284,34 +295,6 @@ impl EmbeddedServiceSupport {
     /// Whether any desktop renderer window is currently present.
     pub fn renderer_window_present(&self) -> bool {
         self.renderer_window_present.load(Ordering::SeqCst)
-    }
-
-    pub fn git_summaries_for(&self, ids: &[&str]) -> Option<Value> {
-        let summaries = self
-            .git_summaries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let map = summaries.as_ref()?.as_object()?;
-        Some(Value::Object(
-            ids.iter()
-                .filter_map(|id| map.get(*id).map(|value| ((*id).to_owned(), value.clone())))
-                .collect(),
-        ))
-    }
-
-    pub fn git_summaries_in_order(&self, ids: &[&str]) -> Option<Value> {
-        let ids: std::collections::HashSet<&str> = ids.iter().copied().collect();
-        let summaries = self
-            .git_summaries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let map = summaries.as_ref()?.as_object()?;
-        Some(Value::Object(
-            map.iter()
-                .filter(|(id, _)| ids.contains(id.as_str()))
-                .map(|(id, summary)| (id.clone(), summary.clone()))
-                .collect(),
-        ))
     }
 
     /// Read shared settings from [`EmbeddedDb`].
@@ -458,51 +441,21 @@ impl EmbeddedServiceSupport {
         self.renderer_window_present
             .store(present, Ordering::SeqCst);
         if !present {
-            *self
-                .git_summaries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            self.events.set_git_supplemental(None);
         }
         Ok(())
     }
 
     /// Store supplemental git summaries pushed by the desktop renderer.
     pub fn publish_remote_git_summaries(&self, summaries: &Value) -> Result<(), ServiceRpcError> {
-        *self
-            .git_summaries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(summaries.clone());
+        self.events.set_git_supplemental(Some(summaries));
         Ok(())
     }
 }
 
 fn is_sensitive_agent_setting(owner_kind: &str, key: &str) -> bool {
-    matches!(owner_kind, "grok" | "grok-sdk") && key == "sdkApiKey"
-}
-
-fn canonical_profile_driver(driver: &str) -> &str {
-    if driver == "cursor" { "grok" } else { driver }
-}
-
-fn is_supported_profile_driver(driver: &str) -> bool {
-    matches!(
-        driver,
-        "claude" | "codex" | "opencode" | "grok" | "cursor" | "gemini" | "devin"
-    )
-}
-
-fn profile_credential_env_var(driver: &str) -> Option<&'static str> {
-    match canonical_profile_driver(driver) {
-        "grok" => Some("CURSOR_API_KEY"),
-        _ => None,
-    }
-}
-
-fn is_driver_credential_key(driver: &str, name: &str) -> bool {
-    match canonical_profile_driver(driver) {
-        "grok" => matches!(name, "CURSOR_API_KEY" | "GROK_BUILD_API_KEY"),
-        _ => false,
-    }
+    crate::native_supervisor::providers::account_support::SENSITIVE_AGENT_SETTINGS
+        .contains(&(owner_kind, key))
 }
 
 fn retag_crossagent_selection_usage(
@@ -844,7 +797,6 @@ pub struct HostdServiceContext {
     advertised_url: Mutex<Option<String>>,
     pairing: Mutex<Option<(String, String)>>,
     active_thread_ids: Mutex<Vec<String>>,
-    secret_storage_key: Mutex<Option<[u8; 32]>>,
 }
 
 impl HostdServiceContext {
@@ -866,141 +818,29 @@ impl HostdServiceContext {
             advertised_url: Mutex::new(None),
             pairing: Mutex::new(None),
             active_thread_ids: Mutex::new(Vec::new()),
-            secret_storage_key: Mutex::new(None),
         }
-    }
-
-    /// Configure the desktop-main AES-256-GCM key passed via `initialize`.
-    pub fn set_secret_storage_key(&self, raw: &str) -> Result<(), String> {
-        let key = crate::managed_secret::decode_secret_storage_key(raw)?;
-        *self
-            .secret_storage_key
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
-        Ok(())
-    }
-
-    fn resolve_secret_key(&self) -> Result<[u8; 32], ServiceRpcError> {
-        {
-            let guard = self
-                .secret_storage_key
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(key) = *guard {
-                return Ok(key);
-            }
-        }
-        if let Some(key) =
-            crate::managed_secret::configured_storage_key().map_err(ServiceRpcError::Failed)?
-        {
-            return Ok(key);
-        }
-        let key_path = self.support.base_dir.join("secret-key.headless");
-        if let Ok(raw) = std::fs::read_to_string(&key_path)
-            && let Ok(key) = crate::managed_secret::decode_secret_storage_key(&raw)
-        {
-            *self
-                .secret_storage_key
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
-            return Ok(key);
-        }
-        let mut key = [0u8; 32];
-        getrandom::fill(&mut key).map_err(|err| {
-            ServiceRpcError::Failed(format!("Failed to generate secret key: {err}"))
-        })?;
-        *self
-            .secret_storage_key
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key);
-        Ok(key)
     }
 
     fn seal_secret(&self, plaintext: &str) -> Result<String, ServiceRpcError> {
-        if crate::managed_secret::is_sealed_secret(plaintext) {
-            return Ok(plaintext.to_owned());
-        }
-        let key = self.resolve_secret_key()?;
-        crate::managed_secret::seal_secret_with_key(&key, plaintext)
+        crate::secret_keyring::SecretKeyring::for_root(&self.support.base_dir)
+            .seal(plaintext)
             .map_err(ServiceRpcError::Failed)
     }
 
-    fn seal_profile_environment(
+    /// Runs a command on the shared profile write path. The renderer returns
+    /// the sealed value of a secret it did not change.
+    fn profile_command(
         &self,
-        driver: &str,
-        submitted: &Map<String, Value>,
-        stored_env: Option<&Map<String, Value>>,
-    ) -> Result<Map<String, Value>, ServiceRpcError> {
-        let canonical_driver = canonical_profile_driver(driver);
-        let cred_var = profile_credential_env_var(canonical_driver);
-        let mut next_env = Map::new();
-        for (raw_name, raw_val) in submitted {
-            let trimmed_name = raw_name.trim();
-            if trimmed_name.is_empty() {
-                continue;
-            }
-            let (raw_value, explicit_sensitive) = match raw_val {
-                Value::Object(obj) => {
-                    let v = obj.get("value").and_then(Value::as_str).ok_or_else(|| {
-                        ServiceRpcError::InvalidPayload(format!(
-                            "Invalid environment variable value for '{trimmed_name}'"
-                        ))
-                    })?;
-                    let sens = obj.get("sensitive").and_then(Value::as_bool);
-                    (v, sens)
-                }
-                _ => {
-                    return Err(ServiceRpcError::InvalidPayload(format!(
-                        "Environment entry '{trimmed_name}' must be an object"
-                    )));
-                }
-            };
-            let canonical_name = if let Some(expected_cred) = cred_var {
-                if !is_driver_credential_key(canonical_driver, trimmed_name) {
-                    return Err(ServiceRpcError::Failed(format!(
-                        "{canonical_driver} profiles only support {expected_cred}."
-                    )));
-                }
-                expected_cred
-            } else {
-                trimmed_name
-            };
-            if raw_value.is_empty() {
-                continue;
-            }
-            let is_cred = cred_var.is_some();
-            if crate::managed_secret::is_redacted_secret(raw_value) {
-                let stored_val = stored_env
-                    .and_then(|env| {
-                        env.get(canonical_name)
-                            .or_else(|| env.get(trimmed_name))
-                            .and_then(|entry| entry.get("value"))
-                            .and_then(Value::as_str)
-                    })
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        ServiceRpcError::Failed(format!(
-                            "Cannot preserve secret \"{canonical_name}\" because no saved value exists."
-                        ))
-                    })?;
-                next_env.insert(
-                    canonical_name.to_owned(),
-                    json!({ "value": stored_val, "sensitive": true }),
-                );
-                continue;
-            }
-            let sensitive = explicit_sensitive == Some(true) || is_cred;
-            if sensitive {
-                let sealed = self.seal_secret(raw_value)?;
-                next_env.insert(
-                    canonical_name.to_owned(),
-                    json!({ "value": sealed, "sensitive": true }),
-                );
-            } else {
-                next_env.insert(canonical_name.to_owned(), json!({ "value": raw_value }));
-            }
-        }
-        Ok(next_env)
+        command: &agent_profiles::commands::ProfileCommand,
+    ) -> Result<Value, ServiceRpcError> {
+        let keyring = crate::secret_keyring::SecretKeyring::for_root(&self.support.base_dir);
+        let secrets = agent_profiles::commands::Secrets {
+            accepts_sealed: true,
+            seal: &|value| keyring.seal(value),
+        };
+        agent_profiles::commands::run(&self.settings, &self.support.events, command, &secrets)
+            .map(Option::unwrap_or_default)
+            .map_err(|error| ServiceRpcError::Failed(error.message))
     }
 
     /// Attach the desktop Remote Access controller for live listener/Tailscale/mDNS lifecycle.
@@ -1075,7 +915,7 @@ impl HostdServiceContext {
         preset: Option<&str>,
     ) -> Result<(String, String), ServiceRpcError> {
         let scopes = if preset == Some("viewer") {
-            vec!["session:read".to_owned()]
+            crate::auth::VIEWER_SCOPES.map(str::to_owned).to_vec()
         } else {
             crate::auth::OPERATOR_SCOPES
                 .iter()
@@ -1153,7 +993,7 @@ impl HostdServiceContext {
 impl DesktopHostContext for HostdServiceContext {
     fn get_shared_settings(&self) -> Result<Value, ServiceRpcError> {
         let snapshot = self.settings.read_full().map_err(Self::map_settings_err)?;
-        Ok(Value::Object(snapshot.settings))
+        Ok(Value::Object(snapshot.with_managed_defaults().settings))
     }
 
     fn get_locked_use_flags(&self) -> Result<Option<(bool, bool)>, ServiceRpcError> {
@@ -1176,6 +1016,10 @@ impl DesktopHostContext for HostdServiceContext {
             .map_err(Self::map_settings_err)?;
         committed.publish_to(&self.support.events);
         Ok(committed.settings)
+    }
+
+    fn current_settings_sequence(&self) -> Option<u64> {
+        Some(self.settings.sequence())
     }
 
     fn settings_transaction_mutate(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
@@ -1238,7 +1082,11 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn settings_transaction_snapshot(&self) -> Result<Value, ServiceRpcError> {
-        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
+        let snap = self
+            .settings
+            .read_full()
+            .map_err(Self::map_settings_err)?
+            .with_managed_defaults();
         let contents = self.settings.persisted_contents();
         Ok(json!({
             "authorityId": snap.authority_id,
@@ -1443,113 +1291,23 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn set_profile_environment(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
-        let instance_id = require_str(payload, "instanceId")?;
-        let env_obj = payload
+        let environment = payload
             .get("environment")
             .and_then(Value::as_object)
             .ok_or_else(|| {
                 ServiceRpcError::InvalidPayload("payload.environment must be an object".into())
             })?;
-        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
-        let Some(existing) = snap
-            .settings
-            .get("agentInstances")
-            .and_then(Value::as_object)
-            .and_then(|m| m.get(instance_id))
-            .and_then(Value::as_object)
-        else {
-            return Err(ServiceRpcError::Failed(format!(
-                "Agent profile not found: {instance_id}"
-            )));
-        };
-        let driver = existing
-            .get("driver")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ServiceRpcError::Failed("Agent profile missing driver.".into()))?;
-        if !is_supported_profile_driver(driver) {
-            return Err(ServiceRpcError::Failed(
-                "Agent instance does not support profile environments.".into(),
-            ));
-        }
-        let stored_env = existing.get("environment").and_then(Value::as_object);
-        let sealed_env = self.seal_profile_environment(driver, env_obj, stored_env)?;
-        let mut next_instance = existing.clone();
-        if sealed_env.is_empty() {
-            next_instance.remove("environment");
-        } else {
-            next_instance.insert("environment".to_owned(), Value::Object(sealed_env));
-        }
-        let result_value = Value::Object(next_instance);
-        let subject = crate::settings_authority::SettingsSubject::Entry {
-            field: "agentInstances".to_owned(),
-            key: instance_id.to_owned(),
-        };
-        let committed = self
-            .settings
-            .update_subject(subject, Some(result_value.clone()), None, false)
-            .map_err(Self::map_settings_err)?;
-        committed.publish_to(&self.support.events);
-        Ok(result_value)
+        self.profile_command(&agent_profiles::commands::ProfileCommand::SetEnvironment {
+            instance_id: require_str(payload, "instanceId")?.to_owned(),
+            environment: environment.clone(),
+        })
     }
 
     fn create_profile(&self, payload: &Value) -> Result<Value, ServiceRpcError> {
-        let id = require_str(payload, "id")?;
-        let driver = require_str(payload, "driver")?;
-        let display_name = payload
-            .get("displayName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                ServiceRpcError::InvalidPayload("Agent profiles require a name.".into())
-            })?;
-        if !is_supported_profile_driver(driver) {
-            return Err(ServiceRpcError::Failed(format!(
-                "Driver does not support profiles: {driver}"
-            )));
-        }
-        let snap = self.settings.read_full().map_err(Self::map_settings_err)?;
-        if snap
-            .settings
-            .get("agentInstances")
-            .and_then(Value::as_object)
-            .is_some_and(|m| m.contains_key(id))
-        {
-            return Err(ServiceRpcError::Failed(format!(
-                "Agent profile already exists: {id}"
-            )));
-        }
-        let canonical_driver = canonical_profile_driver(driver);
-        let mut instance = Map::new();
-        instance.insert("id".to_owned(), Value::String(id.to_owned()));
-        instance.insert(
-            "driver".to_owned(),
-            Value::String(canonical_driver.to_owned()),
-        );
-        instance.insert(
-            "displayName".to_owned(),
-            Value::String(display_name.to_owned()),
-        );
-        if let Some(config) = payload.get("config").filter(|v| !v.is_null()) {
-            instance.insert("config".to_owned(), config.clone());
-        }
-        if let Some(env_obj) = payload.get("environment").and_then(Value::as_object) {
-            let sealed_env = self.seal_profile_environment(canonical_driver, env_obj, None)?;
-            if !sealed_env.is_empty() {
-                instance.insert("environment".to_owned(), Value::Object(sealed_env));
-            }
-        }
-        let result_value = Value::Object(instance);
-        let subject = crate::settings_authority::SettingsSubject::Entry {
-            field: "agentInstances".to_owned(),
-            key: id.to_owned(),
-        };
-        let committed = self
-            .settings
-            .update_subject(subject, Some(result_value.clone()), None, false)
-            .map_err(Self::map_settings_err)?;
-        committed.publish_to(&self.support.events);
-        Ok(result_value)
+        let payload = serde_json::from_value(payload.clone()).map_err(|error| {
+            ServiceRpcError::InvalidPayload(format!("Invalid profile payload: {error}"))
+        })?;
+        self.profile_command(&agent_profiles::commands::ProfileCommand::Create { payload })
     }
 
     fn get_remote_access_pairing(&self) -> Result<Value, ServiceRpcError> {
@@ -1734,142 +1492,19 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn create_schedule(&self, input: &Value) -> Result<Value, ServiceRpcError> {
-        let Some(mut obj) = input.as_object().cloned() else {
-            return Err(ServiceRpcError::InvalidPayload(
-                "schedule payload must be an object".into(),
-            ));
-        };
-        if obj
-            .get("id")
-            .and_then(Value::as_str)
-            .is_none_or(|s| s.trim().is_empty())
-        {
-            obj.insert(
-                "id".to_owned(),
-                json!(format!("sched_{}", uuid::Uuid::new_v4())),
-            );
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let now_iso = crate::durable::format_iso_ms(now);
-        if obj.get("createdAt").is_none_or(Value::is_null) {
-            obj.insert("createdAt".to_owned(), json!(now_iso));
-        }
-        if obj.get("updatedAt").is_none_or(Value::is_null) {
-            obj.insert("updatedAt".to_owned(), json!(now_iso));
-        }
-        if obj.get("lastStatus").is_none_or(Value::is_null) {
-            obj.insert("lastStatus".to_owned(), json!("never"));
-        }
-        if obj.get("nextRunAt").is_none_or(Value::is_null) {
-            let next = crate::durable::compute_next_run_iso(&Value::Object(obj.clone()), now);
-            obj.insert("nextRunAt".to_owned(), next);
-        }
-        let stored = self
-            .support
-            .db
-            .upsert_schedule(&Value::Object(obj), &self.support.events)
-            .map_err(ServiceRpcError::Failed)?;
-        self.support
-            .events
-            .publish(json!({ "type": "schedule-updated", "schedule": stored }));
-        Ok(stored)
+        self.durable.create_schedule(input).map_err(Into::into)
     }
 
     fn update_schedule(&self, id: &str, task: &Value) -> Result<Value, ServiceRpcError> {
-        let Some(mut obj) = task.as_object().cloned() else {
-            return Err(ServiceRpcError::InvalidPayload(
-                "schedule update payload must be an object".into(),
-            ));
-        };
-        obj.insert("id".to_owned(), json!(id));
-        let existing = self.support.db.schedules().ok().and_then(|val| {
-            val.get("schedules")
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|s| s.get("id").and_then(Value::as_str) == Some(id))
-                        .cloned()
-                })
-        });
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let now_iso = crate::durable::format_iso_ms(now);
-        if obj.get("createdAt").is_none_or(Value::is_null) {
-            let created = existing
-                .as_ref()
-                .and_then(|e| e.get("createdAt"))
-                .filter(|v| !v.is_null())
-                .cloned()
-                .unwrap_or_else(|| json!(now_iso));
-            obj.insert("createdAt".to_owned(), created);
-        }
-        obj.insert("updatedAt".to_owned(), json!(now_iso));
-        if obj.get("lastStatus").is_none_or(Value::is_null) {
-            let status = existing
-                .as_ref()
-                .and_then(|e| e.get("lastStatus"))
-                .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-                .cloned()
-                .unwrap_or_else(|| json!("never"));
-            obj.insert("lastStatus".to_owned(), status);
-        }
-        for field in [
-            "lastRunAt",
-            "lastCompletedAt",
-            "lastResult",
-            "lastError",
-            "iterationCount",
-        ] {
-            if !obj.contains_key(field)
-                && let Some(val) = existing.as_ref().and_then(|e| e.get(field))
-            {
-                obj.insert(field.to_owned(), val.clone());
-            }
-        }
-        if obj.get("nextRunAt").is_none_or(Value::is_null) {
-            let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-            let next = if !enabled {
-                Value::Null
-            } else {
-                existing
-                    .as_ref()
-                    .and_then(|e| e.get("nextRunAt"))
-                    .filter(|v| !v.is_null())
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        crate::durable::compute_next_run_iso(&Value::Object(obj.clone()), now)
-                    })
-            };
-            obj.insert("nextRunAt".to_owned(), next);
-        }
-        let stored = self
-            .support
-            .db
-            .upsert_schedule(&Value::Object(obj), &self.support.events)
-            .map_err(ServiceRpcError::Failed)?;
-        self.support
-            .events
-            .publish(json!({ "type": "schedule-updated", "schedule": stored }));
-        Ok(stored)
+        self.durable.update_schedule(id, task).map_err(Into::into)
     }
 
     fn delete_schedule(&self, id: &str) -> Result<(), ServiceRpcError> {
-        self.support
-            .db
-            .delete_schedule(id, &self.support.events)
-            .map(|_| ())
-            .map_err(ServiceRpcError::Failed)
+        self.durable.delete_schedule(id).map_err(Into::into)
     }
 
     fn run_schedule_now(&self, id: &str) -> Result<Value, ServiceRpcError> {
-        let outcome = self
-            .durable
-            .run_schedule_now(id)
-            .map_err(ServiceRpcError::Failed)?;
-        Ok(outcome.get("schedule").cloned().unwrap_or(outcome))
+        self.durable.run_schedule_now(id).map_err(Into::into)
     }
 
     fn get_pr_watch(&self, project_id: &str, pr_number: i64) -> Result<Value, ServiceRpcError> {
@@ -1885,14 +1520,13 @@ impl DesktopHostContext for HostdServiceContext {
     fn upsert_pr_watch(&self, input: &Value) -> Result<Value, ServiceRpcError> {
         self.support
             .db
-            .upsert_pr_watch(input, &self.support.events)
+            .save_pr_watch(input, None, &self.support.events)
             .map_err(ServiceRpcError::Failed)
     }
 
     fn upsert_forge_pr_watch(&self, input: &Value) -> Result<Value, ServiceRpcError> {
-        self.support
-            .db
-            .upsert_pr_watch(input, &self.support.events)
+        self.durable
+            .save_forge_pr_watch(input)
             .map_err(ServiceRpcError::Failed)
     }
 
@@ -2356,7 +1990,8 @@ mod tests {
         let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
         let auth = Arc::new(AuthStore::open(&dir.path().join("remote-access-auth.json")));
         let events = Arc::new(EventBus::new());
-        let support = EmbeddedServiceSupport::new(dir.path().to_path_buf(), db, auth, events);
+        let support =
+            EmbeddedServiceSupport::new(dir.path().to_path_buf(), db, auth, events.clone());
 
         let updated = support
             .set_shared_settings(&json!({ "themeMode": "dark" }))
@@ -2369,14 +2004,14 @@ mod tests {
             .publish_remote_git_summaries(&json!({ "p1": { "branch": "main" } }))
             .expect("publish git summaries");
         assert_eq!(
-            support.git_summaries_for(&["p1", "missing"]),
-            Some(json!({ "p1": { "branch": "main" } }))
+            events.git_summaries_for(&["p1", "missing"]),
+            json!({ "p1": { "branch": "main" } })
         );
         support
             .set_renderer_window_present(false)
             .expect("clear window present");
         assert!(!support.renderer_window_present());
-        assert!(support.git_summaries_for(&["p1"]).is_none());
+        assert_eq!(events.git_summaries_for(&["p1"]), json!({}));
 
         let revoked = support
             .revoke_remote_access_session("missing-session")

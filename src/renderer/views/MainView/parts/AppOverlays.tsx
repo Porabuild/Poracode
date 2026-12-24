@@ -180,6 +180,9 @@ export function AppOverlays() {
             <DeferredGitReviewOverlay
               key={`${gitReviewContext.projectId}:${gitReviewContext.worktreePath ?? ""}`}
               project={gitReviewProject}
+              {...(gitReviewContext.originComposerId
+                ? { threadId: gitReviewContext.originComposerId }
+                : {})}
               {...(gitReviewContext.worktreePath
                 ? {
                     locationOverride: buildWorktreeLocation(

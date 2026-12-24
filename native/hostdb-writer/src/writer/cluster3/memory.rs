@@ -139,6 +139,9 @@ struct UserSave {
     scope: String,
     project_id: Option<String>,
     repo_key: Option<String>,
+    /// The project's repository, for a note that has no binding yet.
+    #[serde(default)]
+    host_repo_key: Option<String>,
     category: String,
     summary: String,
     body: String,
@@ -219,7 +222,16 @@ pub(super) fn save_user(db: &Connection, input: &Value) -> OpResult<Value> {
     let mut user: UserSave = parse(input)?;
     let id = user.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let old = find(db, &id)?;
-    if user.summary.trim().is_empty() {
+    // Saved notes reach model prompts and synced hosts, so secrets and memory
+    // tags are removed before they are stored.
+    let summary = transcript::sanitize_memory_summary(&user.summary);
+    user.body = if user.body == user.summary {
+        summary.clone()
+    } else {
+        transcript::sanitize_memory_summary(&user.body)
+    };
+    user.summary = summary;
+    if user.summary.is_empty() {
         return Err(failed("Memory text is empty."));
     }
     match user.scope.as_str() {
@@ -242,6 +254,7 @@ pub(super) fn save_user(db: &Connection, input: &Value) -> OpResult<Value> {
             {
                 return Err(failed("Pick a project for a project memory."));
             }
+            user.repo_key = user.repo_key.take().or(user.host_repo_key.take());
         }
         _ => return Err(failed("Invalid memory scope")),
     }

@@ -35,6 +35,23 @@ enum PluginTransport {
     },
 }
 
+/// Whether a package's server declaration is one a launch could start.
+pub(super) fn valid_declaration(entry: &serde_json::Value) -> bool {
+    match PluginTransport::deserialize(entry) {
+        Ok(PluginTransport::Stdio {
+            command, env, cwd, ..
+        }) => {
+            !command.is_empty()
+                && env.keys().all(|key| !key.is_empty())
+                && cwd.is_none_or(|cwd| !cwd.is_empty())
+        }
+        Ok(PluginTransport::Http { url, headers } | PluginTransport::Sse { url, headers }) => {
+            valid_remote(&url, &headers)
+        }
+        Err(_) => false,
+    }
+}
+
 fn valid_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())

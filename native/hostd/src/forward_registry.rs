@@ -1,5 +1,6 @@
 //! Host-owned port forwards and their revocable browser lifetimes.
 
+use crate::socket::PrivateClone as _;
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
@@ -107,7 +108,7 @@ impl ForwardLifetime {
             ));
         }
         let id = Uuid::new_v4();
-        sockets.insert(id, socket.try_clone()?);
+        sockets.insert(id, socket.try_clone_private()?);
         Ok(ForwardSocketGuard {
             lifetime: self.clone(),
             id,

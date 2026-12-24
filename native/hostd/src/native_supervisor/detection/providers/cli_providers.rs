@@ -2,11 +2,11 @@
 //! `devin`, `muse`, `pi`, `commandcode`, and `fx`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,44 +16,43 @@ use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::detection::acp_probe::{AcpProbeOptions, probe_acp_capabilities};
 use crate::native_supervisor::detection::binary::{
-    any_env_nonempty, build_probe_command, parse_semver_triplet, run_command_with_timeout,
-    spawn_interactive_probe, user_home_dir,
+    any_env_nonempty, build_probe_command, empty_probe_dir, parse_semver_triplet,
+    run_command_with_timeout, spawn_interactive_probe, user_home_dir,
 };
 use crate::native_supervisor::detection::capabilities::{
     ProbedCapabilities, ProviderStatusOverlay, base_cap_json, build_context_size_capabilities,
     capitalize_segment, capitalize_word, is_dotted_number, make_model_option,
     sort_efforts_canonical, strip_ansi, strip_bracket_params,
 };
+use crate::native_supervisor::detection::probe_scope;
+
+use super::devin_models::{
+    DevinVariants, build_devin_sub_providers, devin_fast_capable_family_members, devin_gui_catalog,
+    devin_gui_family_selections, ensure_terminal_variant_families, parse_devin_models_json,
+    remember_launch_catalog,
+};
 
 // ── 1. Devin ────────────────────────────────────────────────────────────────
 
-const DEVIN_EFFORT_ORDER: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-
 fn devin_credentials_path(extra: &BTreeMap<String, String>) -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        let root = extra
-            .get("APPDATA")
+    let env_value = |key: &str| {
+        extra
+            .get(key)
             .cloned()
-            .or_else(|| env::var("APPDATA").ok())
+            .or_else(|| probe_scope::host_env(key))
             .filter(|s| !s.trim().is_empty())
+    };
+    // A distribution is Linux even when the host is not.
+    if cfg!(windows) && probe_scope::current().is_none() {
+        let root = env_value("APPDATA")
             .map(PathBuf::from)
             .or_else(|| user_home_dir().map(|home| home.join("AppData/Roaming")))?;
-        Some(root.join("devin/credentials.toml"))
+        return Some(root.join("devin/credentials.toml"));
     }
-    #[cfg(not(windows))]
-    {
-        if let Some(xdg) = extra
-            .get("XDG_DATA_HOME")
-            .cloned()
-            .or_else(|| env::var("XDG_DATA_HOME").ok())
-            .filter(|s| !s.trim().is_empty())
-        {
-            return Some(PathBuf::from(xdg).join("devin").join("credentials.toml"));
-        }
-        let home = user_home_dir()?;
-        Some(home.join(".local/share/devin/credentials.toml"))
+    if let Some(xdg) = env_value("XDG_DATA_HOME") {
+        return Some(probe_scope::host_path(&xdg).join("devin/credentials.toml"));
     }
+    Some(user_home_dir()?.join(".local/share/devin/credentials.toml"))
 }
 
 fn has_devin_credentials(content: &str) -> bool {
@@ -67,362 +66,30 @@ fn has_devin_credentials(content: &str) -> bool {
         })
 }
 
-struct ParsedDevinVariantTail {
-    effort: Option<String>,
-    fast: bool,
-    thinking: bool,
-    context: Option<String>,
-    composite: Option<String>,
+fn list_devin_models(
+    exe: &Path,
+    env: &BTreeMap<String, String>,
+) -> Option<(ProbedCapabilities, DevinVariants)> {
+    let listed = run_command_with_timeout(
+        exe,
+        &["models", "list", "--format", "json"],
+        env,
+        None,
+        Duration::from_secs(20),
+    );
+    let parsed = listed
+        .ok
+        .then(|| parse_devin_models_json(&listed.stdout))
+        .flatten();
+    if let Some((_, catalog)) = &parsed {
+        remember_launch_catalog(&catalog.families);
+    }
+    parsed
 }
 
-fn parse_devin_variant_tail(tail: &str) -> ParsedDevinVariantTail {
-    let mut work = tail.trim().to_owned();
-    let mut fast = false;
-    let mut context: Option<String> = None;
-
-    // Strip `Fast` and `1M` markers when not composite (`+`)
-    if !work.contains(" + ") {
-        let words: Vec<&str> = work.split_whitespace().collect();
-        let mut kept = Vec::new();
-        for w in words {
-            if w.eq_ignore_ascii_case("fast") {
-                fast = true;
-            } else if w.eq_ignore_ascii_case("1m") {
-                context = Some("1m".to_owned());
-            } else {
-                kept.push(w);
-            }
-        }
-        work = kept.join(" ");
-    }
-
-    if work.is_empty() {
-        return ParsedDevinVariantTail {
-            effort: None,
-            fast,
-            thinking: false,
-            context,
-            composite: None,
-        };
-    }
-    let lower = work.to_ascii_lowercase();
-    if lower == "thinking" {
-        return ParsedDevinVariantTail {
-            effort: None,
-            fast,
-            thinking: true,
-            context,
-            composite: None,
-        };
-    }
-    if lower == "no thinking" {
-        return ParsedDevinVariantTail {
-            effort: Some("none".to_owned()),
-            fast,
-            thinking: false,
-            context,
-            composite: None,
-        };
-    }
-    let trimmed_thinking = lower.strip_suffix(" thinking").unwrap_or(&lower).trim();
-    if DEVIN_EFFORT_ORDER.contains(&trimmed_thinking) {
-        return ParsedDevinVariantTail {
-            effort: Some(trimmed_thinking.to_owned()),
-            fast,
-            thinking: false,
-            context,
-            composite: None,
-        };
-    }
-    ParsedDevinVariantTail {
-        effort: None,
-        fast: false,
-        thinking: false,
-        context: None,
-        composite: Some(tail.trim().to_owned()),
-    }
-}
-
-fn parse_devin_slug_family(slug: &str) -> Option<(String, Vec<u32>)> {
-    let lower = slug.to_ascii_lowercase();
-    let prefixes = [
-        "claude-opus",
-        "claude-sonnet",
-        "claude-haiku",
-        "claude-fable",
-        "deepseek-v",
-        "kimi-k",
-        "gpt",
-        "glm",
-        "grok",
-        "gemini",
-        "swe",
-    ];
-    let matched_prefix = prefixes.iter().find(|p| lower.starts_with(*p))?;
-    let rest = lower[matched_prefix.len()..].trim_start_matches('-');
-    let mut ver_str = String::new();
-    let mut tier_str = "";
-    for (idx, ch) in rest.char_indices() {
-        if ch.is_ascii_digit() || ch == '.' {
-            ver_str.push(ch);
-        } else {
-            tier_str = rest[idx..].trim_start_matches('-');
-            break;
-        }
-    }
-    if ver_str.is_empty() {
-        return None;
-    }
-    let nums: Vec<u32> = ver_str
-        .split('.')
-        .filter_map(|s| s.parse::<u32>().ok())
-        .collect();
-    if nums.is_empty() {
-        return None;
-    }
-    let normalized_tier = if *matched_prefix == "swe" && tier_str == "fast" {
-        ""
-    } else {
-        tier_str
-    };
-    Some((format!("{matched_prefix}:{normalized_tier}"), nums))
-}
-
-#[derive(Default)]
-struct DevinVariants {
-    costs: HashMap<String, String>,
-    fast: HashSet<String>,
-    effortless: HashSet<String>,
-}
-
-fn parse_devin_models_json(raw: &str) -> Option<(ProbedCapabilities, DevinVariants)> {
-    let val: Value = serde_json::from_str(raw).ok()?;
-    let families = val["families"].as_array()?;
-    if families.is_empty() {
-        return None;
-    }
-
-    let mut models = Vec::new();
-    let mut model_efforts = Map::new();
-    let mut model_default_efforts = Map::new();
-    let mut fast_models = Vec::new();
-    let mut thinking_models = Vec::new();
-    let mut model_context_sizes = Map::new();
-    let mut all_efforts = BTreeSet::new();
-    let mut gui = DevinVariants::default();
-    let mut family_slugs: Vec<(String, Vec<String>)> = Vec::new();
-
-    for fam in families {
-        let Some(fam_label) = fam["family_label"].as_str() else {
-            continue;
-        };
-        let fam_slug = fam["slug"].as_str().unwrap_or("");
-        let Some(variants) = fam["variants"].as_array() else {
-            continue;
-        };
-        let Some(first_uid) = variants.first().and_then(|v| v["model_uid"].as_str()) else {
-            continue;
-        };
-
-        let mut fam_uids = Vec::new();
-        let mut regular_efforts = Vec::new();
-        let mut has_fast = false;
-        let mut has_thinking = false;
-        let mut has_1m = false;
-        let mut has_default_ctx = false;
-        let mut unique_costs = Vec::new();
-        let mut composites = Vec::new();
-        let mut regular = Vec::new();
-        let mut pairs = Vec::new();
-        let mut fast_pairs = HashSet::new();
-
-        for v in variants {
-            let Some(uid) = v["model_uid"].as_str() else {
-                continue;
-            };
-            fam_uids.push(uid.to_owned());
-            if let Some(cost) = v["cost_summary"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                gui.costs.insert(uid.to_owned(), cost.to_owned());
-                if !unique_costs.contains(&cost.to_owned()) {
-                    unique_costs.push(cost.to_owned());
-                }
-            }
-            let vlabel = v["label"].as_str().unwrap_or(uid);
-            let tail = vlabel
-                .strip_prefix(fam_label)
-                .map(str::trim)
-                .unwrap_or(vlabel);
-            let parsed_tail = parse_devin_variant_tail(tail);
-            if let Some(comp) = parsed_tail.composite {
-                // The GUI exposes speed separately for matching Fusion pairs.
-                if comp.contains(" + ") {
-                    let mut fast = false;
-                    let key = comp
-                        .trim_start_matches('(')
-                        .trim_end_matches(')')
-                        .split_whitespace()
-                        .filter(|word| {
-                            if word.eq_ignore_ascii_case("fast") {
-                                fast = true;
-                                return false;
-                            }
-                            true
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    if fast {
-                        fast_pairs.insert(key.clone());
-                    }
-                    pairs.push((uid, key));
-                }
-                composites.push((uid.to_owned(), comp));
-            } else {
-                regular.push(uid);
-                if parsed_tail.fast {
-                    has_fast = true;
-                }
-                if parsed_tail.thinking {
-                    has_thinking = true;
-                }
-                if parsed_tail.context.as_deref() == Some("1m") {
-                    has_1m = true;
-                } else {
-                    has_default_ctx = true;
-                }
-                if let Some(eff) = parsed_tail.effort {
-                    if !regular_efforts.contains(&eff) {
-                        regular_efforts.push(eff.clone());
-                    }
-                    all_efforts.insert(eff);
-                }
-            }
-        }
-
-        for (uid, key) in pairs {
-            if fast_pairs.contains(&key) {
-                gui.fast.insert(uid.to_owned());
-            }
-        }
-        for uid in regular {
-            if has_fast {
-                gui.fast.insert(uid.to_owned());
-            }
-            if regular_efforts.is_empty() {
-                gui.effortless.insert(uid.to_owned());
-            }
-        }
-        if !fam_slug.is_empty() {
-            family_slugs.push((fam_slug.to_owned(), fam_uids));
-        }
-
-        if composites.len() == variants.len() && !composites.is_empty() {
-            model_efforts.insert(first_uid.to_owned(), json!([]));
-            for (uid, comp_label) in composites {
-                models.push(make_model_option(&uid, &comp_label, None, None));
-            }
-        } else {
-            let desc = (!unique_costs.is_empty()).then(|| unique_costs.join("\n"));
-            models.push(make_model_option(
-                first_uid,
-                fam_label,
-                desc.as_deref(),
-                None,
-            ));
-            let sorted_reg: Vec<String> = DEVIN_EFFORT_ORDER
-                .iter()
-                .filter(|e| regular_efforts.iter().any(|r| r == *e))
-                .map(|s| (*s).to_owned())
-                .collect();
-            model_efforts.insert(first_uid.to_owned(), json!(sorted_reg));
-            if let Some(first_eff) = sorted_reg.first() {
-                model_default_efforts.insert(first_uid.to_owned(), json!(first_eff));
-            }
-            if has_fast {
-                fast_models.push(first_uid.to_owned());
-            }
-            if has_thinking {
-                thinking_models.push(first_uid.to_owned());
-            }
-            if has_1m || has_default_ctx {
-                let mut ctxs = Vec::new();
-                if has_default_ctx {
-                    ctxs.push("default");
-                }
-                if has_1m {
-                    ctxs.push("1m");
-                }
-                if ctxs.len() > 1 {
-                    model_context_sizes.insert(first_uid.to_owned(), json!(ctxs));
-                }
-            }
-            for (uid, comp_label) in composites {
-                models.push(make_model_option(&uid, &comp_label, None, None));
-            }
-        }
-    }
-
-    // Slug-based defaultHiddenModels: hide older versions per line:tier
-    let mut newest_by_line: HashMap<String, Vec<u32>> = HashMap::new();
-    for (slug, _) in &family_slugs {
-        if let Some((line, ver)) = parse_devin_slug_family(slug) {
-            newest_by_line
-                .entry(line)
-                .and_modify(|cur| {
-                    if ver > *cur {
-                        *cur = ver.clone();
-                    }
-                })
-                .or_insert(ver);
-        }
-    }
-    let mut hidden = Vec::new();
-    for (slug, uids) in &family_slugs {
-        if let Some((line, ver)) = parse_devin_slug_family(slug)
-            && let Some(newest) = newest_by_line.get(&line)
-            && ver < *newest
-        {
-            hidden.extend(uids.iter().cloned());
-        }
-    }
-
-    let ordered_efforts: Vec<String> = DEVIN_EFFORT_ORDER
-        .iter()
-        .filter(|e| all_efforts.contains(**e))
-        .map(|s| (*s).to_owned())
-        .collect();
-
-    let caps = ProbedCapabilities {
-        models,
-        default_hidden_models: (!hidden.is_empty()).then_some(hidden),
-        efforts: (!ordered_efforts.is_empty()).then_some(ordered_efforts),
-        model_efforts: (!model_efforts.is_empty()).then_some(model_efforts),
-        model_default_efforts: (!model_default_efforts.is_empty()).then_some(model_default_efforts),
-        fast_models: (!fast_models.is_empty()).then_some(fast_models),
-        thinking_models: (!thinking_models.is_empty()).then_some(thinking_models),
-        context_sizes: (!model_context_sizes.is_empty()).then(|| {
-            vec![
-                json!({ "id": "default", "label": "Default" }),
-                json!({ "id": "1m", "label": "1M" }),
-            ]
-        }),
-        model_context_sizes: (!model_context_sizes.is_empty()).then_some(model_context_sizes),
-        ..ProbedCapabilities::default()
-    };
-    Some((caps, gui))
-}
-
-// Devin's ACP session reports current selections during discovery. They
-// belong to that temporary session and are not defaults for new threads.
-fn devin_gui_catalog(base: &ProbedCapabilities) -> ProbedCapabilities {
-    ProbedCapabilities {
-        default_effort: None,
-        model_default_efforts: None,
-        ..base.clone()
-    }
+/// Lists the catalog for a launch that runs before detection listed it.
+pub(in crate::native_supervisor) fn load_devin_catalog(exe: &Path, env: &BTreeMap<String, String>) {
+    list_devin_models(exe, env);
 }
 
 pub fn probe_devin(
@@ -461,27 +128,22 @@ pub fn probe_devin(
         default_approval_policy: Some("bypass".to_owned()),
         bypass_permissions: Some(json!({ "approvalPolicy": "bypass" })),
         auto_approval: Some(json!({ "approvalPolicy": "smart" })),
+        utility_rank: Some(48),
         mcp_scope: Some(json!({ "terminal": "none", "gui": "launch" })),
         ..ProbedCapabilities::default()
     };
 
     let mut variants = DevinVariants::default();
     if let Some(exe) = bin {
-        let catalog_out = run_command_with_timeout(
-            exe,
-            &["models", "list", "--format", "json"],
-            &env,
-            None,
-            Duration::from_secs(20),
-        );
-        if catalog_out.ok
-            && let Some((parsed, catalog)) = parse_devin_models_json(&catalog_out.stdout)
-        {
+        if let Some((parsed, catalog)) = list_devin_models(exe, &env) {
             caps.models = parsed.models;
             caps.default_hidden_models = parsed.default_hidden_models;
             caps.efforts = parsed.efforts;
             caps.model_efforts = parsed.model_efforts;
             caps.model_default_efforts = parsed.model_default_efforts;
+            caps.sub_providers = parsed.sub_providers;
+            caps.model_sub_provider = parsed.model_sub_provider;
+            caps.model_families = parsed.model_families;
             caps.fast_models = parsed.fast_models;
             caps.thinking_models = parsed.thinking_models;
             caps.context_sizes = parsed.context_sizes;
@@ -497,6 +159,7 @@ pub fn probe_devin(
         };
         if let Some(acp) = probe_acp_capabilities(exe, &acp_opts) {
             let mut gui_caps = devin_gui_catalog(&caps);
+            let mut fast_ids = variants.fast;
             if !acp.models.is_empty() {
                 gui_caps.models = acp
                     .models
@@ -512,15 +175,63 @@ pub fn probe_devin(
                         m
                     })
                     .collect();
+                let gui_families =
+                    devin_gui_family_selections(&gui_caps.models, &variants.families);
+                let mut terminal_families = caps.model_families.take().unwrap_or_default();
+                ensure_terminal_variant_families(
+                    &caps.models,
+                    &mut terminal_families,
+                    &gui_families,
+                );
+                caps.model_families = (!terminal_families.is_empty()).then_some(terminal_families);
+                let terminal_families_ref = caps.model_families.as_deref().unwrap_or(&[]);
+                fast_ids.extend(devin_fast_capable_family_members(
+                    &gui_families,
+                    terminal_families_ref,
+                ));
+                gui_caps.model_families = Some(gui_families);
+                let hidden_set: HashSet<&str> = caps
+                    .default_hidden_models
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                gui_caps.default_hidden_models = Some(
+                    gui_caps
+                        .models
+                        .iter()
+                        .filter_map(|model| model["id"].as_str())
+                        .filter(|id| hidden_set.contains(id))
+                        .map(str::to_owned)
+                        .collect(),
+                );
             }
-            if caps.sub_providers.is_none() {
-                caps.sub_providers = acp.sub_providers.clone();
+            if let Some((sps, msp)) =
+                build_devin_sub_providers(&caps.models, caps.model_families.as_deref())
+            {
+                caps.sub_providers = Some(sps);
+                caps.model_sub_provider = Some(msp);
             }
-            if caps.model_sub_provider.is_none() {
-                caps.model_sub_provider = acp.model_sub_provider.clone();
+            if let Some((gui_sps, gui_msp)) = build_devin_sub_providers(
+                &gui_caps.models,
+                gui_caps
+                    .model_families
+                    .as_deref()
+                    .or(caps.model_families.as_deref()),
+            ) {
+                gui_caps.sub_providers = Some(gui_sps);
+                gui_caps.model_sub_provider = Some(gui_msp);
+                if caps.sub_providers.is_none() {
+                    caps.sub_providers = gui_caps.sub_providers.clone();
+                }
+                if caps.model_sub_provider.is_none() {
+                    caps.model_sub_provider = gui_caps.model_sub_provider.clone();
+                }
+            } else {
+                gui_caps.sub_providers = None;
+                gui_caps.model_sub_provider = None;
             }
-            gui_caps.sub_providers = acp.sub_providers;
-            gui_caps.model_sub_provider = acp.model_sub_provider;
             if acp.efforts.is_some() {
                 gui_caps.efforts = acp.efforts;
             }
@@ -533,7 +244,6 @@ pub fn probe_devin(
                 }
             }
             gui_caps.model_efforts = (!efforts.is_empty()).then_some(efforts);
-            let mut fast_ids = variants.fast;
             fast_ids.extend(acp.fast_models.unwrap_or_default());
             gui_caps.fast_models = Some(
                 gui_caps
@@ -545,6 +255,9 @@ pub fn probe_devin(
                     .collect(),
             );
             gui_caps.approval_policies = Some(gui_policies);
+            // The same CLI serves the Terminal, so both offer its commands.
+            caps.slash_commands = (!acp.slash_commands.is_empty()).then_some(acp.slash_commands);
+            gui_caps.slash_commands = caps.slash_commands.clone();
             gui_caps.live_input_mode = Some("server".to_owned());
             caps.presentation_capabilities = Some(json!({ "gui": base_cap_json(&gui_caps) }));
             // Logged-out sessions can initialize successfully. Only an
@@ -557,6 +270,7 @@ pub fn probe_devin(
 
     ProviderStatusOverlay {
         auth_state,
+        auth_logout_supported: bin.map(|_| true),
         login_command: Some("devin auth login".to_owned()),
         update: Some(json!({
             "homebrewCask": "devin-cli",
@@ -639,12 +353,42 @@ struct MuseMspProbeResult {
     has_read_only: bool,
 }
 
+/// The reply to request `target`. Muse answers requests in any order, so replies
+/// to other requests are kept in `early` for their own turn.
+fn wait_for_reply(
+    rx: &Receiver<Value>,
+    early: &mut BTreeMap<u64, Value>,
+    target: u64,
+    deadline: Instant,
+) -> Option<Value> {
+    if let Some(reply) = early.remove(&target) {
+        return Some(reply);
+    }
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let message = rx.recv_timeout(left).ok()?;
+        if message.get("method").is_some() {
+            continue;
+        }
+        match message["id"].as_u64() {
+            Some(id) if id == target => return Some(message),
+            Some(id) => {
+                early.insert(id, message);
+            }
+            None => {}
+        }
+    }
+}
+
 fn probe_muse_msp(bin: &Path, env: &BTreeMap<String, String>) -> Option<MuseMspProbeResult> {
     let mut cmd = build_probe_command(
         bin,
         &["serve", "--no-session-log", "--trust-workspace"],
         env,
-        None,
+        empty_probe_dir().as_deref(),
     );
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -655,18 +399,8 @@ fn probe_muse_msp(bin: &Path, env: &BTreeMap<String, String>) -> Option<MuseMspP
     let rx = &probe.rx;
 
     let deadline = Instant::now() + Duration::from_secs(8);
-    let wait_id = |target: u64| -> Option<Value> {
-        loop {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            if rem.is_zero() {
-                return None;
-            }
-            let msg = rx.recv_timeout(rem).ok()?;
-            if msg.get("method").is_none() && msg["id"].as_u64() == Some(target) {
-                return Some(msg);
-            }
-        }
-    };
+    let mut early = BTreeMap::new();
+    let mut wait_id = |target: u64| wait_for_reply(rx, &mut early, target, deadline);
 
     let init = serde_json::to_string(&json!({
         "jsonrpc": "2.0",
@@ -786,6 +520,57 @@ fn parse_muse_msp_responses(
     })
 }
 
+/// The skills of `muse skills list --json` as composer commands.
+fn muse_skill_commands(output: &str) -> Vec<Value> {
+    let Ok(parsed) = serde_json::from_str::<Value>(output) else {
+        return Vec::new();
+    };
+    parsed
+        .as_array()
+        .or_else(|| parsed["skills"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|skill| skill["activation"].as_str().is_none_or(|a| a == "on"))
+        .filter_map(|skill| {
+            let name = skill["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())?;
+            let scope = if skill["scope"] == "project" {
+                "project"
+            } else {
+                "global"
+            };
+            let mut command = json!({
+                "id": format!("muse-skill-{name}"),
+                "label": name,
+                "section": "skills",
+                "skillName": name,
+                "skillInvocation": format!("/skill {name}"),
+                "skillProvider": "muse",
+                "skillScope": scope,
+            });
+            let description = ["short_description", "description"]
+                .iter()
+                .find_map(|key| skill[*key].as_str().filter(|text| !text.is_empty()));
+            if let Some(description) = description {
+                command["description"] = json!(description);
+            }
+            Some(command)
+        })
+        .collect()
+}
+
+/// Muse's stored sign-in, which the launcher lets `MUSE_AUTH_PATH` move.
+fn muse_auth_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    env.get("MUSE_AUTH_PATH")
+        .cloned()
+        .or_else(|| probe_scope::host_env("MUSE_AUTH_PATH"))
+        .filter(|path| !path.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| user_home_dir().map(|home| home.join(".config/muse/auth.json")))
+}
+
 pub fn probe_muse(
     bin: Option<&Path>,
     _version: Option<&str>,
@@ -795,8 +580,8 @@ pub fn probe_muse(
     env.retain(|key, _| !key.eq_ignore_ascii_case("MUSE_NO_AUTO_UPDATE"));
     env.insert("MUSE_NO_AUTO_UPDATE".to_owned(), "1".to_owned());
 
-    let auth_file_ok = user_home_dir()
-        .and_then(|h| fs::read_to_string(h.join(".config/muse/auth.json")).ok())
+    let auth_file_ok = muse_auth_path(&env)
+        .and_then(|path| fs::read_to_string(path).ok())
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .is_some_and(|v| v["providers"].as_object().is_some_and(|p| !p.is_empty()));
     let auth_state = if any_env_nonempty(&["META_API_KEY"], &env) || auth_file_ok {
@@ -885,36 +670,10 @@ pub fn probe_muse(
             None,
             Duration::from_secs(8),
         );
-        if skills_out.ok
-            && let Ok(parsed) = serde_json::from_str::<Value>(&skills_out.stdout)
-            && let Some(arr) = parsed.as_array().or_else(|| parsed["skills"].as_array())
-        {
-            let cmds: Vec<Value> = arr
-                .iter()
-                .filter(|s| s["activation"].as_str().is_none_or(|a| a == "on"))
-                .filter_map(|s| {
-                    let name = s["name"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|n| !n.is_empty())?;
-                    let desc = s["description"].as_str().unwrap_or("");
-                    let label = if desc.is_empty() {
-                        name.to_owned()
-                    } else {
-                        format!("{name} — {desc}")
-                    };
-                    Some(json!({
-                        "id": name,
-                        "label": label,
-                        "section": "skills",
-                        "skillName": name,
-                        "skillInvocation": format!("/{name}"),
-                        "skillProvider": "Muse",
-                    }))
-                })
-                .collect();
-            if !cmds.is_empty() {
-                slash_commands = Some(cmds);
+        if skills_out.ok {
+            let commands = muse_skill_commands(&skills_out.stdout);
+            if !commands.is_empty() {
+                slash_commands = Some(commands);
             }
         }
     }
@@ -972,10 +731,10 @@ fn pi_agent_dir(extra: &BTreeMap<String, String>) -> Option<PathBuf> {
     if let Some(dir) = extra
         .get("PI_CODING_AGENT_DIR")
         .cloned()
-        .or_else(|| env::var("PI_CODING_AGENT_DIR").ok())
+        .or_else(|| probe_scope::host_env("PI_CODING_AGENT_DIR"))
         .filter(|s| !s.trim().is_empty())
     {
-        return Some(PathBuf::from(dir));
+        return Some(probe_scope::host_path(&dir));
     }
     user_home_dir().map(|h| h.join(".pi").join("agent"))
 }
@@ -1540,6 +1299,25 @@ fn humanize_commandcode_label(id: &str) -> String {
         .join(" ")
 }
 
+// Cold Windows launches can miss the version deadline before the JS CLI loads.
+fn commandcode_shim_version(bin: &Path) -> Option<String> {
+    if bin.file_name()?.to_str()? != "command-code.cmd" {
+        return None;
+    }
+    let shim = fs::read_to_string(bin).ok()?;
+    if !shim.contains(r"%dp0%\node_modules\command-code\dist\index.mjs") {
+        return None;
+    }
+    let package = bin.parent()?.join("node_modules/command-code");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(package.join("package.json")).ok()?).ok()?;
+    if manifest["name"] != "command-code" || !package.join("dist/index.mjs").is_file() {
+        return None;
+    }
+    let version = manifest["version"].as_str()?;
+    parse_semver_triplet(version).map(|_| version.to_owned())
+}
+
 fn commandcode_supports_acp(version: Option<&str>) -> bool {
     version
         .and_then(parse_semver_triplet)
@@ -1592,7 +1370,10 @@ pub fn probe_commandcode(
         None
     };
 
-    let supports_acp = commandcode_supports_acp(version);
+    let shim_version = bin
+        .filter(|_| version.is_none())
+        .and_then(commandcode_shim_version);
+    let supports_acp = commandcode_supports_acp(version.or(shim_version.as_deref()));
     let mut caps = ProbedCapabilities {
         models: Vec::new(),
         default_effort: Some("medium".to_owned()),
@@ -1606,6 +1387,7 @@ pub fn probe_commandcode(
         default_approval_policy: Some("yolo".to_owned()),
         bypass_permissions: Some(json!({ "approvalPolicy": "yolo" })),
         requires_workspace_local_attachments: Some(true),
+        utility_rank: Some(60),
         reports_skill_catalog: Some(supports_acp),
         presentation_modes: Some(if supports_acp {
             vec!["terminal".to_owned(), "gui".to_owned()]
@@ -1724,6 +1506,7 @@ pub fn probe_commandcode(
 
     ProviderStatusOverlay {
         auth_state,
+        version: shim_version,
         login_command: Some("command-code login".to_owned()),
         prefer_terminal_login: Some(true),
         auth_methods: Some(vec![json!({
@@ -1742,8 +1525,9 @@ pub fn probe_commandcode(
 
 // ── 5. fx ───────────────────────────────────────────────────────────────────
 
-const FX_BACKENDS: &[(&str, &str, &str)] = &[
+pub(crate) const FX_BACKENDS: &[(&str, &str, &str)] = &[
     ("vercel-ai-gateway", "vercel", "Vercel AI Gateway"),
+    ("google", "google", "Google"),
     ("codex", "codex", "Codex"),
     ("grok", "grok", "Grok"),
 ];
@@ -1774,7 +1558,7 @@ fn parse_fx_models_json(stdout: &str) -> Option<Vec<Value>> {
     mval["models"].as_array().cloned()
 }
 
-fn parse_fx_connected_providers(stdout: &str) -> Option<Vec<Value>> {
+pub(crate) fn parse_fx_connected_providers(stdout: &str) -> Option<Vec<Value>> {
     let st = serde_json::from_str::<Value>(stdout).ok()?;
     if st["kind"].as_str() != Some("status") {
         return None;
@@ -1919,36 +1703,52 @@ pub fn probe_fx(
         conn_env.insert("FX_PROVIDER".to_owned(), "codex".to_owned());
         conn_env.insert("FX_MODEL".to_owned(), "poracode-status-probe".to_owned());
 
+        let distro = probe_scope::current();
         let (status_out, (models_out, conn_out)) = std::thread::scope(|s| {
             let exe_ref = exe;
             let env_ref = &env;
             let conn_env_ref = &conn_env;
-            let status_h = s.spawn(move || {
-                run_command_with_timeout(
-                    exe_ref,
-                    &["status", "--json"],
-                    env_ref,
-                    None,
-                    Duration::from_secs(15),
-                )
+            let status_h = s.spawn({
+                let distro = distro.clone();
+                move || {
+                    probe_scope::run_in(distro, || {
+                        run_command_with_timeout(
+                            exe_ref,
+                            &["status", "--json"],
+                            env_ref,
+                            None,
+                            Duration::from_secs(15),
+                        )
+                    })
+                }
             });
-            let models_h = s.spawn(move || {
-                run_command_with_timeout(
-                    exe_ref,
-                    &["models", "--json"],
-                    env_ref,
-                    None,
-                    Duration::from_secs(15),
-                )
+            let models_h = s.spawn({
+                let distro = distro.clone();
+                move || {
+                    probe_scope::run_in(distro, || {
+                        run_command_with_timeout(
+                            exe_ref,
+                            &["models", "--json"],
+                            env_ref,
+                            None,
+                            Duration::from_secs(15),
+                        )
+                    })
+                }
             });
-            let conn_h = s.spawn(move || {
-                run_command_with_timeout(
-                    exe_ref,
-                    &["status", "--json"],
-                    conn_env_ref,
-                    None,
-                    Duration::from_secs(15),
-                )
+            let conn_h = s.spawn({
+                let distro = distro.clone();
+                move || {
+                    probe_scope::run_in(distro, || {
+                        run_command_with_timeout(
+                            exe_ref,
+                            &["status", "--json"],
+                            conn_env_ref,
+                            None,
+                            Duration::from_secs(15),
+                        )
+                    })
+                }
             });
             (
                 status_h.join().unwrap_or_default(),
@@ -2009,6 +1809,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn devin_offers_the_commands_its_agent_advertises() {
+        let dir = tempfile::tempdir().expect("dir");
+        let replies = [
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"review","description":"Review changes"}]}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#,
+        ];
+        #[cfg(windows)]
+        let script = {
+            let script = dir.path().join("devin.cmd");
+            let body = format!(
+                "@echo off\r\nif not \"%1\"==\"acp\" exit /b 1\r\nset /p request=\r\necho {}\r\n\
+                 set /p request=\r\necho {}\r\necho {}\r\nset /p request=\r\n",
+                replies[0], replies[1], replies[2]
+            );
+            std::fs::write(&script, body).expect("script");
+            script
+        };
+        #[cfg(unix)]
+        let script = {
+            let script = dir.path().join("devin");
+            let body = format!(
+                "#!/bin/sh\n[ \"$1\" = acp ] || exit 1\nread -r request\nprintf '%s\\n' '{}'\n\
+                 read -r request\nprintf '%s\\n' '{}' '{}'\nread -r request\n",
+                replies[0], replies[1], replies[2]
+            );
+            crate::test_script::write_executable(&script, &body);
+            script
+        };
+        // Keep the probe away from any real sign-in on this machine.
+        let home = dir.path().to_string_lossy().into_owned();
+        let env: BTreeMap<String, String> = ["APPDATA", "XDG_DATA_HOME", "HOME", "USERPROFILE"]
+            .map(|name| (name.to_owned(), home.clone()))
+            .into();
+
+        let overlay = probe_devin(Some(&script), None, Some(&env));
+        let caps = overlay.capabilities;
+        let caps = json!([caps.slash_commands, caps.presentation_capabilities]).to_string();
+        // Each command carries its description twice, for chat and terminal.
+        assert_eq!(caps.matches("Review changes").count(), 4, "{caps}");
+    }
+
+    #[test]
+    fn devin_offers_sign_out_once_installed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let home = dir.path().to_string_lossy().into_owned();
+        let env: BTreeMap<String, String> = ["APPDATA", "XDG_DATA_HOME", "HOME", "USERPROFILE"]
+            .map(|name| (name.to_owned(), home.clone()))
+            .into();
+        let missing = dir.path().join("devin");
+
+        let installed = probe_devin(Some(&missing), None, Some(&env));
+        assert_eq!(installed.auth_logout_supported, Some(true));
+        assert_eq!(
+            probe_devin(None, None, Some(&env)).auth_logout_supported,
+            None
+        );
+    }
+
+    #[test]
     fn commandcode_model_names_cache_coalesces_and_preserves_stale_public_names() {
         use std::sync::{
             Arc, Barrier,
@@ -2051,6 +1911,29 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn commandcode_version_fallback_requires_the_matching_launcher_and_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("command-code.cmd");
+        let package = dir.path().join("node_modules/command-code");
+        fs::create_dir_all(package.join("dist")).unwrap();
+        fs::write(
+            package.join("package.json"),
+            r#"{"name":"command-code","version":"1.100.1"}"#,
+        )
+        .unwrap();
+        fs::write(
+            &shim,
+            r#""%dp0%\node_modules\command-code\dist\index.mjs" %*"#,
+        )
+        .unwrap();
+        assert!(commandcode_shim_version(&shim).is_none());
+        fs::write(package.join("dist/index.mjs"), "").unwrap();
+        assert_eq!(commandcode_shim_version(&shim).as_deref(), Some("1.100.1"));
+        fs::write(&shim, "other.cmd").unwrap();
+        assert!(commandcode_shim_version(&shim).is_none());
     }
 
     #[test]
@@ -2097,129 +1980,11 @@ mod tests {
     }
 
     #[test]
-    fn devin_composite_choices_do_not_add_family_controls() {
-        let sample = json!({
-            "families": [{
-                "family_label": "Fusion",
-                "slug": "fusion",
-                "variants": [
-                    {"model_uid": "pair-one", "label": "Fusion Left + Right"},
-                    {"model_uid": "pair-two", "label": "Fusion Other + Right"}
-                ]
-            }]
-        })
-        .to_string();
-        let (caps, _) = parse_devin_models_json(&sample).expect("devin");
-        let efforts = caps.model_efforts.expect("family controls");
-        assert_eq!(efforts.get("pair-one"), Some(&json!([])));
-        assert!(!efforts.contains_key("pair-two"));
-        assert_eq!(caps.models.len(), 2);
-    }
-
-    #[test]
-    fn devin_gui_does_not_inherit_terminal_effort_defaults() {
-        let base = ProbedCapabilities {
-            default_effort: Some("max".into()),
-            model_default_efforts: Some(Map::from_iter([("model".into(), json!("max"))])),
-            efforts: Some(vec!["low".into(), "max".into()]),
-            ..Default::default()
-        };
-        let gui = base_cap_json(&devin_gui_catalog(&base));
-        assert!(gui.get("defaultEffort").is_none());
-        assert!(gui.get("modelDefaultEfforts").is_none());
-        assert_eq!(gui["efforts"], json!(["low", "max"]));
-        assert_eq!(base.default_effort.as_deref(), Some("max"));
-    }
-
-    #[test]
-    fn devin_gui_speed_is_scoped_to_matching_pairs_and_regular_variants() {
-        let raw = json!({"families":[
-            {"family_label":"Fusion", "variants":[
-                {"model_uid":"normal", "label":"Fusion (Left High + Right)"},
-                {"model_uid":"fast", "label":"Fusion (Left High Fast + Right)"},
-                {"model_uid":"other", "label":"Fusion (Left Medium + Right)"},
-                {"model_uid":"right", "label":"Fusion (Left + Special)"},
-                {"model_uid":"right-fast", "label":"Fusion (Left + Special Fast)"}
-            ]},
-            {"family_label":"Standalone", "variants":[
-                {"model_uid":"plain", "label":"Standalone"},
-                {"model_uid":"think", "label":"Standalone Thinking"}
-            ]}
-        ]});
-        let (_, gui) = parse_devin_models_json(&raw.to_string()).expect("catalog");
-        assert_eq!(
-            gui.fast,
-            HashSet::from([
-                "normal".to_owned(),
-                "fast".to_owned(),
-                "right".to_owned(),
-                "right-fast".to_owned()
-            ])
-        );
-        assert_eq!(
-            gui.effortless,
-            HashSet::from(["plain".to_owned(), "think".to_owned()])
-        );
-    }
-
-    #[test]
     fn devin_credentials_require_a_nonempty_toml_key() {
         assert!(has_devin_credentials("windsurf_api_key = ' token '"));
         assert!(!has_devin_credentials("windsurf_api_key = '  '"));
         assert!(!has_devin_credentials("other_key = 'token'"));
         assert!(!has_devin_credentials("windsurf_api_key = ["));
-    }
-
-    #[test]
-    fn parses_devin_models_json_families_and_hidden() {
-        let sample = json!({
-            "families": [
-                {
-                    "family_label": "Claude Opus 4.6",
-                    "slug": "claude-opus-4.6",
-                    "variants": [
-                        { "model_uid": "claude-opus-4-6-medium", "label": "Claude Opus 4.6 Medium", "cost_summary": "$5 / 1M" },
-                        { "model_uid": "claude-opus-4-6-high", "label": "Claude Opus 4.6 High", "cost_summary": "$5 / 1M" }
-                    ]
-                },
-                {
-                    "family_label": "Claude Opus 5",
-                    "slug": "claude-opus-5",
-                    "variants": [
-                        { "model_uid": "claude-opus-5-medium", "label": "Claude Opus 5 Medium" },
-                        { "model_uid": "claude-opus-5-medium-fast", "label": "Claude Opus 5 Medium Fast" },
-                        { "model_uid": "claude-opus-5-medium-1m", "label": "Claude Opus 5 Medium 1M" }
-                    ]
-                }
-            ]
-        })
-        .to_string();
-
-        let (caps, _) = parse_devin_models_json(&sample).expect("devin");
-        assert_eq!(caps.models.len(), 2);
-        assert_eq!(caps.models[0]["label"], "Claude Opus 4.6");
-        assert_eq!(caps.models[1]["label"], "Claude Opus 5");
-        assert_eq!(
-            caps.fast_models,
-            Some(vec!["claude-opus-5-medium".to_owned()])
-        );
-        assert_eq!(
-            caps.model_efforts
-                .as_ref()
-                .unwrap()
-                .get("claude-opus-4-6-medium"),
-            Some(&json!(["medium", "high"]))
-        );
-        assert_eq!(
-            caps.model_context_sizes
-                .as_ref()
-                .unwrap()
-                .get("claude-opus-5-medium"),
-            Some(&json!(["default", "1m"]))
-        );
-        let hidden = caps.default_hidden_models.unwrap();
-        assert!(hidden.contains(&"claude-opus-4-6-medium".to_owned()));
-        assert!(!hidden.contains(&"claude-opus-5-medium".to_owned()));
     }
 
     #[test]
@@ -2269,13 +2034,14 @@ mod tests {
         );
         assert!(parse_fx_models_json("{\"kind\":\"other\",\"models\":[]}").is_none());
         let connected = parse_fx_connected_providers(
-            "{\"kind\":\"status\",\"connected_providers\":[\"grok\",\"vercel-ai-gateway\"]}",
+            "{\"kind\":\"status\",\"connected_providers\":[\"grok\",\"vercel-ai-gateway\",\"google\"]}",
         )
         .expect("connected");
         assert_eq!(
             connected,
             vec![
                 json!({ "id": "vercel", "label": "Vercel AI Gateway" }),
+                json!({ "id": "google", "label": "Google" }),
                 json!({ "id": "grok", "label": "Grok" }),
             ]
         );
@@ -2346,5 +2112,54 @@ mod tests {
                 "high".to_owned()
             ])
         );
+    }
+
+    /// Losing the early reply made read-only permissions come and go, and held
+    /// detection up until its deadline.
+    #[test]
+    fn muse_skills_are_invoked_through_the_skill_command() {
+        let commands = muse_skill_commands(
+            r#"{"skills":[
+                {"name":"review","scope":"project","short_description":"Short","description":"Long"},
+                {"name":"ship","scope":"user","description":"Ship it","activation":"on"},
+                {"name":"off","activation":"off"}
+            ]}"#,
+        );
+        assert_eq!(
+            commands,
+            [
+                json!({"id":"muse-skill-review","label":"review","description":"Short",
+                    "section":"skills","skillName":"review","skillInvocation":"/skill review",
+                    "skillProvider":"muse","skillScope":"project"}),
+                json!({"id":"muse-skill-ship","label":"ship","description":"Ship it",
+                    "section":"skills","skillName":"ship","skillInvocation":"/skill ship",
+                    "skillProvider":"muse","skillScope":"global"}),
+            ]
+        );
+        assert!(muse_skill_commands("not json").is_empty());
+    }
+
+    #[test]
+    fn muse_sign_in_follows_the_auth_path_override() {
+        let env = BTreeMap::from([("MUSE_AUTH_PATH".to_owned(), "/moved/auth.json".to_owned())]);
+        assert_eq!(
+            muse_auth_path(&env),
+            Some(PathBuf::from("/moved/auth.json"))
+        );
+    }
+
+    #[test]
+    fn muse_replies_are_kept_in_any_order() {
+        let (send, replies) = std::sync::mpsc::channel();
+        send.send(json!({"id": 3, "result": "profiles"})).unwrap();
+        send.send(json!({"id": 2, "method": "host/ask"})).unwrap();
+        send.send(json!({"id": 2, "result": "models"})).unwrap();
+        drop(send);
+        let mut early = BTreeMap::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut wait = |id| wait_for_reply(&replies, &mut early, id, deadline);
+        assert_eq!(wait(2).unwrap()["result"], "models");
+        assert_eq!(wait(3).unwrap()["result"], "profiles");
+        assert!(wait(4).is_none());
     }
 }

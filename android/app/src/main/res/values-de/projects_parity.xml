@@ -57,4 +57,5 @@
     <string name="workspace_pr_search_placeholder">Pull Requests filtern…</string>
     <string name="workspace_workflow_pin">Workflow anheften</string>
     <string name="workspace_workflow_unpin">Workflow lösen</string>
+    <string name="workspace_pr_filter_queued">Eingereiht</string>
 </resources>

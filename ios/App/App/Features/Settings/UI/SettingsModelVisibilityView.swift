@@ -21,8 +21,10 @@ struct SettingsModelVisibilityView: View {
 
   var body: some View {
     let hidden = catalog.effectiveHidden(saved: controller.composition.document.document?.hiddenModels ?? [:])
+    // Matches in another runtime keep the group, so its runtime picker stays reachable.
     let groups = catalog.groups.filter { $0.rows.contains { $0.matches(search) } }
-    let count = ModelVisibilityStrings.count(ModelVisibilityCatalog.visibleCount(catalog.rows, hidden: hidden), total: catalog.rows.count)
+    let displayedRows = groups.flatMap { group in rows(in: group).filter { $0.matches(search) } }
+    let count = ModelVisibilityStrings.count(ModelVisibilityCatalog.visibleCount(displayedRows, hidden: hidden), total: displayedRows.count)
     NavigationStack {
       List {
         Section {
@@ -46,7 +48,7 @@ struct SettingsModelVisibilityView: View {
         ForEach(groups) { group in
           groupSection(group, hidden: hidden)
         }
-        if !groups.contains(where: { rows(in: $0).contains { $0.matches(search) } }) {
+        if displayedRows.isEmpty {
           ContentUnavailableView.search(text: search)
             .listRowBackground(Color.clear)
         }
@@ -64,7 +66,7 @@ struct SettingsModelVisibilityView: View {
         if showsSearchActionsInset {
           PoracodeBottomActionDock {
             PoracodeCircleMenu {
-              visibilityActions
+              visibilityActions(displayedRows: displayedRows, hidden: hidden)
             } label: {
               Image(systemName: actionsSymbol)
             }
@@ -83,7 +85,9 @@ struct SettingsModelVisibilityView: View {
           // The centered wide sheet's bottom bar can be covered by the keyboard.
           ToolbarItem(placement: searchFocused && horizontalSizeClass == .regular
             ? .topBarLeading : .bottomBar) {
-            PoracodeToolbarMenu(title: actionsTitle, systemImage: actionsSymbol) { visibilityActions }
+            PoracodeToolbarMenu(title: actionsTitle, systemImage: actionsSymbol) {
+              visibilityActions(displayedRows: displayedRows, hidden: hidden)
+            }
               .disabled(!controller.canEdit)
               .accessibilityIdentifier("native-e2e.settings.models.actions")
           }
@@ -102,9 +106,15 @@ struct SettingsModelVisibilityView: View {
     .tint(Color.primary)
   }
 
-  @ViewBuilder private var visibilityActions: some View {
-    Button(ModelVisibilityStrings.showAll, systemImage: "eye") { setAll(visible: true) }
-    Button(ModelVisibilityStrings.hideAll, systemImage: "eye.slash") { setAll(visible: false) }
+  @ViewBuilder private func visibilityActions(displayedRows: [ModelVisibilityRow], hidden: [String: Set<String>]) -> some View {
+    Button(ModelVisibilityStrings.showAll, systemImage: "eye") {
+      setAll(visible: true, displayedRows: displayedRows, hidden: hidden)
+    }
+    .disabled(displayedRows.isEmpty)
+    Button(ModelVisibilityStrings.hideAll, systemImage: "eye.slash") {
+      setAll(visible: false, displayedRows: displayedRows, hidden: hidden)
+    }
+    .disabled(displayedRows.isEmpty)
   }
 
   private func rows(in group: ModelVisibilityGroup) -> [ModelVisibilityRow] {
@@ -121,6 +131,7 @@ struct SettingsModelVisibilityView: View {
       selectionRow(group.label, rows: rows, hidden: hidden, identifier: "provider.\(group.id)", isGroup: true) {
         HomeProviderIcon(kind: group.id, agentLabel: group.label).frame(width: 22, height: 22)
       } detail: { EmptyView() }
+      .disabled(rows.isEmpty)
       if group.surfaces.count > 1 {
         Picker(ModelVisibilityStrings.surface, selection: Binding(
           get: { selectedSurfaces[group.id] ?? "" }, set: { selectedSurfaces[group.id] = $0 }
@@ -177,7 +188,18 @@ struct SettingsModelVisibilityView: View {
     .accessibilityIdentifier("native-e2e.settings.models.\(identifier)")
   }
 
-  private func setAll(visible: Bool) { controller.setHidden(catalog.settingAll(visible: visible)) }
+  private func setAll(visible: Bool, displayedRows: [ModelVisibilityRow], hidden: [String: Set<String>]) {
+    let hasActiveSurfaceFilter = catalog.groups.contains { group in
+      selectedSurfaces[group.id].flatMap { id in group.surfaces.first { $0.id == id } } != nil
+    }
+    let changes: [String: [String]]
+    if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasActiveSurfaceFilter {
+      changes = catalog.settingAll(visible: visible)
+    } else {
+      changes = ModelVisibilityCatalog.toggling(displayedRows, visible: visible, hidden: hidden)
+    }
+    controller.setHidden(changes)
+  }
 }
 
 private struct ModelVisibilitySearchFocus: ViewModifier {

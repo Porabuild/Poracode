@@ -34,7 +34,7 @@ server advertises the PWA at port `3101` by default.
 
 ## Required toolchains
 
-- Node.js 26.13 or newer and the repository-pinned Bun preview for the remote
+- Node.js 26.13 or newer and the repository-pinned Bun version for the remote
   host, contract generator, and foundation harness.
 - Prefer Xcode 27.2 with its iOS 27.2 SDK for local builds and tests. Hosted CI
   and releases use Xcode 26.6 with SDK 26.5, also supported locally. Install

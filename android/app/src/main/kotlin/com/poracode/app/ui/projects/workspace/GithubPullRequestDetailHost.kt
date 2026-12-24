@@ -54,6 +54,7 @@ internal fun GithubPullRequestDetail(
     guideWriters: List<AgentStatusEntry>,
     enabled: Boolean,
     modifier: Modifier,
+    onSelectPr: ((Long) -> Unit)? = null,
     openFile: String? = null,
     onOpenFileChange: ((String) -> Unit)? = null,
     bottomClearance: Dp = WorkspaceBottomBarClearance,
@@ -127,7 +128,20 @@ internal fun GithubPullRequestDetail(
         )
     }
     val detailsPr = (displayEntry.prDetails as? JsonObject)?.child("pr")
+    val detailsObj = (displayEntry.prDetails as? JsonObject)?.child("details")
     val effectiveState = detailsPr?.string("state")?.takeIf(String::isNotBlank) ?: state
+    val effectiveIsInMergeQueue = if (detailsObj?.containsKey("isInMergeQueue") == true) {
+        detailsObj.boolean("isInMergeQueue")
+    } else {
+        detailsPr?.boolean("isInMergeQueue") == true
+    }
+    val effectiveIsMergeQueueEnabled = if (detailsObj?.containsKey("isMergeQueueEnabled") == true) {
+        detailsObj.boolean("isMergeQueueEnabled")
+    } else {
+        detailsPr?.boolean("isMergeQueueEnabled") == true
+    }
+    val effectiveHeadSha = (detailsPr?.stringOrNull("headSha") ?: detailsObj?.stringOrNull("headSha"))
+        ?.takeIf { EXPECTED_SHA_REGEX.matches(it) }
     val availability = pullRequestActionAvailability(
         effectiveState,
         detailsPr?.boolean("isDraft") ?: (effectiveState == "draft"),
@@ -185,11 +199,23 @@ internal fun GithubPullRequestDetail(
                 )
             },
             metadata = metadata,
+            onSelectPr = onSelectPr,
             openFile = openFile,
             onOpenFileChange = onOpenFileChange,
             bottomClearance = if (number > 0) 16.dp else bottomClearance,
         )
         if (number > 0) {
+            val supportsMergeQueue = source != null && forge?.capabilities?.boolean("mergeQueue") == true
+            val canEnqueue = supportsMergeQueue && effectiveState == "open" && !effectiveIsInMergeQueue
+            val canDequeue = supportsMergeQueue && effectiveState == "open" && effectiveIsInMergeQueue
+            val enqueueAction: Pair<Int, () -> Unit> = R.string.github_merge_queue_add to {
+                if (forge != null) {
+                    val fields = buildMap<String, JsonElement> {
+                        if (effectiveHeadSha != null) put("expectedHeadSha", JsonPrimitive(effectiveHeadSha))
+                    }
+                    scope.launch { controller.forgeReview.mutate(target, forge, ForgeReviewOperation.EnqueuePr, fields) }
+                }
+            }
             HorizontalDivider(color = PoracodeTheme.colors.hairline)
             Column(
                 Modifier
@@ -208,6 +234,17 @@ internal fun GithubPullRequestDetail(
                         },
                         R.string.github_post_comment to { sheetName = PullRequestActionSheet.Comment.name },
                         R.string.workspace_ask_ai_button to { showingAskAi = true },
+                        if (!canDequeue) {
+                            null
+                        } else {
+                            R.string.github_merge_queue_remove to {
+                                if (forge != null) {
+                                    scope.launch { controller.forgeReview.mutate(target, forge, ForgeReviewOperation.DequeuePr, emptyMap()) }
+                                }
+                                Unit
+                            }
+                        },
+                        if (canEnqueue && effectiveIsMergeQueueEnabled) enqueueAction else null,
                         if (!availability.merge ||
                             (source != null && forge?.capabilities?.objectsOrValues("mergeMethods")?.isEmpty() != false)
                         ) {
@@ -215,12 +252,14 @@ internal fun GithubPullRequestDetail(
                         } else {
                             R.string.github_merge to { sheetName = PullRequestActionSheet.Merge.name }
                         },
+                        if (canEnqueue && !effectiveIsMergeQueueEnabled) enqueueAction else null,
                         if (!availability.ready || (source != null && forge?.capabilities?.boolean("draft") != true)) {
                             null
                         } else {
                             R.string.github_ready to { mutate(GithubProcedure.MarkPrReady, emptyMap()) }
                         },
                         if (!availability.updateBranch ||
+                            effectiveIsInMergeQueue ||
                             (source != null &&
                                 forge?.capabilities?.boolean("updateBranch") != true &&
                                 forge?.capabilities?.boolean("rebaseBranch") != true)
@@ -266,6 +305,7 @@ internal fun GithubPullRequestDetail(
             sheet = PullRequestActionSheet.valueOf(sheetName),
             enabled = mayMutate,
             capabilities = if (source == null) null else forge?.capabilities,
+            isMergeQueueEnabled = effectiveIsMergeQueueEnabled,
             onDismiss = { sheetName = "" },
             onSubmit = { procedure, fields -> submit(procedure, fields) },
         )
@@ -317,3 +357,5 @@ internal fun GithubPullRequestDetail(
 }
 
 private fun JsonObject.objectsOrValues(key: String) = (this[key] as? JsonArray).orEmpty()
+
+private val EXPECTED_SHA_REGEX = Regex("^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")

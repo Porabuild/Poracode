@@ -447,7 +447,7 @@ describe("ThreadView", () => {
       expect(header).not.toHaveClass("hidden");
       expect(header?.querySelector(".poracode-thread-pane-title")).not.toBeNull();
       expect(header?.querySelector("[data-poracode-thread-actions]")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Mark Done" })).toBeNull();
       expect(screen.queryByRole("button", { name: /^Thread actions/ })).toBeNull();
       expect(screen.queryByRole("button", { name: "Thread info" })).toBeNull();
       const toolsTrigger = screen.getByRole("button", { name: "Show thread tools" });
@@ -463,6 +463,57 @@ describe("ThreadView", () => {
     } finally {
       useAppStore.setState({ projects: prevProjects });
     }
+  });
+
+  it.each([
+    { done: false, label: "Mark Done" },
+    { done: true, label: "Unmark Done" },
+  ])("toggles done from the header when done is $done", ({ done, label }) => {
+    const onMarkDone = vi.fn<() => void>();
+    renderThreadView({
+      thread: {
+        id: "thread-header-done",
+        projectId: "project-1",
+        title: "Header done thread",
+        agentKind: "codex",
+        config: { model: "gpt-5.4" },
+        status: "idle",
+        attention: "none",
+        canResumeWithConfig: true,
+        archived: false,
+        done,
+        starred: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+      onMarkDone,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: label }));
+
+    expect(onMarkDone).toHaveBeenCalledOnce();
+  });
+
+  it("shows the Done button once a mounted pane gains the action", () => {
+    const props: Parameters<typeof ThreadView>[0] = {
+      thread: handoffThread("thread-gains-done"),
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+    };
+    const { rerender } = renderThreadView(props);
+    expect(screen.queryByRole("button", { name: "Mark Done" })).toBeNull();
+
+    rerender(
+      <AppProvider>
+        <ThreadView {...props} onMarkDone={() => undefined} />
+      </AppProvider>,
+    );
+
+    const button = screen.getByRole("button", { name: "Mark Done" });
+    // The tooltip wrapper must not add a second, inert button stop.
+    expect(button.parentElement?.closest('[role="button"], [tabindex="0"]')).toBeNull();
   });
 
   it("does not infer MCP enablement from the provider identity", () => {
@@ -2328,7 +2379,7 @@ describe("ThreadView", () => {
     expect(hasAncestorWithClassFragment(headerRail as HTMLElement, "@container")).toBe(true);
     expect(document.querySelector("[data-poracode-device-toggle]")).toBeNull();
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Mark Done" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Open in new window" })).toBeNull();
 
     fireEvent.pointerEnter(headerRail as HTMLElement);

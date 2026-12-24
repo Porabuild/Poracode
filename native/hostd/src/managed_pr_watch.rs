@@ -77,6 +77,11 @@ pub fn evaluate(params: &Value) -> Result<Value, String> {
         .get("queueEnabled")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let queue_removal = params
+        .get("mergeQueueRemoval")
+        .filter(|v| v.is_object())
+        .filter(|v| optional_string(v, "id").is_some())
+        .filter(|v| optional_string(v, "reason") != Some("manual"));
     let merge_issue = if optional_string(pr, "mergeable") == Some("CONFLICTING")
         || optional_string(pr, "mergeStateStatus") == Some("DIRTY")
     {
@@ -85,6 +90,8 @@ pub fn evaluate(params: &Value) -> Result<Value, String> {
         Some("BEHIND")
     } else if review_blocked {
         Some("REVIEW")
+    } else if queue_removal.is_some() && failed_check_indices.is_empty() {
+        Some("QUEUE_REMOVED")
     } else {
         None
     };
@@ -92,7 +99,7 @@ pub fn evaluate(params: &Value) -> Result<Value, String> {
     let issue_key = if checks_pending {
         None
     } else if pr.get("isDraft").and_then(Value::as_bool) != Some(true)
-        && (!failed_check_indices.is_empty() || merge_issue.is_some())
+        && (!failed_check_indices.is_empty() || merge_issue.is_some() || queue_removal.is_some())
     {
         let head_oid = commits
             .last()
@@ -105,14 +112,27 @@ pub fn evaluate(params: &Value) -> Result<Value, String> {
             .map(|index| required_string(&reviews[*index], "id").map(str::to_owned))
             .collect::<Result<Vec<_>, _>>()?;
         sort_js_strings(&mut review_ids);
-        let key = serde_json::to_string(&json!([
-            head_oid,
-            merge_issue,
-            failed_tuples,
-            thread_tuples,
-            review_ids
-        ]))
-        .map_err(|_| "Could not encode PR watch issue key")?;
+        let effective_issue = merge_issue.or_else(|| queue_removal.map(|_| "QUEUE_REMOVED"));
+        let key_value = if let Some(removal) = queue_removal
+            && merge_issue == Some("QUEUE_REMOVED")
+            && failed_check_indices.is_empty()
+        {
+            json!([
+                effective_issue,
+                optional_string(removal, "id").unwrap_or(""),
+                optional_string(removal, "reason").unwrap_or("")
+            ])
+        } else {
+            json!([
+                head_oid,
+                effective_issue,
+                failed_tuples,
+                thread_tuples,
+                review_ids
+            ])
+        };
+        let key =
+            serde_json::to_string(&key_value).map_err(|_| "Could not encode PR watch issue key")?;
         if key.len() > MAX_ISSUE_KEY_BYTES {
             return Err("PR watch issue key exceeded its byte limit".into());
         }
@@ -127,7 +147,7 @@ pub fn evaluate(params: &Value) -> Result<Value, String> {
         "unresolvedThreadIndices":unresolved_thread_indices,
         "blockingReviewIndices":blocking_review_indices,
         "mergeIssue":merge_issue,
-        "autoMergeReady":is_ready_for_auto_merge(pr, checks, queue_enabled),
+        "autoMergeReady":queue_removal.is_none() && is_ready_for_auto_merge(pr, checks, queue_enabled),
     });
     if let Some(issue_key) = issue_key {
         result["issueKey"] = if issue_key.is_empty() {
@@ -490,6 +510,35 @@ mod tests {
         let pending = evaluate(&with_queue)?;
         assert_eq!(pending["mergeIssue"], Value::Null);
         assert_eq!(pending["autoMergeReady"].as_bool(), Some(false));
+        Ok(())
+    }
+
+    #[test]
+    fn queue_removal_ignores_manual_and_dedupes_across_head_pushes() -> Result<(), String> {
+        let mut manual = params();
+        manual["mergeQueueRemoval"] = json!({
+            "id": "rem-manual",
+            "removedAt": "2026-12-22T00:00:00Z",
+            "reason": "manual"
+        });
+        let manual_result = evaluate(&manual)?;
+        assert_eq!(manual_result["mergeIssue"], Value::Null);
+        assert_eq!(manual_result["issueKey"], Value::Null);
+
+        let mut failed_a = params();
+        failed_a["mergeQueueRemoval"] = json!({
+            "id": "rem-1",
+            "removedAt": "2026-12-22T00:00:00Z",
+            "reason": "checks-failed"
+        });
+        let result_a = evaluate(&failed_a)?;
+        assert_eq!(result_a["mergeIssue"].as_str(), Some("QUEUE_REMOVED"));
+        assert_eq!(result_a["autoMergeReady"].as_bool(), Some(false));
+
+        let mut failed_b = failed_a.clone();
+        failed_b["details"]["commits"] = json!([{ "oid": "head-2" }]);
+        let result_b = evaluate(&failed_b)?;
+        assert_eq!(result_a["issueKey"], result_b["issueKey"]);
         Ok(())
     }
 }

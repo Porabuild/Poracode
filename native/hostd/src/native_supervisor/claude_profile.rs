@@ -9,6 +9,12 @@ pub(super) struct ClaudeProfileLaunch {
     pub(super) context_length: Option<u64>,
 }
 
+/// Profiles of this provider cannot launch inside a WSL distribution.
+#[cfg(any(windows, test))]
+pub(super) fn lacks_wsl_support(driver: &str) -> bool {
+    driver == "claude"
+}
+
 pub(super) fn claude_profile_launch(
     data_root: &Path,
     id: &str,

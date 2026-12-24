@@ -245,6 +245,29 @@ fn logs_rejects_invalid_line_counts() {
 }
 
 #[test]
+fn stop_if_pid_leaves_an_owner_it_did_not_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let record = format!(
+        r#"{{"formatVersion":1,"pid":{},"ownerGeneration":"generation"}}"#,
+        std::process::id()
+    );
+    std::fs::write(dir.path().join("owner.json"), record).expect("owner record");
+    let output = run(&[
+        "stop",
+        "--root",
+        &dir.path().to_string_lossy(),
+        "--if-pid",
+        "4294967294",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("not the expected child process"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn unknown_and_empty_commands_exit_two() {
     for args in [Vec::<&str>::new(), vec!["--bogus"]] {
         let output = run(&args);
@@ -252,6 +275,80 @@ fn unknown_and_empty_commands_exit_two() {
         assert!(stderr(&output).contains("poracode-cli:"));
         assert!(stderr(&output).contains("Usage:"));
     }
+}
+
+#[test]
+fn commands_the_binary_lacks_run_in_the_bundled_server_cli() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let release = dir.path().join("release");
+    let binary = release.join("bin").join(if cfg!(windows) {
+        "poracode.exe"
+    } else {
+        "poracode"
+    });
+    let entry = release.join("lib").join("server.cjs");
+    for file in [&binary, &entry] {
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("create release");
+    }
+    copy_cli(&binary);
+    std::fs::write(&entry, "").expect("write entry");
+    std::fs::write(
+        release.join("package.json"),
+        r#"{"version":"9.8.7","engines":{"node":">=26.13.0"}}"#,
+    )
+    .expect("write manifest");
+    let fake_node = |version: &str| {
+        #[cfg(windows)]
+        {
+            let node = dir.path().join(format!("node-{version}.cmd"));
+            std::fs::write(
+                &node,
+                format!(
+                    "@if \"%~1\"==\"--version\" (echo v{version}& exit /b 0)\r\n\
+                     @echo %PORACODE_APP_VERSION% %~nx1 %2 %3\r\n@exit /b 7\r\n"
+                ),
+            )
+            .expect("write node");
+            node
+        }
+        #[cfg(unix)]
+        {
+            let node = dir.path().join(format!("node-{version}"));
+            write_executable(
+                &node,
+                &format!(
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v{version}; exit 0; fi\n\
+                     echo \"$PORACODE_APP_VERSION $(basename \"$1\") $2 $3\"\nexit 7\n"
+                ),
+            );
+            node
+        }
+    };
+    let run_release = |node: &std::path::Path, args: &[&str]| {
+        let mut command = Command::new(&binary);
+        for name in HELPER_ENV {
+            command.env_remove(name);
+        }
+        output_command(command.args(args).env("PORACODE_NODE_PATH", node)).expect("run release")
+    };
+
+    let node = fake_node("26.13.0");
+    let output = run_release(&node, &["run", "hello"]);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "9.8.7 server.cjs run hello");
+
+    // Installation commands never reach it, even with refused options.
+    let output = run_release(&node, &["up", "--bogus"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+
+    let output = run_release(&fake_node("22.1.0"), &["run", "hello"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("needs Node.js 26.13.0 or newer"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]
@@ -1002,6 +1099,19 @@ fn headless_empty_invocation_and_pair_stop_delegate_to_hostd() {
     assert_eq!(stdout(&stop_out).trim(), "stopped");
 }
 
+/// Installs the CLI at `to`, ready to run. On Unix another process writes it: a
+/// file this one has open for writing leaks into children that other tests start
+/// at that moment, and the system then refuses to run it ("Text file busy").
+fn copy_cli(to: &std::path::Path) {
+    let cli = env!("CARGO_BIN_EXE_poracode-cli");
+    if cfg!(unix) {
+        let copied = Command::new("cp").arg(cli).arg(to).status();
+        assert!(copied.expect("run cp").success(), "copy cli binary");
+    } else {
+        std::fs::copy(cli, to).expect("copy cli binary");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinked_release_supports_version_up_update_and_uninstall_preserving_profile() {
@@ -1030,7 +1140,7 @@ fn symlinked_release_supports_version_up_update_and_uninstall_preserving_profile
     .expect("write standalone.json");
 
     let installed_exe = bin_sub.join("poracode");
-    std::fs::copy(env!("CARGO_BIN_EXE_poracode-cli"), &installed_exe).expect("copy cli binary");
+    copy_cli(&installed_exe);
     std::os::unix::fs::symlink(Path::new("releases").join(version), prefix.join("current"))
         .expect("symlink current");
 
@@ -1078,7 +1188,8 @@ fn symlinked_release_supports_version_up_update_and_uninstall_preserving_profile
             .expect("parse settings");
     assert_eq!(settings["remoteAccess"]["bindMode"], "loopback");
 
-    // 3. update <v> --json reports current; mismatched version exits non-zero.
+    // 3. update <v> --json reports current; another channel is refused before
+    // anything is downloaded.
     let update_ok = run_installed(&["update", version, "--json"]);
     assert!(update_ok.status.success(), "{}", stderr(&update_ok));
     let update_json = json(&update_ok);
@@ -1087,6 +1198,14 @@ fn symlinked_release_supports_version_up_update_and_uninstall_preserving_profile
 
     let update_diff = run_installed(&["update", "9.9.9", "--json"]);
     assert!(!update_diff.status.success());
+    let update_diff = json(&update_diff);
+    assert_eq!(update_diff["outcome"], "failed");
+    assert!(
+        update_diff["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("separate profiles")),
+        "{update_diff}"
+    );
 
     // 4. uninstall --yes --json --bin-dir removes command + prefix, keeps profile data.
     let uninstall_out = run_installed(&[

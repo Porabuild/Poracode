@@ -19,6 +19,7 @@
     <string name="home_edit_workspace">Редактировать пространство</string>
     <string name="home_workspace_name_placeholder">Название пространства</string>
     <string name="settings_pinned_shortcuts">Закреплённые настройки</string>
+    <string name="inspector_changes">Изменения</string>
     <string name="inspector_tab_info">О потоке</string>
     <string name="inspector_show">Показать инспектор</string>
     <string name="inspector_hide">Скрыть инспектор</string>

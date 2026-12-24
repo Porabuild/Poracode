@@ -290,6 +290,11 @@ describe("buildMentionResults", () => {
       title: `Thread ${index}`,
       updatedAt: `2026-08-${String(29 - index).padStart(2, "0")}T00:00:00.000Z`,
     }));
+    Object.defineProperty(threads, 3, {
+      get() {
+        throw new Error("Empty queries should stop after three results");
+      },
+    });
     expect(buildMentionResults([], "", [], [], threads).map((entry) => entry.path)).toEqual([
       "thread-0",
       "thread-1",
@@ -515,6 +520,43 @@ describe("buildMentionResults", () => {
     expect(editor.querySelector("[data-thread-mention-id]")).toBeNull();
     expect(ref.current?.serializeSegments()).toEqual([{ kind: "text", content: "@Builder " }]);
   });
+
+  it.each([false, true])(
+    "preserves keyboard selection unless thread details change (changed=%s)",
+    (changed) => {
+      const ref = createRef<MentionInputHandle>();
+      const threads = ["first", "second"].map((threadId) => ({
+        threadId,
+        title: threadId,
+        updatedAt: "2026-08-29T00:00:00.000Z",
+      }));
+      const props = {
+        ref,
+        placeholder: "Send a message...",
+        projectLocation: undefined,
+        onTextChange: vi.fn<(hasText: boolean) => void>(),
+        onSubmit: vi.fn<(segments: PromptSegment[]) => void>(),
+      };
+      const view = render(createElement(MentionInput, { ...props, threadMentions: threads }));
+      const editor = typeMention("");
+      fireEvent.keyDown(editor, { key: "ArrowDown" });
+      view.rerender(
+        createElement(MentionInput, {
+          ...props,
+          threadMentions: threads.map((item) => ({
+            ...item,
+            title: changed ? item.title.toUpperCase() : item.title,
+          })),
+        }),
+      );
+      fireEvent.keyDown(editor, { key: "Enter" });
+      expect(ref.current?.serializeSegments()[0]).toMatchObject({
+        kind: "thread",
+        threadId: changed ? "first" : "second",
+        title: changed ? "FIRST" : "second",
+      });
+    },
+  );
 
   it("inserts a thread mention chip that round-trips its title and id", () => {
     const ref = createRef<MentionInputHandle>();

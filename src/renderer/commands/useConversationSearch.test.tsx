@@ -77,6 +77,55 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("saved message search sources", () => {
+  it("only polls hosts whose index is incomplete", async () => {
+    useRemoteServersStore.setState({
+      servers: [server],
+      runtime: { remote: { status: "online", projects: [], threads: [] } },
+    });
+    mocks.local.mockResolvedValue(page("stable", "more"));
+    mocks.remote
+      .mockResolvedValueOnce({ ...page("partial"), indexing: true })
+      .mockResolvedValueOnce(page("finished"));
+    const { result } = renderHook(() => useConversationSearch("needle", true));
+    await debounce();
+    expect(result.current.indexing).toBe(true);
+    await debounce();
+    expect(result.current.indexing).toBe(false);
+    expect(mocks.local).toHaveBeenCalledTimes(1);
+    expect(mocks.remote).toHaveBeenCalledTimes(2);
+    expect(result.current.entries.map((hit) => hit.itemId)).toEqual(
+      expect.arrayContaining(["stable", "finished"]),
+    );
+  });
+
+  it("keeps partial hits and stops polling a failed index until retry", async () => {
+    useRemoteServersStore.setState({
+      servers: [server],
+      runtime: { remote: { status: "online", projects: [], threads: [] } },
+    });
+    mocks.local
+      .mockResolvedValueOnce({ ...page("local"), indexing: true })
+      .mockResolvedValueOnce({ ...page("local"), indexing: true })
+      .mockResolvedValue(page("finished"));
+    mocks.remote
+      .mockResolvedValueOnce({ ...page("partial"), indexing: true })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(page("recovered"));
+    const { result } = renderHook(() => useConversationSearch("needle", true));
+    await debounce();
+    await debounce();
+    expect(result.current.failed).toBe(true);
+    await debounce();
+    expect(result.current.indexing).toBe(false);
+    expect(result.current.failed).toBe(true);
+    expect(mocks.remote).toHaveBeenCalledTimes(2);
+    expect(result.current.entries.map((entry) => entry.itemId)).toEqual(["finished", "partial"]);
+    act(() => result.current.retry());
+    await debounce();
+    expect(result.current.failed).toBe(false);
+    expect(result.current.entries.map((entry) => entry.itemId)).toEqual(["finished", "recovered"]);
+  });
+
   it("debounces and discards obsolete queries and disabled results", async () => {
     const old = deferred();
     mocks.local.mockReturnValueOnce(old.promise).mockResolvedValueOnce(page("new"));

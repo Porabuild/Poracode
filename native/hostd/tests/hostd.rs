@@ -151,6 +151,52 @@ fn wait_success(child: &mut Child) {
 }
 
 #[test]
+fn pairing_links_name_the_advertised_host_and_the_listener_answers_it() {
+    let dir = tempfile::tempdir().expect("root");
+    let root = dir.path().join("host-root");
+    let running = spawn_hostd_with_env(
+        &root,
+        &["--host-control", "--exit-on-stdin-eof"],
+        &[
+            ("PORACODE_REMOTE_ACCESS_ADVERTISED_HOST", "host.example"),
+            (
+                "PORACODE_REMOTE_ACCESS_PAIRING_APP_URL",
+                "https://app.example",
+            ),
+        ],
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
+        .args(["--ssh-pair", "--root"])
+        .arg(&root)
+        .stdin(Stdio::null())
+        .output()
+        .expect("pair");
+    assert!(output.status.success());
+    let reply: Value = serde_json::from_slice(&output.stdout).expect("pairing JSON");
+    let link = reply["pairingUrl"].as_str().expect("pairing URL");
+    let expected = format!(
+        "https://app.example/?host=http%3A%2F%2Fhost.example%3A{}#token=",
+        running.port
+    );
+    assert!(link.starts_with(&expected), "unexpected pairing link");
+
+    let mut stream = TcpStream::connect(("127.0.0.1", running.port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("read timeout");
+    write!(
+        stream,
+        "GET /healthz HTTP/1.1\r\nHost: host.example:{}\r\nConnection: close\r\n\r\n",
+        running.port
+    )
+    .expect("request");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("response");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    stop_on_stdin_eof(running);
+}
+
+#[test]
 fn upgrade_control_requires_exact_owner_and_build() {
     let dir = tempfile::tempdir().expect("root");
     let sha = "a".repeat(64);
@@ -1319,7 +1365,7 @@ fn serve_writes_a_timestamped_host_log_that_poracode_cli_logs_can_tail() {
     let root = dir.path().join("host-root");
     let running = spawn_hostd(&root, &["--exit-on-stdin-eof"]);
     let port = running.port;
-    let log_path = root.join("logs").join("host.log");
+    let log_path = root.join("logs").join("server.log");
 
     let while_serving = std::fs::read_to_string(&log_path).expect("host log while serving");
     assert!(
@@ -1620,7 +1666,8 @@ fn seed_host_database(root: &Path) {
     .expect("seed thread");
     db.execute_op(
         "set_state",
-        &json!({"key": "shared-settings", "value": "{\"theme\":\"dark\"}"}),
+        &json!({"key": "shared-settings",
+            "value": "{\"theme\":\"dark\",\"titleGenModel\":\"seeded\"}"}),
     )
     .expect("seed settings");
     db.clean_shutdown();
@@ -1763,6 +1810,7 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
     assert_eq!(body["projects"].as_array().expect("projects").len(), 1);
     assert_eq!(body["threads"].as_array().expect("threads").len(), 1);
 
+    // There is no unversioned search that scans raw transcript payloads.
     let (status, body) = http_json(
         &addr,
         "GET",
@@ -1770,22 +1818,8 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
         Some(&access),
         None,
     );
-    assert_eq!(status, 200, "{body}");
-    assert!(
-        body["results"]
-            .as_array()
-            .expect("results")
-            .iter()
-            .any(|hit| hit["threadId"] == "t-seed"),
-        "{body}"
-    );
-
-    // An empty query is refused instead of dumping the whole database.
-    for path in ["/api/search/conversations?q=", "/api/search/conversations"] {
-        let (status, body) = http_json(&addr, "GET", path, Some(&access), None);
-        assert_eq!(status, 400, "{path}: {body}");
-        assert_eq!(body["error"]["code"], json!("invalid_search_query"));
-    }
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], json!("invalid_search_query"));
 
     // JSON/auth responses carry the safe header set.
     let auth_header = format!("Bearer {access}");
@@ -1807,7 +1841,12 @@ fn pairing_refresh_and_authenticated_reads_return_seeded_data() {
     let (status, body) = http_json(&addr, "GET", "/api/settings", Some(&access), None);
     assert_eq!(status, 200, "{body}");
     assert_eq!(
-        body["settings"]["shared-settings"]["theme"], "dark",
+        body["settings"]["shared-settings"]["titleGenModel"], "seeded",
+        "{body}"
+    );
+    // Only settings a paired client may see leave the host.
+    assert!(
+        body["settings"]["shared-settings"].get("theme").is_none(),
         "{body}"
     );
 
@@ -2808,7 +2847,8 @@ fn static_web_serves_assets_spa_fallback_and_blocks_traversal() {
     assert!(body.contains("\"name\""), "{body}");
 
     // SPA fallback: deep links serve the shell, never API errors.
-    let (status, _head, body) = http_raw(&addr, "GET", "/threads/123", &[], None);
+    let browser = [("accept", "text/html")];
+    let (status, _head, body) = http_raw(&addr, "GET", "/threads/123", &browser, None);
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("app-shell"), "{body}");
 
@@ -3407,11 +3447,11 @@ fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
         "PUT",
         "/api/settings",
         Some(&access),
-        Some(json!({ "theme": "light" })),
+        Some(json!({ "prMergeMethod": "rebase" })),
     );
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["version"], json!(1), "{body}");
-    assert_eq!(body["settings"]["theme"], json!("light"), "{body}");
+    assert_eq!(body["settings"]["prMergeMethod"], json!("rebase"), "{body}");
     let frame = read_ws_json(&mut ws);
     assert_eq!(frame["type"], json!("event"), "{frame}");
     assert_eq!(frame["event"]["type"], json!("settings-updated"), "{frame}");
@@ -3423,7 +3463,7 @@ fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
         "PUT",
         "/api/settings",
         Some(&access),
-        Some(json!({ "theme": "dark", "expectedVersion": 0 })),
+        Some(json!({ "prMergeMethod": "merge", "expectedVersion": 0 })),
     );
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["error"]["code"], json!("settings_conflict"), "{body}");
@@ -3434,12 +3474,16 @@ fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
         "PUT",
         "/api/settings",
         Some(&access),
-        Some(json!({ "fontSize": 14, "expectedVersion": 1 })),
+        Some(json!({ "staleThreadUnloadMinutes": 14, "expectedVersion": 1 })),
     );
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["version"], json!(2), "{body}");
-    assert_eq!(body["settings"]["theme"], json!("light"), "{body}");
-    assert_eq!(body["settings"]["fontSize"], json!(14), "{body}");
+    assert_eq!(body["settings"]["prMergeMethod"], json!("rebase"), "{body}");
+    assert_eq!(
+        body["settings"]["staleThreadUnloadMinutes"],
+        json!(14),
+        "{body}"
+    );
     // Drain the second live broadcast before the ping/pong exchange below.
     let frame = read_ws_json(&mut ws);
     assert_eq!(frame["event"]["version"], json!(2), "{frame}");
@@ -3461,11 +3505,11 @@ fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
     // Malformed expectedVersion values are refused (400), never silently
     // treated as "no CAS expectation".
     for malformed in [
-        json!({ "theme": "x", "expectedVersion": "soon" }),
-        json!({ "theme": "x", "expectedVersion": true }),
-        json!({ "theme": "x", "expectedVersion": 1.5 }),
-        json!({ "theme": "x", "expectedVersion": -1 }),
-        json!({ "theme": "x", "expectedVersion": [2] }),
+        json!({ "prMergeMethod": "x", "expectedVersion": "soon" }),
+        json!({ "prMergeMethod": "x", "expectedVersion": true }),
+        json!({ "prMergeMethod": "x", "expectedVersion": 1.5 }),
+        json!({ "prMergeMethod": "x", "expectedVersion": -1 }),
+        json!({ "prMergeMethod": "x", "expectedVersion": [2] }),
     ] {
         let (status, body) = http_json(
             &addr,
@@ -3498,12 +3542,12 @@ fn settings_put_cas_secret_rejection_and_live_ws_broadcast() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["version"], json!(2), "{body}");
     assert_eq!(
-        body["settings"]["shared-settings"]["theme"],
-        json!("light"),
+        body["settings"]["shared-settings"]["prMergeMethod"],
+        json!("rebase"),
         "{body}"
     );
     assert_eq!(
-        body["settings"]["shared-settings"]["fontSize"],
+        body["settings"]["shared-settings"]["staleThreadUnloadMinutes"],
         json!(14),
         "{body}"
     );
@@ -3734,7 +3778,9 @@ fn v1_stateful_mutations_round_trip_and_broadcast_ws_events() {
                 "projectId": "p-seed",
                 "prNumber": 7,
                 "headBranch": "feat/v1",
-                "watchEnabled": true
+                // An enabled watch is evaluated at once and reports its
+                // missing source scope with a second upsert event.
+                "watchEnabled": false
             }
         })),
     );
@@ -4643,8 +4689,23 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
     let addr = format!("127.0.0.1:{}", running.port);
     let access = mint_access(&addr, &running);
 
-    // Two mutations with no WS client connected: seq 1 and seq 2.
-    for patch in [json!({ "theme": "light" }), json!({ "fontSize": 14 })] {
+    // First WS connection on this session with a positive lastSeenSeq and no
+    // epoch must resync, not replay.
+    let (mut ws, ready) = ws_connect(&addr, &access, "&lastSeenSeq=1");
+    assert_eq!(ready["seq"], json!(0), "{ready}");
+    let epoch = ready["epoch"].as_str().expect("local epoch").to_owned();
+    let resync = read_ws_json(&mut ws);
+    assert_eq!(resync["type"], json!("resync-required"), "{resync}");
+    assert_eq!(resync["reason"], json!("missing_epoch"), "{resync}");
+    ws.send_frame(8, b"");
+    let _ = ws.read_frame();
+    drop(ws);
+
+    // Two mutations while that client is away: seq 1 and seq 2.
+    for patch in [
+        json!({ "prMergeMethod": "rebase" }),
+        json!({ "staleThreadUnloadMinutes": 14 }),
+    ] {
         let (status, body) = http_json(&addr, "PUT", "/api/settings", Some(&access), Some(patch));
         assert_eq!(status, 200, "{body}");
     }
@@ -4660,21 +4721,9 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
         .as_str()
         .expect("event epoch")
         .to_owned();
+    assert_ne!(epoch, remote_epoch);
     // Neither raw settings mutation belongs to the paired stream.
     assert_eq!(descriptor["eventSeq"], json!(0), "{descriptor}");
-
-    // First WS connection on this session with a positive lastSeenSeq and no
-    // epoch must resync, not replay.
-    let (mut ws, ready) = ws_connect(&addr, &access, "&lastSeenSeq=1");
-    assert_eq!(ready["seq"], json!(2), "{ready}");
-    let epoch = ready["epoch"].as_str().expect("local epoch").to_owned();
-    assert_ne!(epoch, remote_epoch);
-    let resync = read_ws_json(&mut ws);
-    assert_eq!(resync["type"], json!("resync-required"), "{resync}");
-    assert_eq!(resync["reason"], json!("missing_epoch"), "{resync}");
-    ws.send_frame(8, b"");
-    let _ = ws.read_frame();
-    drop(ws);
 
     // Reconnect after seq 1 with the right epoch: ready, then replay seq 2.
     let (mut ws, ready) = ws_connect(&addr, &access, &format!("&afterSeq=1&epoch={epoch}"));
@@ -4689,7 +4738,7 @@ fn ws_after_seq_replays_missed_events_and_resyncs_when_cursor_is_unusable() {
         "{replay}"
     );
     assert_eq!(
-        replay["event"]["settings"]["fontSize"],
+        replay["event"]["settings"]["staleThreadUnloadMinutes"],
         json!(14),
         "{replay}"
     );
@@ -5089,6 +5138,7 @@ fn invalid_relay_owner_exits_and_retires_execd() {
         .join("../../resources/execd")
         .join(target)
         .join(name);
+    let log = dir.path().join("hostd.log");
     let mut command = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"));
     command
         .args(["--serve", "--root"])
@@ -5107,7 +5157,7 @@ fn invalid_relay_owner_exits_and_retires_execd() {
         .env_remove("PORACODE_EXECD_BIN")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(std::fs::File::create(&log).expect("host log"));
     if packaged.is_file() {
         command.arg("--execd").arg(&packaged);
     }
@@ -5131,7 +5181,11 @@ fn invalid_relay_owner_exits_and_retires_execd() {
         let _ = TcpStream::connect(address);
     }
     let relay_result = relay.join();
-    assert!(registered.is_ok(), "hostd did not register");
+    assert!(
+        registered.is_ok(),
+        "hostd did not register: {}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
     relay_result.expect("relay thread");
     assert!(
         status.is_some_and(|s| !s.success()),

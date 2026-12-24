@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { cp, lstat, mkdir, readFile, readdir, readlink, realpath, symlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { setImmediate } from "node:timers/promises";
 
 export async function copyTree(source, destination) {
   await cp(source, destination, {
@@ -13,6 +15,10 @@ export async function copyTree(source, destination) {
 
 export async function hashTree(root, excluded = new Set(), included) {
   const hash = createHash("sha256");
+  // Bound memory independently of the largest native artifact. Yield between
+  // chunks of work without queuing a worker-pool task per read and stat.
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  let bytesSinceYield = 0;
   let files = 0;
   let bytes = 0;
   const ancestors = new Set();
@@ -37,12 +43,29 @@ export async function hashTree(root, excluded = new Set(), included) {
         assertWithin(root, resolve(dirname(path), link));
         hash.update(`link:${name}\0${link}\0`);
       } else if (entry.isFile()) {
-        const content = await readFile(path);
-        const mode = (await lstat(path)).mode & 0o777;
-        hash.update(`file:${name}\0${mode}\0${content.length}\0`);
-        hash.update(content);
-        files++;
-        bytes += content.length;
+        const fd = openSync(path, "r");
+        try {
+          const { size, mode } = fstatSync(fd);
+          hash.update(`file:${name}\0${mode & 0o777}\0${size}\0`);
+          let length = 0;
+          for (;;) {
+            const count = readSync(fd, buffer);
+            if (!count) break;
+            hash.update(buffer.subarray(0, count));
+            length += count;
+            bytesSinceYield += count;
+            if (bytesSinceYield >= 16 * 1024 * 1024) {
+              await setImmediate();
+              bytesSinceYield = 0;
+            }
+          }
+          if (length !== size) throw new Error(`Runtime artifact changed while hashing: ${path}`);
+          files++;
+          bytes += length;
+        } finally {
+          closeSync(fd);
+        }
+        if (files % 128 === 0) await setImmediate();
       } else throw new Error(`Unsupported runtime artifact: ${path}`);
     }
   }

@@ -106,7 +106,7 @@ import { writeClaudeMcpConfigFile, type ClaudeMcpConfigFile } from "./sdkMcpConf
 import { claudeSdkNativeChromeArgs } from "./nativeChrome";
 import { mapClaudeElicitationRequest, normalizeClaudeElicitationResponse } from "./sdkElicitation";
 import { claudeSdkCliParityDefaults } from "./sdkCliParity";
-import { claudeSdkSettingsEnv } from "./sdkSettings";
+import { claudeSdkSettingsEnv, enableBashEditDiff } from "./sdkSettings";
 import { buildSdkUserMessage } from "./sdkPrompt";
 import { CLAUDE_GUI_SYSTEM_PROMPT } from "./sdkSystemPrompt";
 import {
@@ -1665,8 +1665,10 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       }
       // A restart spawns with the set the last turn resolved, so its first turn
       // does not hold the prompt to re-send servers added since launch.
+      // The host hands over the managed set at launch and again before each
+      // turn, so a restart never revives servers it has since withdrawn.
       const mcpServers = this.deferMcpServersToTurn
-        ? {}
+        ? buildClaudeMcpServers([...this.managedMcpServers])
         : this.mcpServers.spawnSet(buildClaudeMcpServers(this.input.mcpServers ?? []));
       const hasMcp = Object.keys(mcpServers).length > 0;
       const backgroundMcp =
@@ -1794,6 +1796,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       this.appliedEffort = launchEffort;
       void this.syncEffortFlags(this.queryRuntime);
       void this.syncFastMode(this.queryRuntime);
+      void enableBashEditDiff(this.queryRuntime);
       return this.queryRuntime;
     })();
 

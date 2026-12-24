@@ -942,6 +942,7 @@
         "limit",
         "order",
         "mode",
+        "inventoryIds",
         "summaries",
         "maxBytes",
         "maxDecodeBytes"
@@ -2353,6 +2354,38 @@
     },
     {
       "name": "forgeSubmitPrReviewDraft",
+      "owner": "projectLocation",
+      "scope": "session:operate",
+      "timeout": "long"
+    },
+    {
+      "name": "forgeEnqueuePr",
+      "owner": "projectLocation",
+      "scope": "session:operate"
+    },
+    {
+      "name": "forgeDequeuePr",
+      "owner": "projectLocation",
+      "scope": "session:operate"
+    },
+    {
+      "name": "forgeGetPrStack",
+      "owner": "projectLocation",
+      "scope": "session:read"
+    },
+    {
+      "name": "forgeLinkPrStack",
+      "owner": "projectLocation",
+      "scope": "session:operate"
+    },
+    {
+      "name": "forgeRestackPr",
+      "owner": "projectLocation",
+      "scope": "session:operate",
+      "timeout": "long"
+    },
+    {
+      "name": "forgeMergePrStack",
       "owner": "projectLocation",
       "scope": "session:operate",
       "timeout": "long"

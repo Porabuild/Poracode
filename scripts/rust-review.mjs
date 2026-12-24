@@ -22,7 +22,7 @@ const checks = [
 
 // These fail the review. See "Process bulk data cheaply" in the rust-development
 // skill for the measurements. A reasoned `// perf-ok: <why>` on the
-// line, or on an added line directly above it, records a deliberate exception.
+// line, or directly above it, records a deliberate exception.
 const blockingChecks = [
   [
     /\bBufReader::new\s*\(\s*(?:&(?:mut\s+)?)?(?:\w*file\b|(?:std::)?(?:fs::)?File::open\b)/u,
@@ -44,8 +44,9 @@ export function reviewAddedLines(diff) {
   let line = 0;
   let excepted = false;
   for (const entry of diff.split("\n")) {
+    if (entry.startsWith("-")) continue;
     const exceptedAbove = excepted;
-    excepted = entry.startsWith("+") && exception.test(entry);
+    excepted = /^[+ ]/u.test(entry) && exception.test(entry);
     if (entry.startsWith("diff --git ")) {
       path = undefined;
     } else if (entry.startsWith("+++ ")) {
@@ -86,7 +87,8 @@ export function review(base, head) {
     "--no-textconv",
     "--no-color",
     "--no-renames",
-    "--unified=0",
+    // One line of context shows an unchanged `perf-ok` comment above a changed line.
+    "--unified=1",
     "--end-of-options",
     base,
     ...(head ? [head] : []),

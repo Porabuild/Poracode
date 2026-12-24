@@ -147,8 +147,10 @@ class ProjectsParityResourceTest {
             PullRequestRow(2, "WIP sync", "feat/sync", "open", isDraft = true),
             PullRequestRow(3, "Ship v2", "release/v2", "merged"),
             PullRequestRow(4, "Old spike", "spike/old", "closed"),
+            PullRequestRow(5, "Queued fix", "fix/queued", "open", isDraft = false, isInMergeQueue = true),
         )
-        assertEquals(listOf(1L), filterPullRequestRows(rows, PullRequestListFilter.Open, "").map { it.number })
+        assertEquals(listOf(1L, 5L), filterPullRequestRows(rows, PullRequestListFilter.Open, "").map { it.number })
+        assertEquals(listOf(5L), filterPullRequestRows(rows, PullRequestListFilter.Queued, "").map { it.number })
         assertEquals(listOf(2L), filterPullRequestRows(rows, PullRequestListFilter.Draft, "").map { it.number })
         assertEquals(listOf(3L), filterPullRequestRows(rows, PullRequestListFilter.Merged, "").map { it.number })
         assertEquals(listOf(4L), filterPullRequestRows(rows, PullRequestListFilter.Closed, "").map { it.number })

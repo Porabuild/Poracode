@@ -88,10 +88,14 @@ extension RemoteAPIClient {
 
     // MARK: - Use
 
+    /// A first connection downloads and installs the server on the SSH machine.
+    private static let environmentConnectTimeout: TimeInterval = 600
+
     func connectEnvironment(environmentId: String) async throws -> RemoteEnvironmentProjection {
         let data = try await requestData(
             path: try environmentPath(environmentId, suffix: "/connect"),
-            method: "POST"
+            method: "POST",
+            timeout: Self.environmentConnectTimeout
         )
         return try decodeEnvironmentResult(data)
     }
@@ -108,7 +112,8 @@ extension RemoteAPIClient {
     func pairEnvironment(environmentId: String) async throws -> RemoteEnvironmentPairing {
         let data = try await requestData(
             path: try environmentPath(environmentId, suffix: "/pairing"),
-            method: "POST"
+            method: "POST",
+            timeout: Self.environmentConnectTimeout
         )
         let canonical = try GeneratedRemoteV3Contract.environmentPairingResponse(data)
         return try JSONDecoding.decode(RemoteEnvironmentPairing.self, from: canonical)

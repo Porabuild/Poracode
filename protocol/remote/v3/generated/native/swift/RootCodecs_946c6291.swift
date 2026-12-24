@@ -149,7 +149,11 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EForgeCreatePrU2EResult: RemoteRootCodec<ProcedureforgeCreatePrResult_ea7fc856bb> = .init(id: "procedure.forgeCreatePr.result", schema: RemoteSchemas.schema_ea7fc856bb9aa12e)
+  static let procedureU2EForgeCreatePrU2EResult: RemoteRootCodec<ProcedureforgeCreatePrResult_8e1699cff1> = .init(id: "procedure.forgeCreatePr.result", schema: RemoteSchemas.schema_8e1699cff1bf076a)
+}
+
+public extension RemoteRootCodecs {
+  static let procedureU2EForgeDequeuePrU2ERequest: RemoteRootCodec<ProcedureforgeClosePrRequest_c5c17f76a2> = .init(id: "procedure.forgeDequeuePr.request", schema: RemoteSchemas.schema_c5c17f76a21e5ff1)
 }
 
 public extension RemoteRootCodecs {
@@ -158,6 +162,10 @@ public extension RemoteRootCodecs {
 
 public extension RemoteRootCodecs {
   static let procedureU2EForgeEditPrCommentU2ERequest: RemoteRootCodec<ProcedureforgeEditPrCommentRequest_cc9733aab3> = .init(id: "procedure.forgeEditPrComment.request", schema: RemoteSchemas.schema_cc9733aab3f25827)
+}
+
+public extension RemoteRootCodecs {
+  static let procedureU2EForgeEnqueuePrU2ERequest: RemoteRootCodec<ProcedureforgeEnqueuePrRequest_dda6295f9b> = .init(id: "procedure.forgeEnqueuePr.request", schema: RemoteSchemas.schema_dda6295f9bca3c1e)
 }
 
 public extension RemoteRootCodecs {
@@ -181,7 +189,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EForgeGetPrDetailsU2EResult: RemoteRootCodec<ProcedureforgeGetPrDetailsResult_ba4eb6ba2e> = .init(id: "procedure.forgeGetPrDetails.result", schema: RemoteSchemas.schema_ba4eb6ba2e59e340)
+  static let procedureU2EForgeGetPrDetailsU2EResult: RemoteRootCodec<ProcedureforgeGetPrDetailsResult_397e3630f8> = .init(id: "procedure.forgeGetPrDetails.result", schema: RemoteSchemas.schema_397e3630f8aec776)
 }
 
 public extension RemoteRootCodecs {
@@ -205,7 +213,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EForgeGetPrForBranchU2EResult: RemoteRootCodec<ProcedureforgeGetPrForBranchResult_3958c7beb6> = .init(id: "procedure.forgeGetPrForBranch.result", schema: RemoteSchemas.schema_3958c7beb695f0ca)
+  static let procedureU2EForgeGetPrForBranchU2EResult: RemoteRootCodec<ProcedureforgeGetPrForBranchResult_ae91be402c> = .init(id: "procedure.forgeGetPrForBranch.result", schema: RemoteSchemas.schema_ae91be402cbf5376)
 }
 
 public extension RemoteRootCodecs {
@@ -225,6 +233,14 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
+  static let procedureU2EForgeGetPrStackU2ERequest: RemoteRootCodec<ProcedureforgeClosePrRequest_c5c17f76a2> = .init(id: "procedure.forgeGetPrStack.request", schema: RemoteSchemas.schema_c5c17f76a21e5ff1)
+}
+
+public extension RemoteRootCodecs {
+  static let procedureU2EForgeGetPrStackU2EResult: RemoteRootCodec<ProcedureforgeGetPrStackResult_3dcd593c26> = .init(id: "procedure.forgeGetPrStack.result", schema: RemoteSchemas.schema_3dcd593c26ab75f2)
+}
+
+public extension RemoteRootCodecs {
   static let procedureU2EForgeGetPrViewedFilesU2ERequest: RemoteRootCodec<ProcedureforgeConvertPrToDraftRequest_1c60a16c12> = .init(id: "procedure.forgeGetPrViewedFiles.request", schema: RemoteSchemas.schema_1c60a16c12c10c8f)
 }
 
@@ -237,7 +253,15 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EForgeGetRepositoryU2EResult: RemoteRootCodec<ProcedureforgeGetRepositoryResult_c7d6a55953> = .init(id: "procedure.forgeGetRepository.result", schema: RemoteSchemas.schema_c7d6a559534154dd)
+  static let procedureU2EForgeGetRepositoryU2EResult: RemoteRootCodec<ProcedureforgeGetRepositoryResult_18fc954a57> = .init(id: "procedure.forgeGetRepository.result", schema: RemoteSchemas.schema_18fc954a57755e6b)
+}
+
+public extension RemoteRootCodecs {
+  static let procedureU2EForgeLinkPrStackU2ERequest: RemoteRootCodec<ProcedureforgeClosePrRequest_c5c17f76a2> = .init(id: "procedure.forgeLinkPrStack.request", schema: RemoteSchemas.schema_c5c17f76a21e5ff1)
+}
+
+public extension RemoteRootCodecs {
+  static let procedureU2EForgeLinkPrStackU2EResult: RemoteRootCodec<ProcedureforgeGetPrStackResult_3dcd593c26> = .init(id: "procedure.forgeLinkPrStack.result", schema: RemoteSchemas.schema_3dcd593c26ab75f2)
 }
 
 public extension RemoteRootCodecs {
@@ -261,7 +285,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EForgeListPrsU2EResult: RemoteRootCodec<ProcedureforgeListPrsResult_3e5dc6593b> = .init(id: "procedure.forgeListPrs.result", schema: RemoteSchemas.schema_3e5dc6593b33f225)
+  static let procedureU2EForgeListPrsU2EResult: RemoteRootCodec<ProcedureforgeListPrsResult_031c664202> = .init(id: "procedure.forgeListPrs.result", schema: RemoteSchemas.schema_031c66420206d0f9)
 }
 
 public extension RemoteRootCodecs {
@@ -269,7 +293,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EForgeListPullRequestsU2EResult: RemoteRootCodec<ProcedureforgeListPullRequestsInStateResult_c7918abeb4> = .init(id: "procedure.forgeListPullRequests.result", schema: RemoteSchemas.schema_c7918abeb45791aa)
+  static let procedureU2EForgeListPullRequestsU2EResult: RemoteRootCodec<ProcedureforgeListPullRequestsInStateResult_b1a04c5a18> = .init(id: "procedure.forgeListPullRequests.result", schema: RemoteSchemas.schema_b1a04c5a18a8cedf)
 }
 
 public extension RemoteRootCodecs {
@@ -277,7 +301,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EForgeListPullRequestsInStateU2EResult: RemoteRootCodec<ProcedureforgeListPullRequestsInStateResult_c7918abeb4> = .init(id: "procedure.forgeListPullRequestsInState.result", schema: RemoteSchemas.schema_c7918abeb45791aa)
+  static let procedureU2EForgeListPullRequestsInStateU2EResult: RemoteRootCodec<ProcedureforgeListPullRequestsInStateResult_b1a04c5a18> = .init(id: "procedure.forgeListPullRequestsInState.result", schema: RemoteSchemas.schema_b1a04c5a18a8cedf)
 }
 
 public extension RemoteRootCodecs {
@@ -290,6 +314,14 @@ public extension RemoteRootCodecs {
 
 public extension RemoteRootCodecs {
   static let procedureU2EForgeMergePrAtHeadU2ERequest: RemoteRootCodec<ProcedureforgeMergePrAtHeadRequest_9b963a4b70> = .init(id: "procedure.forgeMergePrAtHead.request", schema: RemoteSchemas.schema_9b963a4b704c492d)
+}
+
+public extension RemoteRootCodecs {
+  static let procedureU2EForgeMergePrStackU2ERequest: RemoteRootCodec<ProcedureforgeMergePrStackRequest_283414aa79> = .init(id: "procedure.forgeMergePrStack.request", schema: RemoteSchemas.schema_283414aa79e8d1c5)
+}
+
+public extension RemoteRootCodecs {
+  static let procedureU2EForgeMergePrStackU2EResult: RemoteRootCodec<ProcedureforgeMergePrStackResult_89e50e0048> = .init(id: "procedure.forgeMergePrStack.result", schema: RemoteSchemas.schema_89e50e0048ad6b7b)
 }
 
 public extension RemoteRootCodecs {
@@ -306,6 +338,14 @@ public extension RemoteRootCodecs {
 
 public extension RemoteRootCodecs {
   static let procedureU2EForgeRequestPrReviewersU2ERequest: RemoteRootCodec<ProcedureforgeRequestPrReviewersRequest_0d1cde2ef9> = .init(id: "procedure.forgeRequestPrReviewers.request", schema: RemoteSchemas.schema_0d1cde2ef9942a8d)
+}
+
+public extension RemoteRootCodecs {
+  static let procedureU2EForgeRestackPrU2ERequest: RemoteRootCodec<ProcedureforgeRestackPrRequest_a69c620fd3> = .init(id: "procedure.forgeRestackPr.request", schema: RemoteSchemas.schema_a69c620fd36a4938)
+}
+
+public extension RemoteRootCodecs {
+  static let procedureU2EForgeRestackPrU2EResult: RemoteRootCodec<ProcedureforgeRestackPrResult_1f6eb87f22> = .init(id: "procedure.forgeRestackPr.result", schema: RemoteSchemas.schema_1f6eb87f22ef2e06)
 }
 
 public extension RemoteRootCodecs {
@@ -406,44 +446,4 @@ public extension RemoteRootCodecs {
 
 public extension RemoteRootCodecs {
   static let procedureU2EGetGitDiffBatchU2EResult: RemoteRootCodec<ProceduregetGitDiffBatchResult_0dde9dcede> = .init(id: "procedure.getGitDiffBatch.result", schema: RemoteSchemas.schema_0dde9dcedeaf7090)
-}
-
-public extension RemoteRootCodecs {
-  static let procedureU2EGetGitFileContentU2ERequest: RemoteRootCodec<ProceduregetGitFileContentRequest_eeb5c5f788> = .init(id: "procedure.getGitFileContent.request", schema: RemoteSchemas.schema_eeb5c5f788e7f258)
-}
-
-public extension RemoteRootCodecs {
-  static let procedureU2EGetGitFileContentU2EResult: RemoteRootCodec<ProceduregetGitFileContentResult_6de1ff8293> = .init(id: "procedure.getGitFileContent.result", schema: RemoteSchemas.schema_6de1ff82938123c1)
-}
-
-public extension RemoteRootCodecs {
-  static let procedureU2EGetGitStatusU2ERequest: RemoteRootCodec<ProceduregetGitStatusRequest_c4d99dd3e3> = .init(id: "procedure.getGitStatus.request", schema: RemoteSchemas.schema_c4d99dd3e3a1ba03)
-}
-
-public extension RemoteRootCodecs {
-  static let procedureU2EGetGitStatusU2EResult: RemoteRootCodec<ProceduregetGitStatusResult_36928746a0> = .init(id: "procedure.getGitStatus.result", schema: RemoteSchemas.schema_36928746a04d7d2a)
-}
-
-public extension RemoteRootCodecs {
-  static let procedureU2EGetLatestAgentVersionU2ERequest: RemoteRootCodec<ProceduregetLatestAgentVersionRequest_6b8e8b4962> = .init(id: "procedure.getLatestAgentVersion.request", schema: RemoteSchemas.schema_6b8e8b49620792bb)
-}
-
-public extension RemoteRootCodecs {
-  static let procedureU2EGetLatestAgentVersionU2EResult: RemoteRootCodec<ProceduregetLatestAgentVersionResult_bfe4502f31> = .init(id: "procedure.getLatestAgentVersion.result", schema: RemoteSchemas.schema_bfe4502f319fd2d1)
-}
-
-public extension RemoteRootCodecs {
-  static let procedureU2EGetMcpOauthStatusU2ERequest: RemoteRootCodec<ProceduregetMcpOauthStatusRequest_c51ef8291e> = .init(id: "procedure.getMcpOauthStatus.request", schema: RemoteSchemas.schema_c51ef8291e597045)
-}
-
-public extension RemoteRootCodecs {
-  static let procedureU2EGetMcpOauthStatusU2EResult: RemoteRootCodec<ProceduregetMcpOauthStatusResult_51733da614> = .init(id: "procedure.getMcpOauthStatus.result", schema: RemoteSchemas.schema_51733da614782090)
-}
-
-public extension RemoteRootCodecs {
-  static let procedureU2EGetNativeMcpSetupU2ERequest: RemoteRootCodec<ProceduregetNativeMcpSetupRequest_cb16458180> = .init(id: "procedure.getNativeMcpSetup.request", schema: RemoteSchemas.schema_cb164581809b29f0)
-}
-
-public extension RemoteRootCodecs {
-  static let procedureU2EGetNativeMcpSetupU2EResult: RemoteRootCodec<ProcedureapplyNativeMcpSetupResult_3db9a8412d> = .init(id: "procedure.getNativeMcpSetup.result", schema: RemoteSchemas.schema_3db9a8412db44de7)
 }

@@ -39,13 +39,13 @@ public struct ProcedureforgeListPrReviewerCandidatesResult_711e84b2a6: Codable, 
   }
 }
 
-public typealias ProcedureforgeListPrsResultU2DPrs_a7a958b1f6 = [String: ProcedureforgeCreatePrResult_ea7fc856bb]
+public typealias ProcedureforgeListPrsResultU2DPrs_8bc2611b35 = [String: ProcedureforgeCreatePrResult_8e1699cff1]
 
-public struct ProcedureforgeListPrsResult_3e5dc6593b: Codable, Sendable, RemoteModelMetadata {
-  public var prs: ProcedureforgeListPrsResultU2DPrs_a7a958b1f6
+public struct ProcedureforgeListPrsResult_031c664202: Codable, Sendable, RemoteModelMetadata {
+  public var prs: ProcedureforgeListPrsResultU2DPrs_8bc2611b35
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
-    .init(wireName: "prs", typeName: "ProcedureforgeListPrsResultU2DPrs_a7a958b1f6", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "prs", typeName: "ProcedureforgeListPrsResultU2DPrs_8bc2611b35", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]
   public static let semanticValidatorIds: [String] = []
   private enum CodingKeys: String, CodingKey {
@@ -80,13 +80,13 @@ public struct ProcedureforgeListPullRequestsInStateRequest_2197834f1e: Codable, 
   }
 }
 
-public struct ProcedureforgeListPullRequestsInStateResultU2DPullRequestsU2DItem_11f2043035: Codable, Sendable, RemoteModelMetadata {
+public struct ProcedureforgeListPullRequestsInStateResultU2DPullRequestsU2DItem_010fecee83: Codable, Sendable, RemoteModelMetadata {
   public var additions: Int64
   public var author: RemoteField<ProcedureforgeGetPrDetailsResultU2DDetailsU2DAuthor_a99c73e81a> = .missing
   public var deletions: Int64
   public var headBranch: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b
   public var labels: RemoteField<[ProcedureforgeGetPrDetailsResultU2DDetailsU2DLabelsU2DItem_2e20b523bd]> = .missing
-  public var pr: ProcedureforgeCreatePrResult_ea7fc856bb
+  public var pr: ProcedureforgeCreatePrResult_8e1699cff1
   public var repository: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b
   public var reviewRequested: Bool
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
@@ -96,7 +96,7 @@ public struct ProcedureforgeListPullRequestsInStateResultU2DPullRequestsU2DItem_
     .init(wireName: "deletions", typeName: "Int64", required: true, nullable: false, minimum: -9007199254740991, maximum: 9007199254740991, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "headBranch", typeName: "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "labels", typeName: "[ProcedureforgeGetPrDetailsResultU2DDetailsU2DLabelsU2DItem_2e20b523bd]", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "pr", typeName: "ProcedureforgeCreatePrResult_ea7fc856bb", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "pr", typeName: "ProcedureforgeCreatePrResult_8e1699cff1", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "repository", typeName: "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "reviewRequested", typeName: "Bool", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]
@@ -113,12 +113,12 @@ public struct ProcedureforgeListPullRequestsInStateResultU2DPullRequestsU2DItem_
   }
 }
 
-public struct ProcedureforgeListPullRequestsInStateResult_c7918abeb4: Codable, Sendable, RemoteModelMetadata {
-  public var pullRequests: [ProcedureforgeListPullRequestsInStateResultU2DPullRequestsU2DItem_11f2043035]
+public struct ProcedureforgeListPullRequestsInStateResult_b1a04c5a18: Codable, Sendable, RemoteModelMetadata {
+  public var pullRequests: [ProcedureforgeListPullRequestsInStateResultU2DPullRequestsU2DItem_010fecee83]
   public var viewerLogin: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = .missing
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
-    .init(wireName: "pullRequests", typeName: "[ProcedureforgeListPullRequestsInStateResultU2DPullRequestsU2DItem_11f2043035]", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "pullRequests", typeName: "[ProcedureforgeListPullRequestsInStateResultU2DPullRequestsU2DItem_010fecee83]", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "viewerLogin", typeName: "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]
   public static let semanticValidatorIds: [String] = []

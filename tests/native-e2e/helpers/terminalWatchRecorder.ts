@@ -31,6 +31,7 @@ export const BOUND_CURSOR_SYNC_RESENDS = 4;
 
 export interface TerminalWatchState {
   readonly watchId: string;
+  readonly retention: "full" | "cursor-only";
   readyResult: Record<string, unknown> | null;
   errorResult: Record<string, unknown> | null;
   readonly ranges: TerminalCursorRange[];
@@ -47,11 +48,12 @@ export interface TerminalWatchState {
 export class TerminalWatchRecorder {
   private readonly states = new Map<string, TerminalWatchState>();
 
-  ensure(watchId: string): TerminalWatchState {
+  private ensure(watchId: string, retention: TerminalWatchState["retention"]): TerminalWatchState {
     const existing = this.states.get(watchId);
     if (existing) return existing;
     const state: TerminalWatchState = {
       watchId,
+      retention,
       readyResult: null,
       errorResult: null,
       ranges: [],
@@ -73,10 +75,11 @@ export class TerminalWatchRecorder {
     readonly label: string;
     readonly terminalId: string;
     readonly watchId: string;
+    readonly retention: TerminalWatchState["retention"];
     readonly send: (message: Record<string, unknown>) => void;
     readonly timeoutMs?: number;
   }): Promise<Record<string, unknown>> {
-    this.ensure(input.watchId);
+    this.ensure(input.watchId, input.retention);
     input.send({
       type: "terminal-watch",
       id: input.terminalId,
@@ -139,9 +142,11 @@ export class TerminalWatchRecorder {
       });
       if (state.violations.length > 8) state.violations.shift();
     }
+    // Long qualifications need only the last range to check the next frame.
+    if (state.retention === "cursor-only") state.ranges.length = 0;
     state.ranges.push({ fromCursor, toCursor, generation, watchId: sync.watchId });
     if (appendable) {
-      state.assembledText += data;
+      if (state.retention === "full") state.assembledText += data;
       state.finalCursor = toCursor;
     }
   }
@@ -161,7 +166,7 @@ export class TerminalWatchRecorder {
     if (result.status !== "ready") return;
     state.readyResult = result;
     const data = typeof result.data === "string" ? result.data : "";
-    state.assembledText = data;
+    if (state.retention === "full") state.assembledText = data;
     state.finalCursor = typeof result.toCursor === "number" ? result.toCursor : null;
   }
 }

@@ -451,6 +451,8 @@ enum ThreadRemoteCommand: Encodable, Hashable, Sendable {
   case archive
   case unarchive
   case delete
+  case linkPullRequest(link: RemoteThreadPullRequestLink, force: Bool? = nil)
+  case unlinkPullRequest(projectID: String, repository: String, prNumber: Int)
 
   var permitsCommandID: Bool {
     if case .start = self { return true }
@@ -501,6 +503,15 @@ enum ThreadRemoteCommand: Encodable, Hashable, Sendable {
       try values.encode("unarchive", forKey: .kind)
     case .delete:
       try values.encode("delete", forKey: .kind)
+    case .linkPullRequest(let link, let force):
+      try values.encode("link-pull-request", forKey: .kind)
+      try values.encode(link, forKey: .link)
+      try values.encodeIfPresent(force, forKey: .force)
+    case .unlinkPullRequest(let projectID, let repository, let prNumber):
+      try values.encode("unlink-pull-request", forKey: .kind)
+      try values.encode(projectID, forKey: .projectID)
+      try values.encode(repository, forKey: .repository)
+      try values.encode(prNumber, forKey: .prNumber)
     }
   }
 
@@ -516,5 +527,9 @@ enum ThreadRemoteCommand: Encodable, Hashable, Sendable {
     case worktreeBranch
     case isNewWorktree
     case threadIDs = "threadIds"
+    case link
+    case force
+    case repository
+    case prNumber
   }
 }

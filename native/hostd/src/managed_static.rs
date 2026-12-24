@@ -2,7 +2,7 @@
 mod html;
 mod representation;
 mod stream;
-pub(crate) use stream::http_response;
+pub(crate) use stream::{http_response, prepare};
 
 use serde_json::{Value, json};
 use std::fs::{self, File};
@@ -138,7 +138,7 @@ pub(crate) fn available_pairing_paths(root: &Path) -> Vec<&'static str> {
     .collect()
 }
 
-fn allowed_relative_path(pathname: &str) -> Option<String> {
+pub(crate) fn allowed_relative_path(pathname: &str) -> Option<String> {
     let relative = if pathname == "/" || pathname == "/index.html" {
         "index.html"
     } else {

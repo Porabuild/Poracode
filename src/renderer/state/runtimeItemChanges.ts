@@ -8,6 +8,7 @@ const changes = new WeakMap<
   {
     beforeIdentity: object;
     threadIds: ReadonlySet<string>;
+    deltaItemId: string | undefined;
   }
 >();
 
@@ -17,6 +18,7 @@ export function recordRuntimeItemChanges(
   before: RuntimeItemIndexes,
   after: RuntimeItemIndexes,
   threadIds: ReadonlySet<string>,
+  deltaItemId?: string,
 ): void {
   let beforeIdentity = identities.get(before);
   if (!beforeIdentity) {
@@ -25,7 +27,7 @@ export function recordRuntimeItemChanges(
   }
   // Keep an identity token, never the previous index: retaining predecessors
   // here would keep an entire stream of retired snapshots alive.
-  changes.set(after, { beforeIdentity, threadIds });
+  changes.set(after, { beforeIdentity, threadIds, deltaItemId });
 }
 
 /** Unknown or unhinted transitions are conservative: treat them as changed. */
@@ -44,6 +46,10 @@ export function readRuntimeItemChanges(
   before: RuntimeItemIndexes,
   after: RuntimeItemIndexes,
 ): ReadonlySet<string> | null {
+  return readRuntimeItemChangeHint(before, after)?.threadIds ?? null;
+}
+
+export function readRuntimeItemChangeHint(before: RuntimeItemIndexes, after: RuntimeItemIndexes) {
   const hint = changes.get(after);
-  return hint && hint.beforeIdentity === identities.get(before) ? hint.threadIds : null;
+  return hint && hint.beforeIdentity === identities.get(before) ? hint : null;
 }

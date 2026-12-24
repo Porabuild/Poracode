@@ -59,6 +59,14 @@ function richDetails(): PrDetails {
         toRef: "New title",
       },
       { id: "e7", kind: "ready", createdAt: "2026-07-03T12:00:00Z", actor: alice },
+      { id: "e7a", kind: "queued", createdAt: "2026-07-03T12:30:00Z", actor: alice },
+      {
+        id: "e7b",
+        kind: "dequeued",
+        createdAt: "2026-07-03T12:45:00Z",
+        actor: bob,
+        text: "checks failed",
+      },
       { id: "e8", kind: "closed", createdAt: "2026-07-04T08:00:00Z", actor: bob },
       { id: "e9", kind: "system", createdAt: "2026-07-04T09:00:00Z", text: "Conversation locked" },
       { id: "e10", kind: "from-the-future", createdAt: "2026-07-04T10:00:00Z", actor: bob },
@@ -140,9 +148,13 @@ describe("TimelineTab", () => {
       text.some((line) => line.includes("alice renamed this from “Old title” to “New title”")),
     ).toBe(true);
     expect(text.some((line) => line.includes("alice marked this as ready for review"))).toBe(true);
+    expect(text.some((line) => line.includes("alice added this to the merge queue"))).toBe(true);
+    expect(
+      text.some((line) => line.includes("bob removed this from the merge queue (checks failed)")),
+    ).toBe(true);
     expect(text.some((line) => line.includes("bob closed this"))).toBe(true);
     expect(text.some((line) => line.includes("Conversation locked"))).toBe(true);
-    expect(rows()).toHaveLength(9 + 1 + 1 + 1 + 2);
+    expect(rows()).toHaveLength(11 + 1 + 1 + 1 + 2);
   });
 
   it("shows commit, review and comment content", () => {
@@ -176,7 +188,7 @@ describe("TimelineTab", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Filter timeline" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Events/u }));
-    expect(rows()).toHaveLength(9);
+    expect(rows()).toHaveLength(11);
 
     fireEvent.click(screen.getByRole("button", { name: "Filter timeline" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Reviews & comments/u }));

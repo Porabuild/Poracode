@@ -44,13 +44,38 @@ const CROSSAGENT_TOOL_NAMES = [
   "cancel",
 ] as const;
 
-const RUST_NATIVE_MEMORY_ALIAS_TOOLS = new Set(["memory_list", "memory_save", "memory_delete"]);
-const rustAppControlsSource = readFileSync("native/hostd/src/app_controls.rs", "utf8");
-const rustAdvertisedAppControlsTools = [
-  ...rustAppControlsSource.matchAll(/tool\(\s*\n\s*"([^"]+)"/g),
+const rustAppControlsSource = [
+  "catalog",
+  "catalog_order",
+  "git",
+  "git_remote",
+  "git_text",
+  "worktrees",
+  "files",
+  "terminals",
+  "project_actions",
+  "workspaces",
+  "experiments",
+  "threads",
+  "thread_launch",
+  "handoff",
+  "thread_lifecycle",
+  "thread_runtime",
+  "projects",
+  "notes",
+  "memory",
+  "reviews/specs",
+  "pr_watches",
+  "provider_hooks",
+  "desktop",
+  "devices",
+  "transfer",
 ]
-  .map((match) => match[1]!)
-  .filter((name) => !RUST_NATIVE_MEMORY_ALIAS_TOOLS.has(name));
+  .map((name) => readFileSync(`native/hostd/src/app_controls/${name}.rs`, "utf8"))
+  .join("\n");
+const rustAdvertisedAppControlsTools = [
+  ...rustAppControlsSource.matchAll(/(?:tool|read|write|spec)\(\s*\n\s*"([^"]+)"/g),
+].map((match) => match[1]!);
 const rustComputerUseSource = readFileSync("native/hostd/src/computer_use/tools.rs", "utf8");
 const rustComputerUseToolNames = [
   ...rustComputerUseSource.matchAll(/tool\(\s*\n\s*"([^"]+)"/g),

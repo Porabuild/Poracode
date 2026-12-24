@@ -231,6 +231,8 @@ mod tests {
             .collect(),
             now_ms: now,
             isolated_home: true,
+            home: Some(dir.path().to_path_buf()),
+            wsl: None,
         };
         let mut snapshot = json!({"status":"ok"});
         enrich(&mut snapshot, &ctx, dir.path(), &tokio::sync::Notify::new());

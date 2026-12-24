@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { BrowserWindow } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -88,6 +91,50 @@ function registerLifecycle(): void {
 function quitEvent(): { preventDefault: ReturnType<typeof vi.fn<() => void>> } {
   return { preventDefault: vi.fn<() => void>() };
 }
+
+describe("development sidecar watch", () => {
+  it("restarts the supervisor for new contents, not for other file changes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-lifecycle-"));
+    const supervisorPath = join(dir, "sidecarEntry.cjs");
+    const written = new Date("2026-01-01T00:00:00Z");
+    writeFileSync(supervisorPath, "one");
+    utimesSync(supervisorPath, written, written);
+    let notify: (() => void) | undefined;
+    vi.doMock("node:fs", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("node:fs")>()),
+      watch: (_path: string, listener: () => void) => void (notify = listener),
+    }));
+    vi.doMock("./desktopAppState", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./desktopAppState")>()),
+      isDev: true,
+    }));
+    vi.useFakeTimers();
+    try {
+      vi.resetModules();
+      const lifecycle = await import("./desktopAppLifecycle");
+      const restartSupervisor = vi.fn<() => Promise<void>>(async () => undefined);
+      lifecycle.registerDesktopAppLifecycle({
+        backendHost: { restartSupervisor },
+        supervisorPath,
+      } as unknown as Parameters<typeof registerDesktopAppLifecycle>[0]);
+
+      notify?.();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(restartSupervisor).not.toHaveBeenCalled();
+
+      writeFileSync(supervisorPath, "two");
+      notify?.();
+      notify?.();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(restartSupervisor).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      vi.doUnmock("node:fs");
+      vi.doUnmock("./desktopAppState");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("before-quit", () => {
   it("takes the UI off screen first and quits only after the shutdown joined", async () => {

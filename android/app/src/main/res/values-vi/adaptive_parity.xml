@@ -19,6 +19,7 @@
     <string name="home_edit_workspace">Sửa không gian làm việc</string>
     <string name="home_workspace_name_placeholder">Tên không gian làm việc</string>
     <string name="settings_pinned_shortcuts">Cài đặt đã ghim</string>
+    <string name="inspector_changes">Thay đổi</string>
     <string name="inspector_tab_info">Thông tin luồng</string>
     <string name="inspector_show">Hiện bảng kiểm tra</string>
     <string name="inspector_hide">Ẩn bảng kiểm tra</string>

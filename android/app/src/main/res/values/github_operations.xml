@@ -72,4 +72,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">Run #%1$d · attempt %2$d · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">Queued</string>
+    <string name="github_pr_queued_position">Queued #%1$d</string>
+    <string name="github_merge_queue_add">Add to merge queue</string>
+    <string name="github_merge_queue_remove">Remove from merge queue</string>
+    <string name="github_merge_queue_confirm_notice">Adds this pull request to the merge queue so checks run against the latest base branch before merging.</string>
+    <string name="github_merge_queue_removed">Removed from merge queue</string>
+    <string name="github_merge_queue_removed_checks_failed">Removed from merge queue: checks failed</string>
+    <string name="github_merge_queue_removed_conflict">Removed from merge queue: merge conflict</string>
+    <string name="github_stack_pill">Stack %1$d/%2$d</string>
+    <string name="github_stack_title">Stacked pull requests</string>
+    <string name="github_stack_number">Stack #%1$d</string>
+    <string name="github_stack_link">Link on GitHub</string>
+    <string name="github_stack_restack">Restack</string>
+    <string name="github_stack_restack_confirm_title">Restack %1$d pull requests?</string>
+    <string name="github_stack_restack_confirm_message">This rebases each open layer onto its updated parent in an isolated workspace and pushes with lease.</string>
+    <string name="github_stack_merge">Merge stack</string>
+    <string name="github_stack_draft_blocker">Lower layers include a draft PR.</string>
+    <string name="github_stack_closed_blocker">Lower layers include a closed PR.</string>
+    <string name="github_stack_missing_sha_blocker">Refresh to load head commits before merging the stack.</string>
+    <string name="github_linked_pull_requests">Linked pull requests</string>
+    <string name="github_unlink_from_thread">Unlink from thread</string>
 </resources>

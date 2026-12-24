@@ -477,6 +477,18 @@ describe("base control styles", () => {
     expect(styles).toContain(':has([aria-expanded="true"], [data-open="true"])');
   });
 
+  it("keeps viewport-dependent window-controls variables off the shell", () => {
+    // Inherited from the shell, these restyle the whole app on every resize step.
+    const declaring = [
+      ...styles.matchAll(/([^{}]*)\{[^{}]*--poracode-right-window-controls-(?:inset|clearance):/g),
+    ];
+    expect(declaring).toHaveLength(1);
+    const selector = declaring[0]?.[1]?.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(selector?.replace(/\s+/g, " ").trim()).toBe(
+      "[data-right-window-chrome] :is( .poracode-right-panel-nav, .poracode-right-window-controls-pad, .poracode-thread-header-inner, [data-draft-compact-header], [data-placeholder-header] )",
+    );
+  });
+
   it("clamps HeroUI popovers inside the viewport and pins virtualized Select width", () => {
     expect(styles).toMatch(
       /\.popover,\s*\.select__popover,\s*\.combo-box__popover\s*\{\s*max-width:\s*min\(100%,\s*calc\(100svw - 2rem\)\);/,

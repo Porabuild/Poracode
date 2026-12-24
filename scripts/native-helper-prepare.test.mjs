@@ -33,6 +33,7 @@ import {
   readHello,
   recordFreshness,
   requestedTargets,
+  resolveCargoProfile,
   runNativeHelperPrepare,
   verifyRequested,
 } from "./lib/native-helper-prepare.mjs";
@@ -837,5 +838,24 @@ void describe("--hello handshake and manifest verify", () => {
     });
     assert.notEqual(stableFp, nightlyFp);
     assert.equal(nightlyFp, nightlyLegacyFp);
+  });
+
+  void it("defaults local --host-only release builds to ci-release while preserving CI and packaging release builds", () => {
+    assert.equal(resolveCargoProfile("release", {}, { hostOnly: true }), "ci-release");
+    assert.equal(resolveCargoProfile("release", {}, { hostOnly: false }), "release");
+    assert.equal(resolveCargoProfile("release", { CI: "true" }, { hostOnly: true }), "release");
+    assert.equal(
+      resolveCargoProfile("release", { PORACODE_RELEASE_BUILD: "1" }, { hostOnly: true }),
+      "release",
+    );
+    assert.equal(
+      resolveCargoProfile(
+        "release",
+        { PORACODE_NATIVE_CARGO_PROFILE: "release" },
+        { hostOnly: true },
+      ),
+      "release",
+    );
+    assert.equal(resolveCargoProfile("dev", {}, { hostOnly: true }), "dev");
   });
 });

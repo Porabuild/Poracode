@@ -45,4 +45,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">Запуск #%1$d · попытка %2$d · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">В очереди</string>
+    <string name="github_pr_queued_position">В очереди #%1$d</string>
+    <string name="github_merge_queue_add">Добавить в очередь слияния</string>
+    <string name="github_merge_queue_remove">Удалить из очереди слияния</string>
+    <string name="github_merge_queue_confirm_notice">Добавляет этот pull request в очередь слияния, чтобы проверки запускались на актуальной базовой ветке перед слиянием.</string>
+    <string name="github_merge_queue_removed">Удалён из очереди слияния</string>
+    <string name="github_merge_queue_removed_checks_failed">Удалён из очереди слияния: проверки не пройдены</string>
+    <string name="github_merge_queue_removed_conflict">Удалён из очереди слияния: конфликт слияния</string>
+    <string name="github_stack_pill">Стек %1$d/%2$d</string>
+    <string name="github_stack_title">Связанные стеком pull request</string>
+    <string name="github_stack_number">Стек #%1$d</string>
+    <string name="github_stack_link">Связать на GitHub</string>
+    <string name="github_stack_restack">Пересобрать стек</string>
+    <string name="github_stack_restack_confirm_title">Пересобрать стек из %1$d pull request?</string>
+    <string name="github_stack_restack_confirm_message">Выполняется rebase каждого открытого слоя на обновлённый родительский в изолированной рабочей области и push с lease.</string>
+    <string name="github_stack_merge">Слить стек</string>
+    <string name="github_stack_draft_blocker">Нижние слои содержат черновик PR.</string>
+    <string name="github_stack_closed_blocker">Нижние слои содержат закрытый PR.</string>
+    <string name="github_stack_missing_sha_blocker">Обновите данные, чтобы загрузить head-коммиты перед слиянием стека.</string>
+    <string name="github_linked_pull_requests">Связанные pull request</string>
+    <string name="github_unlink_from_thread">Отвязать от треда</string>
 </resources>

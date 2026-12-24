@@ -90,6 +90,8 @@ struct PullRequestState: GitStateEntry {
   var url: String? { raw["data"]?["url"]?.stringValue }
   var isDraft: Bool? { raw["data"]?["isDraft"]?.boolValue }
   var baseBranch: String? { raw["data"]?["baseBranch"]?.stringValue }
+  var isInMergeQueue: Bool? { raw["data"]?["isInMergeQueue"]?.boolValue }
+  var mergeQueuePosition: Int? { raw["data"]?["mergeQueue"]?["position"]?.numberInt }
   var hasReviewBundle: Bool { raw["reviewThreads"] != nil || raw["files"] != nil }
 }
 

@@ -106,7 +106,7 @@ extension NativeFamilyJourneyUITests {
   }
 
   private func moveReviewerToTop() async throws {
-    let bar = app.navigationBars["Models"]
+    let bar = app.navigationBars["Agents"]
     if bar.buttons["Edit"].exists { bar.buttons["Edit"].tap() }
     let handles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Reorder"))
     XCTAssertGreaterThanOrEqual(handles.count, 2, "Native ordering exposes its reorder handles")
@@ -154,9 +154,7 @@ extension NativeFamilyJourneyUITests {
     try await poll { more.isHittable }
     more.tap()
     app.buttons["Settings"].tap()
-    let models = app.buttons["Models"].firstMatch
-    for _ in 0..<4 { if models.isHittable { break }; app.swipeUp() }
-    XCTAssertTrue(models.isHittable); models.tap()
+    openNativeDesktopSettingsRow("native-e2e.settings.agents")
     let enabled = app.switches["native-e2e.settings.agent-enabled.fixture-reviewer"]
     XCTAssertTrue(enabled.waitForExistence(timeout: 10))
     await fulfillment(of: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in enabled.isEnabled },
@@ -172,10 +170,7 @@ extension NativeFamilyJourneyUITests {
     let recorded = try await preferenceOperationIDs()
     XCTAssertTrue(recorded.dropFirst(journalStart).contains("route:settings-write"))
     preferenceProof("provider-disabled-in-native-settings")
-    app.navigationBars["Models"].buttons["Settings"].tap()
-    app.navigationBars["Settings"].buttons["More"].tap()
-    let done = app.buttons["native-e2e.more.close"]
-    XCTAssertTrue(done.waitForExistence(timeout: 5)); done.tap()
+    try closeNativeModelsSettings()
 
     openPreferenceDraft()
     let updated = NSPredicate { _, _ in self.preferenceSummary.contains("Fixture Pro") }

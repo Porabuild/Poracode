@@ -11,11 +11,27 @@ install_dependencies() {
   esac
 }
 
+stage_wsl() {
+  local hashes=tmp/wsl-services.sha256
+  local files=(
+    resources/wsl-helpers/{wslfs,wslexec}/manifest.json
+    resources/wsl-helpers/wslfs/linux-{x64,arm64}/poracode-wslfs
+    resources/wsl-helpers/wslexec/linux-{x64,arm64}/poracode-wslexec
+  )
+  if [[ "${WSL_CACHE_HIT:-}" == true && -f "$hashes" ]] &&
+    sha256sum "${files[@]}" | cmp -s "$hashes" - &&
+    node scripts/prepare-wslexec.mjs --check; then
+    echo "Verified cached WSL services for x64 and arm64"
+    return
+  fi
+  node scripts/prepare-wslfs.mjs --require
+  node scripts/prepare-wslexec.mjs --require
+  mkdir -p tmp
+  sha256sum "${files[@]}" > "$hashes"
+}
+
 if [[ "$RUNNER_OS" == Windows ]]; then
-  (
-    node scripts/prepare-wslfs.mjs --require &&
-      node scripts/prepare-wslexec.mjs --require
-  ) &
+  stage_wsl &
   wsl_pid=$!
 fi
 

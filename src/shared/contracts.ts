@@ -13,6 +13,7 @@ export * from "./contracts/forge";
 export * from "./contracts/forgeOperations";
 export * from "./contracts/githubResults";
 export * from "./contracts/prMetadata";
+export * from "./contracts/threadPullRequest";
 export * from "./contracts/appView";
 export * from "./contracts/agentEvent";
 export * from "./contracts/runtimeEvent";

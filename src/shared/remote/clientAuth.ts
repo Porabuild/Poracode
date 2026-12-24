@@ -13,12 +13,15 @@ import {
 import { parseResponse } from "./clientParse";
 import { RemoteClientError } from "./clientErrors";
 import { RemoteClientTransport } from "./clientTransport";
+import { CONVERSATION_SEARCH_VERSION } from "../conversationSearch";
 import { defaultClientMetadata, type RemoteTokenSnapshot } from "./clientTypes";
 
 // Share rotation across clients for the same session: refresh values are single-use.
 const tokenRefreshes = new Map<string, Promise<RemoteTokenSnapshot>>();
 
 export abstract class RemoteClientAuth extends RemoteClientTransport {
+  protected conversationSearchSupported: boolean | undefined;
+
   async environment(
     options: { readonly timeoutMs?: number; readonly signal?: AbortSignal } = {},
   ): Promise<RemoteEnvironmentDescriptor> {
@@ -45,6 +48,9 @@ export abstract class RemoteClientAuth extends RemoteClientTransport {
       );
     }
     const descriptor = parseResponse(remoteEnvironmentDescriptorSchema, raw, "environment");
+    this.conversationSearchSupported =
+      descriptor.capabilities?.conversationSearch?.versions.includes(CONVERSATION_SEARCH_VERSION) ??
+      false;
     // The wire schema is lenient about advertised scopes (a newer server may
     // list scopes this build doesn't know); narrow to the usable set here.
     return {

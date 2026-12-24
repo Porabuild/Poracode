@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { spawn } from "node:child_process";
+import { describe, expect, it, vi } from "vitest";
 import { parseWindowsProcessTable, windowsProcessProbe } from "./windowsProcessSampler.ts";
 import { ProcessCpuSampler } from "./processCpuSampler.ts";
 import { ProcessMemorySampler } from "./processMemorySampler.ts";
+
+vi.mock("node:child_process", { spy: true });
 
 describe("Windows process snapshots", () => {
   it("preserves creation identity, CPU and working set without command lines", () => {
@@ -74,4 +77,30 @@ describe("Windows process snapshots", () => {
     },
     30_000,
   );
+
+  it("keeps split Windows line endings together across sample requests", async () => {
+    const child = spawn(process.execPath, [
+      "-e",
+      `
+      process.stdout.write("ready\\r\\n");
+      let counter = 0;
+      process.stdin.on("data", () => {
+        process.stdout.write((counter ? "\\n" : "") + "10,1,3," + (++counter) + ",5,node.exe\\r");
+      });
+    `,
+    ]);
+    vi.mocked(spawn).mockReturnValueOnce(child);
+    windowsProcessProbe.acquire();
+    try {
+      expect((await windowsProcessProbe.read())?.[0]?.cpuMs).toBe(1);
+      const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 100);
+      try {
+        expect((await windowsProcessProbe.read())?.[0]?.cpuMs).toBe(2);
+      } finally {
+        clock.mockRestore();
+      }
+    } finally {
+      await windowsProcessProbe.release();
+    }
+  });
 });

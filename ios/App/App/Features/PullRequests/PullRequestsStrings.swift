@@ -101,6 +101,15 @@ enum PullRequestsStrings {
     case .closed: return localized("pullRequests.timeline.closed", "Closed")
     case .reopened: return localized("pullRequests.timeline.reopened", "Reopened")
     case .merged: return localized("pullRequests.timeline.merged", "Merged")
+    case .queued: return localized("pullRequests.timeline.queued", "Added to merge queue")
+    case .dequeued:
+      if let text = event.text, !text.isEmpty {
+        return String(
+          format: localized("pullRequests.timeline.dequeuedReason", "Removed from merge queue (%@)"),
+          text
+        )
+      }
+      return localized("pullRequests.timeline.dequeued", "Removed from merge queue")
     case .ready: return localized("pullRequests.timeline.ready", "Marked ready for review")
     case .draft: return localized("pullRequests.timeline.draft", "Converted to draft")
     case .forcePushed: return localized("pullRequests.timeline.forcePushed", "Force-pushed")
@@ -173,6 +182,83 @@ enum PullRequestsStrings {
 
   static func open(_ title: String) -> String {
     String(format: localized("pullRequests.status.open", "Open: %@"), title)
+  }
+
+  static func queuedTitle(_ title: String) -> String {
+    String(format: localized("pullRequests.status.queuedTitle", "Queued: %@"), title)
+  }
+
+  static var queued: String { localized("pullRequests.queue.queued", "Queued") }
+  static func queuedPosition(_ pos: Int64) -> String {
+    String(format: localized("pullRequests.queue.queuedPosition", "Queued #%lld"), pos)
+  }
+  static var addToMergeQueue: String {
+    localized("pullRequests.queue.add", "Add to merge queue")
+  }
+  static var removeFromMergeQueue: String {
+    localized("pullRequests.queue.remove", "Remove from merge queue")
+  }
+  static var mergeQueueNotice: String {
+    localized(
+      "pullRequests.queue.confirmNotice",
+      "Adds this pull request to the merge queue so checks run against the latest base branch before merging."
+    )
+  }
+  static func queueRemovalReason(_ reason: String?) -> String {
+    let normalized = (reason ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+      .replacingOccurrences(of: "_", with: "-")
+    switch normalized {
+    case "checks-failed":
+      return localized("pullRequests.queue.removedChecksFailed", "Removed from merge queue: checks failed")
+    case "merge-conflict":
+      return localized("pullRequests.queue.removedConflict", "Removed from merge queue: merge conflict")
+    default:
+      return localized("pullRequests.queue.removed", "Removed from merge queue")
+    }
+  }
+  static func stackPill(position: Int64, size: Int64) -> String {
+    String(format: localized("pullRequests.stack.pill", "Stack %1$lld/%2$lld"), position, size)
+  }
+  static var stackedPullRequests: String {
+    localized("pullRequests.stack.title", "Stacked pull requests")
+  }
+  static func stackNumber(_ number: Int64) -> String {
+    String(format: localized("pullRequests.stack.number", "Stack #%lld"), number)
+  }
+  static var linkOnGitHub: String { localized("pullRequests.stack.link", "Link on GitHub") }
+  static var restack: String { localized("pullRequests.stack.restack", "Restack") }
+  static func restackConfirmTitle(_ count: Int) -> String {
+    String(
+      format: localized("pullRequests.stack.restackConfirmTitle", "Restack %lld pull requests?"),
+      Int64(count)
+    )
+  }
+  static var restackConfirmMessage: String {
+    localized(
+      "pullRequests.stack.restackConfirmMessage",
+      "This rebases each open layer onto its updated parent in an isolated workspace and pushes with lease."
+    )
+  }
+  static var mergeStack: String { localized("pullRequests.stack.merge", "Merge stack") }
+  static var stackDraftBlocker: String {
+    localized("pullRequests.stack.draftBlocker", "Lower layers include a draft PR.")
+  }
+  static var stackClosedBlocker: String {
+    localized("pullRequests.stack.closedBlocker", "Lower layers include a closed PR.")
+  }
+  static var stackMissingShaBlocker: String {
+    localized(
+      "pullRequests.stack.missingShaBlocker",
+      "Refresh to load head commits before merging the stack."
+    )
+  }
+  static var linkedPullRequests: String {
+    localized("pullRequests.linked.title", "Linked pull requests")
+  }
+  static var unlinkFromThread: String {
+    localized("pullRequests.linked.unlink", "Unlink from thread")
   }
 
   static func reviewSection(_ section: PullRequestReviewSection) -> String {

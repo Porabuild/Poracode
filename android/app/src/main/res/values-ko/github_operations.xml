@@ -43,4 +43,25 @@
     <string name="github_workflow_summary">%1$s · %2$s</string>
     <string name="github_run_summary">실행 #%1$d · 시도 %2$d · %3$s · %4$s</string>
     <string name="github_run_revision">%1$s @ %2$s</string>
+    <string name="github_pr_queued">대기열</string>
+    <string name="github_pr_queued_position">대기열 #%1$d</string>
+    <string name="github_merge_queue_add">병합 대기열에 추가</string>
+    <string name="github_merge_queue_remove">병합 대기열에서 제거</string>
+    <string name="github_merge_queue_confirm_notice">병합 전에 최신 기본 브랜치에서 검사를 실행하도록 이 풀 리퀘스트를 병합 대기열에 추가합니다.</string>
+    <string name="github_merge_queue_removed">병합 대기열에서 제거됨</string>
+    <string name="github_merge_queue_removed_checks_failed">병합 대기열에서 제거됨: 검사 실패</string>
+    <string name="github_merge_queue_removed_conflict">병합 대기열에서 제거됨: 병합 충돌</string>
+    <string name="github_stack_pill">스택 %1$d/%2$d</string>
+    <string name="github_stack_title">스택형 풀 리퀘스트</string>
+    <string name="github_stack_number">스택 #%1$d</string>
+    <string name="github_stack_link">GitHub에 연결</string>
+    <string name="github_stack_restack">리스택</string>
+    <string name="github_stack_restack_confirm_title">풀 리퀘스트 %1$d개를 리스택할까요?</string>
+    <string name="github_stack_restack_confirm_message">격리된 작업 공간에서 열려 있는 각 레이어를 업데이트된 상위 브랜치에 리베이스하고 lease와 함께 푸시합니다.</string>
+    <string name="github_stack_merge">스택 병합</string>
+    <string name="github_stack_draft_blocker">하위 레이어에 초안 PR이 포함되어 있습니다.</string>
+    <string name="github_stack_closed_blocker">하위 레이어에 닫힌 PR이 포함되어 있습니다.</string>
+    <string name="github_stack_missing_sha_blocker">스택을 병합하기 전에 새로고침하여 헤드 커밋을 불러오세요.</string>
+    <string name="github_linked_pull_requests">연결된 풀 리퀘스트</string>
+    <string name="github_unlink_from_thread">스레드에서 연결 해제</string>
 </resources>

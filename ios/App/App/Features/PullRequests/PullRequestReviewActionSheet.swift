@@ -23,6 +23,7 @@ struct PullRequestReviewActionSheet: View {
   let location: GitHubProjectLocation?
   let pullRequestNumber: Int64
   var capabilities: [String: GitHubJSONValue]? = nil
+  var isMergeQueueEnabled: Bool = false
   var failure: GitHubOperationsFailure? = nil
   let submit: @MainActor (GitHubOperationRequest) async -> Bool
 
@@ -58,6 +59,13 @@ struct PullRequestReviewActionSheet: View {
         case .comment:
           bodyEditor
         case .merge:
+          if isMergeQueueEnabled && !admin {
+            Section {
+              Label(PullRequestsStrings.mergeQueueNotice, systemImage: "clock")
+                .font(.footnote)
+                .foregroundStyle(.orange)
+            }
+          }
           Picker(GitHubOperationsStrings.mergeMethod, selection: $mergeMethod) {
             if permits("mergeMethods", "merge") { Text(GitHubOperationsStrings.merge).tag(GitHubMergeMethod.merge) }
             if permits("mergeMethods", "squash") { Text(GitHubOperationsStrings.squash).tag(GitHubMergeMethod.squash) }

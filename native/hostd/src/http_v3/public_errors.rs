@@ -1,0 +1,123 @@
+//! What a remote client may read of a host failure.
+//!
+//! Text from the supervisor, the database or the file system can name host
+//! paths, tool output or credentials. Those failures answer with a fixed
+//! sentence and the detail stays in the host log. Messages the host words for
+//! clients (refusals, validation, conflicts) pass through, as does what a tool
+//! such as git or adb said, without any credential in it.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde_json::Value;
+
+use super::V3Response;
+
+/// The fixed sentence for a code whose message carries internal detail.
+fn public_message(status: u16, code: &str) -> Option<&'static str> {
+    // Refused writes answer with the database's own code and wording.
+    if code.starts_with("SQLITE_") {
+        return Some("The host database operation failed.");
+    }
+    Some(match code {
+        "supervisor_bridge_error" | "supervisor_error" => "The supervisor request failed.",
+        "supervisor_unavailable" => "The supervisor is not available.",
+        "supervisor_bridge_not_configured" => "The supervisor bridge is not configured.",
+        "database_error" => "The host database operation failed.",
+        "internal_error" => "Internal server error.",
+        "git_admission_queue_full" | "git_admission_wait_timeout" | "git_admission_cancelled" => {
+            "Git work is temporarily unavailable. Retry the operation."
+        }
+        "host_update_failed" => "The host update failed.",
+        "worktree_setup_failed" => "The worktree setup could not be started.",
+        "session_import_failed" => "The session could not be imported.",
+        "browser_command_failed" => "The browser command failed.",
+        "transfer_failed" => "The thread transfer failed.",
+        // A 422 names why this thread cannot be packaged.
+        "thread_transfer_failed" if status >= 500 => "The thread transfer failed.",
+        "profile_devices_error" => "The profile devices could not be read.",
+        "profile_identity_error" => "The profile identity could not be read or saved.",
+        "profile_stats_error" => "The profile statistics could not be read.",
+        "schedule_failed" => "The schedule operation failed.",
+        "read_failure" => "The host database read failed.",
+        "project_conflict" => "The project could not be saved. Reload it and try again.",
+        _ => return None,
+    })
+}
+
+/// Replace internal detail in an error response, keeping status and code.
+pub(crate) fn withhold_internal_detail(route: &str, response: V3Response) -> V3Response {
+    if response.status < 400 || response.file.is_some() {
+        return response;
+    }
+    let Ok(body) = serde_json::from_slice::<Value>(&response.body) else {
+        return response;
+    };
+    let Some(code) = body["error"]["code"].as_str() else {
+        return response;
+    };
+    let detail = body["error"]["message"].as_str().unwrap_or_default();
+    let Some(public) = public_message(response.status, code) else {
+        let shown = without_credentials(detail, &CREDENTIALS[..CREDENTIALS.len().min(2)]);
+        return if shown == detail {
+            response
+        } else {
+            with_message(response, body, &shown)
+        };
+    };
+    if detail == public {
+        return response;
+    }
+    eprintln!(
+        "[poracode-hostd] remote {route} failed with {} {code}: {}",
+        response.status,
+        loggable(detail)
+    );
+    with_message(response, body, public)
+}
+
+fn with_message(mut response: V3Response, mut body: Value, message: &str) -> V3Response {
+    body["error"]["message"] = Value::from(message);
+    response.body = body.to_string().into_bytes();
+    if response.content_length.is_some() {
+        response.content_length = Some(response.body.len());
+    }
+    response
+}
+
+fn without_credentials(text: &str, rules: &[(Regex, &str)]) -> String {
+    rules
+        .iter()
+        .fold(text.to_owned(), |text, (rule, replacement)| {
+            rule.replace_all(&text, *replacement).into_owned()
+        })
+}
+
+/// Credentials that the shared redactors do not look for. The first two, a
+/// sign-in inside an address and a known token shape, never match plain wording.
+static CREDENTIALS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
+    [
+        (
+            r#"(?i)([a-z][a-z0-9+.-]{0,31}://)[^/\s"'?#]*@"#,
+            "${1}[redacted]@",
+        ),
+        (
+            r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,})",
+            "[redacted]",
+        ),
+        (
+            r#"(?i)((?:password|passwd|pwd|secret|token|api[_-]?key|credential)["']?\s*[:=]\s*["']?)[^\s"',;&]+"#,
+            "${1}[redacted]",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(pattern, replacement)| Some((Regex::new(pattern).ok()?, replacement)))
+    .collect()
+});
+
+/// The detail as the host log may keep it: unchanged unless it holds something
+/// that reads as a secret.
+pub(crate) fn loggable(detail: &str) -> String {
+    let scrubbed = without_credentials(detail, &CREDENTIALS);
+    crate::host_admin::redact_diagnostic_line(&crate::diagnostics::redact(&scrubbed))
+}

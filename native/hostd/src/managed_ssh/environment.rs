@@ -35,8 +35,10 @@ use uuid::Uuid;
 use super::{
     Cancellation, MAX_REQUEST, SshWorker, bundle, configure_process_tree, drain_bounded_tail,
     install_termination_handlers, join_bounded, join_timeout,
-    remote_cli::probe_helper_is_compatible, run as run_ssh_op, spawn_signaled, spawn_signaled_with,
-    ssh_base_args, ssh_runtime_install, terminate_process_tree, valid_ssh_target,
+    release::{self, InstallError, Release, SshRemote},
+    remote_cli::probe_helper_is_compatible,
+    run as run_ssh_op, spawn_signaled, spawn_signaled_with, ssh_base_args, ssh_runtime_install,
+    terminate_process_tree, valid_ssh_target,
 };
 
 const SSH_ENVIRONMENT_PROTOCOL_VERSION: u64 = 1;
@@ -57,6 +59,27 @@ const SSH_INSTALL_TIMEOUT_MS: u64 = 600_000;
 const SSH_INSTALL_LOCK_WAIT_MS: u64 = 540_000;
 const SSH_BOOTSTRAP_LOCK_WAIT_MS: u64 = 120_000;
 const SSH_BOOTSTRAP_LAUNCH_TIMEOUT_MS: u64 = SSH_BOOTSTRAP_LOCK_WAIT_MS + SSH_COMMAND_TIMEOUT_MS;
+/// How long an upgrade waits for the replaced server to finish and release its port.
+const SSH_UPGRADE_DRAIN_WAIT_MS: u64 = 30_000;
+
+/// The launch script's arguments and time limit. `upgrade` stops the verified
+/// running owner before starting `runtime_hash`; `connect` never replaces one,
+/// so only an explicit upgrade may ask for it.
+fn launch_request(upgrade: bool, remote_id: &str, runtime_hash: &str) -> (Value, u64) {
+    let mode = if upgrade { "upgrade" } else { "connect" };
+    let mut args = vec![
+        mode.to_owned(),
+        remote_id.to_owned(),
+        runtime_hash.to_owned(),
+        SSH_BOOTSTRAP_LOCK_WAIT_MS.to_string(),
+    ];
+    let mut timeout = SSH_BOOTSTRAP_LAUNCH_TIMEOUT_MS;
+    if upgrade {
+        args.push(SSH_UPGRADE_DRAIN_WAIT_MS.to_string());
+        timeout += SSH_UPGRADE_DRAIN_WAIT_MS;
+    }
+    (json!(args), timeout)
+}
 const SSH_EXISTING_TUNNEL_READY_TIMEOUT: Duration = Duration::from_millis(2_000);
 const SSH_TUNNEL_READY_TIMEOUT: Duration = Duration::from_millis(20_000);
 const SSH_ENDPOINT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(1_000);
@@ -77,6 +100,9 @@ struct EnvironmentConfig {
     scp_command: Option<String>,
     ssh_config_file: Option<PathBuf>,
     preassembled_archive_dir: Option<PathBuf>,
+    /// Set by published builds only. SSH machines then run the server this
+    /// release published for them; other builds send their own runtime.
+    release_version: Option<String>,
     scripts: Option<RemoteScriptsConfig>,
 }
 
@@ -85,6 +111,7 @@ struct EnvironmentConfig {
 struct RemoteScriptsConfig {
     probe_script: String,
     prepare_script: String,
+    release_script: Option<String>,
     install_script: String,
     launch_script: String,
     pair_script: String,
@@ -95,7 +122,10 @@ struct ConnectPayload {
     connection: SshConnectionConfig,
     issue_pairing_credential: bool,
     expected_runtime_hash: Option<String>,
+    expected_app_version: Option<String>,
     remote_connection_id: Option<String>,
+    /// Replace a running remote server; never read from a client payload.
+    upgrade: bool,
 }
 
 #[derive(Clone)]
@@ -116,6 +146,8 @@ struct KnownHostsPolicy {
 #[derive(Clone, Debug)]
 enum EnvError {
     HostKeyMismatch,
+    /// A reason written for the user, free of remote output.
+    Explained(String),
     Plain {
         name: &'static str,
         message: String,
@@ -134,7 +166,9 @@ impl EnvError {
             Self::HostKeyMismatch => {
                 "The SSH host key fingerprint does not match the pinned fingerprint.".to_owned()
             }
-            Self::Plain { message, .. } | Self::BootstrapRefused { message, .. } => message.clone(),
+            Self::Explained(message)
+            | Self::Plain { message, .. }
+            | Self::BootstrapRefused { message, .. } => message.clone(),
         }
     }
 
@@ -198,7 +232,7 @@ impl EnvError {
 
     fn to_json(&self) -> Value {
         match self {
-            Self::HostKeyMismatch => json!({
+            Self::HostKeyMismatch | Self::Explained(_) => json!({
                 "name": "Error",
                 "message": self.message(),
             }),
@@ -225,6 +259,8 @@ impl EnvError {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum EnvironmentConnectError {
     HostKeyMismatch,
+    /// The reason can be shown to the user as it is.
+    Explained(String),
     Failed,
 }
 
@@ -232,7 +268,10 @@ impl From<EnvError> for EnvironmentConnectError {
     fn from(error: EnvError) -> Self {
         match error {
             EnvError::HostKeyMismatch => Self::HostKeyMismatch,
-            _ => Self::Failed,
+            EnvError::Explained(message) | EnvError::BootstrapRefused { message, .. } => {
+                Self::Explained(message)
+            }
+            EnvError::Plain { .. } => Self::Failed,
         }
     }
 }
@@ -408,6 +447,7 @@ struct DesktopEnvironmentAssets {
     agent_plugins_dir: PathBuf,
     preassembled_archive_dir: Option<PathBuf>,
     main_bundle_dir: Option<PathBuf>,
+    release_version: Option<String>,
     ssh_config_file: Option<PathBuf>,
     ssh_command: Option<String>,
     scp_command: Option<String>,
@@ -473,6 +513,7 @@ impl ManagedSshService {
             scp_command: assets.scp_command,
             ssh_config_file: assets.ssh_config_file,
             preassembled_archive_dir: assets.preassembled_archive_dir,
+            release_version: assets.release_version,
             scripts: assets.scripts,
         };
         validate_environment_config(&config)?;
@@ -530,8 +571,8 @@ impl ManagedSshService {
             .clone()
             .ok_or_else(|| "SSH environment assets are not configured.".to_owned())?;
         let (cancel_flag, _op_guard) = self.register_operation(None)?;
-        let bundle = prepare_runtime_bundle(&config, &cancel_flag).map_err(|err| err.message())?;
-        Ok(json!({"hash": bundle.hash, "appVersion": bundle.version}))
+        let runtime = prepare_runtime(&config, &cancel_flag).map_err(|err| err.message())?;
+        Ok(json!({"hash": runtime.hash(), "appVersion": runtime.version()}))
     }
 
     /// Whether host assets have been configured for managed SSH.
@@ -555,6 +596,7 @@ impl ManagedSshService {
         &self,
         record: &Value,
         issue_pairing: bool,
+        upgrade: bool,
         cancelled: &AtomicBool,
     ) -> Result<Value, EnvironmentConnectError> {
         let (payload, runtime_hash) = environment_connect_payload(record, issue_pairing)
@@ -578,7 +620,15 @@ impl ManagedSshService {
             &self.state,
             payload,
             &cancel_flag,
-            Some((runtime_hash, remote_id)),
+            Some(PinnedRuntime {
+                hash: runtime_hash,
+                app_version: record
+                    .pointer("/runtime/appVersion")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                remote_id,
+                upgrade,
+            }),
         )
         .map_err(Into::into)
     }
@@ -767,8 +817,9 @@ fn valid_runtime_hash(hash: &str) -> bool {
 
 fn require_runtime_hash(expected: Option<&str>, actual: &str) -> Result<(), EnvError> {
     if expected.is_some_and(|expected| expected != actual) {
-        return Err(EnvError::plain(
-            "The host runtime does not match the environment's pinned runtime.",
+        return Err(EnvError::Explained(
+            "This environment was set up with another Poracode version. Upgrade the environment, then connect again."
+                .to_owned(),
         ));
     }
     Ok(())
@@ -893,11 +944,11 @@ pub fn serve_environment() -> Result<(), String> {
                     {
                         let config = Arc::clone(&config);
                         move |cancel| {
-                            prepare_runtime_bundle(&config, &cancel).map(|bundle| {
+                            prepare_runtime(&config, &cancel).map(|runtime| {
                                 json!({
-                                    "hash": bundle.hash,
-                                    "version": bundle.version,
-                                    "source": bundle.source,
+                                    "hash": runtime.hash(),
+                                    "version": runtime.version(),
+                                    "source": runtime.source(),
                                 })
                             })
                         }
@@ -1256,6 +1307,66 @@ struct PreparedBundle {
     hash: String,
     version: String,
     source: &'static str,
+}
+
+/// What an SSH machine runs.
+enum SshRuntime {
+    /// The server this app's release published for that machine.
+    Release(Release),
+    /// This build's own runtime, sent over SSH.
+    Bundle(PreparedBundle),
+}
+
+impl SshRuntime {
+    fn hash(&self) -> String {
+        match self {
+            Self::Release(release) => release.runtime_hash(),
+            Self::Bundle(bundle) => bundle.hash.clone(),
+        }
+    }
+
+    fn version(&self) -> &str {
+        match self {
+            Self::Release(release) => release.version(),
+            Self::Bundle(bundle) => &bundle.version,
+        }
+    }
+
+    fn source(&self) -> &'static str {
+        match self {
+            Self::Release(_) => "release",
+            Self::Bundle(bundle) => bundle.source,
+        }
+    }
+}
+
+/// What a stored environment runs on its machine.
+struct PinnedRuntime {
+    hash: String,
+    app_version: Option<String>,
+    remote_id: String,
+    upgrade: bool,
+}
+
+/// The release an environment was set up with. It stays published, so updating
+/// this app does not cut off machines that have not been upgraded yet.
+fn pinned_release(payload: &ConnectPayload) -> Option<Release> {
+    let hash = payload.expected_runtime_hash.as_deref()?;
+    Release::new(payload.expected_app_version.as_deref()?)
+        .ok()
+        .filter(|release| release.runtime_hash() == hash)
+}
+
+fn prepare_runtime(
+    config: &EnvironmentConfig,
+    cancel_flag: &Arc<AtomicBool>,
+) -> Result<SshRuntime, EnvError> {
+    match &config.release_version {
+        Some(version) => Release::new(version)
+            .map(SshRuntime::Release)
+            .map_err(EnvError::plain),
+        None => prepare_runtime_bundle(config, cancel_flag).map(SshRuntime::Bundle),
+    }
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
@@ -1957,7 +2068,9 @@ fn parse_connect_payload(raw: &Value) -> Result<ConnectPayload, EnvError> {
         },
         issue_pairing_credential,
         expected_runtime_hash: None,
+        expected_app_version: None,
         remote_connection_id: None,
+        upgrade: false,
     })
 }
 
@@ -2184,12 +2297,14 @@ fn connect_operation(
     state: &Arc<Mutex<SharedState>>,
     raw_payload: Value,
     op_cancel_flag: &Arc<AtomicBool>,
-    pinned_runtime: Option<(String, String)>,
+    pinned_runtime: Option<PinnedRuntime>,
 ) -> Result<Value, EnvError> {
     let mut payload = parse_connect_payload(&raw_payload)?;
-    if let Some((hash, remote_id)) = pinned_runtime {
-        payload.expected_runtime_hash = Some(hash);
-        payload.remote_connection_id = Some(remote_id);
+    if let Some(pinned) = pinned_runtime {
+        payload.upgrade = pinned.upgrade;
+        payload.expected_runtime_hash = Some(pinned.hash);
+        payload.expected_app_version = pinned.app_version;
+        payload.remote_connection_id = Some(pinned.remote_id);
     }
     let connection_id = payload.connection.id.clone();
 
@@ -2436,6 +2551,69 @@ fn spawn_connect_worker(
     }
 }
 
+fn install_release(
+    release: &Release,
+    ssh_params: &Value,
+    scripts: &RemoteScriptsConfig,
+    cancel: &Cancellation<'_>,
+) -> Result<(), InstallError> {
+    let release_script = scripts
+        .release_script
+        .as_deref()
+        .ok_or_else(|| "SSH remote scripts were not configured.".to_owned())?;
+    let fetch = |url: &str, destination: &Path, sha256: Option<&str>, max_bytes: u64| {
+        crate::runtime_download::download_verified(
+            url,
+            destination,
+            sha256,
+            max_bytes,
+            |_, _| {},
+            Some(cancel.0),
+        )
+        .map(|_| ())
+    };
+    release
+        .install(
+            &SshRemote {
+                params: ssh_params,
+                cancellation: cancel,
+            },
+            &fetch,
+            &release::Scripts {
+                probe: &scripts.probe_script,
+                prepare: &scripts.prepare_script,
+                release: release_script,
+                install: &scripts.install_script,
+            },
+            &Uuid::new_v4().to_string(),
+            SSH_INSTALL_LOCK_WAIT_MS,
+            cancel,
+        )
+        .map(|_| ())
+}
+
+fn add_bundle_install_params(
+    params: &mut Value,
+    config: &EnvironmentConfig,
+    bundle: &PreparedBundle,
+    scripts: &RemoteScriptsConfig,
+) {
+    let Some(map) = params.as_object_mut() else {
+        return;
+    };
+    map.insert("archivePath".into(), json!(bundle.archive_path));
+    map.insert("archiveSha256".into(), json!(bundle.archive_sha256));
+    map.insert("cacheDir".into(), json!(config.cache_dir));
+    map.insert("hash".into(), json!(bundle.hash));
+    map.insert("uploadId".into(), json!(Uuid::new_v4().to_string()));
+    map.insert("lockWaitMs".into(), json!(SSH_INSTALL_LOCK_WAIT_MS));
+    map.insert("commandTimeoutMs".into(), json!(SSH_COMMAND_TIMEOUT_MS));
+    map.insert("installTimeoutMs".into(), json!(SSH_INSTALL_TIMEOUT_MS));
+    map.insert("probeScript".into(), json!(scripts.probe_script));
+    map.insert("prepareScript".into(), json!(scripts.prepare_script));
+    map.insert("installScript".into(), json!(scripts.install_script));
+}
+
 fn execute_connect_pipeline(
     config: &Arc<EnvironmentConfig>,
     state: &Arc<Mutex<SharedState>>,
@@ -2482,6 +2660,7 @@ fn execute_connect_pipeline(
     };
 
     if let Some((local_port, remote_port, endpoint, runtime_hash)) = reusable
+        && !payload.upgrade
         && probe_helper_is_compatible(local_port, SSH_EXISTING_TUNNEL_READY_TIMEOUT).is_ok()
     {
         check_cancelled()?;
@@ -2527,32 +2706,34 @@ fn execute_connect_pipeline(
         .as_ref()
         .ok_or_else(|| EnvError::plain("SSH remote scripts were not configured."))?;
 
-    // 2. Prepare runtime bundle.
-    let bundle = prepare_runtime_bundle(config, &pending.cancel_flag)?;
-    require_runtime_hash(payload.expected_runtime_hash.as_deref(), &bundle.hash)?;
+    // 2. Choose what the remote host runs.
+    let runtime = match pinned_release(payload) {
+        Some(release) => SshRuntime::Release(release),
+        None => prepare_runtime(config, &pending.cancel_flag)?,
+    };
+    let runtime_hash = runtime.hash();
+    require_runtime_hash(payload.expected_runtime_hash.as_deref(), &runtime_hash)?;
     check_cancelled()?;
 
-    // 3. Install runtime on remote host if needed.
+    // 3. Install it on the remote host if needed.
     let mut install_params = ssh_params_base(config, connection, known_hosts);
-    if let Some(map) = install_params.as_object_mut() {
-        map.insert("archivePath".into(), json!(bundle.archive_path));
-        map.insert("archiveSha256".into(), json!(bundle.archive_sha256));
-        map.insert("cacheDir".into(), json!(config.cache_dir));
-        map.insert("hash".into(), json!(bundle.hash));
-        map.insert("uploadId".into(), json!(Uuid::new_v4().to_string()));
-        map.insert("lockWaitMs".into(), json!(SSH_INSTALL_LOCK_WAIT_MS));
-        map.insert("commandTimeoutMs".into(), json!(SSH_COMMAND_TIMEOUT_MS));
-        map.insert("installTimeoutMs".into(), json!(SSH_INSTALL_TIMEOUT_MS));
-        map.insert("probeScript".into(), json!(scripts.probe_script));
-        map.insert("prepareScript".into(), json!(scripts.prepare_script));
-        map.insert("installScript".into(), json!(scripts.install_script));
-    }
-    ssh_runtime_install(&install_params, &cancel).map_err(|err| {
-        if cancel.is_cancelled() {
-            EnvError::abort(err)
-        } else {
-            EnvError::plain(err)
+    let installed = match &runtime {
+        SshRuntime::Release(release) => install_release(release, &install_params, scripts, &cancel),
+        SshRuntime::Bundle(bundle) => {
+            add_bundle_install_params(&mut install_params, config, bundle, scripts);
+            ssh_runtime_install(&install_params, &cancel)
+                .map(|_| ())
+                .map_err(InstallError::Failed)
         }
+    };
+    installed.map_err(|err| match err {
+        InstallError::Explained(message) | InstallError::Failed(message)
+            if cancel.is_cancelled() =>
+        {
+            EnvError::abort(message)
+        }
+        InstallError::Explained(message) => EnvError::Explained(message),
+        InstallError::Failed(message) => EnvError::plain(message),
     })?;
     check_cancelled()?;
 
@@ -2560,16 +2741,9 @@ fn execute_connect_pipeline(
     let mut launch_params = ssh_params_base(config, connection, known_hosts);
     if let Some(map) = launch_params.as_object_mut() {
         map.insert("script".into(), json!(scripts.launch_script));
-        map.insert(
-            "args".into(),
-            json!([
-                "connect",
-                remote_id,
-                bundle.hash,
-                SSH_BOOTSTRAP_LOCK_WAIT_MS.to_string(),
-            ]),
-        );
-        map.insert("timeoutMs".into(), json!(SSH_BOOTSTRAP_LAUNCH_TIMEOUT_MS));
+        let (args, timeout_ms) = launch_request(payload.upgrade, remote_id, &runtime_hash);
+        map.insert("args".into(), args);
+        map.insert("timeoutMs".into(), json!(timeout_ms));
     }
     let launch_result =
         run_ssh_op("host.ssh.execScript", &launch_params, &cancel).map_err(|err| {
@@ -3148,6 +3322,18 @@ mod tests {
     }
 
     #[test]
+    fn only_an_upgrade_asks_the_launch_script_to_replace_the_owner() {
+        let (args, connect_timeout) = launch_request(false, "remote", "hash");
+        assert_eq!(args, json!(["connect", "remote", "hash", "120000"]));
+        let (args, upgrade_timeout) = launch_request(true, "remote", "hash");
+        assert_eq!(
+            args,
+            json!(["upgrade", "remote", "hash", "120000", "30000"])
+        );
+        assert_eq!(upgrade_timeout, connect_timeout + SSH_UPGRADE_DRAIN_WAIT_MS);
+    }
+
+    #[test]
     fn environment_connect_requires_pinned_runtime_and_trust() -> Result<(), String> {
         let fingerprint = format!("SHA256:{}", "a".repeat(43));
         let record = json!({
@@ -3173,6 +3359,19 @@ mod tests {
             "12345678-1234-4234-8234-123456789abc"
         );
         assert_eq!(payload["issuePairingCredential"], false);
+
+        // A published release stays usable after this app updates; anything
+        // else the record pins has to match what this build brings.
+        let release = Release::new("2.0.0")?;
+        let mut pinned = parse_connect_payload(&payload).map_err(|error| error.message())?;
+        assert!(pinned_release(&pinned).is_none());
+        pinned.expected_runtime_hash = Some(release.runtime_hash());
+        assert!(pinned_release(&pinned).is_none());
+        pinned.expected_app_version = Some("2.0.0".to_owned());
+        assert_eq!(pinned_release(&pinned), Some(release));
+        pinned.expected_app_version = Some("2.0.1".to_owned());
+        assert!(pinned_release(&pinned).is_none());
+
         assert!(require_runtime_hash(Some(&hash), &hash).is_ok());
         assert!(require_runtime_hash(Some(&hash), &"b".repeat(64)).is_err());
         assert!(require_runtime_hash(None, &hash).is_ok());

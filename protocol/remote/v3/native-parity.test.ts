@@ -58,7 +58,7 @@ const UI_DISPOSITIONS = [
 
 const EXPECTED_COUNTS = {
   httpRoutes: 136,
-  procedures: 195,
+  procedures: 201,
   webSocketClientMessages: 13,
   // 10 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
   webSocketServerMessages: 14,

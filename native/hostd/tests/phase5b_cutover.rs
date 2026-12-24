@@ -479,7 +479,7 @@ fn desktop_ipc_end_to_end_and_restart_recovery() {
                     wsl_helpers_dir: root.join("wsl").to_string_lossy().into_owned(),
                     bundled_skills_dir: None,
                     bundled_plugins_dir: None,
-                    secret_storage_key: "test-key".into(),
+                    secret_storage_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=".into(),
                     prefer_ui_responsiveness: Some(true),
                 },
                 desktop: Some(DesktopInitConfig {
@@ -1261,7 +1261,7 @@ fn n_minus_1_full_profile_transitions_to_rust_hostd_without_data_loss() {
                     wsl_helpers_dir: root.join("wsl").to_string_lossy().into_owned(),
                     bundled_skills_dir: None,
                     bundled_plugins_dir: None,
-                    secret_storage_key: "test-key".into(),
+                    secret_storage_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=".into(),
                     prefer_ui_responsiveness: Some(true),
                 },
                 desktop: Some(DesktopInitConfig {
@@ -1350,4 +1350,67 @@ fn n_minus_1_full_profile_transitions_to_rust_hostd_without_data_loss() {
     .expect("dispose");
     client.close();
     proc_desktop.shutdown();
+}
+
+#[test]
+fn a_used_pairing_code_is_replaced_and_refreshing_retires_the_shown_one() {
+    let root = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        root.path().join("settings.json"),
+        br#"{"remoteAccessEnabled":true}"#,
+    )
+    .expect("enable remote access");
+    let host = spawn_desktop_ipc(root.path());
+    let ipc = &host.ready["desktopIpc"];
+    let addr = SocketAddr::from((
+        [127, 0, 0, 1],
+        u16::try_from(ipc["port"].as_u64().expect("IPC port")).expect("valid port"),
+    ));
+    let mut client = DesktopIpcClient::connect_tcp(
+        addr,
+        "host",
+        "supervisor",
+        Some(ipc["token"].as_str().expect("IPC token")),
+    )
+    .expect("connect");
+    let mut call = |id: &str, name: &str| {
+        desktop_request_reply(
+            &mut client,
+            &BackendHostRequest::CallService {
+                id: id.into(),
+                call: BackendServiceCall {
+                    name: name.into(),
+                    payload: json!({}),
+                },
+            },
+        )
+        .expect("service call")
+    };
+    let credential = |info: &Value| {
+        info["pairingUrl"]
+            .as_str()
+            .expect("pairing URL")
+            .rsplit_once("token=")
+            .expect("token")
+            .1
+            .to_owned()
+    };
+    let shown = call("1", "getRemoteAccessPairing");
+    let local = format!("127.0.0.1:{}", host.ready["port"]);
+    let exchange = |credential: &str| {
+        let body = json!({"grantType": "pairing-token", "credential": credential});
+        http_req(&local, "POST", "/oauth/token", None, &[], Some(body)).0
+    };
+
+    assert_eq!(exchange(&credential(&shown)), 200);
+    let next = call("2", "getRemoteAccessPairing");
+    assert_ne!(credential(&next), credential(&shown));
+    assert_eq!(next["sessions"].as_array().map(Vec::len), Some(1));
+
+    let refreshed = call("3", "refreshRemoteAccessPairing");
+    assert_ne!(exchange(&credential(&next)), 200);
+    assert_eq!(exchange(&credential(&refreshed)), 200);
+
+    client.close();
+    host.shutdown();
 }

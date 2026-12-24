@@ -503,7 +503,7 @@ describe("managed root catalog over real HTTP + SQLite", () => {
     expect(preloadCalls).not.toContain("dbGetProjects");
   }, 120_000);
 
-  async function observeRestart(retiredReadKind: "manual" | "inventory") {
+  async function observeRestart(retiredReadKind: "manual" | "inventory" | "compact") {
     const pageSize = 100;
     seed(pageSize + 1, 1);
     const server = await startFixtureServer();
@@ -543,14 +543,17 @@ describe("managed root catalog over real HTTP + SQLite", () => {
       const inventory = options?.mode === "inventory";
       if (!manual && !inventory) return readPage.call(this, options);
       if (!retired.completion && (retiredReadKind === "manual" ? manual : inventory)) {
-        retired.completion = readPage.call(this, options).then(async (response) => {
+        // Keep the full-row response a pre-extension host would have sent.
+        const request =
+          retiredReadKind === "inventory" ? { ...options, inventoryIds: false } : options;
+        retired.completion = readPage.call(this, request).then(async (response) => {
           retired.response = response;
           await releaseRetiredPage.promise;
           return response;
         });
         return retired.completion;
       }
-      // Both paths paint rows. Park other reads to expose the selected response.
+      // Park other reads to expose the selected response.
       const request = releaseOtherReads.promise.then(() => readPage.call(this, options));
       parkedReads.push(request);
       return request;
@@ -583,7 +586,12 @@ describe("managed root catalog over real HTTP + SQLite", () => {
         retiredReadKind === "manual"
           ? returnedRows
           : returnedRows.filter((row) => row.id === retiredThread.id);
-      expect(retiredRows).toEqual([retiredThread]);
+      expect(retiredRows).toEqual(retiredReadKind === "compact" ? [] : [retiredThread]);
+      expect(retiredPage.page.inventoryIds).toEqual(
+        retiredReadKind === "compact"
+          ? [...oldPageOne, retiredThread].map((row) => row.id)
+          : undefined,
+      );
       expect(retiredPage.page.nextCursor).toBeNull();
       expect(visiblePage()).toEqual(oldPageOne);
 
@@ -641,9 +649,13 @@ describe("managed root catalog over real HTTP + SQLite", () => {
     expect(result.page).toEqual(result.successorPageOne);
   }, 60_000);
 
-  it("ignores a retired inventory response after activation restarts", async () => {
-    const result = await observeRestart("inventory");
-    expect(result.retiredThreadPainted).toBe(false);
-    expect(result.page).toEqual(result.successorPageOne);
-  }, 60_000);
+  it.each(["inventory", "compact"] as const)(
+    "ignores a retired %s response after activation restarts",
+    async (kind) => {
+      const result = await observeRestart(kind);
+      expect(result.retiredThreadPainted).toBe(false);
+      expect(result.page).toEqual(result.successorPageOne);
+    },
+    60_000,
+  );
 });

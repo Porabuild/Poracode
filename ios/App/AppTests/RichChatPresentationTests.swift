@@ -80,6 +80,13 @@ final class RichChatPresentationTests: XCTestCase {
     XCTAssertFalse(RichChatActivityGroupSummary(members: [thought]).isEditOnly)
   }
 
+  @MainActor
+  func testEveryActivityCategoryHasASummarySlot() {
+    XCTAssertEqual(
+      RichChatActivityGroupSummaryView.segmentSlots, RichChatStrings.RichChatActivityCategory.allCases.count,
+      "A new category needs another slot in eachSegment, or its count never shows")
+  }
+
   func testCompletedVideoToolLeavesTheCollapsedActivityGroup() {
     let first = RichRuntimeItem(id: "first", type: "tool_call", state: .completed,
       payload: .object(["name": .string("inspect"), "status": .string("success")]), streams: [:], parentItemID: nil)
@@ -328,7 +335,7 @@ final class RichChatPresentationTests: XCTestCase {
     var preferences = RichChatInspectorPreferences(stored: "")
     XCTAssertEqual(
       preferences.order,
-      [.goal, .plan, .crew, .agents, .backgroundTasks, .media, .files, .artifacts, .info, .context, .usage]
+      [.goal, .plan, .crew, .agents, .backgroundTasks, .media, .files, .artifacts, .changes, .info, .context, .usage]
     )
     XCTAssertEqual(preferences.collapsed, [.info, .context, .usage])
     preferences.collapsed.insert(.goal)
@@ -349,7 +356,7 @@ final class RichChatPresentationTests: XCTestCase {
     )
     XCTAssertEqual(
       legacy.order,
-      [.context, .info, .media, .goal, .plan, .crew, .agents, .backgroundTasks, .files, .artifacts, .usage]
+      [.context, .info, .media, .goal, .plan, .crew, .agents, .backgroundTasks, .files, .artifacts, .changes, .usage]
     )
     XCTAssertEqual(legacy.collapsed, [.usage])
 
@@ -433,6 +440,72 @@ final class RichChatPresentationTests: XCTestCase {
     XCTAssertEqual(workspaceOnly.rows.map(\.id), ["workspace", "path"])
     XCTAssertEqual(workspaceOnly.collapsedSummaryText, "Poracode")
     XCTAssertFalse(workspaceOnly.collapsedSummaryIsBranch)
+  }
+
+  func testChangesPresentationPrefersThreadPullRequestsOverGitSummary() throws {
+    let threadLink = RemoteThreadPullRequestLink(
+      projectId: "p1",
+      repository: "owner/repo",
+      number: 42,
+      url: "https://github.com/owner/repo/pull/42",
+      source: "created",
+      title: "Thread PR",
+      state: "open",
+      isInMergeQueue: true,
+      mergeQueue: .init(state: "awaiting-checks", position: 1),
+      stack: .init(kind: "native", number: 4, position: 2, size: 3, base: "master"),
+      linkedAt: "2026-10-19T00:00:00Z",
+      updatedAt: "2026-10-19T00:00:00Z"
+    )
+    let summaryLink = RemoteThreadPullRequestLink(
+      projectId: "p1",
+      repository: "owner/repo",
+      number: 7,
+      url: "https://github.com/owner/repo/pull/7",
+      source: "branch",
+      title: "Summary PR",
+      state: "open",
+      linkedAt: "2026-10-19T00:00:00Z",
+      updatedAt: "2026-10-19T00:00:00Z"
+    )
+    let threadWithPr = RemoteThread(
+      id: "t1",
+      projectId: "p1",
+      title: "Linked",
+      agentKind: "codex",
+      config: ThreadConfig(model: "gpt-5.5"),
+      status: "idle",
+      attention: "none",
+      createdAt: "2026-10-19T00:00:00Z",
+      updatedAt: "2026-10-19T00:00:00Z",
+      pullRequests: [threadLink]
+    )
+    var summary = try GitThreadSummary(wire: .object([
+      "isRepo": .bool(true),
+      "branch": .string("main"),
+      "totalInsertions": .number(0),
+      "totalDeletions": .number(0),
+      "ahead": .number(0),
+      "behind": .number(0),
+      "pr": .null,
+    ]))
+    summary.pullRequests = [summaryLink]
+
+    let prefersThread = RichChatChangesPresentation(
+      thread: threadWithPr,
+      project: nil,
+      gitSummary: summary
+    )
+    XCTAssertEqual(prefersThread.linkedPullRequests.map(\.number), [42])
+    XCTAssertTrue(prefersThread.isVisible)
+
+    let fallbackSummary = RichChatChangesPresentation(
+      thread: nil,
+      project: nil,
+      gitSummary: summary
+    )
+    XCTAssertEqual(fallbackSummary.linkedPullRequests.map(\.number), [7])
+    XCTAssertTrue(fallbackSummary.isVisible)
   }
 
   func testGoalMetadataAndActionsBelongToTheCurrentProviderEra() throws {

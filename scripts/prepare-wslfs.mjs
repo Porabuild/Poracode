@@ -25,6 +25,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { nativeCargoEnv, withNativeBuildGateSync } from "./lib/native-helper-prepare.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const crateRoot = join(repoRoot, "native");
@@ -86,29 +87,35 @@ for (const target of TARGETS) {
 mkdirSync(resourcesRoot, { recursive: true });
 
 let builtAny = false;
-for (const target of TARGETS) {
-  const destination = join(resourcesRoot, target.id, "poracode-wslfs");
-  const env = { ...process.env, [target.linkerEnv]: "rust-lld" };
-  console.log(`[prepare-wslfs] building ${target.triple}`);
-  const build = spawnSync(
-    "cargo",
-    ["build", "--release", "--locked", "-p", "poracode-wslfs", "--target", target.triple],
-    { cwd: crateRoot, env, stdio: "inherit" },
-  );
-  if (build.status !== 0) {
-    failOrWarn(`cargo build failed for ${target.triple}`);
-  }
-  const targetDir = process.env.CARGO_TARGET_DIR
-    ? join(process.env.CARGO_TARGET_DIR, target.triple, "release", "poracode-wslfs")
-    : join(crateRoot, "target", target.triple, "release", "poracode-wslfs");
-  if (!existsSync(targetDir) || statSync(targetDir).size === 0) {
-    failOrWarn(`built binary missing at ${targetDir}`);
-  }
-  mkdirSync(dirname(destination), { recursive: true });
-  copyFileSync(targetDir, destination);
-  builtAny = true;
-  console.log(`[prepare-wslfs] staged ${target.id} (${statSync(destination).size} bytes)`);
-}
+withNativeBuildGateSync(
+  (gateEnv) => {
+    const baseEnv = nativeCargoEnv({ ...process.env, ...gateEnv });
+    for (const target of TARGETS) {
+      const destination = join(resourcesRoot, target.id, "poracode-wslfs");
+      const env = { ...baseEnv, [target.linkerEnv]: "rust-lld" };
+      console.log(`[prepare-wslfs] building ${target.triple}`);
+      const build = spawnSync(
+        "cargo",
+        ["build", "--release", "--locked", "-p", "poracode-wslfs", "--target", target.triple],
+        { cwd: crateRoot, env, stdio: "inherit" },
+      );
+      if (build.status !== 0) {
+        failOrWarn(`cargo build failed for ${target.triple}`);
+      }
+      const targetDir = process.env.CARGO_TARGET_DIR
+        ? join(process.env.CARGO_TARGET_DIR, target.triple, "release", "poracode-wslfs")
+        : join(crateRoot, "target", target.triple, "release", "poracode-wslfs");
+      if (!existsSync(targetDir) || statSync(targetDir).size === 0) {
+        failOrWarn(`built binary missing at ${targetDir}`);
+      }
+      mkdirSync(dirname(destination), { recursive: true });
+      copyFileSync(targetDir, destination);
+      builtAny = true;
+      console.log(`[prepare-wslfs] staged ${target.id} (${statSync(destination).size} bytes)`);
+    }
+  },
+  { command: "prepare-wslfs", cwd: repoRoot },
+);
 
 if (builtAny) {
   const manifest = {

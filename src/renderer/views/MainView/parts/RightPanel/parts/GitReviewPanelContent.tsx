@@ -10,7 +10,11 @@ import { deleteWorktreeGroup } from "@/renderer/actions/worktreeActions";
 import { DeferredGitReviewPanel } from "@/renderer/deferredFeatures";
 
 export function GitReviewPanelContent(props: {
-  gitPanelContext: { projectId: string; worktreePath?: string | undefined } | null;
+  gitPanelContext: {
+    projectId: string;
+    worktreePath?: string | undefined;
+    originComposerId?: string | undefined;
+  } | null;
   onClose: () => void;
   onExpandToOverlay: () => void;
   hideToolbar?: boolean;
@@ -52,6 +56,9 @@ export function GitReviewPanelContent(props: {
       <DeferredGitReviewPanel
         key={gitReviewKey}
         project={project}
+        {...(gitPanelContext.originComposerId
+          ? { threadId: gitPanelContext.originComposerId }
+          : {})}
         {...(gitPanelContext.worktreePath
           ? {
               locationOverride: buildWorktreeLocation(

@@ -201,6 +201,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_5af22a81d7559fb8 = RemoteSchema(type: "array", items: RemoteSchemas.schema_010fecee836e9cbb, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_5b7ea40b417951bc = RemoteSchema(type: "string", literals: [.string("remove-package")], unknownPolicy: .strip)
 }
 
@@ -214,6 +218,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_5bbcf9e4750fbaa3 = RemoteSchema(type: "string", literals: [.string("ai-evaluated")], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_5bcbba7c39f1d434 = RemoteSchema(type: "object", required: Set(["prs", "pullRequests", "status"]), properties: ["prs": RemoteSchemas.schema_8bc2611b35e1c84f, "pullRequests": RemoteSchemas.schema_5af22a81d7559fb8, "status": RemoteSchemas.schema_0200f968d21b338b, "viewerLogin": RemoteSchemas.schema_bf0b727f7b1c6d07], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

@@ -2,17 +2,17 @@
   "snapshotDate": "2026-12-07",
   "ipcMapVersion": 19,
   "counts": {
-    "ipc": 411,
+    "ipc": 417,
     "byCategory": {
       "client-local": 30,
       "electron-only": 57,
       "host-domain-local": 47,
       "internal-legacy": 45,
-      "remote-passthrough": 195,
+      "remote-passthrough": 201,
       "remote-routed": 37
     },
-    "router": 232,
-    "passthrough": 195,
+    "router": 238,
+    "passthrough": 201,
     "nonRouter": 179,
     "httpRoutes": 136
   },
@@ -1536,6 +1536,21 @@
       ]
     },
     {
+      "name": "forgeDequeuePr",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/forge",
+      "group": "forge",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "projectLocation",
+      "evidence": [
+        "src/shared/ipc/procedures/forge.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
       "name": "forgeEditPr",
       "category": "remote-passthrough",
       "surfaces": ["renderer-router", "remote-procedure"],
@@ -1552,6 +1567,21 @@
     },
     {
       "name": "forgeEditPrComment",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/forge",
+      "group": "forge",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "projectLocation",
+      "evidence": [
+        "src/shared/ipc/procedures/forge.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "forgeEnqueuePr",
       "category": "remote-passthrough",
       "surfaces": ["renderer-router", "remote-procedure"],
       "owner": "supervisor/forge",
@@ -1686,6 +1716,21 @@
       ]
     },
     {
+      "name": "forgeGetPrStack",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/forge",
+      "group": "forge",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "projectLocation",
+      "evidence": [
+        "src/shared/ipc/procedures/forge.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
       "name": "forgeGetPrViewedFiles",
       "category": "remote-passthrough",
       "surfaces": ["renderer-router", "remote-procedure"],
@@ -1702,6 +1747,21 @@
     },
     {
       "name": "forgeGetRepository",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/forge",
+      "group": "forge",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "projectLocation",
+      "evidence": [
+        "src/shared/ipc/procedures/forge.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "forgeLinkPrStack",
       "category": "remote-passthrough",
       "surfaces": ["renderer-router", "remote-procedure"],
       "owner": "supervisor/forge",
@@ -1836,6 +1896,21 @@
       ]
     },
     {
+      "name": "forgeMergePrStack",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/forge",
+      "group": "forge",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "projectLocation",
+      "evidence": [
+        "src/shared/ipc/procedures/forge.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
       "name": "forgePostPrComment",
       "category": "remote-passthrough",
       "surfaces": ["renderer-router", "remote-procedure"],
@@ -1891,6 +1966,21 @@
     },
     {
       "name": "forgeSetPrFileViewed",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/forge",
+      "group": "forge",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "projectLocation",
+      "evidence": [
+        "src/shared/ipc/procedures/forge.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "forgeRestackPr",
       "category": "remote-passthrough",
       "surfaces": ["renderer-router", "remote-procedure"],
       "owner": "supervisor/forge",

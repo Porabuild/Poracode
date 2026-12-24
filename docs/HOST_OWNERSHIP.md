@@ -1,30 +1,25 @@
 # Host ownership and local control
 
-The standalone server enters through `createHeadlessRemoteHost`. It acquires a
-`HostOwnerController` before root preparation, credential initialization, SQLite
-open or service construction. `headlessRemoteComposition` receives the resulting
-private runtime capability and backs the host's single settings authority with
-its lease and credential capabilities. Electron startup now adopts the same boundary for
-its managed mode: the desktop owner leases the shared kernel lock and, at
-ready, delegates the shared authenticated control surface (kind `desktop`)
-to its existing fenced backend. Main retains the kernel owner lease and native
-credential adoption. The backend serves local CLI administration through its
-existing settings authority, provider supervisor and current remote listener;
-it does not open a second database or store. Desktop owners do not admit attach clients:
+The standalone server is the `poracode` CLI running `poracode-hostd`, and the
+desktop app runs the same host. An exclusive lease on the data root is taken
+before root preparation, credential initialization, SQLite open or service
+construction (`native/hostd/src/ownership.rs`;
+`src/shared/hostOwnership/hostOwnerLease.ts` for the launcher side, which holds
+it through `--own-desktop-v2` / `--own-headless-v1`). The host then serves the
+authenticated control surface for its kind (`desktop` or headless) and does not
+open a second database or store. Desktop owners do not admit attach clients:
 `src/main/backend/standaloneAttach.ts` refuses a desktop owner with
 `desktop-owner-admission-disabled`, so a second launch is told to use the
-running app instead. Settings custody is wired through the per-composition
-settings authority (a desktop process-lifetime lease adapter on the desktop
-side).
+running app instead.
 
 The private initialization grant `DESKTOP_HOST_CONTROL_VERSION = 1` carries
-only the canonical profile namespace and parent owner generation. The backend
+only the canonical profile namespace and parent owner generation. The host
 acknowledges that exact version/generation before main admits startup. Missing,
 future or foreign acknowledgements refuse. A future grant refuses before key
 configuration, database opening or service construction. Delegated operations
 require the captured data-custody generation, live parent IPC, and matching
 parent PID/kind/owner-generation metadata; metadata alone is not authority.
-The backend joins control requests and provider authentication cancellation
+The host joins control requests and provider authentication cancellation
 before closing data custody. Existing host-control/admin versions, discovery
 format, capabilities and public remote routes are unchanged.
 
@@ -46,7 +41,7 @@ configured absolute path. For a namespace `R`, the version-1 layout is:
 | `R.client-v1`         | Reserved separate Electron device-state root; desktop wiring remains pending                                                   |
 | `R.host-owner.sqlite` | Permanent kernel lease outside replaceable data directories                                                                    |
 | `R.host-owner.json`   | Informational owner generation/phase metadata                                                                                  |
-| `R.host-data.sqlite`  | Data-custody fence held by the writing backend for its lifetime (desktop child today)                                          |
+| `R.host-data.sqlite`  | Data-custody fence held by the writing host for its lifetime                                                                   |
 
 Startup prints both the canonical namespace and actual server root. Existing
 namespace symlink spellings resolve to one identity; a mapped owned/client root
@@ -68,13 +63,11 @@ proof. Never read, hash, copy or open the leased SQLite inode with an unmanaged
 file descriptor in its owning process: closing such a descriptor can release
 POSIX locks belonging to the SQLite connection.
 
-The data-custody fence (`hostDataFence.ts`) closes the fork handoff gap: the
-lease proves the owner process, the fence proves the writer. A forked desktop
-backend child takes `<namespace>.host-data.sqlite` before its SQLite opens and
-releases it only after the database closes, so an owner killed while its child
-still drains cannot be succeeded by a second writer. Owner admission acquires
-the lease, probes the fence with a bounded wait, then releases it before the
-fork; the lease closes that handoff gap. The fence follows the lease file
+The data-custody fence closes the handoff gap: the lease proves the owner
+process, the fence proves the writer. The host holds both for its lifetime and
+releases the fence before the lease. It also keeps its own `.host-owner.sqlite`
+and `.host-data.sqlite` inside the root (`native/hostd/src/ownership.rs`; the
+launcher side is `src/shared/hostOwnership/hostDataFence.ts`). The fence follows the lease file
 idioms exactly (never unlinked, exclusive from first open, unknown future
 `user_version` refused). A process that predates the fence holds no fence; the
 legacy-contention refusals cover that case.
@@ -104,12 +97,8 @@ runtime composition, outside control replies and remote snapshots.
 
 The shared credential helper also models OS-sealed and session-only modes for
 future desktop composition. A session-only capability refuses new durable secret
-ciphertext. The settings adapters now enforce that guard at every real writer:
-the headless composition passes the live `assertCanPersistSecrets` capability
-into its settings authority, and the desktop composition asserts the
-always-persistent desktop key until the HostOwnerController unification. The
-usage adapters must enforce the same guard when they activate; having the helper
-alone does not finish their activation.
+ciphertext. The host checks this before admin secret writes
+(`assert_can_persist_secrets` in `native/hostd/src/host_admin.rs`).
 Native callbacks may seal or unseal bytes for a captured owner generation. They
 receive no key-file path and perform no owner-root filesystem operation.
 
@@ -151,7 +140,7 @@ Before the unification the desktop owned the plain namespace `R` while the
 standalone server owned `R.host-v1` — two data lineages, so attaching Electron
 to a server showed a different workspace and no upgrade path existed. The
 desktop now promotes its plain root into the owned sibling on the first
-managed launch (`src/backend/ownership/promoteDesktopRoot.ts`):
+managed launch (`src/shared/hostOwnership/promoteDesktopRoot.ts`):
 
 1. **Staging.** The plain root is staged into `R.host-v1` with the same
    `stageHostImport` machinery an explicit offline import uses (exclusive
@@ -233,12 +222,14 @@ has opened. Format 1 contains canonical namespace/root, owner generation, a
 loopback port and a fresh 32-byte MAC secret. It is a bounded regular private file
 (mode 0600 on POSIX), validated against current owner metadata. It is excluded from
 backup import and carries no storage key, remote access token or pairing URL.
-The Node client lives in `src/backend/ownership`, outside renderer-facing code.
+The host side is `native/hostd/src/durable/control.rs`. The Node client lives in
+`src/shared/hostOwnership`, outside renderer-facing code.
 
 Protocol 2 admits only `POST /control`, exact `Host: 127.0.0.1:<port>`, JSON content
 and a kernel loopback peer. Any Origin header, alternate route/Host, upgrade or
-content encoding is refused. The closed operations are `describe` and
-`issue-pairing`; attach, arbitrary RPC and root selection are not supported.
+content encoding is refused. The closed operations are `describe`, `status`,
+`issue-pairing`, `upgrade-status`, `admit`, `shutdown` and the versioned `admin`
+commands; attach, arbitrary RPC and root selection are not supported.
 Descriptions contain only noncredential endpoint information and preserve a
 legitimate HTTP base path.
 
@@ -250,7 +241,8 @@ bytes. Fixed-length MACs are checked in constant time before the client parses o
 trusts a reply. A process on a stale/reused port cannot impersonate the owner by
 echoing public IDs. Remote OAuth tokens are not accepted for local control.
 
-Requests are at most 4 KiB, responses 16 KiB and headers 4 KiB. Headers and body
+Requests are at most 4 KiB, responses 16 KiB and headers 4 KiB (`admin`: 64 KiB
+requests, 1 MiB responses). Headers and body
 have separate absolute two-second input deadlines; the client has a total deadline
 of at most five seconds and follows no redirect. The listener admits at most eight
 connections and sixteen outstanding requests. A transport timeout or abort does
@@ -267,7 +259,7 @@ credentials so concurrent clients do not revoke each other's URLs. Existing
 desktop QR rotation remains unchanged. No proof, request body, secret or pairing
 URL is written to ordinary server logs.
 
-Run `node dist/main/server.cjs pair --json` with the same `PORACODE_BASE_DIR` to
+Run `poracode pair --json` with the same `PORACODE_BASE_DIR` to
 request `{requestId, pairingUrl}` from the owner. Serve logs provide addresses and
 the pairing command, without an automatic credential URL. The former PID lock,
 request-file polling and SIGUSR2 pairing path are removed. This authentication
@@ -277,27 +269,12 @@ installed-process qualification remain required.
 
 ## Shutdown and current proof limits
 
-`cancelStartup()` closes initialization/import/readiness admission and abandons
-native byte-transform waits while retaining the lease and initialized runtime
-capabilities. Final `close()` joins admitted startup filesystem/SQLite work before
-release. Runtime composition must first stop ingress and producers, join their
-actual continuations, drain persistence and close the application database.
-
-Headless disposal starts HTTP, local control, push, durable-service and supervisor
-stops together, joins a concurrent start and all admitted push continuations, then
-closes the database and owner. Push timers cannot restart work after stop and a
-late rejection cannot remove a replacement credential. Failed or unconfirmed
-joins keep ownership. The CLI registers SIGINT/SIGTERM before calling the factory,
-forwards startup cancellation, and starts available runtime disposal while joining
-construction/start. A failed or unconfirmed join reports failure and keeps the
-hard deadline armed: the process force-exits 1 at the declared bound instead of
-leaving a wedged owner alive, and that exit is what releases the lease. The
-deadline is an in-process timer, so it cannot fire while the event loop is
-blocked; the external stop bound for that case is the service manager
-(`TimeoutStopSec`, launchd stop), and a direct foreground CLI run has no such
-watchdog. The managed host announces its own stop to connected clients with a
-WebSocket going-away close (RFC 6455 1001) before the transport grace terminates
-sockets that ignore it. Full provider/PTY descendant termination and the
+The host handles SIGINT/SIGTERM (and stdin EOF with `--exit-on-stdin-eof`). It
+stops its listeners, closes WebSocket clients with a going-away close (RFC 6455
+1001), drains them briefly and releases the data fence and then the lease.
+Failed or unconfirmed joins keep ownership. Gap: there is no in-process
+force-exit deadline, so the service manager (`TimeoutStopSec`, launchd stop)
+bounds a stuck stop. Full provider/PTY descendant termination and the
 cross-platform outer process escalation remain separate F11 acceptance work.
 
 Control discovery removal is best effort only after its listener, connections and
@@ -309,9 +286,7 @@ failed listener or work join.
 Real temporary leases, child contention, SQLite backup/seed operations and
 loopback authentication tests cover these bounded contracts. The native-e2e
 harness uses a synthetic credential, prepares fixtures under a temporary lease,
-and exposes the actual data root separately from its profile namespace.
-Real Node signal fixtures run the CLI with synthetic application services and a
-real lease; they cover held factory/listener startup and failed-join retention.
-These checks are not evidence of desktop attach, a usable legacy upgrade, packaged
-Linux/Windows behavior, native store readiness, multi-client performance or 120 Hz
-rendering.
+and exposes the actual data root separately from its profile namespace. These
+checks are not evidence of desktop attach, a usable legacy upgrade, packaged
+Linux/Windows behavior, native store readiness, multi-client performance or
+120 Hz rendering.

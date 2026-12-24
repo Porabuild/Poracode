@@ -4,6 +4,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { Thread, ThreadStatusSource } from "@/shared/contracts";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { getStatusTone } from "@/renderer/components/providers/statusTone";
+import { useHostMessage } from "@/renderer/i18n/useHostMessage";
 import {
   useThreadHasBackgroundActivity,
   useThreadIsWaitingForBackground,
@@ -90,6 +91,7 @@ function ThreadHeaderStatusTooltipBody(props: {
 }) {
   const { thread, hasBackgroundActivity, isWaitingForBackground, isConnecting } = props;
   const { t } = useLingui();
+  const hostMessage = useHostMessage();
   const runtime = threadRuntimeStatusLabel(thread, t, {
     hasBackgroundActivity,
     isWaitingForBackground,
@@ -123,7 +125,7 @@ function ThreadHeaderStatusTooltipBody(props: {
       </div>
       {errorMessage ? (
         <p className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words border-t border-[var(--hairline-soft)] pt-2 text-xs leading-relaxed text-danger">
-          {errorMessage}
+          {hostMessage(errorMessage)}
         </p>
       ) : (
         <p className="border-t border-[var(--hairline-soft)] pt-2 text-xs leading-relaxed text-muted [overflow-wrap:break-word] [word-break:normal] hyphens-none">

@@ -19,6 +19,7 @@
     <string name="home_edit_workspace">Arbeitsbereich bearbeiten</string>
     <string name="home_workspace_name_placeholder">Name des Arbeitsbereichs</string>
     <string name="settings_pinned_shortcuts">Angeheftete Einstellungen</string>
+    <string name="inspector_changes">Änderungen</string>
     <string name="inspector_tab_info">Thread-Info</string>
     <string name="inspector_show">Inspektor einblenden</string>
     <string name="inspector_hide">Inspektor ausblenden</string>

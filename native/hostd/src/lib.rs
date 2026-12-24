@@ -4,11 +4,22 @@
 //! native helpers it was configured with (`helpers`), and serves loopback
 //! operational HTTP endpoints (`http`).
 
+// Before every module: this `eprintln!` stands in for the standard one in all
+// of them, so each diagnostic also reaches the host's log file.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {
+        $crate::diagnostics::report(::std::format_args!($($arg)*))
+    };
+}
+
+mod agent_profiles;
 pub mod allocator;
 pub mod app_controls;
 pub mod attachments;
 pub mod auth;
 pub mod child_media;
+pub mod command;
+mod command_receipts;
 pub mod computer_use;
 mod cross_host;
 pub mod db;
@@ -19,8 +30,11 @@ pub mod dev_servers;
 pub mod device_hub;
 pub mod device_launch;
 pub mod device_preview;
+pub mod diagnostics;
 pub mod durable;
+mod event_size;
 pub mod events;
+mod experiment_guard;
 pub mod forward_auth;
 pub mod forward_gateway;
 pub mod forward_http;
@@ -28,6 +42,7 @@ pub mod forward_registry;
 pub mod framed_ipc;
 pub mod helpers;
 pub mod host_admin;
+mod host_memory;
 pub mod http;
 #[cfg(test)]
 mod http_fixture;
@@ -48,36 +63,55 @@ pub mod managed_static;
 pub mod managed_supervisor;
 pub mod managed_tls;
 pub mod managed_upload;
+mod mcp_app_sandbox;
 pub mod mcp_private_temp;
 pub mod mdns;
 pub mod native_supervisor;
 pub mod ownership;
 mod packaged_assets;
+mod portable_path;
 pub mod profile_service;
+pub mod project_commands;
+mod project_icons;
 pub mod promotion;
 pub mod provider_registry;
 pub mod provider_store;
+pub mod push_coordinator;
 pub mod push_gateway;
 pub mod queue_spill;
 pub mod relay_binding;
 pub mod relay_client;
+mod remote_audit;
 pub mod remote_http_bridge;
 pub mod remote_profile;
+mod remote_trust;
+mod removals;
 pub mod runtime_download;
 pub mod scrollback;
+mod secret_keyring;
 pub mod settings_authority;
 pub mod shutdown;
+pub mod socket;
 pub mod sqlite_ops;
 pub mod standalone_ssh;
 pub mod static_web;
 pub mod supervisor_bridge;
+pub mod thread_notifications;
 pub mod upgrade_backup;
 pub mod usage_http;
+mod utility_generation;
+pub mod web_app_launch;
 #[cfg(windows)]
 mod windows_file;
 pub mod windows_path;
+mod worktree_location;
 pub mod ws;
 pub mod ws_scoping;
+
+/// The desktop app owns this root's secret key and supplies it on `initialize`.
+pub fn require_desktop_secret_key(root: &std::path::Path) {
+    secret_keyring::SecretKeyring::for_root(root).require_desktop_key();
+}
 
 use poracode_hello::Hello;
 use serde_json::{Value, json};
@@ -270,9 +304,13 @@ mod tests {
 }
 
 mod private_file;
+#[cfg(all(test, unix))]
+mod test_script;
 
 pub mod device_workspace;
 pub mod environment_proxy;
 pub mod managed_push;
+pub mod thread_commands;
+mod thread_title;
 pub mod thread_transfer;
 pub mod web_push;

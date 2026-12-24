@@ -96,7 +96,7 @@ extension NativeFamilyJourneyUITests {
     try await poll { unified.value as? String == "Visible" && unified.isEnabled }
     revealModelVisibility(runtime); runtime.tap(); app.buttons["Bridge"].tap()
     searchModels("remote/terminal")
-    XCTAssertTrue(runtime.exists, "A runtime with no matching rows keeps its runtime picker")
+    XCTAssertTrue(runtime.waitForExistence(timeout: 5), "A runtime with no matching rows keeps its runtime picker")
     XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "No Results")).firstMatch.waitForExistence(timeout: 5))
     modelVisibilityProof("empty-runtime-search-keeps-picker")
     revealModelVisibility(runtime); runtime.tap(); app.buttons["CLI"].tap()

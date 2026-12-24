@@ -57,4 +57,5 @@
     <string name="workspace_pr_search_placeholder">Filtrar pull requests…</string>
     <string name="workspace_workflow_pin">Fijar flujo</string>
     <string name="workspace_workflow_unpin">Desfijar flujo</string>
+    <string name="workspace_pr_filter_queued">En cola</string>
 </resources>

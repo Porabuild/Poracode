@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import hostRemoteSettingsKeys from "../../../native/hostd/src/remote_settings_keys.json";
 import { z } from "zod";
 import { defaultSharedSettings } from "../settings";
 import {
@@ -154,6 +155,9 @@ describe("device-local terminal settings", () => {
     expect(
       remoteSettingsPatchSchema.parse({ newsLineEnabled: true, newsLineActivity: true }),
     ).toEqual({});
+  });
+  it("keeps the host's allowlist of remote-editable settings in step with the schema", () => {
+    expect(hostRemoteSettingsKeys).toEqual([...REMOTE_SETTINGS_KEYS].sort());
   });
   it("never exposes network enablement in the remote-editable settings subset", () => {
     expect(REMOTE_SETTINGS_KEYS).not.toContain("remoteAccessLanEnabled");

@@ -72,6 +72,12 @@ export const forgeReviewCapabilitiesSchema = z.object({
   reactions: z.array(z.string().min(1).max(64)).max(32).optional(),
   /** Line comments can be drafted and submitted with a review. */
   reviewDrafts: z.literal(true).optional(),
+  /** Host reports and mutates merge-queue membership. */
+  mergeQueue: z.literal(true).optional(),
+  /** Host exposes pull-request stacks (native or derived). */
+  stacks: z.literal(true).optional(),
+  /** Host can restack and merge/enqueue stacked pull requests. */
+  stackActions: z.literal(true).optional(),
 });
 export type ForgeReviewCapabilities = z.infer<typeof forgeReviewCapabilitiesSchema>;
 

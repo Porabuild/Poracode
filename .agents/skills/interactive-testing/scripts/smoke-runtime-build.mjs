@@ -1,13 +1,16 @@
 import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile } from "node:fs/promises";
 import { isBuiltin, createRequire } from "node:module";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { localCargoEnv } from "../../../../scripts/heavy-run-gate.mjs";
+import { seedNativeBuild } from "../../../../scripts/lib/native-build-seed.mjs";
 import { resolveSmokeOptimizedHelpers } from "./smoke-runner-cli.mjs";
 import { copyTree, linkBuildDependencies } from "./smoke-runtime-files.mjs";
 
 const execute = promisify(execFile);
+const SMOKE_BUILD_DIRECTORY = join("target", "smoke");
 
 // Every Rust helper and generated resource a managed session needs. The
 // prepare scripts stage into the session runtime, so a fresh worktree never
@@ -62,10 +65,11 @@ export async function buildSmokeRuntime({
   const mainBundleDir = join(appRoot, "dist", "main");
   process.chdir(appRoot); // This helper runs in its own managed build process.
   if (process.platform === "win32")
-    await runResourceScripts(appRoot, [
-      ["prepare-pty-job-owner.mjs", "--host-only"],
-      ["prepare-service-launcher.mjs"],
-    ]);
+    await runResourceScripts(
+      appRoot,
+      [["prepare-pty-job-owner.mjs", "--host-only"], ["prepare-service-launcher.mjs"]],
+      localCargoEnv(process.env),
+    );
   const { bundles } = await build({
     cwd: appRoot,
     config: join(appRoot, "tsdown.config.ts"),
@@ -110,6 +114,25 @@ export function smokeRuntimeDependencyRoots(packageManifest, bundles) {
   return [...dependencies];
 }
 
+/**
+ * Resolves a persistent Cargo target directory outside `appRoot` so managed
+ * smoke builds reuse warm artifacts across sessions. It belongs to one checkout:
+ * another worktree's build could replace a helper before it is staged.
+ */
+export function resolveSmokeCargoTargetDir(repoRoot, env = process.env) {
+  const explicit = env.CARGO_TARGET_DIR?.trim();
+  return explicit ? resolve(explicit) : smokeCargoBuildDir(repoRoot);
+}
+
+/**
+ * The snapshot keeps source mtimes, so its intermediates stay apart from other
+ * worktrees and from this checkout's own builds, where an edit made after the
+ * snapshot would look already compiled.
+ */
+function smokeCargoBuildDir(repoRoot) {
+  return join(repoRoot, "native", SMOKE_BUILD_DIRECTORY);
+}
+
 async function prepareResources(repoRoot, appRoot, { optimizedHelpers }) {
   // Refresh generated resources against this source/build snapshot, never the checkout.
   // Device Hub has no native prepare script; its packaged resources are copied.
@@ -122,7 +145,18 @@ async function prepareResources(repoRoot, appRoot, { optimizedHelpers }) {
     if (error.code !== "ENOENT") throw error;
   }
   await mkdir(join(appRoot, "resources"), { recursive: true });
-  const nativeBuildDir = join(appRoot, ".native-build");
+  const cargoTargetDir = resolveSmokeCargoTargetDir(repoRoot, process.env);
+  // Seed the checkout first: creating `target/smoke` would hide that it is new.
+  seedNativeBuild(join(repoRoot, "native"));
+  seedNativeBuild(join(repoRoot, "native"), { directory: SMOKE_BUILD_DIRECTORY });
+  const helperEnv = {
+    ...localCargoEnv(process.env),
+    CARGO_TARGET_DIR: cargoTargetDir,
+    CARGO_BUILD_BUILD_DIR: smokeCargoBuildDir(repoRoot),
+    PORACODE_NATIVE_CARGO_PROFILE:
+      process.env.PORACODE_NATIVE_CARGO_PROFILE || (optimizedHelpers ? "release" : "ci-release"),
+    PORACODE_NATIVE_SKIP_CLEAN: process.env.PORACODE_NATIVE_SKIP_CLEAN || "1",
+  };
   await runResourceScripts(
     appRoot,
     [
@@ -131,7 +165,7 @@ async function prepareResources(repoRoot, appRoot, { optimizedHelpers }) {
         ? ["prepare-computer-use-helper.mjs", "--host-only", "--force"]
         : ["prepare-computer-use-helper.mjs", "--host-only", "--dev", "--force"],
     ],
-    { ...process.env, CARGO_TARGET_DIR: nativeBuildDir },
+    helperEnv,
   );
   if (optimizedHelpers) {
     // A managed Electron shell is a dev shell (VITE_DEV_SERVER_URL is set), so
@@ -141,7 +175,6 @@ async function prepareResources(repoRoot, appRoot, { optimizedHelpers }) {
       join(appRoot, "resources", "computer-use-helper-dev"),
     );
   }
-  await rm(nativeBuildDir, { recursive: true, force: true });
 }
 
 async function runResourceScripts(appRoot, scripts, env = process.env) {

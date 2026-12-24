@@ -28,33 +28,40 @@ it("retries failed order recovery when membership removes its anchor during the 
   const inventory = Promise.withResolvers<void>();
   const recoveryPage = Promise.withResolvers<void>();
   const recoveryHeld = Promise.withResolvers<void>();
-  const recoveryWalkStarted = Promise.withResolvers<void>();
-  let holdRecovery = false;
-  let recoveryReleased = false;
-  let postHoldPaintStarted = false;
+  const paintPage = Promise.withResolvers<void>();
+  const paintHeld = Promise.withResolvers<void>();
+  let holdWalks = false;
+  let walksReleased = false;
   const originalPage = RemoteDesktopClient.prototype.boundedThreadListPage;
   const pages = vi
     .spyOn(RemoteDesktopClient.prototype, "boundedThreadListPage")
     .mockImplementation(async function (this: RemoteDesktopClient, options) {
       if (options?.mode === "inventory") await inventory.promise;
-      if (recoveryReleased && options?.mode === "page" && !options.cursor) {
-        postHoldPaintStarted = true;
-        recoveryWalkStarted.resolve();
+      if (walksReleased && options?.mode === "page" && !options.cursor) {
+        // The fresh page-1 paint after the deletion is starting. Deliver the
+        // recovery's final page now, so its refresh request lands while that
+        // paint is in flight and the two cannot coalesce.
+        recoveryPage.resolve();
       }
       const result = await originalPage.call(this, options);
-      if (holdRecovery && options?.mode === "page" && options.cursor) {
-        recoveryHeld.resolve();
-        await recoveryPage.promise;
-      } else if (
-        recoveryReleased &&
-        !postHoldPaintStarted &&
+      // The refusal starts two walks: the command's catch-up paint and the order
+      // recovery, which continues from a shell snapshot. Park the paint at its
+      // second page and the recovery, fully read, at its final page. Either one
+      // can get there first.
+      if (
+        holdWalks &&
         options?.mode === "page" &&
-        options.cursor
+        options.cursor &&
+        !("threadsNextCursor" in options.after!) &&
+        result.negotiation === "bounded"
       ) {
-        // Hold the refused recovery's final continuation page until deletion's
-        // fresh page-1 paint begins so fast loopback HTTP does not coalesce
-        // both refresh requests before the scheduled timer fires.
-        await recoveryWalkStarted.promise;
+        if (result.page.nextCursor === null) {
+          recoveryHeld.resolve();
+          await recoveryPage.promise;
+        } else {
+          paintHeld.resolve();
+          await paintPage.promise;
+        }
       }
       return result;
     });
@@ -76,7 +83,7 @@ it("retries failed order recovery when membership removes its anchor during the 
     useAppStore.setState((state) => ({ threads: [...state.threads].reverse() }));
     getSqlite().prepare("DELETE FROM threads WHERE id = 't-0030'").run();
     const authoritative = hostManualThreadOrder();
-    holdRecovery = true;
+    holdWalks = true;
     expect(
       dispatchHostThreadReorder({
         threadId: "t-0000",
@@ -85,7 +92,9 @@ it("retries failed order recovery when membership removes its anchor during the 
         paint: () => {},
       }),
     ).toBe(true);
-    await recoveryHeld.promise;
+    // The deletion must be confirmed while the catch-up paint is mid-walk. A
+    // paint still waiting for page 1 would restart before the release below.
+    await Promise.all([recoveryHeld.promise, paintHeld.promise]);
     expect(commands).toHaveBeenCalledTimes(1);
     await expect(commands.mock.results[0]!.value).rejects.toMatchObject({
       status: 404,
@@ -95,8 +104,8 @@ it("retries failed order recovery when membership removes its anchor during the 
     const generation = managedRootOrderGenerationFor("threads");
     const optimisticOrder = rootThreads().map((thread) => thread.id);
 
-    // Complete real inventory + membership HTTP reads while the recovery's
-    // real continuation response is held. No synthetic row removal or event.
+    // Complete real inventory + membership HTTP reads while both walks' real
+    // continuation responses are held. No synthetic row removal or event.
     inventory.resolve();
     await vi.waitFor(() => expect(rootThreads().some((row) => row.id === "t-0030")).toBe(false), {
       timeout: 10_000,
@@ -110,15 +119,15 @@ it("retries failed order recovery when membership removes its anchor during the 
     );
     expect(rootThreads().map((thread) => thread.id)).not.toEqual(authoritative);
 
-    holdRecovery = false;
-    recoveryReleased = true;
-    recoveryPage.resolve();
+    holdWalks = false;
+    walksReleased = true;
+    paintPage.resolve();
     await vi.waitFor(
       () => expect(rootThreads().map((thread) => thread.id)).toEqual(authoritative),
       { timeout: 10_000 },
     );
     // The deletion supersedes the host command's old catch-up paint. The
-    // refused recovery also requests a fresh walk after its held page settles.
+    // refused recovery then requests another walk, superseding the fresh one.
     // It does not resend the rejected relative command.
     await vi.waitFor(
       () =>
@@ -130,10 +139,10 @@ it("retries failed order recovery when membership removes its anchor during the 
     expect(commands).toHaveBeenCalledTimes(1);
     expect(new Set(rootThreads().map((thread) => thread.id)).size).toBe(250);
   } finally {
-    holdRecovery = false;
-    recoveryReleased = false;
+    holdWalks = false;
+    walksReleased = false;
     inventory.resolve();
+    paintPage.resolve();
     recoveryPage.resolve();
-    recoveryWalkStarted.resolve();
   }
 }, 30_000);

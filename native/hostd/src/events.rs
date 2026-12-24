@@ -13,14 +13,27 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
 
+use crate::event_size::ClientEvent;
+
+mod git_model;
+pub(crate) use git_model::{GitModel, HEAVY_PR_FIELDS, git_key};
+
+/// Stands in, on the client feed, for an event no bounding can deliver.
+pub(crate) const OVERSIZED_EVENT: &str = "$oversized";
+
 /// Maximum retained events in the replay ring buffer.
-pub const EVENT_LOG_CAPACITY: usize = 256;
-/// Maximum retained serialized bytes in the replay ring buffer (4 MiB).
-pub const EVENT_LOG_MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const EVENT_LOG_CAPACITY: usize = crate::ws_scoping::DEFAULT_REPLAY_EVENT_LIMIT;
+/// Maximum retained serialized bytes in the replay ring buffer (8 MiB).
+pub const EVENT_LOG_MAX_BYTES: usize = crate::ws_scoping::DEFAULT_REPLAY_BUFFER_MAX_BYTES;
+/// How long a client that went away can still catch up from memory. Events are
+/// kept only this long, and only when a client was here within it. A client
+/// that returns later reloads.
+const REPLAY_RETENTION: Duration = Duration::from_secs(10 * 60);
 /// Per-subscriber bounded channel capacity before evicting stalled readers.
 pub const SUBSCRIBER_CHANNEL_CAPACITY: usize = 1024;
 /// Maximum observed WebSocket session IDs retained for same-process epoch inference.
@@ -55,10 +68,17 @@ pub(crate) fn serialized_json_len<T: serde::Serialize + ?Sized>(value: &T) -> us
     }
 }
 
+fn log_text(event: &Value) -> Arc<str> {
+    serde_json::to_string(event).unwrap_or_default().into()
+}
+
+/// A retained event as JSON text. A parsed `Value` takes many times the memory
+/// of its text, which would put the log far above [`EVENT_LOG_MAX_BYTES`], and
+/// only a reconnecting client reads it back.
 struct LogEntry {
     seq: u64,
-    event: Arc<Value>,
-    bytes: usize,
+    at: Instant,
+    event: Arc<str>,
 }
 
 #[derive(Default)]
@@ -68,21 +88,25 @@ struct BoundedEventLog {
 }
 
 impl BoundedEventLog {
-    fn push(&mut self, seq: u64, event: Arc<Value>) -> usize {
-        let bytes = serialized_json_len(event.as_ref());
-        self.push_measured(seq, event, bytes);
-        bytes
-    }
-
-    fn push_measured(&mut self, seq: u64, event: Arc<Value>, bytes: usize) {
-        self.total_bytes = self.total_bytes.saturating_add(bytes);
-        self.entries.push_back(LogEntry { seq, event, bytes });
-        while self.entries.len() > EVENT_LOG_CAPACITY || self.total_bytes > EVENT_LOG_MAX_BYTES {
+    fn push(&mut self, seq: u64, event: Arc<str>, now: Instant) {
+        self.total_bytes = self.total_bytes.saturating_add(event.len());
+        self.entries.push_back(LogEntry {
+            seq,
+            at: now,
+            event,
+        });
+        while self.entries.len() > EVENT_LOG_CAPACITY
+            || self.total_bytes > EVENT_LOG_MAX_BYTES
+            || self
+                .entries
+                .front()
+                .is_some_and(|entry| now.duration_since(entry.at) > REPLAY_RETENTION)
+        {
             let Some(evicted) = self.entries.pop_front() else {
                 self.total_bytes = 0;
                 break;
             };
-            self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.event.len());
         }
     }
 
@@ -95,6 +119,28 @@ impl BoundedEventLog {
             .front()
             .map(|entry| entry.seq)
             .unwrap_or(current_seq + 1)
+    }
+}
+
+/// The clients that could ask one feed to replay what they missed.
+#[derive(Default)]
+struct ReplayClients {
+    connected: HashSet<String>,
+    last_seen: Option<Instant>,
+}
+
+impl ReplayClients {
+    fn present(&self, now: Instant) -> bool {
+        !self.connected.is_empty()
+            || self
+                .last_seen
+                .is_some_and(|seen| now.duration_since(seen) <= REPLAY_RETENTION)
+    }
+
+    fn disconnect(&mut self, connection_id: &str) {
+        if self.connected.remove(connection_id) {
+            self.last_seen = Some(Instant::now());
+        }
     }
 }
 
@@ -210,6 +256,10 @@ struct Inner {
     remote_log: BoundedEventLog,
     desktop_seq: u64,
     desktop_log: BoundedEventLog,
+    /// Clients of `log` and `desktop_log`.
+    local_clients: ReplayClients,
+    /// Clients of `remote_log` and the per-thread windows.
+    remote_clients: ReplayClients,
     settings_wakes: Vec<std::sync::Weak<dyn Fn() + Send + Sync>>,
     subscribers: HashMap<String, SyncSender<(u64, String)>>,
     thread_states: HashMap<String, tokio::sync::broadcast::Sender<Value>>,
@@ -238,6 +288,8 @@ fn git_target(item: &Value) -> Option<(String, Option<String>)> {
     ))
 }
 
+pub(crate) type GitInterestHook = Box<dyn Fn(Vec<Value>) + Send + Sync>;
+
 pub(crate) trait GitObserver: Send + Sync {
     fn reconcile(&self, added: HashSet<(String, Option<String>)>);
     fn changed(&self, event: &Value);
@@ -245,9 +297,13 @@ pub(crate) trait GitObserver: Send + Sync {
 
 pub struct EventBus {
     git: std::sync::OnceLock<std::sync::Weak<dyn GitObserver>>,
+    git_model: git_model::SharedGitModel,
+    git_interest_hook: std::sync::OnceLock<GitInterestHook>,
+    git_change_hook: std::sync::OnceLock<Box<dyn Fn(bool) + Send + Sync>>,
     inner: Mutex<Inner>,
     pub(crate) browser: crate::ws::BrowserWatches,
     pub(crate) relay: crate::cross_host::ReadRelay,
+    pub(crate) terminals: Arc<crate::ws::TerminalDeliveries>,
 }
 
 impl Default for EventBus {
@@ -262,7 +318,11 @@ impl EventBus {
         EventBus {
             browser: Default::default(),
             relay: Default::default(),
+            terminals: Default::default(),
             git: Default::default(),
+            git_model: Default::default(),
+            git_interest_hook: Default::default(),
+            git_change_hook: Default::default(),
             inner: Mutex::new(Inner {
                 epoch: uuid::Uuid::new_v4().to_string(),
                 seq: 0,
@@ -272,6 +332,8 @@ impl EventBus {
                 remote_log: BoundedEventLog::default(),
                 desktop_seq: 0,
                 desktop_log: BoundedEventLog::default(),
+                local_clients: ReplayClients::default(),
+                remote_clients: ReplayClients::default(),
                 settings_wakes: Vec::new(),
                 subscribers: HashMap::new(),
                 thread_states: HashMap::new(),
@@ -310,6 +372,23 @@ impl EventBus {
 
     pub fn remote_epoch(&self) -> String {
         self.lock().remote_epoch.clone()
+    }
+
+    /// The feed position to hand a paired client with a snapshot. The client
+    /// connects from there next, so events are kept for it from now on.
+    pub(crate) fn remote_client_position(&self) -> (String, u64) {
+        let mut inner = self.lock();
+        inner.remote_clients.last_seen = Some(Instant::now());
+        (inner.remote_epoch.clone(), inner.remote_seq)
+    }
+
+    /// Keeps events on both feeds as if a client had just been here.
+    #[cfg(test)]
+    pub(crate) fn expect_clients(&self) {
+        let mut inner = self.lock();
+        let now = Some(Instant::now());
+        inner.local_clients.last_seen = now;
+        inner.remote_clients.last_seen = now;
     }
 
     /// The most recently assigned desktop-internal sequence number.
@@ -388,6 +467,11 @@ impl EventBus {
                 wake();
             }
         }
+        match (event["type"].as_str(), event["threadId"].as_str()) {
+            (Some("thread-output"), _) => self.terminals.observe(&event),
+            (Some("thread-reset" | "thread-exited"), Some(id)) => self.terminals.forget(id),
+            _ => {}
+        }
         let mut inner = self.lock();
         let event_type = event.get("type").and_then(Value::as_str);
         if event_type == Some("thread-state") {
@@ -437,9 +521,17 @@ impl EventBus {
         if event_type.is_some_and(crate::ws_scoping::is_desktop_internal_event_type) {
             inner.desktop_seq += 1;
             let dseq = inner.desktop_seq;
-            let event = Arc::new(event);
-            let bytes = inner.desktop_log.push(dseq, Arc::clone(&event));
-            let msg = BusMessage::Desktop(dseq, event);
+            let now = Instant::now();
+            let bytes = if inner.local_clients.present(now) {
+                let text = log_text(&event);
+                let bytes = text.len();
+                inner.desktop_log.push(dseq, text, now);
+                bytes
+            } else {
+                inner.desktop_log = BoundedEventLog::default();
+                serialized_json_len(&event)
+            };
+            let msg = BusMessage::Desktop(dseq, Arc::new(event));
             let Inner {
                 v3_subscribers,
                 v3_sinks,
@@ -473,17 +565,55 @@ impl EventBus {
         let event = Arc::new(event);
         inner.seq += 1;
         let seq = inner.seq;
-        let bytes = inner.log.push(seq, Arc::clone(&event));
+        // WebSocket clients and the replay log get a bounded copy of a large
+        // runtime event; in-process subscribers keep the original.
+        let full_bytes = serialized_json_len(event.as_ref());
+        let (client, bytes, omitted) =
+            match crate::event_size::for_clients(event.as_ref(), full_bytes) {
+                None => (Arc::clone(&event), full_bytes, false),
+                Some(ClientEvent::Projected {
+                    event,
+                    bytes,
+                    omitted,
+                }) => (Arc::new(event), bytes, omitted),
+                Some(ClientEvent::Undeliverable) => {
+                    (Arc::new(json!({ "type": OVERSIZED_EVENT })), 0, true)
+                }
+            };
+        let now = Instant::now();
+        let keep_local = inner.local_clients.present(now);
+        let keep_remote = inner.remote_clients.present(now);
+        let is_remote = crate::ws_scoping::is_remotely_consumed_event(&event);
+        let text = (keep_local || keep_remote && is_remote).then(|| log_text(&client));
+        // A skipped event would leave a gap, so a feed without clients is empty.
+        match &text {
+            Some(text) if keep_local => inner.log.push(seq, Arc::clone(text), now),
+            _ => inner.log = BoundedEventLog::default(),
+        }
         // The local administration feed also carries settings, notes and
         // database writes. Those must never consume a remote sequence number.
-        let remote = crate::ws_scoping::is_remotely_consumed_event(&event).then(|| {
+        let remote = is_remote.then(|| {
             inner.remote_seq += 1;
             let remote_seq = inner.remote_seq;
-            inner
-                .remote_log
-                .push_measured(remote_seq, Arc::clone(&event), bytes);
-            observe_thread_history(&mut inner, &event, remote_seq, bytes);
-            BusMessage::Shared(remote_seq, Arc::clone(&event))
+            match &text {
+                Some(text) if keep_remote => {
+                    inner.remote_log.push(remote_seq, Arc::clone(text), now);
+                }
+                _ => {
+                    inner.remote_log = BoundedEventLog::default();
+                    inner.replay_windows.clear();
+                    inner.replay_lru.clear();
+                    inner.replay_total_bytes = 0;
+                }
+            }
+            // Withheld fields must not replay as the item's content: observe
+            // the original, which is too large to be retained.
+            if omitted {
+                observe_thread_history(&mut inner, &event, remote_seq, full_bytes);
+            } else {
+                observe_thread_history(&mut inner, &client, remote_seq, bytes);
+            }
+            BusMessage::Shared(remote_seq, Arc::clone(&client))
         });
         let Inner {
             subscribers,
@@ -522,6 +652,7 @@ impl EventBus {
         });
         let sinks = Arc::clone(v3_sinks);
         drop(inner);
+        let msg = BusMessage::Shared(seq, client);
         let bytes = OnceCell::from(bytes);
         for (_, paired, sink) in sinks.values() {
             if !paired {
@@ -605,7 +736,8 @@ impl EventBus {
         after_desktop_seq: Option<u64>,
         sink: V3LiveSink,
     ) -> V3SinkSnapshot {
-        self.subscribe_sink_and_plan(
+        self.add_sink(
+            &mut self.lock(),
             desktop_internal,
             false,
             after_seq,
@@ -615,6 +747,7 @@ impl EventBus {
         )
     }
 
+    /// Subscribe a client that may reconnect and ask for what it missed.
     pub(crate) fn subscribe_sink_and_plan(
         &self,
         desktop_internal: bool,
@@ -624,8 +757,37 @@ impl EventBus {
         after_desktop_seq: Option<u64>,
         sink: V3LiveSink,
     ) -> V3SinkSnapshot {
-        let connection_id = uuid::Uuid::new_v4().to_string();
         let mut inner = self.lock();
+        let snapshot = self.add_sink(
+            &mut inner,
+            desktop_internal,
+            paired,
+            after_seq,
+            declared_epoch,
+            after_desktop_seq,
+            sink,
+        );
+        let clients = if paired {
+            &mut inner.remote_clients
+        } else {
+            &mut inner.local_clients
+        };
+        clients.connected.insert(snapshot.connection_id.clone());
+        snapshot
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_sink(
+        &self,
+        inner: &mut Inner,
+        desktop_internal: bool,
+        paired: bool,
+        after_seq: Option<u64>,
+        declared_epoch: Option<&str>,
+        after_desktop_seq: Option<u64>,
+        sink: V3LiveSink,
+    ) -> V3SinkSnapshot {
+        let connection_id = uuid::Uuid::new_v4().to_string();
         let (epoch, current_seq, log) = if paired {
             (
                 inner.remote_epoch.clone(),
@@ -747,6 +909,8 @@ impl EventBus {
     pub fn unsubscribe(&self, connection_id: &str) {
         self.relay.disconnect(connection_id);
         let mut inner = self.lock();
+        inner.local_clients.disconnect(connection_id);
+        inner.remote_clients.disconnect(connection_id);
         inner.subscribers.remove(connection_id);
         inner.thread_states.remove(connection_id);
         inner.v3_subscribers.remove(connection_id);
@@ -773,20 +937,40 @@ impl EventBus {
     pub fn record_git_interests(&self, connection_id: &str, interests: Vec<Value>) {
         let mut inner = self.lock();
         let mut added: HashSet<_> = interests.iter().filter_map(git_target).collect();
-        if let Some(old) = inner
+        let old = inner
             .git_interests
-            .insert(connection_id.to_owned(), interests)
-        {
+            .insert(connection_id.to_owned(), interests.clone());
+        if old.as_ref() == Some(&interests) {
+            return;
+        }
+        let mut same_targets = false;
+        if let Some(old) = old {
             let previous: HashSet<_> = old.iter().filter_map(git_target).collect();
-            if previous == added {
-                return;
-            }
+            same_targets = previous == added;
             added.retain(|key| !previous.contains(key));
         }
         drop(inner);
-        if let Some(observer) = self.git.get().and_then(std::sync::Weak::upgrade) {
+        if let Some(hook) = self.git_interest_hook.get() {
+            hook(interests);
+        }
+        if !same_targets && let Some(observer) = self.git.get().and_then(std::sync::Weak::upgrade) {
             observer.reconcile(added);
         }
+    }
+
+    /// Called with a connection's interests each time they change.
+    pub(crate) fn on_git_interests(&self, hook: GitInterestHook) {
+        let _ = self.git_interest_hook.set(hook);
+    }
+
+    /// The interests of every connection.
+    pub(crate) fn all_git_interests(&self) -> Vec<Value> {
+        self.lock()
+            .git_interests
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn watch_git(&self, observer: std::sync::Weak<dyn GitObserver>) {
@@ -837,6 +1021,7 @@ impl EventBus {
     }
 
     /// Encode a thread-bound `hr1.` history-resume cursor for `thread_id` at `seq`.
+    /// This starts the thread's replay window; no other thread has one.
     pub fn thread_history_cursor(&self, thread_id: &str, seq: u64, stamp: &str) -> String {
         let mut inner = self.lock();
         let epoch = inner.replay_epoch.clone();
@@ -962,38 +1147,21 @@ fn prune_replay_windows(inner: &mut Inner) {
 }
 
 fn ensure_replay_window<'a>(inner: &'a mut Inner, thread_id: &str) -> &'a mut ReplayWindow {
-    if !inner.replay_windows.contains_key(thread_id) {
-        inner.replay_windows.insert(
-            thread_id.to_owned(),
-            ReplayWindow {
-                generation: uuid::Uuid::new_v4().to_string(),
-                floor: 0,
-                batches: VecDeque::new(),
-                bytes: 0,
-            },
-        );
-    }
     touch_replay_lru(&mut inner.replay_lru, thread_id);
-    prune_replay_windows(inner);
-    if !inner.replay_windows.contains_key(thread_id) {
-        inner.replay_windows.insert(
-            thread_id.to_owned(),
-            ReplayWindow {
-                generation: uuid::Uuid::new_v4().to_string(),
-                floor: 0,
-                batches: VecDeque::new(),
-                bytes: 0,
-            },
-        );
-        touch_replay_lru(&mut inner.replay_lru, thread_id);
+    if !inner.replay_windows.contains_key(thread_id)
+        && inner.replay_windows.len() >= MAX_REPLAY_THREADS
+        && let Some(oldest) = inner.replay_lru.front().cloned()
+    {
+        replay_invalidate(inner, &oldest);
     }
-    // Re-lookup unconditionally to satisfy borrow checker without unwrap/expect.
+    // Earlier events were not kept, so an older position cannot resume here.
+    let floor = inner.remote_seq;
     inner
         .replay_windows
         .entry(thread_id.to_owned())
         .or_insert_with(|| ReplayWindow {
             generation: uuid::Uuid::new_v4().to_string(),
-            floor: 0,
+            floor,
             batches: VecDeque::new(),
             bytes: 0,
         })
@@ -1063,7 +1231,7 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64, event_byte
             replay_invalidate(inner, tid);
             continue;
         }
-        if events.is_empty() {
+        if events.is_empty() || !inner.replay_windows.contains_key(tid) {
             continue;
         }
         // A batch fits whenever its enclosing event fits. Measure individual
@@ -1081,7 +1249,10 @@ fn observe_thread_history(inner: &mut Inner, event: &Value, seq: u64, event_byte
         let batch_bytes = events.get().len();
         let mut evicted_bytes = 0usize;
         {
-            let window = ensure_replay_window(inner, tid);
+            touch_replay_lru(&mut inner.replay_lru, tid);
+            let Some(window) = inner.replay_windows.get_mut(tid) else {
+                continue;
+            };
             window.batches.push_back(ThreadReplayBatch { seq, events });
             window.bytes = window.bytes.saturating_add(batch_bytes);
             while window.batches.len() > MAX_REPLAY_BATCHES
@@ -1137,13 +1308,22 @@ fn compute_log_replay_plan(
             reason: "seq_evicted",
         };
     }
-    ReplayPlan::Replay(
-        log.entries
-            .iter()
-            .filter(|entry| entry.seq > after)
-            .map(|entry| (entry.seq, Arc::clone(&entry.event)))
-            .collect(),
-    )
+    log.entries
+        .iter()
+        .filter(|entry| entry.seq > after)
+        .map(|entry| {
+            Some((
+                entry.seq,
+                Arc::new(serde_json::from_str(&entry.event).ok()?),
+            ))
+        })
+        .collect::<Option<_>>()
+        .map_or(
+            ReplayPlan::ResyncRequired {
+                reason: "seq_evicted",
+            },
+            ReplayPlan::Replay,
+        )
 }
 
 #[cfg(test)]
@@ -1286,6 +1466,7 @@ mod tests {
     #[test]
     fn ring_buffer_evicts_oldest_beyond_capacity() {
         let bus = EventBus::new();
+        bus.expect_clients();
         for index in 0..(EVENT_LOG_CAPACITY as u64 + 5) {
             bus.publish(json!({ "n": index }));
         }
@@ -1297,6 +1478,7 @@ mod tests {
     #[test]
     fn replay_returns_missed_events_in_order() {
         let bus = EventBus::new();
+        bus.expect_clients();
         bus.publish(json!({ "n": 1 }));
         bus.publish(json!({ "n": 2 }));
         bus.publish(json!({ "n": 3 }));
@@ -1305,7 +1487,8 @@ mod tests {
             ReplayPlan::Replay(events) => {
                 let seqs: Vec<u64> = events.iter().map(|(seq, _)| *seq).collect();
                 assert_eq!(seqs, vec![2, 3]);
-                assert!(Arc::ptr_eq(&events[0].1, &bus.lock().log.entries[1].event));
+                assert_eq!(*events[0].1, json!({ "n": 2 }));
+                assert_eq!(&*bus.lock().log.entries[1].event, r#"{"n":2}"#);
             }
             ReplayPlan::ResyncRequired { reason } => {
                 panic!("expected replay, got resync ({reason})")
@@ -1326,6 +1509,7 @@ mod tests {
     #[test]
     fn replay_requires_resync_on_epoch_mismatch_ahead_and_eviction() {
         let bus = EventBus::new();
+        bus.expect_clients();
         let epoch = bus.epoch();
         bus.publish(json!({ "n": 1 }));
         match bus.replay_plan(Some(0), Some("stale-epoch")) {
@@ -1420,6 +1604,7 @@ mod tests {
     #[test]
     fn replay_preserves_json_shapes_and_exact_byte_budget_across_eviction() {
         let bus = EventBus::new();
+        bus.expect_clients();
         let cursor = bus.thread_history_cursor("t", 0, "stamp");
         let delta = json!({"type":"content.delta","delta":"\n雪🦀\"","replace":true});
         bus.publish(json!({"type":"thread-runtime-event","threadId":"t","event":delta}));
@@ -1467,6 +1652,7 @@ mod tests {
     fn thread_history_replay_retains_per_thread_across_unrelated_traffic_and_invalidates_on_controls()
      {
         let bus = EventBus::new();
+        bus.expect_clients();
         let cursor = bus.thread_history_cursor("t-quiet", 0, "1:abc.0");
 
         // Exhaust the global 256-event log on unrelated threads without exceeding the 256-thread LRU cap.
@@ -1523,6 +1709,109 @@ mod tests {
     }
 
     #[test]
+    fn events_are_kept_only_for_clients_that_can_still_return() {
+        let bus = EventBus::new();
+        let state = |n: u64| json!({ "type": "thread-state", "threadId": "t", "n": n });
+        bus.publish(state(1));
+        // The host's own listeners never replay.
+        let own = bus.subscribe_v3_sink_and_plan(false, None, None, None, Arc::new(|_, _| {}));
+        bus.publish(state(2));
+        assert_eq!(bus.retained(), 0);
+        assert_eq!(bus.lock().remote_log.len(), 0);
+        bus.unsubscribe(&own.connection_id);
+
+        // A client that read a snapshot can connect from it without a gap.
+        let (epoch, position) = bus.remote_client_position();
+        bus.publish(state(3));
+        assert_eq!(bus.retained(), 0);
+        let connect = |after| {
+            bus.subscribe_sink_and_plan(
+                false,
+                true,
+                Some(after),
+                Some(&epoch),
+                None,
+                Arc::new(|_, _| {}),
+            )
+        };
+        let client = connect(position);
+        assert!(matches!(client.replay_plan, ReplayPlan::Replay(ref events) if events.len() == 1));
+        // One from before anything was kept has to reload.
+        let stale = connect(position - 1);
+        assert!(matches!(
+            stale.replay_plan,
+            ReplayPlan::ResyncRequired {
+                reason: "seq_evicted"
+            }
+        ));
+
+        // Both leave, and events are kept until neither can return.
+        bus.unsubscribe(&client.connection_id);
+        bus.unsubscribe(&stale.connection_id);
+        bus.publish(state(4));
+        assert_eq!(bus.lock().remote_log.len(), 2);
+        bus.lock().remote_clients.last_seen = None;
+        bus.publish(state(5));
+        assert_eq!(bus.lock().remote_log.len(), 0);
+        assert!(matches!(
+            connect(position + 2).replay_plan,
+            ReplayPlan::ResyncRequired { .. }
+        ));
+    }
+
+    #[test]
+    fn a_feed_forgets_clients_and_events_after_the_retention() {
+        let start = Instant::now();
+        let late = start + REPLAY_RETENTION + Duration::from_secs(1);
+        let mut clients = ReplayClients {
+            last_seen: Some(start),
+            ..Default::default()
+        };
+        assert!(clients.present(start + REPLAY_RETENTION));
+        assert!(!clients.present(late));
+        clients.connected.insert("c".to_owned());
+        assert!(clients.present(late));
+
+        let mut log = BoundedEventLog::default();
+        log.push(1, "{}".into(), start);
+        log.push(2, "{}".into(), late);
+        assert_eq!(log.oldest_seq(2), 2);
+        assert_eq!(log.total_bytes, 2);
+    }
+
+    #[test]
+    fn only_a_thread_a_client_opened_has_a_history_window() {
+        let bus = EventBus::new();
+        bus.expect_clients();
+        let publish = |id: &str| {
+            bus.publish(json!({
+                "type": "thread-runtime-event",
+                "threadId": id,
+                "event": { "type": "item.started", "itemId": "i" },
+            }))
+        };
+        let before = publish("opened");
+        publish("opened");
+        assert!(bus.lock().replay_windows.is_empty());
+        // The event after this position was not kept.
+        let old = bus.thread_history_cursor("opened", before, "s");
+        let current = bus.thread_history_cursor("opened", bus.remote_seq(), "s");
+        publish("opened");
+        publish("other");
+        assert_eq!(bus.lock().replay_windows.len(), 1);
+        let read = |cursor: &str| {
+            bus.read_thread_history_replay("opened", cursor, bus.remote_seq(), 0, "s")
+        };
+        assert!(read(&old).is_none());
+        assert_eq!(read(&current).expect("replay").batches.len(), 1);
+
+        bus.lock().remote_clients.last_seen = None;
+        publish("opened");
+        assert!(bus.lock().replay_windows.is_empty());
+        assert_eq!(bus.lock().replay_total_bytes, 0);
+    }
+
+    #[test]
     fn byte_counter_matches_serde_json_vec_len_without_heap_allocations() {
         use std::io::Write as _;
         let mut counter = ByteCounter::default();
@@ -1543,16 +1832,17 @@ mod tests {
     }
 
     #[test]
-    fn event_log_enforces_4_mib_byte_cap_below_entry_capacity() {
+    fn event_log_enforces_its_byte_cap_below_entry_capacity() {
         let bus = EventBus::new();
+        bus.expect_clients();
         let epoch = bus.epoch();
-        // ~1.1 MiB each; 4 events exceed 4 MiB even though 4 < EVENT_LOG_CAPACITY (256).
+        // ~1.1 MiB each; 8 events exceed 8 MiB far below the entry capacity.
         let big_text = "x".repeat(1_100_000);
-        for i in 0..4 {
+        for i in 0..8 {
             bus.publish(json!({ "type": "big-event", "idx": i, "blob": &big_text }));
         }
         assert!(bus.retained_bytes() <= EVENT_LOG_MAX_BYTES);
-        assert_eq!(bus.retained(), 3);
+        assert_eq!(bus.retained(), 7);
         assert_eq!(bus.oldest_seq(), 2);
         assert!(matches!(
             bus.replay_plan(Some(0), Some(&epoch)),
@@ -1608,5 +1898,54 @@ mod tests {
             v3_received += 1;
         }
         assert_eq!(v3_received, SUBSCRIBER_CHANNEL_CAPACITY);
+    }
+
+    #[test]
+    fn oversized_runtime_events_reach_clients_and_replay_within_budget() {
+        let bus = EventBus::new();
+        bus.expect_clients();
+        let seen: Arc<Mutex<Vec<Arc<Value>>>> = Arc::default();
+        let sink = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |message: &BusMessage, _: &OnceCell<usize>| {
+                let (BusMessage::Shared(_, event)
+                | BusMessage::Desktop(_, event)
+                | BusMessage::TerminalOutput(event)) = message;
+                seen.lock().expect("seen").push(Arc::clone(event));
+            })
+        };
+        bus.subscribe_v3_sink_and_plan(false, None, None, None, sink);
+        let (_, internal) = bus.subscribe_v3(true);
+
+        let image = format!("iVBORw0KGgo{}", "A".repeat(3 * 1024 * 1024));
+        let log = "y".repeat(3 * 1024 * 1024);
+        bus.publish(
+            json!({"type":"thread-runtime-events","threadId":"t","events":[
+                {"type":"item.completed","itemId":"i",
+                 "payload":{"images":[image], "output":log, "name":"shot"}}
+            ]}),
+        );
+
+        let client = Arc::clone(&seen.lock().expect("seen")[0]);
+        let payload = &client["events"][0]["payload"];
+        assert_eq!(payload["name"], "shot");
+        assert_eq!(
+            payload["images"][0]["__poracodeImageRef"],
+            json!({"threadId":"t","itemId":"i","path":["images",0],
+                   "mime":"image/png","bytes":image.len()})
+        );
+        assert_eq!(
+            payload["output"],
+            json!({"__poracodeOmitted":{"bytes":log.len() + 2}})
+        );
+        let ReplayPlan::Replay(missed) = bus.replay_plan(Some(0), Some(&bus.epoch())) else {
+            panic!("capped event must stay replayable");
+        };
+        assert_eq!(missed[0].1, client);
+        // In-process consumers keep the full payload.
+        let BusMessage::Shared(_, full) = internal.recv().expect("internal") else {
+            panic!("shared event");
+        };
+        assert_eq!(full["events"][0]["payload"]["output"], log.as_str());
     }
 }

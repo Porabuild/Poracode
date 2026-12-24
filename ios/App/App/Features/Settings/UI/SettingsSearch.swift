@@ -120,7 +120,7 @@ enum NativeSettingsSearch {
   static func results(_ query: String, desktopOnly: Bool, hasDesktop: Bool, offersEnvironments: Bool) -> [SettingsSearchHit] {
     let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
     guard !terms.isEmpty else { return [] }
-    let common: [SettingsSearchDestination] = [.schedules, .skills, .threads, .plugins, .search, .globalMCP]
+    let common: [SettingsSearchDestination] = [.schedules, .prWatches, .hostUpdate, .skills, .threads, .plugins, .search, .globalMCP]
     let activeHostRoutes: [SettingsScreenRoute] = [.profile, .usage, .generation, .memory, .agents, .workspace]
     let routes: [SettingsSearchDestination]
     if desktopOnly {

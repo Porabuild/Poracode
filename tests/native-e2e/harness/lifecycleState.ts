@@ -157,6 +157,8 @@ export class LabLifecycleState {
   }
 
   prepareWorkflow(): void {
+    // The default roster's running tasks would keep Stop up by themselves.
+    this.backgroundTasks = [];
     this.runtimeItems = workflowLaunchItems(this.thread, this.runtimeItems);
   }
 

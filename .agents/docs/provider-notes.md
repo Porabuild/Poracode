@@ -4,15 +4,23 @@ Per-provider behavior that the code alone does not explain. Read the section for
 a provider before changing its adapter or renderer plugin. Rules that apply to
 every provider are in [Agent Adapter Rules](agent-adapters.md).
 
+These notes were written against the TypeScript adapters, which were deleted with
+the Node supervisor. Provider code is now in the Rust host
+(`native/hostd/src/native_supervisor/`,
+`native/crates/poracode-supervisor/src/<kind>_client.rs`). A TypeScript file
+named below that no longer exists is history, and the behavior described with it
+may not exist in Rust. Confirm in the code.
+
 ## Finding provider facts
 
-- **Built-in providers:** `builtIns` in `src/supervisor/agents/registry.ts`;
-  each has a folder under `src/supervisor/agents/<kind>/`.
-- **Models, efforts, modes:** the provider's `detection.ts`. Many providers
-  declare empty lists and fill them from a runtime capabilities probe (ACP,
-  SDK, app-server, or a CLI `--list-models`), so read the probe rather than
-  trusting a static default.
-- **GUI (structured) presentation:** inspect `createStructuredSession` together with detected per-environment presentation capabilities, version gates, and resume/runtime restrictions. A method's presence alone does not qualify every version or saved session. The actual transport is visible in the provider's launch/session code.
+- **Built-in providers:** `AGENT_DETECTION_SPECS` in
+  `native/hostd/src/native_supervisor/detection_usage.rs`.
+- **Models, efforts, modes:** the defaults on the detection spec, then the
+  provider's probe under `native_supervisor/detection/`. Read the probe rather
+  than trusting a static default.
+- **GUI (structured) presentation:** `presentation_modes` on the spec together
+  with version gates and resume/runtime restrictions. A declared mode alone does
+  not qualify every version or saved session.
 - **Cross-provider lessons:** [integration lessons](provider-integration-lessons.md) records the audited provider/profile inventory and reusable source/test-backed checks.
 
 ## Antigravity
@@ -67,49 +75,70 @@ it is whatever `agy` version the user has installed.
 **Turn hold.** `agy_acp_server` keeps `session/prompt` open until every
 background task exits. From 1.4.1 its only stderr boundary
 (`RAW WS MSG: {"trajectoryStateUpdate":{..."STATE_WAITING_FOR_TASKS"}...}`) is
-debug-level and absent at the default verbosity, so the primary detector in
-`antigravity/acpTurnHold.ts` reads the waiting state from the parent
+debug-level and absent at the default verbosity, so
+`providers/antigravity_turn_hold.rs` reads the waiting state from the parent
 transcript: the latest step is a finished, text-only `PLANNER_RESPONSE` while
-an earlier step is still `RUNNING`, sustained for `settleMs` with a tool call
-open on the wire. It reaches the shared hold through
-`AcpStructuredSession.holdTurnForBackgroundWork()`; `stderrTurnSignalParser`
-stays as a second, exact signal. Do not launch the server with `--debug` to
-bring the line back: debug output logs request headers including an API key,
-and about 380 KB per process start.
+an earlier step is still `RUNNING`, sustained for 1.5 s with a tool call open
+on the wire. It reaches the ACP client through the `reply_watch` capability.
+The turn ends, command rows stay running until the agent reports them, and the
+prompt's late answer is dropped. Do not launch the server with `--debug` to get
+the stderr line: debug output logs request headers including an API key, and
+about 380 KB per process start.
+
+**Rows and goals.** `providers/antigravity_acp_shape.rs` rewrites `agy`'s tool
+calls (`/E:/` paths, PascalCase arguments, command output and exit code,
+`search_web`, MCP tool names, `Run <tool>` titles, the phase-handoff tools).
+`providers/antigravity_reader.rs` maps `/goal <objective>`, `/goal
+cancel|stop|status|clear` and the hidden `<!-- GOAL_COMPLETE -->` /
+`<!-- GOAL_CANCELLED -->` markers to the goal card, and settles `read` rows at
+the next reply text or thought, because `agy` reports them completed only at the
+end of the reply.
 
 **Subagents.** The protocol's stable subagent sessions (`subagent_update`, ACP
 v1, 2026-11-20) are not implemented by `agy_acp_server` through 1.5.18, and the
-shared client does not advertise `clientCapabilities.subagents`. Antigravity's
-own launches (`invoke_subagent` and `browser_subagent`) are bridged in
-`src/supervisor/agents/antigravity/acpSubagents.ts`. The wire carries the launch
-as a `tool_call` titled `Running invoke_subagent` (1.4.1–1.5.2, empty `rawInput`)
-or `Run invoke_subagent` (1.5.18+, carrying either a `Subagents` array or a flat
-single-subagent `{ Prompt, Role, TypeName }` spec), closes it within
-milliseconds with a receipt, and forwards the child's tool calls on the parent
-session untagged; ids are `<conversationId>:<stepIndex>`. In 1.5.18+, the parent
-transcript records the creation receipt as a `GENERIC` step containing a
-line-anchored `Created the following subagent:` JSON block rather than an
-`INVOKE_SUBAGENT` step, and child reads use `read_file` with `{ Path }`. Because
-the child's text and report are never on the wire, the adapter tails
-`~/.gemini/antigravity-acp/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`
-through `AcpExternalSessionUpdateSource` and `AcpSubagentCoordinator`.
-Interception requires a fresh planner call whose `toolSummary`, `toolAction`, or
-name equals the wire title, or whose name matches `Running <name>` / `Run <name>`
-(never a positional or stale match), and the receipt and the wire rows of a
-tracked child are dropped so they do not render as top-level duplicates. When
-the launch itself needs approval, the server first announces it as a pending
-`tool_call` whose `rawInput` carries the spec; the cards are then added beside
-the launch row, which cannot become a card. Replayed `session/load` history is
-left untouched, and cards settle on turn
-end: immediately on cancel/failure, or after `turnEndSettleMs` of transcript
-quiet once the turn completed - late reports genuinely land after `end_turn`,
-so the wait is bounded, not zero.
+shared client does not advertise `clientCapabilities.subagents`. The wire carries
+a launch (`invoke_subagent`, titled `Run invoke_subagent` with a `Subagents`
+array or a flat `{ Prompt, Role, TypeName }` spec from 1.5.18, empty `rawInput`
+before), closes it within milliseconds with a receipt, and forwards the child's
+tool calls on the parent session under `<conversationId>:<stepIndex>` ids. The
+child's text and report never appear there, so `providers/antigravity_subagents.rs`
+tails the transcripts under
+`~/.gemini/antigravity-acp/brain/<conversationId>/.system_generated/logs/`
+(`antigravity_transcript.rs`: only the folder of an id that names one folder,
+links out of it refused, bounded reads, half lines wait).
 
-**Background-task reports.** 1.5.2 reports a finished task to the planner as a
-`<SYSTEM_MESSAGE>` beginning `Task id "<id>/task-N" finished with result:`; the
-`# Background Task Update` prose that `antigravity/acpTaskNotifications.ts`
-parses did not appear in 39 real 1.5.2 sessions, so that parser and the
-`WaitMsBeforeAsync` launch marker are inert there (not yet reworked).
+- Each launched sub-agent has its own row. The parent transcript names its
+  conversation (the `GENERIC`/`INVOKE_SUBAGENT` receipt, or the
+  `manage_subagents` list by role) and carries its report (`SYSTEM_MESSAGE`).
+  `antigravity_child_rows.rs` shows the child's thoughts, tool calls and results
+  under the row. A child's wire calls are dropped once its conversation is known.
+- A child command awaiting approval arrives without a conversation. It stands
+  for the row of the one running child that planned exactly that command;
+  otherwise it stays a top-level row and the transcript row is not repeated.
+- Rows outlive a completed turn and fail after five quiet minutes. A stopped or
+  failed turn and a closed session end them.
+- A launch that needs approval keeps its own row; the sub-agent rows appear
+  beside it once approved. Where `agy` keeps no conversation folder, the launch
+  row stays the only row (`antigravity_reader.rs` nests under it the calls of
+  another conversation while it is the only open launch).
+- Replayed `session/load` history is not intercepted. WSL sessions read the
+  distribution's home over `\\wsl.localhost`.
+- Not ported: the generic-title launch interception for `agy` before 1.4.1
+  (chat needs 1.5.4) and the `logAbsoluteUri` transcript fallback, which would
+  read a path outside the conversation folder.
+
+**Background-task reports and dock.** 1.5.2 reports a finished task to the
+planner as a `<SYSTEM_MESSAGE>` beginning `Task id "<id>/task-N" finished with
+result:`. `providers/antigravity_task_reports.rs` reads that form and the older
+`<task_notification>`, `<received_message>`, `# Background Task Update` and
+`**Background task ...**` forms out of reply text, across chunk boundaries.
+`providers/antigravity_background.rs` keeps a command row open after a launch
+receipt and ends it from the report; a report for a task with no row (a
+restarted host, whose rows are gone) gets a row of its own. Reports still count
+after a Stop. `providers/antigravity_dock.rs` lists in the background-task dock
+daemons, flash-to-background commands, `WaitMsBeforeAsync` commands the model
+went on past, and `schedule` timers and crons until their report. `agy` offers
+no per-task stop. Sub-agents are not dock entries; their running rows show them.
 
 **Settings.** Over ACP the server exposes exactly three session config options
 (`model`, `thought_level`, `mode`), which the composer renders dynamically. It
@@ -122,9 +151,10 @@ built-in is never referenced by the server, and no swarm mode exists in it.
 rejected; 1.5.29 offers `default`, `accept-edits`, `auto`, `plan`). Its Turbo
 equivalent is the launch flag `--dangerously-skip-permissions`, which the
 terminal lane also uses. Chat's Bypass Permissions (`never`) therefore launches
-`agy acp` with that flag through `nativeFullBypassLaunchArgs`; Poracode stops
-auto-answering permission requests on such a session, and moving into or out of
-Bypass restarts and resumes the thread's process.
+`agy acp` with that flag (`bypass_launch_args` in `providers/acp_profiles.rs`);
+Poracode never answers a permission request on such a session, and moving into
+or out of Bypass restarts and resumes the thread's process before the next
+prompt.
 
 **Orchestrator effort.** Orchestrator rows (`Orchestrator (Neon|Carbon|Argon)`)
 have no `--effort` and, over ACP, no `thought_level` (1.5.29 rejects every
@@ -165,6 +195,17 @@ CLI persists it to `disabledMcpServers` in the user's `~/.claude.json` project
 entry, which switches the server off for every Claude session in that directory
 and outlives the session.
 
+Claude often edits files through Bash instead of Edit/Write, notably in auto mode.
+The CLI reports those edits in the Bash result's `bashEditDiff` (untyped in the
+SDK), which `bashEditDiff.ts` maps to `file_change` rows after the command. By
+default the CLI sends it at most in auto and bypassPermissions modes, so
+`enableBashEditDiff` turns on `bashEditDiffEnabled` for each GUI query unless a
+settings layer already sets it. Backgrounded commands carry none. The CLI sends
+hunks for the first 5 files only, and the mapper adds at most 50 rows per command.
+Changed lines may be shown only when `screened` is false and `tool_result_meta`
+has neither `screened_by_plugin` nor `rewritten_by_plugin`; otherwise rows carry
+file names only. `shared` means another process may have made some of the changes.
+
 Claude background tasks (backgrounded Bash, monitors, sub-agent workflows) are
 owned by the CLI process. Poracode deliberately keeps no warm Claude CLI after
 an explicit user Stop: `requiresSessionCloseForInterrupt("user-stop")` retires
@@ -199,8 +240,22 @@ runtime. Fresh installs use `@cursor/sdk@^1.5.3`. Existing packages remain
 supported from `1.0.38` through stable 1.x. Stored `sdk:` references select the
 SDK lane. Unprefixed Grok Build chat references select ACP. Retired Cursor
 CLI/ACP references cannot resume and their saved history remains available.
+Gap: the Rust host does not probe the SDK, so detection publishes no `sdk`
+runtime variant and a new thread cannot pick it in the composer. Saved `sdk:`
+sessions and launches whose config already selects `runtimeVariant: "sdk"` run in
+the sidecar. The SDK-only-install default is also missing.
 
-- **Unified CLI qualification.** The stable installer selected unified CLI
+- **Grok Build ACP 1.0.116.** The stable Windows x64 CLI (build
+  `d45bc0d81417`) accepts protocol 1. Live Rust host checks covered an
+  attached text file, recall after reopening the same session, cancellation
+  during streaming, and child grouping after resume. Send empty MCP arrays
+  explicitly. Select Fast only when
+  the model list includes its sibling. The CLI reports per-prompt consumption
+  in `_meta.usage` and sends subagent lifecycle events through
+  `_x.ai/session_notification`. Concurrent prompts during a live subagent
+  run produced separate turns. Keep interrupt-and-drain for steering until
+  same-turn delivery is verified. This qualification excludes macOS and WSL.
+- **Earlier unified CLI qualification.** The stable installer selected unified CLI
   `2.0.9` (build `a43f92cc35ed`, reported public version `1.0.100`). The
   macOS arm64 artifact matched the published SHA-256. Native macOS and Windows
   x64 probes confirmed the unified version and ACP protocol 1 initialization via
@@ -277,6 +332,20 @@ CLI/ACP references cannot resume and their saved history remains available.
 
 ## Devin
 
+`providers/devin_acp_shape.rs` reads the `cognition.ai` goal and sub-agent
+fields and normalizes the tool rows described below. Devin sends sub-agent
+metadata and streaming message ids only to a client that advertises
+`cognition.ai/subagentSupport`, `partialContent` and `messageGrouping`, so
+`DevinClient::initialize` does. A bound background launch keeps its row past the
+turn, and the worker also reads between prompts (`providers/devin_view.rs`), so
+a later report fills that row; lead text that arrives then opens a turn of its
+own. Pausing a goal interrupts the turn in `sessions/input.rs`.
+
+The Rust host answers `_cognition.ai/request_diagnostics` from the language
+servers it runs for the session's project (`providers/devin_diagnostics.rs`,
+`lsp/diagnostics.rs`). With no diagnostics source it declines the method, so the
+agent is not told that the project has no findings.
+
 - Exec input streams after the call opens, and commands run in Poracode-hosted
   terminals without content references; the adapter declares
   `attribute-on-create` correlation and annotates its `Exited with code N`
@@ -304,8 +373,8 @@ CLI/ACP references cannot resume and their saved history remains available.
   live; a paused snapshot would display as Paused.
 - Both Terminal and structured Chat default to Bypass permissions (`Plan` still
   selects the ACP plan mode). Signed-in ACP also advertises Smart and Ask;
-  Bypass remains the default policy. The adapter declares a `resolveMode` hook
-  for this mapping; shared ACP code has no provider-specific mode rules.
+  Bypass remains the default policy. `devin_mode` (`providers/devin.rs`) does
+  this mapping; shared ACP code has no provider-specific mode rules.
 - ACP runs only for GUI threads, because `session/new` alone does not persist a
   native session. Terminal launches use native SQLite ID discovery without
   reading transcript content; overlapping discoveries in the same cwd stay
@@ -366,6 +435,9 @@ host with `gemini` installed).
   to `"auth_required"`. Non-WSL Crossagents launches also prime the project's
   POSIX shell environment (`primeProjectShellEnv`) so login-shell API keys reach
   delegated child processes.
+- **Files (`acp_profiles.rs` `client_services`):** Gemini reads and writes files
+  itself. Its ACP mode turns a missing-file answer from the client into
+  `[object Object]`, so creating a file would fail.
 - **Usage metrics & model catalog (`detection.ts`, `index.ts`):** ACP prompt
   responses carry per-call token counters rather than cumulative totals or
   context occupancy (`promptUsageCounterKind: "per-call"`,
@@ -428,11 +500,48 @@ still forwards non-ENOENT errors to native plan-file handling. The stdio MCP
 relay remains provider-declared and retries only the exact legacy rejection;
 2.5.3's Windows stdio-script fix does not change that compatibility contract.
 
+A detached `Agent` task ends without any ACP update. From its launch receipt,
+`providers/kimi_background.rs` polls
+`$KIMI_CODE_HOME/sessions/<key>/<sessionId>/agents/main/` for the task record
+and output, then reads `wire.jsonl` for the model's follow-up reply, which
+Kimi's ACP server does not forward (waiting at most 15 minutes for one). The
+follower (`providers/session_follow.rs`) runs only while a task is open and
+reads nothing outside the session's folder. In WSL it reads through the
+`\\wsl.localhost` share: a `KIMI_CODE_HOME` set only in the distro's shell profile
+is not seen.
+
+## Factory Droid sub-agents
+
+ACP reports only the launch and end of a `Task` call.
+`providers/factory_transcripts.rs` finds the child session in
+`~/.factory/state/task-invocations.json` (or the older file beside it) and
+follows `~/.factory/sessions/<group>/<child>.jsonl` into the task's row,
+including a child's own sub-agents. A background task also ends only in that
+registry. A background task launched by a sub-agent ends with its parent's row.
+
+## Qwen Code
+
+Qwen reports the end of a background sub-agent or shell outside `session/update`.
+`providers/qwen_acp_tasks.rs` asks for its `activeWorkHeartbeat`, reads
+`_qwencode/end_turn` and `qwen/notify/channel/active-work`, and then asks
+`qwen/status/session/tasks` which tasks ended; `providers/qwen_acp_shape.rs`
+takes the report text from the reply. The task list also gives each agent's
+progress, and ending the last background task shows the goal paused. Gap:
+nesting the report under its row is not ported.
+
+## DeepSeek Harness
+
+The harness forwards each tool call as its bare name with `kind: "other"`, and
+its goal only in the goal tools' results. `providers/deepseek_acp_shape.rs` adds
+the kind, title and file location and drives the goal card.
+
 ## Shared ACP agent processes
 
+Gap: the Rust host does not pool ACP processes. What follows records what the
+deleted adapters did and what was qualified live.
+
 GUI threads of these providers share one pooled ACP process per launch
-identity (pool mechanics live in `provider-runtime.md` "Shared agent
-processes"; each adapter scopes the pool to its own kind and keeps WSL on
+identity (each adapter scopes the pool to its own kind and keeps WSL on
 the dedicated per-thread path). Qualified live with two concurrent sessions
 in different project directories — isolated cwd/config/MCP, per-session
 cancel/close, `session/load` replay to the addressed id only:
@@ -474,49 +583,56 @@ installs `@opencode/cli` with npm `--prefix "$HOME/.opencode2"` (Windows:
 real binary is `bin/opencode.exe`. Upgrading an older install can leave
 `opencode2.cjs` behind as a migration notice, which the resolver unwraps before
 validating the version. The minimum CLI is
-`OPENCODE_MIN_VERSION` (`src/supervisor/agents/opencode/binary.ts`), kept in
+`OPENCODE_MIN_VERSION`
+(`native/hostd/src/native_supervisor/detection/providers/opencode.rs`), kept in
 step with the `@opencode/client` version in `package.json` and the install
 commands in `src/renderer/components/providers/opencode/installCommands.ts`.
+
+Detection, chat, terminal and utility runs start the same executable
+(`launch_command` in `detection/providers/mod.rs`): the managed install, else
+`opencode`, else `opencode2`. An older CLI is still reported, so it can be
+updated, but is refused at launch. In WSL the managed path under the
+distribution's home wins over `PATH`.
 
 - **Native accounts and sessions:** uses the CLI's normal database selection,
   including a user-supplied `OPENCODE_DB`. OpenCode stores credentials in
   SQLite alongside sessions, so forcing a separate database hides native
   accounts and splits the login command and runtime across stores. Poracode
   never copies, renames, or migrates OpenCode databases; OpenCode owns its
-  schema migrations. Older Poracode sessions in `opencode-v2.db` stay
-  resumable: only a matching native `SessionNotFoundError` selects that legacy
-  sidecar, and terminal attachment uses the same selected database. Key/external
-  credentials from older sessions migrate through the credential API with a
-  versioned, atomic compatibility journal; sign-out records revocation before
-  deleting the credential ID from both stores. OAuth grants stay in their
-  original database so independently running sidecars cannot duplicate a
-  rotating refresh token. Settings keeps legacy OAuth accounts visible and
-  removable, explains that new native threads need a fresh sign-in, and does
-  not let them satisfy the native status probe. Key sync preserves each
-  integration's selected legacy OAuth account.
-- **Server:** the pooled runtime starts
+  schema migrations. Threads of older Poracode releases saved in
+  `opencode-v2.db` stay resumable: only a `SessionNotFoundError` for the saved
+  id selects that database, in chat and in the terminal, and it is never
+  written to by looking there (`detection/providers/opencode/legacy.rs`).
+  API keys saved there are copied to the CLI's database through the credential
+  API, tracked in the versioned journal. Sign-out records the revocation before
+  removing that one credential from both databases; a removal that fails is
+  reported, retried later and never undone, and a thread does not open on the
+  earlier database while one is pending there. OAuth grants are not copied, so
+  independently running servers cannot spend the same rotating refresh token.
+  Settings lists them so they can be removed, says they need a new sign-in for
+  new threads, and they do not count as signed in. None of this reaches a
+  WSL distribution's files, and keys added now are not copied back into the
+  earlier database.
+- **Server:** each chat or terminal thread runs its own
   `serve --hostname=127.0.0.1 --port=0 --print-logs`, reads its URL and
   generated Basic-auth password, and redacts readiness credentials from
   diagnostics. Catalog reads wait for the first published plugin inventory:
   since 2.4.0 the server no longer holds model and provider reads for plugin
   activation, so that poll is what makes them complete. Dynamic MCP servers
-  are registered through `client.experimental.mcp.add` and `.remove`; the
-  un-prefixed aliases are deprecated for removal in the next client minor.
-  Client types live behind `clientTypes.ts`; the ESM-only client is dynamically
-  imported by the supervisor.
-- **Events:** `event.subscribe` is live-tail only. Admission waits for the first
-  connection. Reconnection reconciles message snapshots, outstanding forms and
-  permissions, and active-session state before admitting another prompt.
-  Completed provider message IDs prevent duplicate rows, and authoritative final
-  text replaces divergent partial text. Child sessions attach through native
-  subagent tool metadata and do not change the parent turn's lifecycle. The
-  stream reports token counts but never the window they fill, so the session
-  resolves `limit.context` from the V2 catalog (falling back to the thread's
-  configured context size when the catalog is unavailable or omits the model)
-  and stamps it on every `context.updated`, plus one window-only update when it
-  opens or switches model; otherwise the dock inherits whatever window a
-  previous provider reported on a handed-off thread. The read is display-only
-  and never holds a prompt.
+  are registered through `/api/experimental/mcp`. The client is
+  `native/crates/poracode-supervisor/src/opencode_client.rs`.
+- **Events:** `/api/event` is live-tail only. A stream that ends or goes silent
+  past its keepalives is opened again while the server runs, and message
+  snapshots, outstanding forms and permissions, and active-session state are
+  read back (`providers/opencode_stream.rs`). Text already delivered is not
+  repeated. Child sessions attach through native subagent tool metadata and do
+  not change the parent turn's lifecycle. The stream reports token counts but
+  never the window they fill, so the session resolves `limit.context` from the
+  V2 catalog (falling back to the thread's configured context size when the
+  catalog is unavailable or omits the model) and stamps it on every
+  `context.updated`; otherwise the dock inherits whatever window a previous
+  provider reported on a handed-off thread. The read is display-only and never
+  holds a prompt.
 - **Background subagents:** the native `subagent` call returns as soon as the
   child session is started (`session.tool.success` carries `metadata: {
   sessionID, status: "running" }`); only the child's own
@@ -541,22 +657,17 @@ commands in `src/renderer/components/providers/opencode/installCommands.ts`.
   per-subagent interrupt), while a failed parent leaves them running and
   tracked. Reverting turns closes the rows those turns still hold as
   cancelled and stops tracking their agents; it does not interrupt them.
-- **Background tasks:** `OpenCodeBackgroundTasks` (`backgroundTasks.ts`) maps
-  non-subagent OpenCode V2 jobs (`experimental.job.updated` live stream plus
-  `experimental.job.list({ sessionID, descendants: true, status: "running" })`
-  on resume, reconnect, and server reacquire) onto Poracode's shared
-  `background_tasks.changed` contract, preserving action tokens for unchanged
-  live jobs and overlaying in-flight SSE updates so stale snapshots cannot
-  resurrect finished work. `kind: "subagent"` jobs stay excluded (owned by
-  `OpenCodeSubagents` and the Subagents dock); `shell` maps to `command`, and
-  `codemode`, `image`, and `video` map to `tool`, with generic Code Mode
-  script titles enriched from `execute` tool `input.code`. Per-task Stop runs
-  through `experimental.job.cancel` (`background-task.stop.v1`) with SSE or
-  authoritative `job.list` confirmation, while `shell` jobs expose bounded live
-  output tailing through `client.shell.output` (`background-task.output.v1`)
-  using `cursor: Number.MAX_SAFE_INTEGER` size probing and UTF-16 tail caps.
-  Thread `interruptTurn` leaves independent background jobs running because
-  users can stop each job individually in the dock.
+- **Background tasks:** `providers/opencode_jobs.rs` maps OpenCode jobs
+  (`experimental.job.updated` live, and `/api/experimental/job` for the
+  session's running descendants on open and reconnect) onto Poracode's shared
+  `background_tasks.changed` contract, keeping action tokens for jobs that are
+  still live. `kind: "subagent"` jobs stay excluded (they have subagent rows);
+  `shell` maps to `command`, and `codemode`, `image`, and `video` map to
+  `tool`, with a Code Mode job titled from the `execute` call's `input.code`.
+  Per-task Stop runs through `/api/experimental/job/{id}/cancel`
+  (`background-task.stop.v1`), and `shell` jobs expose a bounded tail of their
+  live output (`background-task.output.v1`). Interrupting a turn leaves
+  background jobs running because each is stopped on its own.
 - **Tool rows:** a wire name that is an identifier gets a readable title at
   the provider boundary. A Code Mode `execute` call is titled `Execute`, and
   once it finishes the title adds the tool paths its script invoked, read from
@@ -578,16 +689,15 @@ commands in `src/renderer/components/providers/opencode/installCommands.ts`.
   structured forms and permissions, Stop and native steering, compaction,
   rollback, and resume all use the V2 API. Permission policy is applied per
   session before a turn, without separate server processes per policy.
-- **Terminal:** model, variant, agent, and permissions are persisted through the
-  API before attaching the real PTY with `--session` and `--server`. The PTY
-  retains a lease on the configured supervisor server and receives its password
-  through `OPENCODE_PASSWORD`, so the native background service cannot replace
-  its MCP set. Terminal pools are isolated by directory and resolved MCP config
-  because their credentials can identify one thread. Existing native and legacy
-  databases remain valid; only in-memory process ownership changes. Resume waits
-  for the preceding terminal's interruption and disposal, keeping late cleanup
-  from interrupting its successor. The default TUI command has no model/agent
-  flags. Status uses terminal heuristics (no V2 hook plugin).
+- **Terminal:** model, variant, agent, permissions and MCP servers are set
+  through the API before attaching the real PTY with `--session` and
+  `--server`. The thread's server lives as long as its terminal and the TUI
+  receives its password through `OPENCODE_PASSWORD`, so the native background
+  service cannot replace its MCP set. The default TUI command has no
+  model/agent flags. Status follows the server's events for the session
+  (execution, permission and form events), which are believed over the screen
+  once the first arrives; screen heuristics cover the rest, and alone when the
+  developer switch `disableCliHookPlugin` is on (no V2 hook plugin).
   GUI cross-agent MCP calls use trusted provider-session routing.
 - **MCP and generation:** provider settings manage the directory-scoped MCP set.
   Utility generation uses `session.generate` without a tool loop, then removes
@@ -599,6 +709,26 @@ commands in `src/renderer/components/providers/opencode/installCommands.ts`.
   compatibility is enforced at detection and server acquisition: an
   installation older than the pinned client is refused with the
   unsupported-version message, which points to provider settings.
+
+## Muse
+
+Chat runs `muse serve` (Muse Session Protocol); terminal runs the `muse` TUI.
+
+A `subagent_spawn` or `subagent_send_message` row stays open while its child
+runs, and workflow agents get rows of their own. The child reports into its own
+session, not the parent's turn, so a monitor thread per chat
+(`providers/muse_subagent_monitor.rs`) reads each running child with
+`session/read` and writes its items under the parent row
+(`{parentRow}/{childSession}/{itemId}`). Child ids come from the parent's
+items and, when Muse reports `session.path`, from the `subagent.control.*`
+records in that log. When the session host answers `sessionNotFound`, a second
+read-only `muse serve` does the reading.
+
+Polling is bounded: 1 s backing off to 8 s, at most 64 children, 16 launches
+per child and 512 items per child. A silent child is given up after 30 minutes
+(30 seconds after Stop), and closing the session stops the reads and fails the
+rows still open. The host polls snapshots; it does not subscribe to live child
+deltas (`view/subscribe`), so child text arrives in steps.
 
 ## Command Code
 
@@ -614,7 +744,7 @@ pipeline, including WSL and SSH deployments. It shares the SDK connection
 implementation with Pi extensions (see
 [Provider Runtime](provider-runtime.md#terminal-mcp-launch-integration)).
 
-Qualified newer Command Code versions also support structured Chat through `command-code acp`; older installations remain terminal-only. Detection qualifies these presentation capabilities separately. The ACP harness retains its own filesystem/terminal ownership, and native usage updates, not prompt consumption, report context occupancy. See `detection.acp.test.ts` and `acp.test.ts` in the provider folder for the compatibility contracts. Native `subagent_progress` carries only `toolName(displayInput)` lines on the parent `agent` call, with no child tool calls or child session; `CommandCodeSubagentSteps` in `acpUpdates.ts` turns each line into a completed child tool row under the subagent and keeps it as progress metadata, so the subagent transcript and step count fill in.
+Qualified newer Command Code versions also support structured Chat through `command-code acp`; older installations remain terminal-only. Detection qualifies these presentation capabilities separately. The ACP harness retains its own filesystem/terminal ownership, and native usage updates, not prompt consumption, report context occupancy. See `detection.acp.test.ts` and `acp.test.ts` in the provider folder for the compatibility contracts. Native `subagent_progress` carries only `toolName(displayInput)` lines on the parent `agent` call, with no child tool calls or child session; `SubAgentSteps` in `providers/commandcode_acp.rs` turns each line into a completed child tool row under the subagent and keeps it as progress metadata, so the subagent transcript and step count fill in.
 
 ## fx
 
@@ -643,13 +773,18 @@ and a watcher on `~/.fx/sessions/v2` re-runs discovery when the first prompt is
 sent later. Terminal and Chat share sessions (`fx --resume <id>` and ACP
 `session/load`); `fx: saved session not found.` marks a stale ref. fx accepts
 `--resume <id>` only as the last arguments, so launch flags go before it.
+Inside WSL the listing runs in the distribution, in the project directory, and
+terminal launches carry `FX_NO_OPEN_BROWSER=1`. Other agents' WSL terminals get
+`BROWSER=/bin/true` for the same reason: a sign-in prints its address instead
+of opening a browser there (`TerminalProvider::wsl_defaults`).
 
 fx's ACP inventory puts a `provider` select ahead of `model`, both in the
-`model` category. `normalizeFxAcpConfigOptions` drops `provider` so the shared
-reduction binds the model control to `model`, removes model names that only
-repeat the id (detected friendly names win), and groups `vendor/model` values
-by vendor to match the detected `subProviders`. The composer's Fast toggle is
-bound to the exact `fast` select (`FX_ACP_FAST_CONFIG_BINDING`), so it can
+`model` category. fx's `config_options` hook (`providers/fx_acp.rs`) drops
+`provider`, on session open and on every later report, so the shared reduction
+binds the model control to `model`. It also removes model names that only
+repeat the id and groups `vendor/model` values by vendor to match the detected
+`subProviders`. The composer's Fast toggle is
+bound to the exact `fast` select (`acp_profiles::fast_binding`), so it can
 never claim the higher-priced `ultrafast` select, which fx lists only for AI
 Gateway models that support it. fx's default effort `auto` is offered as the
 last level. Known gap: after a mid-thread model switch, and before a thread's
@@ -660,29 +795,30 @@ the title and the description drop fx's `Subagent · ` prefix (the agent row
 labels with the title); `action: "message"` stays a plain tool call. fx returns tool output as JSON envelopes (sub-agent
 `{ok, result, error_code}`, fx's own tool errors
 `{error: {type, tool_name, message}}`, MCP `{server, tool, result}`), which the
-fx transform unwraps to the text the tool produced. It also starts a new
+fx update shape (`providers/fx_acp_shape.rs`) unwraps to the text the tool
+produced. Its update reader starts a new
 assistant item whenever an `agent_message_chunk` carries a new `messageId`, so
 separate fx messages in one turn do not merge. "[context]" diagnostics arrive
 as agent_message_chunks under their own messageId (at every session start or
 resume when Poracode's injected MCP tools exceed fx's
 `mcp_selected_schema_bytes` budget, and after capability_search truncates a
-schema); the transform marks them and `fxContextNoticeExtension` emits each as
+schema); the reader emits each as
 a hidden `warning` event instead of transcript text. fx caps tool output text
 in ACP updates at about 200 characters with no rawOutput; a cut MCP wrapper is
 decoded to its first text item's visible prefix plus "…", other tools show the
 cut text.
-fx titles every file approval `file_mutation`; `normalizeFxPermissionRequest`
+fx titles every file approval `file_mutation`; its permission hook
 retitles it with fx's tool and the path (`edit_file src/app.ts`), the way fx
 titles shell approvals (`shell.run <command>`).
 
 Chat steering is native and does not interrupt. fx advertises
-`agentCapabilities._meta.fx.steering`, and the adapter declares
-`FX_ACP_PROMPT_STEERING`: a mid-turn message is sent as a `session/prompt`
+`agentCapabilities._meta.fx.steering`, and `providers/fx_acp.rs` declares
+`STEERING`: a mid-turn message is sent as a `session/prompt`
 marked `_meta.fx.steer`, fx folds it into the running turn at its next safe
 boundary, and answers it when that turn ends. Attachments, or a steer fx
 rejects because the turn closed first, go out as the next prompt of the same
-turn. `repliesInNewAssistantItem` keeps the in-flight message streaming above
-the steer row: the reply starts a new assistant item.
+turn. fx's reply to a steer has a message id of its own, so
+`replies_in_new_message` keeps the in-flight message whole above the steer row.
 
 Ultrafast is fx's own saved setting (`ultrafast_mode`), toggled with
 `/ultrafast` in a Terminal thread and applied by fx in both lanes on supported

@@ -154,8 +154,15 @@ suspend fun RemoteApiClient.deleteEnvironment(environmentId: String, expectedRev
     GeneratedEnvironmentContract.deleteResponse(raw)
 }
 
+/** A first connection downloads and installs the server on the SSH machine. */
+private const val ENVIRONMENT_CONNECT_TIMEOUT_MS = 600_000L
+
 suspend fun RemoteApiClient.connectEnvironment(environmentId: String): RemoteEnvironmentProjection =
-    environmentEnvelope(EnvironmentProtocol.managementPath(environmentId, "connect"), "POST")
+    environmentEnvelope(
+        EnvironmentProtocol.managementPath(environmentId, "connect"),
+        "POST",
+        timeoutMs = ENVIRONMENT_CONNECT_TIMEOUT_MS,
+    )
 
 suspend fun RemoteApiClient.disconnectEnvironment(environmentId: String): RemoteEnvironmentProjection =
     environmentEnvelope(EnvironmentProtocol.managementPath(environmentId, "disconnect"), "POST")
@@ -164,6 +171,7 @@ suspend fun RemoteApiClient.pairEnvironment(environmentId: String): RemoteEnviro
     val raw = requestText(
         EnvironmentProtocol.managementPath(environmentId, "pairing"),
         method = "POST",
+        timeoutMs = ENVIRONMENT_CONNECT_TIMEOUT_MS,
     )
     val canonical = GeneratedEnvironmentContract.pairingResponse(raw)
     return RemoteJson.decodeFromString<RemoteEnvironmentPairingEnvelope>(canonical).pairing
@@ -244,13 +252,20 @@ private suspend fun RemoteApiClient.environmentEnvelope(
     path: String,
     method: String,
     jsonBody: String? = null,
+    timeoutMs: Long? = null,
 ): RemoteEnvironmentProjection {
     // Only the GET envelope is a read; every POST here is a mutation.
     val retryableRead = method == "GET" && jsonBody == null
     val raw = if (jsonBody == null) {
-        requestText(path, method = method, retryableRead = retryableRead)
+        requestText(path, method = method, timeoutMs = timeoutMs, retryableRead = retryableRead)
     } else {
-        requestText(path, method = method, jsonBody = jsonBody, retryableRead = retryableRead)
+        requestText(
+            path,
+            method = method,
+            jsonBody = jsonBody,
+            timeoutMs = timeoutMs,
+            retryableRead = retryableRead,
+        )
     }
     val canonical = GeneratedEnvironmentContract.resultResponse(raw)
     return RemoteJson.decodeFromString<RemoteEnvironmentEnvelope>(canonical).environment

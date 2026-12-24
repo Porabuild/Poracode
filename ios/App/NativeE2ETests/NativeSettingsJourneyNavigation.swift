@@ -56,9 +56,18 @@ extension NativeFamilyJourneyUITests {
 
   func openNativeModelsSettings() throws {
     try openNativeSettings()
-    let models = app.buttons["Models"].firstMatch
-    for _ in 0..<4 { if models.isHittable { break }; app.swipeUp() }
-    XCTAssertTrue(models.isHittable); models.tap()
+    openNativeDesktopSettingsRow("native-e2e.settings.agents")
+  }
+
+  /// Opens a host settings page from the device Settings index. bc6336424a moved
+  /// these rows from that index into Desktop Settings.
+  func openNativeDesktopSettingsRow(_ identifier: String) {
+    for id in ["native-e2e.settings.desktop", identifier] {
+      let row = app.buttons[id].firstMatch
+      _ = row.waitForExistence(timeout: 5)
+      for _ in 0..<6 where !row.exists || !row.isHittable { app.swipeUp() }
+      XCTAssertTrue(row.exists && row.isHittable, id); row.tap()
+    }
   }
 
   func openNativeSettings() throws {
@@ -84,9 +93,9 @@ extension NativeFamilyJourneyUITests {
     if !page.exists || !page.isHittable {
       // The More list can still own the accessibility tree while Settings is
       // animating in. Resolve the scroll container after the settings rows mount.
-      _ = app.buttons["native-e2e.settings.profile"].waitForExistence(timeout: 5)
+      _ = app.buttons["native-e2e.settings.workspaces"].waitForExistence(timeout: 5)
       let index = try XCTUnwrap(app.collectionViews.allElementsBoundByIndex.enumerated().first { _, list in
-        list.buttons["native-e2e.settings.profile"].exists || list.buttons[identifier].exists
+        list.buttons["native-e2e.settings.workspaces"].exists || list.buttons[identifier].exists
       }?.offset)
       let list = app.collectionViews.element(boundBy: index)
       for _ in 0..<6 where !page.exists || !page.isHittable { list.swipeUp() }
@@ -95,7 +104,8 @@ extension NativeFamilyJourneyUITests {
   }
 
   func closeNativeModelsSettings() throws {
-    tapNativeSettingsBack(from: "Models", to: "Settings")
+    tapNativeSettingsBack(from: "Agents", to: "Desktop Settings")
+    tapNativeSettingsBack(from: "Desktop Settings", to: "Settings")
     tapNativeSettingsBack(from: "Settings", to: "More")
     let done = app.descendants(matching: .any).matching(identifier: "native-e2e.more.close").firstMatch
     XCTAssertTrue(done.waitForExistence(timeout: 5)); done.tap()

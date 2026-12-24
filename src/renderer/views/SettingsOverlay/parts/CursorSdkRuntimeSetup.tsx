@@ -67,6 +67,7 @@ export function GrokProfileApiKeySetup(props: {
   packageStatus: AgentStatus | undefined;
   authDescription: string;
   refreshStatus: () => Promise<unknown>;
+  refreshPackageStatus: () => Promise<unknown>;
 }) {
   return (
     <>
@@ -74,7 +75,7 @@ export function GrokProfileApiKeySetup(props: {
         <SdkPackageRow
           agentKind={props.agentKind}
           status={props.packageStatus}
-          refreshStatus={props.refreshStatus}
+          refreshStatus={props.refreshPackageStatus}
         />
       ) : null}
       <SdkApiKeyRow
@@ -249,8 +250,8 @@ function SdkPackageRow(props: {
           isPending={pending}
           onPress={() => runPackageCommand("install")}
         >
-          <Download className="size-3" />
-          <Trans>Install</Trans>
+          {pending ? <PixelLoader size="xs" /> : <Download className="size-3" />}
+          {pending ? <Trans>Installing</Trans> : <Trans>Install</Trans>}
         </Button>
       ) : canUpdate && availableVersion ? (
         <Button
@@ -262,8 +263,8 @@ function SdkPackageRow(props: {
           isPending={pending}
           onPress={() => runPackageCommand("update")}
         >
-          <RefreshCw className="size-3" />
-          <Trans>Update</Trans>
+          {pending ? <PixelLoader size="xs" /> : <RefreshCw className="size-3" />}
+          {pending ? <Trans>Updating</Trans> : <Trans>Update</Trans>}
           <span className="tabular-nums">{`v${availableVersion}`}</span>
         </Button>
       ) : null}

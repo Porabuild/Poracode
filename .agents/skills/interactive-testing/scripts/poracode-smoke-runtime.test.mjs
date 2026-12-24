@@ -12,6 +12,7 @@ import { stopOwnedProcess } from "./smoke-owned-process.mjs";
 import {
   buildSmokeRuntime,
   rendererViteBuildOptions,
+  resolveSmokeCargoTargetDir,
   smokeRuntimeDependencyRoots,
 } from "./smoke-runtime-build.mjs";
 import {
@@ -298,6 +299,17 @@ void test("CLI resources precede declarations and generated-worker resources fol
           fs.mkdirSync(path.dirname(helper),{recursive:true});
           fs.writeFileSync(helper,"staged");
         }
+        if(${JSON.stringify(name)}==="prepare-hostd.mjs") {
+          fs.writeFileSync(
+            path.join(process.cwd(),"resources","hostd-env.json"),
+            JSON.stringify({
+              targetDir: process.env.CARGO_TARGET_DIR,
+              buildDir: process.env.CARGO_BUILD_BUILD_DIR,
+              profile: process.env.PORACODE_NATIVE_CARGO_PROFILE,
+              skipClean: process.env.PORACODE_NATIVE_SKIP_CLEAN,
+            }),
+          );
+        }
         const file=path.join(process.cwd(),"resources","prepared.json");
         fs.mkdirSync(path.dirname(file),{recursive:true});
         const steps=fs.existsSync(file)?JSON.parse(fs.readFileSync(file)):[];
@@ -344,6 +356,26 @@ void test("CLI resources precede declarations and generated-worker resources fol
       ),
       "staged",
       "the Git helper must land in the managed app's wsl-helpers resources",
+    );
+    const hostdEnv = JSON.parse(
+      await readFile(join(appRoot, "resources", "hostd-env.json"), "utf8"),
+    );
+    assert.equal(
+      hostdEnv.targetDir.startsWith(appRoot),
+      false,
+      "smoke builds must reuse a persistent Cargo target directory outside appRoot",
+    );
+    assert.equal(
+      hostdEnv.buildDir,
+      join(repoRoot, "native", "target", "smoke"),
+      "smoke builds must not share Cargo intermediates with another worktree or checkout build",
+    );
+    assert.equal(resolveSmokeCargoTargetDir(repoRoot, {}), hostdEnv.buildDir);
+    assert.equal(hostdEnv.profile, "ci-release");
+    assert.equal(hostdEnv.skipClean, "1");
+    assert.equal(
+      resolveSmokeCargoTargetDir(repoRoot, { CARGO_TARGET_DIR: join(temporary, "shared-target") }),
+      join(temporary, "shared-target"),
     );
   } finally {
     process.chdir(originalCwd);

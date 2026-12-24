@@ -300,8 +300,9 @@ struct PullRequestsPageView: View {
   }
 
   private func rowLabel(_ entry: PullRequestsEntry) -> some View {
-    HStack(alignment: .top, spacing: 12) {
-      Image(systemName: "arrow.triangle.pull")
+    let isQueued = entry.summary.isInMergeQueue == true && entry.summary.state == "open" && !entry.summary.isDraft
+    return HStack(alignment: .top, spacing: 12) {
+      Image(systemName: isQueued ? "clock" : "arrow.triangle.pull")
         .foregroundStyle(statusColor(entry))
         .padding(.top, 2)
       VStack(alignment: .leading, spacing: 4) {
@@ -320,8 +321,31 @@ struct PullRequestsPageView: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .lineLimit(1)
-        if !entry.summary.labels.isEmpty {
-          PullRequestLabelFlow(labels: entry.summary.labels, limit: 3)
+        if isQueued || (entry.summary.stackSize ?? 0) > 1 || !entry.summary.labels.isEmpty {
+          HStack(spacing: 6) {
+            if isQueued {
+              Text(
+                entry.summary.mergeQueuePosition.flatMap { $0 > 0 ? PullRequestsStrings.queuedPosition($0) : nil }
+                  ?? PullRequestsStrings.queued
+              )
+              .font(.caption2.weight(.medium).monospacedDigit())
+              .foregroundStyle(.orange)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2)
+              .background(Color.orange.opacity(0.14), in: Capsule())
+            }
+            if let size = entry.summary.stackSize, size > 1, let pos = entry.summary.stackPosition {
+              Text(PullRequestsStrings.stackPill(position: pos, size: size))
+                .font(.caption2.weight(.medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.secondary.opacity(0.14), in: Capsule())
+            }
+            if !entry.summary.labels.isEmpty {
+              PullRequestLabelFlow(labels: entry.summary.labels, limit: 3)
+            }
+          }
         }
       }
       Spacer(minLength: 8)
@@ -372,20 +396,26 @@ struct PullRequestsPageView: View {
   }
 
   private func statusColor(_ entry: PullRequestsEntry) -> Color {
+    if entry.summary.isInMergeQueue == true && entry.summary.state == "open" && !entry.summary.isDraft {
+      return .orange
+    }
     switch entry.summary.state {
-    case "merged": .indigo
-    case "closed": .secondary
-    case "draft": .orange
-    default: .green
+    case "merged": return .indigo
+    case "closed": return .secondary
+    case "draft": return .orange
+    default: return .green
     }
   }
 
   private func accessibilityLabel(_ entry: PullRequestsEntry) -> String {
+    if entry.summary.isInMergeQueue == true && entry.summary.state == "open" && !entry.summary.isDraft {
+      return PullRequestsStrings.queuedTitle(entry.summary.title)
+    }
     switch entry.summary.state {
-    case "merged": PullRequestsStrings.merged(entry.summary.title)
-    case "closed": PullRequestsStrings.closed(entry.summary.title)
-    case "draft": PullRequestsStrings.draft(entry.summary.title)
-    default: PullRequestsStrings.open(entry.summary.title)
+    case "merged": return PullRequestsStrings.merged(entry.summary.title)
+    case "closed": return PullRequestsStrings.closed(entry.summary.title)
+    case "draft": return PullRequestsStrings.draft(entry.summary.title)
+    default: return PullRequestsStrings.open(entry.summary.title)
     }
   }
 }
