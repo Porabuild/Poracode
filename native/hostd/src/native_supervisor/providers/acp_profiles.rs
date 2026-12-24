@@ -221,6 +221,13 @@ pub(super) fn misreports_first_model(provider_id: &str) -> bool {
     provider_id == "copilot"
 }
 
+/// Agents whose turn fails when they no longer list the picked model, instead
+/// of running on whichever one they use. What Copilot lists follows the plan,
+/// so a saved thread can name a model the account has lost.
+pub(super) fn needs_listed_model(provider_id: &str) -> bool {
+    provider_id == "copilot"
+}
+
 /// Agents that can keep the previous model or effort while accepting a new one:
 /// a turn runs only once the reply shows the selection, and a refused thinking,
 /// fast or context pick fails it too.

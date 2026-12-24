@@ -787,6 +787,35 @@ pub fn collect_codex(ctx: &CollectorContext) -> Value {
 
 const COPILOT_USER_ENDPOINT: &str = "https://api.github.com/copilot_internal/user";
 
+/// Where the Copilot CLI keeps the token of its last signed-in user. The CLI
+/// heads its config with `//` comment lines.
+fn copilot_credential_target(config: &str) -> Option<String> {
+    let config: Value =
+        serde_json::from_str(&crate::native_supervisor::mcp::strip_jsonc(config)).ok()?;
+    let user = &config["lastLoggedInUser"];
+    let field = |name: &str| user[name].as_str().map(str::trim).filter(|s| !s.is_empty());
+    Some(format!(
+        "copilot-cli/{}:{}",
+        field("host")?,
+        field("login")?
+    ))
+}
+
+#[test]
+fn copilot_config_with_comments_names_its_stored_credential() {
+    let user = r#"{"lastLoggedInUser":{"host":"https://github.com","login":"qa"}}"#;
+    let commented =
+        format!("// User settings belong in settings.json.\n// Managed automatically.\n{user}");
+    for config in [user, commented.as_str()] {
+        assert_eq!(
+            copilot_credential_target(config).as_deref(),
+            Some("copilot-cli/https://github.com:qa")
+        );
+    }
+    assert_eq!(copilot_credential_target("// signed out\n{}"), None);
+    assert_eq!(copilot_credential_target("{"), None);
+}
+
 fn resolve_copilot_token(ctx: &CollectorContext) -> Option<String> {
     if let Some(secret) = ctx.secret("token") {
         return Some(secret);
@@ -804,20 +833,10 @@ fn resolve_copilot_token(ctx: &CollectorContext) -> Option<String> {
         return None;
     };
     if let Ok(raw) = fs::read_to_string(cfg_path)
-        && let Ok(val) = serde_json::from_str::<Value>(&raw)
-        && let Some(host) = val["lastLoggedInUser"]["host"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        && let Some(login) = val["lastLoggedInUser"]["login"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        && let Some(target) = copilot_credential_target(&raw)
+        && let Some(tok) = ctx.windows_credential(&target)
     {
-        let target = format!("copilot-cli/{host}:{login}");
-        if let Some(tok) = ctx.windows_credential(&target) {
-            return Some(tok);
-        }
+        return Some(tok);
     }
     ctx.wsl()?.outputs("gh auth token 2>/dev/null").next()
 }
