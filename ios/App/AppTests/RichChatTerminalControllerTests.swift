@@ -200,6 +200,50 @@ final class RichChatTerminalControllerTests: XCTestCase {
     XCTAssertEqual(resumes[1], RichChatTerminalWatchResume(generation: "generation-1", cursor: 3))
   }
 
+  func testOutputMissingBeforeTheBaselineRefreshesWithoutWaitingForMoreOutput() async {
+    let gateway = TerminalControllerGateway()
+    let refresh = RichChatRefreshRecorder()
+    let controller = RichChatTerminalController(
+      gateway: gateway,
+      watchIDGenerator: TerminalSequenceWatchIDGenerator(["watch-1", "watch-2"]),
+      refreshRequester: refresh
+    )
+    let access = Self.access()
+    let target = RichChatThreadTarget(lease: access.lease, threadID: "thread-1")
+    controller.activate(access: access, threadID: target.threadID)
+    await controller.watch(terminalID: target.threadID)
+
+    func deliver(
+      _ kind: TerminalCursorFrameKind, _ from: Int64, _ to: Int64, _ data: String
+    ) async {
+      await controller.receive(
+        .cursor(
+          TerminalCursorFrame(
+            kind: kind, terminalID: target.threadID, watchID: "watch-1",
+            generation: "generation-1", fromCursor: from, toCursor: to, data: data
+          )),
+        target: target
+      )
+    }
+    // [5, 6) never arrives, and the baseline is the last frame delivered.
+    await deliver(.output, 3, 5, "de")
+    await deliver(.output, 6, 7, "g")
+    let whileBuffering = await refresh.requests.count
+    XCTAssertEqual(whileBuffering, 0)
+    await deliver(.baseline, 0, 3, "abc")
+
+    let reasons = await refresh.requests.map(\.1)
+    XCTAssertEqual(reasons, [.terminalCursorInvalidated])
+    await controller.resyncTask.wait()
+    let watches = await gateway.watchIDs()
+    XCTAssertEqual(watches, ["watch-1", "watch-2"])
+    let resumes = await gateway.recordedResumes()
+    XCTAssertEqual(
+      resumes.last, RichChatTerminalWatchResume(generation: "generation-1", cursor: 5))
+    XCTAssertEqual(controller.state.cursor?.transcript, "abcde")
+    XCTAssertFalse(controller.state.requiresAuthoritativeRefresh)
+  }
+
   func testResumeSuffixAppendsOntoTheRetainedTranscriptAfterRewatch() async {
     let gateway = TerminalControllerGateway()
     let controller = RichChatTerminalController(
