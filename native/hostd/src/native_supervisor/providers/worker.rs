@@ -120,6 +120,19 @@ pub(super) fn spawn_pipe_for_config(
     config: &ProviderSessionConfig,
     extra_env: BTreeMap<String, String>,
 ) -> Result<ExecdPipeIo, String> {
+    let params = pipe_params_for_config(scope_prefix, command, args, config, extra_env)?;
+    ExecdPipeIo::open(execd, params)
+}
+
+/// The launch [`spawn_pipe_for_config`] opens, for a lane that asks for more
+/// than the protocol pipes.
+pub(super) fn pipe_params_for_config(
+    scope_prefix: &str,
+    command: &str,
+    args: Vec<String>,
+    config: &ProviderSessionConfig,
+    extra_env: BTreeMap<String, String>,
+) -> Result<ExecdStartParams, String> {
     // A distribution gets only what the launch adds, not the host environment.
     let mut env = match &config.wsl {
         Some(_) => BTreeMap::new(),
@@ -155,5 +168,5 @@ pub(super) fn spawn_pipe_for_config(
     params.mode = StartMode::Pipe;
     params.args = args;
     params.env = env;
-    ExecdPipeIo::open(execd, params)
+    Ok(params)
 }

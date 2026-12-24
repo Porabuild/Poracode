@@ -37,6 +37,7 @@ import {
   boundedCommandOutputTail,
   MAX_COMMAND_OUTPUT_CHARS,
 } from "./CommandOutputViewport";
+import { LocalImageRevisionContext } from "./localImageRevisionContext";
 import { readRetainedStreamTail } from "@/renderer/state/slices/runtimeStreamRetention";
 import { iconForCommandIntent } from "./CommandExecution";
 import { formatDiffSummaryLabel, formatKindVerb } from "./FileChange";
@@ -522,8 +523,11 @@ function SameFileEditGroupBody({
  * today) get their dedicated renderer everywhere.
  */
 function GroupRowInline({ item }: { item: RuntimeChatItem }) {
-  if (item.type === "reasoning") return <ReasoningInline item={item} />;
-  return <ToolCallInline item={item} />;
+  return (
+    <LocalImageRevisionContext.Provider value={item.id}>
+      {item.type === "reasoning" ? <ReasoningInline item={item} /> : <ToolCallInline item={item} />}
+    </LocalImageRevisionContext.Provider>
+  );
 }
 
 function ToolCallInline({ item: source }: { item: RuntimeChatItem }) {

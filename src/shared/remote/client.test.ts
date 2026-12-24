@@ -1,3 +1,5 @@
+import { localImageCoordinate, withLocalImageRevision } from "@/shared/localImageRevision";
+import { toLocalFileUrl } from "@/shared/promptContent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ZodError } from "zod";
 import {
@@ -2373,6 +2375,30 @@ describe("RemoteDesktopClient image ticket flow", () => {
     expect(searchParamsOf(second).get("access_token")).toBeNull();
     expect(second).not.toContain("access_token");
     expect(mints).toHaveLength(1);
+  });
+
+  it("mints a separate single-use ticket for each revision of a path", async () => {
+    const mintedPaths: unknown[] = [];
+    const fetch = vi.fn<RemoteFetch>((_url, init) => {
+      mintedPaths.push(JSON.parse(String(init?.body)).path);
+      return Promise.resolve(
+        jsonResponse(200, {
+          ticket: `lc_img_${mintedPaths.length}`,
+          expiresAt: "2099-01-01T00:00:30.000Z",
+        }),
+      );
+    });
+    const client = new RemoteDesktopClient(endpoint, "lc_access_test", fetch);
+    const revisions = ["a", "b"].map((revision) =>
+      localImageCoordinate(withLocalImageRevision(toLocalFileUrl("/tmp/shot.png"), revision)),
+    );
+    for (const revision of revisions) expect(client.localImageUrl(revision)).toBe("");
+    await flushMint();
+
+    const queries = revisions.map((revision) => searchParamsOf(client.localImageUrl(revision)));
+    expect(mintedPaths).toEqual(["/tmp/shot.png", "/tmp/shot.png"]);
+    expect(queries.map((query) => query.get("path"))).toEqual(mintedPaths);
+    expect(new Set(queries.map((query) => query.get("ticket"))).size).toBe(2);
   });
 
   it("fetches blob bytes in one authorized GET without minting a ticket", async () => {

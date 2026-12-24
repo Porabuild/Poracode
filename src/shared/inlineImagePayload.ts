@@ -101,7 +101,9 @@ export function normalizeAttachmentImagePath(rawPath: string): string | null {
   let value = rawPath.trim();
   if (value.length === 0) return null;
   if (/^poracode-local:\/\/local(?=\/)/i.test(value)) {
-    value = decodeUriComponentSafe(value.slice("poracode-local://local".length));
+    // The query is display only (see `localImageRevision`); a literal "?" is encoded.
+    value = value.slice("poracode-local://local".length).replace(/\?.*$/s, "");
+    value = decodeUriComponentSafe(value);
     value = value.replace(/^\/([A-Za-z]:[\\/])/, "$1");
   } else if (/^file:\/\//i.test(value)) {
     value = value.replace(/^file:\/\//i, "");

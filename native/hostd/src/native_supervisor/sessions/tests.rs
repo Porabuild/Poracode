@@ -399,6 +399,46 @@ fn an_sdk_profile_environment_wins_over_the_saved_key() {
 }
 
 #[test]
+fn a_wsl_sdk_session_gets_the_saved_key_in_its_settings() {
+    let h = Harness::new(vec![]);
+    let plan = poracode_supervisor::ProviderRuntimeDispatcher::from_manifests(Vec::new())
+        .expect("dispatcher")
+        .resolve("cursor")
+        .expect("plan");
+    let plan = RuntimeLaunchPlan {
+        lane: RuntimeLane::NodeSidecar,
+        ..plan
+    };
+    let settings = json!({"agentSettings":{"cursor":{"sdkApiKey":"saved-key"}}});
+    let location = json!({"kind":"wsl","distro":"Ubuntu","linuxPath":"/home/u/project"});
+    let env = h
+        .service
+        .sdk_sign_in(
+            &plan,
+            None,
+            &settings,
+            &location,
+            &json!({}),
+            "/home/u/project",
+        )
+        .expect("sign-in")
+        .expect("the saved key");
+    assert_eq!(
+        env,
+        BTreeMap::from([("CURSOR_API_KEY".to_owned(), "saved-key".to_owned())])
+    );
+
+    let account = crate::native_supervisor::providers::sidecar_account("cursor").expect("account");
+    assert_eq!(
+        account.key_as_settings(&env, Some(&json!({"mark":"kept"}))),
+        Some(json!({"mark":"kept","sdkApiKey":"saved-key"}))
+    );
+    let mut profile = env.clone();
+    profile.insert("OTHER".to_owned(), "1".to_owned());
+    assert_eq!(account.key_as_settings(&profile, None), None);
+}
+
+#[test]
 fn a_session_on_an_sdk_runtime_opens_in_the_sidecar_with_its_own_key() {
     let h = Harness::new(vec![]);
     let root = h._dir.path();

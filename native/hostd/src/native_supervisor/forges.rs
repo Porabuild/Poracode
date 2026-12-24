@@ -83,6 +83,7 @@ const POLL_BACKOFF_BASE_SECS: u64 = 30;
 const POLL_BACKOFF_MAX_SECS: u64 = 300;
 
 const ALL_HANDLED_METHODS: &[&str] = &[
+    "containDistroProjectFiles",
     "ghCheckAvailable",
     "ghListAccounts",
     "ghListRepos",
@@ -312,6 +313,7 @@ impl ForgeService {
 
     pub fn dispatch(&self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
+            "containDistroProjectFiles" => self.contain_distro_project_files(params),
             "ghCheckAvailable" => self.gh_check_available(params),
             "ghListAccounts" => self.gh_list_accounts(params),
             "ghListRepos" => self.gh_list_repos(params),

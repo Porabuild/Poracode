@@ -357,6 +357,16 @@ pub struct ExecdPipeWriter {
 }
 
 impl ExecdPipeWriter {
+    /// See [`ExecdExecutionHandle::clear_stderr_tail`].
+    pub fn clear_stderr_tail(&self) {
+        self.handle.clear_stderr_tail();
+    }
+
+    /// See [`ExecdExecutionHandle::take_stderr_tail`].
+    pub fn take_stderr_tail(&self) -> Option<String> {
+        self.handle.take_stderr_tail()
+    }
+
     /// Write raw bytes to the child's stdin.
     pub fn write_input(&self, data: &[u8]) -> Result<(), String> {
         let _input = lock_unpoisoned(&self.core.input_lock);

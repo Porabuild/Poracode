@@ -17,7 +17,7 @@ impl ThreadSessionService {
             .ok_or_else(|| "prompt must be a string".to_owned())?;
         let segments = payload.get("segments").filter(|v| v.is_array()).cloned();
         validate_sendable_input(prompt, segments.as_ref())?;
-        let config = payload
+        let mut config = payload
             .get("config")
             .filter(|v| v.is_object())
             .cloned()
@@ -49,6 +49,7 @@ impl ThreadSessionService {
                 });
             };
             session.require_mention_tools(payload.get("segments"))?;
+            config = crew_mcp::with_crew_tools(config, session.leads_crews);
             session.update_config(&config);
             if session.mcp_title.is_none()
                 && let Some(title) = first_line_trimmed(prompt)

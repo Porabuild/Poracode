@@ -16,7 +16,7 @@ import type { RemoteImageReadiness } from "@/renderer/state/remoteServers/enviro
 import { createMarkdownLocalImageAuthority } from "../../markdownLocalImageAuthority";
 import ItemMarkdownInner from "./ItemMarkdownInner";
 import { MarkdownImage } from "./MarkdownImage";
-import { MessageItemIdContext } from "./messageItemIdContext";
+import { LocalImageRevisionContext } from "./localImageRevisionContext";
 
 const observation = vi.hoisted(() => ({ transforms: vi.fn<() => void>() }));
 
@@ -136,16 +136,16 @@ describe("live Markdown image consumer", () => {
     });
     try {
       const view = render(
-        <MessageItemIdContext value="answer">
+        <LocalImageRevisionContext value="answer">
           {fixture("![Shot](/gone/shot.png)", {
             projectLocation: root,
             threadId,
             remoteLocalImageUrl: (url) => url,
           })}
-        </MessageItemIdContext>,
+        </LocalImageRevisionContext>,
       );
       const image = view.getByAltText("Shot");
-      expect(image).toHaveAttribute("src", "poracode-local://local/gone/shot.png");
+      expect(image).toHaveAttribute("src", "poracode-local://local/gone/shot.png?rev=answer");
       fireEvent.error(image);
       expect(view.getAllByRole("img")).toHaveLength(1);
       expect(view.getByAltText("Shot")).toHaveAttribute("src", png);

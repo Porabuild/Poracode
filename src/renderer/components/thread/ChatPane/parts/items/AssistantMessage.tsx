@@ -33,7 +33,6 @@ import { useChatPaneActions } from "../../chatPaneActionsContext";
 import { ChatReaderFollowContext } from "../../chatReaderFollow";
 import { CopyTextButton } from "./CopyTextButton";
 import { ImageMosaic } from "./ImageMosaic";
-import { MessageItemIdContext } from "./messageItemIdContext";
 import { imageViewSourceFromImageBlock } from "./imageViewSource";
 import { HtmlVisual } from "./HtmlVisual";
 import { HtmlVisualFile } from "./HtmlVisualFile";
@@ -173,45 +172,43 @@ export const AssistantMessage = memo(function AssistantMessage({
     ) : null;
   return (
     <Surface variant="transparent" className={chatMessageSurfaceClass}>
-      <MessageItemIdContext value={item.id}>
-        <MarkdownCodeFenceWrapScope key={item.id} className="min-w-0 leading-snug">
-          {textBody}
-          {videos.map((block, index) =>
-            block.kind === "file" ? (
-              <MarkdownVideo
-                key={`${block.path}:${index}`}
-                src={block.path}
-                {...(block.name ? { name: block.name } : {})}
-                {...(block.mimeType ? { mimeType: block.mimeType } : {})}
-              />
-            ) : null,
-          )}
-          {fileCards.map((block, index) =>
-            block.kind === "file" ? (
-              <MarkdownFile
-                key={`${block.path}:${index}`}
-                src={block.path}
-                {...(block.name ? { name: block.name } : {})}
-                {...(block.mimeType ? { mimeType: block.mimeType } : {})}
-              />
-            ) : null,
-          )}
-          {imageSources.length > 0 ? (
-            <div className="mt-1">
-              <ImageMosaic sources={imageSources} />
-            </div>
-          ) : null}
-          {isStreaming &&
-          rawText.length === 0 &&
-          imageSources.length === 0 &&
-          videos.length === 0 &&
-          fileCards.length === 0 ? (
-            <div className="text-foreground-muted">
-              <PixelLoader size="xxs" />
-            </div>
-          ) : null}
-        </MarkdownCodeFenceWrapScope>
-      </MessageItemIdContext>
+      <MarkdownCodeFenceWrapScope key={item.id} className="min-w-0 leading-snug">
+        {textBody}
+        {videos.map((block, index) =>
+          block.kind === "file" ? (
+            <MarkdownVideo
+              key={`${block.path}:${index}`}
+              src={block.path}
+              {...(block.name ? { name: block.name } : {})}
+              {...(block.mimeType ? { mimeType: block.mimeType } : {})}
+            />
+          ) : null,
+        )}
+        {fileCards.map((block, index) =>
+          block.kind === "file" ? (
+            <MarkdownFile
+              key={`${block.path}:${index}`}
+              src={block.path}
+              {...(block.name ? { name: block.name } : {})}
+              {...(block.mimeType ? { mimeType: block.mimeType } : {})}
+            />
+          ) : null,
+        )}
+        {imageSources.length > 0 ? (
+          <div className="mt-1">
+            <ImageMosaic sources={imageSources} />
+          </div>
+        ) : null}
+        {isStreaming &&
+        rawText.length === 0 &&
+        imageSources.length === 0 &&
+        videos.length === 0 &&
+        fileCards.length === 0 ? (
+          <div className="text-foreground-muted">
+            <PixelLoader size="xxs" />
+          </div>
+        ) : null}
+      </MarkdownCodeFenceWrapScope>
       {reserveCopyButtonSpace || completedTurnStartedAt !== undefined ? (
         <div
           className={`poracode-message-action-strip mt-1 flex min-h-6 items-center gap-0.5 opacity-100 transition-opacity ${keepActionsVisible ? "" : "[@media(hover:hover)]:opacity-0"} [@media(hover:hover)]:group-hover/checkpoint:opacity-100 focus-within:opacity-100`}

@@ -1,5 +1,6 @@
 //! Reading one project: fetch, then each checkout's status and pull request.
 
+use crate::db::WorktreeObservation;
 use crate::durable::schedule_launch::thread_location;
 use crate::events::git_key;
 
@@ -157,6 +158,7 @@ impl Project<'_> {
     /// A client that watches only worktrees still needs the current list, and
     /// the saved threads need to follow a worktree that moved.
     fn refresh_worktrees(&self) {
+        let observation = self.svc.db.begin_worktree_observation(self.id);
         let result = self.call(
             "gitListWorktrees",
             json!({ "projectLocation": self.location }),
@@ -171,7 +173,7 @@ impl Project<'_> {
         if !worktrees.is_array() {
             return;
         }
-        self.repair_worktree_links(&worktrees);
+        self.repair_worktree_links(&observation, &worktrees);
         self.svc.events.update_git(|model| {
             let key = self.project_key();
             let mut entry = model.entry("projects", &key).cloned().unwrap_or(json!({}));
@@ -183,10 +185,12 @@ impl Project<'_> {
     }
 
     /// Threads follow a worktree that was moved or renamed outside the app.
-    fn repair_worktree_links(&self, worktrees: &Value) {
-        let input = json!({ "projectId": self.id, "location": self.location,
-            "worktrees": worktrees });
-        match self.svc.db.execute_op("reconcile_worktree_links", &input) {
+    fn repair_worktree_links(&self, observation: &WorktreeObservation, worktrees: &Value) {
+        match self
+            .svc
+            .db
+            .reconcile_worktree_links(observation, &self.location, worktrees)
+        {
             Ok(Value::Array(ids)) if !ids.is_empty() => {
                 self.svc
                     .events
@@ -202,13 +206,14 @@ impl Project<'_> {
 
     fn refresh_root(&self) -> Result<(), String> {
         let read = self.svc.events.begin_git_read();
+        let observation = self.svc.db.begin_worktree_observation(self.id);
         let result = self.call(
             "gitProjectSnapshot",
             json!({ "projectLocation": self.location, "includeGhCheck": true }),
         )?;
         let status = &result["status"];
         if result["worktrees"].is_array() {
-            self.repair_worktree_links(&result["worktrees"]);
+            self.repair_worktree_links(&observation, &result["worktrees"]);
         }
         self.svc.events.update_git(|model| {
             let at = format_iso_ms(now_ms());

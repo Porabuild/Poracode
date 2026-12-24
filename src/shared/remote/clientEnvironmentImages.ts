@@ -1,3 +1,4 @@
+import { localImageCoordinateQuery } from "@/shared/localImageRevision";
 import { remoteImageRefPath, type RemoteImageRefValue } from "./imageRef";
 import {
   ClientEnvironmentImageBlobPool,
@@ -151,7 +152,7 @@ export function environmentImageRefKey(
   return `ref:${ref.threadId}/${ref.itemId}/${JSON.stringify(ref.path)}${variant ? `#${variant}` : ""}`;
 }
 
-/** Stable key for one absolute host path; matches the resolution cache. */
+/** Stable key for one absolute host path or revisioned coordinate (`localImageRevision`). */
 export function environmentLocalImageKey(
   absolutePath: string,
   variant?: EnvironmentImageVariant,
@@ -763,7 +764,7 @@ function snapshotFor(key: string, url: string, pending: boolean): RemoteEnvironm
 }
 
 function localImageRequestPath(absolutePath: string, variant?: EnvironmentImageVariant): string {
-  const search = new URLSearchParams({ path: absolutePath });
+  const search = localImageCoordinateQuery(absolutePath);
   if (variant) search.set("variant", variant);
   return `/api/files/image?${search.toString()}`;
 }

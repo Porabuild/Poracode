@@ -8,7 +8,7 @@
 //! (`mdns::MdnsAdvertiser`), and `remote-access-pairing-changed` broadcasts.
 
 use std::io;
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -1466,25 +1466,7 @@ pub fn advertised_lan_ip(bind_host: &str) -> Option<String> {
         }
         return Some(bind_host.to_owned());
     }
-    detect_primary_lan_ipv4()
-}
-
-fn detect_primary_lan_ipv4() -> Option<String> {
-    for target in ["192.0.2.1:80", "10.255.255.254:1"] {
-        let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
-            continue;
-        };
-        if sock.connect(target).is_ok()
-            && let Ok(local) = sock.local_addr()
-            && let IpAddr::V4(v4) = local.ip()
-            && !v4.is_loopback()
-            && !v4.is_unspecified()
-            && !v4.is_link_local()
-        {
-            return Some(v4.to_string());
-        }
-    }
-    None
+    crate::lan_address::detect_lan_ipv4().map(|ip| ip.to_string())
 }
 
 fn desktop_identity(base_dir: &Path) -> (String, String) {

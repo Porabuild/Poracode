@@ -57,6 +57,7 @@ impl ThreadSessionService {
                     config[key] = previous.clone();
                 }
             }
+            config = crew_mcp::with_crew_tools(config.take(), session.leads_crews);
             session.voice_connection = Some(VoiceConnection {
                 client_id: connection_id.to_owned(),
                 provider_id: provider_id.clone(),

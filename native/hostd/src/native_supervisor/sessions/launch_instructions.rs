@@ -179,6 +179,25 @@ impl LiveThreadSession {
     }
 }
 
+/// Whether a turn with `config` reaches the Crossagents tools.
+pub(super) fn crossagents_attached(
+    session: &LiveThreadSession,
+    lane: RuntimeLane,
+    config: &Value,
+) -> bool {
+    // These lanes attach MCP servers again for each turn.
+    let per_turn = matches!(
+        lane,
+        RuntimeLane::OpenCodeHttpSse | RuntimeLane::ClaudeStreamJson | RuntimeLane::NodeSidecar
+    );
+    config["crossagentMcp"] == true
+        && !session
+            .disabled_built_in_mcp_servers
+            .iter()
+            .any(|id| id == "crossagents")
+        && (per_turn || session.crossagent_access.is_some())
+}
+
 impl ThreadSessionInner {
     /// The crew text this turn owes the lead.
     pub(super) fn owed_crew_brief(
@@ -187,21 +206,27 @@ impl ThreadSessionInner {
         handle: &Arc<dyn ProviderSessionHandle>,
         config: &Value,
     ) -> Option<CrewBrief> {
-        // These lanes attach MCP servers again for each turn.
-        let per_turn = matches!(
-            handle.lane(),
-            RuntimeLane::OpenCodeHttpSse | RuntimeLane::ClaudeStreamJson | RuntimeLane::NodeSidecar
-        );
+        let lane = handle.lane();
         let state = lock_unpoisoned(&self.state);
         let session = state.sessions.get(thread_id)?;
-        let attached = config["crossagentMcp"] == true
-            && !session
-                .disabled_built_in_mcp_servers
-                .iter()
-                .any(|id| id == "crossagents")
-            && (per_turn || session.crossagent_access.is_some());
+        let attached = crossagents_attached(session, lane, config);
         self.crew_briefs
             .owed(thread_id, &session.agent_kind, config, attached)
+    }
+
+    /// The reminder this prompt owes a lead that edited files itself.
+    fn owed_edit_reminder(
+        &self,
+        thread_id: &str,
+        handle: &Arc<dyn ProviderSessionHandle>,
+        config: &Value,
+    ) -> Option<super::crew_edits::Reminder> {
+        let lane = handle.lane();
+        let attached = lock_unpoisoned(&self.state)
+            .sessions
+            .get(thread_id)
+            .is_some_and(|session| crossagents_attached(session, lane, config));
+        self.crew_edits.owed(thread_id, config, attached)
     }
 
     /// Submit a turn, carrying the session's owed instructions. They stay
@@ -242,35 +267,42 @@ impl ThreadSessionInner {
         let crew = (!command)
             .then(|| self.owed_crew_brief(thread_id, handle, config))
             .flatten();
+        let reminder = (!command)
+            .then(|| self.owed_edit_reminder(thread_id, handle, config))
+            .flatten();
         let blocks: Vec<&str> = owed
             .as_ref()
             .map(|owed| owed.text.as_str())
             .into_iter()
             .chain(app_context.as_deref())
             .chain(crew.as_ref().map(|crew| crew.text.as_str()))
+            .chain(reminder.as_ref().and_then(|owed| owed.text.as_deref()))
             .collect();
         if blocks.is_empty() {
-            return self
-                .submit_structured_turn(handle, thread_id, turn_id, prompt, config, segments);
+            self.submit_structured_turn(handle, thread_id, turn_id, prompt, config, segments)?;
+        } else {
+            let prefix = format!("{}\n\n", blocks.join("\n\n"));
+            // Some providers rebuild the text from the segments.
+            let segments = segments.cloned().map(|mut segments| {
+                if let Some(list) = segments.as_array_mut() {
+                    list.insert(0, json!({ "kind": "text", "content": prefix }));
+                }
+                segments
+            });
+            self.submit_structured_turn(
+                handle,
+                thread_id,
+                turn_id,
+                &format!("{prefix}{prompt}"),
+                config,
+                segments.as_ref(),
+            )?;
         }
-        let prefix = format!("{}\n\n", blocks.join("\n\n"));
-        // Some providers rebuild the text from the segments.
-        let segments = segments.cloned().map(|mut segments| {
-            if let Some(list) = segments.as_array_mut() {
-                list.insert(0, json!({ "kind": "text", "content": prefix }));
-            }
-            segments
-        });
-        self.submit_structured_turn(
-            handle,
-            thread_id,
-            turn_id,
-            &format!("{prefix}{prompt}"),
-            config,
-            segments.as_ref(),
-        )?;
         if let Some(crew) = crew {
             self.crew_briefs.delivered(thread_id, crew);
+        }
+        if let Some(reminder) = reminder {
+            self.crew_edits.delivered(thread_id, &reminder);
         }
         Ok(())
     }

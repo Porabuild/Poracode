@@ -168,6 +168,7 @@ impl ExecdClient {
             retired: AtomicBool::new(true),
             close_requested: AtomicBool::new(false),
             retired_cv: (Mutex::new(Some(true)), Condvar::new()),
+            stderr: None,
         });
         let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>, String>>(1);
         let closed = tx.clone();

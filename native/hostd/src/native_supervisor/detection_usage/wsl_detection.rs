@@ -94,7 +94,7 @@ pub(super) fn wsl_agents(
     agents
 }
 
-pub(super) fn quote_posix_sh(s: &str) -> String {
+pub(in crate::native_supervisor) fn quote_posix_sh(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
     for ch in s.chars() {

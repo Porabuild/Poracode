@@ -1,6 +1,7 @@
-import { use, useMemo, useState, type ComponentProps } from "react";
+import { useContext, useMemo, useState, type ComponentProps } from "react";
 import type { ExtraProps } from "streamdown";
 import { resolveLocalImageDisplayUrl } from "@/shared/localImageDisplay";
+import { withLocalImageRevision } from "@/shared/localImageRevision";
 import {
   fetchRemoteImagePathUrl,
   useRemoteImagePathSnapshot,
@@ -11,10 +12,10 @@ import { useAppStore } from "@/renderer/state/appStore";
 import { useChatPaneActions } from "../../chatPaneActionsContext";
 import { selectEmbeddedImageReadItem } from "../../chatPaneSelectors";
 import { ImageCard } from "./ImageCard";
+import { LocalImageRevisionContext } from "./localImageRevisionContext";
 import { galleryImageResource } from "./threadGalleryImageReadiness";
 import { invalidateCachedThreadGallery } from "./threadGalleryImages";
 import { markEmbeddedFileUnloadable } from "./embeddedImageReads";
-import { MessageItemIdContext } from "./messageItemIdContext";
 import { RemoteImageCard } from "./RemoteImageCard";
 import { imageViewSourceFromMarkdownImage, resolveImageViewSource } from "./imageViewSource";
 import { useImageViewportPriority } from "@/renderer/components/common/useImageViewportPriority";
@@ -29,7 +30,8 @@ type MarkdownImageProps = (ComponentProps<"img"> | Record<string, unknown>) & Ex
  */
 export function MarkdownImage({ alt, className, src, width, height }: MarkdownImageProps) {
   const actions = useChatPaneActions();
-  const canonicalSrc = typeof src === "string" ? src : "";
+  const revision = useContext(LocalImageRevisionContext);
+  const canonicalSrc = withLocalImageRevision(typeof src === "string" ? src : "", revision);
   const isLocal = canonicalSrc.startsWith("poracode-local://");
   const authority = isLocal ? actions?.markdownLocalImageReadiness : undefined;
   const path = authority?.pathForUrl(canonicalSrc);
@@ -97,7 +99,7 @@ export function MarkdownImage({ alt, className, src, width, height }: MarkdownIm
 /** The agent's stored read of this message's image, resolved only when `enabled`. */
 function useStoredRead(canonicalSrc: string, enabled: boolean) {
   const actions = useChatPaneActions();
-  const messageId = use(MessageItemIdContext);
+  const messageId = useContext(LocalImageRevisionContext);
   const threadId = actions?.threadId;
   const readiness = actions?.remoteImageReadiness;
   const refUrl = readiness?.resolveRef ?? actions?.remoteImageRefUrl;

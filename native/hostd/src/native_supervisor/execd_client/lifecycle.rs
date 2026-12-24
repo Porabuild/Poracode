@@ -353,6 +353,7 @@ mod tests {
             admission_order: Mutex::new(()),
             pipe_custody: AtomicBool::new(false),
             merges_stderr: AtomicBool::new(false),
+            tails_stderr: AtomicBool::new(false),
             queue_budget: Arc::new(tokio::sync::Semaphore::new(
                 super::super::MAX_EXECD_QUEUED_BYTES,
             )),

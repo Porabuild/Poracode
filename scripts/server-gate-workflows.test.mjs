@@ -1816,7 +1816,7 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
     "native-ci.yml",
     "_server-artifact.yml",
     "_build.yml",
-    "deploy-nightly-pwa.yml",
+    "release-nightly.yml",
     "release-pwa.yml",
     "windows-wsl-qualification.yml",
     "warm-ci-caches.yml",
@@ -1989,7 +1989,7 @@ void test("CI caches write only on master, destroyed/doomed merge groups cancel 
   for (const job of [
     nativeCi.jobs.android_api37_runtime,
     nativeCi.jobs.native_e2e_foundation,
-    (await readWorkflow("deploy-nightly-pwa.yml")).jobs.web,
+    (await readWorkflow("release-nightly.yml")).jobs.deploy_pwa,
     (await readWorkflow("release-pwa.yml")).jobs.web,
   ]) {
     const hostCache = rustCache(job);

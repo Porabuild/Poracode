@@ -187,6 +187,6 @@ describe("embedded reads in the transcript", () => {
 
   it("lists the picture once in the gallery", () => {
     const { images } = collectThreadGallery([read("r", "/w/a.png"), answer("a", "![A](/w/a.png)")]);
-    expect(images.map((image) => image.src)).toEqual(["poracode-local://local/w/a.png"]);
+    expect(images.map((image) => image.src)).toEqual(["poracode-local://local/w/a.png?rev=a"]);
   });
 });

@@ -3,7 +3,7 @@
 //! Collects real provider quota snapshots across built-in providers and
 //! `settings.agentInstances` profiles behind a declarative collector table,
 //! unseals `lc-safe:v1:` secrets from `provider-secrets.json`, reads native
-//! OS credential vaults, persists `usage-cache.json` (v21), computes
+//! OS credential vaults, persists `usage-cache.json` (v22), computes
 //! `ringLayouts`, and emits `provider-usage` / `provider-usage-all` events.
 
 mod claude_cost;
@@ -35,7 +35,7 @@ use collectors::{
 use ring_layouts::compute_ring_layouts;
 use secrets::UsageSecretStore;
 
-pub const USAGE_CACHE_VERSION: u32 = 21;
+pub const USAGE_CACHE_VERSION: u32 = 22;
 const DEFAULT_REFRESH_INTERVAL_MS: u64 = 5 * 60_000;
 const MIN_REFRESH_INTERVAL_MS: u64 = 2 * 60_000;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS: u64 = 5 * 60_000;
@@ -74,18 +74,11 @@ fn fresh_balance(captured: u64, now: u64) -> bool {
 }
 
 fn profile_scope(id: &str, settings: &Value) -> Option<String> {
-    if id == "gemini" {
-        return Some(sha256_hex(
-            &collectors::default_gemini_credential_generation()
-                .unwrap_or_else(|| "unavailable".into()),
-        ));
-    }
-    if id == "claude" {
-        return std::env::var("CLAUDE_CONFIG_DIR")
-            .ok()
-            .map(|dir| dir.trim().to_owned())
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| sha256_hex(&dir));
+    if let Some(spec) = BUILTIN_COLLECTORS.iter().find(|spec| spec.id == id) {
+        return spec
+            .account
+            .and_then(|account| account())
+            .map(|account| sha256_hex(&account));
     }
     id.split_once(':')?;
     let profiles = settings.get("agentInstances")?.as_object()?;
@@ -552,7 +545,7 @@ impl UsageInner {
         settings_doc: &Value,
         requested_ids: Option<&[String]>,
     ) -> Vec<CollectionTarget> {
-        let profile_targets = extract_profile_targets(settings_doc, &self.secrets);
+        let profile_targets = extract_profile_targets(settings_doc, &self.secrets, &self.base_dir);
         let mut by_id: BTreeMap<String, CollectionTarget> = BTreeMap::new();
         for spec in BUILTIN_COLLECTORS {
             by_id.insert(
@@ -609,7 +602,7 @@ impl UsageInner {
             return req.to_vec();
         }
         let mut ids: Vec<String> = BUILTIN_COLLECTORS.iter().map(|c| c.id.to_owned()).collect();
-        for prof in extract_profile_targets(settings_doc, &self.secrets) {
+        for prof in extract_profile_targets(settings_doc, &self.secrets, &self.base_dir) {
             if !(prof.spec.id == "claude" && !prof.isolated_home)
                 && !ids.contains(&prof.provider_id)
             {
@@ -1675,7 +1668,7 @@ mod tests {
                 }
             }
         });
-        let targets = extract_profile_targets(&settings, &store);
+        let targets = extract_profile_targets(&settings, &store, dir.path());
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].provider_id, "codex:work");
         assert!(targets[0].isolated_home);
@@ -1686,6 +1679,33 @@ mod tests {
                 .map(String::as_str),
             Some("secret-home")
         );
+    }
+
+    #[test]
+    fn a_grok_profile_is_read_from_its_own_managed_home() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = UsageSecretStore::new(dir.path().to_path_buf());
+        // "old" is saved under the provider's former name.
+        let settings = json!({
+            "agentInstances": {
+                "work": {"driver": "grok", "environment": {"XAI_API_KEY": {"value": "ambient"}}},
+                "old": {"driver": "cursor"}
+            }
+        });
+        let mut targets = extract_profile_targets(&settings, &store, dir.path());
+        targets.sort_by(|a, b| a.provider_id.cmp(&b.provider_id));
+        let ids: Vec<&str> = targets
+            .iter()
+            .map(|target| target.provider_id.as_str())
+            .collect();
+        assert_eq!(ids, ["grok:old", "grok:work"]);
+        for (target, id) in targets.iter().zip(["old", "work"]) {
+            let home = target.env_overrides["GROK_HOME"].replace('\\', "/");
+            assert!(home.contains("/.poracode/grok-profiles/"), "{home}");
+            assert!(home.ends_with(&format!("/{id}")), "{home}");
+            assert_eq!(target.env_overrides["XAI_API_KEY"], "");
+            assert!(target.isolated_home);
+        }
     }
 
     #[test]
@@ -1951,6 +1971,34 @@ mod tests {
             assert_eq!(targets.len(), 1);
             assert!(targets[0].isolated_home);
         }
+    }
+
+    #[test]
+    fn readings_from_before_version_22_are_dropped() {
+        // Version 21 could hold another account's figures for a Grok profile
+        // and the Muse CLI's own error text.
+        let (dir, svc) = test_usage_service();
+        let cache_path = dir.path().join("cache/usage-cache.json");
+        fs::create_dir_all(cache_path.parent().expect("folder")).expect("folder");
+        let old = json!({"version": 21, "snapshots": [{"providerId": "claude", "status": "ok",
+            "windows": [], "fetchedAt": epoch_ms_now()}]});
+        fs::write(&cache_path, old.to_string()).expect("cache");
+        let reloaded = UsageService::new(
+            dir.path().to_path_buf(),
+            svc.inner.db.clone(),
+            None,
+            svc.inner.events.clone(),
+        );
+        assert!(
+            reloaded
+                .inner
+                .snapshots
+                .lock()
+                .expect("snapshots")
+                .is_empty()
+        );
+        reloaded.clean_shutdown();
+        svc.clean_shutdown();
     }
 
     #[test]
