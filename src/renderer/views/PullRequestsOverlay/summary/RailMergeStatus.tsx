@@ -30,9 +30,7 @@ export function RailMergeStatus() {
           )}
           <span className="font-medium">{readiness.statusLabel}</span>
           {isInMergeQueue && mergeQueue?.position && mergeQueue.position > 0 ? (
-            <span className="font-mono text-[11px] text-warning tabular-nums">
-              #{mergeQueue.position}
-            </span>
+            <span className="text-warning tabular-nums">#{mergeQueue.position}</span>
           ) : null}
         </div>
       ) : (
