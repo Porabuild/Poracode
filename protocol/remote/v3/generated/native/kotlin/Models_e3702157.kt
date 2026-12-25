@@ -287,11 +287,12 @@ data class ProcedurecreateFileCheckpointRequest_412fb1bbf4(
 }
 
 @Serializable
-data class ProcedurecreateFileCheckpointResultU2DCheckpoint_938414fbfa(
+data class ProcedurecreateFileCheckpointResultU2DCheckpoint_e509a55f7a(
     @SerialName("capturedAt") val capturedAt: String,
     @SerialName("checkpointItemId") val checkpointItemId: String,
     @SerialName("commit") val commit: String,
     @SerialName("ref") val ref: String,
+    @SerialName("repositoryIds") val repositoryIds: RemoteField<List<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b>> = RemoteField.Missing,
     @SerialName("threadId") val threadId: String,
 ) {
     companion object {
@@ -300,18 +301,19 @@ data class ProcedurecreateFileCheckpointResultU2DCheckpoint_938414fbfa(
             RemoteFieldDescriptor("checkpointItemId", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("commit", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("ref", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("repositoryIds", "List<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b>", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("threadId", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }
 
 @Serializable
-data class ProcedurecreateFileCheckpointResult_012b6b31ad(
-    @SerialName("checkpoint") val checkpoint: ProcedurecreateFileCheckpointResultU2DCheckpoint_938414fbfa,
+data class ProcedurecreateFileCheckpointResult_040cb03c5c(
+    @SerialName("checkpoint") val checkpoint: ProcedurecreateFileCheckpointResultU2DCheckpoint_e509a55f7a,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("checkpoint", "ProcedurecreateFileCheckpointResultU2DCheckpoint_938414fbfa", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("checkpoint", "ProcedurecreateFileCheckpointResultU2DCheckpoint_e509a55f7a", true, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }

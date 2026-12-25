@@ -332,11 +332,12 @@ public struct ProcedurecreateFileCheckpointRequest_412fb1bbf4: Codable, Sendable
   }
 }
 
-public struct ProcedurecreateFileCheckpointResultU2DCheckpoint_938414fbfa: Codable, Sendable, RemoteModelMetadata {
+public struct ProcedurecreateFileCheckpointResultU2DCheckpoint_e509a55f7a: Codable, Sendable, RemoteModelMetadata {
   public var capturedAt: String
   public var checkpointItemId: String
   public var commit: String
   public var ref: String
+  public var repositoryIds: RemoteField<[ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b]> = .missing
   public var threadId: String
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
@@ -344,6 +345,7 @@ public struct ProcedurecreateFileCheckpointResultU2DCheckpoint_938414fbfa: Codab
     .init(wireName: "checkpointItemId", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "commit", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "ref", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "repositoryIds", typeName: "[ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b]", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "threadId", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]
   public static let semanticValidatorIds: [String] = []
@@ -352,15 +354,16 @@ public struct ProcedurecreateFileCheckpointResultU2DCheckpoint_938414fbfa: Codab
     case checkpointItemId = "checkpointItemId"
     case commit = "commit"
     case ref = "ref"
+    case repositoryIds = "repositoryIds"
     case threadId = "threadId"
   }
 }
 
-public struct ProcedurecreateFileCheckpointResult_012b6b31ad: Codable, Sendable, RemoteModelMetadata {
-  public var checkpoint: ProcedurecreateFileCheckpointResultU2DCheckpoint_938414fbfa
+public struct ProcedurecreateFileCheckpointResult_040cb03c5c: Codable, Sendable, RemoteModelMetadata {
+  public var checkpoint: ProcedurecreateFileCheckpointResultU2DCheckpoint_e509a55f7a
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
-    .init(wireName: "checkpoint", typeName: "ProcedurecreateFileCheckpointResultU2DCheckpoint_938414fbfa", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "checkpoint", typeName: "ProcedurecreateFileCheckpointResultU2DCheckpoint_e509a55f7a", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]
   public static let semanticValidatorIds: [String] = []
   private enum CodingKeys: String, CodingKey {

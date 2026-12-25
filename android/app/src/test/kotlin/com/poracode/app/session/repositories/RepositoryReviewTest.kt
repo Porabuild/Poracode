@@ -241,13 +241,14 @@ class RepositoryReviewTest {
         threadId = "t", checkpointItemId = id, ref = "r", commit = "c", capturedAt = "2026-01-01T00:00:0${id.last()}Z",
         baseCheckpointItemId = base, baseRef = "b",
         changedFiles = files.map { RichCheckpointChangedFile("README.md", null, "modified", it) },
-        baseRepositoryIds = repositories,
+        repositoryIds = repositories,
     )
 
     @Test
     fun rewindLeavesRepositoriesAddedLaterAlone() {
         val turns = listOf(
-            turn("c2", "c1", listOf("", "api"), "api"),
+            turn("c1", "c0", listOf("", "api")),
+            turn("c2", "c1", listOf("", "api", "web-app"), "api"),
             turn("c3", "c2", listOf("", "api", "web-app"), null, "api", "web-app"),
         )
         val list = Samples.superproject.copy(
@@ -263,21 +264,23 @@ class RepositoryReviewTest {
         val toFirst = rewind.since("c1", items, turns)
         assertEquals(listOf("", "api"), toFirst.restored.map { it.id })
         assertEquals(listOf("web-app"), toFirst.untouched)
-        val first = RichCheckpoint("t", "c1", "r", "c", "2026-01-01T00:00:01Z")
-        assertEquals(toFirst, rewind.after(first, turns))
+        assertEquals(toFirst, rewind.after(turns[0], turns))
 
         val toSecond = rewind.since("c2", items, turns)
         assertEquals(listOf("", "api", "web-app"), toSecond.restored.map { it.id })
         assertTrue(toSecond.untouched.isEmpty())
-        assertEquals(toSecond, rewind.after(turns[0], turns))
+        assertEquals(toSecond, rewind.after(turns[1], turns))
 
-        // An older host says nothing, and no turn began at the last checkpoint.
-        val older = rewind.since("c1", items, turns.map { it.copy(baseRepositoryIds = null) })
-        assertEquals(listOf("", "api", "web-app"), older.restored.map { it.id })
-        assertTrue(older.untouched.isEmpty())
+        // Without the field only the project folder was saved.
+        val older = rewind.since("c1", items, turns.map { it.copy(repositoryIds = null) })
+        assertEquals(listOf(""), older.restored.map { it.id })
+        assertEquals(listOf("api", "web-app"), older.untouched)
+        val unknown = rewind.since("c1", items, turns.drop(1))
+        assertEquals(listOf("", "api", "web-app"), unknown.restored.map { it.id })
+        assertTrue(unknown.untouched.isEmpty())
         assertEquals(RepositoryRewind(emptyList(), emptyList()), rewind.since("c3", items, turns))
 
-        val nothingChanged = rewind.since("c1", items, listOf(turn("c2", "c1", listOf("", "api"))))
+        val nothingChanged = rewind.since("c1", items, listOf(turn("c1", "c0", listOf("", "api"))))
         assertEquals(RepositoryRewind(emptyList(), listOf("web-app")), nothingChanged)
     }
 
@@ -290,10 +293,10 @@ class RepositoryReviewTest {
             ),
         )
         val turn = ""","baseCheckpointItemId":"c1","baseRef":"r1","changedFiles":[]"""
-        assertNull(decode(turn)!!.baseRepositoryIds)
-        assertEquals(listOf("", "api"), decode("""$turn,"baseRepositoryIds":["","api"]""")?.baseRepositoryIds)
-        assertNull(decode("""$turn,"baseRepositoryIds":[1]"""))
-        assertNull("The old turn fields still come together", decode(""","baseRef":"r1","baseRepositoryIds":[""]"""))
+        assertNull(decode(turn)!!.repositoryIds)
+        assertEquals(listOf("", "api"), decode("""$turn,"repositoryIds":["","api"]""")?.repositoryIds)
+        assertNull(decode("""$turn,"repositoryIds":[1]"""))
+        assertNull("The old turn fields still come together", decode(""","baseRef":"r1","repositoryIds":[""]"""))
     }
 
     /** The generated codec drops fields it does not know, so this fails if the field leaves the contract. */
@@ -301,10 +304,10 @@ class RepositoryReviewTest {
     fun savedRepositoriesSurviveTheGeneratedCodec() {
         val raw = """{"result":{"checkpoints":[],"turns":[{"threadId":"t","checkpointItemId":"c2","ref":"r",
             "commit":"abc","capturedAt":"2026-01-01T00:00:00Z","baseCheckpointItemId":"c1","baseRef":"r1",
-            "changedFiles":[],"baseRepositoryIds":["","api"]}]}}"""
+            "changedFiles":[],"repositoryIds":["","api"]}]}}"""
         val result = GeneratedRemoteV3RichChatContract.procedureResponse("listFileCheckpoints", raw)
         val turns = (result as kotlinx.serialization.json.JsonObject)["turns"] as kotlinx.serialization.json.JsonArray
-        assertEquals(listOf("", "api"), RichSnapshotMapping.decodeCheckpoint(turns.single())?.baseRepositoryIds)
+        assertEquals(listOf("", "api"), RichSnapshotMapping.decodeCheckpoint(turns.single())?.repositoryIds)
     }
 
     @Test

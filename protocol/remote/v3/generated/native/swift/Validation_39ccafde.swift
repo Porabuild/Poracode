@@ -81,10 +81,6 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_2c7dbc9982714589 = RemoteSchema(type: "object", required: Set(["baseCheckpointItemId", "baseRef", "capturedAt", "changedFiles", "checkpointItemId", "commit", "ref", "threadId"]), properties: ["baseCheckpointItemId": RemoteSchemas.schema_36fea325bf1aca70, "baseRef": RemoteSchemas.schema_36fea325bf1aca70, "baseRepositoryIds": RemoteSchemas.schema_0f732b9fceb2c6ac, "capturedAt": RemoteSchemas.schema_36fea325bf1aca70, "changedFiles": RemoteSchemas.schema_9fd3354d8e1456e1, "checkpointItemId": RemoteSchemas.schema_36fea325bf1aca70, "commit": RemoteSchemas.schema_36fea325bf1aca70, "ref": RemoteSchemas.schema_36fea325bf1aca70, "threadId": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
   static let schema_2c93150c89b253f9 = RemoteSchema(type: "array", items: RemoteSchemas.schema_247ec4acb49e6522, unknownPolicy: .strip)
 }
 
@@ -370,6 +366,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_34cd5347cde0dfdc = RemoteSchema(type: "object", required: Set(["operationKey", "projectId", "selections"]), properties: ["branch": RemoteSchemas.schema_00876431431924e0, "keepChangesInSource": RemoteSchemas.schema_feeb8bb50144d96d, "operationKey": RemoteSchemas.schema_76ba6b1ee1436f68, "projectId": RemoteSchemas.schema_36fea325bf1aca70, "selections": RemoteSchemas.schema_5f45dcab91cdaa88, "transferUncommitted": RemoteSchemas.schema_feeb8bb50144d96d], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_34e161f1da575ac0 = RemoteSchema(type: "array", items: RemoteSchemas.schema_e5b858ff78d791dd, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

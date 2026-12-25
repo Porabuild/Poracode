@@ -1,6 +1,7 @@
 import {
   ROOT_REPOSITORY_ID,
   type FileCheckpointChangedFile,
+  type FileCheckpointRecord,
   type FileCheckpointTurn,
   type ProjectRepository,
 } from "@/shared/contracts";
@@ -44,13 +45,11 @@ export function groupChangedFiles(
     }));
 }
 
-/** Repositories saved at this checkpoint. Undefined when the host does not say. */
+/** Repositories saved at this checkpoint. Undefined for an unknown checkpoint. */
 export function savedRepositoryIds(
-  turns: Readonly<Record<string, FileCheckpointTurn>>,
-  checkpointItemId: string,
+  checkpoint: FileCheckpointRecord | undefined,
 ): readonly string[] | undefined {
-  return Object.values(turns).find((turn) => turn.baseCheckpointItemId === checkpointItemId)
-    ?.baseRepositoryIds;
+  return checkpoint && (checkpoint.repositoryIds ?? [ROOT_REPOSITORY_ID]);
 }
 
 /** Files changed by the turns that a rewind to `checkpointItemId` undoes. */

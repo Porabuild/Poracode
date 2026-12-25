@@ -44,10 +44,10 @@ data class RichCheckpoint(
     val baseRef: String? = null,
     val changedFiles: List<RichCheckpointChangedFile>? = null,
     /**
-     * Repositories saved at [baseCheckpointItemId], the root as "". Absent from older hosts
-     * and for a project with one repository.
+     * Repositories saved at this checkpoint, the root as "". A rewind to it leaves the others
+     * alone. Absent when only the project folder was saved.
      */
-    val baseRepositoryIds: List<String>? = null,
+    val repositoryIds: List<String>? = null,
 ) {
     val isTurn: Boolean get() = baseCheckpointItemId != null
 }
@@ -138,9 +138,9 @@ object RichSnapshotMapping {
         val baseId = objectValue.optionalString("baseCheckpointItemId", allowEmpty = false)
         val baseRef = objectValue.optionalString("baseRef", allowEmpty = false)
         val files = objectValue.optionalArray("changedFiles")
-        val baseRepositories = objectValue.optionalArray("baseRepositoryIds")
+        val repositories = objectValue.optionalArray("repositoryIds")
         if (baseId is RichField.Invalid || baseRef is RichField.Invalid || files is RichField.Invalid ||
-            baseRepositories is RichField.Invalid
+            repositories is RichField.Invalid
         ) {
             return null
         }
@@ -161,7 +161,7 @@ object RichSnapshotMapping {
             baseId.valueOrNull(),
             baseRef.valueOrNull(),
             changed,
-            (baseRepositories as? RichField.Value)?.value?.map { it.stringOrNull() ?: return null },
+            (repositories as? RichField.Value)?.value?.map { it.stringOrNull() ?: return null },
         )
     }
 

@@ -302,8 +302,8 @@ val RemoteRootCodecs.procedureU2EListAcpRegistryU2EResult: RemoteRootCodec<Proce
 val RemoteRootCodecs.procedureU2EListFileCheckpointsU2ERequest: RemoteRootCodec<ProcedurelistFileCheckpointsRequest_0f602da97f>
     get() = RemoteRootCodec("procedure.listFileCheckpoints.request", serializer<ProcedurelistFileCheckpointsRequest_0f602da97f>(), schema_0f602da97fc0ccdf)
 
-val RemoteRootCodecs.procedureU2EListFileCheckpointsU2EResult: RemoteRootCodec<ProcedurelistFileCheckpointsResult_a0729c8f3a>
-    get() = RemoteRootCodec("procedure.listFileCheckpoints.result", serializer<ProcedurelistFileCheckpointsResult_a0729c8f3a>(), schema_a0729c8f3ac3061e)
+val RemoteRootCodecs.procedureU2EListFileCheckpointsU2EResult: RemoteRootCodec<ProcedurelistFileCheckpointsResult_9e3b235e08>
+    get() = RemoteRootCodec("procedure.listFileCheckpoints.result", serializer<ProcedurelistFileCheckpointsResult_9e3b235e08>(), schema_9e3b235e08ef1f7f)
 
 val RemoteRootCodecs.procedureU2EListImportableSessionsU2ERequest: RemoteRootCodec<ProcedurelistImportableSessionsRequest_b5ff559bbe>
     get() = RemoteRootCodec("procedure.listImportableSessions.request", serializer<ProcedurelistImportableSessionsRequest_b5ff559bbe>(), schema_b5ff559bbe30e3ad)

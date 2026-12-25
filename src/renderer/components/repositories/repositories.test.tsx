@@ -272,6 +272,30 @@ describe("the control of a new thread", () => {
       ),
     );
   });
+
+  it("shows a repository that was downloaded since the list was read", async () => {
+    const at = (state: "ready" | "not_downloaded") =>
+      testRepositories("folder", [testRepository("api"), testRepository("web-app", { state })]);
+    await show(at("not_downloaded"));
+    const view = render(<Draft isOpen={false} />);
+    await screen.findByText("api from main");
+    await act(async () => {});
+    bridge.listProjectRepositories.mockResolvedValue(at("ready"));
+    view.rerender(<Draft />);
+    const row = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "web-app" });
+    await waitFor(() => expect(row().disabled).toBe(false));
+  });
+
+  it("moves with the arrow keys from a checkbox", async () => {
+    await show(several());
+    render(<Draft />);
+    const api = await screen.findByRole("checkbox", { name: "api" });
+    act(() => api.focus());
+    fireEvent.keyDown(api, { key: "ArrowDown" });
+    const next = document.activeElement as HTMLElement;
+    expect(next).not.toBe(api);
+    expect(next.getAttribute("type")).toBe("checkbox");
+  });
 });
 
 describe("a running thread", () => {
@@ -296,7 +320,7 @@ describe("a running thread", () => {
     );
     fireEvent.click(screen.getByRole("checkbox", { name: "web-app" }));
     await screen.findByRole("button", { name: "Add web-app" });
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Search repos" }), { key: "Escape" });
+    fireEvent.keyDown(screen.getByRole("checkbox", { name: "web-app" }), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("checkbox")).toBeNull());
     expect(bridge.addWorktreeRepositories).not.toHaveBeenCalled();
     await open();

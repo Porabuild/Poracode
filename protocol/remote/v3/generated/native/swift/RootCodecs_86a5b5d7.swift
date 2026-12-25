@@ -93,7 +93,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EListFileCheckpointsU2EResult: RemoteRootCodec<ProcedurelistFileCheckpointsResult_a0729c8f3a> = .init(id: "procedure.listFileCheckpoints.result", schema: RemoteSchemas.schema_a0729c8f3ac3061e)
+  static let procedureU2EListFileCheckpointsU2EResult: RemoteRootCodec<ProcedurelistFileCheckpointsResult_9e3b235e08> = .init(id: "procedure.listFileCheckpoints.result", schema: RemoteSchemas.schema_9e3b235e08ef1f7f)
 }
 
 public extension RemoteRootCodecs {

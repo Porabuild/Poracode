@@ -88,6 +88,11 @@ export const fileCheckpointRecordSchema = z.object({
   ref: z.string().min(1),
   commit: z.string().min(1),
   capturedAt: z.string().min(1),
+  /**
+   * The repositories saved at this checkpoint, the root as "". A rewind to it
+   * leaves all others as they are. Absent when only the project folder was saved.
+   */
+  repositoryIds: z.array(z.string()).optional(),
 });
 export type FileCheckpointRecord = z.infer<typeof fileCheckpointRecordSchema>;
 
@@ -95,12 +100,6 @@ export const fileCheckpointTurnSchema = fileCheckpointRecordSchema.extend({
   baseCheckpointItemId: z.string().min(1),
   baseRef: z.string().min(1),
   changedFiles: z.array(fileCheckpointChangedFileSchema),
-  /**
-   * The repositories saved when the turn began, the root as "". A rewind to
-   * `baseCheckpointItemId` leaves all others as they are. Absent for a project
-   * with one repository and from hosts that do not know several.
-   */
-  baseRepositoryIds: z.array(z.string()).optional(),
 });
 export type FileCheckpointTurn = z.infer<typeof fileCheckpointTurnSchema>;
 

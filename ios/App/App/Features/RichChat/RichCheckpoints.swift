@@ -18,9 +18,9 @@ struct RichCheckpoint: Sendable, Equatable, Identifiable {
   let baseCheckpointItemID: String?
   let baseRef: String?
   let changedFiles: [RichCheckpointChangedFile]?
-  /// Repositories saved at `baseCheckpointItemID`, the root as "". A rewind to it
-  /// leaves the others alone. Absent from hosts that do not report it.
-  var baseRepositoryIDs: [String]?
+  /// Repositories saved at this checkpoint, the root as "". A rewind to it leaves
+  /// the others alone. Absent when only the project folder was saved.
+  var repositoryIDs: [String]?
 
   var isTurn: Bool { baseCheckpointItemID != nil }
 }
@@ -47,9 +47,9 @@ enum RichCheckpointDecoder {
       throw RichDomainDecodeError.invalidCheckpoint
     }
     let changedFiles = try files.value?.map(decodeChangedFile)
-    let repositories = RichDecoding.optionalArray(object, "baseRepositoryIds")
-    let baseRepositoryIDs = repositories.value?.compactMap(\.stringValue)
-    guard repositories != .invalid, baseRepositoryIDs?.count == repositories.value?.count else {
+    let repositories = RichDecoding.optionalArray(object, "repositoryIds")
+    let repositoryIDs = repositories.value?.compactMap(\.stringValue)
+    guard repositories != .invalid, repositoryIDs?.count == repositories.value?.count else {
       throw RichDomainDecodeError.invalidCheckpoint
     }
     return RichCheckpoint(
@@ -61,7 +61,7 @@ enum RichCheckpointDecoder {
       baseCheckpointItemID: baseID.value,
       baseRef: baseRef.value,
       changedFiles: changedFiles,
-      baseRepositoryIDs: baseRepositoryIDs
+      repositoryIDs: repositoryIDs
     )
   }
 

@@ -118,19 +118,19 @@ struct RewindRepositories: Equatable {
   var current: [ScopedRepository] = []
 
   func message(
-    from checkpointItemID: String, items: [RichRuntimeItem], turns: [RichCheckpoint]
+    from checkpointItemID: String, items: [RichRuntimeItem], checkpoints: [RichCheckpoint]
   ) -> String? {
     message(
       to: checkpointItemID,
-      files: RepositoryChangedFiles.since(checkpointItemID, items: items, turns: turns), turns: turns)
+      files: RepositoryChangedFiles.since(checkpointItemID, items: items, turns: checkpoints),
+      checkpoints: checkpoints)
   }
 
   func message(
-    to checkpointItemID: String?, files: [RichCheckpointChangedFile], turns: [RichCheckpoint]
+    to checkpointItemID: String?, files: [RichCheckpointChangedFile], checkpoints: [RichCheckpoint]
   ) -> String? {
-    // The turn that began at the target knows what was saved there.
     let saved = checkpointItemID.flatMap { target in
-      turns.first { $0.baseCheckpointItemID == target }?.baseRepositoryIDs
+      checkpoints.first { $0.checkpointItemID == target }.map { $0.repositoryIDs ?? [""] }
     }
     let isSaved = { (id: String) in saved?.contains(id) ?? true }
     let groups = RepositoryChangedFiles.group(

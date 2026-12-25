@@ -6,6 +6,87 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 @Serializable
+data class ProcedurelistPluginsResultU2DPluginsU2DItem_bf9d1b72f3(
+    @SerialName("diagnostics") val diagnostics: List<ProcedurelistPluginsResultU2DPluginsU2DItemU2DDiagnosticsU2DItem_5a704f7ccb>,
+    @SerialName("manifest") val manifest: ProcedurelistPluginsResultU2DPluginsU2DItemU2DManifest_1342a7c564,
+    @SerialName("mcpServers") val mcpServers: List<ProcedurelistPluginsResultU2DPluginsU2DItemU2DMcpServersU2DItem_5a51ebab1f>,
+    @SerialName("name") val name: String,
+    @SerialName("poracode") val poracode: ProcedurelistPluginsResultU2DPluginsU2DItemU2DPoracode_4cba704901,
+    @SerialName("root") val root: String,
+    @SerialName("skills") val skills: List<ProcedurelistPluginsResultU2DPluginsU2DItemU2DSkillsU2DItem_d89acaaa62>,
+    @SerialName("source") val source: ProcedurelistPluginsResultU2DPluginsU2DItemU2DSource_3a8039d5ad,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.REJECT, listOf(
+            RemoteFieldDescriptor("diagnostics", "List<ProcedurelistPluginsResultU2DPluginsU2DItemU2DDiagnosticsU2DItem_5a704f7ccb>", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("manifest", "ProcedurelistPluginsResultU2DPluginsU2DItemU2DManifest_1342a7c564", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("mcpServers", "List<ProcedurelistPluginsResultU2DPluginsU2DItemU2DMcpServersU2DItem_5a51ebab1f>", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("name", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("poracode", "ProcedurelistPluginsResultU2DPluginsU2DItemU2DPoracode_4cba704901", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("root", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("skills", "List<ProcedurelistPluginsResultU2DPluginsU2DItemU2DSkillsU2DItem_d89acaaa62>", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("source", "ProcedurelistPluginsResultU2DPluginsU2DItemU2DSource_3a8039d5ad", true, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
+data class ProcedurelistPluginsResult_c8fcec3264(
+    @SerialName("plugins") val plugins: List<ProcedurelistPluginsResultU2DPluginsU2DItem_bf9d1b72f3>,
+    @SerialName("userPluginsDir") val userPluginsDir: String,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.REJECT, listOf(
+            RemoteFieldDescriptor("plugins", "List<ProcedurelistPluginsResultU2DPluginsU2DItem_bf9d1b72f3>", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("userPluginsDir", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
+data class ProcedurelistProjectRepositoriesRequest_0771e438b7(
+    @SerialName("projectId") val projectId: String,
+    @SerialName("refresh") val refresh: RemoteField<Boolean> = RemoteField.Missing,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("projectId", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("refresh", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
+data class ProcedurelistProjectTreeRequest_26cfea8cde(
+    @SerialName("directoryPath") val directoryPath: RemoteField<String> = RemoteField.Missing,
+    @SerialName("projectLocation") val projectLocation: ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DLocation_080f9cc154,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("directoryPath", "String", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("projectLocation", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DLocation_080f9cc154", true, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
+data class ProcedurelistProjectTreeResultU2DEntriesU2DItem_c073582d4f(
+    @SerialName("hasChildren") val hasChildren: RemoteField<Boolean> = RemoteField.Missing,
+    @SerialName("name") val name: ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b,
+    @SerialName("path") val path: ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b,
+    @SerialName("type") val type: ProcedurebrowseHostDirectoryResultU2DEntriesU2DItemU2DType_8d3732b59a,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("hasChildren", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("name", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("path", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("type", "ProcedurebrowseHostDirectoryResultU2DEntriesU2DItemU2DType_8d3732b59a", true, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
 data class ProcedurelistProjectTreeResult_ccd3eb53d3(
     @SerialName("directoryPath") val directoryPath: ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b,
     @SerialName("entries") val entries: List<ProcedurelistProjectTreeResultU2DEntriesU2DItem_c073582d4f>,

@@ -168,12 +168,17 @@ fn changed(turn: &Value) -> Vec<(String, String)> {
     files
 }
 
-/// The repositories a rewind to the start of the turn puts back.
-fn saved(turn: &Value) -> Vec<&str> {
-    let ids = turn["baseRepositoryIds"].as_array().unwrap();
+/// The repositories a rewind to the checkpoint puts back.
+fn saved(checkpoint: &Value) -> Vec<&str> {
+    let ids = checkpoint["repositoryIds"].as_array().unwrap();
     let mut ids: Vec<_> = ids.iter().map(|id| id.as_str().unwrap()).collect();
     ids.sort_unstable();
     ids
+}
+
+fn checkpoint<'v>(listed: &'v Value, item: &str) -> &'v Value {
+    let mut all = listed["checkpoints"].as_array().unwrap().iter();
+    all.find(|entry| entry["checkpointItemId"] == item).unwrap()
 }
 
 fn pair(repository: &str, path: &str) -> (String, String) {
@@ -299,9 +304,11 @@ fn a_superproject_never_records_or_removes_what_is_inside() {
         pair("unborn", "draft"),
     ];
     assert_eq!(changed(&turn), expected);
-    assert_eq!(saved(&turn), ["", "api", "tools", "unborn"]);
+    assert_eq!(saved(&turn), ["", "api", "tools", "unborn", "web-app"]);
     let listed = host.call("listFileCheckpoints", json!({})).unwrap();
     assert_eq!(saved(&listed["turns"][0]), saved(&turn));
+    let one = checkpoint(&listed, "one");
+    assert_eq!(saved(one), ["", "api", "tools", "unborn"]);
 
     host.restore("one").unwrap();
     assert_eq!(read(host.at("file")), "edited before");
@@ -569,9 +576,11 @@ fn checkpoints_from_before_the_other_repositories_still_work() {
     assert_eq!(ids.len(), 4, "{ids:?}");
     assert_eq!(listed["turns"].as_array().unwrap().len(), 1);
     assert_eq!(saved(&listed["turns"][0]), [""]);
+    assert_eq!(saved(checkpoint(&listed, "one")), [""]);
+    assert_eq!(saved(checkpoint(&listed, "three")), ["", "api"]);
     let turn = host.finalize("four", "one")["checkpoint"].clone();
     assert_eq!(changed(&turn), [pair("", "file")]);
-    assert_eq!(saved(&turn), [""]);
+    assert_eq!(saved(&turn), ["", "api"]);
 
     host.restore("one").unwrap();
     assert_eq!(read(host.at("file")), "edited before");

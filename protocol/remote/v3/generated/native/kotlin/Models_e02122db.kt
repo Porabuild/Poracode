@@ -40,39 +40,39 @@ data class ProcedurefinalizeFileCheckpointResultU2DCheckpointU2DChangedFilesU2DI
 }
 
 @Serializable
-data class ProcedurefinalizeFileCheckpointResultU2DCheckpoint_2c7dbc9982(
+data class ProcedurefinalizeFileCheckpointResultU2DCheckpoint_e5b858ff78(
     @SerialName("baseCheckpointItemId") val baseCheckpointItemId: String,
     @SerialName("baseRef") val baseRef: String,
-    @SerialName("baseRepositoryIds") val baseRepositoryIds: RemoteField<List<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b>> = RemoteField.Missing,
     @SerialName("capturedAt") val capturedAt: String,
     @SerialName("changedFiles") val changedFiles: List<ProcedurefinalizeFileCheckpointResultU2DCheckpointU2DChangedFilesU2DItem_49643da78e>,
     @SerialName("checkpointItemId") val checkpointItemId: String,
     @SerialName("commit") val commit: String,
     @SerialName("ref") val ref: String,
+    @SerialName("repositoryIds") val repositoryIds: RemoteField<List<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b>> = RemoteField.Missing,
     @SerialName("threadId") val threadId: String,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
             RemoteFieldDescriptor("baseCheckpointItemId", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("baseRef", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("baseRepositoryIds", "List<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b>", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("capturedAt", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("changedFiles", "List<ProcedurefinalizeFileCheckpointResultU2DCheckpointU2DChangedFilesU2DItem_49643da78e>", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("checkpointItemId", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("commit", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("ref", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("repositoryIds", "List<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b>", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("threadId", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }
 
 @Serializable
-data class ProcedurefinalizeFileCheckpointResult_3d2143ef33(
-    @SerialName("checkpoint") val checkpoint: ProcedurefinalizeFileCheckpointResultU2DCheckpoint_2c7dbc9982,
+data class ProcedurefinalizeFileCheckpointResult_172675ebfd(
+    @SerialName("checkpoint") val checkpoint: ProcedurefinalizeFileCheckpointResultU2DCheckpoint_e5b858ff78,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("checkpoint", "ProcedurefinalizeFileCheckpointResultU2DCheckpoint_2c7dbc9982", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("checkpoint", "ProcedurefinalizeFileCheckpointResultU2DCheckpoint_e5b858ff78", true, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }

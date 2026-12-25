@@ -421,6 +421,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_695a5fd55abd2df5 = RemoteSchema(type: "array", items: RemoteSchemas.schema_e509a55f7abcd520, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_696917027581de46 = RemoteSchema(type: "object", properties: ["deviceType": RemoteSchemas.schema_28ab5341451545c8, "label": RemoteSchemas.schema_36fea325bf1aca70, "os": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
 }
 

@@ -789,7 +789,7 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
 - **Remote thread command variants**
   - Version constant: `src/shared/contracts/thread.ts` `remoteThreadCommandSchema`
   - Mirrored copies / consumers: `native/hostd/src/http_v3/threads/commands.rs`, generated bindings, native encoders
-  - Old artifacts: Older hosts must reject unknown variants before any mutation. They ignore the optional `repositories` of `start`, so send it only with ids that `listProjectRepositories` of the same host returned. The optional `baseRepositoryIds` on file checkpoint turns names the repositories saved at the start of a turn; without it a client treats every repository of the thread as saved.
+  - Old artifacts: Older hosts must reject unknown variants before any mutation. They ignore the optional `repositories` of `start`, so send it only with ids that `listProjectRepositories` of the same host returned. The optional `repositoryIds` on file checkpoints names the repositories saved there; without it a client treats only the project folder as saved.
 - **Environment auth-authority marker**
   - Version constant: `src/shared/environments.ts` `ENVIRONMENT_AUTH_AUTHORITY_HEADER`
   - Mirrored copies / consumers: Parent environment proxy

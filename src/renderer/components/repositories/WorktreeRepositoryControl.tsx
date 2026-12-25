@@ -42,7 +42,13 @@ export function WorktreeRepositoryControl(props: {
       })
     : names;
   return (
-    <RepositoryMenu label={t`Repositories`} text={text} isOpen={isOpen} onOpenChange={setIsOpen}>
+    <RepositoryMenu
+      projectId={project.id}
+      label={t`Repositories`}
+      text={text}
+      isOpen={isOpen}
+      onOpenChange={setIsOpen}
+    >
       <AddRepositoriesPicker
         project={project}
         worktreePath={worktreePath}

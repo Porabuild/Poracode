@@ -198,15 +198,15 @@ final class RepositoryRemovalTests: XCTestCase {
     XCTAssertEqual(commands, [command(nil), command(nil)])
   }
 
-  func testRefusedThreadRemovalAsksAgainWithTheNewCounts() async {
+  func testRefusedThreadRemovalAsksAgainWithTheNewCounts() async throws {
     let api = ThreadLifecycleRemoteAPIFake(), controller = lifecycle(api, finds: findings(5))
     await api.setOutcome(.transport(.http(statusCode: 409, code: "repository_work_at_risk")))
     ask(controller, findings(3))
     await controller.confirmDestructiveIntent()
     XCTAssertNil(controller.lastOutcome)
-    XCTAssertEqual(
-      ThreadLifecycleDestructivePresentation.message(controller.pendingDestructiveIntent),
-      RepositoriesStrings.removal(findings(5)))
+    let message = ThreadLifecycleDestructivePresentation.message(controller.pendingDestructiveIntent)
+    let atRisk = try XCTUnwrap(RepositoriesStrings.removal(findings(5)))
+    XCTAssertEqual(message?.hasSuffix("\n\n" + atRisk), true)
     await api.setOutcome(.success)
     await controller.confirmDestructiveIntent()
     let commands = await api.commands()

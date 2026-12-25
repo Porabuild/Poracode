@@ -85,10 +85,6 @@ internal val schema_2c671d62fd5c98a8: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("boolean")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
-internal val schema_2c7dbc9982714589: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("baseCheckpointItemId", "baseRef", "capturedAt", "changedFiles", "checkpointItemId", "commit", "ref", "threadId"), properties = mapOf("baseCheckpointItemId" to schema_36fea325bf1aca70, "baseRef" to schema_36fea325bf1aca70, "baseRepositoryIds" to schema_0f732b9fceb2c6ac, "capturedAt" to schema_36fea325bf1aca70, "changedFiles" to schema_9fd3354d8e1456e1, "checkpointItemId" to schema_36fea325bf1aca70, "commit" to schema_36fea325bf1aca70, "ref" to schema_36fea325bf1aca70, "threadId" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
 internal val schema_2c93150c89b253f9: RemoteSchema by lazy {
     RemoteSchema(type = "array", items = schema_247ec4acb49e6522, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -375,6 +371,10 @@ internal val schema_34c6abe4c0f0f18b: RemoteSchema by lazy {
 
 internal val schema_34cd5347cde0dfdc: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("operationKey", "projectId", "selections"), properties = mapOf("branch" to schema_00876431431924e0, "keepChangesInSource" to schema_feeb8bb50144d96d, "operationKey" to schema_76ba6b1ee1436f68, "projectId" to schema_36fea325bf1aca70, "selections" to schema_5f45dcab91cdaa88, "transferUncommitted" to schema_feeb8bb50144d96d), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_34e161f1da575ac0: RemoteSchema by lazy {
+    RemoteSchema(type = "array", items = schema_e5b858ff78d791dd, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_3512bd687eb85e90: RemoteSchema by lazy {

@@ -177,7 +177,8 @@ impl WorktreeSet {
 
         let project = self.project(project_id)?;
         let location = self.repositories.location(project_id)?;
-        let view = self.repositories.list(project_id, false)?;
+        // Git would use the repository around a folder that lost its own.
+        let view = self.repositories.list(project_id, true)?;
         let transfer = payload["transferUncommitted"] == true;
         let mut chosen = pick(&view, &selections)?;
         if let Some(root) = view
@@ -362,7 +363,7 @@ impl WorktreeSet {
                 "This thread folder is being removed.",
             ));
         }
-        let view = self.repositories.list(project_id, false)?;
+        let view = self.repositories.list(project_id, true)?;
         // A folder with only the root repository has no rows yet.
         let adopted = known.is_empty();
         if adopted {
@@ -990,7 +991,7 @@ impl WorktreeSet {
     fn fault(&self, step: &str) -> Outcome<()> {
         match &*lock(&self.fault) {
             Some((at, crash)) if at == step => Err(CommandError::new(
-                500,
+                409,
                 if *crash {
                     "crash"
                 } else {
@@ -1078,9 +1079,10 @@ fn first_error(results: Vec<Outcome<()>>) -> Outcome<()> {
     results.into_iter().collect()
 }
 
+/// Nothing was made, or it was removed again. Clients read a 5xx as unknown.
 fn failed(name: &str, reason: impl std::fmt::Display) -> CommandError {
     CommandError::new(
-        500,
+        409,
         "repository_worktree_failed",
         format!("{name}: {reason}"),
     )

@@ -56,7 +56,11 @@ internal fun RichChatThreadConfirmDialogs(
         val checkpoints by runtime.checkpoints.state.collectAsStateWithLifecycle()
         val rewind = LocalRewindRepositories.current?.let { repositories ->
             RichChatUiLogic.revertCheckpointItemId(transcriptItems, userItemId)?.let { checkpointItemId ->
-                repositories.since(checkpointItemId, transcriptItems.map { it.id }, checkpoints.turns)
+                repositories.since(
+                    checkpointItemId,
+                    transcriptItems.map { it.id },
+                    checkpoints.turns + checkpoints.checkpoints,
+                )
             }
         }
         RichChatRevertConfirmDialog(

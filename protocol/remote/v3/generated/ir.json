@@ -2220,6 +2220,12 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "repositoryIds": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "threadId": {
                   "minLength": 1,
                   "type": "string"
@@ -6754,12 +6760,6 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "baseRepositoryIds": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
                 "capturedAt": {
                   "minLength": 1,
                   "type": "string"
@@ -6805,6 +6805,12 @@
                 "ref": {
                   "minLength": 1,
                   "type": "string"
+                },
+                "repositoryIds": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "threadId": {
                   "minLength": 1,
@@ -34026,6 +34032,12 @@
             "__schema4": {
               "minLength": 1,
               "type": "string"
+            },
+            "__schema5": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -34046,6 +34058,9 @@
                   },
                   "ref": {
                     "$ref": "#/$defs/__schema2"
+                  },
+                  "repositoryIds": {
+                    "$ref": "#/$defs/__schema5"
                   },
                   "threadId": {
                     "$ref": "#/$defs/__schema0"
@@ -34074,12 +34089,6 @@
                   "baseRef": {
                     "minLength": 1,
                     "type": "string"
-                  },
-                  "baseRepositoryIds": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
                   },
                   "capturedAt": {
                     "$ref": "#/$defs/__schema4"
@@ -34122,6 +34131,9 @@
                   },
                   "ref": {
                     "$ref": "#/$defs/__schema2"
+                  },
+                  "repositoryIds": {
+                    "$ref": "#/$defs/__schema5"
                   },
                   "threadId": {
                     "$ref": "#/$defs/__schema0"
@@ -107826,7 +107838,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:f6db1babfa043982344a5ffd90a1b42924359359d715ad73bb3e3a21e570e035",
+  "sourceHash": "sha256:682c9f143ebf6653f0a2a2af3593cff54c4de5430120d632bd60725c9ee43538",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [

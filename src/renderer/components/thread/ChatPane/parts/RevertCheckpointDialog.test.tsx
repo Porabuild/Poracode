@@ -87,9 +87,9 @@ describe("rewind dialog", () => {
         testRepository("old", { hidden: true }),
       ]),
     );
-    const saved = (baseRepositoryIds: string[]) =>
+    const saved = (repositoryIds: string[]) =>
       useAppStore.setState({
-        fileCheckpointTurnsByThread: { t1: { m1: { ...turn, baseRepositoryIds } } },
+        fileCheckpointsByThread: { t1: { c1: { ...turn, checkpointItemId: "c1", repositoryIds } } },
       });
     saved(["api"]);
     const view = render(<Dialog />);

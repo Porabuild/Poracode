@@ -343,14 +343,14 @@ impl CheckpointSet {
             .iter()
             .max_by_key(|row| (row.repository_id == ROOT_REPOSITORY_ID, revision(row)))
             .map_or(EMPTY_TREE_OID, revision);
-        let mut checkpoint = record(thread, item, commit, &captured_at);
+        let mut saved: Vec<_> = rows.iter().map(|row| row.repository_id.clone()).collect();
+        saved.sort_unstable();
+        let mut checkpoint = record(thread, item, commit, &captured_at, &saved);
         if let Some(base) = base {
             let changed = rows
                 .iter()
                 .filter_map(|row| Some((row.repository_id.as_str(), row.changed_files.as_ref()?)));
-            let mut saved: Vec<&String> = base_revisions.keys().collect();
-            saved.sort_unstable();
-            add_turn(&mut checkpoint, thread, base, &json!(saved), changed);
+            add_turn(&mut checkpoint, thread, base, changed);
         }
         Ok(json!({ "checkpoint": checkpoint }))
     }
@@ -453,29 +453,26 @@ impl CheckpointSet {
                         .iter()
                         .all(|turn| entry["checkpointItemId"] != turn.checkpoint_item_id.as_str())
                 });
-                if kind == "turns" {
-                    for turn in older {
-                        turn["baseRepositoryIds"] = json!([ROOT_REPOSITORY_ID]);
-                    }
+                for entry in older {
+                    entry["repositoryIds"] = json!([ROOT_REPOSITORY_ID]);
                 }
             }
         }
         for turn in &known {
             let commit = turn.commit.as_deref().unwrap_or(EMPTY_TREE_OID);
-            let mut entry = record(thread, &turn.checkpoint_item_id, commit, &turn.captured_at);
+            let mut entry = record(
+                thread,
+                &turn.checkpoint_item_id,
+                commit,
+                &turn.captured_at,
+                &turn.repositories,
+            );
             if let Some(list) = listed["checkpoints"].as_array_mut() {
                 list.push(entry.clone());
             }
             if let (Some(base), Some(list)) = (&turn.base_item_id, listed["turns"].as_array_mut()) {
                 let changed = turn.changed.iter().map(|(id, files)| (id.as_str(), files));
-                let saved = known
-                    .iter()
-                    .find(|turn| turn.checkpoint_item_id == *base)
-                    .map_or_else(
-                        || json!([ROOT_REPOSITORY_ID]),
-                        |turn| json!(turn.repositories),
-                    );
-                add_turn(&mut entry, thread, base, &saved, changed);
+                add_turn(&mut entry, thread, base, changed);
                 list.push(entry);
             }
         }
@@ -966,23 +963,29 @@ fn plan_one(
     }))
 }
 
-fn record(thread: &str, item: &str, commit: &str, captured_at: &str) -> Value {
+/// `repositories` are the ones saved, so a rewind leaves all others alone.
+fn record(
+    thread: &str,
+    item: &str,
+    commit: &str,
+    captured_at: &str,
+    repositories: &[String],
+) -> Value {
     json!({
         "threadId": thread,
         "checkpointItemId": item,
         "ref": checkpoint_ref_name(thread, item),
         "commit": commit,
         "capturedAt": captured_at,
+        "repositoryIds": repositories,
     })
 }
 
-/// Turns a checkpoint record into the record of a finished turn. `saved` are
-/// the repositories of the checkpoint it began with.
+/// Turns a checkpoint record into the record of a finished turn.
 fn add_turn<'v>(
     checkpoint: &mut Value,
     thread: &str,
     base: &str,
-    saved: &Value,
     changed: impl Iterator<Item = (&'v str, &'v Value)>,
 ) {
     let mut all = Vec::new();
@@ -998,7 +1001,6 @@ fn add_turn<'v>(
     checkpoint["baseCheckpointItemId"] = json!(base);
     checkpoint["baseRef"] = json!(checkpoint_ref_name(thread, base));
     checkpoint["changedFiles"] = json!(all);
-    checkpoint["baseRepositoryIds"] = saved.clone();
 }
 
 #[cfg(test)]

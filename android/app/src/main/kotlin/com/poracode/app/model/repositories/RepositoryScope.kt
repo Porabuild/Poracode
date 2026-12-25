@@ -131,15 +131,15 @@ data class RepositoryRewind(
         fun to(
             checkpointItemId: String,
             files: List<RichCheckpointChangedFile>,
-            turns: List<RichCheckpoint>,
+            checkpoints: List<RichCheckpoint>,
             repositories: List<ProjectRepository>,
             current: List<ScopedRepository>,
             projectName: String,
         ): RepositoryRewind {
             val groups = RepositoryChangedFiles.group(files, repositories, projectName)
-            val saved = turns.firstNotNullOfOrNull { turn ->
-                turn.baseRepositoryIds.takeIf { turn.baseCheckpointItemId == checkpointItemId }
-            }?.toSet() ?: return RepositoryRewind(groups, emptyList())
+            val checkpoint = checkpoints.firstOrNull { it.checkpointItemId == checkpointItemId }
+                ?: return RepositoryRewind(groups, emptyList())
+            val saved = checkpoint.repositoryIds?.toSet() ?: setOf(ROOT_REPOSITORY_ID)
             val hidden = repositories.filter { it.hidden }.mapTo(HashSet()) { it.id }
             return RepositoryRewind(
                 restored = groups.filter { it.id in saved },

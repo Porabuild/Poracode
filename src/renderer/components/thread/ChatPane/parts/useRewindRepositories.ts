@@ -39,8 +39,13 @@ export function useRewindRepositories(input: {
   const turns = useAppStore((state) =>
     isMulti ? (state.fileCheckpointTurnsByThread[threadId] ?? NO_TURNS) : NO_TURNS,
   );
+  const checkpoint = useAppStore((state) =>
+    isMulti && checkpointItemId
+      ? state.fileCheckpointsByThread[threadId]?.[checkpointItemId]
+      : undefined,
+  );
   if (!isMulti || !checkpointItemId || !project) return NOTHING;
-  const saved = savedRepositoryIds(turns, checkpointItemId);
+  const saved = savedRepositoryIds(checkpoint);
   const current = repositories.map((entry) => entry.repository);
   const changed = groupChangedFiles(
     filesChangedSince(itemIds, turns, checkpointItemId),

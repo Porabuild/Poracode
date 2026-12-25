@@ -47,6 +47,7 @@ export function DraftRepositoryControl(props: {
   }, [isOpen]);
   return (
     <RepositoryMenu
+      projectId={repositories.data?.projectId}
       label={t`Repositories`}
       text={inWorktree ? selectionText : branchText}
       isDanger={inWorktree && blockedChoices(choices.used).length > 0}

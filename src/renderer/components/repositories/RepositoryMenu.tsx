@@ -1,13 +1,15 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { ChevronDown, GitBranch } from "lucide-react";
 import { Button } from "@/renderer/components/common/Button";
 import {
   ResponsiveMenuSurface,
   useResponsiveMenu,
 } from "@/renderer/components/common/ResponsiveMenuSurface";
+import { loadProjectRepositories } from "@/renderer/state/projectRepositories/projectRepositoriesStore";
 
 /** The repository control of a composer's workspace row and its menu. */
 export function RepositoryMenu(props: {
+  projectId: string | undefined;
   /** Names the menu, and with `text` the button. */
   label: string;
   text: string;
@@ -17,8 +19,12 @@ export function RepositoryMenu(props: {
   onOpenChange: (isOpen: boolean) => void;
   children: ReactNode;
 }) {
-  const { label, text, isOpen, onOpenChange } = props;
+  const { projectId, label, text, isOpen, onOpenChange } = props;
   const { mobile } = useResponsiveMenu();
+  // A command in the app's own terminal can change them without a focus event.
+  useEffect(() => {
+    if (isOpen && projectId) void loadProjectRepositories(projectId);
+  }, [isOpen, projectId]);
   return (
     <ResponsiveMenuSurface
       isOpen={isOpen}

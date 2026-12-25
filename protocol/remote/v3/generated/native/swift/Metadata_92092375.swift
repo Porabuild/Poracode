@@ -8,7 +8,7 @@ public enum RemoteContractMetadata {
   public static let protocolVersion = 17
   public static let bindingFormatVersion = 2
   public static let generatorVersion = 9
-  public static let sourceHash = "sha256:f6db1babfa043982344a5ffd90a1b42924359359d715ad73bb3e3a21e570e035"
+  public static let sourceHash = "sha256:682c9f143ebf6653f0a2a2af3593cff54c4de5430120d632bd60725c9ee43538"
   public static let manifestHash = "sha256:dd68200087c0091049cee75e6de8d5637bbf0e940cafee8a541e1093dd84d100"
   public static let validationBoundary: RemoteValidationBoundary = .rootCodecOnly
   public static let generatedModelCodableSemantics: RemoteGeneratedSerializerSemantics = .nonValidatingRepresentationOnly
@@ -164,7 +164,7 @@ public enum RemoteContractMetadata {
     .init(name: "cloneRepo", scope: "projects:manage", owner: "parentLocation", resultKind: "json", requestType: "ProcedurecloneRepoRequest_482895ec91", resultType: "ProcedurecloneRepoResult_6a0c18e639"),
     .init(name: "connectThreadVoice", scope: "session:operate", owner: "thread", resultKind: "json", requestType: "ProcedureconnectThreadVoiceRequest_c74a97d25f", resultType: "ProcedureconnectThreadVoiceResult_871fe12f7d"),
     .init(name: "controlMcpApp", scope: "session:operate", owner: "thread", resultKind: "json", requestType: "ProcedurecontrolMcpAppRequest_339dd50c84", resultType: "ProcedurecontrolMcpAppResult_054db97313"),
-    .init(name: "createFileCheckpoint", scope: "session:operate", owner: "thread", resultKind: "json", requestType: "ProcedurecreateFileCheckpointRequest_412fb1bbf4", resultType: "ProcedurecreateFileCheckpointResult_012b6b31ad"),
+    .init(name: "createFileCheckpoint", scope: "session:operate", owner: "thread", resultKind: "json", requestType: "ProcedurecreateFileCheckpointRequest_412fb1bbf4", resultType: "ProcedurecreateFileCheckpointResult_040cb03c5c"),
     .init(name: "createProjectEntry", scope: "session:operate", owner: "projectLocation", resultKind: "omitted", requestType: "ProcedurecreateProjectEntryRequest_5027b509e8", resultType: "RemoteUnit"),
     .init(name: "createProjectFromFolders", scope: "projects:manage", owner: "desktop", resultKind: "json", requestType: "ProcedurecreateProjectFromFoldersRequest_46de484c1c", resultType: "ProcedurecreateProjectFromFoldersResult_d47b41fc92"),
     .init(name: "createRepositoryWorktree", scope: "session:operate", owner: "project", resultKind: "json", requestType: "ProcedurecreateRepositoryWorktreeRequest_34cd5347cd", resultType: "ProcedurecreateRepositoryWorktreeResult_fdd9978796"),
@@ -177,7 +177,7 @@ public enum RemoteContractMetadata {
     .init(name: "editQueuedThreadFollowUp", scope: "session:operate", owner: "thread", resultKind: "omitted", requestType: "ProcedureeditQueuedThreadFollowUpRequest_50d5adf9e9", resultType: "RemoteUnit"),
     .init(name: "ensureThreadRunning", scope: "session:operate", owner: "projectLocation", resultKind: "json", requestType: "ProcedureensureThreadRunningRequest_837de95af1", resultType: "ProcedurecancelExtractContextRequest_09b78d9c1d"),
     .init(name: "extractContext", scope: "session:operate", owner: "thread", resultKind: "json", requestType: "ProcedureextractContextRequest_963874114b", resultType: "ProcedureextractContextResult_2a2641f29a"),
-    .init(name: "finalizeFileCheckpoint", scope: "session:operate", owner: "thread", resultKind: "json", requestType: "ProcedurefinalizeFileCheckpointRequest_9cb900aa2d", resultType: "ProcedurefinalizeFileCheckpointResult_3d2143ef33"),
+    .init(name: "finalizeFileCheckpoint", scope: "session:operate", owner: "thread", resultKind: "json", requestType: "ProcedurefinalizeFileCheckpointRequest_9cb900aa2d", resultType: "ProcedurefinalizeFileCheckpointResult_172675ebfd"),
     .init(name: "forgeClosePr", scope: "session:operate", owner: "projectLocation", resultKind: "omitted", requestType: "ProcedureforgeClosePrRequest_c5c17f76a2", resultType: "RemoteUnit"),
     .init(name: "forgeConvertPrToDraft", scope: "session:operate", owner: "projectLocation", resultKind: "omitted", requestType: "ProcedureforgeConvertPrToDraftRequest_1c60a16c12", resultType: "RemoteUnit"),
     .init(name: "forgeCreatePr", scope: "session:operate", owner: "projectLocation", resultKind: "json", requestType: "ProcedureforgeCreatePrRequest_0b938cf4ea", resultType: "ProcedureforgeCreatePrResult_8e1699cff1"),
@@ -302,7 +302,7 @@ public enum RemoteContractMetadata {
     .init(name: "installMarketplaceSkill", scope: "session:operate", owner: "optionalProjectLocation", resultKind: "json", requestType: "ProcedureinstallMarketplaceSkillRequest_0093611cbb", resultType: "ProcedureinstallMarketplaceSkillResult_d6e0ba68c8"),
     .init(name: "invokeThreadSessionAction", scope: "session:operate", owner: "thread", resultKind: "json", requestType: "ProcedureinvokeThreadSessionActionRequest_f614b14ae0", resultType: "ProcedurecontrolMcpAppRequestU2DActionU2DOptionU2D3U2DArguments_e6958017da"),
     .init(name: "listAcpRegistry", scope: "session:operate", owner: "desktop", resultKind: "json", requestType: "ProceduregetAvailableWindowsShellsRequest_81055c9199", resultType: "ProcedurelistAcpRegistryResult_9e8cac9740"),
-    .init(name: "listFileCheckpoints", scope: "session:read", owner: "thread", resultKind: "json", requestType: "ProcedurelistFileCheckpointsRequest_0f602da97f", resultType: "ProcedurelistFileCheckpointsResult_a0729c8f3a"),
+    .init(name: "listFileCheckpoints", scope: "session:read", owner: "thread", resultKind: "json", requestType: "ProcedurelistFileCheckpointsRequest_0f602da97f", resultType: "ProcedurelistFileCheckpointsResult_9e3b235e08"),
     .init(name: "listImportableSessions", scope: "projects:manage", owner: "desktop", resultKind: "json", requestType: "ProcedurelistImportableSessionsRequest_b5ff559bbe", resultType: "ProcedurelistImportableSessionsResult_078fcc8515"),
     .init(name: "listPlugins", scope: "session:read", owner: "optionalProjectLocation", resultKind: "json", requestType: "ProcedurelistPluginsRequest_16b775effb", resultType: "ProcedurelistPluginsResult_c8fcec3264"),
     .init(name: "listProjectRepositories", scope: "session:read", owner: "project", resultKind: "json", requestType: "ProcedurelistProjectRepositoriesRequest_0771e438b7", resultType: "ProcedureaddProjectRepositoryResult_0a2ac0758f"),

@@ -85,6 +85,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_9e3b235e08ef1f7f = RemoteSchema(type: "object", required: Set(["checkpoints", "turns"]), properties: ["checkpoints": RemoteSchemas.schema_695a5fd55abd2df5, "turns": RemoteSchemas.schema_34e161f1da575ac0], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_9e712b4f87e5beb0 = RemoteSchema(type: "string", literals: [.string("snapshot")], unknownPolicy: .strip)
 }
 
@@ -198,10 +202,6 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_a06963c2bf6df60e = RemoteSchema(type: "string", literals: [.string("single"), .string("superproject"), .string("folder"), .string("separate")], unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_a0729c8f3ac3061e = RemoteSchema(type: "object", required: Set(["checkpoints", "turns"]), properties: ["checkpoints": RemoteSchemas.schema_12344c6d82d54c6d, "turns": RemoteSchemas.schema_055c893d5071b7a8], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

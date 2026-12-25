@@ -425,6 +425,10 @@ internal val schema_694e88722e472029: RemoteSchema by lazy {
     RemoteSchema(unionKind = "anyOf", options = listOf(schema_cd357f47aa772b6a, schema_b7c373d0981a5441), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_695a5fd55abd2df5: RemoteSchema by lazy {
+    RemoteSchema(type = "array", items = schema_e509a55f7abcd520, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_696917027581de46: RemoteSchema by lazy {
     RemoteSchema(type = "object", properties = mapOf("deviceType" to schema_28ab5341451545c8, "label" to schema_36fea325bf1aca70, "os" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -443,8 +447,4 @@ internal val schema_69d30bde613b5e29: RemoteSchema by lazy {
 
 internal val schema_69ff9fac2802eff8: RemoteSchema by lazy {
     RemoteSchema(type = "array", items = schema_5a704f7ccb489059, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_6a0abedb39fd6f31: RemoteSchema by lazy {
-    RemoteSchema(type = "string", literals = listOf(JsonPrimitive("delete-worktree-group")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

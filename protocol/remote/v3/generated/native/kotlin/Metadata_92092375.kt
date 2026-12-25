@@ -13,7 +13,7 @@ object RemoteContractMetadata {
     const val protocolVersion = 17
     const val bindingFormatVersion = 2
     const val generatorVersion = 9
-    const val sourceHash = "sha256:f6db1babfa043982344a5ffd90a1b42924359359d715ad73bb3e3a21e570e035"
+    const val sourceHash = "sha256:682c9f143ebf6653f0a2a2af3593cff54c4de5430120d632bd60725c9ee43538"
     const val manifestHash = "sha256:dd68200087c0091049cee75e6de8d5637bbf0e940cafee8a541e1093dd84d100"
     val validationBoundary = RemoteValidationBoundary.ROOT_CODEC_ONLY
     val generatedModelSerializationSemantics = RemoteGeneratedSerializerSemantics.NON_VALIDATING_REPRESENTATION_ONLY
@@ -169,7 +169,7 @@ object RemoteContractMetadata {
         RemoteProcedureDescriptor("cloneRepo", "projects:manage", "parentLocation", "json", "ProcedurecloneRepoRequest_482895ec91", "ProcedurecloneRepoResult_6a0c18e639"),
         RemoteProcedureDescriptor("connectThreadVoice", "session:operate", "thread", "json", "ProcedureconnectThreadVoiceRequest_c74a97d25f", "ProcedureconnectThreadVoiceResult_871fe12f7d"),
         RemoteProcedureDescriptor("controlMcpApp", "session:operate", "thread", "json", "ProcedurecontrolMcpAppRequest_339dd50c84", "ProcedurecontrolMcpAppResult_054db97313"),
-        RemoteProcedureDescriptor("createFileCheckpoint", "session:operate", "thread", "json", "ProcedurecreateFileCheckpointRequest_412fb1bbf4", "ProcedurecreateFileCheckpointResult_012b6b31ad"),
+        RemoteProcedureDescriptor("createFileCheckpoint", "session:operate", "thread", "json", "ProcedurecreateFileCheckpointRequest_412fb1bbf4", "ProcedurecreateFileCheckpointResult_040cb03c5c"),
         RemoteProcedureDescriptor("createProjectEntry", "session:operate", "projectLocation", "omitted", "ProcedurecreateProjectEntryRequest_5027b509e8", "RemoteUnit"),
         RemoteProcedureDescriptor("createProjectFromFolders", "projects:manage", "desktop", "json", "ProcedurecreateProjectFromFoldersRequest_46de484c1c", "ProcedurecreateProjectFromFoldersResult_d47b41fc92"),
         RemoteProcedureDescriptor("createRepositoryWorktree", "session:operate", "project", "json", "ProcedurecreateRepositoryWorktreeRequest_34cd5347cd", "ProcedurecreateRepositoryWorktreeResult_fdd9978796"),
@@ -182,7 +182,7 @@ object RemoteContractMetadata {
         RemoteProcedureDescriptor("editQueuedThreadFollowUp", "session:operate", "thread", "omitted", "ProcedureeditQueuedThreadFollowUpRequest_50d5adf9e9", "RemoteUnit"),
         RemoteProcedureDescriptor("ensureThreadRunning", "session:operate", "projectLocation", "json", "ProcedureensureThreadRunningRequest_837de95af1", "ProcedurecancelExtractContextRequest_09b78d9c1d"),
         RemoteProcedureDescriptor("extractContext", "session:operate", "thread", "json", "ProcedureextractContextRequest_963874114b", "ProcedureextractContextResult_2a2641f29a"),
-        RemoteProcedureDescriptor("finalizeFileCheckpoint", "session:operate", "thread", "json", "ProcedurefinalizeFileCheckpointRequest_9cb900aa2d", "ProcedurefinalizeFileCheckpointResult_3d2143ef33"),
+        RemoteProcedureDescriptor("finalizeFileCheckpoint", "session:operate", "thread", "json", "ProcedurefinalizeFileCheckpointRequest_9cb900aa2d", "ProcedurefinalizeFileCheckpointResult_172675ebfd"),
         RemoteProcedureDescriptor("forgeClosePr", "session:operate", "projectLocation", "omitted", "ProcedureforgeClosePrRequest_c5c17f76a2", "RemoteUnit"),
         RemoteProcedureDescriptor("forgeConvertPrToDraft", "session:operate", "projectLocation", "omitted", "ProcedureforgeConvertPrToDraftRequest_1c60a16c12", "RemoteUnit"),
         RemoteProcedureDescriptor("forgeCreatePr", "session:operate", "projectLocation", "json", "ProcedureforgeCreatePrRequest_0b938cf4ea", "ProcedureforgeCreatePrResult_8e1699cff1"),
@@ -307,7 +307,7 @@ object RemoteContractMetadata {
         RemoteProcedureDescriptor("installMarketplaceSkill", "session:operate", "optionalProjectLocation", "json", "ProcedureinstallMarketplaceSkillRequest_0093611cbb", "ProcedureinstallMarketplaceSkillResult_d6e0ba68c8"),
         RemoteProcedureDescriptor("invokeThreadSessionAction", "session:operate", "thread", "json", "ProcedureinvokeThreadSessionActionRequest_f614b14ae0", "ProcedurecontrolMcpAppRequestU2DActionU2DOptionU2D3U2DArguments_e6958017da"),
         RemoteProcedureDescriptor("listAcpRegistry", "session:operate", "desktop", "json", "ProceduregetAvailableWindowsShellsRequest_81055c9199", "ProcedurelistAcpRegistryResult_9e8cac9740"),
-        RemoteProcedureDescriptor("listFileCheckpoints", "session:read", "thread", "json", "ProcedurelistFileCheckpointsRequest_0f602da97f", "ProcedurelistFileCheckpointsResult_a0729c8f3a"),
+        RemoteProcedureDescriptor("listFileCheckpoints", "session:read", "thread", "json", "ProcedurelistFileCheckpointsRequest_0f602da97f", "ProcedurelistFileCheckpointsResult_9e3b235e08"),
         RemoteProcedureDescriptor("listImportableSessions", "projects:manage", "desktop", "json", "ProcedurelistImportableSessionsRequest_b5ff559bbe", "ProcedurelistImportableSessionsResult_078fcc8515"),
         RemoteProcedureDescriptor("listPlugins", "session:read", "optionalProjectLocation", "json", "ProcedurelistPluginsRequest_16b775effb", "ProcedurelistPluginsResult_c8fcec3264"),
         RemoteProcedureDescriptor("listProjectRepositories", "session:read", "project", "json", "ProcedurelistProjectRepositoriesRequest_0771e438b7", "ProcedureaddProjectRepositoryResult_0a2ac0758f"),

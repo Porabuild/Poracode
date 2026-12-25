@@ -260,7 +260,8 @@ function RepositoryRow(props: {
           className={`min-w-0 flex-1 cursor-pointer justify-center self-stretch ${isFixed ? "opacity-100!" : ""}`}
           onChange={(next) => actions.onToggle(repository.id, next)}
           onKeyDown={(event) => {
-            if (event.key !== "Enter") return;
+            // React Aria keeps keys to itself; the list and the menu need the rest.
+            if (event.key !== "Enter") return event.continuePropagation();
             actions.onToggle(repository.id, !isSelected);
           }}
         >

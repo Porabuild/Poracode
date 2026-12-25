@@ -352,7 +352,7 @@ final class RepositoryReviewTests: XCTestCase {
       baseRef: "refs/\(base)",
       changedFiles: files.map {
         .init(path: "README.md", oldPath: nil, status: "modified", repositoryID: $0)
-      }, baseRepositoryIDs: saved)
+      }, repositoryIDs: saved)
   }
 
   func testRewindLeavesRepositoriesAddedLater() {
@@ -364,21 +364,23 @@ final class RepositoryReviewTests: XCTestCase {
     let files = [nil, "api", "web-app"].map {
       RichCheckpointChangedFile(path: "README.md", oldPath: nil, status: "modified", repositoryID: $0)
     }
-    func lines(_ turns: [RichCheckpoint], _ files: [RichCheckpointChangedFile]) -> [String]? {
-      rewind.message(to: "item-1", files: files, turns: turns)?.components(separatedBy: "\n")
+    func lines(_ checkpoints: [RichCheckpoint], _ files: [RichCheckpointChangedFile]) -> [String]? {
+      rewind.message(to: "item-1", files: files, checkpoints: checkpoints)?
+        .components(separatedBy: "\n")
     }
     let restored = [
       RepositoriesStrings.rewindSummary, "acme-workspace: 1 changed file", "api: 1 changed file",
     ]
-    let known = turn("item-2", base: "item-1", saved: ["", "api"])
-    let later = turn("item-3", base: "item-2", saved: ["", "api", "web-app"])
+    let known = turn("item-1", base: "item-0", saved: ["", "api"])
+    let later = turn("item-3", base: "item-1", saved: ["", "api", "web-app"])
     XCTAssertEqual(
       lines([later, known], files), restored + ["Added later and left as they are: web-app"])
     XCTAssertEqual(lines([known], []), ["Added later and left as they are: web-app"])
-    // Without the turn or its field, as before.
-    let all = restored + ["web-app: 1 changed file"]
-    XCTAssertEqual(lines([later], files), all)
-    XCTAssertEqual(lines([turn("item-2", base: "item-1", saved: nil)], files), all)
+    // An unknown checkpoint leaves nothing out; one without the field saved only the root.
+    XCTAssertEqual(lines([later], files), restored + ["web-app: 1 changed file"])
+    XCTAssertEqual(
+      lines([turn("item-1", base: "item-0", saved: nil)], files),
+      Array(restored.prefix(2)) + ["Added later and left as they are: api, web-app"])
     XCTAssertNil(lines([], []))
   }
 
@@ -389,7 +391,10 @@ final class RepositoryReviewTests: XCTestCase {
         .init(id: "api", name: "api", location: .posix(path: "/worktrees/feature/api")),
         .init(id: "docs", name: "docs", location: .posix(path: "/worktrees/feature/docs")),
       ])
-    let turns = [turn("item-2", base: "item-1", saved: ["api"], files: ["api", "docs"])]
+    let turns = [
+      turn("item-1", base: "item-0", saved: ["api"]),
+      turn("item-2", base: "item-1", saved: ["api", "docs"], files: ["api", "docs"]),
+    ]
     let expected = [
       RepositoriesStrings.rewindSummary, "api: 1 changed file",
       RepositoriesStrings.addedLater("docs"),
@@ -399,27 +404,24 @@ final class RepositoryReviewTests: XCTestCase {
         id: $0, type: RichItemType.userMessage, state: .completed, payload: nil, streams: [:],
         parentItemID: nil)
     }
-    XCTAssertEqual(rewind.message(from: "item-1", items: items, turns: turns), expected)
-    let checkpoint = RichCheckpoint(
-      threadID: "thread-1", checkpointItemID: "item-1", ref: "refs/item-1", commit: "abc",
-      capturedAt: "2026-01-01T00:00:01Z", baseCheckpointItemID: nil, baseRef: nil,
-      changedFiles: nil)
+    XCTAssertEqual(rewind.message(from: "item-1", items: items, checkpoints: turns), expected)
+    let checkpoint = turns[0]
     XCTAssertEqual(
       rewind.message(
         to: checkpoint.id, files: RepositoryChangedFiles.after(checkpoint, turns: turns),
-        turns: turns), expected)
+        checkpoints: turns), expected)
   }
 
-  func testSavedRepositoriesAreAnOptionalTurnField() throws {
+  func testSavedRepositoriesAreAnOptionalField() throws {
     var turn: [String: RichJSON] = [
       "threadId": .string("thread-1"), "checkpointItemId": .string("item-2"),
       "ref": .string("refs/2"), "commit": .string("abc"),
       "capturedAt": .string("2026-01-01T00:00:00Z"), "baseCheckpointItemId": .string("item-1"),
       "baseRef": .string("refs/1"), "changedFiles": .array([]),
     ]
-    XCTAssertNil(try RichCheckpointDecoder.decode(.object(turn)).baseRepositoryIDs)
-    turn["baseRepositoryIds"] = .array([.string(""), .string("api")])
-    XCTAssertEqual(try RichCheckpointDecoder.decode(.object(turn)).baseRepositoryIDs, ["", "api"])
+    XCTAssertNil(try RichCheckpointDecoder.decode(.object(turn)).repositoryIDs)
+    turn["repositoryIds"] = .array([.string(""), .string("api")])
+    XCTAssertEqual(try RichCheckpointDecoder.decode(.object(turn)).repositoryIDs, ["", "api"])
     // The generated host contract keeps the field.
     let list = RichJSON.object(["checkpoints": .array([]), "turns": .array([.object(turn)])])
     let answer = try GeneratedRemoteV3Contract.richProcedureResult(
@@ -427,11 +429,11 @@ final class RepositoryReviewTests: XCTestCase {
       envelope: try JSONEncoder().encode(RichJSON.object(["result": list])))
     let turns = try RichCheckpointDecoder.decodeList(
       try XCTUnwrap(answer?.objectValue?["turns"]))
-    XCTAssertEqual(turns.first?.baseRepositoryIDs, ["", "api"])
-    turn["baseRepositoryIds"] = .array([.bool(true)])
+    XCTAssertEqual(turns.first?.repositoryIDs, ["", "api"])
+    turn["repositoryIds"] = .array([.bool(true)])
     XCTAssertThrowsError(try RichCheckpointDecoder.decode(.object(turn)))
     // The three older fields still come together or not at all.
-    turn["baseRepositoryIds"] = nil
+    turn["repositoryIds"] = nil
     turn["baseRef"] = nil
     XCTAssertThrowsError(try RichCheckpointDecoder.decode(.object(turn)))
   }

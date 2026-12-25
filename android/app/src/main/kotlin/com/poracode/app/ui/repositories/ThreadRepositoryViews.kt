@@ -145,16 +145,20 @@ internal data class RewindRepositories(
     val projectName: String,
 ) {
     fun after(checkpoint: RichCheckpoint, turns: List<RichCheckpoint>) =
-        rewind(checkpoint.checkpointItemId, RepositoryChangedFiles.after(checkpoint, turns), turns)
+        rewind(checkpoint.checkpointItemId, RepositoryChangedFiles.after(checkpoint, turns), listOf(checkpoint))
 
-    fun since(checkpointItemId: String, itemIds: List<String>, turns: List<RichCheckpoint>) =
-        rewind(checkpointItemId, RepositoryChangedFiles.since(checkpointItemId, itemIds, turns), turns)
+    fun since(checkpointItemId: String, itemIds: List<String>, checkpoints: List<RichCheckpoint>) =
+        rewind(
+            checkpointItemId,
+            RepositoryChangedFiles.since(checkpointItemId, itemIds, checkpoints),
+            checkpoints,
+        )
 
     private fun rewind(
         checkpointItemId: String,
         files: List<RichCheckpointChangedFile>,
-        turns: List<RichCheckpoint>,
-    ) = RepositoryRewind.to(checkpointItemId, files, turns, repositories, current, projectName)
+        checkpoints: List<RichCheckpoint>,
+    ) = RepositoryRewind.to(checkpointItemId, files, checkpoints, repositories, current, projectName)
 }
 
 /** Null for a thread with one repository. */

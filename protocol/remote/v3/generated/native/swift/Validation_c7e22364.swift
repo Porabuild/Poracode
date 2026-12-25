@@ -117,10 +117,6 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_3d2143ef33ebcde9 = RemoteSchema(type: "object", required: Set(["checkpoint"]), properties: ["checkpoint": RemoteSchemas.schema_2c7dbc9982714589], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
   static let schema_3d5e22c596ca77ba = RemoteSchema(type: "object", required: Set(["approvalPolicy"]), properties: ["approvalPolicy": RemoteSchemas.schema_36fea325bf1aca70, "approvalsReviewer": RemoteSchemas.schema_36fea325bf1aca70, "sandboxMode": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
 }
 

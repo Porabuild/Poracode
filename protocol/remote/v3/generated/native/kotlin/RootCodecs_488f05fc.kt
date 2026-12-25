@@ -65,8 +65,8 @@ val RemoteRootCodecs.procedureU2EControlMcpAppU2EResult: RemoteRootCodec<Procedu
 val RemoteRootCodecs.procedureU2ECreateFileCheckpointU2ERequest: RemoteRootCodec<ProcedurecreateFileCheckpointRequest_412fb1bbf4>
     get() = RemoteRootCodec("procedure.createFileCheckpoint.request", serializer<ProcedurecreateFileCheckpointRequest_412fb1bbf4>(), schema_412fb1bbf466cf98)
 
-val RemoteRootCodecs.procedureU2ECreateFileCheckpointU2EResult: RemoteRootCodec<ProcedurecreateFileCheckpointResult_012b6b31ad>
-    get() = RemoteRootCodec("procedure.createFileCheckpoint.result", serializer<ProcedurecreateFileCheckpointResult_012b6b31ad>(), schema_012b6b31ad80d567)
+val RemoteRootCodecs.procedureU2ECreateFileCheckpointU2EResult: RemoteRootCodec<ProcedurecreateFileCheckpointResult_040cb03c5c>
+    get() = RemoteRootCodec("procedure.createFileCheckpoint.result", serializer<ProcedurecreateFileCheckpointResult_040cb03c5c>(), schema_040cb03c5c73150c)
 
 val RemoteRootCodecs.procedureU2ECreateProjectEntryU2ERequest: RemoteRootCodec<ProcedurecreateProjectEntryRequest_5027b509e8>
     get() = RemoteRootCodec("procedure.createProjectEntry.request", serializer<ProcedurecreateProjectEntryRequest_5027b509e8>(), schema_5027b509e87ee5fb)
@@ -128,8 +128,8 @@ val RemoteRootCodecs.procedureU2EExtractContextU2EResult: RemoteRootCodec<Proced
 val RemoteRootCodecs.procedureU2EFinalizeFileCheckpointU2ERequest: RemoteRootCodec<ProcedurefinalizeFileCheckpointRequest_9cb900aa2d>
     get() = RemoteRootCodec("procedure.finalizeFileCheckpoint.request", serializer<ProcedurefinalizeFileCheckpointRequest_9cb900aa2d>(), schema_9cb900aa2dda44d0)
 
-val RemoteRootCodecs.procedureU2EFinalizeFileCheckpointU2EResult: RemoteRootCodec<ProcedurefinalizeFileCheckpointResult_3d2143ef33>
-    get() = RemoteRootCodec("procedure.finalizeFileCheckpoint.result", serializer<ProcedurefinalizeFileCheckpointResult_3d2143ef33>(), schema_3d2143ef33ebcde9)
+val RemoteRootCodecs.procedureU2EFinalizeFileCheckpointU2EResult: RemoteRootCodec<ProcedurefinalizeFileCheckpointResult_172675ebfd>
+    get() = RemoteRootCodec("procedure.finalizeFileCheckpoint.result", serializer<ProcedurefinalizeFileCheckpointResult_172675ebfd>(), schema_172675ebfd87dfcc)
 
 val RemoteRootCodecs.procedureU2EForgeClosePrU2ERequest: RemoteRootCodec<ProcedureforgeClosePrRequest_c5c17f76a2>
     get() = RemoteRootCodec("procedure.forgeClosePr.request", serializer<ProcedureforgeClosePrRequest_c5c17f76a2>(), schema_c5c17f76a21e5ff1)

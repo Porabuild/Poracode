@@ -81,7 +81,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2ECreateFileCheckpointU2EResult: RemoteRootCodec<ProcedurecreateFileCheckpointResult_012b6b31ad> = .init(id: "procedure.createFileCheckpoint.result", schema: RemoteSchemas.schema_012b6b31ad80d567)
+  static let procedureU2ECreateFileCheckpointU2EResult: RemoteRootCodec<ProcedurecreateFileCheckpointResult_040cb03c5c> = .init(id: "procedure.createFileCheckpoint.result", schema: RemoteSchemas.schema_040cb03c5c73150c)
 }
 
 public extension RemoteRootCodecs {
@@ -165,7 +165,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EFinalizeFileCheckpointU2EResult: RemoteRootCodec<ProcedurefinalizeFileCheckpointResult_3d2143ef33> = .init(id: "procedure.finalizeFileCheckpoint.result", schema: RemoteSchemas.schema_3d2143ef33ebcde9)
+  static let procedureU2EFinalizeFileCheckpointU2EResult: RemoteRootCodec<ProcedurefinalizeFileCheckpointResult_172675ebfd> = .init(id: "procedure.finalizeFileCheckpoint.result", schema: RemoteSchemas.schema_172675ebfd87dfcc)
 }
 
 public extension RemoteRootCodecs {

@@ -333,7 +333,33 @@ fn the_folder_is_inside_the_project_only_around_its_submodules() {
                 "operationKey": "three" }),
         )
         .unwrap_err();
-    assert_eq!(refused.code, "repository_worktree_failed");
+    // A 5xx would tell clients that it may have been applied.
+    assert_eq!(
+        (refused.status, refused.code.as_ref()),
+        (409, "repository_worktree_failed")
+    );
+}
+
+#[test]
+fn a_folder_that_lost_its_repository_is_not_taken_for_the_one_around_it() {
+    let host = Host::superproject();
+    let fix = host.create(&["api"]);
+    let (git, away) = (host.at("libs/web-app/.git"), host.at("away"));
+    std::fs::rename(&git, &away).unwrap();
+    let ids = ["libs/web-app"];
+    let created = host
+        .create_with(&ids, json!({ "operationKey": "two" }))
+        .unwrap_err();
+    let added = host
+        .run(
+            "addWorktreeRepositories",
+            json!({ "worktreePath": fix, "selections": select(&ids), "operationKey": "three" }),
+        )
+        .unwrap_err();
+    for error in [created, added] {
+        assert_eq!(error.code, "repository_not_ready", "{error:?}");
+    }
+    std::fs::rename(&away, &git).unwrap();
 }
 
 #[test]

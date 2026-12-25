@@ -231,7 +231,8 @@ struct RichChatCheckpointSheet: View {
   ) -> String {
     guard
       let repositories = rewindRepositories?.message(
-        to: checkpointItemID, files: files, turns: controller.state.collection.turns)
+        to: checkpointItemID, files: files,
+        checkpoints: controller.state.collection.turns + controller.state.collection.checkpoints)
     else { return message }
     return "\(message)\n\n\(repositories)"
   }

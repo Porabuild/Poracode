@@ -104,7 +104,8 @@ extension RichChatTimelineView {
     if plan.hasFileCheckpoint, projectLocation != nil,
       let repositories = rewindRepositories?.message(
         from: plan.checkpointItemID, items: controller.timeline?.rawItems ?? [],
-        turns: checkpointController.state.collection.turns)
+        checkpoints: checkpointController.state.collection.turns
+          + checkpointController.state.collection.checkpoints)
     {
       parts.append(repositories)
     }

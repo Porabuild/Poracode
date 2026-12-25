@@ -237,7 +237,7 @@ describe("remote v3 native binding generator", () => {
         // Optional usage balances and local activity add four structural types and one Kotlin shard.
         // Optional file sizes change three read results and add one Swift shard.
         // Optional compact inventory and file revision batches add one structural type.
-        sourceHash: "sha256:f6db1babfa043982344a5ffd90a1b42924359359d715ad73bb3e3a21e570e035",
+        sourceHash: "sha256:682c9f143ebf6653f0a2a2af3593cff54c4de5430120d632bd60725c9ee43538",
         manifestHash: "sha256:dd68200087c0091049cee75e6de8d5637bbf0e940cafee8a541e1093dd84d100",
         counts: {
           routes: 136,
@@ -253,7 +253,7 @@ describe("remote v3 native binding generator", () => {
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
           swiftFiles: 190,
-          kotlinFiles: 157,
+          kotlinFiles: 156,
           stateMachines: 5,
         },
       });
