@@ -208,4 +208,34 @@ describe("Select rich options", () => {
     expect(labelSpan).toHaveClass("min-w-0", "flex-1", "truncate");
     expect(labelSpan).toHaveTextContent("feature/very-long-branch-name-that-truncates");
   });
+
+  it("virtualizes 300 options and leaves short 3-option lists unvirtualized", async () => {
+    const manyOptions = Array.from({ length: 300 }, (_, index): SelectOption => ({
+      id: `opt-${index}`,
+      label: `Model ${index + 1}`,
+    }));
+    const { rerender } = render(
+      <Select aria-label="Guide model" options={manyOptions} value="opt-0" onChange={() => {}} />,
+    );
+
+    fireEvent.click(screen.getByLabelText("Guide model"));
+    const virtualListbox = await screen.findByRole("listbox");
+    expect(virtualListbox).toHaveAttribute("data-virtualized", "true");
+    expect(virtualListbox).toHaveClass("max-h-60", "overflow-y-auto", "overflow-x-hidden", "p-0");
+
+    fireEvent.keyDown(virtualListbox, { key: "Escape" });
+
+    const shortOptions: SelectOption[] = [
+      { id: "s1", label: "Small 1" },
+      { id: "s2", label: "Small 2" },
+      { id: "s3", label: "Small 3" },
+    ];
+    rerender(
+      <Select aria-label="Guide model" options={shortOptions} value="s1" onChange={() => {}} />,
+    );
+    fireEvent.click(screen.getByLabelText("Guide model"));
+    const shortListbox = await screen.findByRole("listbox");
+    expect(shortListbox).not.toHaveAttribute("data-virtualized");
+    expect(shortListbox.querySelectorAll('[role="option"]')).toHaveLength(3);
+  });
 });

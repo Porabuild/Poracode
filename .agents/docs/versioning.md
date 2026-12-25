@@ -441,9 +441,9 @@ back to local probes or deterministic tinted monograms when absent.
   - Mirrored copies / consumers: Renderer persisted copy `src/renderer/state/agentStatusesStore.ts` (`version` 94); `native/hostd/src/host_admin/providers.rs` reads the same range; development hosts read the installed app's file through `detection_usage/status_seed.rs`
   - Old artifacts: Provider policies retain compatible rows; raise the minimum for shared changes. Bump both writers; test previous fixtures.
 - **Provider usage cache**
-  - Version constant: `native/hostd/src/native_supervisor/usage/mod.rs` `USAGE_CACHE_VERSION` (22)
+  - Version constant: `native/hostd/src/native_supervisor/usage/mod.rs` `USAGE_CACHE_VERSION` (23)
   - Mirrored copies / consumers: Renderer usage store is memory-only
-  - Old artifacts: Invalidate on shape or semantic change. 22 drops readings that could hold the default account's figures for a Grok profile, or the Muse CLI's error text. Muse readings are also scoped to the CLI account.
+  - Old artifacts: Invalidate on shape or semantic change. 23 drops cached Antigravity passive-quota error snapshots. 22 dropped readings that could hold the default account's figures for a Grok profile, or the Muse CLI's error text. Muse readings are also scoped to the CLI account.
 - **Claude fast-mode cache**
   - Version constant: History: the TypeScript cache was deleted with the Node supervisor
   - Mirrored copies / consumers: None

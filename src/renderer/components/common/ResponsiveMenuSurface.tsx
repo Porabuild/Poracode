@@ -42,6 +42,8 @@ export function ResponsiveMenuSurface(props: {
   readonly placement?: Placement;
   /** Desktop `Popover.Content` className. */
   readonly contentClassName?: string;
+  /** Desktop `Popover.Content` max height in pixels (forwarded to React Aria). */
+  readonly maxHeight?: number;
   /** Desktop `Popover.Dialog` className. */
   readonly dialogClassName?: string;
   /** Additional class for the compact bottom sheet. */
@@ -74,6 +76,7 @@ export function ResponsiveMenuSurface(props: {
         {props.isOpen ? (
           <Popover.Content
             placement={props.placement ?? "top start"}
+            {...(props.maxHeight !== undefined ? { maxHeight: props.maxHeight } : {})}
             {...(contentClassName ? { className: contentClassName } : {})}
           >
             <Popover.Dialog

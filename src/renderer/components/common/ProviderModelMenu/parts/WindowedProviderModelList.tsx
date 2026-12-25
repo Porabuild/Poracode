@@ -508,6 +508,7 @@ export const WindowedProviderModelList = forwardRef<
     if (!element) return;
     const activeItem = items[activeIndex];
     if (!activeItem) return;
+    shouldAutoScrollRef.current = false;
     const rowTop = itemTop(meta, activeIndex);
     const rowHeight = windowedItemHeight(activeItem, modelRowHeight);
     const rowBottom = rowTop + rowHeight;
@@ -681,7 +682,7 @@ export const WindowedProviderModelList = forwardRef<
           activeIndex >= 0 ? `${domIdPrefix}-${items[activeIndex]?.id}` : undefined
         }
         className={`poracode-model-menu-listbox no-scrollbar overflow-y-auto outline-none ${
-          mobileExpanded ? "min-h-0 flex-1 max-h-none" : "max-h-72"
+          mobileExpanded ? "min-h-0 flex-1 max-h-none" : "min-h-0 max-h-72"
         }`}
         data-mobile={mobile ? "true" : undefined}
         style={mobileExpanded ? undefined : { height: viewportHeight }}

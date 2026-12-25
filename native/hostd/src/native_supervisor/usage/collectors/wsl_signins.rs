@@ -259,6 +259,7 @@ mod tests {
     /// A distribution whose `agy` is of `version`.
     struct Agy {
         version: &'static str,
+        signed_in: bool,
         asked: Mutex<Vec<String>>,
     }
 
@@ -271,6 +272,9 @@ mod tests {
             self.asked.lock().unwrap().push(script.to_owned());
             if script.contains("--version") {
                 return Some(format!("{}\n", self.version));
+            }
+            if script.contains("login --status") || script.contains("auth.json") {
+                return self.signed_in.then(|| "ok\n".to_owned());
             }
             Some(
                 r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
@@ -286,16 +290,22 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_quota_is_read_from_a_distro_only_on_a_refresh() {
+    fn antigravity_quota_is_read_from_a_distro_automatically_with_login_guards() {
         let home = tempfile::tempdir().expect("home");
-        let refresh = super::super::explicit_collector("antigravity").expect("refresh");
-        let passive = BUILTIN_COLLECTORS
+        let collector = BUILTIN_COLLECTORS
             .iter()
             .find(|spec| spec.id == "antigravity")
             .expect("collector");
-        for (version, status, runs) in [("1.5.4", "ok", 2), ("1.1.10", "error", 1)] {
+        for (version, signed_in, status, runs, calls_usage) in [
+            ("1.6.2", true, "ok", 3, true),
+            ("1.6.2", false, "auth-missing", 2, false),
+            ("1.5.4", true, "ok", 3, true),
+            ("1.5.4", false, "auth-missing", 2, false),
+            ("1.1.10", true, "auth-missing", 1, false),
+        ] {
             let host = Arc::new(Agy {
                 version,
+                signed_in,
                 asked: Mutex::default(),
             });
             let mut ctx = context("antigravity", home.path());
@@ -303,12 +313,19 @@ mod tests {
                 host.clone(),
                 vec!["Ubuntu".into()],
             )));
-            assert_eq!((passive.collect)(&ctx)["status"], "error");
-            assert!(host.asked.lock().unwrap().is_empty());
 
-            assert_eq!(refresh(&ctx)["status"], status, "{version}");
+            assert_eq!(
+                (collector.collect)(&ctx)["status"],
+                status,
+                "{version} signed_in={signed_in}"
+            );
             let asked = host.asked.lock().unwrap().clone();
-            assert_eq!(asked.len(), runs, "{asked:?}");
+            assert_eq!(asked.len(), runs, "{version} {asked:?}");
+            assert_eq!(
+                asked.iter().any(|script| script.contains("/usage")),
+                calls_usage,
+                "{version} {asked:?}"
+            );
             assert!(asked.iter().all(|script| script.contains("</dev/null")));
         }
     }

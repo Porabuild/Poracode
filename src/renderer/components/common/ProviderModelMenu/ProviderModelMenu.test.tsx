@@ -2055,3 +2055,64 @@ describe("mobile fullscreen and search selection reliability", () => {
     expect(trigger.textContent).not.toContain("claude-fable-5-1");
   });
 });
+
+describe("desktop model menu scroll containment", () => {
+  it("preserves scroll position across parent rerenders with 300 models", async () => {
+    layoutMock.compact = false;
+    const { rerender } = render(
+      <ProviderModelMenu
+        providers={[makeProvider(300)]}
+        currentAgentKind="codex"
+        currentModel="model-150"
+        onChange={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+
+    const listbox = await screen.findByRole("listbox", { name: "Models" });
+    expect(listbox).toHaveClass("no-scrollbar", "min-h-0", "max-h-72");
+    const dialog = listbox.closest('[role="dialog"]');
+    expect(dialog).toHaveClass("max-h-[inherit]");
+
+    await waitFor(() => {
+      expect(listbox.scrollTop).toBeGreaterThan(0);
+    });
+
+    const targetScrollTop = 260 * 28;
+    fireEvent.scroll(listbox, { target: { scrollTop: targetScrollTop } });
+    expect(await within(listbox).findByText("Model 265")).toBeInTheDocument();
+
+    // Parent rerender allocates a fresh providers array/object. Scroll must not snap back to model-150.
+    rerender(
+      <ProviderModelMenu
+        providers={[makeProvider(300)]}
+        currentAgentKind="codex"
+        currentModel="model-150"
+        onChange={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(listbox.scrollTop).toBe(targetScrollTop);
+    });
+    expect(within(listbox).getByText("Model 265")).toBeInTheDocument();
+  });
+
+  it("keeps short 3-model lists visible inside the bounded popover", async () => {
+    layoutMock.compact = false;
+    render(
+      <ProviderModelMenu
+        providers={[makeProvider(3)]}
+        currentAgentKind="codex"
+        currentModel="model-1"
+        onChange={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+    const listbox = await screen.findByRole("listbox", { name: "Models" });
+    expect(listbox).toHaveClass("no-scrollbar", "min-h-0", "max-h-72");
+    expect(within(listbox).getAllByRole("option")).toHaveLength(3);
+  });
+});

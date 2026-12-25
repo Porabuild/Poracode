@@ -742,4 +742,68 @@ describe("ModelVisibilitySection", () => {
       heightSpy.mockRestore();
     }
   });
+
+  it("bounds single-provider visibility popover with 300 models using valid max-h-[inherit] and scrolls cleanly", async () => {
+    envMocks.mobile = false;
+    const widthSpy = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(384);
+    const heightSpy = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(360);
+    try {
+      const manyModels = Array.from({ length: 300 }, (_, i) => ({
+        id: `pi-model-${String(i + 1).padStart(3, "0")}`,
+        label: `Pi Model ${i + 1}`,
+      }));
+      useAgentStatusesStore.setState({
+        agentStatuses: [
+          {
+            kind: "bulk",
+            label: "Bulk Provider",
+            installed: true,
+            authState: "authenticated",
+            capabilities: makeCapabilities({ models: manyModels }),
+          },
+        ],
+      });
+
+      render(<ModelVisibilitySection />);
+      fireEvent.click(screen.getByRole("button", { name: "Visible models" }));
+      const listbox = await screen.findByRole("listbox", { name: "Visible models" });
+      const dialog = listbox.closest('[role="dialog"]');
+      expect(dialog).not.toBeNull();
+      expect(dialog).toHaveClass("max-h-[inherit]");
+      expect(dialog!.className).not.toContain("min(28rem,inherit)");
+      expect(listbox).toHaveClass("min-h-0", "flex-1", "overflow-y-auto");
+
+      fireEvent.scroll(listbox, { target: { scrollTop: 220 * 28 } });
+      expect(await within(listbox).findByText("Pi Model 225")).toBeInTheDocument();
+    } finally {
+      widthSpy.mockRestore();
+      heightSpy.mockRestore();
+    }
+  });
+
+  it("renders all models in a short 3-model single-provider visibility popover", async () => {
+    envMocks.mobile = false;
+    useAgentStatusesStore.setState({
+      agentStatuses: [
+        {
+          kind: "short",
+          label: "Short Provider",
+          installed: true,
+          authState: "authenticated",
+          capabilities: makeCapabilities({
+            models: [
+              { id: "s1", label: "Short 1" },
+              { id: "s2", label: "Short 2" },
+              { id: "s3", label: "Short 3" },
+            ],
+          }),
+        },
+      ],
+    });
+
+    render(<ModelVisibilitySection />);
+    fireEvent.click(screen.getByRole("button", { name: "Visible models" }));
+    const listbox = await screen.findByRole("listbox", { name: "Visible models" });
+    expect(within(listbox).getAllByRole("option")).toHaveLength(3);
+  });
 });
