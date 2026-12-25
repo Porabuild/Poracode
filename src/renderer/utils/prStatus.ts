@@ -394,3 +394,58 @@ export function normalizeMergeQueueRemovalReason(
   if (normalized === "stale") return "stale";
   return "other";
 }
+
+export function getMergeQueueStateMessage(state: string): MessageDescriptor {
+  if (state === "awaiting-checks" || state === "awaiting_checks") {
+    return msg`Waiting for merge queue checks.`;
+  }
+  if (state === "mergeable") return msg`Ready to merge from queue.`;
+  if (state === "locked") return msg`Queue entry locked while merging.`;
+  if (state === "unmergeable") return msg`Queue entry cannot be merged.`;
+  return msg`Queued for merge.`;
+}
+
+export function getMergeQueueRemovalMessage(
+  reason: string | null | undefined,
+  style: "label" | "sentence" = "label",
+): MessageDescriptor {
+  const normalized = normalizeMergeQueueRemovalReason(reason);
+  if (style === "sentence") {
+    if (normalized === "checks-failed") return msg`Removed from merge queue: checks failed.`;
+    if (normalized === "merge-conflict") return msg`Removed from merge queue: merge conflict.`;
+    return msg`Removed from merge queue.`;
+  }
+  if (normalized === "checks-failed") return msg`Removed from merge queue: checks failed`;
+  if (normalized === "merge-conflict") return msg`Removed from merge queue: merge conflict`;
+  return msg`Removed from merge queue`;
+}
+
+const mergeQueueEtaFormatters = new Map<string, Intl.NumberFormat>();
+
+function getMergeQueueEtaFormatter(locale: string, unit: "second" | "minute" | "hour") {
+  const key = `${locale}:${unit}`;
+  let formatter = mergeQueueEtaFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, {
+      style: "unit",
+      unit,
+      unitDisplay: "narrow",
+    });
+    mergeQueueEtaFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
+export function formatMergeQueueEta(seconds: number, locale: string): string {
+  const roundedSeconds = Math.max(1, Math.round(seconds));
+  if (roundedSeconds < 60) {
+    return getMergeQueueEtaFormatter(locale, "second").format(roundedSeconds);
+  }
+  const minutes = Math.round(roundedSeconds / 60);
+  if (minutes < 60) {
+    return getMergeQueueEtaFormatter(locale, "minute").format(minutes);
+  }
+  const rem = minutes % 60;
+  const hours = getMergeQueueEtaFormatter(locale, "hour").format(Math.floor(minutes / 60));
+  return rem > 0 ? `${hours} ${getMergeQueueEtaFormatter(locale, "minute").format(rem)}` : hours;
+}

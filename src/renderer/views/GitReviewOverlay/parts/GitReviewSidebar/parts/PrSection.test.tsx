@@ -79,8 +79,18 @@ vi.mock("@heroui/react", () => {
     Content: Wrapper,
   });
   const Popover = Object.assign(Wrapper, {
-    Trigger: Wrapper,
-    Content: Wrapper,
+    Trigger: (props: { children?: ReactNode; "aria-label"?: string; className?: string }) => (
+      <div
+        role={props["aria-label"] ? "button" : undefined}
+        aria-label={props["aria-label"]}
+        className={props.className}
+      >
+        {props.children}
+      </div>
+    ),
+    Content: (props: { children?: ReactNode }) => (
+      <div data-testid="popover-content">{props.children}</div>
+    ),
     Dialog: Wrapper,
     Heading: Wrapper,
     Arrow: () => null,
@@ -157,6 +167,12 @@ const baseProps = {
   handleRestack: vi.fn<() => void>(),
   handleMergeStack: vi.fn<() => Promise<void>>(async () => undefined),
 };
+
+function getInlineByText(text: string): HTMLElement[] {
+  return screen
+    .getAllByText(text)
+    .filter((el) => el.closest('[data-testid="popover-content"]') === null);
+}
 
 /** The panel's arrangement: status on top, next step in the footer. */
 function PrPanel(props: Partial<Parameters<typeof PrSection>[0]>) {
@@ -239,6 +255,49 @@ describe("PrSection", () => {
 
     view.rerender(<PrSection {...baseProps} onRefreshPr={onRefreshPr} />);
     expect(onRefreshPr).toHaveBeenCalledOnce();
+  });
+
+  it("renders only the status dot on the PR title row without duplicating the blocked label", () => {
+    useGitStore.setState({
+      prData: {
+        [prKey]: {
+          ...pr,
+          checksStatus: "FAILURE",
+          mergeStateStatus: "BLOCKED",
+        },
+      },
+    });
+
+    render(<PrPanel onBypassChange={() => undefined} />);
+
+    const titleRow = screen.getByText("#42 - Improve PR summary").parentElement!;
+    const trigger = screen.getByRole("button", { name: "Merging is blocked" });
+    expect(titleRow).toContainElement(trigger);
+    expect(trigger).toHaveTextContent("");
+    expect(trigger.querySelector(".rounded-full")).toHaveClass("bg-danger");
+
+    // Outside popovers, "Merging is blocked" appears only once (in the bottom blocked block).
+    expect(getInlineByText("Merging is blocked")).toHaveLength(1);
+    expect(
+      screen.getByRole("button", { name: "Bypass branch protection rules" }),
+    ).toBeInTheDocument();
+  });
+
+  it("falls back to Draft in the PR link when a draft PR has an empty title", () => {
+    useGitStore.setState({
+      prData: {
+        [prKey]: {
+          ...pr,
+          state: "draft",
+          isDraft: true,
+          title: "",
+        },
+      },
+    });
+
+    render(<PrPanel />);
+
+    expect(screen.getByText("#42 - Draft")).toBeInTheDocument();
   });
 
   it("shows a danger status when merge conflicts must be resolved", () => {
@@ -375,9 +434,7 @@ describe("PrSection", () => {
     render(<PrPanel />);
 
     expect(screen.getAllByText("Merging is blocked").length).toBeGreaterThan(0);
-    expect(
-      screen.getByText("Base branch is ahead — branch must be updated first."),
-    ).toBeInTheDocument();
+    expect(getInlineByText("Base branch is ahead — branch must be updated first.")).toHaveLength(1);
     expect(screen.queryByText("Awaiting review")).not.toBeInTheDocument();
   });
 
@@ -512,7 +569,7 @@ describe("stacked pull requests", () => {
     showStack([layer(41, "main", "draft"), layer(42, "layer-41")]);
     render(<PrPanel />);
     expect(screen.getByRole("button", { name: "Merge 2 PRs" })).toBeDisabled();
-    expect(screen.getByText("Lower layers include a draft PR.")).toBeInTheDocument();
+    expect(getInlineByText("Lower layers include a draft PR.")).toHaveLength(1);
   });
 
   it("shows no footer step while queued and keeps removal in the row menu", () => {
