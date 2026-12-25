@@ -15966,6 +15966,7 @@ msgid "Reconnect the server to add projects."
 msgstr "プロジェクトを追加するにはサーバーに再接続してください。"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
+#: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Reconnecting"
 msgstr "再接続中"
 

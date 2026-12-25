@@ -12,6 +12,7 @@ import type { AgentVision } from "@/shared/agentVision";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { ThreadAgentVisionDock, useThreadAgentVision } from "./ThreadAgentVisionDock";
 import {
+  AGENT_VISION_GRACE_MS,
   setAgentVisionSocketSender,
   handleAgentVisionServerMessage,
 } from "@/renderer/browser/agentVisionStream";
@@ -76,12 +77,16 @@ describe("ThreadAgentVisionDock", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
-    expect(hook.result.current).toBe(vision);
+    expect(hook.result.current.vision).toBe(vision);
     fixture.agentVision.mockRejectedValue(new Error("disconnected"));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
-    expect(hook.result.current).toBeNull();
+    expect(hook.result.current).toEqual({ vision, reconnecting: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_VISION_GRACE_MS);
+    });
+    expect(hook.result.current).toEqual({ vision: null, reconnecting: false });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
@@ -133,10 +138,85 @@ describe("ThreadAgentVisionDock", () => {
       });
     });
     await act(async () => fallback.reject(new Error("HTTP unavailable")));
-    expect(hook.result.current).toEqual(vision);
+    expect(hook.result.current.vision).toEqual(vision);
     hook.unmount();
     setAgentVisionSocketSender(undefined, null);
   });
+
+  it("keeps the last frame when a long-quiet stream drops, and recovers", async () => {
+    vi.useFakeTimers();
+    const send = vi.fn<(message: RemoteWebSocketClientMessage) => boolean>(() => true);
+    setAgentVisionSocketSender(undefined, send);
+    const live = { ...vision, streamVersion: 1 as const };
+    fixture.agentVision
+      .mockReset()
+      .mockResolvedValueOnce(live)
+      .mockRejectedValue(new Error("offline"));
+    fixture.activation = { client: { agentVision: fixture.agentVision } };
+    const hook = renderHook(() => useThreadAgentVision("quiet", true, true));
+    // The host sends nothing while the picture is unchanged.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_VISION_GRACE_MS * 3);
+    });
+    act(() => setAgentVisionSocketSender(undefined, null));
+    expect(hook.result.current).toEqual({ vision: live, reconnecting: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(hook.result.current).toEqual({ vision: live, reconnecting: true });
+    fixture.agentVision.mockResolvedValue(live);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(hook.result.current).toEqual({ vision: live, reconnecting: false });
+    // A host that goes away for good must not leave a frozen picture behind.
+    fixture.activation = null;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_VISION_GRACE_MS + 1000);
+    });
+    expect(hook.result.current).toEqual({ vision: null, reconnecting: false });
+    hook.unmount();
+  });
+
+  it("marks and then drops the last frame while a fallback request hangs", async () => {
+    vi.useFakeTimers();
+    setAgentVisionSocketSender(undefined, () => true);
+    const live = { ...vision, streamVersion: 1 as const };
+    fixture.agentVision
+      .mockReset()
+      .mockResolvedValueOnce(live)
+      .mockReturnValue(new Promise(() => {}));
+    fixture.activation = { client: { agentVision: fixture.agentVision } };
+    const hook = renderHook(() => useThreadAgentVision("hung", true, true));
+    await act(async () => {});
+    act(() => setAgentVisionSocketSender(undefined, null));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(hook.result.current).toEqual({ vision: live, reconnecting: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AGENT_VISION_GRACE_MS);
+    });
+    expect(hook.result.current).toEqual({ vision: null, reconnecting: false });
+    hook.unmount();
+  });
+
+  it("says it is reconnecting instead of naming a running action", () => {
+    render(
+      <AppProvider>
+        <ThreadAgentVisionDock
+          threadId="a"
+          vision={vision}
+          reconnecting
+          collapsed={false}
+          onCollapsedChange={() => {}}
+        />
+      </AppProvider>,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Browser: Reconnecting");
+    expect(screen.getByRole("img", { name: "Agent's view" })).toHaveAttribute("src", vision.image);
+  });
+
   it("enlarges a live preview, follows new frames and sources, and closes with Escape", async () => {
     const view = render(
       <AppProvider>
@@ -215,11 +295,11 @@ describe("ThreadAgentVisionDock", () => {
     await act(async () => {
       second.resolve({ ...vision, target: "thread-b" });
     });
-    expect(hook.result.current?.target).toBe("thread-b");
+    expect(hook.result.current.vision?.target).toBe("thread-b");
     await act(async () => {
       first.resolve({ ...vision, target: "thread-a" });
     });
-    expect(hook.result.current?.target).toBe("thread-b");
+    expect(hook.result.current.vision?.target).toBe("thread-b");
     hook.unmount();
   });
 
@@ -229,7 +309,7 @@ describe("ThreadAgentVisionDock", () => {
     const hook = renderHook(({ visible }) => useThreadAgentVision("a", visible, false), {
       initialProps: { visible: true },
     });
-    await waitFor(() => expect(hook.result.current).toEqual(vision));
+    await waitFor(() => expect(hook.result.current.vision).toEqual(vision));
     expect(fixture.agentVision).toHaveBeenCalledWith("a", false, expect.any(AbortSignal));
     hook.rerender({ visible: false });
     expect(fixture.agentVision.mock.calls[0]?.[2].aborted).toBe(true);

@@ -10,6 +10,13 @@
  */
 export type CdpEventHandler = (params: unknown) => void;
 
+/**
+ * CDP's own name for a lost session. The client emits it on every detach,
+ * because `send` reattaches by itself and would otherwise hide the loss of
+ * session state such as a running screencast.
+ */
+export const CDP_DETACHED_EVENT = "Inspector.detached";
+
 export interface CdpSession {
   attach(): Promise<void>;
   isAttached(): boolean;

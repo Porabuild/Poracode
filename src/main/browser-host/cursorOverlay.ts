@@ -134,6 +134,17 @@ export async function setCursorOverlayVisible(cdp: CdpSession, visible: boolean)
   await settleBounded(evalJs(cdp, expression));
 }
 
+/** How long after a restore the painted page may still lack the cursor. */
+const OVERLAY_REPAINT_MS = 100;
+const hiddenOverlays = new WeakMap<CdpSession, { depth: number; settledAt: number }>();
+
+/** Whether a screenshot currently hides the cursor, or has only just restored
+ * it. A live preview skips these moments so the cursor does not blink. */
+export function isCursorOverlayHidden(cdp: CdpSession): boolean {
+  const hidden = hiddenOverlays.get(cdp);
+  return hidden !== undefined && (hidden.depth > 0 || Date.now() < hidden.settledAt);
+}
+
 /** Hide the agent-presence cursor and click ripples for the duration of a page
  * screenshot, then restore them even if capture fails. The injected style is
  * reference-counted so overlapping captures cannot reveal the overlay early. */
@@ -143,6 +154,9 @@ export async function withCursorOverlayHidden<T>(
 ): Promise<T> {
   let shouldRestore = false;
   let captureFinished = false;
+  const hidden = hiddenOverlays.get(cdp) ?? { depth: 0, settledAt: 0 };
+  hidden.depth += 1;
+  hiddenOverlays.set(cdp, hidden);
   const hidePromise = evalJs<boolean>(cdp, HIDE_OVERLAY_FOR_SCREENSHOT);
   const hideResult = await settleBounded(hidePromise);
   if (hideResult.status === "fulfilled") {
@@ -167,6 +181,8 @@ export async function withCursorOverlayHidden<T>(
     if (shouldRestore) {
       await settleBounded(restoreCursorOverlay(cdp));
     }
+    hidden.depth -= 1;
+    hidden.settledAt = Date.now() + OVERLAY_REPAINT_MS;
   }
 }
 
