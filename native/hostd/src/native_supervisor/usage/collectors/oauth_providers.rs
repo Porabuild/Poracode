@@ -954,6 +954,32 @@ pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
         }
     }
 
+    // Current free plans have no premium requests and count chat in its own
+    // snapshot instead of `limited_user_quotas`.
+    let chat = &body["quota_snapshots"]["chat"];
+    if windows.is_empty()
+        && !unlimited_premium
+        && chat["unlimited"].as_bool() != Some(true)
+        && let Some(limit) = json_f64(&chat["entitlement"]).filter(|limit| *limit > 0.0)
+        && let Some(remaining) = json_f64(&chat["remaining"])
+    {
+        let used = (limit - remaining).max(0.0);
+        let mut w = Map::new();
+        w.insert("id".into(), json!("monthly"));
+        w.insert("label".into(), json!("Chat (monthly)"));
+        w.insert(
+            "usedPercent".into(),
+            json!(clamp_percent(used / limit * 100.0)),
+        );
+        w.insert("unit".into(), json!("requests"));
+        w.insert("limit".into(), json!(limit));
+        w.insert("used".into(), json!(used));
+        if let Some(resets_at) = paid_reset {
+            w.insert("resetsAt".into(), json!(resets_at));
+        }
+        windows.push(Value::Object(w));
+    }
+
     let mut snap = Map::new();
     snap.insert("providerId".into(), json!("copilot"));
     snap.insert("status".into(), json!("ok"));
@@ -983,6 +1009,28 @@ fn zero_copilot_entitlement_does_not_report_exhausted_quota() {
             "premium_interactions": {"entitlement": 0, "remaining": 0, "percent_remaining": 0}
         }
     });
+    assert_eq!(parse_copilot_usage(&body, 0)["windows"], json!([]));
+}
+
+#[test]
+fn a_free_copilot_plan_reports_its_chat_quota() {
+    let mut body = json!({
+        "copilot_plan": "individual",
+        "access_type_sku": "free_limited_copilot",
+        "limited_user_quotas": null,
+        "quota_reset_date": "2027-01-01",
+        "quota_snapshots": {
+            "chat": {"entitlement": 200, "remaining": 150, "unlimited": false},
+            "premium_interactions": {"entitlement": 0, "remaining": 0, "percent_remaining": 0}
+        }
+    });
+    let window = &parse_copilot_usage(&body, 0)["windows"][0];
+    assert_eq!(window["label"], "Chat (monthly)");
+    assert_eq!(window["usedPercent"].as_f64(), Some(25.0));
+    assert_eq!(window["used"].as_f64(), Some(50.0));
+    assert!(window["resetsAt"].is_number());
+
+    body["quota_snapshots"]["chat"]["unlimited"] = json!(true);
     assert_eq!(parse_copilot_usage(&body, 0)["windows"], json!([]));
 }
 
