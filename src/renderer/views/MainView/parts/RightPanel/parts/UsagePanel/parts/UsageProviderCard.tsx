@@ -1,4 +1,4 @@
-import { type FormEvent } from "react";
+import { type FormEvent, type ReactNode } from "react";
 import { Tooltip } from "@heroui/react";
 import { LogIn, LogOut } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -16,6 +16,7 @@ export function UsageProviderCard(props: {
   compact: boolean;
   collapsed: boolean;
   draggable?: boolean | undefined;
+  footer?: ReactNode;
   onToggleCollapse: (id: string) => void;
 }) {
   const { id, label, compact } = props;

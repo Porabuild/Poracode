@@ -1,6 +1,7 @@
 //! Renewing the access token in a Claude Code credentials file.
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
@@ -49,6 +50,7 @@ pub(super) fn current(
     path: &Path,
     now_ms: u64,
     rejected: Option<&str>,
+    renewed_generation: &Mutex<Option<String>>,
 ) -> Option<String> {
     token_file::renewing(path, || {
         let (content, credentials) = token_file::read(path)?;
@@ -84,7 +86,9 @@ pub(super) fn current(
         oauth["refreshToken"] = json!(refresh);
         oauth["expiresAt"] = json!(expires_at);
         let merged = merged.to_string();
-        token_file::write(path, &merged);
+        if token_file::write(path, &merged) {
+            super::record_renewed_credential(renewed_generation, path);
+        }
         Some(merged)
     })
 }

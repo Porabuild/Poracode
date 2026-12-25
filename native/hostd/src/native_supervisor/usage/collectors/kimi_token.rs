@@ -28,7 +28,7 @@ fn expiry_ms(saved: &Value) -> Option<u64> {
 
 /// The stored access token, while at least a minute of it is left.
 pub(super) fn fresh(saved: &Value, now_ms: u64) -> Option<String> {
-    let token = text(saved, either(saved, "access_token", "accessToken"))?.trim();
+    let token = text(saved, either(saved, "access_token", "accessToken"))?;
     (expiry_ms(saved)? > now_ms.saturating_add(60_000)).then(|| token.to_owned())
 }
 
