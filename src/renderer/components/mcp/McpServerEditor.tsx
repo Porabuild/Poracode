@@ -1,5 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
-import { Description, FieldError, Input, Label, Tabs, TextArea, TextField } from "@heroui/react";
+import { Description, FieldError, Label, Tabs, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
+import { TextArea } from "@/renderer/components/common/TextArea";
 import { ChevronDown } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { DEFAULT_MCP_SERVER_TIMEOUT_MS, type McpServer } from "@/shared/contracts";

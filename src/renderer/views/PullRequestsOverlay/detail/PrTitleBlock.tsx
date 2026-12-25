@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Pencil } from "lucide-react";
-import { Button, Input, TextField } from "@heroui/react";
+import { Button, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { usePrTitle } from "@/renderer/state/gitSelectors";

@@ -33,6 +33,59 @@
   .content-surface-group {
     @apply divide-y divide-[var(--hairline-soft)];
   }
+
+  .inline-alert {
+    @apply px-3 py-2.5 text-xs leading-5;
+    border-radius: var(--content-surface-radius);
+    border: 1px solid var(--inline-alert-border);
+    background-color: var(--inline-alert-bg);
+    color: var(--inline-alert-fg);
+  }
+
+  .inline-alert--compact {
+    @apply px-2.5 py-2 text-xs leading-snug;
+  }
+
+  .inline-alert--danger {
+    --inline-alert-fg: color-mix(in oklab, var(--danger) 70%, var(--foreground));
+    --inline-alert-bg: color-mix(in oklab, var(--danger) 8%, transparent);
+    --inline-alert-border: color-mix(in oklab, var(--danger) 28%, transparent);
+  }
+
+  .inline-alert--warning {
+    --inline-alert-fg: color-mix(in oklab, var(--warning) 70%, var(--foreground));
+    --inline-alert-bg: color-mix(in oklab, var(--warning) 8%, transparent);
+    --inline-alert-border: color-mix(in oklab, var(--warning) 28%, transparent);
+  }
+
+  .inline-alert--success {
+    --inline-alert-fg: color-mix(in oklab, var(--success) 70%, var(--foreground));
+    --inline-alert-bg: color-mix(in oklab, var(--success) 8%, transparent);
+    --inline-alert-border: color-mix(in oklab, var(--success) 28%, transparent);
+  }
+
+  .inline-alert--info {
+    --inline-alert-fg: color-mix(in oklab, var(--accent) 55%, var(--foreground));
+    --inline-alert-bg: color-mix(in oklab, var(--accent) 8%, transparent);
+    --inline-alert-border: color-mix(in oklab, var(--accent) 28%, transparent);
+  }
+
+  .empty-state {
+    @apply flex flex-col items-center justify-center gap-1.5 px-4 py-8 text-center text-sm text-muted;
+  }
+
+  .empty-state--compact {
+    @apply px-3 py-6 text-xs;
+  }
+
+  .empty-state--spacious {
+    @apply px-6 py-12 text-sm;
+  }
+
+  .empty-state--framed {
+    border-radius: var(--content-surface-radius);
+    border: 1px dashed var(--hairline);
+  }
 }
 
 .modal__dialog:not(.modal__dialog--cover):not(.modal__dialog--full),
@@ -637,9 +690,10 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
 .poracode-welcome-button {
   position: relative;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.03);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  border: 1px solid var(--hairline);
+  background: color-mix(in oklab, var(--foreground) 4%, transparent);
+  color: var(--foreground);
+  box-shadow: 0 4px 12px color-mix(in oklab, black 10%, transparent);
   transform: scale(1);
   transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
   border-radius: 0.75rem;
@@ -647,17 +701,17 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
 
 .poracode-welcome-button:hover,
 .poracode-welcome-button[data-hovered="true"] {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.15);
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+  border-color: var(--hairline-strong);
   transform: scale(1.02);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  box-shadow: 0 8px 24px color-mix(in oklab, black 14%, transparent);
 }
 
 .poracode-welcome-button:active,
 .poracode-welcome-button[data-pressed="true"] {
-  background: rgba(255, 255, 255, 0.02);
+  background: color-mix(in oklab, var(--foreground) 11%, transparent);
   transform: scale(0.98);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 2px 6px color-mix(in oklab, black 10%, transparent);
 }
 
 .poracode-welcome-bg-glow {
@@ -667,12 +721,12 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   background:
     radial-gradient(
       150px circle at var(--mouse-x, -1000px) var(--mouse-y, -1000px),
-      rgba(255, 255, 255, 0.04) 0%,
+      color-mix(in oklab, var(--foreground) 4%, transparent) 0%,
       transparent 100%
     ),
     radial-gradient(
       250px circle at var(--comet-x, -1000px) var(--comet-y, -1000px),
-      rgba(255, 255, 255, 0.06) 0%,
+      color-mix(in oklab, var(--foreground) 6%, transparent) 0%,
       transparent 100%
     );
 }
@@ -707,7 +761,7 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
       rgba(0, 0, 0, 0.4) 40%,
       transparent 100%
     );
-  color: rgba(255, 255, 255, 0.8);
+  color: color-mix(in oklab, var(--foreground) 80%, transparent);
   font-family:
     ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New",
     monospace;
@@ -3836,7 +3890,8 @@ html[data-compact-layout]
   padding-bottom: calc(10rem + env(safe-area-inset-bottom));
 }
 
-html[data-compact-layout] :is([data-slot="button"], .input[data-control-size]) {
+html[data-compact-layout]
+  :is([data-slot="button"], .input[data-control-size]):where(:not(.poracode-borderless-field)) {
   min-height: var(--m-tap-min);
 }
 

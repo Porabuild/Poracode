@@ -108,12 +108,7 @@ function ProviderUsageRailItem(props: {
           </button>
         </Tooltip.Trigger>
         <Tooltip.Content placement="top" offset={8} className="px-2 py-1.5 text-xs">
-          <UsageTooltipBody
-            id={id}
-            label={label}
-            snapshot={snapshot}
-            swappable={ringGroups.length > 1}
-          />
+          <UsageTooltipBody id={id} label={label} snapshot={snapshot} />
         </Tooltip.Content>
       </Tooltip>
     </div>

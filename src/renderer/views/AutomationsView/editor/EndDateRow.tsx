@@ -1,4 +1,5 @@
-import { Input, TextField } from "@heroui/react";
+import { TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { Select } from "@/renderer/components/common";

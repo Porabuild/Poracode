@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Plural, Trans } from "@lingui/react/macro";
 import type { ScheduledTask } from "@/shared/contracts";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { AutomationRow } from "./AutomationRow";
 import type { AutomationGroup, AutomationGroupId } from "../model/automationGroups";
 
@@ -38,9 +39,9 @@ export function AutomationList(props: {
         </section>
       ))}
       {props.groups.length === 0 ? (
-        <p className="px-2.5 py-6 text-center text-xs text-muted">
+        <EmptyState density="compact">
           <Trans>No matching automations.</Trans>
-        </p>
+        </EmptyState>
       ) : null}
       {props.hiddenByWorkspaceCount > 0 ? (
         <p className="px-2.5 text-xs text-muted">

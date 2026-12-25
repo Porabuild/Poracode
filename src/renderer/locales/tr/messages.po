@@ -17699,10 +17699,6 @@ msgstr "Sağ"
 msgid "Right panel"
 msgstr "Sağ panel"
 
-#: src/renderer/components/providers/UsageTooltipBody.tsx
-msgid "Right-click to switch ring"
-msgstr "Halkayı değiştirmek için sağ tıklayın"
-
 #: src/renderer/views/PullRequestsOverlay/parts/PrReactions.tsx
 msgid "Rocket"
 msgstr "Roket"

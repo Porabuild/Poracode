@@ -8,6 +8,7 @@ import type { RemoteAccessScope } from "@/shared/remote";
 import { useAsyncOperation } from "@/renderer/hooks/useAsyncOperation";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { remoteConnectionKey, type RemoteServerRecord } from "@/renderer/state/remoteServers/types";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { useRemoteServerStatusLabel } from "@/renderer/components/common/RemoteServerStatusDot";
 
 const scopeLabels = {
@@ -150,9 +151,7 @@ export function RemoteConnectionDetails({ server }: { readonly server: RemoteSer
         </div>
       </details>
       {error || ((status === "error" || status === "offline") && runtime?.message) ? (
-        <p role="alert" className="rounded-xl bg-danger-soft px-3 py-2 text-xs text-danger">
-          {error || runtime?.message}
-        </p>
+        <InlineAlert tone="danger">{error || runtime?.message}</InlineAlert>
       ) : null}
     </section>
   );

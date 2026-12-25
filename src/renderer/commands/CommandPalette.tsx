@@ -6,7 +6,8 @@ import {
   type ReactNode,
 } from "react";
 import { recordFeatureSignal } from "@/renderer/state/featureUsageStore";
-import { Button, Input, Modal } from "@heroui/react";
+import { Button, Modal } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { useLingui } from "@lingui/react/macro";
 import type { MessageDescriptor } from "@lingui/core";
 import {
@@ -14,13 +15,13 @@ import {
   File,
   FolderOpen,
   ListFilter,
-  LoaderCircle,
   MessageSquare,
   Search,
   Settings,
   X,
   Zap,
 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useShallow } from "zustand/shallow";
 import type { Thread } from "@/shared/contracts";
 import { createSearchQuery } from "@/shared/searchMatching";
@@ -415,7 +416,7 @@ function SearchPaletteContent() {
               onPress={() => selectCategory(item.id)}
             >
               {item.id === "files" && fileSearch.loading ? (
-                <LoaderCircle aria-hidden="true" className="animate-spin" />
+                <PixelLoader size="xxs" aria-hidden />
               ) : (
                 item.icon
               )}

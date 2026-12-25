@@ -1,10 +1,11 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useEffect, useRef, useState } from "react";
-import { Button, Tooltip, toast } from "@heroui/react";
+import { Button, Label, TextField, Tooltip, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Import as ImportIcon, KeyRound, Plus, Search, ShieldCheck } from "lucide-react";
 import { readBridge } from "@/renderer/bridge";
-import { ConfirmDialog, Input, LightballTabs } from "@/renderer/components/common";
+import { ConfirmDialog, LightballTabs } from "@/renderer/components/common";
+import { Input } from "@/renderer/components/common/Input";
 import { Modal } from "@/renderer/components/common/Modal";
 import { useShallow } from "zustand/shallow";
 import {
@@ -314,47 +315,34 @@ function CredentialEditorModal(props: {
         </>
       }
     >
-      <label
-        htmlFor="browser-credential-origin"
-        className="flex flex-col gap-1.5 text-xs font-medium"
-      >
-        <Trans>Website</Trans>
+      <TextField value={origin} onChange={setOrigin}>
+        <Label htmlFor="browser-credential-origin">
+          <Trans>Website</Trans>
+        </Label>
         <Input
           id="browser-credential-origin"
           aria-label={t`Website origin`}
           inputMode="url"
           placeholder={t`https://example.com`}
-          value={origin}
-          onChange={(event) => setOrigin(event.currentTarget.value)}
         />
-      </label>
-      <label
-        htmlFor="browser-credential-username"
-        className="flex flex-col gap-1.5 text-xs font-medium"
-      >
-        <Trans>Username</Trans>
-        <Input
-          id="browser-credential-username"
-          aria-label={t`Username`}
-          autoComplete="username"
-          value={username}
-          onChange={(event) => setUsername(event.currentTarget.value)}
-        />
-      </label>
-      <label
-        htmlFor="browser-credential-password"
-        className="flex flex-col gap-1.5 text-xs font-medium"
-      >
-        <Trans>Password</Trans>
+      </TextField>
+      <TextField value={username} onChange={setUsername}>
+        <Label htmlFor="browser-credential-username">
+          <Trans>Username</Trans>
+        </Label>
+        <Input id="browser-credential-username" aria-label={t`Username`} autoComplete="username" />
+      </TextField>
+      <TextField value={password} onChange={setPassword}>
+        <Label htmlFor="browser-credential-password">
+          <Trans>Password</Trans>
+        </Label>
         <Input
           id="browser-credential-password"
           aria-label={t`Password`}
           autoComplete="new-password"
           type="password"
-          value={password}
-          onChange={(event) => setPassword(event.currentTarget.value)}
         />
-      </label>
+      </TextField>
     </Modal>
   );
 }

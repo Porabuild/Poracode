@@ -1,4 +1,5 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { AlertTriangle, Download, RefreshCw, RotateCcw } from "lucide-react";
@@ -88,9 +89,9 @@ export function StartupRecoveryScreen(props: StartupRecoveryScreenProps) {
         ) : null}
 
         {phase === "error" && errorMessage ? (
-          <p className="mt-4 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+          <InlineAlert tone="danger" className="mt-4">
             {errorMessage}
-          </p>
+          </InlineAlert>
         ) : null}
 
         <div className="mt-6 flex flex-wrap items-center justify-end gap-2">

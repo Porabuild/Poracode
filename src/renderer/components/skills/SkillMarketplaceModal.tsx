@@ -1,6 +1,7 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useDeferredValue, useEffect, useState } from "react";
-import { Input, toast } from "@heroui/react";
+import { toast } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Download, Search, Star, TrendingUp } from "lucide-react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import {

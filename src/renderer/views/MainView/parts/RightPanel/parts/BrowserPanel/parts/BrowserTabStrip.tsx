@@ -1,5 +1,5 @@
 import { Download, Globe, KeyRound, Plus, X } from "lucide-react";
-import { Spinner } from "@heroui/react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import {
   useState,
   type CSSProperties,
@@ -392,7 +392,11 @@ export function BrowserTabStrip(props: { onCreateTab: () => void; variant?: "row
           disabled={!!pending["browser:create"]}
           aria-busy={!!pending["browser:create"]}
         >
-          {pending["browser:create"] ? <Spinner size="sm" /> : <Plus className="size-3.5" />}
+          {pending["browser:create"] ? (
+            <PixelLoader size="xs" aria-hidden />
+          ) : (
+            <Plus className="size-3.5" />
+          )}
         </button>
       </div>
       {menu ? (

@@ -1,7 +1,8 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { Button, Input, TextField } from "@heroui/react";
+import { Button, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Loader2 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type {
   ScheduledTask,
   ScheduledTaskRun,
@@ -13,6 +14,7 @@ import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { isRemoteSession } from "@/renderer/bridge";
 import { openThread } from "@/renderer/actions/threadActions";
 import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
+import { EmptyState as PanelEmptyState } from "@/renderer/components/common/EmptyState";
 import {
   consumeTopMobileBackHandler,
   useMobileBackHandler,
@@ -416,7 +418,7 @@ export function AutomationsView(props: {
           />
         ) : initialLoading ? (
           <div className="flex justify-center py-10 text-muted">
-            <Loader2 className="size-5 animate-spin" aria-label={t`Loading automations`} />
+            <PixelLoader size="md" aria-label={t`Loading automations`} />
           </div>
         ) : tasks.length > 0 ? (
           <AutomationList
@@ -474,9 +476,9 @@ export function AutomationsView(props: {
     />
   ) : section === "results" ? (
     compact ? null : (
-      <p className="py-16 text-center text-sm text-muted">
+      <PanelEmptyState density="spacious">
         <Trans>Select a result to read it.</Trans>
-      </p>
+      </PanelEmptyState>
     )
   ) : selected ? (
     <AutomationDetail

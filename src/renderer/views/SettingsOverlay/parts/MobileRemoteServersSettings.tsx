@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Button, Input, toast } from "@heroui/react";
+import { Button, toast } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import {
   ClipboardPaste,
@@ -8,7 +9,6 @@ import {
   X,
   Laptop,
   Link2,
-  Loader2,
   MonitorCog,
   Pencil,
   Plus,
@@ -17,6 +17,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useAsyncOperation } from "@/renderer/hooks/useAsyncOperation";
 import { useLongPress } from "@/renderer/hooks/useLongPress";
 import { useCanInstall, promptInstall } from "@/renderer/pwa/install";
@@ -548,7 +549,7 @@ function MobilePairingSheet(props: {
                 isDisabled={!canPair}
                 onPress={onPair}
               >
-                {busy ? <Loader2 className="size-4 animate-spin" /> : null}
+                {busy ? <PixelLoader size="sm" aria-hidden /> : null}
                 {busy ? <Trans>Pairing…</Trans> : <Trans>Connect</Trans>}
               </Button>
               {validationError || error ? (
@@ -683,7 +684,7 @@ export function MobileRemoteServersSettings(props: {
             <Suspense
               fallback={
                 <div className="flex min-h-40 items-center justify-center">
-                  <Loader2 className="size-4 animate-spin" aria-label={t`Loading`} />
+                  <PixelLoader size="sm" aria-label={t`Loading`} />
                 </div>
               }
             >

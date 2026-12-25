@@ -1,4 +1,4 @@
-import { Spinner } from "@heroui/react/spinner";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useEffect } from "react";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useDraftEnvironment } from "@/renderer/hooks/uiSelectors";
@@ -21,7 +21,7 @@ export function ChatSidebarDraft(props: { projectId: string }) {
   if (!project)
     return (
       <div className="flex h-full items-center justify-center">
-        <Spinner size="sm" />
+        <PixelLoader size="sm" />
       </div>
     );
   return (

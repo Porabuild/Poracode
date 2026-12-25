@@ -4,6 +4,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import { ChevronRight, Copy, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { desktopTitle } from "@/shared/remote/desktopLabel";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import {
   RemoteServerStatusDot,
   useRemoteServerStatusLabel,
@@ -184,11 +185,7 @@ export function RemoteServerPage(props: {
             onClose={() => setRenaming(false)}
           />
         ) : null}
-        {problem ? (
-          <p role="alert" className="rounded-4xl bg-danger-soft px-4 py-3 text-xs text-danger">
-            {problem}
-          </p>
-        ) : null}
+        {problem ? <InlineAlert tone="danger">{problem}</InlineAlert> : null}
 
         {/* The host owns both lists; while it is away only already known projects are shown. */}
         {hostLive || selectableRemoteProjects(projects).length > 0 ? (

@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { Button, Tooltip } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { CirclePlay, Loader2, Pause, Pencil, Play, Trash2 } from "lucide-react";
+import { CirclePlay, Pause, Pencil, Play, Trash2 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import {
   isShellAutomation,
   resolveScheduleAutomation,
@@ -82,7 +83,7 @@ export function AutomationDetail(props: {
               isDisabled={running}
               onPress={() => props.onRunNow(task)}
             >
-              {running ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}
+              {running ? <PixelLoader size="sm" aria-hidden /> : <Play className="size-4" />}
               <Trans>Run now</Trans>
             </Button>
             {group === "finished" ? null : (

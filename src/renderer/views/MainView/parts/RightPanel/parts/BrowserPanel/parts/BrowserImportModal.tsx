@@ -1,8 +1,10 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { useEffect, useState } from "react";
 import { Checkbox, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Cookie, KeyRound, Loader2, ShieldAlert } from "lucide-react";
+import { Cookie, KeyRound, ShieldAlert } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { readBridge } from "@/renderer/bridge";
 import { Select, ToggleSwitch } from "@/renderer/components/common";
 import { Modal } from "@/renderer/components/common/Modal";
@@ -133,7 +135,7 @@ function OpenBrowserImportModal() {
       </p>
       {loading ? (
         <div className="flex min-h-32 items-center justify-center gap-2 text-sm text-muted">
-          <Loader2 className="size-4 animate-spin" />
+          <PixelLoader size="sm" aria-hidden />
           <Trans>Looking for browser profiles…</Trans>
         </div>
       ) : sources.length === 0 ? (
@@ -178,38 +180,39 @@ function OpenBrowserImportModal() {
           </ContentSurface>
 
           {needsProtectedDataAcknowledgement ? (
-            <div className="rounded-xl border border-warning/35 bg-warning/10 p-3">
-              <div className="flex items-start gap-2.5">
-                <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" />
-                <div>
-                  <p className="text-xs font-semibold text-foreground">
-                    <Trans>Protected browser data</Trans>
-                  </p>
-                  <p className="mt-1 text-xs leading-relaxed text-muted">
-                    <Trans>
-                      Some Chromium browsers protect cookies and passwords with App-Bound
-                      Encryption. Poracode does not bypass that protection. Data the operating
-                      system does not make available will be skipped.
-                    </Trans>
-                  </p>
-                </div>
-              </div>
-              <Checkbox
-                className="mt-3"
-                variant="secondary"
-                isSelected={acknowledgeProtectedData}
-                onChange={setAcknowledgeProtectedData}
-              >
-                <Checkbox.Content>
-                  <Checkbox.Control>
-                    <Checkbox.Indicator />
-                  </Checkbox.Control>
-                  <span className="text-xs">
-                    <Trans>I understand that protected browser data may be skipped.</Trans>
-                  </span>
-                </Checkbox.Content>
-              </Checkbox>
-            </div>
+            <InlineAlert
+              tone="warning"
+              icon={<ShieldAlert className="size-4 text-warning" />}
+              title={
+                <span className="font-semibold text-foreground">
+                  <Trans>Protected browser data</Trans>
+                </span>
+              }
+              action={
+                <Checkbox
+                  variant="secondary"
+                  isSelected={acknowledgeProtectedData}
+                  onChange={setAcknowledgeProtectedData}
+                >
+                  <Checkbox.Content>
+                    <Checkbox.Control>
+                      <Checkbox.Indicator />
+                    </Checkbox.Control>
+                    <span className="text-xs">
+                      <Trans>I understand that protected browser data may be skipped.</Trans>
+                    </span>
+                  </Checkbox.Content>
+                </Checkbox>
+              }
+            >
+              <p className="mt-1 leading-relaxed text-muted">
+                <Trans>
+                  Some Chromium browsers protect cookies and passwords with App-Bound Encryption.
+                  Poracode does not bypass that protection. Data the operating system does not make
+                  available will be skipped.
+                </Trans>
+              </p>
+            </InlineAlert>
           ) : null}
         </>
       )}

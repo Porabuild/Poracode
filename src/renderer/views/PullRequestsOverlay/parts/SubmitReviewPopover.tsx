@@ -1,14 +1,6 @@
 import { useState } from "react";
-import {
-  Button,
-  Description,
-  Label,
-  Popover,
-  Radio,
-  RadioGroup,
-  TextArea,
-  toast,
-} from "@heroui/react";
+import { Button, Description, Label, Popover, Radio, RadioGroup, toast } from "@heroui/react";
+import { TextArea } from "@/renderer/components/common/TextArea";
 import { Check, MessageSquare, X } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { PrReviewDecision, ProjectLocation } from "@/shared/contracts";

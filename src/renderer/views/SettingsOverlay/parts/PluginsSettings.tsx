@@ -4,6 +4,8 @@ import { Trans } from "@lingui/react/macro";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetStack";
 import { Button, PixelLoader } from "@/renderer/components/common";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { PluginDetail } from "@/renderer/components/plugins/PluginDetail";
 import { PluginMarketplace } from "@/renderer/components/plugins/PluginMarketplace";
 import { PluginCatalogDetail } from "@/renderer/components/plugins/PluginCatalogDetail";
@@ -162,22 +164,23 @@ function RemotePluginsSettings(props: { connectionKey: string; hostPlatform?: No
   }
   if (paired.error !== undefined || !paired.settings) {
     return (
-      <div
-        className="mx-auto my-6 max-w-[880px] rounded-xl border border-danger/40 bg-danger/10 px-3 py-3 text-sm text-danger"
-        role="alert"
+      <InlineAlert
+        tone="danger"
+        className="mx-auto my-6 max-w-[880px] text-sm"
+        action={
+          <Button
+            size="sm"
+            variant="tertiary"
+            onPress={() => refreshPairedHostSettings(connectionKey, generation)}
+          >
+            <Trans>Retry</Trans>
+          </Button>
+        }
       >
         <p>
           <Trans>Couldn't load plugins.</Trans>
         </p>
-        <Button
-          className="mt-2"
-          size="sm"
-          variant="tertiary"
-          onPress={() => refreshPairedHostSettings(connectionKey, generation)}
-        >
-          <Trans>Retry</Trans>
-        </Button>
-      </div>
+      </InlineAlert>
     );
   }
   const installedPlugins = paired.settings.installedPlugins;
@@ -185,9 +188,9 @@ function RemotePluginsSettings(props: { connectionKey: string; hostPlatform?: No
   // Enabling a package is host-owned, so there is no safe local fallback.
   if (installedPlugins === undefined) {
     return (
-      <p className="py-8 text-center text-sm text-muted" role="status">
+      <EmptyState role="status">
         <Trans>Update the remote server first.</Trans>
-      </p>
+      </EmptyState>
     );
   }
 
@@ -423,17 +426,19 @@ function PluginsBody(props: {
   return (
     <div data-settings-anchor="plugins.marketplace">
       {props.loadError ? (
-        <div
-          className="mx-auto mb-4 max-w-[880px] rounded-xl border border-danger/40 bg-danger/10 px-3 py-3 text-sm text-danger"
-          role="alert"
+        <InlineAlert
+          tone="danger"
+          className="mx-auto mb-4 max-w-[880px] text-sm"
+          action={
+            <Button size="sm" variant="tertiary" onPress={props.onRetry}>
+              <Trans>Retry</Trans>
+            </Button>
+          }
         >
           <p>
             <Trans>Couldn't load plugins.</Trans>
           </p>
-          <Button className="mt-2" size="sm" variant="tertiary" onPress={props.onRetry}>
-            <Trans>Retry</Trans>
-          </Button>
-        </div>
+        </InlineAlert>
       ) : null}
       <div hidden={selectedPlugin !== undefined || selection?.type === "catalog"}>
         <PluginMarketplace

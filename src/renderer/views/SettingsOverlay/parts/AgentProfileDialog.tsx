@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Button, ComboBox, ListBox, Tabs, toast } from "@heroui/react";
+import { Button, ComboBox, Label, ListBox, Tabs, toast } from "@heroui/react";
 import type { MessageDescriptor } from "@lingui/core";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Info } from "lucide-react";
@@ -7,7 +7,8 @@ import type { AgentInstanceConfig, AgentStatus } from "@/shared/contracts";
 import { MIN_CONTEXT_WINDOW_TOKENS, MAX_CONTEXT_WINDOW_TOKENS } from "@/shared/contextWindow";
 import { parseOllamaContextInput } from "@/shared/agents/ollamaContext";
 import { friendlyError } from "@/shared/messages";
-import { Input, Select } from "@/renderer/components/common";
+import { Select } from "@/renderer/components/common";
+import { Input } from "@/renderer/components/common/Input";
 import { Modal } from "@/renderer/components/common/Modal";
 import type { AgentSettingsHost } from "@/renderer/components/providers/settings/AgentSettingsHostContext";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
@@ -276,9 +277,9 @@ export function AgentProfileDialog(props: {
       }
     >
       <div className="flex flex-col gap-1">
-        <label htmlFor={nameId} className="text-[11px] font-medium text-muted">
+        <Label htmlFor={nameId}>
           <Trans>Profile name</Trans>
-        </label>
+        </Label>
         <Input
           ref={nameRef}
           id={nameId}

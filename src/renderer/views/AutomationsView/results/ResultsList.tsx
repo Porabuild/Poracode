@@ -1,6 +1,7 @@
 import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Loader2 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import type { ScheduledTaskRun, ScheduleRunInboxQuery } from "@/shared/contracts";
 import { useAutomationFormat } from "../hooks/useAutomationFormat";
 import { isShellRun, runPreview } from "../model/scheduleRunStatus";
@@ -35,7 +36,7 @@ export function ResultsList(props: {
   if (props.runs === null)
     return (
       <div className="flex justify-center py-10 text-muted">
-        <Loader2 className="size-5 animate-spin" aria-label={t`Loading results`} />
+        <PixelLoader size="md" aria-label={t`Loading results`} />
       </div>
     );
 
@@ -92,7 +93,7 @@ export function ResultsList(props: {
         );
       })}
       {props.runs.length === 0 ? (
-        <p className="px-2.5 py-6 text-center text-xs text-muted">
+        <EmptyState density="compact">
           {props.hasQuery ? (
             <Trans>No matching results.</Trans>
           ) : props.filter === "unread" ? (
@@ -102,7 +103,7 @@ export function ResultsList(props: {
           ) : (
             <Trans>No results yet.</Trans>
           )}
-        </p>
+        </EmptyState>
       ) : null}
       {props.hasMore ? (
         <div className="flex justify-center pt-2">

@@ -1,6 +1,9 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { useEffect, useRef, useState } from "react";
-import { Input, Tooltip, toast } from "@heroui/react";
+import { Tooltip, toast } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Box, ChevronDown, Download, Plus, RefreshCw, Search, Store, Trash2 } from "lucide-react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import type { SkillEntry } from "@/shared/contracts";
@@ -498,24 +501,22 @@ export function SkillsManager(props: {
       ) : null}
 
       {error ? (
-        <div
-          className="rounded-xl border border-danger/40 bg-danger/10 px-3 py-3 text-sm text-danger"
-          role="alert"
+        <InlineAlert
+          tone="danger"
+          action={
+            <Button size="sm" variant="tertiary" onPress={() => void reload()}>
+              <Trans>Retry</Trans>
+            </Button>
+          }
         >
-          <p>
+          <p className="text-sm">
             <Trans>Couldn't scan agent skills.</Trans>
           </p>
-          <Button className="mt-2" size="sm" variant="tertiary" onPress={() => void reload()}>
-            <Trans>Retry</Trans>
-          </Button>
-        </div>
+        </InlineAlert>
       ) : null}
 
       {scan?.issues.length ? (
-        <div
-          className="rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
-          role="status"
-        >
+        <InlineAlert tone="warning">
           <Trans>
             Some provider folders couldn't be scanned. Successfully loaded skills are still shown.
           </Trans>
@@ -526,7 +527,7 @@ export function SkillsManager(props: {
               </li>
             ))}
           </ul>
-        </div>
+        </InlineAlert>
       ) : null}
 
       {loading && !scan ? (
@@ -554,24 +555,23 @@ export function SkillsManager(props: {
       ))}
 
       {!loading && !hasAnySkills ? (
-        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--hairline)] px-6 py-10 text-center">
-          <Box className="mb-3 size-6 text-muted" />
-          <p className="text-sm font-medium text-foreground">
-            <Trans>No skills found</Trans>
-          </p>
-          <p className="mt-1 max-w-md text-xs text-muted">
+        <EmptyState
+          framed
+          icon={<Box className="size-6" />}
+          title={<Trans>No skills found</Trans>}
+          description={
             <Trans>
               Add a skill to .agents/skills or .poracode/skills, or import one from another
               provider.
             </Trans>
-          </p>
-        </div>
+          }
+        />
       ) : null}
 
       {!loading && hasAnySkills && !hasVisibleSkills ? (
-        <div className="rounded-xl border border-dashed border-[var(--hairline)] px-6 py-8 text-center text-sm text-muted">
+        <EmptyState framed>
           <Trans>No skills match your search and filter.</Trans>
-        </div>
+        </EmptyState>
       ) : null}
     </div>
   );

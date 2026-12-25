@@ -1,5 +1,5 @@
 import { ChevronRight, FolderOpen } from "lucide-react";
-import { Spinner } from "@heroui/react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useRendererActionStore } from "@/renderer/state/rendererActionStore";
 import { useLingui } from "@lingui/react/macro";
 import type { Project } from "@/shared/contracts";
@@ -77,7 +77,7 @@ export function SidebarProjectHeader(props: {
         }
         label={
           <span className="flex items-center gap-1.5">
-            {removing ? <Spinner size="sm" /> : customIcon}
+            {removing ? <PixelLoader size="xs" aria-hidden /> : customIcon}
             <span className="truncate text-xs font-semibold text-foreground">{project.name}</span>
             <ProjectRemoteServerIcon info={remote} />
             {/* Own span rather than the shared chip: the machine name has to

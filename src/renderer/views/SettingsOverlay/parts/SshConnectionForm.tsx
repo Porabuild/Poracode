@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { FolderOpen, Loader2, Network, X } from "lucide-react";
+import { FolderOpen, Network, X } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { readBridge } from "@/renderer/bridge";
 import { InfoTooltip, Input } from "@/renderer/components/common";
 import { useAsyncOperation } from "@/renderer/hooks/useAsyncOperation";
@@ -145,7 +146,7 @@ export function SshConnectionForm({
 
       <div className="flex items-center gap-2">
         <Button variant="primary" size="sm" isDisabled={!canConnect} onPress={connect}>
-          {busy ? <Loader2 className="size-4 animate-spin" /> : <Network className="size-4" />}
+          {busy ? <PixelLoader size="sm" aria-hidden /> : <Network className="size-4" />}
           {busy ? <Trans>Preparing remote environment…</Trans> : <Trans>Connect</Trans>}
         </Button>
         <Button variant="ghost" size="sm" isDisabled={busy} onPress={onCancel}>

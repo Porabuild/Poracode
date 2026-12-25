@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Plural, Trans } from "@lingui/react/macro";
-import { Check, Crown, Loader2 } from "lucide-react";
+import { Check, Crown } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { ExperimentJudgeMode } from "@/shared/contracts";
 import { Modal } from "@/renderer/components/common/Modal";
 import { useShimmer } from "@/renderer/thinkingAnimator";
@@ -113,7 +114,7 @@ function TranscriptLine(props: { entry: JudgeTranscriptEntry; isCurrent: boolean
   return (
     <div className="flex items-start gap-2 text-sm">
       {isCurrent ? (
-        <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin text-accent" />
+        <PixelLoader size="xs" className="mt-0.5 text-accent" aria-hidden />
       ) : (
         <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
       )}

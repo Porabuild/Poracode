@@ -6,13 +6,13 @@ import {
   ExternalLink,
   GitBranch,
   GitCommitHorizontal,
-  LoaderCircle,
   MoreHorizontal,
   RefreshCw,
   RotateCcw,
   Trash2,
   X,
 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { GitHubActionsRun } from "@/shared/contracts";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { RelativeTime } from "@/renderer/components/common/RelativeTime";
@@ -260,7 +260,7 @@ export function GitHubActionsRunDetail(props: {
         </h3>
         {props.loading && props.run.jobs.length === 0 ? (
           <div className="flex items-center gap-2 py-5 text-xs text-muted">
-            <LoaderCircle className="size-4 animate-spin" />
+            <PixelLoader size="sm" aria-hidden />
             <Trans>Loading jobs</Trans>
           </div>
         ) : props.run.jobs.length === 0 ? (

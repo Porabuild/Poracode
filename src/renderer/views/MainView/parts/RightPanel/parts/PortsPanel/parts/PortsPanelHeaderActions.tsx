@@ -1,4 +1,5 @@
-import { Loader2, Plus, RefreshCw } from "lucide-react";
+import { Plus, RefreshCw } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useLingui } from "@lingui/react/macro";
 import { hasClientCapability } from "@/renderer/clientRuntime";
 import { panelHeaderIconButtonClass } from "@/renderer/components/layout/sidebarChrome";
@@ -44,11 +45,7 @@ export function PortsPanelHeaderActions(props: { dragControlClass: string }) {
         disabled={!canUse || loading}
         onClick={requestRefresh}
       >
-        {loading ? (
-          <Loader2 className="size-3.5 animate-spin" />
-        ) : (
-          <RefreshCw className="size-3.5" />
-        )}
+        {loading ? <PixelLoader size="xs" aria-hidden /> : <RefreshCw className="size-3.5" />}
       </button>
     </>
   );

@@ -1,8 +1,8 @@
 import type { Ref } from "react";
-import { Input } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 
 export const COMPACT_INPUT_CLASS =
-  "w-full !rounded-xl form-field px-2.5 py-1.5 text-sm text-foreground shadow-none outline-none transition-colors placeholder:text-field-placeholder";
+  "w-full !rounded-xl form-field px-2.5 text-sm text-foreground shadow-none outline-none transition-colors placeholder:text-field-placeholder";
 
 /** Compact bare input used across the remote-environment forms. */
 export function CompactInput({
@@ -20,6 +20,7 @@ export function CompactInput({
 }) {
   return (
     <Input
+      size="sm"
       variant="secondary"
       className={COMPACT_INPUT_CLASS}
       value={props.value}

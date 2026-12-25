@@ -1,4 +1,5 @@
-import { Input, Tooltip } from "@heroui/react";
+import { Tooltip } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { FolderOpen, Search, Settings2 } from "lucide-react";
 import { useState } from "react";

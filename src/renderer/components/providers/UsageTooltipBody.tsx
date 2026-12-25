@@ -1,7 +1,7 @@
 import { usageDisplayLabel } from "./usageDisplayLabel";
 import { useState } from "react";
 import { msg } from "@lingui/core/macro";
-import { Trans, useLingui } from "@lingui/react/macro";
+import { useLingui } from "@lingui/react/macro";
 import type { MessageDescriptor } from "@lingui/core";
 import { formatResetCountdown } from "@poracode/agents-usage/formatters";
 import type { UsageSnapshot } from "@poracode/agents-usage/types";
@@ -46,9 +46,8 @@ export function UsageTooltipBody(props: {
   id: string;
   label: string;
   snapshot: UsageSnapshot | undefined;
-  swappable?: boolean;
 }) {
-  const { id, snapshot, swappable } = props;
+  const { id, snapshot } = props;
   const label = usageDisplayLabel(id, props.label, snapshot);
   const { t } = useLingui();
   const displayMode = useSharedSettings((s) => s.usageDisplayMode);
@@ -100,11 +99,6 @@ export function UsageTooltipBody(props: {
         <div className="text-muted">{message ? t(message) : null}</div>
       )}
       {snapshot?.localActivity ? <LocalActivityLine snapshot={snapshot} /> : null}
-      {swappable ? (
-        <div className="pt-0.5 text-[10px] text-muted/70">
-          <Trans>Right-click to switch ring</Trans>
-        </div>
-      ) : null}
     </div>
   );
 }

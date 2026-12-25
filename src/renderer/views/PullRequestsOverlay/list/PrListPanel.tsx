@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Input, TextField } from "@heroui/react";
+import { TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import {
   ChevronsUpDown,
   ChevronDown,
@@ -13,6 +14,8 @@ import {
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetStack";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { sidebarRowClass } from "@/renderer/components/common/SidebarButton";
 import { MobilePageHeaderActions } from "@/renderer/components/layout/MobilePageHeaderActions";
@@ -311,16 +314,15 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
         }
       >
         {data.failures.map((failure) => (
-          <div
+          <InlineAlert
             key={failure.project.id}
-            role="alert"
-            className="mb-2 rounded-lg border border-danger/20 bg-danger/5 px-2.5 py-1.5 text-[11px]"
+            tone="danger"
+            density="compact"
+            className="mb-2 text-[11px]"
+            title={<Trans>Could not load pull requests for {failure.project.name}.</Trans>}
           >
-            <p className="font-medium text-danger">
-              <Trans>Could not load pull requests for {failure.project.name}.</Trans>
-            </p>
             <p className="mt-0.5 text-muted">{failure.message}</p>
-          </div>
+          </InlineAlert>
         ))}
         {visible.length > 0 ? (
           sections.map((section) =>
@@ -377,24 +379,26 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
             <PixelLoader size="md" />
           </div>
         ) : (
-          <div className="px-3 py-10 text-center text-muted">
-            <GitPullRequest className="mx-auto mb-2 size-6" aria-hidden />
-            <p className="text-xs font-medium text-foreground">
-              {data.projects.length === 0 ? (
-                data.hasProjects ? (
-                  <Trans>No reachable projects in this workspace.</Trans>
+          <EmptyState
+            icon={<GitPullRequest className="size-6" />}
+            title={
+              <span className="text-xs">
+                {data.projects.length === 0 ? (
+                  data.hasProjects ? (
+                    <Trans>No reachable projects in this workspace.</Trans>
+                  ) : (
+                    <Trans>Add a project to see pull requests.</Trans>
+                  )
+                ) : data.entries.length === 0 && data.failures.length > 0 ? (
+                  <Trans>Could not load pull requests.</Trans>
+                ) : data.entries.length === 0 && data.failures.length === 0 ? (
+                  <Trans>No pull requests found.</Trans>
                 ) : (
-                  <Trans>Add a project to see pull requests.</Trans>
-                )
-              ) : data.entries.length === 0 && data.failures.length > 0 ? (
-                <Trans>Could not load pull requests.</Trans>
-              ) : data.entries.length === 0 && data.failures.length === 0 ? (
-                <Trans>No pull requests found.</Trans>
-              ) : (
-                <Trans>No matching pull requests.</Trans>
-              )}
-            </p>
-          </div>
+                  <Trans>No matching pull requests.</Trans>
+                )}
+              </span>
+            }
+          />
         )}
         {data.loadingRows && visible.length > 0 ? (
           <div

@@ -1,5 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Loader2 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { ScheduledTaskRun } from "@/shared/contracts";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useAutomationFormat } from "../hooks/useAutomationFormat";
@@ -22,7 +22,7 @@ export function RecentRuns(props: {
   if (props.runs === null)
     return (
       <div className="flex justify-center py-6 text-muted">
-        <Loader2 className="size-5 animate-spin" aria-label={t`Loading previous runs`} />
+        <PixelLoader size="md" aria-label={t`Loading previous runs`} />
       </div>
     );
   if (props.runs.length === 0)

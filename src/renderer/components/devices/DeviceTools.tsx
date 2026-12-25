@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Button, Input } from "@heroui/react";
+import { Button } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { DeviceControl, DeviceControlState, DeviceTarget } from "@/shared/deviceWorkspace";
 import { deviceControlSchema } from "@/shared/deviceWorkspace";

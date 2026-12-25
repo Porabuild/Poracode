@@ -2,7 +2,7 @@ import { useRef, useState, type Key, type RefObject } from "react";
 import { Button, Tabs } from "@heroui/react";
 import { Info } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Input } from "@/renderer/components/common";
+import { Input } from "@/renderer/components/common/Input";
 import { Modal } from "@/renderer/components/common/Modal";
 import type { AgentSettingsHost } from "@/renderer/components/providers/settings/AgentSettingsHostContext";
 import { LOCAL_PROFILE_MODEL_MAX_LENGTH } from "./localModelServer";

@@ -1,15 +1,9 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import {
-  ArrowRight,
-  Command,
-  LoaderCircle,
-  MessageSquare,
-  Search,
-  Settings,
-  Zap,
-} from "lucide-react";
+import { ArrowRight, Command, MessageSquare, Search, Settings, Zap } from "lucide-react";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { FileIcon } from "@/renderer/components/common/FileIcon";
 import type { SearchQuery } from "@/shared/searchMatching";
 import { EverythingSearchResultRow, EverythingSearchThreadRow } from "./EverythingSearchResultRow";
@@ -133,25 +127,21 @@ export function EverythingSearchResults(props: {
         )}
       </div>
       {results.length === 0 && !props.loading && !props.failed && !props.messagesFailed ? (
-        <div
-          className="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm text-muted"
+        <EmptyState
           role="status"
-        >
-          <Search aria-hidden="true" className="mb-1 size-6 opacity-40" />
-          <span>{props.emptyMessage ?? t`No results`}</span>
-          {!props.emptyMessage && props.query.terms.length > 0 ? (
-            <span className="text-xs">
-              <Trans>Try different keywords or choose a category.</Trans>
-            </span>
-          ) : null}
-        </div>
+          icon={<Search className="size-6 opacity-40" />}
+          title={props.emptyMessage ?? t`No results`}
+          {...(!props.emptyMessage && props.query.terms.length > 0
+            ? { description: <Trans>Try different keywords or choose a category.</Trans> }
+            : {})}
+        />
       ) : null}
       {props.loading ? (
         <div
           role="status"
           className="flex items-center justify-center gap-2 py-4 text-xs text-muted"
         >
-          <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" />
+          <PixelLoader size="xs" aria-hidden="true" />
           {props.loadingLabel ?? t`Searching files…`}
         </div>
       ) : null}

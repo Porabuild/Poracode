@@ -17699,10 +17699,6 @@ msgstr "Справа"
 msgid "Right panel"
 msgstr "Панель справа"
 
-#: src/renderer/components/providers/UsageTooltipBody.tsx
-msgid "Right-click to switch ring"
-msgstr "Щелкните правой кнопкой, чтобы переключить кольцо"
-
 #: src/renderer/views/PullRequestsOverlay/parts/PrReactions.tsx
 msgid "Rocket"
 msgstr "Ракета"

@@ -1,6 +1,7 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Button, TextArea } from "@heroui/react";
+import { Button } from "@heroui/react";
+import { TextArea } from "@/renderer/components/common/TextArea";
 import { Sparkles } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { PrReviewThread } from "@/shared/contracts";

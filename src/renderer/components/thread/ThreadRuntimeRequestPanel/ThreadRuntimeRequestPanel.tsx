@@ -1,14 +1,8 @@
 import { useId, useState } from "react";
 import { Button, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import {
-  FileText,
-  HelpCircle,
-  ListChecks,
-  Loader2,
-  MessageSquarePlus,
-  ShieldAlert,
-} from "lucide-react";
+import { FileText, HelpCircle, ListChecks, MessageSquarePlus, ShieldAlert } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import {
   asPermissionRequestDetails,
   type RequestOutcome,
@@ -379,7 +373,7 @@ export function ThreadRuntimeRequestPanel(props: ThreadRuntimeRequestPanelProps)
               className="col-start-2 flex shrink-0 items-center gap-1 self-center text-[11px] text-muted"
               role="status"
             >
-              <Loader2 className="size-3 animate-spin" />
+              <PixelLoader size="xxs" aria-hidden />
               <Trans>Resolving…</Trans>
             </span>
           ) : null}

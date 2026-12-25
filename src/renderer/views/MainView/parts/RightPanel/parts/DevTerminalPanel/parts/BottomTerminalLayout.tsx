@@ -1,4 +1,5 @@
-import { ChevronDown, Columns2, Loader2, Play, Plus, Terminal, Trash2 } from "lucide-react";
+import { ChevronDown, Columns2, Play, Plus, Terminal, Trash2 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useLingui } from "@lingui/react/macro";
 import type { TerminalSize } from "@/shared/contracts";
 import { useDevTerminalStore, type TerminalTab } from "@/renderer/state/devTerminalStore";
@@ -102,7 +103,7 @@ export function BottomTerminalLayout<T extends TerminalTab>(props: {
               <Columns2 className="size-3.5 shrink-0 text-accent" aria-hidden />
             ) : !isSplit && tab.runActionId ? (
               isRunningAction ? (
-                <Loader2 className="size-3.5 shrink-0 animate-spin text-accent" aria-hidden />
+                <PixelLoader size="xs" className="text-accent" aria-hidden />
               ) : (
                 <Play className="size-3.5 shrink-0 text-accent" aria-hidden />
               )

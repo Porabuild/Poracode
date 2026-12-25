@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
-import { Button, Input, Label, TextArea, TextField } from "@heroui/react";
+import { Button, Label, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
+import { TextArea } from "@/renderer/components/common/TextArea";
 import { House } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";

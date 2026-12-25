@@ -1,5 +1,6 @@
 import { useEffect } from "react";
-import { Button, Spinner, toast } from "@heroui/react";
+import { Button, toast } from "@heroui/react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { CircleAlert, RefreshCw } from "lucide-react";
 import { isMessageKey, localizeHostMessage, msg } from "@/shared/messages";
@@ -78,7 +79,7 @@ export function RemoteHostUpdateControl({
       ) : null}
       {restarting ? (
         <span role="status" className="flex items-center gap-1.5 text-xs text-muted">
-          <Spinner size="sm" color="current" aria-hidden="true" />
+          <PixelLoader size="xs" aria-hidden />
           <Trans>The host is restarting to install the update.</Trans>
         </span>
       ) : updateStatus?.type === "downloaded" ? (

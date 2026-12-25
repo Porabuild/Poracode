@@ -15,7 +15,8 @@ const toastMock = vi.hoisted(() => ({
 }));
 
 vi.mock("@heroui/react", async (importOriginal) => {
-  const { Modal, ComboBox, ListBox, Tabs } = await importOriginal<typeof import("@heroui/react")>();
+  const { Modal, ComboBox, Input, Label, ListBox, Tabs } =
+    await importOriginal<typeof import("@heroui/react")>();
   const Wrapper = (props: { children?: ReactNode }) => <div>{props.children}</div>;
   // Always render the popover content so its options are testable.
   const Popover = Object.assign(Wrapper, {
@@ -43,6 +44,8 @@ vi.mock("@heroui/react", async (importOriginal) => {
     ),
     Popover,
     ComboBox,
+    Input,
+    Label,
     ListBox,
     Modal,
     Tabs,

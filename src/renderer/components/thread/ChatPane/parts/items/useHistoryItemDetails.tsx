@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import { useLingui } from "@lingui/react/macro";
-import { Button, Spinner } from "@heroui/react";
+import { Button } from "@heroui/react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { acquireHistoryItemDetails } from "@/renderer/state/historyItemDetails";
 import { toRuntimeChatItem, type RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { useChatPaneActions } from "../../chatPaneActionsContext";
@@ -108,6 +109,6 @@ export function HistoryItemDetailPlaceholder({
       {t`Retry`}
     </Button>
   ) : (
-    <Spinner size="sm" aria-label={t`Loading…`} />
+    <PixelLoader size="sm" aria-label={t`Loading…`} />
   );
 }

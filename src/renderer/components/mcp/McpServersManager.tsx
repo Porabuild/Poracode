@@ -1,6 +1,8 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { useRef, useState, type ReactNode } from "react";
-import { Input, Tooltip, toast } from "@heroui/react";
+import { Tooltip, toast } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import {
   AppWindow,
   Download,
@@ -882,9 +884,9 @@ export function McpServersManager(props: {
       ) : null}
 
       {!hasVisibleRows && normalizedQuery ? (
-        <p className="py-6 text-center text-xs text-muted">
+        <EmptyState density="compact">
           <Trans>No MCP servers match your search.</Trans>
-        </p>
+        </EmptyState>
       ) : null}
     </div>
   );

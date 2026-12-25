@@ -2,6 +2,7 @@ import { useDeferredValue, useEffect, useRef, useState, type KeyboardEvent } fro
 import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Search, X } from "lucide-react";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import {
   ResponsiveMenuSurface,
   useResponsiveMenu,
@@ -433,9 +434,9 @@ function ProviderModelVisibilityPanel(props: {
         ) : null}
 
         {activeEntries.length === 0 ? (
-          <div className="px-3 py-6 text-center text-sm text-muted">
+          <EmptyState density="compact">
             <Trans>No models found</Trans>
-          </div>
+          </EmptyState>
         ) : activeEntries.length > VIRTUALIZE_THRESHOLD ? (
           <VirtualizedVisibilityListbox
             entries={activeEntries}
@@ -487,9 +488,9 @@ function ProviderModelVisibilityPanel(props: {
   function renderCrossProviderSearchPane() {
     if (matchingGroups.length === 0) {
       return (
-        <div className="flex min-h-0 flex-1 items-center justify-center px-3 py-6 text-center text-sm text-muted">
+        <EmptyState density="compact" className="min-h-0 flex-1">
           <Trans>No models found</Trans>
-        </div>
+        </EmptyState>
       );
     }
 

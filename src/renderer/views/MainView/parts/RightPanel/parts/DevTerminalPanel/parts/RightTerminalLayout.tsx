@@ -1,4 +1,5 @@
-import { Loader2, Play, Plus, Terminal, Trash2, X } from "lucide-react";
+import { Play, Plus, Terminal, Trash2, X } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useLingui } from "@lingui/react/macro";
 import type { TerminalSize } from "@/shared/contracts";
 import { useDevTerminalStore, type TerminalTab } from "@/renderer/state/devTerminalStore";
@@ -77,7 +78,7 @@ export function RightTerminalLayout<T extends TerminalTab>(props: {
           const isRunningAction = Boolean(tab.runActionId) && Boolean(runningTabs[tab.id]);
           const tabIcon = tab.runActionId ? (
             isRunningAction ? (
-              <Loader2 className="size-3.5 shrink-0 animate-spin text-accent" aria-hidden />
+              <PixelLoader size="xs" className="text-accent" aria-hidden />
             ) : (
               <Play className="size-3.5 shrink-0 text-accent" aria-hidden />
             )

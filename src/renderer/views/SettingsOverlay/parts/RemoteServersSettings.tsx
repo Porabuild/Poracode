@@ -6,13 +6,13 @@ import {
   Ellipsis,
   Laptop,
   Link2,
-  Loader2,
   Pencil,
   Plus,
   RefreshCw,
   Server,
   Trash2,
 } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { hasClientCapability } from "@/renderer/clientRuntime";
 import { useAsyncOperation } from "@/renderer/hooks/useAsyncOperation";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
@@ -242,7 +242,7 @@ function DesktopRemoteServersSettings(props: RemoteServersPageProps) {
           />
           <div className="flex items-center gap-2">
             <Button variant="tertiary" size="sm" isDisabled={!canConnect} onPress={onPair}>
-              {pairing ? <Loader2 className="size-4 animate-spin" /> : <Link2 className="size-4" />}
+              {pairing ? <PixelLoader size="sm" aria-hidden /> : <Link2 className="size-4" />}
               {pairing ? <Trans>Connecting…</Trans> : <Trans>Connect</Trans>}
             </Button>
             <Button
@@ -263,7 +263,7 @@ function DesktopRemoteServersSettings(props: RemoteServersPageProps) {
         </ContentSurface>
       ) : adding === "ssh" ? (
         <ContentSurface className="p-3">
-          <Suspense fallback={<Loader2 className="size-4 animate-spin" aria-label={t`Loading`} />}>
+          <Suspense fallback={<PixelLoader size="sm" aria-label={t`Loading`} />}>
             <SshConnectionForm
               onConnected={() => setAdding(null)}
               onCancel={() => setAdding(null)}

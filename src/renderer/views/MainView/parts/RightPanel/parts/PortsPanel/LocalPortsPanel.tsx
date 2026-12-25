@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Button, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Copy, Ellipsis, ExternalLink, Globe, Loader2, Network, Plug, Unplug } from "lucide-react";
+import { Copy, Ellipsis, ExternalLink, Globe, Network, Plug, Unplug } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import type { LocalPortInfo } from "@/shared/ipc";
 import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
@@ -138,7 +139,7 @@ export function LocalPortsPanel() {
         </div>
       ) : ports === null ? (
         <div className="m-empty">
-          <Loader2 className="size-5 animate-spin" />
+          <PixelLoader size="md" aria-hidden />
           <strong>
             <Trans>Looking for listening ports…</Trans>
           </strong>

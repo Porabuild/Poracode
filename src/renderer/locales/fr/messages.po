@@ -17698,10 +17698,6 @@ msgstr "À droite"
 msgid "Right panel"
 msgstr "Panneau droit"
 
-#: src/renderer/components/providers/UsageTooltipBody.tsx
-msgid "Right-click to switch ring"
-msgstr "Clic droit pour changer d'anneau"
-
 #: src/renderer/views/PullRequestsOverlay/parts/PrReactions.tsx
 msgid "Rocket"
 msgstr "Fusée"

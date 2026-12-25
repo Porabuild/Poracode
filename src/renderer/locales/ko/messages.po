@@ -17699,10 +17699,6 @@ msgstr "오른쪽"
 msgid "Right panel"
 msgstr "오른쪽 패널"
 
-#: src/renderer/components/providers/UsageTooltipBody.tsx
-msgid "Right-click to switch ring"
-msgstr "마우스 오른쪽 버튼을 클릭해 링 전환"
-
 #: src/renderer/views/PullRequestsOverlay/parts/PrReactions.tsx
 msgid "Rocket"
 msgstr "로켓"

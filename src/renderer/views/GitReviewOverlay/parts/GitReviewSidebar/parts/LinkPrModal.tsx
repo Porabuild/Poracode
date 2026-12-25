@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Input, Label, SearchField } from "@heroui/react";
+import { Label, SearchField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { Project, PullRequestSummary, ThreadPullRequestLink } from "@/shared/contracts";
 import { PixelLoader } from "@/renderer/components/common";

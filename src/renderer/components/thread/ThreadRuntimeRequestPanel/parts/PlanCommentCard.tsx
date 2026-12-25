@@ -1,4 +1,5 @@
-import { Button, Surface, TextArea } from "@heroui/react";
+import { Button, Surface } from "@heroui/react";
+import { TextArea } from "@/renderer/components/common/TextArea";
 import { useLingui } from "@lingui/react/macro";
 import { Pencil, X } from "lucide-react";
 import { PopoverSurface } from "@/renderer/components/common/PopoverSurface";

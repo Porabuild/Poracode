@@ -144,6 +144,19 @@ function setup() {
   mocks.closeDevicePreview.mockResolvedValue();
 }
 
+/**
+ * Drain jsdom's 60 Hz RenderingScheduler timer before restoring real timers.
+ * Under `vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })`, focus
+ * or style writes schedule a 16.67 ms fake timeout inside jsdom's
+ * RenderingScheduler; discarding it via `vi.useRealTimers()` leaves its
+ * internal `#timer` non-null and permanently stalls subsequent
+ * `window.requestAnimationFrame` callbacks in the same test file.
+ */
+function restoreRealTimers() {
+  vi.advanceTimersByTime(20);
+  vi.useRealTimers();
+}
+
 function Workspace({
   visible = true,
   threadId = "local-thread",
@@ -528,7 +541,7 @@ describe("device workspace UI", () => {
     } finally {
       frame.mockRestore();
       restore.mockRestore();
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -643,7 +656,7 @@ describe("device workspace UI", () => {
     } finally {
       restore.mockRestore();
       frame.mockRestore();
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -822,7 +835,7 @@ describe("device workspace UI", () => {
       await act(() => vi.advanceTimersByTimeAsync(800));
       expect(mocks.deviceFrame).toHaveBeenCalledTimes(frames);
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
     view.rerender(<Workspace />);
     expect(await screen.findByRole("button", { name: "Home" })).toHaveProperty("disabled", false);
@@ -1263,7 +1276,7 @@ describe("device workspace UI", () => {
         await vi.advanceTimersByTimeAsync(20_000);
       });
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
     await screen.findByRole("alert");
     await waitFor(() => expect(mocks.closeDevicePreview).toHaveBeenCalledOnce());

@@ -4,7 +4,8 @@ import { Button } from "@heroui/react";
 import type { MessageDescriptor } from "@lingui/core";
 import { msg } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { CameraOff, Image as ImageIcon, Link2, Loader2, X } from "lucide-react";
+import { CameraOff, Image as ImageIcon, Link2, X } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { createQrDecoder } from "@/renderer/utils/qrDecode";
 
 /** Why the live scanner can't run; each maps to distinct, actionable help. */
@@ -244,7 +245,7 @@ export function QrScanner(props: {
             <p className="mt-8 flex items-center gap-2 px-8 text-center text-sm leading-6 text-white/80">
               {starting ? (
                 <>
-                  <Loader2 className="size-4 animate-spin" />
+                  <PixelLoader size="sm" aria-hidden />
                   <Trans>Starting camera…</Trans>
                 </>
               ) : (

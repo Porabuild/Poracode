@@ -303,7 +303,7 @@ describe("AppProvider", () => {
         el.closest('[data-slot="toast"]')?.querySelector('[data-slot="toast-indicator"]'),
       );
     expect(indicator).not.toBeNull();
-    expect(indicator!.querySelector('[data-slot="spinner"]')).not.toBeNull();
+    expect(indicator!.querySelector(".poracode-pixel-loader")).not.toBeNull();
   });
 
   it("places localized copy actions in header controls, outside toast-content, without auto-closing", async () => {

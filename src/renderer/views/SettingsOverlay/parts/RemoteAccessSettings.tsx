@@ -4,6 +4,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import { ExternalLink } from "lucide-react";
 import { readBridge } from "@/renderer/bridge";
 import { Input, PixelLoader, ToggleSwitch } from "@/renderer/components/common";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import type { RemoteAccessTailscaleStatus } from "@/shared/ipc";
 import type { RemoteAccessPairingInfo } from "@/shared/remote";
@@ -576,9 +577,9 @@ export function RemoteAccessSettings() {
             <Trans>Loading remote access…</Trans>
           </div>
         ) : state.error ? (
-          <div className="rounded-lg border border-danger/30 px-4 py-3 text-sm text-danger">
+          <InlineAlert tone="danger" className="text-sm">
             {state.error}
-          </div>
+          </InlineAlert>
         ) : (
           <div className="space-y-10">
             <SettingRow

@@ -1,4 +1,4 @@
-import { Input } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useState } from "react";
 import { RefreshCw, Trash2 } from "lucide-react";

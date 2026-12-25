@@ -3,6 +3,9 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import { Sparkles } from "lucide-react";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { Button } from "@/renderer/components/common";
+import { ContentSurface } from "@/renderer/components/common/ContentSurface";
+import { Input } from "@/renderer/components/common/Input";
+import { TextArea } from "@/renderer/components/common/TextArea";
 import { isValidSkillName } from "@/shared/contracts/skill";
 import type { MemorySkillSuggestion } from "@/shared/memory";
 
@@ -100,44 +103,46 @@ export function MemorySkillSuggestions(props: { projectId?: string; onApproved?:
         </p>
       ) : null}
       {suggestions.length > 0 ? (
-        <div className="overflow-hidden rounded-xl border border-[var(--hairline)]">
+        <ContentSurface variant="group" className="overflow-hidden">
           {suggestions.map((suggestion) => {
             const busy = pendingIds.has(suggestion.id);
             const editing = editingId === suggestion.id;
             return (
               <div
                 key={suggestion.id}
-                className="flex flex-col gap-2 border-b border-[var(--hairline)] px-3 py-2 last:border-b-0 sm:flex-row sm:items-start sm:gap-3"
+                className="flex flex-col gap-2 px-3 py-2 sm:flex-row sm:items-start sm:gap-3"
               >
                 <div className="flex min-w-0 flex-1 items-start gap-2.5">
                   <Sparkles className="mt-0.5 size-4 shrink-0 text-muted" />
-                  <div className="min-w-0 flex-1 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1.5">
                     {editing ? (
                       <>
-                        <input
+                        <Input
+                          size="sm"
                           data-overlay-escape-owner=""
                           aria-label={t`Name`}
-                          className="w-full rounded-lg border border-[var(--hairline)] bg-transparent px-2 py-1 text-sm"
+                          className="w-full"
                           value={draft.name}
                           onChange={(event) =>
                             setDraft((current) => ({ ...current, name: event.target.value }))
                           }
                           onKeyDown={handleEditEscape}
                         />
-                        <input
+                        <Input
+                          size="sm"
                           data-overlay-escape-owner=""
                           aria-label={t`Description`}
-                          className="w-full rounded-lg border border-[var(--hairline)] bg-transparent px-2 py-1 text-xs"
+                          className="w-full text-xs"
                           value={draft.description}
                           onChange={(event) =>
                             setDraft((current) => ({ ...current, description: event.target.value }))
                           }
                           onKeyDown={handleEditEscape}
                         />
-                        <textarea
+                        <TextArea
                           data-overlay-escape-owner=""
                           aria-label={t`Skill instructions`}
-                          className="max-h-40 w-full rounded-lg border border-[var(--hairline)] bg-transparent px-2 py-1 font-mono text-xs"
+                          className="max-h-40 w-full font-mono text-xs"
                           rows={6}
                           value={draft.body}
                           onChange={(event) =>
@@ -197,7 +202,7 @@ export function MemorySkillSuggestions(props: { projectId?: string; onApproved?:
               </div>
             );
           })}
-        </div>
+        </ContentSurface>
       ) : null}
     </section>
   );

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { Link, ToggleButton, Tooltip } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
+import { InlineAlert } from "@/renderer/components/common/InlineAlert";
 import type { PrWatch } from "@/shared/contracts";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 import {
@@ -288,12 +289,15 @@ export function PrSection(
       {state === "open" && (
         <>
           {mergeQueueRemoval && !isInMergeQueue && (
-            <div className="flex flex-col gap-0.5 rounded-3xl border border-warning/25 bg-warning/[0.08] px-2.5 py-2 text-xs text-warning">
-              <div className="flex items-center gap-1.5 font-medium">
-                <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
-                <span>{t(getMergeQueueRemovalMessage(mergeQueueRemoval.reason, "label"))}</span>
-              </div>
-            </div>
+            <InlineAlert
+              tone="warning"
+              density="compact"
+              icon={<AlertTriangle className="size-3.5" />}
+            >
+              <span className="font-medium">
+                {t(getMergeQueueRemovalMessage(mergeQueueRemoval.reason, "label"))}
+              </span>
+            </InlineAlert>
           )}
           {isBlocked && !isInMergeQueue && (
             <div className="flex flex-col gap-1 text-xs">

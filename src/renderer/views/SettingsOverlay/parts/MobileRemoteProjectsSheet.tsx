@@ -1,17 +1,9 @@
 import { useState } from "react";
-import { Button, Input, toast } from "@heroui/react";
+import { Button, toast } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
-import {
-  FilePlus,
-  Folder,
-  FolderOpen,
-  FolderPlus,
-  GitBranch,
-  Loader2,
-  Plus,
-  Trash2,
-  X,
-} from "lucide-react";
+import { FilePlus, Folder, FolderOpen, FolderPlus, GitBranch, Plus, Trash2, X } from "lucide-react";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { BottomSheet } from "@/renderer/components/common/BottomSheet";
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import { useAsyncOperation } from "@/renderer/hooks/useAsyncOperation";
@@ -117,11 +109,7 @@ function MobileAddProjectSheet(props: {
                     )
                   }
                 >
-                  {busy ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : (
-                    <FolderPlus className="size-4" />
-                  )}
+                  {busy ? <PixelLoader size="sm" aria-hidden /> : <FolderPlus className="size-4" />}
                   <Trans>Add</Trans>
                 </Button>
               </>
@@ -150,11 +138,7 @@ function MobileAddProjectSheet(props: {
                     )
                   }
                 >
-                  {busy ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : (
-                    <FilePlus className="size-4" />
-                  )}
+                  {busy ? <PixelLoader size="sm" aria-hidden /> : <FilePlus className="size-4" />}
                   <Trans>Create</Trans>
                 </Button>
               </>
@@ -188,11 +172,7 @@ function MobileAddProjectSheet(props: {
                     )
                   }
                 >
-                  {busy ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : (
-                    <GitBranch className="size-4" />
-                  )}
+                  {busy ? <PixelLoader size="sm" aria-hidden /> : <GitBranch className="size-4" />}
                   <Trans>Clone</Trans>
                 </Button>
               </>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Input, Label, Tabs, TextField } from "@heroui/react";
+import { Label, Tabs, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Bug, CircleAlert, ExternalLink, Globe, Lightbulb, Search, Send } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { put } from "@vercel/blob/client";

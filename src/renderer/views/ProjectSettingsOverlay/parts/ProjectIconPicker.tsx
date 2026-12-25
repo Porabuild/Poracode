@@ -16,6 +16,7 @@ import { getProjectFsPath } from "@/shared/wsl";
 import { updateProjectIconEverywhere } from "@/renderer/actions/projectGroupActions";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { Button } from "@/renderer/components/common";
+import { EmptyState } from "@/renderer/components/common/EmptyState";
 import { ProjectAvatar, ProjectMonogramBadge } from "@/renderer/components/common/ProjectIcon";
 import {
   ResponsiveMenuSurface,
@@ -209,9 +210,9 @@ export function ProjectIconPicker(props: { project: Project }) {
         ) : null}
 
         {results && results.length === 0 ? (
-          <div className="px-3 py-6 text-center text-sm text-muted">
+          <EmptyState density="compact">
             <Trans>No icons found</Trans>
-          </div>
+          </EmptyState>
         ) : (
           <ProjectIconGrid
             results={results}

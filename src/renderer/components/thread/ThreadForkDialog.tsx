@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Input, Label, TextField } from "@heroui/react";
+import { Label, TextField } from "@heroui/react";
+import { Input } from "@/renderer/components/common/Input";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { friendlyError } from "@/shared/messages";
 import { canForkThread } from "@/shared/threadFork";
