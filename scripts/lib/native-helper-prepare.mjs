@@ -132,6 +132,21 @@ export function releaseChannel(env = process.env) {
   return raw.toLowerCase() === "nightly" ? "nightly" : "stable";
 }
 
+function canonicalPath(path) {
+  const resolved = resolve(path);
+  if (existsSync(resolved)) return realpathSync.native(resolved);
+  const parent = dirname(resolved);
+  return parent === resolved ? resolved : join(canonicalPath(parent), basename(resolved));
+}
+
+function relativeSubpath(parent, child) {
+  const rel = relative(parent, child);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) ? rel : null;
+}
+
+const isLocalFastHostBuild = (env, hostOnly) =>
+  Boolean(hostOnly && !env.CI && env.PORACODE_RELEASE_BUILD !== "1");
+
 export function nativeSourceFingerprint(
   workspaceRoot,
   additionalFiles = [],
@@ -140,9 +155,7 @@ export function nativeSourceFingerprint(
   sourceDirectories = [workspaceRoot],
 ) {
   const digest = createHash("sha256");
-  const targetPath = existsSync(targetDirectory)
-    ? realpathSync.native(targetDirectory)
-    : resolve(targetDirectory);
+  const targetPath = canonicalPath(targetDirectory);
   digest.update(`${JSON.stringify(["PORACODE_RELEASE_CHANNEL", releaseChannel(env)])}\n`);
   const addFile = (name, path) => {
     const contentHash = createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -219,7 +232,7 @@ export function helperSourceInputs(nativeRoot, packages, binaryName) {
     visited.add(name);
     const pkg = byName.get(name);
     if (!pkg) return null;
-    directories.add(dirname(pkg.manifest_path));
+    directories.add(canonicalPath(dirname(pkg.manifest_path)));
     for (const dependency of pkg.dependencies)
       if (dependency.path && dependency.kind !== "dev") pending.push(dependency.name);
   }
@@ -259,11 +272,14 @@ export function helperFingerprint({
   packages,
   env = process.env,
 }) {
-  const nativeRoot = join(repoRoot, "native");
+  // Canonicalize repoRoot so symlinked ancestors (e.g. macOS /var -> /private/var)
+  // align with cargo metadata's canonical manifest_path values and sort order.
+  const canonicalRepoRoot = canonicalPath(repoRoot);
+  const nativeRoot = join(canonicalRepoRoot, "native");
   const extra = [
-    join(repoRoot, "scripts", "lib", "native-helper-prepare.mjs"),
-    join(repoRoot, "scripts", `${scriptName}.mjs`),
-    ...(scriptName === "prepare-hostd" ? hostdScriptInputs(repoRoot) : []),
+    join(canonicalRepoRoot, "scripts", "lib", "native-helper-prepare.mjs"),
+    join(canonicalRepoRoot, "scripts", `${scriptName}.mjs`),
+    ...(scriptName === "prepare-hostd" ? hostdScriptInputs(canonicalRepoRoot) : []),
   ];
   const inputs = helperSourceInputs(nativeRoot, packages, binaryName);
   return inputs
@@ -281,24 +297,26 @@ function helperSourceFingerprint(ctx, targetDirectory, env = process.env) {
  * hold different content under the same key.
  */
 export function undeclaredBuildInputs(ctx, binaryPath) {
-  const nativeRoot = join(ctx.repoRoot, "native");
+  const canonicalRepoRoot = canonicalPath(ctx.repoRoot);
+  const nativeRoot = join(canonicalRepoRoot, "native");
   const inputs = helperSourceInputs(nativeRoot, ctx.packages, ctx.binaryName);
   const depInfo = binaryPath.replace(/\.exe$/u, "") + ".d";
   if (!inputs || !existsSync(depInfo)) return ["(Cargo dependency information is missing)"];
   const identity = (path) => (process.platform === "win32" ? path.toLowerCase() : path);
   const declared = new Set(
-    [...inputs, ...(ctx.scriptName === "prepare-hostd" ? hostdScriptInputs(ctx.repoRoot) : [])].map(
-      (path) => identity(resolve(path)),
-    ),
+    [
+      ...inputs,
+      ...(ctx.scriptName === "prepare-hostd" ? hostdScriptInputs(canonicalRepoRoot) : []),
+    ].map((path) => identity(resolve(path))),
   );
-  const root = identity(resolve(ctx.repoRoot) + sep);
-  const target = identity(resolve(ctx.targetDirectory) + sep);
+  const root = identity(canonicalRepoRoot + sep);
+  const target = identity(canonicalPath(ctx.targetDirectory) + sep);
   const undeclared = new Set();
   for (const line of readFileSync(depInfo, "utf8").split(/\r?\n/u)) {
     const separator = line.indexOf(": ");
     if (separator < 0) continue;
     for (const match of line.slice(separator + 2).matchAll(/(?:\\ |[^ ])+/gu)) {
-      const path = resolve(nativeRoot, match[0].replaceAll("\\ ", " "));
+      const path = canonicalPath(resolve(nativeRoot, match[0].replaceAll("\\ ", " ")));
       const key = identity(path);
       if (!key.startsWith(root) || key.startsWith(target) || declared.has(key)) continue;
       // Build scripts may watch their whole crate directory.
@@ -455,10 +473,27 @@ export function resolveCargoProfile(baseProfile, env = process.env, { hostOnly =
   // Local host-only helper builds default to ci-release (no ThinLTO, fast
   // codegen) so dev/smoke/check loops do not burn minutes of CPU. Packaging,
   // CI, and explicit PORACODE_NATIVE_CARGO_PROFILE=release retain full release.
-  if (hostOnly && !env.CI && env.PORACODE_RELEASE_BUILD !== "1") {
+  if (isLocalFastHostBuild(env, hostOnly)) {
     return "ci-release";
   }
   return baseProfile;
+}
+
+export function resolveMacHostArchOnly(platform, env = process.env, { hostOnly = false } = {}) {
+  if (platform !== "mac") return false;
+  const explicit = env.PORACODE_MAC_HOST_ARCH_ONLY?.trim();
+  if (explicit) {
+    if (explicit !== "1" && explicit !== "0") {
+      throw new Error(
+        `Unsupported PORACODE_MAC_HOST_ARCH_ONLY "${explicit}". Expected "1" or "0".`,
+      );
+    }
+    return explicit === "1";
+  }
+  // Local --host-only builds only run on this Mac's architecture, so skip
+  // cross-compiling the other Darwin slice and lipo. Packaging, CI, and
+  // explicit PORACODE_MAC_HOST_ARCH_ONLY=0 retain universal binaries.
+  return isLocalFastHostBuild(env, hostOnly);
 }
 
 /**
@@ -645,9 +680,9 @@ export function prepareMac(
   targetDirectory,
   {
     hostArch = process.arch,
-    macHostArchOnly = process.env.PORACODE_MAC_HOST_ARCH_ONLY === "1",
-    skipClean = false,
     env = process.env,
+    macHostArchOnly = resolveMacHostArchOnly("mac", env),
+    skipClean = false,
   } = {},
 ) {
   const id = "darwin-universal";
@@ -691,7 +726,7 @@ export function prepareMac(
     throw new Error("Native workspace inputs changed during the helper build; rerun preparation.");
   recordFreshness(destination, fingerprint, targetDirectory, ctx.profile, { macHostArchOnly });
   console.log(
-    `[${ctx.scriptName}] staged ${id}${macHostArchOnly ? ` (${triples[0]} fast-ci)` : ""} -> ${destination}`,
+    `[${ctx.scriptName}] staged ${id}${macHostArchOnly ? ` (${triples[0]} host-arch)` : ""} -> ${destination}`,
   );
   return true;
 }
@@ -874,7 +909,7 @@ export function runNativeHelperPrepare(spec, io = {}) {
   Object.assign(ctx, { targetDirectory, packages });
   const fingerprint = helperSourceFingerprint(ctx, targetDirectory, env);
   const skipClean = shouldSkipClean(env, profile);
-  const macHostArchOnly = platform === "mac" && env.PORACODE_MAC_HOST_ARCH_ONLY === "1";
+  const macHostArchOnly = resolveMacHostArchOnly(platform, env, { hostOnly: options.hostOnly });
   const destinations = targets.map((target) =>
     helperBinaries(ctx.binaryName, target.id).map((name) =>
       stagedBinary(ctx.resourcesRoot, name, target.id),
@@ -969,20 +1004,26 @@ export function runNativeHelperPrepare(spec, io = {}) {
  * stays private instead of spreading through the shared cache.
  */
 export function ownsCargoTarget(repoRoot, targetDirectory) {
-  const local = relative(join(repoRoot, "native"), targetDirectory);
-  return local !== "" && !local.startsWith("..") && !isAbsolute(local);
+  return (
+    relativeSubpath(canonicalPath(join(repoRoot, "native")), canonicalPath(targetDirectory)) !==
+    null
+  );
 }
 
-/** Warms a new build directory. A smoke snapshot names the checkout it builds in. */
+/** Warms a new build directory and prunes superseded workspace outputs. */
 function seedBuild(repoRoot, env) {
   const checkout = env.PORACODE_NATIVE_SEED_ROOT?.trim();
   const nativeRoot = checkout || join(repoRoot, "native");
   // The checkout comes first: creating `target/smoke` would hide that it is new.
-  buildSeed?.seedNativeBuild(nativeRoot, { env });
+  if (!buildSeed?.seedNativeBuild(nativeRoot, { env })) {
+    buildSeed?.pruneStaleNativeBuild(nativeRoot, { env });
+  }
   if (!checkout || !env.CARGO_BUILD_BUILD_DIR) return;
-  const directory = relative(nativeRoot, env.CARGO_BUILD_BUILD_DIR);
-  if (!directory.startsWith("..") && !isAbsolute(directory))
-    buildSeed?.seedNativeBuild(nativeRoot, { directory, env });
+  const directory = relativeSubpath(nativeRoot, env.CARGO_BUILD_BUILD_DIR);
+  if (directory && !buildSeed?.seedNativeBuild(nativeRoot, { directory, env })) {
+    if (directory !== "target" && !directory.startsWith(`target${sep}`))
+      buildSeed?.pruneStaleNativeBuild(nativeRoot, { directory, env });
+  }
 }
 
 /** Publishes a build that passed its handshake for other checkouts to reuse. */
