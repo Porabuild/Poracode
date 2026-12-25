@@ -368,7 +368,7 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
               </section>
             ),
           )
-        ) : data.loading ? (
+        ) : data.loadingRows ? (
           <div
             role="status"
             aria-label={t`Loading pull requests`}
@@ -396,7 +396,7 @@ function PrListPanelView(props: PrListPanelProps & { controller: PrListControlle
             </p>
           </div>
         )}
-        {data.loading && visible.length > 0 ? (
+        {data.loadingRows && visible.length > 0 ? (
           <div
             role="status"
             aria-label={t`Loading pull requests`}

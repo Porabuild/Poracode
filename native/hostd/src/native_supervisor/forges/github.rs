@@ -290,11 +290,22 @@ impl ForgeService {
         Ok(result)
     }
 
+    /// The merge queue state of the repository's open reviews.
+    pub(super) fn gh_open_pr_queue(&self, repo: &ResolvedRepo) -> Result<String, String> {
+        self.graphql(
+            repo,
+            OPEN_PRS_QUEUE_QUERY,
+            &[("-F", "owner={owner}"), ("-F", "name={repo}")],
+        )
+    }
+
+    /// `loaded` is [`Self::gh_open_pr_queue`]'s answer when it was asked already.
     pub(super) fn gh_enrich_open_pr_merge_queue(
         &self,
         repo: &ResolvedRepo,
         summaries: &mut [Value],
         branch_scoped: bool,
+        loaded: Option<Result<String, String>>,
     ) {
         if repo.forge != ForgeKind::GitHub {
             return;
@@ -308,7 +319,9 @@ impl ForgeService {
         if open_numbers.is_empty() {
             return;
         }
-        let raw = if branch_scoped && open_numbers.len() <= 20 {
+        let raw = if let Some(loaded) = loaded {
+            loaded
+        } else if branch_scoped && open_numbers.len() <= 20 {
             let mut fields = String::new();
             for (idx, num) in open_numbers.iter().enumerate() {
                 fields.push_str(&format!(
@@ -324,11 +337,7 @@ impl ForgeService {
                 &[("-F", "owner={owner}"), ("-F", "name={repo}")],
             )
         } else {
-            self.graphql(
-                repo,
-                OPEN_PRS_QUEUE_QUERY,
-                &[("-F", "owner={owner}"), ("-F", "name={repo}")],
-            )
+            self.gh_open_pr_queue(repo)
         };
         let Ok(text) = raw else {
             return;
