@@ -140,7 +140,8 @@ describe("UsageProviderCard", () => {
     const { container } = renderCard(false);
     const signIn = screen.getByRole("button", { name: "Browser sign-in" });
     expect(container.firstElementChild?.firstElementChild).toContainElement(signIn);
-    expect(signIn).toHaveClass("button--ghost", "size-5");
+    expect(signIn).toHaveClass("button--ghost", "size-6", "rounded-3xl");
+    expect(signIn).not.toHaveClass("rounded-md");
     expect(signIn.textContent).toBe("");
     fireEvent.click(signIn);
     expect(loginState.handleSignIn).toHaveBeenCalledOnce();
@@ -174,7 +175,8 @@ describe("UsageProviderCard", () => {
     renderCard(false);
 
     const signOut = screen.getByRole("button", { name: "Sign out Claude" });
-    expect(signOut).toHaveClass("button--ghost", "size-5");
+    expect(signOut).toHaveClass("button--ghost", "size-6", "rounded-3xl");
+    expect(signOut).not.toHaveClass("rounded-md");
     fireEvent.click(signOut);
     expect(loginState.handleSignOut).toHaveBeenCalledOnce();
   });
@@ -191,16 +193,17 @@ describe("UsageProviderCard", () => {
     expect(screen.getByRole("button", { name: "Refresh Claude" })).toHaveClass(
       "button--ghost",
       "size-11",
+      "rounded-3xl",
     );
     expect(
       screen
         .getAllByRole("button", { name: "Collapse Claude" })
         .find((button) => button.classList.contains("size-11")),
-    ).toBeDefined();
+    ).toHaveClass("rounded-3xl");
     expect(container.firstElementChild?.firstElementChild).toHaveClass("min-h-[3.25rem]");
   });
 
-  it("keeps the dense card controls in the desktop panel", () => {
+  it("uses standard icon buttons in the desktop panel", () => {
     renderCard(false);
 
     expect(screen.queryByRole("button", { name: "Reorder Claude" })).not.toBeInTheDocument();
@@ -210,10 +213,14 @@ describe("UsageProviderCard", () => {
     expect(headerButton).toHaveClass("cursor-grab");
     expect(headerButton).not.toHaveClass("min-h-11");
     expect(sortableHandleRef).toHaveBeenCalledWith(headerButton);
-    expect(screen.getByRole("button", { name: "Refresh Claude" })).toHaveClass(
-      "button--ghost",
-      "size-5",
-    );
+    const refreshButton = screen.getByRole("button", { name: "Refresh Claude" });
+    expect(refreshButton).toHaveClass("button--ghost", "size-6", "rounded-3xl");
+    expect(refreshButton).not.toHaveClass("rounded-md");
+    const collapseButton = screen
+      .getAllByRole("button", { name: "Collapse Claude" })
+      .find((button) => button.classList.contains("button"));
+    expect(collapseButton).toHaveClass("button--ghost", "size-6", "rounded-3xl");
+    expect(collapseButton).not.toHaveClass("rounded-md");
   });
 
   it("disables dragging without making static cards focusable", () => {

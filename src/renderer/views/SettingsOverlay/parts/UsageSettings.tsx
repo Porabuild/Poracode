@@ -6,7 +6,7 @@ import { Disclosure, NumberField, Tooltip } from "@heroui/react";
 import { RefreshCw, Search, X } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
-import { Button, Select, ToggleSwitch } from "@/renderer/components/common";
+import { Button, iconButtonClass, Select, ToggleSwitch } from "@/renderer/components/common";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { refreshAndMergeProviderUsage } from "@/renderer/components/providers/refreshProviderUsageSnapshot";
 import {
@@ -332,7 +332,7 @@ function CurrentHostUsageSettings(props: { selector: ReactNode; hostLabel?: stri
                           type="button"
                           aria-label={t`Clear search`}
                           onClick={() => setUntrackedSearch("")}
-                          className="flex size-5 shrink-0 items-center justify-center rounded text-muted hover:text-foreground"
+                          className={iconButtonClass({ iconSize: "xs" })}
                         >
                           <X className="size-3.5" />
                         </button>

@@ -2,6 +2,7 @@ import { Dropdown, Label } from "@heroui/react";
 import { Ellipsis, Eye, MousePointer2, Play, Smartphone } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import type { DeviceTarget } from "@/shared/deviceWorkspace";
+import { iconButtonClass } from "@/renderer/components/common";
 import { SidebarButton } from "@/renderer/components/common/SidebarButton";
 
 export type DeviceListAction = "open-view" | "open-control" | "start";
@@ -46,7 +47,7 @@ export function DeviceListItem(props: {
         <Dropdown>
           <Dropdown.Trigger
             aria-label={t`Device actions`}
-            className="inline-flex size-6 items-center justify-center rounded text-muted hover:text-foreground"
+            className={iconButtonClass()}
             onClick={(event) => event.stopPropagation()}
           >
             <Ellipsis className="size-3.5" />

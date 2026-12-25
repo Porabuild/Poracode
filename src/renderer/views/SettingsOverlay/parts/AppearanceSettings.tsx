@@ -9,7 +9,7 @@ import { useResolvedAppearance } from "@/renderer/components/ui/provider";
 import { getThemePreset } from "@/renderer/theme/themePresets";
 import { applySidebarGlassTint, sidebarGlassTintDefault } from "@/renderer/theme/sidebarGlass";
 import { useNativeMaterialActive } from "@/renderer/hooks/useGlassState";
-import { Select, ToggleSwitch } from "@/renderer/components/common";
+import { iconButtonClass, Select, ToggleSwitch } from "@/renderer/components/common";
 import { SettingRow, SettingsPage } from "./SettingsForm";
 import { ThemeGallery } from "./ThemeGallery";
 import { ThemeSwatch } from "./ThemeSwatch";
@@ -237,9 +237,7 @@ export function AppearanceSettings() {
                 aria-label={t`Reset sidebar frosting to default`}
                 title={t`Reset to default`}
                 onClick={resetGlassTint}
-                className={`inline-flex items-center justify-center rounded p-0.5 text-muted transition-colors hover:text-foreground ${
-                  glassTintOverride == null ? "invisible" : ""
-                }`}
+                className={`${iconButtonClass()} ${glassTintOverride == null ? "invisible" : ""}`}
               >
                 <RotateCcw className="size-3.5" />
               </button>

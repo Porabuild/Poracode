@@ -252,7 +252,7 @@ function ProjectRow(props: {
       </button>
       <button
         aria-label={props.newThreadLabel}
-        className="absolute top-1/2 right-2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+        className="absolute top-1/2 right-2 flex size-6 -translate-y-1/2 items-center justify-center rounded-3xl text-muted opacity-0 transition-[opacity,color,background-color] hover:bg-[var(--row-hover)] hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
         onClick={props.onNewThread}
         type="button"
       >

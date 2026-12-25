@@ -67,7 +67,7 @@ export function UsagePanelHeaderActions(props: { dragControlClass: string }) {
 
   return (
     <>
-      {scope.remote ? <HostUsageInfo className={`${buttonClass} size-5 min-h-5 min-w-5`} /> : null}
+      {scope.remote ? <HostUsageInfo className={buttonClass} /> : null}
       {displayed.length > 0 ? (
         <button
           type="button"

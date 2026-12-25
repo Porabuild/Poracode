@@ -2,7 +2,7 @@ import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { type ReactNode, startTransition, useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Lock, Trash2 } from "lucide-react";
-import { Button, Input, ToggleSwitch } from "@/renderer/components/common";
+import { Button, iconButtonClass, Input, ToggleSwitch } from "@/renderer/components/common";
 import { LOCKED_SEARCH_EXCLUDE } from "@/shared/searchExclude";
 
 interface SearchExcludeBodyProps {
@@ -143,7 +143,7 @@ function ExcludeList(props: { rows: Row[]; onRemove: (pattern: string) => void }
             )}
             {row.locked ? (
               <span
-                className="flex size-5 items-center justify-center text-muted"
+                className="flex size-6 items-center justify-center text-muted"
                 title={t`Always excluded`}
               >
                 <Lock className="size-3" />
@@ -153,7 +153,7 @@ function ExcludeList(props: { rows: Row[]; onRemove: (pattern: string) => void }
                 type="button"
                 aria-label={t`Remove ${pattern}`}
                 onClick={() => props.onRemove(pattern)}
-                className="flex size-5 items-center justify-center rounded text-muted hover:bg-[var(--row-hover)] hover:text-foreground"
+                className={iconButtonClass()}
               >
                 <Trash2 className="size-3" />
               </button>

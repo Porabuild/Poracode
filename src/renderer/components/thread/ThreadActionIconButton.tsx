@@ -1,13 +1,11 @@
-import { Button, type ButtonProps } from "@heroui/react";
+import { IconButton, type IconButtonProps } from "@/renderer/components/common";
 
-export function ThreadActionIconButton({ className, ...props }: ButtonProps) {
+export function ThreadActionIconButton({ className, ...props }: IconButtonProps) {
   return (
-    <Button
+    <IconButton
       {...props}
-      isIconOnly
-      size="sm"
-      variant="ghost"
-      className={`poracode-overlay-header__controls size-6 min-w-0 shrink-0 rounded-3xl p-0 [--button-bg-hover:var(--row-hover)] hover:bg-[var(--row-hover)] ${className ?? ""}`}
+      tone={props.tone ?? "inherit"}
+      className={`poracode-overlay-header__controls${className ? ` ${className}` : ""}`}
     />
   );
 }

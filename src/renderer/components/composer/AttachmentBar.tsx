@@ -4,6 +4,7 @@ import { Monitor, X } from "lucide-react";
 import { msg } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import { isRemoteSession } from "@/renderer/bridge";
+import { iconButtonClass } from "@/renderer/components/common";
 import { getEntryIconUrl } from "@/renderer/components/common/fileIcons";
 import { isPdfPath } from "@/shared/promptContent";
 import type { ComposerMcpServerDescriptor } from "./composerMcpServers";
@@ -55,7 +56,7 @@ export function McpChip(props: {
         <Tooltip.Trigger>
           <button
             type="button"
-            className="poracode-overlay-header__controls shrink-0 rounded p-1 text-muted/60 transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+            className={`poracode-overlay-header__controls ${iconButtonClass({ tone: "subtle" })}`}
             aria-label={title}
             onClick={(e) => e.stopPropagation()}
           >

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Button } from "@heroui/react";
+import { IconButton } from "@/renderer/components/common";
 import type { LucideIcon } from "lucide-react";
 import { CopyValueButton } from "./CopyValueButton";
 
@@ -169,16 +170,9 @@ export function ThreadToolPreviewIconButton(props: {
 }) {
   const { icon: Icon, label, onPress } = props;
   return (
-    <Button
-      isIconOnly
-      size="sm"
-      variant="ghost"
-      aria-label={label}
-      className="size-5 min-w-0 shrink-0 rounded-2xl p-0 text-muted hover:bg-[var(--row-hover)] hover:text-foreground"
-      onPress={onPress}
-    >
+    <IconButton iconSize="xs" tone="muted" aria-label={label} onPress={onPress}>
       <Icon className="size-3" aria-hidden="true" />
-    </Button>
+    </IconButton>
   );
 }
 
