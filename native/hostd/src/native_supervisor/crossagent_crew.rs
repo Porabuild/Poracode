@@ -268,7 +268,7 @@ impl Crew {
                 "- The user attached this crew for cheaper/parallel searching, investigation, review and verification; delegate those when they save tokens or context, and handle small lookups and all edits yourself."
             }
             .to_owned(),
-            "- Delegate through Crossagents spawn_agent (role=<id>) rather than built-in subagent tools. Divide work by the context each subtask needs rather than forcing a fixed multi-role pipeline.".to_owned(),
+            "- Delegate through Crossagents spawn_agent (role=<id>) inside this chat rather than built-in subagent tools, and use poracode.create_thread only when the user asks for separate threads. Divide work by the context each subtask needs rather than forcing a fixed multi-role pipeline.".to_owned(),
         ];
         let reviewers = ids_of(&all, |role| has_word_prefix(role, "review"));
         if !reviewers.is_empty() {
@@ -568,6 +568,7 @@ mod tests {
             "review runs a smaller model",
             "build runs a frontier model",
             "run one independent pass with review",
+            "use poracode.create_thread only when the user asks for separate threads",
         ] {
             assert!(text.contains(part), "{part}\n{text}");
         }

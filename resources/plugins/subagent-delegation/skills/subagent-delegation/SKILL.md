@@ -5,13 +5,13 @@ description: Coordinate explicitly requested delegation through research, scoped
 
 # Crossagents
 
-Delegate only on an explicit user request in this thread; it persists. Honor chosen provider/model/reasoning/scope — child permissions never expand it.
+Delegate only on an explicit user request in this thread; it persists. Keep delegated subagents, helper tasks, and independent reviews inside this chat via Crossagents (`spawn_agent` / `run_workflow`) by default; use `poracode.create_thread` when the user explicitly asks to open separate sidebar threads. Honor chosen provider/model/reasoning/scope — child permissions never expand it.
 
 ## Start once
 
 Use the skill path/ID in context; don't rediscover it. Resolve server-qualified names and only next-needed schemas in one pass; reuse loaded instructions, bindings and results. Batch setup in one code execution if supported, printing only key fields/evidence.
 
-Known selections go straight to `spawn_agent`; `get_agent` for models, `list_agents` for providers. On a crew thread, `crew_instructions` lists the roles; spawn with `role`.
+Known selections go straight to `spawn_agent`; `get_agent` for models, `list_agents` for providers. If a requested provider or model is unavailable (missing from `list_agents` / `get_agent` or refused by `spawn_agent`), report it and ask how to proceed (refresh discovery/sign-in, pick another Crossagents provider, or open a separate `poracode.create_thread`) — never silently substitute or fall back. On a crew thread, `crew_instructions` lists the roles; spawn with `role`.
 
 ## Coordinate complete assignments
 
