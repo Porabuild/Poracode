@@ -2,6 +2,7 @@ import { useAppStore } from "./appStore";
 import type { RuntimeChatItem } from "./slices/runtimeEventSlice";
 import {
   isRuntimeHistoryAnchor,
+  notifyRuntimeHistoryBoundaryChanged,
   observeRuntimeHistoryGoalEra,
   runtimeHistoryBoundary,
   runtimeHistorySourceStart,
@@ -148,6 +149,7 @@ export function mergeMissedOlderSnapshotItems(
   const missingControls = leading.filter((item) => !existingItems?.[item.id]);
   if (missingControls.length)
     useAppStore.getState().prependThreadRuntimeItems(threadId, missingControls);
+  notifyRuntimeHistoryBoundaryChanged();
 }
 
 const RUNTIME_ITEM_STATE_RANK: Record<RuntimeChatItem["state"], number> = {
