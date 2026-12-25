@@ -2108,6 +2108,10 @@ msgstr "Все примечания к выпускам"
 msgid "All sources"
 msgstr "Все источники"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
+msgid "All threads and their worktrees will be permanently deleted."
+msgstr "Все потоки и их worktree будут удалены без возможности восстановления."
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 msgid "All threads in Done will be archived."
 msgstr "Все потоки в разделе «Готово» будут архивированы."
@@ -2115,6 +2119,10 @@ msgstr "Все потоки в разделе «Готово» будут арх
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 msgid "All threads in Done will be permanently deleted."
 msgstr "Все потоки в разделе «Готово» будут удалены без возможности восстановления."
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
+msgid "All threads in this group will be permanently deleted."
+msgstr "Все потоки в этой группе будут удалены без возможности восстановления."
 
 #: src/renderer/components/workspace/workspaceMenuItems.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
@@ -6283,6 +6291,7 @@ msgstr "Делегируйте работу другим ИИ-агентам."
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
@@ -6413,6 +6422,10 @@ msgstr "Удалить тред"
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Delete Thread"
 msgstr "Удалить тред"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
+msgid "Delete thread group?"
+msgstr "Удалить группу потоков?"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
 msgid "Delete thread?"
@@ -21105,6 +21118,7 @@ msgstr "Имя ветки этого треда нельзя использов�
 msgid "The thread's host is not connected."
 msgstr "Хост треда не подключён."
 
+#: src/renderer/actions/worktreeActions.ts
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The threads linked to this worktree changed. Refresh and try again."
 msgstr "Потоки, связанные с этим worktree, изменились. Обновите страницу и попробуйте снова."

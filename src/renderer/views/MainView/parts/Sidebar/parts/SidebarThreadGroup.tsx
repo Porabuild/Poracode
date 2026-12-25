@@ -19,12 +19,18 @@ import {
   discardExperiment,
   renameExperimentWithAuthority,
 } from "@/renderer/actions/experimentActions";
-import { archiveThreads, deleteThreads, markThreadDone } from "@/renderer/actions/threadActions";
+import {
+  archiveThreads,
+  deleteThreadsAndOwnedWorktrees,
+  markThreadDone,
+} from "@/renderer/actions/threadActions";
+import { collectOwnedWorktrees } from "@/renderer/actions/worktreeActions";
 import { useAppStore } from "@/renderer/state/appStore";
 import { dispatchThreadGroupIntents } from "@/renderer/state/managedRootCatalog/rootCatalogIntents";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useIsWorktreeCollapsed, useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
+import { shouldConfirmThreadDelete } from "@/renderer/state/threadDeletePreference";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import {
   sidebarGroupHeaderButtonClass,
@@ -50,6 +56,10 @@ export function SidebarThreadGroup(props: {
   const experiment = useExperimentStore((state) => state.experiments[groupKey]);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [discardPending, setDiscardPending] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState<{
+    threads: typeof entry.group.threads;
+    hasOwnedWorktrees: boolean;
+  } | null>(null);
   const collapseKey = `group:${groupKey}`;
   const isGroupCollapsed = useIsWorktreeCollapsed(collapseKey);
   const toggleWorktreeCollapsed = useSidebarUiStore((s) => s.toggleWorktreeCollapsed);
@@ -68,10 +78,16 @@ export function SidebarThreadGroup(props: {
     }
     if (threadRemoveAction === "archive") {
       archiveThreads(entry.group.threads);
+      clearThreadGroup(groupKey);
     } else if (threadRemoveAction === "delete") {
-      deleteThreads(entry.group.threads);
+      const hasOwnedWorktrees =
+        collectOwnedWorktrees(entry.group.threads, useAppStore.getState().threads).length > 0;
+      if (shouldConfirmThreadDelete() || hasOwnedWorktrees) {
+        setDeleteConfirm({ threads: entry.group.threads, hasOwnedWorktrees });
+        return;
+      }
+      deleteThreadsAndOwnedWorktrees(entry.group.threads);
     }
-    clearThreadGroup(groupKey);
   };
   const hiddenGroupActionClass =
     "w-0 -mr-[3px] overflow-hidden p-0 opacity-0 pointer-events-none group-hover:w-[18px] group-hover:mr-0 group-hover:p-0.5 group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:w-[18px] focus-visible:mr-0 focus-visible:p-0.5 focus-visible:opacity-100 focus-visible:pointer-events-auto";
@@ -305,6 +321,26 @@ export function SidebarThreadGroup(props: {
         }
         onConfirm={confirmDiscardExperiment}
         onClose={() => setDiscardConfirmOpen(false)}
+      />
+      <ConfirmDialog
+        isOpen={deleteConfirm !== null}
+        title={t`Delete thread group?`}
+        confirmLabel={t`Delete`}
+        body={
+          <p className="text-sm text-muted">
+            {deleteConfirm?.hasOwnedWorktrees ? (
+              <Trans>All threads and their worktrees will be permanently deleted.</Trans>
+            ) : (
+              <Trans>All threads in this group will be permanently deleted.</Trans>
+            )}
+          </p>
+        }
+        onConfirm={() => {
+          const target = deleteConfirm;
+          setDeleteConfirm(null);
+          if (target) deleteThreadsAndOwnedWorktrees(target.threads);
+        }}
+        onClose={() => setDeleteConfirm(null)}
       />
     </>
   );

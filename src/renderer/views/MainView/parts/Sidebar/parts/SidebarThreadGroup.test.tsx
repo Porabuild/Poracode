@@ -3,8 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 
-const { discardExperimentMock } = vi.hoisted(() => ({
+const { discardExperimentMock, deleteThreadsAndOwnedWorktreesMock } = vi.hoisted(() => ({
   discardExperimentMock: vi.fn<(experimentId: string) => Promise<boolean>>(async () => true),
+  deleteThreadsAndOwnedWorktreesMock: vi.fn<(threads: readonly Thread[]) => void>(),
 }));
 const layoutMock = vi.hoisted(() => ({ compact: false }));
 
@@ -17,7 +18,7 @@ vi.mock("@/renderer/actions/experimentActions", () => ({
 }));
 vi.mock("@/renderer/actions/threadActions", () => ({
   archiveThreads: vi.fn<(threads: readonly Thread[]) => void>(),
-  deleteThreads: vi.fn<(threads: readonly Thread[]) => void>(),
+  deleteThreadsAndOwnedWorktrees: deleteThreadsAndOwnedWorktreesMock,
   markThreadDone: vi.fn<(id: string) => void>(),
 }));
 vi.mock("@/renderer/utils/shellUtils", () => ({
@@ -42,6 +43,7 @@ vi.mock("./SyncBadge", () => ({
 
 import { useAppStore } from "@/renderer/state/appStore";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
 import { SidebarThreadGroup } from "./SidebarThreadGroup";
 
@@ -78,6 +80,9 @@ describe("SidebarThreadGroup — experiment header", () => {
   beforeEach(() => {
     layoutMock.compact = false;
     discardExperimentMock.mockClear();
+    deleteThreadsAndOwnedWorktreesMock.mockClear();
+    groupIntentsMock.mockClear();
+    useSharedSettings.setState({ threadRemoveAction: "archive" });
     const threads = [makeThread("t-1"), makeThread("t-2")];
     useAppStore.setState({ threads });
     useExperimentStore.setState({
@@ -224,5 +229,60 @@ describe("SidebarThreadGroup — experiment header", () => {
     expect(screen.getByText("Continue in Other Provider").closest("button")).toHaveClass(
       "poracode-sidebar-touch-row",
     );
+  });
+
+  it("confirms before deleting a non-experiment thread group and removes owned worktrees without clearing group intents", async () => {
+    useExperimentStore.setState({ experiments: {} });
+    useSharedSettings.setState({ threadRemoveAction: "delete" });
+    const threads = [
+      {
+        ...makeThread("t-1"),
+        groupId: "group-1",
+        groupName: "Continue in Other Provider",
+        worktreePath: "C:\\repo\\wt-1",
+      },
+      {
+        ...makeThread("t-2"),
+        groupId: "group-1",
+        groupName: "Continue in Other Provider",
+        worktreePath: "C:\\repo\\wt-2",
+      },
+    ];
+    useAppStore.setState({ projects: [project], threads });
+
+    render(
+      <SidebarThreadGroup
+        entry={{
+          kind: "thread-group",
+          group: {
+            kind: "default",
+            groupId: "group-1",
+            groupName: "Continue in Other Provider",
+            threads,
+          },
+        }}
+        project={project}
+        editingThreadId={null}
+        setEditingThreadId={() => undefined}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete Continue in Other Provider" }));
+    expect(await screen.findByText("Delete thread group?")).toBeInTheDocument();
+    expect(
+      screen.getByText("All threads and their worktrees will be permanently deleted."),
+    ).toBeInTheDocument();
+    expect(deleteThreadsAndOwnedWorktreesMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(deleteThreadsAndOwnedWorktreesMock).not.toHaveBeenCalled();
+    expect(groupIntentsMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete Continue in Other Provider" }));
+    expect(await screen.findByText("Delete thread group?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+    expect(deleteThreadsAndOwnedWorktreesMock).toHaveBeenCalledWith(threads);
+    expect(groupIntentsMock).not.toHaveBeenCalled();
   });
 });
