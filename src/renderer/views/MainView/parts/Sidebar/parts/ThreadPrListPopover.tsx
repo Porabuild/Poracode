@@ -114,9 +114,7 @@ export function ThreadPrListPopover({
                       {statusText}
                     </span>
                   )}
-                  <span className="min-w-0 truncate font-mono text-[10px] text-muted/90">
-                    {refText}
-                  </span>
+                  <span className="min-w-0 truncate tabular-nums text-muted/90">{refText}</span>
                   {resolvedStack ? (
                     <span
                       className="inline-flex shrink-0 items-center gap-0.5 rounded-2xl border border-[var(--hairline-soft)] bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted tabular-nums"

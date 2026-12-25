@@ -266,7 +266,7 @@ pub const PROVIDER_STATUS_CACHE_POLICIES: &[StatusCachePolicy] = &[
     },
     StatusCachePolicy {
         kind: "antigravity",
-        minimum_version: 99,
+        minimum_version: 100,
         retired_kinds: &["acp-generic:antigravity-acp"],
     },
     StatusCachePolicy {

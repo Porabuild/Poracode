@@ -57,6 +57,10 @@ impl ThreadSessionService {
     fn publish_failed_start(&self, thread_id: &str, payload: &Value, message: &str) {
         let gui = payload["presentationMode"] == "gui";
         let carried_prompt = starts_with_message(payload);
+        // The thread shows the refusal without the code clients are answered by.
+        let message = message
+            .strip_prefix("host_resource_busy: ")
+            .unwrap_or(message);
         // After a provider switch it would follow a divider that never came.
         if carried_prompt && payload["providerSwitch"].is_null() {
             self.inner.record_unsent_message(thread_id, payload);

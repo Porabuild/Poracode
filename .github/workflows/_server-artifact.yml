@@ -105,7 +105,7 @@ jobs:
       - name: Setup Rust for native helpers
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
 
       - name: Cache native workspace build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -131,7 +131,7 @@ jobs:
             resources/wsl-helpers/git-helper
             resources/chrome-native-host
             native/target/.poracode-helper-freshness
-          key: prebuilt-server-linux-arm64-v1-1.100.1-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+          key: prebuilt-server-linux-arm64-v1-1.101.0-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
       - name: Restore prebuilt linux-arm64 helpers cache
         id: prebuilt-arm64-helpers-restore
@@ -150,7 +150,7 @@ jobs:
             resources/wsl-helpers/git-helper
             resources/chrome-native-host
             native/target/.poracode-helper-freshness
-          key: prebuilt-server-linux-arm64-v1-1.100.1-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+          key: prebuilt-server-linux-arm64-v1-1.101.0-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
       - name: Build the linux-arm64 helpers
         env:
@@ -242,7 +242,7 @@ jobs:
         # returned HTTP 422 and failed the reusable workflow before any build step).
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           # Install the second architecture before tsdown freezes the resource inventory.
           targets: ${{ inputs.qualification_mode == 'fast' && (matrix.name == 'darwin' && 'aarch64-apple-darwin' || matrix.name == 'linux' && 'x86_64-unknown-linux-musl' || 'x86_64-pc-windows-msvc') || (matrix.name == 'darwin' && 'x86_64-apple-darwin' || matrix.name == 'linux' && 'aarch64-unknown-linux-gnu' || 'x86_64-pc-windows-msvc') }}
 
@@ -325,7 +325,7 @@ jobs:
             resources/wsl-helpers/mcp-relay
             resources/wsl-helpers/git-helper
             native/target/.poracode-helper-freshness
-          key: prebuilt-server-helpers-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.name }}-1.100.1-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+          key: prebuilt-server-helpers-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.name }}-1.101.0-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
       - name: Restore prebuilt server helpers cache
         id: prebuilt-server-helpers-restore
@@ -345,7 +345,7 @@ jobs:
             resources/wsl-helpers/mcp-relay
             resources/wsl-helpers/git-helper
             native/target/.poracode-helper-freshness
-          key: prebuilt-server-helpers-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.name }}-1.100.1-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
+          key: prebuilt-server-helpers-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.name }}-1.101.0-${{ hashFiles('src/shared/sshRemoteShell.ts', 'src/shared/sshRemoteScripts.ts', 'src/shared/remote/protocol/core.ts', 'protocol/remote/v3/fixtures/client-tool-presentation-catalog.json', 'protocol/remote/v3/generated/ir.json', 'native/**', '!native/target/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/rustfmt.toml', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-*.mjs', 'scripts/prebuild-native-workspace.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/shared/contracts/computerUse.ts', 'src/supervisor/mcp/mcpToolFilterConfig.ts') }}
 
       - name: Download the linux-arm64 helpers
         if: ${{ matrix.name == 'linux' && inputs.qualification_mode != 'fast' && contains(inputs.require_targets, 'linux-arm64') }}

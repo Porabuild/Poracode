@@ -3,7 +3,7 @@
 //! Collects real provider quota snapshots across built-in providers and
 //! `settings.agentInstances` profiles behind a declarative collector table,
 //! unseals `lc-safe:v1:` secrets from `provider-secrets.json`, reads native
-//! OS credential vaults, persists `usage-cache.json` (v22), computes
+//! OS credential vaults, persists `usage-cache.json` (v23), computes
 //! `ringLayouts`, and emits `provider-usage` / `provider-usage-all` events.
 
 mod claude_cost;
@@ -35,7 +35,9 @@ use collectors::{
 use ring_layouts::compute_ring_layouts;
 use secrets::UsageSecretStore;
 
-pub const USAGE_CACHE_VERSION: u32 = 22;
+// Version 23 drops cached Antigravity passive-quota error snapshots so the
+// collector runs automatically on startup and initial Usage panel open.
+pub const USAGE_CACHE_VERSION: u32 = 23;
 const DEFAULT_REFRESH_INTERVAL_MS: u64 = 5 * 60_000;
 const MIN_REFRESH_INTERVAL_MS: u64 = 2 * 60_000;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS: u64 = 5 * 60_000;
@@ -896,20 +898,7 @@ impl UsageInner {
                             home: None,
                             wsl: Some(Arc::clone(&wsl)),
                         };
-                        let mut collect = target.spec.collect;
-                        if let Some(explicit) = collectors::explicit_collector(&target.provider_id)
-                        {
-                            if force && !background {
-                                collect = explicit;
-                            } else if prev_snap.is_some() {
-                                // Passive refresh cannot supersede a user-requested report.
-                                if let Ok(mut r) = results.lock() {
-                                    r[idx] = Some(target.provider_id.clone());
-                                }
-                                continue;
-                            }
-                        }
-                        let mut snap = collect(&ctx);
+                        let mut snap = (target.spec.collect)(&ctx);
 
                         // Rate-limit exponential backoff escalation when server omits Retry-After.
                         if snap["status"].as_str() == Some("rate-limited") {
@@ -2024,6 +2013,40 @@ mod tests {
         fs::create_dir_all(cache_path.parent().expect("folder")).expect("folder");
         let old = json!({"version": 21, "snapshots": [{"providerId": "claude", "status": "ok",
             "windows": [], "fetchedAt": epoch_ms_now()}]});
+        fs::write(&cache_path, old.to_string()).expect("cache");
+        let reloaded = UsageService::new(
+            dir.path().to_path_buf(),
+            svc.inner.db.clone(),
+            None,
+            svc.inner.events.clone(),
+        );
+        assert!(
+            reloaded
+                .inner
+                .snapshots
+                .lock()
+                .expect("snapshots")
+                .is_empty()
+        );
+        reloaded.clean_shutdown();
+        svc.clean_shutdown();
+    }
+
+    #[test]
+    fn readings_from_version_22_with_old_antigravity_error_are_dropped() {
+        let (dir, svc) = test_usage_service();
+        let cache_path = dir.path().join("cache/usage-cache.json");
+        fs::create_dir_all(cache_path.parent().expect("folder")).expect("folder");
+        let old = json!({
+            "version": 22,
+            "snapshots": [{
+                "providerId": "antigravity",
+                "status": "error",
+                "error": "Antigravity usage is unavailable without a supported passive quota source.",
+                "windows": [],
+                "fetchedAt": epoch_ms_now()
+            }]
+        });
         fs::write(&cache_path, old.to_string()).expect("cache");
         let reloaded = UsageService::new(
             dir.path().to_path_buf(),

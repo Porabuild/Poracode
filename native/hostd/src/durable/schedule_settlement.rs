@@ -318,7 +318,7 @@ pub(super) fn ended_run(
     let summary = items["summary"].as_str();
     // The result keeps less text; a command's last lines say how it went.
     let brief = summary.map(|text| match run.shell_exit {
-        Some(_) => utf16_tail(text, 2_000),
+        Some(_) => utf16_tail(text, 2_000).trim_start_matches('\n'),
         None => text,
     });
     let mut result = schedule_run_result(

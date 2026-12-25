@@ -35,10 +35,6 @@ msgstr "«{name}» більше за 2 ГБ — це максимум для в�
 msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Poracode on the host to send larger files."
 msgstr "«{name}» більше за 20 МБ — це максимум, який приймає цей хост. Оновіть Poracode на хості, щоб надсилати більші файли."
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-#~ msgid "(Draft)"
-#~ msgstr "(Чернетка)"
-
 #: src/renderer/components/thread/CompactThreadWorkspaceBar.tsx
 msgid "(no branch)"
 msgstr "(немає гілки)"
@@ -694,10 +690,6 @@ msgstr "Режим {heading}"
 msgid "{hidden, plural, other {Show # more}}"
 msgstr "{hidden, plural, other {Показати ще #}}"
 
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "{hiddenByWorkspaceCount, plural, one {# schedule belongs to a project in another workspace.} other {# schedules belong to projects in another workspace.}}"
-#~ msgstr "{hiddenByWorkspaceCount, plural, one {# розклад належить проєкту з іншої робочої області.} few {# розклади належать проєктам з інших робочих областей.} many {# розкладів належать проєктам з інших робочих областей.} other {# розкладу належать проєктам з інших робочих областей.}}"
-
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "{hiddenRoleCount, plural, one {# more} other {# more}}"
 msgstr "{hiddenRoleCount, plural, one {ще #} few {ще #} many {ще #} other {ще #}}"
@@ -732,7 +724,7 @@ msgstr "Інтервал автооновлення {label} у хвилинах"
 msgid "{label} can't lead a crew. Pick another model first."
 msgstr "{label} не може очолювати команду. Спочатку виберіть іншу модель."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/useCopyValue.ts
 msgid "{label} copied."
 msgstr "Скопійовано: {label}."
 
@@ -1298,6 +1290,10 @@ msgstr "Про довжину контексту"
 msgid "About cost breakdown"
 msgstr "Про розподіл витрат"
 
+#: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
+msgid "About host-owned environments"
+msgstr "Про середовища, що належать хосту"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About model sources"
 msgstr "Про джерела моделей"
@@ -1305,6 +1301,14 @@ msgstr "Про джерела моделей"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "About recorded token categories"
 msgstr "Про записані категорії токенів"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+msgid "About remote projects"
+msgstr "Про віддалені проєкти"
+
+#: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
+msgid "About SSH connections"
+msgstr "Про підключення через SSH"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "About subscription bill"
@@ -1505,7 +1509,7 @@ msgstr "Активність на <0>{0}</0> зросла на {1}% за тиж�
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Add"
 msgstr "Додати"
@@ -1640,7 +1644,7 @@ msgid "Add files, drop here, or paste an image"
 msgstr "Додайте файли, перетягніть сюди або вставте зображення"
 
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Add folder"
 msgstr "Додати теку"
 
@@ -1680,6 +1684,7 @@ msgid "Add profile"
 msgstr "Додати профіль"
 
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Add project"
 msgstr "Додати проєкт"
 
@@ -2119,6 +2124,10 @@ msgstr "Усі примітки до випусків"
 msgid "All sources"
 msgstr "Усі джерела"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
+msgid "All threads and their worktrees will be permanently deleted."
+msgstr "Усі потоки та їхні worktree буде остаточно видалено."
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 msgid "All threads in Done will be archived."
 msgstr "Усі потоки в розділі «Завершено» буде заархівовано."
@@ -2126,6 +2135,10 @@ msgstr "Усі потоки в розділі «Завершено» буде з
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 msgid "All threads in Done will be permanently deleted."
 msgstr "Усі потоки в розділі «Завершено» буде остаточно видалено."
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
+msgid "All threads in this group will be permanently deleted."
+msgstr "Усі потоки в цій групі буде остаточно видалено."
 
 #: src/renderer/components/workspace/workspaceMenuItems.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
@@ -2374,6 +2387,7 @@ msgstr "Схвалити"
 msgid "approved"
 msgstr "схвалено"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListRow.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
@@ -2794,6 +2808,7 @@ msgstr "сер. {0}"
 msgid "Avg task duration"
 msgstr "Середня тривалість завдання"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "Awaiting a required review."
 msgstr "Очікується обов'язкове рев'ю."
@@ -3382,6 +3397,8 @@ msgstr "Цей вибір моделі не можна використовув�
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
@@ -3603,6 +3620,7 @@ msgstr "Зміни діють глобально в цьому середови�
 msgid "Changes apply to new chats. Providers that support live skill reload may update sooner."
 msgstr "Зміни застосовуються до нових чатів. Провайдери, які підтримують оперативне перезавантаження навичок, можуть оновитися раніше."
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListRow.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
@@ -3834,7 +3852,7 @@ msgstr "Виберіть завершений хід для відгалужен
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/GeneralSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose a folder"
 msgstr "Виберіть папку"
 
@@ -3845,7 +3863,7 @@ msgstr "Виберіть папку на {machine}"
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose a folder…"
 msgstr "Виберіть папку…"
 
@@ -3992,6 +4010,10 @@ msgstr "Виберіть, чи повідомлення чату, надісла
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
 msgstr "Виберіть, чи посилання з Poracode і спливні вікна браузера залишаються в Poracode, чи відкриваються зовні."
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+msgid "Choose which projects appear in your sidebar."
+msgstr "Виберіть, які проєкти показувати на бічній панелі."
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
@@ -4178,7 +4200,7 @@ msgstr "Натисніть комбінацію клавіш, щоб запис�
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Clone"
 msgstr "Клонувати"
 
@@ -4188,7 +4210,7 @@ msgstr "Клонувати"
 msgid "Clone a repository"
 msgstr "Клонувати репозиторій"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Clone repo"
 msgstr "Клонувати репозиторій"
 
@@ -4734,7 +4756,6 @@ msgid "Commit message (Ctrl+Enter)"
 msgstr "Повідомлення коміту (Ctrl+Enter)"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Commit Message Generation"
 msgstr "Генерація повідомлення коміту"
@@ -4947,7 +4968,6 @@ msgid "Confirm merge"
 msgstr "Підтвердити злиття"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Conflict Resolver"
 msgstr "Вирішення конфліктів"
@@ -4985,20 +5005,8 @@ msgid "Connect an agent before watching PRs."
 msgstr "Підключіть агента, перш ніж відстежувати PR."
 
 #: src/renderer/views/AutomationsView/list/EmptyState.tsx
-#~ msgid "Connect an agent to create automations."
-#~ msgstr "Підключіть агента, щоб створювати автоматизації."
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Connect an agent to create schedules."
-#~ msgstr "Підключіть агента, щоб створювати розклади."
-
-#: src/renderer/views/AutomationsView/list/EmptyState.tsx
 msgid "Connect an agent to put it on a schedule."
 msgstr "Підключіть агента, щоб запускати його за розкладом."
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
-msgid "Connect directly, through a relay, or over SSH. Every transport uses the same Poracode remote protocol, projects, threads, and agent runtimes."
-msgstr "Підключайтеся безпосередньо, через ретранслятор або за допомогою SSH. Для всіх способів підключення використовуються один віддалений протокол Poracode, одні проєкти, потоки та середовища виконання агентів."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -5066,6 +5074,7 @@ msgid "Connection"
 msgstr "З'єднання"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Connection details"
 msgstr "Відомості про підключення"
 
@@ -5299,6 +5308,10 @@ msgstr "Копіювати (рекомендовано)"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 msgid "Copy {0} device code {1}"
 msgstr "Копіювати код пристрою {0} {1}"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Copy {label}"
+msgstr "Скопіювати: {label}"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Copy accessibility tree"
@@ -5717,7 +5730,7 @@ msgstr "Звіти про збої"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Create"
 msgstr "Створити"
 
@@ -5731,16 +5744,8 @@ msgid "Create a pull request for candidate {0} ({label})"
 msgstr "Створити pull request для кандидата {0} ({label})"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
-#~ msgid "Create a schedule"
-#~ msgstr "Створити розклад"
-
-#: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a theme"
 msgstr "Створити тему"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Create a useful routine with one click, then adjust it anytime."
-#~ msgstr "Створіть корисний розпорядок одним клацанням і змінюйте його будь-коли."
 
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a workspace"
@@ -5819,15 +5824,6 @@ msgstr "Створити проект"
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Create Pull Request"
 msgstr "Створити pull request"
-
-#: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Create schedule"
-#~ msgstr "Створити розклад"
-
-#: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#~ msgid "Create scheduled task"
-#~ msgstr "Створити заплановане завдання"
 
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Create task"
@@ -6336,6 +6332,7 @@ msgstr "Делегуйте роботу іншим ШІ-агентам."
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
@@ -6441,14 +6438,6 @@ msgstr "Видалити збережений пароль"
 msgid "Delete saved password?"
 msgstr "Видалити збережений пароль?"
 
-#: src/renderer/views/SchedulesView/parts/ScheduleRow.tsx
-#~ msgid "Delete schedule"
-#~ msgstr "Видалити розклад"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Delete schedule?"
-#~ msgstr "Видалити розклад?"
-
 #: src/renderer/components/thread/SideChat/SideChatBody.tsx
 msgid "Delete side chat"
 msgstr "Видалити бічний чат"
@@ -6473,6 +6462,10 @@ msgstr "Видалити тред"
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Delete Thread"
 msgstr "Видалити тред"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
+msgid "Delete thread group?"
+msgstr "Видалити групу потоків?"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
 msgid "Delete thread?"
@@ -6515,10 +6508,6 @@ msgstr "Видалено"
 #: src/renderer/views/AutomationsView/AutomationsView.tsx
 msgid "Deleted automation"
 msgstr "Видалена автоматизація"
-
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "Deleted schedule"
-#~ msgstr "Видалений розклад"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Deleting"
@@ -7207,6 +7196,7 @@ msgid "Downloads from the built-in browser are saved in this history."
 msgstr "Завантаження з вбудованого браузера зберігаються в цій історії."
 
 #: src/renderer/utils/prStatus.ts
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 msgid "Draft"
 msgstr "Чернетка"
@@ -7431,11 +7421,6 @@ msgstr "Редагувати повідомлення в черзі"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordRow.tsx
 msgid "Edit saved password"
 msgstr "Змінити збережений пароль"
-
-#: src/renderer/views/SchedulesView/parts/ScheduleRow.tsx
-#: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#~ msgid "Edit schedule"
-#~ msgstr "Редагувати розклад"
 
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Edit tags for {label}"
@@ -7765,7 +7750,6 @@ msgstr "Введіть допустимий JSON."
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Environment"
 msgstr "Середовище"
 
@@ -7839,7 +7823,9 @@ msgstr "Оцінки та витрати за даними провайдера 
 msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
 msgstr "Оцінки використовують збережені датовані прейскурантні ціни в USD для точних ідентифікаторів моделей за стандартної швидкості API. Підписки, узгоджені знижки, доплати за швидкість, інструменти та податки не враховуються. Ціни ніколи не застосовуються до дат перед першим перевіреним знімком цін."
 
-#. placeholder {0}: formatEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
+#. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
+#. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "ETA {0}"
 msgstr "ETA {0}"
@@ -7884,10 +7870,6 @@ msgstr "Кожні 3 дні"
 msgid "Every day at {time}"
 msgstr "Щодня о {time}"
 
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Every day at 1:00 PM"
-#~ msgstr "Щодня о 13:00"
-
 #: src/renderer/views/AutomationsView/hooks/useAutomationFormat.ts
 msgid "Every hour"
 msgstr "Щогодини"
@@ -7906,7 +7888,6 @@ msgid "Exactly what is collected, and how to turn it off."
 msgstr "Що саме збирається і як це вимкнути."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Exclude from sync"
 msgstr "Виключити із синхронізації"
 
@@ -8567,10 +8548,6 @@ msgstr "Знайти на сторінці"
 msgid "Find in terminal"
 msgstr "Пошук у терміналі"
 
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "Finding status"
-#~ msgstr "Стан результату"
-
 #: src/renderer/views/PullRequestsOverlay/guide/PrGuidePanel.tsx
 msgid "Finish review"
 msgstr "Завершити перевірку"
@@ -8726,7 +8703,7 @@ msgid "Folder no longer exists — imports into the project chosen above."
 msgstr "Папка більше не існує — імпорт у проєкт, вибраний вище."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
 msgstr "Шлях до папки на сервері"
 
@@ -8870,10 +8847,6 @@ msgstr "Безкоштовно"
 msgid "Frequency"
 msgstr "Частота"
 
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Friday at 4:00 PM"
-#~ msgstr "У п’ятницю о 16:00"
-
 #. Before the base branch of a new worktree
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 msgid "from"
@@ -9000,13 +8973,11 @@ msgid "Generated image"
 msgstr "Згенероване зображення"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates commit messages from staged changes."
 msgstr "Генерує повідомлення комітів із підготовлених змін."
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates short titles for new threads."
 msgstr "Генерує короткі заголовки для нових тредів."
@@ -9206,6 +9177,7 @@ msgid "Grant"
 msgstr "Надати"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Granted permissions"
 msgstr "Надані дозволи"
 
@@ -9393,10 +9365,6 @@ msgstr "Пульс може продовжувати вносити зміни �
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 msgid "Help improve Poracode?"
 msgstr "Допомогти покращити Poracode?"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Help me create a schedule. Ask for any missing details, then use the Poracode schedule controls to create it for me."
-#~ msgstr "Допоможи мені створити розклад. Запитай відсутні деталі, а потім створи його за допомогою елементів керування розкладами Poracode."
 
 #: src/renderer/views/AutomationsView/model/createWithAgent.ts
 msgid "Help me create an automation. Ask for any missing details, then use the Poracode schedule controls to create it for me."
@@ -9654,18 +9622,11 @@ msgstr "Хост не в мережі. Кешовані дані про вико
 msgid "Host offline. Showing last known usage."
 msgstr "Хост не в мережі. Показано останні відомі дані використання."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "Host settings"
-msgstr "Налаштування хоста"
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
 msgid "Host update failed."
 msgstr "Не вдалося оновити хост."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
-msgid "Host version: {currentVersion}"
-msgstr "Версія хоста: {currentVersion}"
-
+#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Host-owned environment"
@@ -9982,7 +9943,6 @@ msgid "Inactive"
 msgstr "Неактивно"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Include in sync"
 msgstr "Додати до синхронізації"
 
@@ -10021,10 +9981,6 @@ msgstr "Блок візуалізації не завершено. Показа�
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Indexing saved messages…"
 msgstr "Індексування збережених повідомлень…"
-
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "Info"
-#~ msgstr "Інформація"
 
 #: src/renderer/components/plugins/PluginDetail.tsx
 msgid "Information"
@@ -10637,6 +10593,10 @@ msgstr "Останні 30 днів"
 msgid "Last 7 days"
 msgstr "Останні 7 днів"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Last connected {lastConnected}"
+msgstr "Останнє підключення: {lastConnected}"
+
 #. placeholder {0}: formatSessionTime(session.lastConnectedAt)
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Last connected: {0}"
@@ -10984,7 +10944,6 @@ msgstr "Завантажити збережені нотатки"
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Loading"
 msgstr "Завантаження"
@@ -11029,10 +10988,6 @@ msgstr "Завантаження шрифтів…"
 #: src/renderer/components/composer/ImageLightboxOriginalStatus.tsx
 msgid "Loading full resolution…"
 msgstr "Завантаження повної роздільної здатності…"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "Loading host settings…"
-msgstr "Завантаження налаштувань хоста…"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Loading jobs"
@@ -11108,10 +11063,6 @@ msgstr "Завантаження віддаленого доступу…"
 #: src/renderer/views/AutomationsView/results/ResultsList.tsx
 msgid "Loading results"
 msgstr "Завантаження результатів"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Loading scheduled tasks"
-#~ msgstr "Завантаження запланованих завдань"
 
 #: src/renderer/components/skills/SkillViewModal.tsx
 msgid "Loading skill…"
@@ -11499,10 +11450,6 @@ msgstr "Позначити як невиконане"
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesFileTree.tsx
 msgid "Mark as not viewed"
 msgstr "Зняти позначку перегляду"
-
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "Mark as read"
-#~ msgstr "Позначити як прочитане"
 
 #: src/renderer/views/AutomationsView/results/RunDetail.tsx
 msgid "Mark as unread"
@@ -11897,6 +11844,7 @@ msgstr "Злиття запитано. Оновіть дані, щоб пере�
 msgid "Merge stack"
 msgstr "Злити стек"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "Merge status"
 msgstr "Статус злиття"
@@ -12251,10 +12199,6 @@ msgstr "Інші постачальники"
 msgid "More pull request options"
 msgstr "Більше параметрів pull request"
 
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "More schedule options"
-#~ msgstr "Додаткові параметри розкладу"
-
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "More sign-in methods"
 msgstr "Інші способи входу"
@@ -12476,7 +12420,7 @@ msgstr "my-mcp-server"
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 msgid "Name"
 msgstr "Ім'я"
 
@@ -12686,10 +12630,6 @@ msgstr "Новий проєкт"
 msgid "New quick thread"
 msgstr "Новий швидкий тред"
 
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "New schedule"
-#~ msgstr "Новий розклад"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 msgid "New tab"
@@ -12811,11 +12751,6 @@ msgstr "Наступний нещодавно переглянутий чат"
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Next run"
 msgstr "Наступний запуск"
-
-#. placeholder {0}: dateTimeFormatter.format(new Date(task.nextRunAt))
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Next run {0}"
-#~ msgstr "Наступний запуск: {0}"
 
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Next sent message"
@@ -13048,10 +12983,6 @@ msgstr "Історії ще немає"
 msgid "No host location is available for this machine."
 msgstr "Для цієї машини немає доступноґо розташування на хості."
 
-#: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-msgid "No host-owned environments on this server yet."
-msgstr "На цьому сервері ще немає середовищ, що належать хосту."
-
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "No icons found"
 msgstr "Іконок не знайдено"
@@ -13135,10 +13066,6 @@ msgstr "Немає відповідних рев'юерів."
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisualTable.tsx
 msgid "No matching rows"
 msgstr "Немає відповідних рядків"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "No matching schedules."
-#~ msgstr "Відповідних розкладів немає."
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.tsx
 msgid "No matching threads"
@@ -13550,7 +13477,6 @@ msgid "Not supported"
 msgstr "Не підтримується"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "Не синхронізується"
 
@@ -13925,7 +13851,6 @@ msgid "Open comment by {0}"
 msgstr "Відкрити коментар від {0}"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Open conflict resolver in"
 msgstr "Відкрити засіб розв'язання конфліктів у"
 
@@ -14526,10 +14451,6 @@ msgstr "З'єднайте з Poracode на комп'ютері, щоб синх�
 msgid "Paired {0} on this device."
 msgstr "{0} з'єднано на цьому пристрої."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
-msgid "Paired connection"
-msgstr "Спарене підключення"
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Paired devices"
 msgstr "Спарені пристрої"
@@ -14582,7 +14503,7 @@ msgid "Parallel builders"
 msgstr "Паралельні розробники"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Parent folder"
 msgstr "Батьківська папка"
 
@@ -15350,11 +15271,6 @@ msgstr "Попередній збіг"
 msgid "Previous recently viewed chat"
 msgstr "Попередній нещодавно переглянутий чат"
 
-#: src/renderer/views/SchedulesView/parts/PreviousRunsModal.tsx
-#: src/renderer/views/SchedulesView/parts/ScheduleRow.tsx
-#~ msgid "Previous runs"
-#~ msgstr "Попередні запуски"
-
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Previous sent message"
 msgstr "Попереднє надіслане повідомлення"
@@ -15526,7 +15442,7 @@ msgstr "Сервери MCP проєкту"
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/GeneralSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Project name"
 msgstr "Назва проєкту"
 
@@ -15570,7 +15486,7 @@ msgstr "Перевизначення для конкретного проєкт�
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Projects"
 msgstr "Проєкти"
@@ -15886,11 +15802,11 @@ msgstr "Питання"
 msgid "Queue"
 msgstr "Додати в чергу"
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Queue entry cannot be merged."
 msgstr "Запис у черзі не може бути злитий."
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Queue entry locked while merging."
 msgstr "Запис у черзі заблоковано під час злиття."
 
@@ -15930,7 +15846,7 @@ msgstr "Повідомлення в черзі"
 msgid "Queued follow-ups are only supported for chat threads."
 msgstr "Повідомлення в черзі підтримуються лише в чатах."
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Queued for merge."
 msgstr "У черзі на злиття."
 
@@ -16082,7 +15998,7 @@ msgstr "Готовий до рев'ю"
 msgid "Ready for Review"
 msgstr "Готово до перевірки"
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Ready to merge from queue."
 msgstr "Готово до злиття з черги."
 
@@ -16147,6 +16063,8 @@ msgstr "Нещодавні"
 
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Reconnect"
 msgstr "Перепідключити"
 
@@ -16155,11 +16073,11 @@ msgid "Reconnect live preview"
 msgstr "Перепідключити перегляд наживо"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Reconnect the server to add projects."
 msgstr "Перепідключіть сервер, щоб додавати проєкти."
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
+#: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Reconnecting"
 msgstr "Перепідключення"
 
@@ -16247,7 +16165,6 @@ msgstr "Посилання на версію"
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Refresh"
@@ -16388,6 +16305,7 @@ msgid "Remote access port {occupiedPort} is already in use. Stop the other serve
 msgstr "Порт віддаленого доступу {occupiedPort} уже використовується. Зупиніть інший сервер і повторіть спробу."
 
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerBreadcrumb.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Remote Environments"
@@ -16503,12 +16421,12 @@ msgid "Remove comment"
 msgstr "Видалити коментар"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove connection"
 msgstr "Видалити підключення"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove connection and environments"
 msgstr "Видалити з'єднання та середовища"
 
@@ -16635,8 +16553,7 @@ msgstr "Видаліть експерименти проєкту, перш ні�
 msgid "Remove the saved credential for this provider? You can connect it again from Add provider."
 msgstr "Видалити збережені облікові дані цього постачальника? Ви зможете підключити його знову через «Додати постачальника»."
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove this connection?"
 msgstr "Видалити це з'єднання?"
 
@@ -16656,34 +16573,34 @@ msgstr "Видалити worktree?"
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue"
 msgstr "Видалено з черги злиття"
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue: checks failed"
 msgstr "Видалено з черги злиття: перевірки не пройдено"
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Removed from merge queue: checks failed."
 msgstr "Видалено з черги злиття: перевірки не пройдено."
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue: merge conflict"
 msgstr "Видалено з черги злиття: конфлікт злиття"
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Removed from merge queue: merge conflict."
 msgstr "Видалено з черги злиття: конфлікт злиття."
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Removed from merge queue."
 msgstr "Видалено з черги злиття."
 
@@ -16692,8 +16609,7 @@ msgstr "Видалено з черги злиття."
 msgid "Removed pull request #{0} from the merge queue."
 msgstr "Pull request #{0} видалено з черги злиття."
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Removes this device's saved connection and credentials. It does not stop the host or revoke access on other devices."
 msgstr "Видаляє підключення й облікові дані, збережені на цьому пристрої. Не зупиняє хост і не відкликає доступ на інших пристроях."
 
@@ -16730,6 +16646,7 @@ msgstr "Видалення…"
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Rename"
 msgstr "Перейменувати"
@@ -16873,7 +16790,7 @@ msgstr "Джерело репозиторію"
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Repository URL"
 msgstr "URL репозиторію"
 
@@ -17054,7 +16971,6 @@ msgid "Resolved"
 msgstr "Вирішено"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Resolves merge conflicts during rebase or merge."
 msgstr "Розв'язує конфлікти злиття під час rebase або злиття."
@@ -17209,7 +17125,6 @@ msgstr "Лише використання, збережене на цьому х
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/windowApps/ThreadWindowApp.tsx
 msgid "Retry"
 msgstr "Повторить"
@@ -17606,10 +17521,6 @@ msgstr "Запустіть {loginCommandDisplay}, перш ніж цей тре�
 msgid "Run {loginCommandDisplay} to sign in."
 msgstr "Запустіть {loginCommandDisplay}, щоб увійти."
 
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "Run a schedule to see its results here."
-#~ msgstr "Запустіть завдання за розкладом, щоб побачити його результати тут."
-
 #: src/renderer/components/providers/codex/profileSettings.tsx
 msgid "Run a second Codex account from its own CODEX_HOME. Each profile signs in separately and keeps its own sessions."
 msgstr "Запускайте другий обліковий запис Codex із власного CODEX_HOME. Кожен профіль входить окремо та зберігає власні сесії."
@@ -17685,15 +17596,6 @@ msgstr "Виконати один раз після повторного від�
 msgid "Run one prompt with multiple agents, then compare their work."
 msgstr "Запустіть один промпт за допомогою кількох агентів, а потім порівняйте їхню роботу."
 
-#: src/renderer/views/SchedulesView/parts/ScheduleRunDetails.tsx
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Run result"
-#~ msgstr "Результат запуску"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Run standalone tasks on this device. Schedules run while the device is awake and Poracode is open."
-#~ msgstr "Запускайте автономні завдання на цьому пристрої. Розклади виконуються, доки пристрій активний і Poracode відкрито."
-
 #: src/renderer/commands/registry.ts
 msgid "Run Terminal Command"
 msgstr "Виконати команду терміналу"
@@ -17702,10 +17604,6 @@ msgstr "Виконати команду терміналу"
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Run the latest missed run"
 msgstr "Виконати останній пропущений запуск"
-
-#: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#~ msgid "Run this schedule automatically on the schedule below."
-#~ msgstr "Автоматично запускати цей розклад за розкладом нижче."
 
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Run tools through sandboxed TypeScript programs (run_code) instead of direct tool calls. Reduces intermediate context usage."
@@ -17834,7 +17732,7 @@ msgstr "Насиченість та яскравість"
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Save"
 msgstr "Зберегти"
@@ -17863,7 +17761,6 @@ msgid "Save as new crew:"
 msgstr "Зберегти як нову Crew:"
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Save changes"
 msgstr "Зберегти зміни"
 
@@ -18011,18 +17908,6 @@ msgstr "Сканування Windows та WSL на наявність встан
 msgid "Scanning your system for installed CLIs. This usually takes a couple of seconds."
 msgstr "Сканування вашої системи на наявність встановлених CLI. Зазвичай це триває кілька секунд."
 
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Schedule machine"
-#~ msgstr "Машина розкладів"
-
-#: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#~ msgid "Schedule name"
-#~ msgstr "Назва розкладу"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Schedule status"
-#~ msgstr "Стан розкладу"
-
 #: src/renderer/views/AutomationsView/list/SectionTabs.tsx
 msgid "Scheduled"
 msgstr "За розкладом"
@@ -18034,25 +17919,6 @@ msgstr "Заплановану повторну спробу скасовано.
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Scheduled task was deleted before retrying."
 msgstr "Заплановане завдання було видалено до повторної спроби."
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Scheduled tasks"
-#~ msgstr "Заплановані завдання"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-#~ msgid "Scheduled tasks on this desktop"
-#~ msgstr "Заплановані завдання на цьому комп’ютері"
-
-#: src/renderer/views/MainView/parts/MainPageLayout.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/sidebarShortcuts.tsx
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-#~ msgid "Schedules"
-#~ msgstr "Розклади"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-#~ msgid "Schedules, agents, skills, MCP, plugins, and more"
-#~ msgstr "Розклади, агенти, навички, MCP, плагіни й інше"
 
 #: src/renderer/utils/projectIcons.ts
 msgid "Science & education"
@@ -18274,14 +18140,6 @@ msgstr "Результати пошуку"
 #: src/renderer/components/thread/ChatPane/ChatRuntimeDebugPanel.tsx
 msgid "Search runtime items…"
 msgstr "Пошук runtime-елементів…"
-
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "Search schedule results"
-#~ msgstr "Пошук результатів запланованих завдань"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Search scheduled tasks"
-#~ msgstr "Пошук запланованих завдань"
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Search sessions"
@@ -18835,6 +18693,10 @@ msgstr "Показати {label}"
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Show {machine} as its own project"
 msgstr "Показати {machine} як окремий проєкт"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
+msgid "Show {projectName} in sidebar"
+msgstr "Показувати {projectName} на бічній панелі"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -19747,7 +19609,7 @@ msgid "Start from a template"
 msgstr "Почати з шаблону"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Start from scratch"
 msgstr "Почати з нуля"
 
@@ -19781,10 +19643,6 @@ msgstr "Запускати поле вводу згорнутим у натив�
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Start voice input"
 msgstr "Почати голосове введення"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Start with a schedule"
-#~ msgstr "Почати з розкладу"
 
 #: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
@@ -20190,6 +20048,10 @@ msgstr "Перемкнути агента…"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "Switch branch"
 msgstr "Перемкнути гілку"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerBreadcrumb.tsx
+msgid "Switch connection"
+msgstr "Змінити підключення"
 
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Switch mode"
@@ -20751,10 +20613,6 @@ msgstr "Команду зупинено."
 msgid "The completion check failed; the automation was paused."
 msgstr "Перевірка завершення не вдалася; автоматизацію призупинено."
 
-#: src/renderer/views/SchedulesView/parts/ScheduleRunDetails.tsx
-#~ msgid "The completion check failed; the schedule was paused."
-#~ msgstr "Перевірка завершення не вдалася; розклад призупинено."
-
 #: src/renderer/speech/hexVoice.ts
 msgid "The connected Poracode host is unavailable. Reconnect and try again."
 msgstr "Підключений хост Poracode недоступний. Підключіться знову й повторіть спробу."
@@ -20861,10 +20719,6 @@ msgstr "Стан експерименту завеликий для безпеч
 #: src/renderer/components/media/fileMediaSource.ts
 msgid "The file path is outside the project."
 msgstr "Шлях до файлу перебуває поза проєктом."
-
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "The finding is no longer available."
-#~ msgstr "Результат більше недоступний."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The fork's saved conversation is unavailable."
@@ -21342,6 +21196,7 @@ msgstr "Назву гілки цього треду не можна викори
 msgid "The thread's host is not connected."
 msgstr "Хост треду не підключено."
 
+#: src/renderer/actions/worktreeActions.ts
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The threads linked to this worktree changed. Refresh and try again."
 msgstr "Потоки, пов’язані з цим worktree, змінилися. Оновіть сторінку й спробуйте ще раз."
@@ -21406,10 +21261,6 @@ msgstr "Тема и размер шрифта чата"
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 msgid "Theme name"
 msgstr "Назва теми"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "These AI helpers run on this host for its projects. Changes apply to the host, not this desktop."
-msgstr "Ці ШІ-помічники виконуються на цьому хості для його проєктів. Зміни застосовуються до хоста, а не до цього комп'ютера."
 
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "These choices apply to Chat. In CLI mode, configure the workspace from the terminal."
@@ -21503,10 +21354,6 @@ msgstr "Цей комп'ютер"
 msgid "This connection can view projects but not manage them. Re-pair to enable."
 msgstr "Це підключення може переглядати проєкти, але не керувати ними. Створіть сполучення заново, щоб увімкнути керування."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
-msgid "This connection can't manage projects."
-msgstr "Це підключення не дозволяє керувати проєктами."
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 msgid "This connection does not allow terminal access on the selected host."
@@ -21526,17 +21373,13 @@ msgstr "Це з’єднання не має дозволу на оновлен�
 msgid "This connection is read-only."
 msgstr "Це зьєднання лише для читання."
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "This connection owns host-owned environment records on this device. Removing it also removes those local records and their device grants. The host keeps its environments."
 msgstr "Це з'єднання володіє записами середовищ хоста на цьому пристрої. Його видалення також видалить ці локальні записи та їхні дозволи пристрою. Хост зберігає свої середовища."
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "This conversation uses the retired Cursor CLI or ACP runtime and cannot be resumed. Its history is still available."
 msgstr "Ця розмова використовує виведене з експлуатації середовище Cursor CLI або ACP, тому її не можна поновити. Історія залишається доступною."
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "This desktop"
-#~ msgstr "Цей комп'ютер"
 
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
@@ -21785,10 +21628,6 @@ msgstr "Це видалить середовище з хоста. Дочірні
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 msgid "This removes the saved password for <0>{0}</0> from Poracode."
 msgstr "Збережений пароль для <0>{0}</0> буде видалено з Poracode."
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "This removes the schedule and all its saved run results."
-#~ msgstr "Розклад і всі збережені результати його запусків буде видалено."
 
 #. placeholder {0}: props.branchName
 #. placeholder {1}: props.threadCount
@@ -22135,7 +21974,6 @@ msgid "Title"
 msgstr "Назва"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Title Generation"
 msgstr "Генерація заголовків"
@@ -22461,6 +22299,10 @@ msgstr "Не вдалося порівняти кандидатів: {0}"
 #: src/renderer/sidebar/ChatSidebarView.tsx
 msgid "Unable to connect. Retrying…"
 msgstr "Не вдалося підключитися. Повторна спроба…"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Unable to copy {label}."
+msgstr "Не вдалося скопіювати: {label}."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy desktop endpoint."
@@ -23649,6 +23491,8 @@ msgstr "Перевірити"
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Version"
 msgstr "Версія"
 
@@ -23706,11 +23550,6 @@ msgstr "Показати вихідний текст"
 msgid "View rendered"
 msgstr "Показати відтворений вигляд"
 
-#. placeholder {0}: props.scheduleName
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "View result for {0}"
-#~ msgstr "Переглянути результат: {0}"
-
 #: src/renderer/views/AutomationsView/results/ResultsList.tsx
 msgid "View result for {name}"
 msgstr "Відкрити результат: {name}"
@@ -23718,10 +23557,6 @@ msgstr "Відкрити результат: {name}"
 #: src/renderer/commands/registry.ts
 msgid "View the changelog"
 msgstr "Відкрити список змін"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "View-only — this connection can't change host settings."
-msgstr "Лише перегляд — це з'єднання не може змінювати налаштування хоста."
 
 #: src/renderer/views/PullRequestsOverlay/changes/FileDiffCard.tsx
 msgid "Viewed"
@@ -23892,11 +23727,12 @@ msgstr "Очікує на схвалення"
 msgid "Waiting for background tasks"
 msgstr "Очікування фонових завдань"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "Waiting for checks to finish."
 msgstr "Очікування завершення перевірок."
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Waiting for merge queue checks."
 msgstr "Очікування перевірок черги злиття."
 
@@ -23992,10 +23828,6 @@ msgstr "У будні"
 #: src/renderer/views/AutomationsView/hooks/useAutomationFormat.ts
 msgid "Weekdays at {time}"
 msgstr "У будні о {time}"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Weekdays at 8:00 AM"
-#~ msgstr "У будні о 8:00"
 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "Weekend builder: {percent}% of your recent prompts ran on weekends"
@@ -24124,7 +23956,6 @@ msgstr "Буде виконано в цьому середовищі:"
 #: src/renderer/components/mcp/McpProjectDestinationDropdown.tsx
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Windows"
 msgstr "Windows"
 
@@ -24381,7 +24212,6 @@ msgid "Writing guide. You can leave this review and return when it is ready."
 msgstr "Посібник створюється. Можна вийти з цієї перевірки й повернутися, коли він буде готовий."
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "WSL"
 msgstr "WSL"
 

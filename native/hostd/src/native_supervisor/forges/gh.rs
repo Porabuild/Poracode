@@ -130,7 +130,7 @@ impl ForgeService {
         if let Err(error) = &result
             && is_access_lost(error)
         {
-            self.picker.forget(&repo.place);
+            self.forget_gh_choice(&repo.place);
         }
         result
     }
@@ -158,7 +158,7 @@ impl ForgeService {
             return Err(GH_UNAUTHENTICATED.to_owned());
         }
         Err(if stderr.is_empty() {
-            format!("{program} failed")
+            command_failed(program)
         } else {
             stderr.to_owned()
         })

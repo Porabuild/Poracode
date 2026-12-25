@@ -3,6 +3,8 @@
 //! can hold tokens, travel in the process environment and never in arguments.
 
 use std::collections::BTreeMap;
+#[cfg(not(windows))]
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -165,6 +167,17 @@ pub(in crate::native_supervisor) enum RunError {
     Failed(String),
 }
 
+/// The message catalog's words for a source control tool that failed. It
+/// carries none of the tool's output, which can hold credentials.
+pub(in crate::native_supervisor) const COMMAND_FAILED: &str =
+    "Source control command {command} failed. Check its installation and host login.";
+pub(in crate::native_supervisor) const WSL_UNAVAILABLE: &str =
+    "WSL bridge unavailable for source control.";
+
+pub(in crate::native_supervisor) fn command_failed(program: &str) -> String {
+    COMMAND_FAILED.replace("{command}", program)
+}
+
 pub(in crate::native_supervisor) trait ForgeRuntime:
     Send + Sync
 {
@@ -178,9 +191,39 @@ pub(in crate::native_supervisor) trait ForgeRuntime:
 /// The variables the distro's login shell set, briefly kept.
 type DistroEnvs = BTreeMap<String, (Instant, Arc<BTreeMap<String, String>>)>;
 
+#[cfg(not(windows))]
+type DirenvVars = Vec<(String, String)>;
+
+/// What `direnv` set for one directory. Commands that start together share it.
+#[cfg(not(windows))]
+#[derive(Default)]
+struct DirenvLoad {
+    /// Unset while `direnv` runs, then when it finished and what it set.
+    done: std::sync::OnceLock<Option<(Instant, DirenvVars)>>,
+}
+
+#[cfg(not(windows))]
+impl DirenvLoad {
+    fn is_current(&self) -> bool {
+        match self.done.get() {
+            None => true,
+            Some(answer) => answer
+                .as_ref()
+                .is_some_and(|(at, _)| at.elapsed() < DIRENV_TTL),
+        }
+    }
+}
+
+/// One request runs several `gh` commands, and each would load `direnv` again.
+/// Kept as briefly as verified accounts are, so an edited `.envrc` applies soon.
+#[cfg(not(windows))]
+const DIRENV_TTL: Duration = Duration::from_secs(10);
+
 #[derive(Default)]
 pub(in crate::native_supervisor) struct SystemRuntime {
     distro_envs: Mutex<DistroEnvs>,
+    #[cfg(not(windows))]
+    direnv_loads: Mutex<BTreeMap<PathBuf, Arc<DirenvLoad>>>,
 }
 
 const DISTRO_ENV_TTL: Duration = Duration::from_secs(60);
@@ -219,10 +262,56 @@ impl SystemRuntime {
             // Only a repository Poracode selects may override the one at `cwd`.
             command.env_remove("GH_REPO");
             #[cfg(not(windows))]
-            load_direnv(&mut command, cwd, &login)?;
+            self.apply_direnv(&mut command, cwd, &login)?;
         }
         command.envs(invocation.env.iter().map(|(key, value)| (key, value)));
         finish(command, invocation)
+    }
+}
+
+#[cfg(not(windows))]
+impl SystemRuntime {
+    /// Apply the project's `.envrc`, as `gh` run in its terminal would see it.
+    fn apply_direnv(
+        &self,
+        command: &mut std::process::Command,
+        cwd: &Path,
+        login: &BTreeMap<String, String>,
+    ) -> Result<(), RunError> {
+        let disabled = std::env::var("DIRENV_DISABLE")
+            .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        let Some(direnv) = binary_exec::resolve_binary("direnv").filter(|_| !disabled) else {
+            return Ok(());
+        };
+        let env = self
+            .direnv_env(cwd, || load_direnv(&direnv, cwd, login))
+            .ok_or_else(|| {
+                RunError::Failed(
+                    "Could not load the project's direnv environment. Check direnv status in the project directory."
+                        .to_owned(),
+                )
+            })?;
+        command.env_clear().envs(env);
+        Ok(())
+    }
+
+    /// `load`'s answer for `cwd`, reused briefly. A failure is never kept.
+    fn direnv_env(
+        &self,
+        cwd: &Path,
+        load: impl FnOnce() -> Option<DirenvVars>,
+    ) -> Option<DirenvVars> {
+        let loads = || self.direnv_loads.lock().unwrap_or_else(|p| p.into_inner());
+        let shared = {
+            let mut loads = loads();
+            loads.retain(|_, known| known.is_current());
+            Arc::clone(loads.entry(cwd.to_path_buf()).or_default())
+        };
+        // Outside the lock: other directories must not wait for this one.
+        let done = shared
+            .done
+            .get_or_init(|| load().map(|env| (Instant::now(), env)));
+        done.as_ref().map(|(_, env)| env.clone())
     }
 }
 
@@ -233,7 +322,13 @@ fn finish(command: std::process::Command, invocation: &Invocation) -> Result<Too
         &invocation.input,
         MAX_OUTPUT_BYTES,
     )
-    .map_err(|error| RunError::Failed(format!("{}: {error}", invocation.program)))?;
+    .map_err(|error| {
+        eprintln!(
+            "poracode-hostd: {} did not run: {error}",
+            invocation.program
+        );
+        RunError::Failed(command_failed(&invocation.program))
+    })?;
     Ok(ToolOutput {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -253,42 +348,22 @@ fn host_login_env() -> BTreeMap<String, String> {
     }
 }
 
-/// Apply the project's `.envrc`, as `gh` run in its terminal would see it.
+/// The variables a command in `cwd` gets from `direnv`, or `None` when it fails.
 #[cfg(not(windows))]
-fn load_direnv(
-    command: &mut std::process::Command,
-    cwd: &PathBuf,
-    login: &BTreeMap<String, String>,
-) -> Result<(), RunError> {
-    let disabled = std::env::var("DIRENV_DISABLE")
-        .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
-    let Some(direnv) = binary_exec::resolve_binary("direnv").filter(|_| !disabled) else {
-        return Ok(());
-    };
+fn load_direnv(direnv: &Path, cwd: &Path, login: &BTreeMap<String, String>) -> Option<DirenvVars> {
     let args = ["exec", ".", "/usr/bin/env", "-0"].map(str::to_owned);
-    let mut load = binary_exec::command_for_binary(&direnv, &args);
+    let mut load = binary_exec::command_for_binary(direnv, &args);
     load.current_dir(cwd).envs(login);
-    let failed = || {
-        RunError::Failed(
-            "Could not load the project's direnv environment. Check direnv status in the project directory."
-                .to_owned(),
-        )
-    };
-    let output = binary_exec::run_command_with_io(load, Duration::from_secs(15), &[], 2 << 20)
-        .map_err(|_| failed())?;
-    if !output.status.success() {
-        return Err(failed());
-    }
-    command.env_clear();
-    for entry in String::from_utf8_lossy(&output.stdout).split('\0') {
-        if let Some((key, value)) = entry.split_once('=')
-            && !key.is_empty()
-            && key != "GH_REPO"
-        {
-            command.env(key, value);
-        }
-    }
-    Ok(())
+    let output =
+        binary_exec::run_command_with_io(load, Duration::from_secs(15), &[], 2 << 20).ok()?;
+    output.status.success().then(|| {
+        String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter_map(|entry| entry.split_once('='))
+            .filter(|(key, _)| !key.is_empty() && *key != "GH_REPO")
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect()
+    })
 }
 
 /// The `wsl.exe` arguments and environment for one run inside a distro.
@@ -334,9 +409,7 @@ impl ForgeRuntime for SystemRuntime {
             Place::Host(cwd) => self.run_host(cwd, invocation),
             Place::Wsl { distro, cwd } => {
                 if !cfg!(windows) {
-                    return Err(RunError::Failed(
-                        "WSL projects are only supported on Windows".to_owned(),
-                    ));
+                    return Err(RunError::Failed(WSL_UNAVAILABLE.to_owned()));
                 }
                 let (args, env) = wsl_launch(
                     distro,
@@ -477,5 +550,32 @@ mod tests {
             place.fs_path(),
             PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\repo")
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn commands_that_start_together_load_direnv_once_and_a_failure_is_not_kept() {
+        let runtime = SystemRuntime::default();
+        let cwd = PathBuf::from("/repo");
+        let loads = std::sync::atomic::AtomicUsize::new(0);
+        let load = |answer: Option<&str>| {
+            loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(20));
+            answer.map(|value| vec![("GH_TOKEN".to_owned(), value.to_owned())])
+        };
+        assert!(runtime.direnv_env(&cwd, || load(None)).is_none());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let env = runtime.direnv_env(&cwd, || load(Some("token"))).unwrap();
+                    assert_eq!(env[0].1, "token");
+                });
+            }
+        });
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // Another directory has its own environment.
+        let other = PathBuf::from("/other");
+        assert!(runtime.direnv_env(&other, || load(Some("other"))).is_some());
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 }

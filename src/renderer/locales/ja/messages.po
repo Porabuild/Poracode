@@ -35,10 +35,6 @@ msgstr "「{name}」は 2 GB を超えています。添付できる最大サイ
 msgid "\"{name}\" is larger than 20 MB, the most this host accepts. Update Poracode on the host to send larger files."
 msgstr "「{name}」は 20 MB を超えています。このホストが受け付ける最大サイズです。より大きなファイルを送るには、ホストの Poracode を更新してください。"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
-#~ msgid "(Draft)"
-#~ msgstr "（案）"
-
 #: src/renderer/components/thread/CompactThreadWorkspaceBar.tsx
 msgid "(no branch)"
 msgstr "（ブランチなし）"
@@ -694,10 +690,6 @@ msgstr "{heading}モード"
 msgid "{hidden, plural, other {Show # more}}"
 msgstr "{hidden, plural, other {さらに # 件を表示}}"
 
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "{hiddenByWorkspaceCount, plural, one {# schedule belongs to a project in another workspace.} other {# schedules belong to projects in another workspace.}}"
-#~ msgstr "{hiddenByWorkspaceCount, plural, other {# 件のスケジュールは他のワークスペースのプロジェクトに属しています。}}"
-
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 msgid "{hiddenRoleCount, plural, one {# more} other {# more}}"
 msgstr "{hiddenRoleCount, plural, other {他 # 件}}"
@@ -732,7 +724,7 @@ msgstr "{label} の自動更新間隔 (分単位)"
 msgid "{label} can't lead a crew. Pick another model first."
 msgstr "{label} は Crew を率いられません。先に別のモデルを選んでください。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
+#: src/renderer/views/SettingsOverlay/parts/useCopyValue.ts
 msgid "{label} copied."
 msgstr "{label}をコピーしました。"
 
@@ -1297,6 +1289,10 @@ msgstr "コンテキスト長について"
 msgid "About cost breakdown"
 msgstr "コスト内訳について"
 
+#: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
+msgid "About host-owned environments"
+msgstr "ホスト所有環境について"
+
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "About model sources"
 msgstr "モデルソースについて"
@@ -1304,6 +1300,14 @@ msgstr "モデルソースについて"
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "About recorded token categories"
 msgstr "記録されたトークンカテゴリについて"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+msgid "About remote projects"
+msgstr "リモートプロジェクトについて"
+
+#: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
+msgid "About SSH connections"
+msgstr "SSH 接続について"
 
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
 msgid "About subscription bill"
@@ -1504,7 +1508,7 @@ msgstr "<0>{0}</0> でのアクティビティが今週 {1}% 増加しました"
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Add"
 msgstr "追加"
@@ -1639,7 +1643,7 @@ msgid "Add files, drop here, or paste an image"
 msgstr "ファイルを追加、ここにドロップ、または画像を貼り付け"
 
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Add folder"
 msgstr "フォルダーを追加"
 
@@ -1679,6 +1683,7 @@ msgid "Add profile"
 msgstr "プロフィールを追加"
 
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Add project"
 msgstr "プロジェクトの追加"
 
@@ -2118,6 +2123,10 @@ msgstr "すべてのリリースノート"
 msgid "All sources"
 msgstr "すべてのソース"
 
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
+msgid "All threads and their worktrees will be permanently deleted."
+msgstr "すべてのスレッドとそのワークツリーが完全に削除されます。"
+
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 msgid "All threads in Done will be archived."
 msgstr "「完了」のすべてのスレッドがアーカイブされます。"
@@ -2125,6 +2134,10 @@ msgstr "「完了」のすべてのスレッドがアーカイブされます。
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 msgid "All threads in Done will be permanently deleted."
 msgstr "「完了」のすべてのスレッドが完全に削除されます。"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
+msgid "All threads in this group will be permanently deleted."
+msgstr "このグループのすべてのスレッドが完全に削除されます。"
 
 #: src/renderer/components/workspace/workspaceMenuItems.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
@@ -2373,6 +2386,7 @@ msgstr "承認する"
 msgid "approved"
 msgstr "承認された"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListRow.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
@@ -2793,6 +2807,7 @@ msgstr "平均 {0}"
 msgid "Avg task duration"
 msgstr "平均タスク時間"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "Awaiting a required review."
 msgstr "必須のレビューを待っています。"
@@ -3381,6 +3396,8 @@ msgstr "この画面ではこのモデル設定を使用できません"
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SshConnectionForm.tsx
@@ -3602,6 +3619,7 @@ msgstr "変更はこの環境全体に適用されます。"
 msgid "Changes apply to new chats. Providers that support live skill reload may update sooner."
 msgstr "変更は新しいチャットに適用されます。スキルのライブ再読み込みに対応するプロバイダーでは、より早く更新される場合があります。"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListMenuSections.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListRow.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
@@ -3833,7 +3851,7 @@ msgstr "分岐元の完了したターンを選んでください。"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/GeneralSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose a folder"
 msgstr "フォルダーを選択"
 
@@ -3844,7 +3862,7 @@ msgstr "{machine} 上のフォルダーを選択"
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Choose a folder…"
 msgstr "フォルダーを選択してください…"
 
@@ -3991,6 +4009,10 @@ msgstr "エージェントの作業中に送信したチャットメッセージ
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Choose whether links from Poracode and browser popups stay in Poracode or open externally."
 msgstr "Poracode とブラウザのポップアップからのリンクを Poracode 内に残すか、外部で開くかを選択します。"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
+msgid "Choose which projects appear in your sidebar."
+msgstr "サイドバーに表示するプロジェクトを選択します。"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 #: src/renderer/views/SettingsOverlay/parts/UsageDisplaySettings.tsx
@@ -4177,7 +4199,7 @@ msgstr "ショートカットをクリックして新しいキーを記録する
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Clone"
 msgstr "クローン"
 
@@ -4187,7 +4209,7 @@ msgstr "クローン"
 msgid "Clone a repository"
 msgstr "リポジトリのクローンを作成する"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Clone repo"
 msgstr "リポジトリをクローン"
 
@@ -4733,7 +4755,6 @@ msgid "Commit message (Ctrl+Enter)"
 msgstr "コミットメッセージ (Ctrl+Enter)"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Commit Message Generation"
 msgstr "コミットメッセージの生成"
@@ -4946,7 +4967,6 @@ msgid "Confirm merge"
 msgstr "マージを確認"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Conflict Resolver"
 msgstr "競合解決ツール"
@@ -4984,20 +5004,8 @@ msgid "Connect an agent before watching PRs."
 msgstr "PRを監視する前にエージェントを接続してください。"
 
 #: src/renderer/views/AutomationsView/list/EmptyState.tsx
-#~ msgid "Connect an agent to create automations."
-#~ msgstr "オートメーションを作成するにはエージェントを接続してください。"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Connect an agent to create schedules."
-#~ msgstr "スケジュールを作成するにはエージェントを接続してください。"
-
-#: src/renderer/views/AutomationsView/list/EmptyState.tsx
 msgid "Connect an agent to put it on a schedule."
 msgstr "エージェントを接続するとスケジュール実行できます。"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
-msgid "Connect directly, through a relay, or over SSH. Every transport uses the same Poracode remote protocol, projects, threads, and agent runtimes."
-msgstr "直接、リレー経由、または SSH で接続します。どのトランスポートでも、同じ Poracode リモートプロトコル、プロジェクト、スレッド、エージェントランタイムを使用します。"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -5065,6 +5073,7 @@ msgid "Connection"
 msgstr "接続"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Connection details"
 msgstr "接続の詳細"
 
@@ -5298,6 +5307,10 @@ msgstr "コピー（推奨）"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 msgid "Copy {0} device code {1}"
 msgstr "{0}デバイス コード{1}をコピーします"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Copy {label}"
+msgstr "{label}をコピー"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Copy accessibility tree"
@@ -5716,7 +5729,7 @@ msgstr "クラッシュレポート"
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Create"
 msgstr "作成"
 
@@ -5730,16 +5743,8 @@ msgid "Create a pull request for candidate {0} ({label})"
 msgstr "候補 {0}（{label}）のプルリクエストを作成"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
-#~ msgid "Create a schedule"
-#~ msgstr "スケジュールを作成"
-
-#: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a theme"
 msgstr "テーマを作成"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Create a useful routine with one click, then adjust it anytime."
-#~ msgstr "ワンクリックで便利なルーティンを作成し、いつでも調整できます。"
 
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a workspace"
@@ -5818,15 +5823,6 @@ msgstr "プロジェクトの作成"
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Create Pull Request"
 msgstr "プルリクエストの作成"
-
-#: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Create schedule"
-#~ msgstr "スケジュールを作成"
-
-#: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#~ msgid "Create scheduled task"
-#~ msgstr "スケジュールタスクを作成"
 
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Create task"
@@ -6335,6 +6331,7 @@ msgstr "他の AI エージェントに作業を委任します。"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
@@ -6440,14 +6437,6 @@ msgstr "保存済みパスワードを削除"
 msgid "Delete saved password?"
 msgstr "保存済みパスワードを削除しますか？"
 
-#: src/renderer/views/SchedulesView/parts/ScheduleRow.tsx
-#~ msgid "Delete schedule"
-#~ msgstr "スケジュールを削除"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Delete schedule?"
-#~ msgstr "スケジュールを削除しますか？"
-
 #: src/renderer/components/thread/SideChat/SideChatBody.tsx
 msgid "Delete side chat"
 msgstr "サイドチャットを削除"
@@ -6472,6 +6461,10 @@ msgstr "スレッドの削除"
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Delete Thread"
 msgstr "スレッドの削除"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadGroup.tsx
+msgid "Delete thread group?"
+msgstr "スレッドグループを削除しますか？"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
 msgid "Delete thread?"
@@ -6514,10 +6507,6 @@ msgstr "削除"
 #: src/renderer/views/AutomationsView/AutomationsView.tsx
 msgid "Deleted automation"
 msgstr "削除されたオートメーション"
-
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "Deleted schedule"
-#~ msgstr "削除されたスケジュール"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 msgid "Deleting"
@@ -7206,6 +7195,7 @@ msgid "Downloads from the built-in browser are saved in this history."
 msgstr "内蔵ブラウザからのダウンロードはこの履歴に保存されます。"
 
 #: src/renderer/utils/prStatus.ts
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 msgid "Draft"
 msgstr "草案"
@@ -7430,11 +7420,6 @@ msgstr "待機中の追加メッセージを編集"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordRow.tsx
 msgid "Edit saved password"
 msgstr "保存済みパスワードを編集"
-
-#: src/renderer/views/SchedulesView/parts/ScheduleRow.tsx
-#: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#~ msgid "Edit schedule"
-#~ msgstr "スケジュールを編集"
 
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Edit tags for {label}"
@@ -7764,7 +7749,6 @@ msgstr "有効なJSONを入力してください。"
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Environment"
 msgstr "環境"
 
@@ -7838,7 +7822,9 @@ msgstr "推定額とプロバイダー報告の費用は同じ使用量の別の
 msgid "Estimates use saved, dated USD list rates for exact model IDs at standard API speed. They exclude subscriptions, negotiated discounts, speed premiums, tools and taxes. Prices are never applied to dates before their first verified snapshot."
 msgstr "推定には、正確なモデルIDに対応する標準API速度の保存済み・日付付きUSD定価を使用します。サブスクリプション、個別割引、速度追加料金、ツール、税金は含まれません。最初に確認された料金の記録日より前には適用されません。"
 
-#. placeholder {0}: formatEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
+#. placeholder {0}: formatMergeQueueEta(mergeQueue.estimatedTimeToMerge, i18n.locale)
+#. placeholder {0}: formatMergeQueueEta(queueEtaSeconds, i18n.locale)
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "ETA {0}"
 msgstr "推定時間 {0}"
@@ -7883,10 +7869,6 @@ msgstr "3 日ごと"
 msgid "Every day at {time}"
 msgstr "毎日{time}"
 
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Every day at 1:00 PM"
-#~ msgstr "毎日午後1:00"
-
 #: src/renderer/views/AutomationsView/hooks/useAutomationFormat.ts
 msgid "Every hour"
 msgstr "毎時"
@@ -7905,7 +7887,6 @@ msgid "Exactly what is collected, and how to turn it off."
 msgstr "収集される内容とオフにする方法。"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Exclude from sync"
 msgstr "同期から除外"
 
@@ -8566,10 +8547,6 @@ msgstr "ページ内検索"
 msgid "Find in terminal"
 msgstr "ターミナル内を検索"
 
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "Finding status"
-#~ msgstr "検出結果の状態"
-
 #: src/renderer/views/PullRequestsOverlay/guide/PrGuidePanel.tsx
 msgid "Finish review"
 msgstr "レビューを完了"
@@ -8725,7 +8702,7 @@ msgid "Folder no longer exists — imports into the project chosen above."
 msgstr "フォルダーが存在しません — 上で選んだプロジェクトにインポートします。"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
 msgstr "サーバー上のフォルダーのパス"
 
@@ -8869,10 +8846,6 @@ msgstr "無料"
 msgid "Frequency"
 msgstr "頻度"
 
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Friday at 4:00 PM"
-#~ msgstr "金曜日午後4:00"
-
 #. Before the base branch of a new worktree
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 msgid "from"
@@ -8999,13 +8972,11 @@ msgid "Generated image"
 msgstr "生成された画像"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates commit messages from staged changes."
 msgstr "ステージされた変更からコミットメッセージを生成します。"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Generates short titles for new threads."
 msgstr "新しいスレッドの短いタイトルを生成します。"
@@ -9205,6 +9176,7 @@ msgid "Grant"
 msgstr "許可"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Granted permissions"
 msgstr "付与された権限"
 
@@ -9392,10 +9364,6 @@ msgstr "離席中もハートビートが変更を続ける場合があります
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 msgid "Help improve Poracode?"
 msgstr "Poracode の改善に協力しますか？"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Help me create a schedule. Ask for any missing details, then use the Poracode schedule controls to create it for me."
-#~ msgstr "スケジュール作成を手伝ってください。不足している詳細を確認し、Poracodeのスケジュール操作を使って作成してください。"
 
 #: src/renderer/views/AutomationsView/model/createWithAgent.ts
 msgid "Help me create an automation. Ask for any missing details, then use the Poracode schedule controls to create it for me."
@@ -9653,18 +9621,11 @@ msgstr "ホストはオフラインです。キャッシュされた使用状況
 msgid "Host offline. Showing last known usage."
 msgstr "ホストはオフラインです。最後に取得した使用量を表示しています。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "Host settings"
-msgstr "ホスト設定"
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
 msgid "Host update failed."
 msgstr "ホストのアップデートに失敗しました。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
-msgid "Host version: {currentVersion}"
-msgstr "ホストのバージョン: {currentVersion}"
-
+#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Host-owned environment"
@@ -9981,7 +9942,6 @@ msgid "Inactive"
 msgstr "非アクティブ"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Include in sync"
 msgstr "同期に追加"
 
@@ -10020,10 +9980,6 @@ msgstr "ビジュアルブロックが未完成です。ソースのみ表示し
 #: src/renderer/commands/CommandPalette.tsx
 msgid "Indexing saved messages…"
 msgstr "保存済みメッセージのインデックスを作成中…"
-
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "Info"
-#~ msgstr "情報"
 
 #: src/renderer/components/plugins/PluginDetail.tsx
 msgid "Information"
@@ -10636,6 +10592,10 @@ msgstr "過去 30 日間"
 msgid "Last 7 days"
 msgstr "過去 7 日間"
 
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Last connected {lastConnected}"
+msgstr "最終接続: {lastConnected}"
+
 #. placeholder {0}: formatSessionTime(session.lastConnectedAt)
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Last connected: {0}"
@@ -10983,7 +10943,6 @@ msgstr "保存済みのノートを読み込む"
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Loading"
 msgstr "読み込み中"
@@ -11028,10 +10987,6 @@ msgstr "フォントを読み込み中…"
 #: src/renderer/components/composer/ImageLightboxOriginalStatus.tsx
 msgid "Loading full resolution…"
 msgstr "フル解像度を読み込み中…"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "Loading host settings…"
-msgstr "ホスト設定を読み込み中…"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 msgid "Loading jobs"
@@ -11107,10 +11062,6 @@ msgstr "リモートアクセスを読み込み中…"
 #: src/renderer/views/AutomationsView/results/ResultsList.tsx
 msgid "Loading results"
 msgstr "結果を読み込み中"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Loading scheduled tasks"
-#~ msgstr "スケジュールタスクを読み込み中"
 
 #: src/renderer/components/skills/SkillViewModal.tsx
 msgid "Loading skill…"
@@ -11498,10 +11449,6 @@ msgstr "未完了としてマークする"
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesFileTree.tsx
 msgid "Mark as not viewed"
 msgstr "未確認に戻す"
-
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "Mark as read"
-#~ msgstr "既読にする"
 
 #: src/renderer/views/AutomationsView/results/RunDetail.tsx
 msgid "Mark as unread"
@@ -11895,6 +11842,7 @@ msgstr "マージをリクエストしました。更新して進行状況を確
 msgid "Merge stack"
 msgstr "スタックをマージ"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "Merge status"
 msgstr "マージの状況"
@@ -12249,10 +12197,6 @@ msgstr "その他のプロバイダー"
 msgid "More pull request options"
 msgstr "その他のプルリクエストオプション"
 
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "More schedule options"
-#~ msgstr "その他のスケジュールオプション"
-
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 msgid "More sign-in methods"
 msgstr "その他のログイン方法"
@@ -12474,7 +12418,7 @@ msgstr "my-mcp-server"
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 msgid "Name"
 msgstr "名前"
 
@@ -12684,10 +12628,6 @@ msgstr "新しいプロジェクト"
 msgid "New quick thread"
 msgstr "新しいクイックスレッド"
 
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "New schedule"
-#~ msgstr "新しいスケジュール"
-
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 msgid "New tab"
@@ -12809,11 +12749,6 @@ msgstr "次の最近表示したチャット"
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "Next run"
 msgstr "次回の実行"
-
-#. placeholder {0}: dateTimeFormatter.format(new Date(task.nextRunAt))
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Next run {0}"
-#~ msgstr "次回の実行: {0}"
 
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Next sent message"
@@ -13046,10 +12981,6 @@ msgstr "履歴はまだありません"
 msgid "No host location is available for this machine."
 msgstr "このマシンで利用できるホストの場所がありません。"
 
-#: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
-msgid "No host-owned environments on this server yet."
-msgstr "このサーバーにはまだホスト所有環境がありません。"
-
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "No icons found"
 msgstr "アイコンが見つかりません"
@@ -13133,10 +13064,6 @@ msgstr "一致するレビュアーはいません。"
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisualTable.tsx
 msgid "No matching rows"
 msgstr "一致する行がありません"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "No matching schedules."
-#~ msgstr "一致するスケジュールはありません。"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/CompactHomeThreadList.tsx
 msgid "No matching threads"
@@ -13548,7 +13475,6 @@ msgid "Not supported"
 msgstr "サポートされていません"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "未同期"
 
@@ -13923,7 +13849,6 @@ msgid "Open comment by {0}"
 msgstr "{0} のコメントを開く"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Open conflict resolver in"
 msgstr "競合リゾルバーを開く"
 
@@ -14524,10 +14449,6 @@ msgstr "デスクトップの Poracode とペアリングして、スレッド�
 msgid "Paired {0} on this device."
 msgstr "このデバイスで {0} をペアリングしました。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
-msgid "Paired connection"
-msgstr "ペアリング済みの接続"
-
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Paired devices"
 msgstr "ペアリング済みデバイス"
@@ -14580,7 +14501,7 @@ msgid "Parallel builders"
 msgstr "並列ビルダー"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Parent folder"
 msgstr "親フォルダー"
 
@@ -15348,11 +15269,6 @@ msgstr "前の一致"
 msgid "Previous recently viewed chat"
 msgstr "前の最近表示したチャット"
 
-#: src/renderer/views/SchedulesView/parts/PreviousRunsModal.tsx
-#: src/renderer/views/SchedulesView/parts/ScheduleRow.tsx
-#~ msgid "Previous runs"
-#~ msgstr "過去の実行"
-
 #: src/renderer/commands/shortcutCatalog.ts
 msgid "Previous sent message"
 msgstr "前の送信済みメッセージ"
@@ -15524,7 +15440,7 @@ msgstr "プロジェクトのMCPサーバー"
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/GeneralSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Project name"
 msgstr "プロジェクト名"
 
@@ -15568,7 +15484,7 @@ msgstr "グローバル検索設定に加えてプロジェクト固有のオー
 #: src/renderer/views/PullRequestsOverlay/list/prListSheetSections.ts
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Projects"
 msgstr "プロジェクト"
@@ -15884,11 +15800,11 @@ msgstr "質問"
 msgid "Queue"
 msgstr "キューに入れる"
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Queue entry cannot be merged."
 msgstr "キュー項目はマージできません。"
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Queue entry locked while merging."
 msgstr "マージ中のためキュー項目はロックされています。"
 
@@ -15928,7 +15844,7 @@ msgstr "キューに入ったフォローアップ"
 msgid "Queued follow-ups are only supported for chat threads."
 msgstr "キューに入ったフォローアップはチャットスレッドでのみサポートされています。"
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Queued for merge."
 msgstr "マージキューに入っています。"
 
@@ -16080,7 +15996,7 @@ msgstr "レビュー準備完了"
 msgid "Ready for Review"
 msgstr "レビューの準備完了"
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Ready to merge from queue."
 msgstr "キューからマージする準備ができています。"
 
@@ -16145,6 +16061,8 @@ msgstr "履歴"
 
 #: src/renderer/components/thread/ThreadHostOfflineDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Reconnect"
 msgstr "再接続"
 
@@ -16153,11 +16071,11 @@ msgid "Reconnect live preview"
 msgstr "ライブプレビューに再接続"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Reconnect the server to add projects."
 msgstr "プロジェクトを追加するにはサーバーに再接続してください。"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
+#: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Reconnecting"
 msgstr "再接続中"
 
@@ -16245,7 +16163,6 @@ msgstr "参照"
 #: src/renderer/views/PullRequestsOverlay/list/PrListPanel.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Refresh"
@@ -16386,6 +16303,7 @@ msgid "Remote access port {occupiedPort} is already in use. Stop the other serve
 msgstr "リモートアクセス用ポート {occupiedPort} はすでに使用されています。もう一方のサーバーを停止してから、再試行してください。"
 
 #: src/renderer/views/MainView/parts/SidebarHeaderControls.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerBreadcrumb.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Remote Environments"
@@ -16501,12 +16419,12 @@ msgid "Remove comment"
 msgstr "コメントを削除"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove connection"
 msgstr "接続を削除"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove connection and environments"
 msgstr "接続と環境を削除"
 
@@ -16633,8 +16551,7 @@ msgstr "プロジェクトを削除する前に、そのプロジェクトの実
 msgid "Remove the saved credential for this provider? You can connect it again from Add provider."
 msgstr "このプロバイダーの保存された認証情報を削除しますか？「プロバイダーを追加」からいつでも再接続できます。"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Remove this connection?"
 msgstr "この接続を削除しますか？"
 
@@ -16654,34 +16571,34 @@ msgstr "ワークツリーを削除しますか?"
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue"
 msgstr "マージキューから削除されました"
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue: checks failed"
 msgstr "マージキューから削除されました: チェックが失敗しました"
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Removed from merge queue: checks failed."
 msgstr "マージキューから削除されました: チェックが失敗しました。"
 
 #: src/renderer/components/thread/ThreadPrRow.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/utils/prStatus.ts
 #: src/renderer/views/PullRequestsOverlay/summary/SummaryTab.tsx
 msgid "Removed from merge queue: merge conflict"
 msgstr "マージキューから削除されました: マージコンフリクト"
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Removed from merge queue: merge conflict."
 msgstr "マージキューから削除されました: マージコンフリクト。"
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Removed from merge queue."
 msgstr "マージキューから削除されました。"
 
@@ -16690,8 +16607,7 @@ msgstr "マージキューから削除されました。"
 msgid "Removed pull request #{0} from the merge queue."
 msgstr "プルリクエスト #{0} をマージキューから削除しました。"
 
-#: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "Removes this device's saved connection and credentials. It does not stop the host or revoke access on other devices."
 msgstr "このデバイスに保存された接続と認証情報を削除します。ホストの停止や他のデバイスのアクセス権の取り消しは行いません。"
 
@@ -16728,6 +16644,7 @@ msgstr "削除中…"
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Rename"
 msgstr "名前の変更"
@@ -16871,7 +16788,7 @@ msgstr "リポジトリの取得元"
 
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Repository URL"
 msgstr "リポジトリURL"
 
@@ -17052,7 +16969,6 @@ msgid "Resolved"
 msgstr "解決済み"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Resolves merge conflicts during rebase or merge."
 msgstr "リベースまたはマージ中のマージ競合を解決します。"
@@ -17207,7 +17123,6 @@ msgstr "このホストに保存された使用量のみです。"
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/windowApps/ThreadWindowApp.tsx
 msgid "Retry"
 msgstr "再試行"
@@ -17604,10 +17519,6 @@ msgstr "このスレッドが実行される前に{loginCommandDisplay}を実行
 msgid "Run {loginCommandDisplay} to sign in."
 msgstr "{loginCommandDisplay}を実行してサインインします。"
 
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "Run a schedule to see its results here."
-#~ msgstr "スケジュールを実行すると、ここに結果が表示されます。"
-
 #: src/renderer/components/providers/codex/profileSettings.tsx
 msgid "Run a second Codex account from its own CODEX_HOME. Each profile signs in separately and keeps its own sessions."
 msgstr "独自の CODEX_HOME から 2 つ目の Codex アカウントを実行します。各プロファイルは個別にサインインし、独自のセッションを保持します。"
@@ -17683,15 +17594,6 @@ msgstr "再度開いた後に1回実行"
 msgid "Run one prompt with multiple agents, then compare their work."
 msgstr "1 つのプロンプトを複数のエージェントで実行し、その成果を比較します。"
 
-#: src/renderer/views/SchedulesView/parts/ScheduleRunDetails.tsx
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Run result"
-#~ msgstr "実行結果"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Run standalone tasks on this device. Schedules run while the device is awake and Poracode is open."
-#~ msgstr "このデバイスで単独タスクを実行します。スケジュールはデバイスが起動し、Poracodeが開いている間に実行されます。"
-
 #: src/renderer/commands/registry.ts
 msgid "Run Terminal Command"
 msgstr "ターミナルコマンドを実行する"
@@ -17700,10 +17602,6 @@ msgstr "ターミナルコマンドを実行する"
 #: src/renderer/views/AutomationsView/editor/ScheduleExecutionSection.tsx
 msgid "Run the latest missed run"
 msgstr "実行できなかった最新の回を実行"
-
-#: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#~ msgid "Run this schedule automatically on the schedule below."
-#~ msgstr "下記のスケジュールでこのスケジュールを自動的に実行します。"
 
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Run tools through sandboxed TypeScript programs (run_code) instead of direct tool calls. Reduces intermediate context usage."
@@ -17832,7 +17730,7 @@ msgstr "彩度と明度"
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerNameEditor.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Save"
 msgstr "保存"
@@ -17861,7 +17759,6 @@ msgid "Save as new crew:"
 msgstr "新しい Crew として保存:"
 
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Save changes"
 msgstr "変更を保存"
 
@@ -18009,18 +17906,6 @@ msgstr "Windows と WSL をスキャンして、インストールされてい�
 msgid "Scanning your system for installed CLIs. This usually takes a couple of seconds."
 msgstr "システムをスキャンして、インストールされている CLI を探します。通常、これには数秒かかります。"
 
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Schedule machine"
-#~ msgstr "スケジュールのマシン"
-
-#: src/renderer/views/SchedulesView/ScheduleEditor.tsx
-#~ msgid "Schedule name"
-#~ msgstr "スケジュール名"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Schedule status"
-#~ msgstr "スケジュールの状態"
-
 #: src/renderer/views/AutomationsView/list/SectionTabs.tsx
 msgid "Scheduled"
 msgstr "予定"
@@ -18032,25 +17917,6 @@ msgstr "スケジュールされた再試行はキャンセルされました。
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Scheduled task was deleted before retrying."
 msgstr "再試行前にスケジュールタスクが削除されました。"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Scheduled tasks"
-#~ msgstr "スケジュールタスク"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-#~ msgid "Scheduled tasks on this desktop"
-#~ msgstr "このデスクトップのスケジュールタスク"
-
-#: src/renderer/views/MainView/parts/MainPageLayout.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/sidebarShortcuts.tsx
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-#~ msgid "Schedules"
-#~ msgstr "スケジュール"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-#~ msgid "Schedules, agents, skills, MCP, plugins, and more"
-#~ msgstr "スケジュール、エージェント、スキル、MCP、プラグインなど"
 
 #: src/renderer/utils/projectIcons.ts
 msgid "Science & education"
@@ -18272,14 +18138,6 @@ msgstr "検索結果"
 #: src/renderer/components/thread/ChatPane/ChatRuntimeDebugPanel.tsx
 msgid "Search runtime items…"
 msgstr "ランタイム項目を検索…"
-
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "Search schedule results"
-#~ msgstr "スケジュール済みタスクの結果を検索"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Search scheduled tasks"
-#~ msgstr "スケジュールタスクを検索"
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Search sessions"
@@ -18833,6 +18691,10 @@ msgstr "{label}を表示"
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectEnvironmentMenuItems.tsx
 msgid "Show {machine} as its own project"
 msgstr "{machine} を別のプロジェクトとして表示"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
+msgid "Show {projectName} in sidebar"
+msgstr "{projectName} をサイドバーに表示"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -19745,7 +19607,7 @@ msgid "Start from a template"
 msgstr "テンプレートから始める"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Start from scratch"
 msgstr "ゼロから始める"
 
@@ -19779,10 +19641,6 @@ msgstr "ターミナルネイティブのスレッドで折りたたまれたコ
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Start voice input"
 msgstr "音声入力を開始する"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Start with a schedule"
-#~ msgstr "スケジュールから始める"
 
 #: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
@@ -20188,6 +20046,10 @@ msgstr "エージェントを切り替え…"
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "Switch branch"
 msgstr "ブランチを切り替える"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerBreadcrumb.tsx
+msgid "Switch connection"
+msgstr "接続を切り替え"
 
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Switch mode"
@@ -20749,10 +20611,6 @@ msgstr "コマンドを停止しました。"
 msgid "The completion check failed; the automation was paused."
 msgstr "完了チェックに失敗したため、オートメーションを一時停止しました。"
 
-#: src/renderer/views/SchedulesView/parts/ScheduleRunDetails.tsx
-#~ msgid "The completion check failed; the schedule was paused."
-#~ msgstr "完了確認に失敗したため、スケジュールを一時停止しました。"
-
 #: src/renderer/speech/hexVoice.ts
 msgid "The connected Poracode host is unavailable. Reconnect and try again."
 msgstr "接続された Poracode ホストが使用できません。再接続してもう一度お試しください。"
@@ -20859,10 +20717,6 @@ msgstr "実験の状態が大きすぎるため、安全に読み込みまたは
 #: src/renderer/components/media/fileMediaSource.ts
 msgid "The file path is outside the project."
 msgstr "ファイルパスはプロジェクトの外にあります。"
-
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "The finding is no longer available."
-#~ msgstr "検出結果は利用できなくなりました。"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The fork's saved conversation is unavailable."
@@ -21340,6 +21194,7 @@ msgstr "このスレッドのブランチ名はこのマシンでは使用でき
 msgid "The thread's host is not connected."
 msgstr "スレッドのホストに接続されていません。"
 
+#: src/renderer/actions/worktreeActions.ts
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The threads linked to this worktree changed. Refresh and try again."
 msgstr "このワークツリーに関連付けられたスレッドが変更されました。更新してもう一度お試しください。"
@@ -21404,10 +21259,6 @@ msgstr "テーマとチャットのフォントサイズ"
 #: src/renderer/views/SettingsOverlay/parts/CustomThemeEditor.tsx
 msgid "Theme name"
 msgstr "テーマ名"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "These AI helpers run on this host for its projects. Changes apply to the host, not this desktop."
-msgstr "これらの AI ヘルパーは、このホスト上でそのプロジェクトのために実行されます。変更はこのデスクトップではなくホストに適用されます。"
 
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "These choices apply to Chat. In CLI mode, configure the workspace from the terminal."
@@ -21501,10 +21352,6 @@ msgstr "このコンピューター"
 msgid "This connection can view projects but not manage them. Re-pair to enable."
 msgstr "この接続ではプロジェクトを表示できますが、管理はできません。有効にするには再度ペアリングしてください。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
-msgid "This connection can't manage projects."
-msgstr "この接続ではプロジェクトを管理できません。"
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 msgid "This connection does not allow terminal access on the selected host."
@@ -21524,17 +21371,13 @@ msgstr "この接続には使用量を更新する権限がありません。"
 msgid "This connection is read-only."
 msgstr "この接続は読み取り専用です。"
 
-#: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/useRemoveRemoteServer.tsx
 msgid "This connection owns host-owned environment records on this device. Removing it also removes those local records and their device grants. The host keeps its environments."
 msgstr "この接続はこのデバイス上のホスト所有環境レコードを所有しています。削除すると、それらのローカルレコードとデバイス許可も削除されます。ホスト側の環境は保持されます。"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "This conversation uses the retired Cursor CLI or ACP runtime and cannot be resumed. Its history is still available."
 msgstr "この会話は提供が終了した Cursor CLI または ACP ランタイムを使用しているため再開できません。履歴は引き続き参照できます。"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "This desktop"
-#~ msgstr "このデスクトップ"
 
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
@@ -21783,10 +21626,6 @@ msgstr "これによりホストから環境が削除されます。サーバー
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 msgid "This removes the saved password for <0>{0}</0> from Poracode."
 msgstr "Poracode から <0>{0}</0> の保存済みパスワードを削除します。"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "This removes the schedule and all its saved run results."
-#~ msgstr "スケジュールと、保存されているすべての実行結果が削除されます。"
 
 #. placeholder {0}: props.branchName
 #. placeholder {1}: props.threadCount
@@ -22133,7 +21972,6 @@ msgid "Title"
 msgstr "タイトル"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Title Generation"
 msgstr "タイトルの生成"
@@ -22459,6 +22297,10 @@ msgstr "候補を比較できません：{0}"
 #: src/renderer/sidebar/ChatSidebarView.tsx
 msgid "Unable to connect. Retrying…"
 msgstr "接続できません。再試行中…"
+
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
+msgid "Unable to copy {label}."
+msgstr "{label}をコピーできませんでした。"
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "Unable to copy desktop endpoint."
@@ -23647,6 +23489,8 @@ msgstr "確認"
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteConnectionDetails.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteHostUpdateControl.tsx
+#: src/renderer/views/SettingsOverlay/parts/RemoteServerPage.tsx
 msgid "Version"
 msgstr "バージョン"
 
@@ -23704,11 +23548,6 @@ msgstr "ソースを表示"
 msgid "View rendered"
 msgstr "レンダリング表示"
 
-#. placeholder {0}: props.scheduleName
-#: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
-#~ msgid "View result for {0}"
-#~ msgstr "{0} の結果を表示"
-
 #: src/renderer/views/AutomationsView/results/ResultsList.tsx
 msgid "View result for {name}"
 msgstr "{name} の結果を表示"
@@ -23716,10 +23555,6 @@ msgstr "{name} の結果を表示"
 #: src/renderer/commands/registry.ts
 msgid "View the changelog"
 msgstr "変更履歴を表示"
-
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
-msgid "View-only — this connection can't change host settings."
-msgstr "閲覧専用 — この接続ではホスト設定を変更できません。"
 
 #: src/renderer/views/PullRequestsOverlay/changes/FileDiffCard.tsx
 msgid "Viewed"
@@ -23890,11 +23725,12 @@ msgstr "承認待ち"
 msgid "Waiting for background tasks"
 msgstr "バックグラウンドタスクを待機中"
 
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrStatusIndicator.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
 msgid "Waiting for checks to finish."
 msgstr "チェックの完了を待っています。"
 
-#: src/renderer/views/PullRequestsOverlay/summary/RailMergeStatus.tsx
+#: src/renderer/utils/prStatus.ts
 msgid "Waiting for merge queue checks."
 msgstr "マージキューのチェックを待っています。"
 
@@ -23990,10 +23826,6 @@ msgstr "平日"
 #: src/renderer/views/AutomationsView/hooks/useAutomationFormat.ts
 msgid "Weekdays at {time}"
 msgstr "平日の{time}"
-
-#: src/renderer/views/SchedulesView/SchedulesView.tsx
-#~ msgid "Weekdays at 8:00 AM"
-#~ msgstr "平日午前8:00"
 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "Weekend builder: {percent}% of your recent prompts ran on weekends"
@@ -24122,7 +23954,6 @@ msgstr "この環境で実行されます:"
 #: src/renderer/components/mcp/McpProjectDestinationDropdown.tsx
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Windows"
 msgstr "Windows"
 
@@ -24379,7 +24210,6 @@ msgid "Writing guide. You can leave this review and return when it is ready."
 msgstr "ガイドを作成しています。このレビューを離れ、準備ができてから戻ることができます。"
 
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "WSL"
 msgstr "WSL"
 

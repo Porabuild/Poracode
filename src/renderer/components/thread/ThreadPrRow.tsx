@@ -217,7 +217,7 @@ export function ThreadPrRow({
           </span>
           <span className="flex w-full min-w-0 items-center justify-between gap-2 text-[11px] text-muted">
             <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="shrink-0 font-mono">#{item.number}</span>
+              <span className="shrink-0 tabular-nums">#{item.number}</span>
               {isQueued ? (
                 <span className="inline-flex shrink-0 items-center rounded-2xl border border-warning/25 bg-warning/12 px-1.5 py-0.5 text-[10px] font-medium leading-none text-warning tabular-nums">
                   {queuePos && queuePos > 0 ? (

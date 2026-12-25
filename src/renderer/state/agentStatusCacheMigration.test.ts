@@ -5,12 +5,13 @@ import { migrateAgentStatusCache } from "./agentStatusCacheMigration";
 import { makeStatus } from "./agentStatusesStore.testFixtures";
 
 describe("migrateAgentStatusCache", () => {
-  it("re-probes Antigravity rows saved without their runtime versions", () => {
+  it("re-probes Antigravity rows saved before dynamic model and thinking discovery", () => {
     const stale = makeStatus({ kind: "antigravity", version: "1.6.3" });
     const other = makeStatus({ kind: "codex" });
     const state = { agentStatuses: [stale, other] };
     expect(migrateAgentStatusCache(state, 93).agentStatuses).toEqual([other]);
-    expect(migrateAgentStatusCache(state, 94).agentStatuses).toEqual([stale, other]);
+    expect(migrateAgentStatusCache(state, 94).agentStatuses).toEqual([other]);
+    expect(migrateAgentStatusCache(state, 95).agentStatuses).toEqual([stale, other]);
   });
 
   it("refreshes stale login commands and CLI versions without resetting other agents", () => {
@@ -748,6 +749,28 @@ describe("migrateAgentStatusCache", () => {
       hasCompletedDiscovery: true,
       agentStatuses: keptKinds,
       wslAgentStatuses: keptWsl,
+      windowsLoaded: false,
+      wslLoaded: false,
+    });
+  });
+
+  it("re-probes v94 antigravity rows on v95 migration while keeping other providers", () => {
+    const staleAntigravity = makeStatus({ kind: "antigravity", label: "Antigravity" });
+    const keptClaude = makeStatus({ kind: "claude", label: "Claude" });
+    const previous = {
+      agentStatuses: [staleAntigravity, keptClaude],
+      wslAgentStatuses: [
+        { ...staleAntigravity, envKind: "wsl" as const, envDistro: "Ubuntu" },
+        { ...keptClaude, envKind: "wsl" as const, envDistro: "Ubuntu" },
+      ],
+      windowsLoaded: true,
+      wslLoaded: true,
+    };
+    expect(migrateAgentStatusCache(previous, 94)).toEqual({
+      ...previous,
+      hasCompletedDiscovery: true,
+      agentStatuses: [keptClaude],
+      wslAgentStatuses: [{ ...keptClaude, envKind: "wsl", envDistro: "Ubuntu" }],
       windowsLoaded: false,
       wslLoaded: false,
     });

@@ -262,9 +262,8 @@ pub(super) fn with_thread_commands<T>(
         };
         reply.map(|reply| reply.map_err(V3Response::into_command_error))
     };
-    let run_script = |location: &Value, script: &str| match ctx.native_supervisor {
-        Some(native) => native.terminal().run_script(location, script),
-        None => Err("Supervisor is not available.".to_owned()),
+    let run_script = |location: &Value, script: &str| {
+        crate::thread_commands::run_worktree_script(ctx.native_supervisor, location, script)
     };
     run(&ThreadCommands {
         db,

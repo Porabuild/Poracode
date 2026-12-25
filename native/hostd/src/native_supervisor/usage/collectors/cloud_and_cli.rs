@@ -159,12 +159,9 @@ pub fn parse_grok_usage(billing: &Value, settings: Option<&Value>, now_ms: u64) 
     let used = json_f64(&cfg["used"]["val"]);
     let used_pct = json_f64(&cfg["creditUsagePercent"])
         .filter(|p| (0.0..=100.0).contains(p))
-        .or_else(|| {
-            if let (Some(l), Some(u)) = (limit, used) {
-                Some((u / l) * 100.0)
-            } else {
-                None
-            }
+        .or(match (limit, used) {
+            (Some(l), Some(u)) => Some((u / l) * 100.0),
+            _ => None,
         })
         .unwrap_or(0.0);
     let period_start = to_epoch_ms(&cfg["currentPeriod"]["start"])
@@ -1110,14 +1107,9 @@ pub fn parse_qoder_usage(payload: &Value, now_ms: u64) -> Value {
 
     let pct_direct = json_f64(&data["totalUsagePercentage"])
         .or_else(|| json_f64(&data["total_usage_percentage"]));
-    let used_pct = pct_direct.or_else(|| {
-        if let (Some(u), Some(l)) = (used, limit)
-            && l > 0.0
-        {
-            Some((u / l) * 100.0)
-        } else {
-            None
-        }
+    let used_pct = pct_direct.or(match (used, limit) {
+        (Some(u), Some(l)) if l > 0.0 => Some((u / l) * 100.0),
+        _ => None,
     });
     let Some(pct) = used_pct else {
         return simple_snapshot("qoder", "error", now_ms, Some("missing usage data"), None);
@@ -1935,6 +1927,7 @@ pub fn parse_antigravity_usage(body: &Value, now_ms: u64) -> Option<Value> {
             windows.push(Value::Object(w));
         }
     }
+    sort_antigravity_windows(&mut windows);
     (!windows.is_empty()).then(|| {
         json!({
             "providerId": "antigravity",
@@ -1943,6 +1936,44 @@ pub fn parse_antigravity_usage(body: &Value, now_ms: u64) -> Option<Value> {
             "fetchedAt": now_ms,
         })
     })
+}
+
+/// The CLI lists weekly limits first. Clients show windows in snapshot order,
+/// so keep the reported group order and put the shortest cadence first in each.
+fn sort_antigravity_windows(windows: &mut [Value]) {
+    fn split_id(window: &Value) -> (&str, &str) {
+        let id = window["id"].as_str().unwrap_or("");
+        id.rsplit_once(':').unwrap_or((id, ""))
+    }
+    let mut groups: Vec<String> = Vec::new();
+    for window in windows.iter() {
+        let group = split_id(window).0;
+        if !groups.iter().any(|known| known == group) {
+            groups.push(group.to_owned());
+        }
+    }
+    windows.sort_by_key(|window| {
+        let (group, cadence) = split_id(window);
+        (
+            groups.iter().position(|known| known == group),
+            antigravity_cadence_seconds(cadence).unwrap_or(u64::MAX),
+        )
+    });
+}
+
+fn antigravity_cadence_seconds(cadence: &str) -> Option<u64> {
+    const HOUR: u64 = 3600;
+    const DAY: u64 = 24 * HOUR;
+    let (digits, unit) = match cadence {
+        "session-5h" => return Some(5 * HOUR),
+        "daily" => return Some(DAY),
+        "weekly" => return Some(7 * DAY),
+        "monthly" => return Some(30 * DAY),
+        other => [('s', 1), ('m', 60), ('h', HOUR), ('d', DAY), ('w', 7 * DAY)]
+            .into_iter()
+            .find_map(|(suffix, unit)| Some((other.strip_suffix(suffix)?, unit)))?,
+    };
+    Some(digits.parse::<u64>().ok()?.saturating_mul(unit))
 }
 
 fn is_fast_antigravity_cadence(cadence: &str) -> bool {
@@ -2112,6 +2143,7 @@ fn parse_antigravity_usage_report(body: &Value, now: u64) -> Option<Value> {
         }
         windows.push(window);
     }
+    sort_antigravity_windows(&mut windows);
     (!windows.is_empty()).then(|| {
         json!({"providerId": "antigravity", "status": "ok",
         "windows": windows, "fetchedAt": now})
@@ -2119,20 +2151,10 @@ fn parse_antigravity_usage_report(body: &Value, now: u64) -> Option<Value> {
 }
 
 pub fn collect_antigravity(ctx: &CollectorContext) -> Value {
-    simple_snapshot(
-        &ctx.provider_id,
-        "error",
-        ctx.now_ms,
-        Some("Antigravity usage is unavailable without a supported passive quota source."),
-        None,
-    )
-}
-
-pub(super) fn refresh_antigravity(ctx: &CollectorContext) -> Value {
     if ctx.isolated_home || ctx.provider_id != "antigravity" {
-        return collect_antigravity(ctx);
+        return simple_snapshot(&ctx.provider_id, "unsupported", ctx.now_ms, None, None);
     }
-    let native = refresh_native_antigravity(ctx);
+    let native = collect_native_antigravity(ctx);
     if native["status"] == "ok" {
         return native;
     }
@@ -2144,76 +2166,95 @@ fn antigravity_distro_report(ctx: &CollectorContext) -> Option<Value> {
     // The script arrives on stdin, so the CLI must not read it.
     const RUN: &str =
         "cd /tmp && AGY_CLI_DISABLE_AUTO_UPDATE=true BROWSER=/bin/true timeout 30 agy";
-    let version = format!(
-        r#"[ -d "$HOME/.gemini/antigravity-cli" ] && {RUN} --version </dev/null 2>/dev/null"#
-    );
+    let version =
+        format!("command -v agy >/dev/null 2>&1 && {RUN} --version </dev/null 2>/dev/null");
+    let login = format!("{RUN} login --status </dev/null >/dev/null 2>&1 && printf ok");
+    let legacy_auth = r#"( [ -d "$HOME/.gemini/antigravity-cli" ] || [ -d "$HOME/.gemini/antigravity-acp" ] || [ -f "$HOME/.gemini/antigravity/auth.json" ] || [ -f "$HOME/.agy/auth.json" ] ) </dev/null && printf ok"#;
     let usage = format!("{RUN} -p /usage --output-format json </dev/null 2>/dev/null");
     ctx.wsl()?.shells().find_map(|run| {
-        reports_antigravity_usage(&run(&version)?)
-            .then(|| run(&usage))
-            .flatten()
-            .and_then(|printed| parse_antigravity_print(&printed, ctx.now_ms))
+        let ver = run(&version)?;
+        if !reports_antigravity_usage(&ver) {
+            return None;
+        }
+        let check = if antigravity_reports_login(&ver) {
+            login.as_str()
+        } else {
+            legacy_auth
+        };
+        if run(check).as_deref().map(str::trim) != Some("ok") {
+            return None;
+        }
+        run(&usage).and_then(|printed| parse_antigravity_print(&printed, ctx.now_ms))
     })
 }
 
-fn refresh_native_antigravity(ctx: &CollectorContext) -> Value {
-    if !ctx
-        .home_dir()
-        .is_some_and(|home| home.join(".gemini/antigravity-cli").is_dir())
-    {
-        return collect_antigravity(ctx);
-    }
+fn collect_native_antigravity(ctx: &CollectorContext) -> Value {
+    let Some(bin) = ctx.resolve_cli("agy") else {
+        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    };
+    collect_antigravity_cli(&bin, &ctx.provider_id, ctx.now_ms)
+}
+
+fn collect_antigravity_cli(bin: &std::path::Path, provider_id: &str, now_ms: u64) -> Value {
     let unavailable = || {
         simple_snapshot(
-            &ctx.provider_id,
+            provider_id,
             "error",
-            ctx.now_ms,
+            now_ms,
             Some("Antigravity quota report is unavailable."),
             None,
         )
     };
-    let Some(bin) = ctx.resolve_cli("agy") else {
-        return simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None);
+    let from_print = |report: PrintReport| match report {
+        PrintReport::Quota(snapshot) => snapshot,
+        PrintReport::SignedOut => simple_snapshot(provider_id, "auth-missing", now_ms, None, None),
+        PrintReport::Unavailable => unavailable(),
     };
     if !cfg!(target_os = "macos") {
-        return match antigravity_print_report(&bin, ctx.now_ms) {
-            PrintReport::Quota(snapshot) => snapshot,
-            PrintReport::SignedOut => {
-                simple_snapshot(&ctx.provider_id, "auth-missing", ctx.now_ms, None, None)
-            }
-            PrintReport::Unavailable => unavailable(),
-        };
+        return from_print(antigravity_print_report(bin, now_ms));
     }
-    // Old versions may interpret unknown subcommands as user prompts.
-    let help = command_for_binary(&bin, &["--help".to_owned()]);
-    let Ok(help) = run_command_with_timeout(help, Duration::from_secs(4)) else {
-        return unavailable();
-    };
-    if ![help.stdout, help.stderr].iter().any(|data| {
-        String::from_utf8_lossy(data)
-            .lines()
-            .any(|line| line.split_whitespace().next() == Some("usage") && line.contains("quota"))
-    }) {
-        return unavailable();
-    }
-    let args = vec!["usage".to_owned(), "--json".to_owned()];
-    let mut cmd = command_for_binary(&bin, &args);
     let Ok(dir) = tempfile::tempdir() else {
         return unavailable();
     };
-    if quiet_antigravity_probe(&mut cmd, dir.path()).is_none() {
-        return unavailable();
-    }
-    let Ok(out) = run_command_with_timeout(cmd, Duration::from_secs(30)) else {
-        return unavailable();
+    let run = |args: &[&str], seconds: u64| {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let mut cmd = command_for_binary(bin, &args);
+        quiet_antigravity_probe(&mut cmd, dir.path())?;
+        run_command_with_timeout(cmd, Duration::from_secs(seconds)).ok()
     };
-    if !out.status.success() {
-        return unavailable();
+    if let Some(version_out) = run(&["--version"], 10).filter(|out| out.status.success()) {
+        let version = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&version_out.stdout),
+            String::from_utf8_lossy(&version_out.stderr)
+        );
+        if antigravity_reports_login(&version) {
+            match run(&["login", "--status"], 20).and_then(|out| out.status.code()) {
+                Some(0) => {}
+                Some(1) => return simple_snapshot(provider_id, "auth-missing", now_ms, None, None),
+                _ => return unavailable(),
+            }
+        }
     }
-    serde_json::from_slice::<Value>(&out.stdout)
-        .ok()
-        .and_then(|body| parse_antigravity_usage_report(&body, ctx.now_ms))
-        .unwrap_or_else(unavailable)
+    // Old versions may interpret unknown subcommands as user prompts.
+    let help = command_for_binary(bin, &["--help".to_owned()]);
+    if let Ok(help) = run_command_with_timeout(help, Duration::from_secs(4))
+        && [help.stdout, help.stderr].iter().any(|data| {
+            String::from_utf8_lossy(data).lines().any(|line| {
+                line.split_whitespace().next() == Some("usage") && line.contains("quota")
+            })
+        })
+        && let Some(out) = run(&["usage", "--json"], 30).filter(|out| out.status.success())
+        && let Some(snapshot) = serde_json::from_slice::<Value>(&out.stdout)
+            .ok()
+            .and_then(|body| {
+                parse_antigravity_usage_report(&body, now_ms)
+                    .or_else(|| parse_antigravity_usage(&body, now_ms))
+            })
+    {
+        return snapshot;
+    }
+    from_print(antigravity_print_report(bin, now_ms))
 }
 
 /// Keeps a quota read from opening a browser, updating the CLI or picking up a
@@ -2266,11 +2307,21 @@ fn antigravity_print_report(bin: &std::path::Path, now_ms: u64) -> PrintReport {
             .filter(|out| out.status.success())
             .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
     };
-    let Some(version) = read(&["--version"], 5).filter(|v| reports_antigravity_usage(v)) else {
+    let Some(version) = run(&["--version"], 10)
+        .filter(|out| out.status.success())
+        .map(|out| {
+            format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        })
+        .filter(|v| reports_antigravity_usage(v))
+    else {
         return PrintReport::Unavailable;
     };
     if antigravity_reports_login(&version) {
-        match run(&["login", "--status"], 10).and_then(|out| out.status.code()) {
+        match run(&["login", "--status"], 20).and_then(|out| out.status.code()) {
             Some(0) => {}
             Some(1) => return PrintReport::SignedOut,
             _ => return PrintReport::Unavailable,
@@ -2301,12 +2352,15 @@ fn reports_antigravity_usage(version: &str) -> bool {
 
 fn parse_antigravity_print(printed: &str, now_ms: u64) -> Option<Value> {
     let body: Value = serde_json::from_str(printed.trim()).ok()?;
-    let answered = body["status"] == "SUCCESS"
-        && body["command"]["name"] == "usage"
-        && body["error"].as_str().is_none_or(str::is_empty);
-    answered
-        .then(|| parse_antigravity_usage(&body["command"]["data"], now_ms))
-        .flatten()
+    if body["status"] != "SUCCESS" || !body["error"].as_str().is_none_or(str::is_empty) {
+        return None;
+    }
+    if body["command"]["name"] == "usage"
+        && let Some(snapshot) = parse_antigravity_usage(&body["command"]["data"], now_ms)
+    {
+        return Some(snapshot);
+    }
+    parse_antigravity_usage_report(&body, now_ms)
 }
 
 // ── Muse (`muse usage --json`) ─────────────────────────────────────────────
@@ -2916,6 +2970,52 @@ mod antigravity_tests {
     use super::*;
 
     #[test]
+    fn quota_windows_list_the_five_hour_limit_before_weekly_in_each_group() {
+        let expected = [
+            "antigravity:gemini:session-5h",
+            "antigravity:gemini:weekly",
+            "antigravity:claude:session-5h",
+            "antigravity:claude:weekly",
+        ];
+        let ids = |snapshot: Option<Value>| -> Vec<String> {
+            snapshot
+                .iter()
+                .filter_map(|quota| quota["windows"].as_array())
+                .flatten()
+                .filter_map(|w| w["id"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let buckets = json!([
+            {"window":"weekly", "remainingFraction":0.94},
+            {"window":"5h", "remainingFraction":1},
+        ]);
+        let structured = json!({"groups":[
+            {"displayName":"Gemini Models", "buckets":buckets},
+            {"displayName":"Claude and GPT models", "buckets":buckets},
+        ]});
+        assert_eq!(ids(parse_antigravity_usage(&structured, 1)), expected);
+        let text = json!({"status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t94%\t\nGemini Models\tFive Hour Limit Remaining\t100%\t\nClaude and GPT models\tWeekly Limit Remaining\t100%\t\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t\n"});
+        assert_eq!(ids(parse_antigravity_usage_report(&text, 1)), expected);
+
+        let buckets = ["rolling", "monthly", "720m", "weekly", "3d", "5h", "5ч"]
+            .map(|window| json!({"window":window, "remainingFraction":1}));
+        let unusual = json!({"groups":[{"displayName":"Gemini Models", "buckets":buckets}]});
+        assert_eq!(
+            ids(parse_antigravity_usage(&unusual, 1)),
+            [
+                "session-5h",
+                "720m",
+                "3d",
+                "weekly",
+                "monthly",
+                "rolling",
+                "5ч"
+            ]
+            .map(|cadence| format!("antigravity:gemini:{cadence}"))
+        );
+    }
+
+    #[test]
     fn native_quota_report_requires_success_and_valid_rows() -> Result<(), &'static str> {
         let report = json!({"status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t20%\t2026-12-24T01:25:42Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t\n"});
         let result = parse_antigravity_usage_report(&report, 123).ok_or("missing quota")?;
@@ -2933,11 +3033,11 @@ mod antigravity_tests {
     }
 
     #[test]
-    fn passive_collection_reports_unavailable_without_a_quota_source()
+    fn isolated_or_non_default_antigravity_is_unsupported_and_missing_cli_is_auth_missing()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let ctx = CollectorContext {
-            provider_id: "antigravity".into(),
+        let make_ctx = |provider_id: &str, isolated_home: bool| CollectorContext {
+            provider_id: provider_id.into(),
             secrets: std::sync::Arc::new(super::super::super::secrets::UsageSecretStore::new(
                 dir.path().to_path_buf(),
             )),
@@ -2946,15 +3046,25 @@ mod antigravity_tests {
                 .into_iter()
                 .collect(),
             now_ms: 123,
-            isolated_home: true,
+            isolated_home,
             home: Some(dir.path().to_path_buf()),
             wsl: None,
         };
-        let snapshot = collect_antigravity(&ctx);
-        assert_eq!(snapshot["providerId"], "antigravity");
-        assert_eq!(snapshot["status"], "error");
-        assert_eq!(snapshot["windows"], json!([]));
-        assert_eq!(snapshot["fetchedAt"], 123);
+
+        let isolated = collect_antigravity(&make_ctx("antigravity", true));
+        assert_eq!(isolated["providerId"], "antigravity");
+        assert_eq!(isolated["status"], "unsupported");
+        assert_eq!(isolated["windows"], json!([]));
+        assert_eq!(isolated["fetchedAt"], 123);
+
+        let profile = collect_antigravity(&make_ctx("antigravity:work", false));
+        assert_eq!(profile["providerId"], "antigravity:work");
+        assert_eq!(profile["status"], "unsupported");
+
+        let missing = collect_antigravity(&make_ctx("antigravity", false));
+        assert_eq!(missing["providerId"], "antigravity");
+        assert_eq!(missing["status"], "auth-missing");
+        assert_eq!(missing["windows"], json!([]));
         Ok(())
     }
 }
@@ -3364,6 +3474,60 @@ mod antigravity_cli_tests {
         let answer = json!({"status":"SUCCESS", "response":"I can help with usage."});
         fs::write(dir.path().join("report.json"), answer.to_string()).expect("report");
         assert_eq!(antigravity_print_report(&new, 7), PrintReport::Unavailable);
+
+        let tsv = json!({"status":"SUCCESS", "response":"Gemini Models\tFive Hour Limit Remaining\t25%\t2026-12-24T01:25:42Z\n"});
+        fs::write(dir.path().join("report.json"), tsv.to_string()).expect("report");
+        let snapshot = match antigravity_print_report(&new, 7) {
+            PrintReport::Quota(snapshot) => Some(snapshot),
+            _ => None,
+        }
+        .expect("tsv quota");
+        assert_eq!(snapshot["status"], "ok");
+        assert_eq!(
+            snapshot["windows"][0]["id"],
+            "antigravity:gemini:session-5h"
+        );
+        assert_eq!(snapshot["windows"][0]["usedPercent"], 75.0);
+    }
+
+    #[test]
+    fn cli_collection_works_without_profile_dir_and_reads_version_from_stderr() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let report = json!({"status":"SUCCESS", "command":{"name":"usage",
+            "data":{"groups":[{"displayName":"Gemini Models",
+                "buckets":[{"window":"5h", "remainingFraction":0.4}]}]}}});
+        fs::write(dir.path().join("report.json"), report.to_string()).expect("report");
+        #[cfg(windows)]
+        let (name, body) = (
+            "agy.cmd",
+            "@echo off\r\nif \"%~1\"==\"--version\" (echo 1.6.3 1>&2 & exit /b 0)\r\nif \"%~1\"==\"login\" (exit /b 0)\r\ntype \"%~dp0report.json\"\r\n",
+        );
+        #[cfg(not(windows))]
+        let (name, body) = (
+            "agy",
+            "#!/bin/sh\nhere=$(dirname \"$0\")\nif [ \"$1\" = --version ]; then echo 1.6.3 >&2; elif [ \"$1\" = login ]; then exit 0; else cat \"$here/report.json\"; fi\n",
+        );
+        let bin = dir.path().join(name);
+        fs::write(&bin, body).expect("cli");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).expect("mode");
+        }
+        let snapshot = collect_antigravity_cli(&bin, "antigravity", 99);
+        assert_eq!(snapshot["status"], "ok", "{snapshot}");
+        assert_eq!(snapshot["windows"][0]["usedPercent"], 60.0);
+    }
+
+    #[test]
+    fn cli_collection_maps_signed_out_to_auth_missing_without_calling_usage() {
+        let dir = tempfile::tempdir().expect("fixture");
+        fs::write(dir.path().join("signed-out"), "").expect("state");
+        fs::write(dir.path().join("report.json"), "").expect("report");
+        let snapshot = collect_antigravity_cli(&cli(dir.path(), "1.6.3"), "antigravity", 99);
+        assert_eq!(snapshot["status"], "auth-missing", "{snapshot}");
+        let asked = fs::read_to_string(dir.path().join("asked")).expect("calls");
+        assert!(!asked.contains("/usage"), "{asked}");
     }
 }
 

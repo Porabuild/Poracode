@@ -303,8 +303,9 @@ impl ForgeService {
         invocation.args.extend(helpers);
         invocation.input = serde_json::to_vec(request).map_err(|e| e.to_string())?;
         invocation.timeout = TOOL_TIMEOUT + Duration::from_secs(5);
-        let output = self.run_tool(place, &invocation)?;
         let failed = || REQUEST_FAILED.to_owned();
+        // What the shell or the helper printed is not for the client.
+        let output = self.run_tool(place, &invocation).map_err(|_| failed())?;
         let reply: Value = serde_json::from_str(&output).map_err(|_| failed())?;
         if reply["ok"] != true {
             return Err(failed());

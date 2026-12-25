@@ -124,8 +124,9 @@ fn command_output(raw: &str, marker: &str, cut: bool) -> String {
         .map(str::trim_end)
         .collect();
     let output = lines.join("\n");
-    let output = output.trim_matches('\n');
-    utf16_tail(output, MAX_OUTPUT_UNITS).to_owned()
+    let output = utf16_tail(output.trim_end_matches('\n'), MAX_OUTPUT_UNITS);
+    // Trimmed last: the cut can fall just before a line break.
+    output.trim_start_matches('\n').to_owned()
 }
 
 #[cfg(test)]

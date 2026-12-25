@@ -96,6 +96,10 @@ fn a_refused_start_at_the_session_limit_ends_the_thread_in_error() {
     assert!(message.starts_with("host_resource_busy:"), "{message}");
     let states = thread_states(&h.drain_events(), "second");
     assert_eq!(states[0]["status"], "error");
+    assert_eq!(
+        states[0]["errorMessage"],
+        "Active agent session limit (1) reached."
+    );
 }
 
 #[test]

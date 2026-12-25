@@ -372,4 +372,23 @@ describe("decodeAgentStatusCache", () => {
     expect(decoded.statuses.wsl.map((status) => status.kind)).toEqual(["opencode"]);
     expect(decoded.statuses.fromCache).toBe(false);
   });
+
+  it("re-probes v99 antigravity rows so dynamic models and thinking levels refresh while keeping other providers", () => {
+    const row = (kind: string) => ({
+      kind,
+      label: kind,
+      installed: true,
+      authState: "authenticated",
+      capabilities: { models: [] },
+    });
+    const decoded = decodeAgentStatusCache({
+      version: 99,
+      windows: ["antigravity", "claude", "codex"].map(row),
+      wsl: ["antigravity", "codex"].map((kind) => ({ ...row(kind), envKind: "wsl" })),
+    });
+    expect(decoded.state).toBe("available");
+    expect(decoded.statuses.windows.map((status) => status.kind)).toEqual(["claude", "codex"]);
+    expect(decoded.statuses.wsl.map((status) => status.kind)).toEqual(["codex"]);
+    expect(decoded.statuses.fromCache).toBe(false);
+  });
 });

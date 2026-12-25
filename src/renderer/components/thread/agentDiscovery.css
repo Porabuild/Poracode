@@ -71,7 +71,9 @@ html[data-app-unfocused] .agent-discovery-radar__planet-track,
 html[data-app-hidden] .agent-discovery-radar__planet,
 html[data-app-unfocused] .agent-discovery-radar__planet,
 html[data-app-hidden] .agent-discovery-radar__scanner,
-html[data-app-unfocused] .agent-discovery-radar__scanner {
+html[data-app-unfocused] .agent-discovery-radar__scanner,
+html[data-app-hidden] .agent-discovery-screen__activity,
+html[data-app-unfocused] .agent-discovery-screen__activity {
   animation-play-state: paused;
 }
 

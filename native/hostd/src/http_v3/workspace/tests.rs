@@ -1638,88 +1638,9 @@ fn wsl_project_reads_need_the_distribution_to_confirm_containment() {
         )
     };
 
-    let state = tempfile::tempdir().expect("state");
-    let db = EmbeddedDb::open(&state.path().join("state.sqlite")).expect("db");
-    let auth = AuthStore::open(&state.path().join("auth.json"));
-    let events = EventBus::new();
-    let (pairing, _, _) = auth
-        .mint_pairing_with_options(
-            crate::auth::PairingOptions {
-                scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
-                label: None,
-                ttl_ms: crate::auth::PAIRING_TTL_MS,
-                ephemeral: false,
-                session_ttl_ms: None,
-            },
-            false,
-        )
-        .expect("mint");
-    let token = auth
-        .exchange_pairing(&pairing, None, None)
-        .expect("exchange")["accessToken"]
-        .as_str()
-        .expect("token")
-        .to_owned();
-    db.upsert_project(
-        &json!({ "id": "p-wsl", "name": "Wsl", "location": location,
-            "createdAt": "2026-01-01T00:00:00.000Z" }),
-        0,
-        &events,
-    )
-    .expect("register project");
-    let ctx = V3DispatchContext {
-        owner_generation: "gen-1",
-        desktop_id: "desk-1",
-        host_label: "Host",
-        host_mode: "desktop",
-        app_version: "1.0.0",
-        http_base_url: "http://127.0.0.1:8080",
-        ws_base_url: "ws://127.0.0.1:8080/ws",
-        direct_loopback_peer: true,
-        forwards: None,
-        environments: None,
-        db: Some(&db),
-        auth: Some(&auth),
-        events: &events,
-        native_supervisor: None,
-        supervisor_bridge: Some(&bridge),
-        supervisor_sessions: None,
-        provider_dispatcher: None,
-        settings: None,
-        base_dir: None,
-        durable: None,
-        uploads: None,
-        local_images: None,
-        image_store: None,
-        uptime_ms: 0,
-        requests_total: 0,
-        ws_active: 0,
-        helpers: None,
-        service_support: None,
-        native_requests: None,
-        host_capabilities: None,
-        computer_use: None,
-    };
-    let headers = [
-        ("authorization".to_owned(), format!("Bearer {token}")),
-        (
-            REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
-            crate::REMOTE_PROTOCOL_VERSION.to_string(),
-        ),
-    ];
+    let project = register_wsl_project(&location);
     let send = |method: &str, path: &str, query: &[(String, String)], body: Value| {
-        let body = serde_json::to_vec(&body).expect("body");
-        dispatch_v3_api(
-            &V3Request {
-                method,
-                path,
-                query,
-                headers: &headers,
-                body: &body,
-            },
-            &ctx,
-        )
-        .expect("matched route")
+        project.send(&bridge, method, path, query, body)
     };
     let mint = || {
         send(
@@ -1788,6 +1709,214 @@ fn wsl_project_reads_need_the_distribution_to_confirm_containment() {
             .iter()
             .all(|(method, _)| method == "containDistroProjectFiles")
     );
+}
+
+#[test]
+fn media_of_a_linked_wsl_project_is_resolved_by_the_distribution() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = std::fs::canonicalize(tmp.path()).expect("root");
+    std::fs::write(root.join("shot.png"), b"png").expect("png");
+    std::fs::write(root.join("other.png"), b"png").expect("png");
+    // Windows cannot follow a linked folder, so neither path is there for it.
+    let unreachable = root.join("linked").to_string_lossy().into_owned();
+    let location = json!({
+        "kind": "wsl", "distro": "Ubuntu",
+        "linuxPath": if cfg!(windows) { "/home/me/linked" } else { unreachable.as_str() },
+        "uncPath": unreachable,
+    });
+
+    let answer = Arc::new(std::sync::Mutex::new(Ok(json!({
+        "root": root, "path": root.join("shot.png"),
+    }))));
+    let resolved = Arc::clone(&answer);
+    let (bridge, requests) =
+        crate::supervisor_bridge::fake::supervisor(move |method, _| match method {
+            "resolveDistroProjectPath" => resolved.lock().expect("answer").clone(),
+            _ => Err("unexpected supervisor method"),
+        });
+    let asked = || {
+        requests
+            .try_iter()
+            .map(|(method, params)| {
+                assert_eq!(method, "resolveDistroProjectPath");
+                let location = &params["projectLocation"];
+                (
+                    location["linuxPath"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    params["path"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let project = register_wsl_project(&location);
+    let send = |method: &str, path: &str, query: &[(String, String)], body: Value| {
+        project.send(&bridge, method, path, query, body)
+    };
+    let mint = |body: Value| send("POST", "/api/files/media-ticket", &[], body);
+    let in_project =
+        || mint(json!({ "access": "project", "projectLocation": location, "path": "shot.png" }));
+    let linux = location["linuxPath"].as_str().expect("linux").to_owned();
+    let shot = (linux.clone(), "shot.png".to_owned());
+
+    let minted = in_project();
+    assert_eq!(minted.status, 200);
+    assert_eq!(asked(), std::slice::from_ref(&shot));
+    let ticket = serde_json::from_slice::<Value>(&minted.body).expect("json")["ticket"]
+        .as_str()
+        .expect("ticket")
+        .to_owned();
+    let query = [("ticket".to_owned(), ticket.clone())];
+    let fetch = || send("GET", "/api/files/media", &query, Value::Null);
+    assert_eq!(fetch().status, 200);
+    let renewed = send(
+        "POST",
+        "/api/files/media-renew",
+        &[],
+        json!({ "ticket": ticket }),
+    );
+    assert_eq!(renewed.status, 200);
+    assert_eq!(asked(), [shot.clone(), shot.clone()], "one question each");
+
+    // The link moved: the same path is now another file.
+    *answer.lock().expect("answer") = Ok(json!({ "root": root, "path": root.join("other.png") }));
+    assert_eq!(fetch().status, 403);
+    for (refusal, status) in [("outside", 403), ("missing", 404)] {
+        *answer.lock().expect("answer") = Ok(json!({ "refused": refusal }));
+        assert_eq!(in_project().status, status, "{refusal}");
+        assert_eq!(fetch().status, status, "{refusal}");
+    }
+    // A target outside the reported folder is never opened.
+    *answer.lock().expect("answer") =
+        Ok(json!({ "root": root.join("sub"), "path": root.join("shot.png") }));
+    assert_eq!(in_project().status, 403);
+    *answer.lock().expect("answer") = Err("the distribution is stopped");
+    assert_ne!(in_project().status, 200);
+    asked();
+
+    // An absolute Linux path is anchored at its own folder. The drive does not
+    // exist, so the host never reaches into a real distribution.
+    *answer.lock().expect("answer") = Ok(json!({ "root": root, "path": root.join("shot.png") }));
+    let external = mint(json!({ "access": "external", "projectLocation": location,
+        "path": "/mnt/q/poracode-missing/shot.png" }));
+    assert_eq!(external.status, 200);
+    assert_eq!(
+        asked(),
+        [("/mnt/q/poracode-missing".to_owned(), "shot.png".to_owned())]
+    );
+}
+
+/// A host with one registered WSL project and an operator's session.
+struct WslProject {
+    _state: tempfile::TempDir,
+    db: EmbeddedDb,
+    auth: AuthStore,
+    events: EventBus,
+    token: String,
+}
+
+fn register_wsl_project(location: &Value) -> WslProject {
+    let state = tempfile::tempdir().expect("state");
+    let db = EmbeddedDb::open(&state.path().join("state.sqlite")).expect("db");
+    let auth = AuthStore::open(&state.path().join("auth.json"));
+    let events = EventBus::new();
+    let (pairing, _, _) = auth
+        .mint_pairing_with_options(
+            crate::auth::PairingOptions {
+                scopes: OPERATOR_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
+                label: None,
+                ttl_ms: crate::auth::PAIRING_TTL_MS,
+                ephemeral: false,
+                session_ttl_ms: None,
+            },
+            false,
+        )
+        .expect("mint");
+    let token = auth
+        .exchange_pairing(&pairing, None, None)
+        .expect("exchange")["accessToken"]
+        .as_str()
+        .expect("token")
+        .to_owned();
+    db.upsert_project(
+        &json!({ "id": "p-wsl", "name": "Wsl", "location": location,
+            "createdAt": "2026-01-01T00:00:00.000Z" }),
+        0,
+        &events,
+    )
+    .expect("register project");
+    WslProject {
+        _state: state,
+        db,
+        auth,
+        events,
+        token,
+    }
+}
+
+impl WslProject {
+    fn send(
+        &self,
+        bridge: &crate::supervisor_bridge::SupervisorBridgeClient,
+        method: &str,
+        path: &str,
+        query: &[(String, String)],
+        body: Value,
+    ) -> V3Response {
+        let ctx = V3DispatchContext {
+            owner_generation: "gen-1",
+            desktop_id: "desk-1",
+            host_label: "Host",
+            host_mode: "desktop",
+            app_version: "1.0.0",
+            http_base_url: "http://127.0.0.1:8080",
+            ws_base_url: "ws://127.0.0.1:8080/ws",
+            direct_loopback_peer: true,
+            forwards: None,
+            environments: None,
+            db: Some(&self.db),
+            auth: Some(&self.auth),
+            events: &self.events,
+            native_supervisor: None,
+            supervisor_bridge: Some(bridge),
+            supervisor_sessions: None,
+            provider_dispatcher: None,
+            settings: None,
+            base_dir: None,
+            durable: None,
+            uploads: None,
+            local_images: None,
+            image_store: None,
+            uptime_ms: 0,
+            requests_total: 0,
+            ws_active: 0,
+            helpers: None,
+            service_support: None,
+            native_requests: None,
+            host_capabilities: None,
+            computer_use: None,
+        };
+        let headers = [
+            ("authorization".to_owned(), format!("Bearer {}", self.token)),
+            (
+                REMOTE_PROTOCOL_VERSION_HEADER.to_owned(),
+                crate::REMOTE_PROTOCOL_VERSION.to_string(),
+            ),
+        ];
+        let body = serde_json::to_vec(&body).expect("body");
+        dispatch_v3_api(
+            &V3Request {
+                method,
+                path,
+                query,
+                headers: &headers,
+                body: &body,
+            },
+            &ctx,
+        )
+        .expect("matched route")
+    }
 }
 
 #[test]

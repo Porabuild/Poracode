@@ -1836,7 +1836,17 @@ fn cmd_commit(ctx: &V3DispatchContext<'_>, body: &Value) -> V3Response {
             ),
         );
         thread_obj.insert("agentKind".to_owned(), json!(agent_kind));
-        thread_obj.insert("config".to_owned(), transferable_thread_config(raw_cfg));
+        let mut config = transferable_thread_config(raw_cfg);
+        // The composer drops a crew the new agent cannot lead; app controls and
+        // older clients do not ask first.
+        if ctx
+            .native_supervisor
+            .is_some_and(|supervisor| !supervisor.can_lead_crew(agent_kind, &project_location))
+            && let Some(fields) = config.as_object_mut()
+        {
+            fields.remove("crew");
+        }
+        thread_obj.insert("config".to_owned(), config);
         thread_obj.insert("status".to_owned(), json!("inactive"));
         thread_obj.insert("attention".to_owned(), json!("none"));
         thread_obj.insert("canResumeWithConfig".to_owned(), json!(true));

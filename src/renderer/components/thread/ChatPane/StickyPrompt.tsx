@@ -55,9 +55,19 @@ export function StickyPrompt({
   const { t } = useLingui();
   const [owner] = useState(() => Symbol("sticky-prompt"));
   const settledThreadIdRef = useRef<string | null>(null);
-  const scrollActionRef = useRef<(() => void) | null>(null);
+  const publishedItemIdRef = useRef<string | null>(null);
+  const scrollContextRef = useRef({ entries, onScrollToEntry, onJumpToPrompt });
   const [stableScrollToPrompt] = useState(() => () => {
-    scrollActionRef.current?.();
+    const itemId = publishedItemIdRef.current;
+    if (itemId === null) return;
+    const {
+      entries: latestEntries,
+      onScrollToEntry: scrollToEntry,
+      onJumpToPrompt: jumpToPrompt,
+    } = scrollContextRef.current;
+    const index = latestEntries.findIndex((entry) => entry.id === itemId);
+    if (index >= 0) scrollToEntry(index);
+    else jumpToPrompt(itemId);
   });
 
   const isFindOpen = useChatFindStore((state) => state.activeThreadId === threadId);
@@ -159,15 +169,24 @@ export function StickyPrompt({
 
   const hasVisibleRange = visibleRange !== null;
   useLayoutEffect(() => {
+    scrollContextRef.current = { entries, onScrollToEntry, onJumpToPrompt };
     if (!isActive) {
       settledThreadIdRef.current = null;
-      scrollActionRef.current = null;
+      publishedItemIdRef.current = null;
+      useThreadStickyPromptStore.getState().clearPrompt(threadId, owner);
+      return;
+    }
+    if (entries.length === 0) {
+      publishedItemIdRef.current = null;
       useThreadStickyPromptStore.getState().clearPrompt(threadId, owner);
       return;
     }
     if (!hasVisibleRange) {
-      scrollActionRef.current = null;
-      useThreadStickyPromptStore.getState().clearPrompt(threadId, owner);
+      // Keep any currently published sticky prompt while awaiting the next
+      // animation frame's viewport measurement (e.g. after a tail entry is
+      // dropped or while virtual rows recycle during a scroll). Clearing here
+      // flashes the thread title for one frame and replays the swap animation
+      // on the same prompt once measurement resumes.
       return;
     }
     if (stickyItemId === null || preview === null) {
@@ -175,17 +194,13 @@ export function StickyPrompt({
       if (firstVisibleIndex === 0 || hostPromptIndex !== undefined) {
         settledThreadIdRef.current = threadId;
       }
-      scrollActionRef.current = null;
+      publishedItemIdRef.current = null;
       useThreadStickyPromptStore.getState().clearPrompt(threadId, owner);
       return;
     }
     const animate = settledThreadIdRef.current === threadId;
     settledThreadIdRef.current = threadId;
-    scrollActionRef.current = () => {
-      const index = entries.findIndex((entry) => entry.id === stickyItemId);
-      if (index >= 0) onScrollToEntry(index);
-      else onJumpToPrompt(stickyItemId);
-    };
+    publishedItemIdRef.current = stickyItemId;
     useThreadStickyPromptStore.getState().setPrompt(
       threadId,
       owner,
@@ -222,7 +237,7 @@ export function StickyPrompt({
   useLayoutEffect(() => {
     return () => {
       settledThreadIdRef.current = null;
-      scrollActionRef.current = null;
+      publishedItemIdRef.current = null;
       useThreadStickyPromptStore.getState().clearPrompt(threadId, owner);
     };
   }, [owner, threadId]);

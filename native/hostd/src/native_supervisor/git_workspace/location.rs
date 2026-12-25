@@ -158,13 +158,14 @@ pub(super) fn resolve_contained_existing_path(
     Ok(canonical_target)
 }
 
+/// The path under the canonical root that a mutation may change. No existing
+/// part of it may be a link.
 pub(super) fn assert_safe_mutation_path(
-    root: &Path,
+    canonical_root: &Path,
     normalized_rel: &str,
     include_target: bool,
-) -> Result<(PathBuf, PathBuf), String> {
-    let canonical_root = fs::canonicalize(root)
-        .map_err(|err| format!("Failed to resolve project root {}: {err}", root.display()))?;
+    is_link: impl Fn(&Path, &fs::Metadata) -> bool,
+) -> Result<PathBuf, String> {
     let parts: Vec<&str> = normalized_rel
         .split('/')
         .filter(|p| !p.is_empty())
@@ -174,20 +175,20 @@ pub(super) fn assert_safe_mutation_path(
     } else {
         parts.len().saturating_sub(1)
     };
-    let mut current = canonical_root.clone();
+    let mut current = canonical_root.to_path_buf();
     for (idx, part) in parts.iter().enumerate() {
         current.push(part);
         if idx < check_len {
             match fs::symlink_metadata(&current) {
                 Ok(meta) => {
-                    if meta.file_type().is_symlink() {
+                    if is_link(&current, &meta) {
                         return Err(
                             "Symbolic links are not allowed for project mutations.".to_owned()
                         );
                     }
                     let deepest_existing = fs::canonicalize(&current)
                         .map_err(|err| format!("Failed to resolve path: {err}"))?;
-                    if !deepest_existing.starts_with(&canonical_root) {
+                    if !deepest_existing.starts_with(canonical_root) {
                         return Err("Path escapes the project root.".to_owned());
                     }
                 }
@@ -196,8 +197,7 @@ pub(super) fn assert_safe_mutation_path(
             }
         }
     }
-    let lexical = resolve_lexical_entry_path(&canonical_root, normalized_rel)?;
-    Ok((canonical_root, lexical))
+    resolve_lexical_entry_path(canonical_root, normalized_rel)
 }
 
 pub(super) fn validate_entry_name(name: &str) -> Result<String, String> {

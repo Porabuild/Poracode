@@ -356,3 +356,36 @@ function handle(message) {
     assert_eq!(rows("item.updated")[0]["payload"]["result"], "half");
     assert_eq!(ended[5]["payload"]["result"], "whole");
 }
+
+#[test]
+fn pi_commands_are_published_at_start_and_again_after_a_run() {
+    let pi = pi_host(
+        r#"
+let runs = 0;
+function handle(message) {
+  if (message.type === 'get_commands') {
+    accept(message, { commands: [
+      { name: 'deploy', description: 'Ship it', source: 'extension' },
+      { description: 'nameless' },
+      ...(runs ? [{ name: 'skill:late', description: '' }] : []),
+    ] });
+    return true;
+  }
+  if (message.type !== 'prompt') return false;
+  runs += 1;
+  accept(message);
+  event('agent_start');
+  settle();
+  return true;
+}
+"#,
+    );
+    let deploy = json!({"id":"deploy","label":"deploy \u{2014} Ship it","description":"Ship it"});
+    assert_eq!(pi.events.latest_commands(), Some(json!([deploy.clone()])));
+    pi.start("one", "hello");
+    assert_eq!(pi.events.turn_ended("one"), "completed");
+    assert_eq!(
+        pi.events.latest_commands(),
+        Some(json!([deploy, {"id":"skill:late","label":"skill:late"}]))
+    );
+}

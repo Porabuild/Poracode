@@ -77,9 +77,8 @@ impl AppControlsMcpServer {
                 })
             })
         };
-        let run_script = |location: &Value, script: &str| match &native {
-            Some(native) => native.terminal().run_script(location, script),
-            None => Err("Supervisor is not available.".to_owned()),
+        let run_script = |location: &Value, script: &str| {
+            crate::thread_commands::run_worktree_script(native.as_deref(), location, script)
         };
         run(&ThreadCommands {
             db: &self.db,

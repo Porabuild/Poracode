@@ -233,7 +233,13 @@ export function runAgentInstallCommand(input: {
     locationKind: project.location.kind,
   });
   const completionToken = createCompletionToken();
-  const script = appendCompletionSignal(command, project, completionToken);
+  const script = appendCompletionSignal(
+    // Most installers are `curl … | sh`. Without pipefail a failed download
+    // ends as a successful empty script, and the overlay closes over the error.
+    project.location.kind === "windows" ? command : `set -o pipefail; ${command}`,
+    project,
+    completionToken,
+  );
   const remoteServerId = project.location.remoteServerId ?? project.remoteServerId;
   const projectLocation = remoteServerId
     ? { ...project.location, remoteServerId }

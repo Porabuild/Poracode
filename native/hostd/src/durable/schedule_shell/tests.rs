@@ -44,6 +44,8 @@ fn output_is_what_the_command_printed_last() {
     let output = command_output(&long, "m", false);
     assert_eq!(output.len(), MAX_OUTPUT_UNITS);
     assert!(output.ends_with("end"));
+    let at_break = format!("m\n{}\n{}", "x".repeat(9), "y".repeat(MAX_OUTPUT_UNITS - 1));
+    assert!(command_output(&at_break, "m", false).starts_with('y'));
 }
 
 #[test]

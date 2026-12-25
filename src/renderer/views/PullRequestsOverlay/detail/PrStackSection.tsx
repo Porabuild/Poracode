@@ -163,7 +163,7 @@ export function PrStackSection({
                     isInMergeQueue={layer.isInMergeQueue}
                     size={13}
                   />
-                  <span className="shrink-0 font-mono text-[11px] text-muted">#{layer.number}</span>
+                  <span className="shrink-0 tabular-nums text-muted">#{layer.number}</span>
                   <span className="min-w-0 flex-1 truncate font-medium">
                     {layer.title || layer.headBranch}
                   </span>

@@ -13,7 +13,6 @@ import {
 import { Link, ToggleButton, Tooltip } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { PrWatch } from "@/shared/contracts";
-import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 import {
   usePrBaseBranch,
@@ -24,13 +23,10 @@ import {
 } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
-import {
-  normalizeMergeQueueRemovalReason,
-  PR_TONE_BG_CLASS,
-  PR_TONE_TEXT_CLASS,
-} from "@/renderer/utils/prStatus";
+import { getMergeQueueRemovalMessage } from "@/renderer/utils/prStatus";
 import { GitReviewSection } from "./GitReviewSection";
 import { PrChecksIndicator } from "./PrChecksIndicator";
+import { PrStatusIndicator } from "./PrStatusIndicator";
 import { STACK_MERGE_BLOCKER_MESSAGES } from "@/renderer/views/PullRequestsOverlay/detail/prStackMessages";
 import { PanelMenu } from "./PanelMenu";
 import { PrStackLayers } from "./PrStackLayers";
@@ -82,10 +78,7 @@ export function PrSection(
   const actions = usePrPanelActions(props);
   const {
     isInMergeQueue,
-    mergeQueue,
     mergeQueueRemoval,
-    tone,
-    statusLabel,
     isPendingChecksBlock,
     isAwaitingReview,
     isSoftBlock,
@@ -100,6 +93,7 @@ export function PrSection(
   const stackPosition = stack ? stack.layers.findIndex((layer) => layer.number === number) + 1 : 0;
   const stackBlocker = state === "open" ? mergeScope?.blocker : null;
   const stackBlockerMessage = stackBlocker ? STACK_MERGE_BLOCKER_MESSAGES[stackBlocker] : undefined;
+  const stackBlockerText = stackBlockerMessage ? t(stackBlockerMessage) : undefined;
   const requestedDetailsKey = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -118,11 +112,6 @@ export function PrSection(
     void onRefreshPr();
   }, [cacheKey, details, isRefreshingPr, onRefreshPr, state]);
 
-  const indicatorColor = PR_TONE_BG_CLASS[tone];
-  const queuePositionSuffix =
-    isInMergeQueue && mergeQueue?.position && mergeQueue.position > 0
-      ? ` #${mergeQueue.position}`
-      : "";
   const fallbackTitle =
     title ||
     (state === "merged"
@@ -130,7 +119,7 @@ export function PrSection(
       : state === "closed"
         ? t`Closed`
         : state === "draft"
-          ? ""
+          ? t`Draft`
           : t`Open`);
 
   const canReview = number !== undefined && state !== "merged" && state !== "closed";
@@ -173,18 +162,8 @@ export function PrSection(
 
   return (
     <GitReviewSection>
-      <div className="flex items-center gap-2">
-        {isInMergeQueue && state === "open" ? (
-          <PrStateIcon state="open" isInMergeQueue size={13} />
-        ) : (
-          <span className={`size-2 shrink-0 rounded-full ${indicatorColor}`} aria-hidden />
-        )}
-        {statusLabel ? (
-          <span className={`shrink-0 text-[10px] font-medium ${PR_TONE_TEXT_CLASS[tone]}`}>
-            {statusLabel}
-            {queuePositionSuffix}
-          </span>
-        ) : null}
+      <div className="flex items-center gap-1.5">
+        <PrStatusIndicator readiness={actions.readiness} stackBlockerMessage={stackBlockerText} />
         <Link
           className="flex min-w-0 flex-1 items-center gap-1.5 text-xs leading-tight text-muted no-underline hover:text-foreground hover:underline focus-visible:text-primary focus-visible:underline"
           isDisabled={!url}
@@ -299,26 +278,14 @@ export function PrSection(
           onSelect={(prNumber) => openPullRequestReview({ projectId, worktreePath, prNumber })}
         />
       )}
-      {stackBlockerMessage && (
-        <span className="block text-xs text-warning">{t(stackBlockerMessage)}</span>
-      )}
+      {stackBlockerText && <span className="block text-xs text-warning">{stackBlockerText}</span>}
       {state === "open" && (
         <>
           {mergeQueueRemoval && !isInMergeQueue && (
             <div className="flex flex-col gap-0.5 rounded-3xl border border-warning/25 bg-warning/[0.08] px-2.5 py-2 text-xs text-warning">
               <div className="flex items-center gap-1.5 font-medium">
                 <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
-                <span>
-                  {normalizeMergeQueueRemovalReason(mergeQueueRemoval.reason) ===
-                  "checks-failed" ? (
-                    <Trans>Removed from merge queue: checks failed</Trans>
-                  ) : normalizeMergeQueueRemovalReason(mergeQueueRemoval.reason) ===
-                    "merge-conflict" ? (
-                    <Trans>Removed from merge queue: merge conflict</Trans>
-                  ) : (
-                    <Trans>Removed from merge queue</Trans>
-                  )}
-                </span>
+                <span>{t(getMergeQueueRemovalMessage(mergeQueueRemoval.reason, "label"))}</span>
               </div>
             </div>
           )}

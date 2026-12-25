@@ -75,6 +75,21 @@ impl RunLimit<'_> {
     }
 }
 
+/// What clients read when Git itself is missing.
+pub(crate) const GIT_MISSING: &str = "Git is not installed or not on PATH.";
+
+/// Unix reports a missing working folder like a missing program, so Git is only
+/// named as missing when the folder is there.
+fn spawn_failure(program: &str, cwd: &Path, err: &std::io::Error) -> String {
+    let is_git = Path::new(program)
+        .file_stem()
+        .is_some_and(|name| name == "git");
+    if is_git && err.kind() == std::io::ErrorKind::NotFound && cwd.is_dir() {
+        return GIT_MISSING.to_owned();
+    }
+    format!("Failed to run {program}: {err}")
+}
+
 pub(super) fn run_command_bounded<'a>(
     mut cmd: Command,
     args: &[String],
@@ -113,7 +128,7 @@ pub(super) fn run_command_bounded<'a>(
         code: None,
         stdout: String::new(),
         stderr: String::new(),
-        message: format!("Failed to run {program}: {err}"),
+        message: spawn_failure(program, cwd, &err),
     })?;
 
     if let Some(input) = stdin_input
@@ -189,6 +204,18 @@ pub(super) fn run_command_bounded<'a>(
     Ok((status, stdout, stderr))
 }
 
+/// The message catalog's summary of a failed Git command.
+pub(super) const GIT_COMMAND_FAILED: &str = "Git {command} failed: {detail}";
+
+impl GitCommandError {
+    fn summarized(mut self, command: &str) -> Self {
+        self.message = GIT_COMMAND_FAILED
+            .replace("{command}", command)
+            .replace("{detail}", &self.message);
+        self
+    }
+}
+
 pub(super) fn exec_git_detailed(
     location: &ProjectLocation,
     args: &[&str],
@@ -243,7 +270,7 @@ pub(super) fn exec_git_detailed(
                     })
                     .flatten();
                 if let Some(done) = connected {
-                    done?
+                    done.map_err(|error| error.summarized(&subcommand))?
                 } else {
                     // Windows does not pass variables on to Linux processes.
                     let command = std::iter::once("env".to_owned())
@@ -263,7 +290,8 @@ pub(super) fn exec_git_detailed(
                         opts.stdin_input,
                         limit,
                         opts.max_buffer,
-                    )?
+                    )
+                    .map_err(|error| error.summarized(&subcommand))?
                 }
             }
             #[cfg(not(windows))]
@@ -298,7 +326,8 @@ pub(super) fn exec_git_detailed(
                 opts.stdin_input,
                 limit,
                 opts.max_buffer,
-            )?
+            )
+            .map_err(|error| error.summarized(&subcommand))?
         }
     };
 
@@ -322,12 +351,13 @@ pub(super) fn exec_git_detailed(
         format!("git {subcommand} terminated by signal")
     };
     Err(GitCommandError {
-        command: subcommand,
+        command: subcommand.clone(),
         code: status.code(),
         stdout,
         stderr,
         message: detail,
-    })
+    }
+    .summarized(&subcommand))
 }
 
 const UNTRUSTED_GIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -813,6 +843,30 @@ impl HelperManager {
         }
         if let Some(join) = join {
             let _ = join.join();
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_git_is_named_and_a_missing_folder_is_not_blamed_on_it() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let project = tempfile::tempdir().expect("temp dir");
+        for program in ["git", "git.exe"] {
+            assert_eq!(
+                spawn_failure(program, project.path(), &missing),
+                GIT_MISSING
+            );
+        }
+        for (program, cwd) in [
+            ("git", project.path().join("gone")),
+            ("wsl.exe", project.path().to_owned()),
+        ] {
+            assert!(spawn_failure(program, &cwd, &missing).starts_with("Failed to run "));
         }
     }
 }

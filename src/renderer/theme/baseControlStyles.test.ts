@@ -489,6 +489,47 @@ describe("base control styles", () => {
     expect(styles).toContain(':has([aria-expanded="true"], [data-open="true"])');
   });
 
+  it("keeps the reclaimed content drag strip at full titlebar height behind interactive controls and portaled overlays", () => {
+    const dragRule = ruleFor(".poracode-content-drag-region");
+    expect(dragRule).toContain("height: env(titlebar-area-height, 32px);");
+    expect(dragRule).not.toContain("12px");
+    expect(dragRule).toContain("z-index: 0;");
+    expect(ruleFor("[data-right-window-chrome] .poracode-content-drag-region")).toContain(
+      "height: env(titlebar-area-height, 36px);",
+    );
+
+    const contentNoDragMatch = styles.match(
+      /html\[data-client-host="electron"\]\s*\[data-content-drag-region\]\s*:is\(([^)]*)\)\s*\{([^}]*)\}/s,
+    );
+    expect(contentNoDragMatch).not.toBeNull();
+    const contentSelector = contentNoDragMatch?.[1] ?? "";
+    const contentBody = contentNoDragMatch?.[2] ?? "";
+    for (const token of [
+      "button",
+      "a[href]",
+      "input",
+      '[role="button"]',
+      '[role="separator"][tabindex]',
+      '[aria-roledescription="draggable"]',
+    ]) {
+      expect(contentSelector).toContain(token);
+    }
+    expect(contentBody).toContain("-webkit-app-region: no-drag;");
+    expect(contentBody).toContain("app-region: no-drag;");
+
+    const portaledNoDragMatch = styles.match(
+      /html\[data-client-host="electron"\]\s*:is\(([^)]*\.poracode-popover-surface[^)]*)\)\s*\{([^}]*)\}/s,
+    );
+    expect(portaledNoDragMatch).not.toBeNull();
+    const portaledSelector = portaledNoDragMatch?.[1] ?? "";
+    const portaledBody = portaledNoDragMatch?.[2] ?? "";
+    for (const token of [".popover", ".dropdown__popover", '[role="dialog"]', '[role="menu"]']) {
+      expect(portaledSelector).toContain(token);
+    }
+    expect(portaledBody).toContain("-webkit-app-region: no-drag;");
+    expect(portaledBody).toContain("app-region: no-drag;");
+  });
+
   it("keeps viewport-dependent window-controls variables off the shell", () => {
     // Inherited from the shell, these restyle the whole app on every resize step.
     const declaring = [

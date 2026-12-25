@@ -129,7 +129,7 @@ struct RichChatChangesCard: View {
             .truncationMode(.tail)
           HStack(spacing: 6) {
             Text("#\(link.number)")
-              .font(.caption2.monospaced())
+              .font(.caption2.monospacedDigit())
               .foregroundStyle(.secondary)
             if isQueued {
               Text(queuePosition.map(GitSummaryStrings.queuedPosition) ?? GitSummaryStrings.queued)

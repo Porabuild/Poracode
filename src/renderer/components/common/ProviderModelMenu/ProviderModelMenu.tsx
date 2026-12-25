@@ -683,8 +683,9 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
         )
       }
       placement="top start"
+      maxHeight={448}
       contentClassName="w-96 p-0"
-      dialogClassName="flex max-h-[28rem] flex-col overflow-hidden !p-0"
+      dialogClassName="flex max-h-[inherit] flex-col overflow-hidden !p-0"
       sheetClassName="m-sheet--model-picker"
     >
       {renderContent}

@@ -25,6 +25,7 @@ import {
   showQuickComposerWindow,
 } from "./window/createQuickComposerWindow";
 import type { QuickComposerLifecycleHost } from "./window/quickComposerLifecycle";
+import { onceWindowReady } from "./window/onceWindowReady";
 import { showAndFocusWindow } from "./window/showAndFocusWindow";
 import {
   WINDOW_CHROME_HEIGHT,
@@ -373,7 +374,7 @@ export function createQuickComposerLifecycleHost(
     showOverlay: (window) => showQuickComposerWindow(window),
     revealMainWindow: (window) => {
       if (window.webContents.isLoading()) {
-        window.once("ready-to-show", () => showAndFocusWindow(window));
+        onceWindowReady(window, () => showAndFocusWindow(window));
       } else {
         showAndFocusWindow(window);
       }

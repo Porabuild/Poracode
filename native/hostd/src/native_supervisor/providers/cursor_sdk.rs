@@ -11,7 +11,11 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
+
+mod presence;
+use presence::Machine;
 
 pub(super) const PROVIDER: &str = "grok";
 pub(super) const DRIVER: &str = "cursor";
@@ -32,7 +36,66 @@ pub(super) const ACCOUNT: SidecarAccount = SidecarAccount {
     key_settings: &[PROVIDER, "grok-sdk", DRIVER],
 };
 
+/// What discovery last found of each runtime, by profile kind and distribution.
+static FOUND: Mutex<BTreeMap<(String, Option<String>), Found>> = Mutex::new(BTreeMap::new());
+
+struct Found {
+    cli: bool,
+    sdk_ready: bool,
+}
+
+fn found() -> std::sync::MutexGuard<'static, BTreeMap<(String, Option<String>), Found>> {
+    FOUND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn remember(status: &Value) {
+    let sdk = &status["runtimeVariants"]["sdk"];
+    let Some(kind) = status["kind"].as_str().filter(|_| !sdk.is_null()) else {
+        return;
+    };
+    found().insert(
+        (
+            kind.to_owned(),
+            status["envDistro"].as_str().map(str::to_owned),
+        ),
+        Found {
+            cli: status["runtimeVariants"]["acp"]["installed"] == true,
+            sdk_ready: sdk["installed"] == true && sdk["authState"] == "authenticated",
+        },
+    );
+}
+
+/// Whether a new session that names no runtime has only the SDK to run on. A
+/// launch does not say where it runs, so a CLI found anywhere keeps ACP.
+pub(super) fn is_only_install(instance: Option<&str>) -> bool {
+    let kind = instance.map_or_else(|| PROVIDER.to_owned(), |id| format!("{PROVIDER}:{id}"));
+    let found = found();
+    let mut ready = false;
+    for (_, runtimes) in found.iter().filter(|((known, _), _)| *known == kind) {
+        if runtimes.cli {
+            return false;
+        }
+        ready |= runtimes.sdk_ready;
+    }
+    ready
+}
+
 pub(super) fn probe(
+    status: &mut Value,
+    sidecar: &SidecarHostConfig,
+    root: &Path,
+    settings: &Value,
+    profile: Option<&BTreeMap<String, String>>,
+) {
+    let machine = Machine::probed(probe_scope::current(), root);
+    probe_on(&machine, status, sidecar, root, settings, profile);
+    remember(status);
+}
+
+fn probe_on(
+    machine: &Machine,
     status: &mut Value,
     sidecar: &SidecarHostConfig,
     root: &Path,
@@ -58,6 +121,26 @@ pub(super) fn probe(
             .unwrap_or_else(|| Ok(String::new())),
     };
     let install_only = key.is_err();
+    let signs_in = match profile {
+        Some(env) => ACCOUNT.profile_key(env).is_some(),
+        None => {
+            ACCOUNT.saved_key(settings).is_some()
+                || std::iter::once(&ACCOUNT.key_env)
+                    .chain(ACCOUNT.aliases)
+                    .any(|name| machine.var(name).is_some())
+        }
+    };
+    // A record names a path of this host.
+    let recorded = probe_scope::current()
+        .is_none()
+        .then(|| presence::recorded_install(root))
+        .flatten();
+    // Without a key, a record or a package there is nothing to start a worker for.
+    if !signs_in && recorded.is_none() && !machine.has_package() {
+        let missing = json!({"ok":false,"error":{"code":"package_missing"}});
+        apply_probe(status, &missing, install_only);
+        return;
+    }
     // Set while a distribution is probed: the SDK is the one installed there.
     let distro = probe_scope::current();
     let mut params = json!({"sdk":{},"nativeDiscovery":true,"projectCwd":root});
@@ -75,14 +158,25 @@ pub(super) fn probe(
     let (cmd, boot) = match &distro {
         None => (
             host_worker(&sidecar.clone().with_script_path(worker), root, &params),
-            Duration::from_secs(5),
+            Duration::from_secs(15),
         ),
         // Starting a stopped distribution takes far longer than Node does.
         Some(distro) => (distro_worker(distro, &worker), Duration::from_secs(30)),
     };
-    if let Some(response) = cmd.and_then(|cmd| request_models(cmd, boot, &params)) {
-        apply_probe(status, &response, install_only);
-    }
+    let Some(cmd) = cmd else {
+        return;
+    };
+    let answer = request_models(cmd, boot, &params);
+    let booted = answer.is_some();
+    let response = match answer.flatten() {
+        Some(response) => response,
+        // Silence does not say the package is gone.
+        None if booted || recorded.is_some() => {
+            json!({"ok":false,"error":{"code":"probe_unanswered","sdk":recorded}})
+        }
+        None => return,
+    };
+    apply_probe(status, &response, install_only);
 }
 
 fn host_worker(sidecar: &SidecarHostConfig, root: &Path, params: &Value) -> Option<Command> {
@@ -116,7 +210,9 @@ fn distro_worker(distro: &ProbeDistro, worker: &Path) -> Option<Command> {
     ))
 }
 
-fn request_models(mut cmd: Command, boot: Duration, params: &Value) -> Option<Value> {
+/// `None` when the worker never started talking, `Some(None)` when it did and
+/// then gave no answer. Dropping it ends its whole process tree.
+fn request_models(mut cmd: Command, boot: Duration, params: &Value) -> Option<Option<Value>> {
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -130,10 +226,12 @@ fn request_models(mut cmd: Command, boot: Duration, params: &Value) -> Option<Va
     if ready["type"] != "ready" || ready["protocolVersion"] != 9 {
         return None;
     }
-    worker.send(
-        &json!({"type":"request","id":"probe","method":"models.list","params":params}).to_string(),
-    )?;
-    worker.rx.recv_timeout(Duration::from_secs(20)).ok()
+    let request = json!({"type":"request","id":"probe","method":"models.list","params":params});
+    Some(
+        worker
+            .send(&request.to_string())
+            .and_then(|()| worker.rx.recv_timeout(Duration::from_secs(20)).ok()),
+    )
 }
 
 fn apply_probe(status: &mut Value, response: &Value, install_only: bool) {
@@ -174,7 +272,7 @@ fn apply_probe(status: &mut Value, response: &Value, install_only: bool) {
         );
     let auth = if !installed {
         "unknown"
-    } else if install_only || missing_key {
+    } else if (install_only && ok) || missing_key {
         "missing"
     } else if ok {
         "authenticated"
@@ -225,6 +323,12 @@ fn apply_probe(status: &mut Value, response: &Value, install_only: bool) {
 }
 
 pub(super) fn restore_variant(status: &mut Value, previous: &[Value]) {
+    // A probe that reached a verdict outranks the cache. One that found the
+    // package but could not ask about the account keeps what was last learned.
+    let fresh = &status["runtimeVariants"]["sdk"];
+    if !fresh.is_null() && !(fresh["installed"] == true && fresh["authState"] == "unknown") {
+        return;
+    }
     if let Some(sdk) = previous
         .iter()
         .find(|row| {
@@ -237,6 +341,7 @@ pub(super) fn restore_variant(status: &mut Value, previous: &[Value]) {
         && sdk["capabilities"].is_object()
     {
         apply_variant(status, sdk.clone());
+        remember(status);
     }
 }
 
@@ -264,11 +369,13 @@ fn apply_variant(status: &mut Value, sdk: Value) {
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
+    use super::super::structured_session_plan;
     use super::*;
+    use poracode_supervisor::dispatcher::{ProviderRuntimeDispatcher, RuntimeLane};
 
     #[test]
     fn passive_discovery_retains_only_the_matching_sdk_profile() {
-        let mut status = json!({"kind":"grok:work","installed":true,"runtimeVariants":{"acp":{"installed":true}}});
+        let mut status = json!({"kind":"grok:passive","installed":true,"runtimeVariants":{"acp":{"installed":true}}});
         let mut cached = status.clone();
         apply_probe(
             &mut cached,
@@ -277,14 +384,14 @@ mod tests {
         );
         restore_variant(&mut status, &[cached]);
         assert_eq!(status["runtimeVariants"]["sdk"]["version"], "1.7.0");
-        let mut other = json!({"kind":"grok"});
+        let mut other = json!({"kind":"grok:passive-other"});
         restore_variant(&mut other, &[status]);
         assert!(other["runtimeVariants"].is_null());
     }
 
     #[test]
     fn a_distribution_keeps_only_its_own_sdk_runtime() {
-        let row = |distro: &str| json!({"kind":"grok","envKind":"wsl","envDistro":distro});
+        let row = |distro: &str| json!({"kind":"grok:distros","envKind":"wsl","envDistro":distro});
         let mut cached = row("Ubuntu");
         apply_probe(
             &mut cached,
@@ -361,5 +468,146 @@ mod tests {
         assert_eq!(status["capabilities"]["modelEfforts"]["test"][0], "high");
         assert_eq!(status["presentationAuthUsesProviderLogin"]["gui"], false);
         assert_eq!(status["sessionRuntimeRouting"]["prefixes"]["sdk:"], "sdk");
+    }
+
+    /// Answers as the real worker does, leaving what it was asked beside it.
+    const ANSWERS: &str = r#"
+import fs from "node:fs";
+const say = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+say({ type: "ready", protocolVersion: 9 });
+process.stdin.once("data", (data) => {
+  const { params } = JSON.parse(data.toString().split("\n")[0]);
+  fs.writeFileSync(new URL("./request.json", import.meta.url), JSON.stringify(params));
+  say({ type: "response", id: "probe", ok: true, result: {
+    sdkVersion: "1.7.0", capabilities: { models: [{ id: "m", label: "M" }] } } });
+});
+"#;
+    const DIES: &str = r#"
+process.stdout.write('{"type":"ready","protocolVersion":9}\n');
+process.stdin.once("data", () => process.exit(1));
+"#;
+
+    struct Probed {
+        status: Value,
+        /// What the worker was asked, when one was started.
+        asked: Option<Value>,
+    }
+
+    fn probed(
+        kind: &str,
+        script: &str,
+        installed: bool,
+        cli: bool,
+        profile: &[(&str, &str)],
+    ) -> Probed {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("cursorSdkWorker.mjs"), script).expect("worker");
+        if installed {
+            std::fs::create_dir_all(root.path().join("set/@cursor/sdk")).expect("package");
+        }
+        let set = root.path().join("set");
+        let machine = Machine::fake(cfg!(windows), root.path(), &[("NODE_PATH", &set)]);
+        let profile = profile
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let sidecar =
+            SidecarHostConfig::default().with_script_path(root.path().join("cursorSdkWorker.mjs"));
+        let mut status = json!({"kind":kind,"installed":cli,"authState":"unknown",
+            "runtimeVariants":{"acp":{"installed":cli}}});
+        probe_on(
+            &machine,
+            &mut status,
+            &sidecar,
+            root.path(),
+            &json!({}),
+            Some(&profile),
+        );
+        remember(&status);
+        let asked = std::fs::read(root.path().join("request.json"))
+            .ok()
+            .and_then(|text| serde_json::from_slice(&text).ok());
+        Probed { status, asked }
+    }
+
+    fn lane(instance: &str, variant: Option<&str>, session: Option<&str>) -> RuntimeLane {
+        let plan = ProviderRuntimeDispatcher::from_manifests(Vec::new())
+            .expect("dispatcher")
+            .resolve(&format!("grok:{instance}"))
+            .expect("plan");
+        structured_session_plan(plan, variant, session).lane
+    }
+
+    #[test]
+    fn no_worker_is_started_on_a_machine_without_the_sdk_or_a_key() {
+        let probe = probed("grok:absent", ANSWERS, false, true, &[]);
+        assert_eq!(probe.asked, None);
+        let sdk = &probe.status["runtimeVariants"]["sdk"];
+        assert_eq!(sdk["installed"], false);
+        assert_eq!(sdk["authState"], "unknown");
+        assert_eq!(probe.status["installed"], true);
+    }
+
+    #[test]
+    fn an_installed_sdk_without_a_key_is_probed_for_its_package_only() {
+        let probe = probed("grok:keyless", ANSWERS, true, false, &[]);
+        let asked = probe.asked.expect("worker");
+        assert_eq!(asked["installOnly"], true);
+        assert!(asked["apiKey"].is_null());
+        let sdk = &probe.status["runtimeVariants"]["sdk"];
+        assert_eq!(sdk["installed"], true);
+        assert_eq!(sdk["authState"], "missing");
+        // Not signed in, so it is not what an unnamed session runs on.
+        assert_eq!(lane("keyless", None, None), RuntimeLane::GrokAcp);
+    }
+
+    #[test]
+    fn a_signed_in_sdk_alone_is_what_an_unnamed_session_runs_on() {
+        let key = [("CURSOR_API_KEY", "synthetic-key")];
+        let probe = probed("grok:solo", ANSWERS, false, false, &key);
+        assert_eq!(probe.asked.expect("worker")["apiKey"], "synthetic-key");
+        assert_eq!(
+            probe.status["runtimeVariants"]["sdk"]["authState"],
+            "authenticated"
+        );
+        assert!(!probe.status.to_string().contains("synthetic-key"));
+        assert_eq!(lane("solo", None, None), RuntimeLane::NodeSidecar);
+        // A named runtime or a saved ACP session is left where it is.
+        assert_eq!(lane("solo", Some("acp"), None), RuntimeLane::GrokAcp);
+        assert_eq!(lane("solo", None, Some("old")), RuntimeLane::GrokAcp);
+        assert_eq!(lane("solo-other", None, None), RuntimeLane::GrokAcp);
+
+        probed("grok:both", ANSWERS, true, true, &key);
+        assert_eq!(lane("both", None, None), RuntimeLane::GrokAcp);
+        assert_eq!(lane("both", Some("sdk"), None), RuntimeLane::NodeSidecar);
+    }
+
+    #[test]
+    fn a_worker_that_gives_no_answer_does_not_report_the_sdk_as_gone() {
+        let probe = probed("grok:silent", DIES, true, false, &[]);
+        let sdk = &probe.status["runtimeVariants"]["sdk"];
+        assert_eq!(sdk["installed"], true);
+        assert_eq!(sdk["authState"], "unknown");
+    }
+
+    #[test]
+    fn the_cache_does_not_overrule_a_probe_that_reached_a_verdict() {
+        let cached = probed(
+            "grok:stale",
+            ANSWERS,
+            false,
+            false,
+            &[("CURSOR_API_KEY", "k")],
+        )
+        .status;
+        let mut removed = probed("grok:stale", ANSWERS, false, false, &[]).status;
+        restore_variant(&mut removed, std::slice::from_ref(&cached));
+        assert_eq!(removed["runtimeVariants"]["sdk"]["installed"], false);
+        let mut unanswered = probed("grok:stale", DIES, true, false, &[]).status;
+        restore_variant(&mut unanswered, &[cached]);
+        assert_eq!(
+            unanswered["runtimeVariants"]["sdk"]["authState"],
+            "authenticated"
+        );
     }
 }

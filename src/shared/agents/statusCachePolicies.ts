@@ -4,7 +4,7 @@ export const acpGenericStatusCachePolicy = { kind: "acp-generic", minimumVersion
 
 export const antigravityStatusCachePolicy = {
   kind: "antigravity",
-  minimumVersion: 99,
+  minimumVersion: 100,
   retiredKinds: [LEGACY_ANTIGRAVITY_ACP_KIND],
 } as const;
 

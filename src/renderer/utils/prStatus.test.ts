@@ -4,6 +4,9 @@ import { describe, expect, it } from "vitest";
 import type { PrCheck } from "@/shared/contracts";
 import {
   describePrStatus,
+  formatMergeQueueEta,
+  getMergeQueueRemovalMessage,
+  getMergeQueueStateMessage,
   getPrStatusTone,
   isPrBlockedOnlyByPendingChecks,
   isPrVisible,
@@ -201,5 +204,39 @@ describe("isPrVisible", () => {
     expect(isPrVisible("merged", true)).toBe(true);
     expect(isPrVisible("closed", true)).toBe(false);
     expect(isPrVisible(undefined, true)).toBe(false);
+  });
+});
+
+describe("merge queue formatting helpers", () => {
+  it("formats merge queue ETA in seconds, minutes, and hours with consistent boundary rounding", () => {
+    expect(formatMergeQueueEta(0.4, "en")).toBe("1s");
+    expect(formatMergeQueueEta(42, "en")).toBe("42s");
+    expect(formatMergeQueueEta(59.5, "en")).toBe("1m");
+    expect(formatMergeQueueEta(180, "en")).toBe("3m");
+    expect(formatMergeQueueEta(3600, "en")).toBe("1h");
+    expect(formatMergeQueueEta(5400, "en")).toBe("1h 30m");
+  });
+
+  it("maps merge queue state and removal reasons to message descriptors", () => {
+    expect(getMergeQueueStateMessage("awaiting-checks").message).toBe(
+      "Waiting for merge queue checks.",
+    );
+    expect(getMergeQueueStateMessage("awaiting_checks").message).toBe(
+      "Waiting for merge queue checks.",
+    );
+    expect(getMergeQueueStateMessage("mergeable").message).toBe("Ready to merge from queue.");
+    expect(getMergeQueueStateMessage("locked").message).toBe("Queue entry locked while merging.");
+    expect(getMergeQueueStateMessage("unmergeable").message).toBe("Queue entry cannot be merged.");
+    expect(getMergeQueueStateMessage("queued").message).toBe("Queued for merge.");
+
+    expect(getMergeQueueRemovalMessage("checks_failed", "label").message).toBe(
+      "Removed from merge queue: checks failed",
+    );
+    expect(getMergeQueueRemovalMessage("merge-conflict", "sentence").message).toBe(
+      "Removed from merge queue: merge conflict.",
+    );
+    expect(getMergeQueueRemovalMessage("manual", "sentence").message).toBe(
+      "Removed from merge queue.",
+    );
   });
 });

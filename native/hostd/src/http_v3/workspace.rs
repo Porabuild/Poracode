@@ -44,9 +44,10 @@ struct FileMediaTicket {
     name: String,
     session_id: String,
     expires_ms: u64,
-    /// The project the file was opened from, and whether the session may use
-    /// the host's home folder as one. An external file has none.
-    project: Option<(Value, bool)>,
+    /// The project the file was opened from, whether the session may use the
+    /// host's home folder as one, and the folder's real host path. An external
+    /// file has none.
+    project: Option<(Value, bool, PathBuf)>,
     /// The file the grant was minted for.
     version: FileVersion,
     /// Revoked on release and with the session, cutting streams in flight.
@@ -73,16 +74,28 @@ impl FileMediaTicket {
     /// A grant ends with the registration of the project it was opened from, or
     /// once the file is no longer inside it.
     fn authorize_project(&self, ctx: &V3DispatchContext<'_>) -> Result<(), V3Response> {
-        let Some((location, include_home)) = &self.project else {
+        let Some((location, include_home, root)) = &self.project else {
             return Ok(());
         };
         let stored = authorize_registered_location(ctx, location, *include_home)?;
         if stored["kind"] != "wsl" {
             return Ok(());
         }
-        let root = std::fs::canonicalize(extract_project_location_path(&stored)?)
-            .map_err(|_| outside_distro_project())?;
-        require_distro_containment(ctx, &stored, &root, &self.canonical_path)?;
+        let current = std::fs::canonicalize(extract_project_location_path(&stored)?);
+        if current.is_ok_and(|current| current == *root) {
+            require_distro_containment(ctx, &stored, root, &self.canonical_path)?;
+        } else {
+            // A linked project folder: the distribution finds it again.
+            let relative = self
+                .canonical_path
+                .strip_prefix(root)
+                .ok()
+                .and_then(Path::to_str)
+                .ok_or_else(outside_distro_project)?;
+            if resolve_in_distro(ctx, &stored, relative)?.1 != self.canonical_path {
+                return Err(outside_distro_project());
+            }
+        }
         // The distribution can take a while to answer.
         authorize_registered_location(ctx, location, *include_home).map(|_| ())
     }
@@ -94,6 +107,55 @@ fn outside_distro_project() -> V3Response {
         "path_outside_root",
         "The file could not be verified inside the project.",
     )
+}
+
+/// The real host paths of a WSL project's folder and of `relative` in it, for a
+/// path Windows cannot follow. The distribution proves containment, and the
+/// host opens only what it reports.
+fn resolve_in_distro(
+    ctx: &V3DispatchContext<'_>,
+    location: &Value,
+    relative: &str,
+) -> Result<(PathBuf, PathBuf), V3Response> {
+    let answer = ctx.call_supervisor(
+        "resolveDistroProjectPath",
+        json!({ "projectLocation": location, "path": relative }),
+    )?;
+    match answer["refused"].as_str() {
+        Some("missing") => {
+            return Err(V3Response::error(404, "file_not_found", "File not found."));
+        }
+        Some(_) => return Err(outside_distro_project()),
+        None => {}
+    }
+    let open = |field: &str| {
+        answer[field]
+            .as_str()
+            .and_then(|path| std::fs::canonicalize(path).ok())
+            .ok_or_else(outside_distro_project)
+    };
+    let (root, target) = (open("root")?, open("path")?);
+    if !target.starts_with(&root) {
+        return Err(outside_distro_project());
+    }
+    Ok((root, target))
+}
+
+/// [`resolve_in_distro`] for an absolute Linux path outside any project: a link
+/// may lead anywhere below the folder that holds it.
+fn resolve_external_in_distro(
+    ctx: &V3DispatchContext<'_>,
+    location: &Value,
+    path: &str,
+) -> Result<PathBuf, V3Response> {
+    use crate::native_supervisor::wsl::location_unc_path;
+    let not_found = || V3Response::error(404, "file_not_found", "File not found.");
+    let (parent, name) = path.rsplit_once('/').ok_or_else(not_found)?;
+    let distro = location["distro"].as_str().unwrap_or_default();
+    let parent = if parent.is_empty() { "/" } else { parent };
+    let folder = json!({ "kind": "wsl", "distro": distro, "linuxPath": parent,
+        "uncPath": location_unc_path(distro, parent) });
+    resolve_in_distro(ctx, &folder, name).map(|(_, target)| target)
 }
 
 /// Which of `paths` a WSL project's distribution finds inside its checkout.
@@ -642,11 +704,22 @@ fn authorize_registered_location(
         })
 }
 
+/// A file a media ticket may be minted for.
+struct MediaTarget {
+    path: PathBuf,
+    /// The project folder it was found in; none for an external file.
+    root: Option<PathBuf>,
+    content_type: String,
+    attachment: bool,
+    size_bytes: u64,
+    modified_at_ms: u64,
+}
+
 fn resolve_media_file_target(
     ctx: &V3DispatchContext<'_>,
     session: Option<&AuthenticatedSession>,
     body: &Value,
-) -> Result<(PathBuf, String, bool, u64, u64), V3Response> {
+) -> Result<MediaTarget, V3Response> {
     let access = match body.get("access") {
         None => "project",
         Some(v) => match v.as_str() {
@@ -696,7 +769,7 @@ fn resolve_media_file_target(
         ));
     }
 
-    let canonical_target = if access == "external" {
+    let (canonical_target, project_root) = if access == "external" {
         if !can_manage_host_files(session) {
             return Err(V3Response::error(
                 403,
@@ -726,8 +799,16 @@ fn resolve_media_file_target(
                 "External media path must be absolute.",
             ));
         }
-        std::fs::canonicalize(&host_path)
-            .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?
+        let target = match std::fs::canonicalize(&host_path) {
+            Ok(target) => target,
+            Err(_) => match body.get("projectLocation") {
+                Some(loc) if loc["kind"] == "wsl" && raw_path.starts_with('/') => {
+                    resolve_external_in_distro(ctx, loc, raw_path)?
+                }
+                _ => return Err(V3Response::error(404, "file_not_found", "File not found.")),
+            },
+        };
+        (target, None)
     } else {
         let loc = body.get("projectLocation").ok_or_else(|| {
             V3Response::error(
@@ -738,19 +819,29 @@ fn resolve_media_file_target(
         })?;
         let stored_loc = authorize_registered_location(ctx, loc, can_manage_host_files(session))?;
         let root_raw = extract_project_location_path(&stored_loc)?;
-        let canonical_root = std::fs::canonicalize(root_raw).map_err(|_| {
-            V3Response::error(404, "project_not_found", "Project directory not found.")
-        })?;
-        if !canonical_root.is_dir() {
-            return Err(V3Response::error(
-                400,
-                "invalid_project_location",
-                "Project location is not a directory.",
-            ));
+        let is_wsl = stored_loc["kind"] == "wsl";
+        // Windows cannot follow a WSL project folder that is a Linux link.
+        let canonical_root = std::fs::canonicalize(root_raw).ok();
+        match &canonical_root {
+            Some(root) if !root.is_dir() => {
+                return Err(V3Response::error(
+                    400,
+                    "invalid_project_location",
+                    "Project location is not a directory.",
+                ));
+            }
+            None if !is_wsl => {
+                return Err(V3Response::error(
+                    404,
+                    "project_not_found",
+                    "Project directory not found.",
+                ));
+            }
+            _ => {}
         }
         let candidate = Path::new(raw_path);
-        let requested = if candidate.is_absolute() {
-            candidate.to_path_buf()
+        let relative = if candidate.is_absolute() {
+            None
         } else {
             let rel = Path::new(raw_path.trim_start_matches(['/', '\\']));
             if rel.as_os_str().is_empty() {
@@ -770,20 +861,45 @@ fn resolve_media_file_target(
                     "The file path is outside the project root.",
                 ));
             }
-            canonical_root.join(rel)
+            Some(rel)
         };
-        // Links are followed first, so containment judges the file served.
-        let canonical_target = std::fs::canonicalize(requested)
-            .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
-        if !canonical_target.starts_with(&canonical_root) || canonical_target == canonical_root {
-            return Err(V3Response::error(
+        let outside_root = || {
+            V3Response::error(
                 403,
                 "path_outside_root",
                 "The file path is outside the project root.",
-            ));
-        }
-        require_distro_containment(ctx, &stored_loc, &canonical_root, &canonical_target)?;
-        canonical_target
+            )
+        };
+        // Links are followed first, so containment judges the file served.
+        let direct = canonical_root.as_ref().and_then(|root| {
+            let requested =
+                relative.map_or_else(|| candidate.to_path_buf(), |relative| root.join(relative));
+            std::fs::canonicalize(requested)
+                .ok()
+                .map(|target| (root, target))
+        });
+        let (root, target) = match direct {
+            Some((root, target)) => {
+                if !target.starts_with(root) || target == *root {
+                    return Err(outside_root());
+                }
+                require_distro_containment(ctx, &stored_loc, root, &target)?;
+                (root.clone(), target)
+            }
+            None if is_wsl => {
+                let relative = relative
+                    .or_else(|| candidate.strip_prefix(root_raw).ok())
+                    .and_then(Path::to_str)
+                    .ok_or_else(outside_root)?;
+                let (root, target) = resolve_in_distro(ctx, &stored_loc, relative)?;
+                if target == root {
+                    return Err(outside_root());
+                }
+                (root, target)
+            }
+            None => return Err(V3Response::error(404, "file_not_found", "File not found.")),
+        };
+        (target, Some(root))
     };
 
     let (size_bytes, modified_at_ms) = validate_regular_media_file(&canonical_target)?;
@@ -799,13 +915,14 @@ fn resolve_media_file_target(
         };
         mime.to_owned()
     };
-    Ok((
-        canonical_target,
+    Ok(MediaTarget {
+        path: canonical_target,
+        root: project_root,
         content_type,
         attachment,
         size_bytes,
         modified_at_ms,
-    ))
+    })
 }
 
 fn handle_file_media_ticket(
@@ -817,11 +934,17 @@ fn handle_file_media_ticket(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let (canonical_path, content_type, attachment, size_bytes, modified_at_ms) =
-        match resolve_media_file_target(ctx, session, &body) {
-            Ok(resolved) => resolved,
-            Err(resp) => return resp,
-        };
+    let MediaTarget {
+        path: canonical_path,
+        root,
+        content_type,
+        attachment,
+        size_bytes,
+        modified_at_ms,
+    } = match resolve_media_file_target(ctx, session, &body) {
+        Ok(resolved) => resolved,
+        Err(resp) => return resp,
+    };
     let mut bytes = [0u8; 32];
     if getrandom::fill(&mut bytes).is_err() {
         return V3Response::error(500, "internal_error", "Media ticket generation failed.");
@@ -841,10 +964,11 @@ fn handle_file_media_ticket(
         return V3Response::error(404, "file_not_found", "File not found.");
     };
     let version = file_version(&meta);
-    let project = (body["access"] != "external").then(|| {
+    let project = root.map(|root| {
         (
             body["projectLocation"].clone(),
             can_manage_host_files(session),
+            root,
         )
     });
     let lifetime = ForwardLifetime::new(0, None);
@@ -1560,8 +1684,11 @@ fn handle_local_image(
             }
             {
                 let mut local_images = local_images_mutex.lock().unwrap_or_else(|p| p.into_inner());
-                let _ =
-                    local_images.dispatch("host.localImage.close", &json!({ "readId": read_id }));
+                // `dispatch` only returns the job: without running it, the read keeps
+                // its slot until it expires, and a burst of images is answered 404.
+                let _ = local_images
+                    .dispatch("host.localImage.close", &json!({ "readId": read_id }))
+                    .and_then(resolve_host_reply);
             }
             if offset == total_size {
                 return image_response(mime, bytes, HOST_PATH_IMAGE_CACHE);

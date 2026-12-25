@@ -1038,7 +1038,7 @@ function dispatchBulkHostThreadRemoval(
   }
 
   if (hostThreads.length === 0) return;
-  if (hostThreads.length === 1) {
+  if (hostThreads.length === 1 && !(action === "delete" && removeOwnedWorktrees)) {
     dispatchLegacyThreadRemovalBatch(hostThreads, action, removeOwnedWorktrees);
     return;
   }
@@ -1123,7 +1123,8 @@ function removeThreads(
   }
 
   for (const { host, threads: hostThreads } of byHost.values()) {
-    if (hostThreads.length <= 1) {
+    const canUseBulkForSingle = action === "delete" && removeOwnedWorktrees;
+    if (hostThreads.length === 0 || (hostThreads.length === 1 && !canUseBulkForSingle)) {
       dispatchLegacyThreadRemovalBatch(hostThreads, action, removeOwnedWorktrees);
       continue;
     }

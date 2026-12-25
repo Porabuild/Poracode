@@ -94,7 +94,7 @@ impl ExecdConnection {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::unwrap_used)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::super::{
         MAX_EXECD_COMMANDS, MAX_EXECD_EXECUTION_INPUT_BYTES, MAX_EXECD_INPUT_CHUNK_BYTES,

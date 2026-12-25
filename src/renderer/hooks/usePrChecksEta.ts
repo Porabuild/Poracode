@@ -13,28 +13,18 @@ import {
   type PrChecksEtaEstimate,
 } from "@/renderer/utils/prCheckEta";
 import { isPrCheckActive } from "@/renderer/utils/prStatus";
+import { readTtlCache, writeTtlCache, type TtlCache } from "@/renderer/utils/ttlCache";
 
 const WORKFLOW_RUNS_CACHE_TTL_MS = 2 * 60_000;
 const MAX_HYDRATED_RUNS_PER_LOAD = 2;
 
-interface RunsCacheEntry {
-  runs: GitHubActionsRun[];
-  fetchedAt: number;
-}
-
-const runsCache = new Map<string, RunsCacheEntry>();
+const runsCache: TtlCache<GitHubActionsRun[]> = new Map();
 const runsInFlight = new Map<string, Promise<GitHubActionsRun[]>>();
 const runDetailInFlight = new Map<number, Promise<void>>();
 const failedRunDetailIds = new Set<number>();
 
 function readCachedRuns(historyKey: string): GitHubActionsRun[] | undefined {
-  const entry = runsCache.get(historyKey);
-  if (!entry) return undefined;
-  if (Date.now() - entry.fetchedAt > WORKFLOW_RUNS_CACHE_TTL_MS) {
-    runsCache.delete(historyKey);
-    return undefined;
-  }
-  return entry.runs;
+  return readTtlCache(runsCache, historyKey, WORKFLOW_RUNS_CACHE_TTL_MS);
 }
 
 export function usePrChecksEta(params: {
@@ -87,7 +77,7 @@ export function usePrChecksEta(params: {
           cached ??
           (await coalesceByKey(runsInFlight, historyKey, async () => {
             const res = await bridge.ghListWorkflowRuns({ projectLocation });
-            runsCache.set(historyKey, { runs: res.runs, fetchedAt: Date.now() });
+            writeTtlCache(runsCache, historyKey, res.runs);
             return res.runs;
           }));
         if (cancelled) return;

@@ -1,6 +1,6 @@
 import { toast } from "@heroui/react";
 import { msg } from "@lingui/core/macro";
-import { buildWorktreeLocation } from "@/shared/worktree";
+import { buildWorktreeLocation, normalizeWorktreePathForComparison } from "@/shared/worktree";
 import { errorDetail } from "@/shared/messages";
 import type { Project, Thread } from "@/shared/contracts";
 import { RemoteClientError } from "@/shared/remote/client";
@@ -162,6 +162,36 @@ export interface OwnedWorktreeGroup {
 }
 
 /**
+ * Collect every thread ID linked to `(projectId, worktreePath)` — including
+ * archived threads — preserving any leading `seedIds` order without duplicates.
+ */
+export function linkedWorktreeThreadIds(
+  allThreads: readonly Thread[],
+  projectId: string,
+  worktreePath: string,
+  seedIds: readonly string[] = [],
+  caseInsensitive?: boolean,
+): string[] {
+  const ids = new Set<string>(seedIds);
+  if (!worktreePath) return [...ids];
+  const isCaseInsensitive =
+    caseInsensitive ??
+    useAppStore.getState().projects.find((project) => project.id === projectId)?.location.kind ===
+      "windows";
+  const targetKey = normalizeWorktreePathForComparison(worktreePath, isCaseInsensitive);
+  for (const thread of allThreads) {
+    if (
+      thread.projectId === projectId &&
+      thread.worktreePath &&
+      normalizeWorktreePathForComparison(thread.worktreePath, isCaseInsensitive) === targetKey
+    ) {
+      ids.add(thread.id);
+    }
+  }
+  return [...ids];
+}
+
+/**
  * Identify worktrees whose every visible thread in `allThreads` belongs to
  * `targetThreads`. Used when bulk-removing threads with owned worktrees.
  */
@@ -173,17 +203,23 @@ export function collectOwnedWorktrees(
   const owned = new Map<string, OwnedWorktreeGroup>();
   for (const thread of targetThreads) {
     if (!thread.worktreePath) continue;
-    const key = `${thread.projectId}\0${thread.worktreePath}`;
+    const isCaseInsensitive =
+      useAppStore.getState().projects.find((project) => project.id === thread.projectId)?.location
+        .kind === "windows";
+    const key = `${thread.projectId}\0${normalizeWorktreePathForComparison(thread.worktreePath, isCaseInsensitive)}`;
     if (owned.has(key)) continue;
-    const siblings = allThreads.filter(
-      (candidate) =>
-        candidate.projectId === thread.projectId && candidate.worktreePath === thread.worktreePath,
+    const siblingIds = linkedWorktreeThreadIds(
+      allThreads,
+      thread.projectId,
+      thread.worktreePath,
+      [],
+      isCaseInsensitive,
     );
-    if (siblings.length > 0 && siblings.every((candidate) => targetIds.has(candidate.id))) {
+    if (siblingIds.length > 0 && siblingIds.every((id) => targetIds.has(id))) {
       owned.set(key, {
         projectId: thread.projectId,
         worktreePath: thread.worktreePath,
-        threadIds: siblings.map((candidate) => candidate.id),
+        threadIds: siblingIds,
       });
     }
   }
@@ -232,7 +268,10 @@ export function deleteWorktreeGroup(
   if (threadIds.some((threadId) => findExperimentByThreadId(threadId))) return;
   const app = useAppStore.getState();
   const project = app.projects.find((p) => p.id === projectId);
-  if (!project) return;
+  if (!project) {
+    onThreadsChanged?.();
+    return;
+  }
 
   const threadIdSet = new Set(threadIds);
   const groupThreads = app.threads.filter((thread) => threadIdSet.has(thread.id));
@@ -260,7 +299,16 @@ export function deleteWorktreeGroup(
       const threadHost = entityHost(thread);
       return threadHost && isSameHost(threadHost, host) ? [threadHost.hostId] : [];
     });
-    if (hostThreadIds.length !== threadIds.length) return;
+    if (hostThreadIds.length !== threadIds.length) {
+      if (onThreadsChanged) {
+        onThreadsChanged();
+      } else {
+        toast.danger(
+          i18n._(msg`The threads linked to this worktree changed. Refresh and try again.`),
+        );
+      }
+      return;
+    }
     const releases = threadIds.map((threadId) => host.pinThread(threadId));
     void presentThreadRemoval(threadIds, () =>
       host.sendThreadCommand({

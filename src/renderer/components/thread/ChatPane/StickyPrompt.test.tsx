@@ -1,10 +1,12 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Thread } from "@/shared/contracts";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useChatFindStore } from "@/renderer/state/chatFindStore";
 import { useThreadStickyPromptStore } from "@/renderer/state/threadStickyPromptStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
+import { ThreadHeaderIdentitySlot } from "../ThreadHeaderPromptTitle";
 import type { ChatTimelineEntry } from "./chatPaneSelectors";
 import { StickyPrompt } from "./StickyPrompt";
 import { useVisibleRowRange } from "./useVisibleRowRange";
@@ -32,27 +34,37 @@ function message(id: string, type: "user_message" | "assistant_message", text: s
 
 /**
  * A scroller whose rows are stacked ROW_HEIGHT apart. Moving `scrollTop` shifts
- * every row's client rect the way a real scroll would.
+ * every row's client rect the way a real scroll would; `setEntries` rebuilds
+ * rows after timeline changes.
  */
-function createScroller(entries: readonly ChatTimelineEntry[] = ENTRIES) {
+function createScroller(
+  initialEntries: readonly ChatTimelineEntry[] = ENTRIES,
+  options?: { viewportRows?: number; initialScrollTop?: number },
+) {
   const scroller = document.createElement("div");
-  let scrollTop = 0;
-  scroller.getBoundingClientRect = () => new DOMRect(0, 0, 400, 2 * ROW_HEIGHT);
-  entries.forEach((entry, index) => {
-    const row = document.createElement("div");
-    row.dataset.chatVirtualRow = "true";
-    row.dataset.index = String(index);
-    row.dataset.itemId = entry.id;
-    row.getBoundingClientRect = () =>
-      new DOMRect(0, index * ROW_HEIGHT - scrollTop, 400, ROW_HEIGHT);
-    if (entry.id.startsWith("prompt-")) {
-      const prompt = document.createElement("div");
-      prompt.dataset.userMessage = "true";
-      prompt.getBoundingClientRect = row.getBoundingClientRect;
-      row.append(prompt);
-    }
-    scroller.append(row);
-  });
+  let scrollTop = options?.initialScrollTop ?? 0;
+  const viewportRows = options?.viewportRows ?? 2;
+  scroller.getBoundingClientRect = () => new DOMRect(0, 0, 400, viewportRows * ROW_HEIGHT);
+  const setEntries = (entries: readonly ChatTimelineEntry[]) => {
+    scroller.replaceChildren(
+      ...entries.map((entry, index) => {
+        const row = document.createElement("div");
+        row.dataset.chatVirtualRow = "true";
+        row.dataset.index = String(index);
+        row.dataset.itemId = entry.id;
+        row.getBoundingClientRect = () =>
+          new DOMRect(0, index * ROW_HEIGHT - scrollTop, 400, ROW_HEIGHT);
+        if (entry.id.startsWith("prompt-")) {
+          const prompt = document.createElement("div");
+          prompt.dataset.userMessage = "true";
+          prompt.getBoundingClientRect = row.getBoundingClientRect;
+          row.append(prompt);
+        }
+        return row;
+      }),
+    );
+  };
+  setEntries(initialEntries);
   document.body.append(scroller);
   const scrollTo = (next: number) => {
     scrollTop = next;
@@ -61,7 +73,14 @@ function createScroller(entries: readonly ChatTimelineEntry[] = ENTRIES) {
       vi.runAllTimers();
     });
   };
-  return { scroller, scrollTo };
+  return { scroller, scrollTo, setEntries };
+}
+
+const HEADER_SWAP_CLASS_SELECTOR =
+  ".poracode-header-swap-in-up, .poracode-header-swap-in-down, .poracode-header-swap-out-up, .poracode-header-swap-out-down";
+
+function expectNoHeaderSwap(container: HTMLElement) {
+  expect(container.querySelector(HEADER_SWAP_CLASS_SELECTOR)).toBeNull();
 }
 
 function renderStickyPrompt(
@@ -469,5 +488,140 @@ describe("StickyPrompt", () => {
       animate: true,
       prompt: { itemId: "prompt-1" },
     });
+  });
+
+  it("does not clear or re-animate the header prompt on follow-up tool grouping or ephemeral tail removal", () => {
+    vi.useFakeTimers({
+      toFake: ["requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout"],
+    });
+    const thread: Thread = {
+      id: THREAD_ID,
+      projectId: "project-1",
+      title: "Old previews missing on remote thread",
+      agentKind: "claude",
+      config: { model: "claude/opus" },
+      status: "working",
+      attention: "working",
+      canResumeWithConfig: true,
+      archived: false,
+      done: false,
+      starred: false,
+      createdAt: "2026-08-15T00:00:00.000Z",
+      updatedAt: "2026-08-15T00:00:00.000Z",
+    };
+    const initialEntries: ChatTimelineEntry[] = [
+      { kind: "item", id: "prompt-1" },
+      { kind: "item", id: "reply-1" },
+      { kind: "item", id: "prompt-2" },
+      { kind: "item", id: "cmd-1" },
+    ];
+    useAppStore.setState({
+      runtimeItemsByIdByThread: {
+        [THREAD_ID]: {
+          "prompt-1": message("prompt-1", "user_message", "First question"),
+          "reply-1": message("reply-1", "assistant_message", "First answer"),
+          "prompt-2": message("prompt-2", "user_message", "try"),
+          "cmd-1": {
+            id: "cmd-1",
+            type: "command_execution",
+            state: "completed",
+            payload: {},
+            streams: {},
+          },
+          "cmd-2": {
+            id: "cmd-2",
+            type: "command_execution",
+            state: "completed",
+            payload: {},
+            streams: {},
+          },
+          "ephemeral-tail": message("ephemeral-tail", "assistant_message", ""),
+        },
+      },
+    });
+
+    const { scroller, setEntries } = createScroller(initialEntries, {
+      viewportRows: 3,
+      initialScrollTop: 2 * ROW_HEIGHT,
+    });
+    const onScrollToEntry = vi.fn<(index: number) => void>();
+
+    const renderTree = (entries: readonly ChatTimelineEntry[]) => (
+      <AppProvider>
+        <ThreadHeaderIdentitySlot
+          thread={thread}
+          agentStatus={undefined}
+          paneDraggable={false}
+          dragHandleRef={undefined}
+          renaming={false}
+          onFinishRename={vi.fn<() => void>()}
+        />
+        <StickyPromptWithRange
+          threadId={THREAD_ID}
+          entries={entries}
+          scrollElement={scroller}
+          isEnabled
+          onScrollToEntry={onScrollToEntry}
+          onJumpToPrompt={vi.fn<(itemId: string) => void>()}
+        />
+      </AppProvider>
+    );
+
+    const view = render(renderTree(initialEntries));
+    act(() => {
+      vi.runAllTimers();
+    });
+    expect(publishedPrompt()?.itemId).toBe("prompt-1");
+    expectNoHeaderSwap(view.container);
+
+    // Follow-up turn starts a second command, merging cmd-1 into a tool_call_group.
+    const groupedEntries: ChatTimelineEntry[] = [
+      { kind: "item", id: "prompt-1" },
+      { kind: "item", id: "reply-1" },
+      { kind: "item", id: "prompt-2" },
+      { kind: "tool_call_group", id: "tool-call-group:cmd-1", itemIds: ["cmd-1", "cmd-2"] },
+    ];
+    setEntries(groupedEntries);
+    view.rerender(renderTree(groupedEntries));
+    // Must stay published and quiet even before the next rAF measurement.
+    expect(publishedPrompt()?.itemId).toBe("prompt-1");
+    expectNoHeaderSwap(view.container);
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(publishedPrompt()?.itemId).toBe("prompt-1");
+    expectNoHeaderSwap(view.container);
+
+    // Append an ephemeral trailing row (e.g. empty reasoning/assistant message) and then drop it
+    // while prepending an older entry; the header stays quiet and clicking scrolls to the shifted index.
+    const withEphemeral: ChatTimelineEntry[] = [
+      ...groupedEntries,
+      { kind: "item", id: "ephemeral-tail" },
+    ];
+    setEntries(withEphemeral);
+    view.rerender(renderTree(withEphemeral));
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    const prependedAfterDrop: ChatTimelineEntry[] = [
+      { kind: "item", id: "older-reply" },
+      ...groupedEntries,
+    ];
+    setEntries(prependedAfterDrop);
+    view.rerender(renderTree(prependedAfterDrop));
+    expect(publishedPrompt()?.itemId).toBe("prompt-1");
+    expectNoHeaderSwap(view.container);
+    publishedPrompt()!.onScrollToPrompt();
+    expect(onScrollToEntry).toHaveBeenCalledWith(1);
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(publishedPrompt()?.itemId).toBe("prompt-1");
+    expectNoHeaderSwap(view.container);
+
+    // Clearing the entire timeline still clears the sticky prompt immediately.
+    setEntries([]);
+    view.rerender(renderTree([]));
+    expect(publishedPrompt()).toBeNull();
   });
 });

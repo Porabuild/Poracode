@@ -47,7 +47,10 @@ beforeEach(() => {
   useWorkspaceStore.setState({ activeWorkspaceId: null, lastProjectIdByWorkspace: {} });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useRemoteServersStore.setState({ servers: [], runtime: {} });
+});
 
 it.each(["light", "dark"] as const)(
   "keeps project name and environment foreground-colored and undimmed when single-choice disabled in %s mode",

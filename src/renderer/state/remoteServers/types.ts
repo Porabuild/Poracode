@@ -1,3 +1,4 @@
+import type { HostUpdateCheck } from "./hostUpdateChecks";
 import type {
   BrowseHostDirectoryResult,
   Project,
@@ -156,6 +157,8 @@ export interface RemoteServerRecord {
   readonly scopes: RemoteAccessScope[];
   /** Last version reported by the host environment descriptor. */
   readonly appVersion?: string;
+  /** Epoch ms this device last had a live connection; absent until the first one. */
+  readonly lastConnectedAt?: number;
   /** Host OS advertised by protocol-v1 servers; absent for older records. */
   readonly platform?: "win32" | "darwin" | "linux";
   /** Absent on records paired before standalone helpers advertised their host mode. */
@@ -238,6 +241,8 @@ export interface RemoteServersState {
   servers: RemoteServerRecord[];
   runtime: Record<string, RemoteServerRuntime>;
   hostUpdates: Record<string, RemoteHostUpdateState>;
+  /** Update checks requested here, by connection. */
+  hostUpdateChecks: Record<string, HostUpdateCheck>;
   /** Expected version while a remotely installed desktop update restarts its host. */
   hostUpdateRestarts: Record<string, string>;
   /**
