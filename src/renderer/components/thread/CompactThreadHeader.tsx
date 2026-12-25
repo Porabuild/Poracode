@@ -20,7 +20,7 @@ import {
 import type { Project, Thread } from "@/shared/contracts";
 import { isHomeProjectId } from "@/shared/homeScope";
 import { openNotesPanel, showFilesPanel, showGitReviewPage } from "@/renderer/actions/panelActions";
-import { moveThreadToWorktree } from "@/renderer/actions/moveThreadToWorktreeActions";
+import { requestMoveThreadToWorktree } from "@/renderer/actions/moveThreadRepositoriesActions";
 import {
   archiveThread,
   openNewThreadInWorktree,
@@ -31,6 +31,7 @@ import {
 } from "@/renderer/actions/threadActions";
 import { openTerminal, openWorktreeTerminal } from "@/renderer/actions/terminalActions";
 import { BottomSheet } from "@/renderer/components/common/BottomSheet";
+import { useWorktreeRepositoryNames } from "@/renderer/components/repositories/RepositorySummary";
 import { ProjectAvatar } from "@/renderer/components/common/ProjectIcon";
 import {
   ProjectRemoteServerChip,
@@ -163,13 +164,13 @@ function CompactThreadActions(props: {
                   icon={<GitFork className="size-4" />}
                   label={t`Move to worktree with changes`}
                   isDisabled={worktreePending}
-                  onPress={() => run(() => void moveThreadToWorktree(thread.id, true))}
+                  onPress={() => run(() => void requestMoveThreadToWorktree(thread.id, true))}
                 />
                 <SidebarButton
                   icon={<GitFork className="size-4" />}
                   label={t`Move to clean worktree`}
                   isDisabled={worktreePending}
-                  onPress={() => run(() => void moveThreadToWorktree(thread.id, false))}
+                  onPress={() => run(() => void requestMoveThreadToWorktree(thread.id, false))}
                 />
               </>
             )}
@@ -227,6 +228,7 @@ export function CompactThreadHeader(props: { thread: Thread; project: Project })
     installedAgents.some((agent) => agent.kind !== thread.agentKind);
   const canMove = useThreadTransferAvailable(thread);
   const worktreePending = useThreadWorktreePending(thread);
+  const repositoryNames = useWorktreeRepositoryNames(props.project.id, thread.worktreePath);
   return (
     <div className="m-topbar__thread-row">
       <div className="m-topbar__thread">
@@ -246,7 +248,7 @@ export function CompactThreadHeader(props: { thread: Thread; project: Project })
             subtitle={
               <span className="flex min-w-0 items-center gap-1 text-[10px] leading-4 text-muted/70">
                 <ProjectAvatar project={props.project} size="xs" />
-                <span className="truncate">{props.project.name}</span>
+                <span className="truncate">{repositoryNames || props.project.name}</span>
                 <ProjectRemoteServerChip info={remote} size="xs" />
               </span>
             }

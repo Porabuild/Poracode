@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="repositories_add_names">Add %s</string>
+    <string name="repositories_add_to_thread">Add %s to this thread?</string>
+    <string name="repositories_all_repos">All repos</string>
+    <string name="repositories_base_branch">Base branch</string>
+    <string name="repositories_branch_not_found">%s not found</string>
+    <string name="repositories_branch_of_named">Branch of %1$s: %2$s</string>
+    <string name="repositories_change_repos">Change repos</string>
+    <plurals name="repositories_changed_files">
+        <item quantity="one">%d changed file</item>
+        <item quantity="other">%d changed files</item>
+    </plurals>
+    <string name="repositories_changes_move">These changes move with the thread.</string>
+    <string name="repositories_changes_unreadable">%s: couldn\'t read changes</string>
+    <string name="repositories_choose_branch">Choose a branch</string>
+    <string name="repositories_choose_repositories">Choose repositories</string>
+    <string name="repositories_choose_to_commit">Choose a repository to commit</string>
+    <string name="repositories_commit">Commit</string>
+    <plurals name="repositories_commits">
+        <item quantity="one">%d commit</item>
+        <item quantity="other">%d commits</item>
+    </plurals>
+    <string name="repositories_could_not_read_branches">Couldn\'t read branches</string>
+    <string name="repositories_could_not_read_changes">Couldn\'t read changes in %s.</string>
+    <string name="repositories_default_branch">Repository default branch</string>
+    <string name="repositories_delete_worktree">Delete worktree</string>
+    <string name="repositories_detached_instead">On a detached HEAD instead of %s.</string>
+    <string name="repositories_folder_not_found">Folder not found</string>
+    <string name="repositories_folder_stays">Folder stays</string>
+    <string name="repositories_hidden">Hidden</string>
+    <string name="repositories_hide_from_git">Hide from Git</string>
+    <plurals name="repositories_in_repositories">
+        <item quantity="one">in %1$d of %2$d repo</item>
+        <item quantity="other">in %1$d of %2$d repos</item>
+    </plurals>
+    <string name="repositories_in_use">In use</string>
+    <string name="repositories_local">Local</string>
+    <string name="repositories_move_thread">Move thread</string>
+    <string name="repositories_move_title">Move to a worktree?</string>
+    <string name="repositories_names_from">%1$s from %2$s</string>
+    <string name="repositories_names_from_count">%1$s from %2$s branches</string>
+    <string name="repositories_needs_branch">%s needs a branch</string>
+    <string name="repositories_no_changes">No changes in any repository</string>
+    <string name="repositories_none_found">No repositories found</string>
+    <string name="repositories_none_to_show">No repositories to show</string>
+    <string name="repositories_not_downloaded">Not downloaded</string>
+    <string name="repositories_not_downloaded_hint">Not downloaded. Run git submodule update in the project folder.</string>
+    <string name="repositories_not_now">Not now</string>
+    <string name="repositories_not_pushed">This work has not been pushed.</string>
+    <string name="repositories_on_instead">On %1$s instead of %2$s.</string>
+    <string name="repositories_problem_choose">%s: choose a branch</string>
+    <string name="repositories_problem_not_found">%1$s: %2$s not found</string>
+    <string name="repositories_problem_unreadable">%s: couldn\'t read the branches</string>
+    <string name="repositories_remote">Remote</string>
+    <string name="repositories_removal_refused">Nothing was deleted. Some work has not been pushed.</string>
+    <plurals name="repositories_repos_on_branch">
+        <item quantity="one">%1$d repo on %2$s</item>
+        <item quantity="other">%1$d repos on %2$s</item>
+    </plurals>
+    <string name="repositories_repos_on_branches">%1$s repos on %2$s branches</string>
+    <string name="repositories_repositories">Repositories</string>
+    <string name="repositories_repository_description">Description</string>
+    <string name="repositories_restore_branch">Restore branch</string>
+    <string name="repositories_rewind_summary">Files go back in these repositories. Commits stay.</string>
+    <string name="repositories_rewind_untouched">Added later and left as they are: %1$s</string>
+    <string name="repositories_search_branches">Search branches</string>
+    <string name="repositories_search_count">Search %s repos</string>
+    <string name="repositories_search_failed">Couldn\'t look for repositories in this folder.</string>
+    <string name="repositories_search_repos">Search repos</string>
+    <string name="repositories_truncated">This folder is too large to search completely. Add missing repositories yourself.</string>
+    <string name="repositories_try_again">Try again</string>
+    <string name="repositories_uncertain">The host didn\'t confirm this. Try again to finish it.</string>
+    <string name="repositories_unchecked">Couldn\'t check for work that has not been pushed.</string>
+    <string name="repositories_unchecked_named">Couldn\'t check %s for work that has not been pushed.</string>
+    <string name="repositories_use_one_branch">Use one branch</string>
+    <string name="repositories_changes_kept">The changes also stay in the main folders of %s.</string>
+    <string name="repositories_setup_failed">The thread moved, but its setup scripts didn\'t start.</string>
+    <string name="repositories_mode_branch">Branch</string>
+    <string name="repositories_mode_worktree">Worktree</string>
+    <string name="repositories_mode_worktree_with_changes">Worktree + changes</string>
+</resources>

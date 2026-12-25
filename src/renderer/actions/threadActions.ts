@@ -41,6 +41,7 @@ import {
   getKnownWorkspaceIds,
   getLastWorkspaceProjectId,
 } from "@/renderer/state/workspaceStore";
+import { removeUnlessAtRisk } from "./worktreeRemovalActions";
 import { useWorktreeDeleteStore } from "@/renderer/state/worktreeDeleteStore";
 import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
 import { buildSidebarProjectRows } from "@/renderer/views/MainView/parts/Sidebar/parts/sidebarProjectRows";
@@ -65,7 +66,19 @@ import {
   cleanupRemovedWorktreeUi,
   collectOwnedWorktrees,
   deleteWorktreeGroup,
+  type OwnedWorktreeGroup,
 } from "./worktreeActions";
+import {
+  askAfterRefusal,
+  isWorkAtRiskRefusal,
+} from "@/renderer/state/projectRepositories/workAtRiskRefusal";
+import {
+  consentTo,
+  findWorkAtRisk,
+  needsAttention,
+  type RepositoryWorkConsent,
+  type WorktreeAtRisk,
+} from "@/renderer/state/projectRepositories/worktreeRemoval";
 import {
   catalogEditPatch,
   applyCatalogPatchFields,
@@ -942,7 +955,12 @@ function ownsWorktreeAlone(threadId: string, worktreePath: string): boolean {
  * thread using it. Confirmation is the caller's job — see `requestDeleteThread`
  * for the interactive entry point.
  */
-export function deleteThread(threadId: string, worktreePath?: string, projectId?: string): void {
+export function deleteThread(
+  threadId: string,
+  worktreePath?: string,
+  projectId?: string,
+  consent: RepositoryWorkConsent = {},
+): void {
   if (findExperimentByThreadId(threadId)) return;
   // No worktree, or siblings still use it — drop the thread and keep the directory.
   if (!worktreePath || !ownsWorktreeAlone(threadId, worktreePath)) {
@@ -957,7 +975,10 @@ export function deleteThread(threadId: string, worktreePath?: string, projectId?
   }
   // A bounded catalog can omit siblings. The host's pre-effect refusal lets
   // this thread deletion keep their worktree without deleting unseen threads.
-  deleteWorktreeGroup(project.id, worktreePath, [threadId], () => deleteThreadOnly(threadId));
+  deleteWorktreeGroup(project.id, worktreePath, [threadId], {
+    ...consent,
+    onThreadsChanged: () => deleteThreadOnly(threadId),
+  });
 }
 
 function deleteThreadsAndOwnedWorktreesLegacy(threads: readonly Thread[]): void {
@@ -984,10 +1005,17 @@ function deleteThreadsAndOwnedWorktreesLegacy(threads: readonly Thread[]): void 
     }
     if (handledWorktrees.has(worktreeKey)) continue;
     handledWorktrees.add(worktreeKey);
-    deleteWorktreeGroup(owned.projectId, owned.worktreePath, [...owned.threadIds], () => {
-      for (const siblingId of owned.threadIds) deleteThreadOnly(siblingId);
-    });
+    deleteOwnedWorktree(owned);
   }
+}
+
+function deleteOwnedWorktree(owned: OwnedWorktreeGroup, consent: RepositoryWorkConsent = {}): void {
+  deleteWorktreeGroup(owned.projectId, owned.worktreePath, [...owned.threadIds], {
+    ...consent,
+    onThreadsChanged: () => {
+      for (const siblingId of owned.threadIds) deleteThreadOnly(siblingId);
+    },
+  });
 }
 
 function dispatchLegacyThreadRemovalBatch(
@@ -1050,6 +1078,10 @@ function dispatchBulkHostThreadRemoval(
   });
   const viewThreadIds = hostThreads.map((thread) => thread.id);
   const releases = viewThreadIds.map((threadId) => host.pinThread(threadId));
+  const requestedWorktrees =
+    action === "delete" && removeOwnedWorktrees
+      ? collectOwnedWorktrees(hostThreads, store.threads)
+      : [];
   void presentThreadRemoval(viewThreadIds, () =>
     host.sendThreadCommand({
       kind: "remove-threads",
@@ -1083,11 +1115,49 @@ function dispatchBulkHostThreadRemoval(
     })
     .catch((error) => {
       for (const removal of provisioningRemovals) removal.resolve(false);
-      toast.danger(friendlyError(error));
+      if (isWorkAtRiskRefusal(error))
+        void askAboutThreads(viewThreadIds, requestedWorktrees, error);
+      else toast.danger(friendlyError(error));
     })
     .finally(() => {
       for (const release of releases) release();
     });
+}
+
+/**
+ * The host refused the whole removal, so the question covers all of its threads.
+ * Any that are gone after all are skipped when the user confirms.
+ */
+async function askAboutThreads(
+  threadIds: readonly string[],
+  worktrees: readonly OwnedWorktreeGroup[],
+  error: unknown,
+): Promise<void> {
+  const found = await Promise.all(
+    worktrees.map(async (owned) => ({
+      owned,
+      findings: await findWorkAtRisk(owned.projectId, owned.worktreePath),
+    })),
+  );
+  if (!found.some(({ findings }) => findings.atRisk.length > 0)) {
+    toast.danger(friendlyError(error));
+    return;
+  }
+  askAfterRefusal(
+    {
+      kind: "threads",
+      threadIds: [...threadIds],
+      ...(found.every(({ findings }) => findings.keepsAll) ? { keepsAll: true as const } : {}),
+      worktrees: found
+        .filter(({ findings }) => needsAttention(findings))
+        .map(({ owned, findings }) => ({
+          projectId: owned.projectId,
+          worktreePath: owned.worktreePath,
+          ...findings,
+        })),
+    },
+    error,
+  );
 }
 
 function removeThreads(
@@ -1149,12 +1219,50 @@ export function deleteThreads(threads: readonly Thread[]): void {
   removeThreads(threads, "delete", false);
 }
 
+/** Deletes threads and the worktrees only they use, after asking about work that would be lost. */
 export function deleteThreadsAndOwnedWorktrees(threads: readonly Thread[]): void {
-  removeThreads(threads, "delete", true);
+  removeUnlessAtRisk(
+    collectOwnedWorktrees(threads, useAppStore.getState().threads),
+    () => removeThreads(threads, "delete", true),
+    (worktrees) =>
+      useWorktreeDeleteStore.getState().setDialog({
+        kind: "threads",
+        threadIds: threads.map((thread) => thread.id),
+        worktrees,
+      }),
+  );
 }
 
 /**
- * Sidebar-initiated delete: asks first unless the user turned confirmation off,
+ * The same, once the user has seen what would be lost. Each listed worktree is
+ * its own command, so one that the host refuses does not hold up the others.
+ */
+export function removeConfirmedThreadsAndWorktrees(
+  threadIds: readonly string[],
+  shown: readonly WorktreeAtRisk[],
+): void {
+  const confirmed = new Set(threadIds);
+  const allThreads = useAppStore.getState().threads;
+  const threads = allThreads.filter((thread) => confirmed.has(thread.id));
+  const handled = new Set<string>();
+  for (const owned of collectOwnedWorktrees(threads, allThreads)) {
+    const listed = shown.find(
+      (entry) => entry.projectId === owned.projectId && entry.worktreePath === owned.worktreePath,
+    );
+    if (!listed) continue;
+    deleteOwnedWorktree(owned, consentTo(listed));
+    for (const threadId of owned.threadIds) handled.add(threadId);
+  }
+  removeThreads(
+    threads.filter((thread) => !handled.has(thread.id)),
+    "delete",
+    true,
+  );
+}
+
+/**
+ * Sidebar-initiated delete: asks first unless the user turned confirmation off
+ * and no work in a worktree with several repositories would be lost,
  * then routes through `deleteThread`. Every thread is confirmed the same way,
  * whether or not it owns a worktree — the popover only names the worktree when
  * deleting this thread is what would take the directory with it.
@@ -1169,11 +1277,26 @@ export function requestDeleteThread(
   },
 ): void {
   if (findExperimentByThreadId(threadId)) return;
-  if (!shouldConfirmThreadDelete()) {
-    deleteThread(threadId, worktreePath, projectId);
+  const ask = () => confirmThreadDelete(threadId, worktreePath, projectId, options);
+  if (shouldConfirmThreadDelete()) {
+    ask();
     return;
   }
+  const owned =
+    worktreePath !== undefined &&
+    projectId !== undefined &&
+    ownsWorktreeAlone(threadId, worktreePath)
+      ? [{ projectId, worktreePath }]
+      : [];
+  removeUnlessAtRisk(owned, () => deleteThread(threadId, worktreePath, projectId), ask);
+}
 
+function confirmThreadDelete(
+  threadId: string,
+  worktreePath: string | undefined,
+  projectId: string | undefined,
+  options: Parameters<typeof requestDeleteThread>[3],
+): void {
   const thread = useAppStore.getState().threads.find((candidate) => candidate.id === threadId);
   // Named in the confirmation only when this delete is what removes the directory.
   const worktreeToRemove =

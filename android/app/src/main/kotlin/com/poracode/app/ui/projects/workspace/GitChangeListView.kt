@@ -288,7 +288,7 @@ private fun LazyListScope.changeSection(
 }
 
 @Composable
-private fun GitChangeRow(
+internal fun GitChangeRow(
     change: GitFileChange,
     selected: Boolean,
     enabled: Boolean,

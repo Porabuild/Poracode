@@ -10,6 +10,7 @@ export interface ConfirmationPopoverAction {
   label: string;
   variant?: ButtonVariant;
   className?: string;
+  isDisabled?: boolean;
   onPress: () => void;
 }
 
@@ -71,6 +72,7 @@ export function ConfirmationPopover(props: ConfirmationPopoverProps) {
                 key={action.label}
                 size="sm"
                 variant={action.variant ?? "primary"}
+                {...(action.isDisabled ? { isDisabled: true } : {})}
                 {...(action.className ? { className: action.className } : {})}
                 onPress={action.onPress}
               >

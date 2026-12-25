@@ -144,6 +144,8 @@ struct ProjectGitBranchInfo: Codable, Equatable, Hashable, Identifiable, Sendabl
 struct ProjectGitBranchList: Codable, Equatable, Sendable {
   let current: String
   let branches: [ProjectGitBranchInfo]
+  /// The remote's main branch, when the host knows it.
+  var defaultBranch: String?
 }
 
 struct ProjectGitWorktreeInfo: Codable, Equatable, Hashable, Identifiable, Sendable {

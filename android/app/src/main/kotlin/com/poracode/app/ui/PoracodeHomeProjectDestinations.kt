@@ -74,6 +74,7 @@ internal fun ProjectUtilityDestinationContent(
                 richChatHostLease?.connectionId == state.hostCatalog.selectedConnectionId,
             initialProjectId = destination.projectId,
             initialPullRequestNumber = destination.initialPullRequestNumber,
+            initialWorktreePath = destination.worktreePath,
             initialDestination = when (destination.utility) {
                 HomeProjectUtility.Notes -> ProjectManagementDestination.Notes
                 HomeProjectUtility.PullRequests -> ProjectManagementDestination.PullRequests

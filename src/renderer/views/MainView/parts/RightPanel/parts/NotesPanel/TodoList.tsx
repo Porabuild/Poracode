@@ -107,7 +107,7 @@ export function TodoList(props: { projectId: string }) {
           />
           <button
             type="button"
-            className="flex size-7 shrink-0 items-center justify-center rounded text-muted transition-colors enabled:hover:bg-foreground/5 enabled:hover:text-foreground disabled:opacity-30"
+            className="flex size-7 shrink-0 items-center justify-center rounded-3xl text-muted transition-colors enabled:hover:bg-[var(--row-hover)] enabled:hover:text-foreground disabled:opacity-30"
             aria-label={t`Add to-do`}
             title={t`Add to-do`}
             disabled={!draft.trim()}

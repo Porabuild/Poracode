@@ -91,6 +91,8 @@ sealed interface RichChatOperationFailure {
         val statusCode: Int?,
         val code: String,
         val requestMayHaveCommitted: Boolean,
+        /** Set only for repository errors, whose text names the repository and the reason. */
+        val hostMessage: String? = null,
     ) : RichChatOperationFailure
 
     data object InvalidRequest : RichChatOperationFailure
@@ -102,6 +104,7 @@ class RichChatGatewayException(
     val code: String,
     val requestMayHaveCommitted: Boolean,
     cause: Throwable? = null,
+    val hostMessage: String? = null,
 ) : Exception("Rich-chat request failed.", cause)
 
 sealed interface RichChatOperationResult<out T> {

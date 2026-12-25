@@ -36,17 +36,15 @@ sealed interface RouteagentU2DProfilesU2DCommandRequest_35421c706b {
     }
 }
 
-typealias RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DAuthAcknowledgedU2DWsl_cda18ebe4a = Map<String, Boolean>
-
 @Serializable
 data class RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DAuthAcknowledged_d7851314b0(
     @SerialName("native") val native: RemoteField<Boolean> = RemoteField.Missing,
-    @SerialName("wsl") val wsl: RemoteField<RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DAuthAcknowledgedU2DWsl_cda18ebe4a> = RemoteField.Missing,
+    @SerialName("wsl") val wsl: RemoteField<ProcedurecreateProjectFromFoldersResultU2DSearchSettingsU2DExclude_cda18ebe4a> = RemoteField.Missing,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
             RemoteFieldDescriptor("native", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("wsl", "RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DAuthAcknowledgedU2DWsl_cda18ebe4a", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("wsl", "ProcedurecreateProjectFromFoldersResultU2DSearchSettingsU2DExclude_cda18ebe4a", false, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }
@@ -55,29 +53,29 @@ typealias RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DEnvironment_3deec
 
 @Serializable
 data class RouteagentU2DProfilesU2DCommandResponseU2DInstance_b6587f8e60(
-    @SerialName("accentColor") val accentColor: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
+    @SerialName("accentColor") val accentColor: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = RemoteField.Missing,
     @SerialName("authAcknowledged") val authAcknowledged: RemoteField<RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DAuthAcknowledged_d7851314b0> = RemoteField.Missing,
     @SerialName("config") val config: RemoteField<JsonElement> = RemoteField.Missing,
     @SerialName("displayName") val displayName: RemoteField<String> = RemoteField.Missing,
     @SerialName("driver") val driver: String,
     @SerialName("enabled") val enabled: RemoteField<Boolean> = RemoteField.Missing,
     @SerialName("environment") val environment: RemoteField<RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DEnvironment_3deec5ec51> = RemoteField.Missing,
-    @SerialName("icon") val icon: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
+    @SerialName("icon") val icon: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = RemoteField.Missing,
     @SerialName("id") val id: String,
-    @SerialName("version") val version: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
+    @SerialName("version") val version: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = RemoteField.Missing,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("accentColor", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("accentColor", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("authAcknowledged", "RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DAuthAcknowledged_d7851314b0", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("config", "JsonElement", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("displayName", "String", false, false, null, null, 1, 120, null, null, null, null, listOf()),
             RemoteFieldDescriptor("driver", "String", true, false, null, null, 1, 64, null, null, "^[a-z0-9][a-z0-9_\\-:.]*\$", null, listOf()),
             RemoteFieldDescriptor("enabled", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("environment", "RouteagentU2DProfilesU2DCommandResponseU2DInstanceU2DEnvironment_3deec5ec51", false, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("icon", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("icon", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("id", "String", true, false, null, null, 1, 120, null, null, "^[a-z0-9][a-z0-9_\\-:.]*\$", null, listOf()),
-            RemoteFieldDescriptor("version", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("version", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }

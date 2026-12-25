@@ -44,6 +44,7 @@ internal fun ProjectGitActions(
     appliedEpoch: Int = 0,
     onAutoCreatePr: (() -> Unit)? = null,
     onOpenReviewDetails: (() -> Unit)? = null,
+    allowsInit: Boolean = true,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     Column(
@@ -114,16 +115,25 @@ internal fun ProjectGitActions(
             appliedEpoch = appliedEpoch,
             onRequest = onRequest,
             onClose = { expanded = false },
+            allowsInit = allowsInit,
         )
     }
 }
 
 @Composable
-internal fun GitConfirmationDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun GitConfirmationDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    /** Named when the action reaches one repository of several. */
+    repositoryName: String? = null,
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.git_confirmation_title)) },
-        text = { Text(stringResource(R.string.git_confirmation_message)) },
+        text = {
+            val message = stringResource(R.string.git_confirmation_message)
+            Text(if (repositoryName == null) message else "$repositoryName\n\n$message")
+        },
         confirmButton = {
             TextButton(onClick = onConfirm) { Text(stringResource(R.string.git_confirm)) }
         },

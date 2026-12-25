@@ -2258,6 +2258,21 @@ pub(crate) fn rehome_project_references(
             [duplicate_id],
         )
         .map_err(|e| e.to_string())?;
+        // The canonical project's own choice wins; what is left of the
+        // duplicate's goes with its row. Absent before schema 86.
+        for table in [
+            "project_repositories",
+            "project_repository_selections",
+            "worktree_repositories",
+        ] {
+            if conn.table_exists(None, table).map_err(|e| e.to_string())? {
+                conn.execute(
+                    &format!("UPDATE OR IGNORE {table} SET project_id = ? WHERE project_id = ?"),
+                    params![canonical_id, duplicate_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
     }
     repair_state(conn, "view", &dup_map, RemapKind::View)?;
     repair_state(conn, "groupLayouts", &dup_map, RemapKind::GroupLayouts)?;

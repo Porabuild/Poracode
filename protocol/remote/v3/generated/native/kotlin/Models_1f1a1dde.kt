@@ -11,8 +11,9 @@ enum class RoutethreadU2DCommandRequestU2DOptionU2D13U2DKind_70ab564010 {
 }
 
 @Serializable
-data class RoutethreadU2DCommandRequestU2DOptionU2D13_65b6b00dc3(
+data class RoutethreadU2DCommandRequestU2DOptionU2D13_a1015ce718(
     @SerialName("action") val action: RoutethreadU2DCommandRequestU2DOptionU2D13U2DAction_e9d06fff5d,
+    @SerialName("confirmedRepositoryWork") val confirmedRepositoryWork: RemoteField<List<ProceduregitRemoveWorktreeRequestU2DConfirmedRepositoryWorkU2DItem_2418d4dfdf>> = RemoteField.Missing,
     @SerialName("kind") val kind: RoutethreadU2DCommandRequestU2DOptionU2D13U2DKind_70ab564010,
     @SerialName("removeOwnedWorktrees") val removeOwnedWorktrees: RemoteField<Boolean> = RemoteField.Missing,
     @SerialName("threadIds") val threadIds: List<String>,
@@ -20,6 +21,7 @@ data class RoutethreadU2DCommandRequestU2DOptionU2D13_65b6b00dc3(
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
             RemoteFieldDescriptor("action", "RoutethreadU2DCommandRequestU2DOptionU2D13U2DAction_e9d06fff5d", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("confirmedRepositoryWork", "List<ProceduregitRemoveWorktreeRequestU2DConfirmedRepositoryWorkU2DItem_2418d4dfdf>", false, false, null, null, null, null, null, 500, null, null, listOf()),
             RemoteFieldDescriptor("kind", "RoutethreadU2DCommandRequestU2DOptionU2D13U2DKind_70ab564010", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("removeOwnedWorktrees", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("threadIds", "List<String>", true, false, null, null, null, null, 1, null, null, null, listOf()),

@@ -146,6 +146,7 @@
   "scheduled_tasks": [
     "automation",
     "iteration_count",
+    "repositories",
     "id",
     "name",
     "prompt",
@@ -241,5 +242,58 @@
     "grant_id",
     "state",
     "created_at"
-  ]
+  ],
+  "project_repositories": [
+    "project_id",
+    "repository_id",
+    "source",
+    "path",
+    "description",
+    "base_branch",
+    "hidden",
+    "setup_script",
+    "copy_patterns_json",
+    "created_at",
+    "updated_at"
+  ],
+  "project_repository_selections": ["project_id", "repository_ids_json", "updated_at"],
+  "worktree_repositories": [
+    "worktree_path",
+    "repository_id",
+    "project_id",
+    "name",
+    "location_kind",
+    "location_distro",
+    "source_path",
+    "checkout_path",
+    "branch",
+    "base_ref",
+    "base_commit",
+    "created_by_us",
+    "state",
+    "operation_key",
+    "copied_files_json",
+    "created_at",
+    "updated_at"
+  ],
+  "checkpoint_repositories": [
+    "thread_id",
+    "checkpoint_item_id",
+    "repository_id",
+    "location_kind",
+    "location_distro",
+    "checkout_path",
+    "git_dir",
+    "head_commit",
+    "snapshot_ref",
+    "snapshot_commit",
+    "captured_at",
+    "base_item_id",
+    "changed_files_json",
+    "safety_snapshot_ref",
+    "restore_phase",
+    "created_at",
+    "updated_at"
+  ],
+  "checkpoint_ref_cleanup": ["location_kind", "location_distro", "git_dir", "ref_name"]
 }

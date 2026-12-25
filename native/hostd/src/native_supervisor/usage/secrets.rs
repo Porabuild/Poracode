@@ -1,11 +1,13 @@
 //! Secret sealing (`lc-safe:v1:` AES-256-GCM), `provider-secrets.json` store,
 //! and native OS credential vault access (Windows Credential Manager / macOS Keychain).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+#[cfg(any(target_os = "macos", test))]
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -293,17 +295,36 @@ fn decode_cred_blob(bytes: &[u8]) -> Option<String> {
     utf8_ok
 }
 
+/// Pause after a transient Keychain failure (such as an unanswered prompt
+/// timeout) before background polling retries.
+#[cfg(any(target_os = "macos", test))]
+const TRANSIENT_KEYCHAIN_COOLDOWN: Duration = Duration::from_secs(60 * 60);
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug)]
+enum KeychainRefusal {
+    /// User explicitly declined or authentication failed; wait for manual refresh.
+    UntilManualRefresh,
+    /// Prompt timed out or failed transiently; pause background reads temporarily.
+    Until(Instant),
+}
+
 /// Items the user refused, or left unanswered. Asking again on every poll
 /// would prompt every time.
-static REFUSED_ITEMS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+#[cfg(any(target_os = "macos", test))]
+static REFUSED_ITEMS: Mutex<BTreeMap<String, KeychainRefusal>> = Mutex::new(BTreeMap::new());
 
 /// A refresh the user asked for may prompt again.
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn forget_keychain_refusals() {
     REFUSED_ITEMS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
 }
+
+#[cfg(not(any(target_os = "macos", test)))]
+pub(super) fn forget_keychain_refusals() {}
 
 /// `read` answers the exit code and output of `security`, or nothing when it
 /// did not finish.
@@ -312,24 +333,56 @@ fn unless_refused(
     item: String,
     read: impl FnOnce() -> Option<(Option<i32>, Vec<u8>)>,
 ) -> Option<String> {
-    /// `errSecItemNotFound`: nothing was asked of the user.
+    unless_refused_at(item, Instant::now(), read)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn unless_refused_at(
+    item: String,
+    now: Instant,
+    read: impl FnOnce() -> Option<(Option<i32>, Vec<u8>)>,
+) -> Option<String> {
+    /// `errSecInteractionNotAllowed` (-25308 mod 256): keychain locked / non-interactive;
+    /// macOS did not show a prompt, so retry on the next scheduled poll.
+    const INTERACTION_NOT_ALLOWED: i32 = 36;
+    /// `errSecItemNotFound` (-25300 mod 256): nothing was asked of the user.
     const NOT_FOUND: i32 = 44;
+    /// `errSecAuthFailed` (-25293 mod 256): explicit auth failure.
+    const AUTH_FAILED: i32 = 51;
+    /// `errSecUserCanceled` (-128 mod 256): user clicked Deny / Cancel.
+    const USER_CANCELED: i32 = 128;
+
     let refused = || {
         REFUSED_ITEMS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    if refused().contains(&item) {
-        return None;
+    {
+        let mut map = refused();
+        match map.get(&item).copied() {
+            Some(KeychainRefusal::UntilManualRefresh) => return None,
+            Some(KeychainRefusal::Until(until)) if now < until => return None,
+            Some(KeychainRefusal::Until(_)) => {
+                map.remove(&item);
+            }
+            None => {}
+        }
     }
     match read() {
         Some((Some(0), printed)) => {
             let value = String::from_utf8_lossy(&printed).trim().to_owned();
             (!value.is_empty()).then_some(value)
         }
-        Some((Some(NOT_FOUND), _)) => None,
+        Some((Some(NOT_FOUND | INTERACTION_NOT_ALLOWED), _)) => None,
+        Some((Some(USER_CANCELED | AUTH_FAILED), _)) => {
+            refused().insert(item, KeychainRefusal::UntilManualRefresh);
+            None
+        }
         _ => {
-            refused().insert(item);
+            let until = now
+                .checked_add(TRANSIENT_KEYCHAIN_COOLDOWN)
+                .map_or(KeychainRefusal::UntilManualRefresh, KeychainRefusal::Until);
+            refused().insert(item, until);
             None
         }
     }
@@ -368,22 +421,56 @@ pub fn read_mac_keychain_password(_service: &str, _account: Option<&str>) -> Opt
 mod tests {
     #[test]
     fn a_refused_keychain_item_is_not_asked_for_again() {
-        use super::{forget_keychain_refusals, unless_refused};
+        use super::{
+            TRANSIENT_KEYCHAIN_COOLDOWN, forget_keychain_refusals, unless_refused,
+            unless_refused_at,
+        };
+        use std::time::{Duration, Instant};
 
+        forget_keychain_refusals();
         let item = || "fixture-refused".to_owned();
         let found = || Some((Some(0), b"secret\n".to_vec()));
         let absent = || Some((Some(44), Vec::new()));
+        let locked = || Some((Some(36), Vec::new()));
         assert_eq!(unless_refused(item(), absent), None);
         assert_eq!(unless_refused(item(), found).as_deref(), Some("secret"));
+
+        // Locked keychain (errSecInteractionNotAllowed = 36) is transient and
+        // never permanently latches background reads.
+        assert_eq!(unless_refused(item(), locked), None);
+        assert_eq!(unless_refused(item(), found).as_deref(), Some("secret"));
+
+        // Explicit user denial (128) stays latched even after the cooldown until
+        // a manual refresh clears refusals.
+        let t0 = Instant::now();
         assert_eq!(
-            unless_refused(item(), || Some((Some(128), Vec::new()))),
+            unless_refused_at(item(), t0, || Some((Some(128), Vec::new()))),
             None
         );
-        assert_eq!(unless_refused(item(), found), None);
+        assert_eq!(
+            unless_refused_at(
+                item(),
+                t0 + TRANSIENT_KEYCHAIN_COOLDOWN + Duration::from_secs(1),
+                found
+            ),
+            None
+        );
         forget_keychain_refusals();
-        assert_eq!(unless_refused(item(), found).as_deref(), Some("secret"));
-        assert_eq!(unless_refused(item(), || None), None);
-        assert_eq!(unless_refused(item(), found), None);
+        assert_eq!(
+            unless_refused_at(item(), t0, found).as_deref(),
+            Some("secret")
+        );
+
+        // Timeout (None) cools down temporarily and auto-recovers after the window.
+        assert_eq!(unless_refused_at(item(), t0, || None), None);
+        assert_eq!(
+            unless_refused_at(item(), t0 + Duration::from_secs(60), found),
+            None
+        );
+        assert_eq!(
+            unless_refused_at(item(), t0 + TRANSIENT_KEYCHAIN_COOLDOWN, found).as_deref(),
+            Some("secret")
+        );
     }
 
     #[cfg(windows)]

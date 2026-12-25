@@ -57,6 +57,10 @@ only for this task and joins shutdown; an existing owner refuses. Omit that flag
 to use the running owner. A registration can remain if the subsequent task fails;
 inspect `projects list` before retrying. No WSL fallback is selected.
 
+In a project with several repositories, add repeatable `--repo NAME_OR_ID[@BRANCH]`
+to a new task or `tui` to start in a thread folder with those repositories
+(local-admin v25 for tasks).
+
 Add repeatable `--file PATH` to a new or saved-session task (local-admin v21).
 Paths resolve from the CLI's working directory: up to 16 native regular files,
 20 MiB combined. Symlinks, directories, WSL files and `--options` with files

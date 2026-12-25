@@ -14,9 +14,11 @@ export function isDraftContentNonEmpty(content: DraftContent): boolean {
 
 export interface PendingDraftWorktreeSelection {
   branch: string;
-  baseBranch: string;
+  baseBranch?: string;
   isWorktree: true;
-  worktreePath: string;
+  /** Absent for a worktree that is still to be made. */
+  worktreePath?: string;
+  transferUncommitted?: boolean;
 }
 
 export interface SavedGroupLayout {

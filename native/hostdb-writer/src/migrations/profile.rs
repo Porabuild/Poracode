@@ -104,7 +104,7 @@ mod tests {
         for change in [
             "DROP TRIGGER runtime_payload_origin_insert_reset",
             "DROP INDEX idx_runtime_item_image_refs_blob",
-            "UPDATE app_state SET value='084' WHERE key='schema_version'",
+            "UPDATE app_state SET value='086' WHERE key='schema_version'",
             "ALTER TABLE memory_entries RENAME COLUMN confidence TO ignored_confidence",
         ] {
             let dir = tempfile::tempdir()?;

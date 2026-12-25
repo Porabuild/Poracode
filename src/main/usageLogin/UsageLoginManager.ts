@@ -252,21 +252,51 @@ export class UsageLoginManager {
     config: GitHubDeviceLoginConfig,
     panel: BrowserPanelManager,
   ): Promise<UsageLoginResult> {
+    let cancelledBeforeReady = false;
+    const cancelBeforeReady = () => {
+      cancelledBeforeReady = true;
+    };
+    this.deviceLoginCancel.set(providerId, cancelBeforeReady);
+    const clearPreReadyCancel = () => {
+      if (this.deviceLoginCancel.get(providerId) === cancelBeforeReady) {
+        this.deviceLoginCancel.delete(providerId);
+      }
+    };
+
     const device = await requestGitHubDeviceCode(config);
+    if (cancelledBeforeReady) {
+      clearPreReadyCancel();
+      return { ok: false, cancelled: true };
+    }
     if (!device.device_code || !device.user_code || !device.verification_uri) {
+      clearPreReadyCancel();
       return { ok: false, error: "GitHub did not return a device code" };
     }
 
     const url = device.verification_uri_complete ?? device.verification_uri;
-    let tabId: string | undefined;
-    try {
-      tabId = (await panel.createTab({ url, activate: true })).tabId;
-    } catch (err) {
-      return { ok: false, error: (err as Error).message ?? "Failed to open login tab" };
+    const opened = await panel.openLoginTab(url);
+    if (!opened.ok) {
+      clearPreReadyCancel();
+      return opened;
+    }
+    const { tabId } = opened;
+    if (cancelledBeforeReady) {
+      clearPreReadyCancel();
+      void panel.closeTab(tabId).catch((error) => {
+        console.warn("[usage-login] failed to close login tab:", error);
+      });
+      return { ok: false, cancelled: true };
     }
 
     const providerLabel = usageProviderLabel(providerId);
     await clipboard.writeText(device.user_code);
+    if (cancelledBeforeReady) {
+      clearPreReadyCancel();
+      void panel.closeTab(tabId).catch((error) => {
+        console.warn("[usage-login] failed to close login tab:", error);
+      });
+      return { ok: false, cancelled: true };
+    }
     panel.showUsageLoginDeviceCode({
       providerId,
       providerLabel,
@@ -283,16 +313,18 @@ export class UsageLoginManager {
       const finish = (result: UsageLoginResult): void => {
         if (settled) return;
         settled = true;
-        this.deviceLoginCancel.delete(providerId);
+        if (this.deviceLoginCancel.get(providerId) === cancelActive) {
+          this.deviceLoginCancel.delete(providerId);
+        }
         if (pollTimer) clearTimeout(pollTimer);
-        if (tabId)
-          void panel.closeTab(tabId).catch((error) => {
-            console.warn("[usage-login] failed to close login tab:", error);
-          });
+        void panel.closeTab(tabId).catch((error) => {
+          console.warn("[usage-login] failed to close login tab:", error);
+        });
         panel.clearUsageLoginDeviceCode(providerId);
         resolve(result);
       };
-      this.deviceLoginCancel.set(providerId, () => finish({ ok: false, cancelled: true }));
+      const cancelActive = () => finish({ ok: false, cancelled: true });
+      this.deviceLoginCancel.set(providerId, cancelActive);
 
       const schedulePoll = (): void => {
         const delay = Math.min(intervalMs, Math.max(0, expiresAt - Date.now()));

@@ -53,6 +53,11 @@ internal fun GitActionsSheet(
     appliedEpoch: Int,
     onRequest: (GitOperationRequest) -> Unit,
     onClose: () -> Unit,
+    /** False while the folder may hold repositories of its own. */
+    allowsInit: Boolean = true,
+    /** False for one repository of several: its checkouts belong to whole thread folders. */
+    allowsWorktreeRemoval: Boolean = true,
+    title: String = stringResource(R.string.git_actions),
 ) {
     var commitMessage by rememberSaveable { mutableStateOf("") }
     var branch by rememberSaveable { mutableStateOf("") }
@@ -87,7 +92,7 @@ internal fun GitActionsSheet(
 
     PoracodeSheet(
         onDismissRequest = onClose,
-        title = stringResource(R.string.git_actions),
+        title = title,
         skipPartiallyExpanded = true,
     ) {
         if (busy || failure != null) {
@@ -284,27 +289,29 @@ internal fun GitActionsSheet(
                                 },
                             )
                         }
-                        GitActionButton(
-                            R.string.git_remove_worktree,
-                            enabled && worktreePath.isNotBlank(),
-                            variant = PoracodeButtonVariant.DangerOutlined,
-                        ) {
-                            submit(
-                                GitSheetFormKind.Worktree,
-                                GitProcedure.RemoveWorktree,
-                                mapOf("path" to JsonPrimitive(worktreePath.trim())),
-                            )
-                        }
-                        GitActionButton(R.string.git_prune_worktrees, enabled) {
-                            submit(
-                                GitSheetFormKind.Worktree,
-                                GitProcedure.PruneWorktrees,
-                                mapOf(
-                                    "activeWorktreePaths" to JsonArray(
-                                        activeWorktreePaths.map(::JsonPrimitive),
+                        if (allowsWorktreeRemoval) {
+                            GitActionButton(
+                                R.string.git_remove_worktree,
+                                enabled && worktreePath.isNotBlank(),
+                                variant = PoracodeButtonVariant.DangerOutlined,
+                            ) {
+                                submit(
+                                    GitSheetFormKind.Worktree,
+                                    GitProcedure.RemoveWorktree,
+                                    mapOf("path" to JsonPrimitive(worktreePath.trim())),
+                                )
+                            }
+                            GitActionButton(R.string.git_prune_worktrees, enabled) {
+                                submit(
+                                    GitSheetFormKind.Worktree,
+                                    GitProcedure.PruneWorktrees,
+                                    mapOf(
+                                        "activeWorktreePaths" to JsonArray(
+                                            activeWorktreePaths.map(::JsonPrimitive),
+                                        ),
                                     ),
-                                ),
-                            )
+                                )
+                            }
                         }
                     }
                     if (sourceBranch.isNotBlank()) {
@@ -374,7 +381,7 @@ internal fun GitActionsSheet(
                     }
                 }
             }
-            if (!status.isRepo) {
+            if (!status.isRepo && allowsInit) {
                 item {
                     PoracodeActionButton(
                         label = stringResource(R.string.git_init),

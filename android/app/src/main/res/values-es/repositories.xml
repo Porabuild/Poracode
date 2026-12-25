@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="repositories_add_names">Añadir %s</string>
+    <string name="repositories_add_to_thread">¿Añadir %s a este hilo?</string>
+    <string name="repositories_all_repos">Todos los repos</string>
+    <string name="repositories_base_branch">Rama base</string>
+    <string name="repositories_branch_not_found">%s no encontrada</string>
+    <string name="repositories_branch_of_named">Rama de %1$s: %2$s</string>
+    <string name="repositories_change_repos">Cambiar repos</string>
+    <plurals name="repositories_changed_files">
+        <item quantity="one">%d archivo modificado</item>
+        <item quantity="other">%d archivos modificados</item>
+    </plurals>
+    <string name="repositories_changes_move">Estos cambios se mueven con el hilo.</string>
+    <string name="repositories_changes_unreadable">%s: no se pudieron leer los cambios</string>
+    <string name="repositories_choose_branch">Elige una rama</string>
+    <string name="repositories_choose_repositories">Elegir repositorios</string>
+    <string name="repositories_choose_to_commit">Elige un repositorio para confirmar</string>
+    <string name="repositories_commit">Commit</string>
+    <plurals name="repositories_commits">
+        <item quantity="one">%d commit</item>
+        <item quantity="other">%d commits</item>
+    </plurals>
+    <string name="repositories_could_not_read_branches">No se pudieron leer las ramas</string>
+    <string name="repositories_could_not_read_changes">No se pudieron leer los cambios de %s.</string>
+    <string name="repositories_default_branch">Rama predeterminada del repositorio</string>
+    <string name="repositories_delete_worktree">Eliminar worktree</string>
+    <string name="repositories_detached_instead">En un HEAD separado en lugar de %s.</string>
+    <string name="repositories_folder_not_found">Carpeta no encontrada</string>
+    <string name="repositories_folder_stays">La carpeta se conserva</string>
+    <string name="repositories_hidden">Oculto</string>
+    <string name="repositories_hide_from_git">Ocultar en Git</string>
+    <plurals name="repositories_in_repositories">
+        <item quantity="one">en %1$d de %2$d repo</item>
+        <item quantity="other">en %1$d de %2$d repos</item>
+    </plurals>
+    <string name="repositories_in_use">En uso</string>
+    <string name="repositories_local">Local</string>
+    <string name="repositories_move_thread">Mover hilo</string>
+    <string name="repositories_move_title">¿Mover a un worktree?</string>
+    <string name="repositories_names_from">%1$s desde %2$s</string>
+    <string name="repositories_names_from_count">%1$s desde %2$s ramas</string>
+    <string name="repositories_needs_branch">%s: falta la rama</string>
+    <string name="repositories_no_changes">No hay cambios en ningún repositorio</string>
+    <string name="repositories_none_found">No se encontraron repositorios</string>
+    <string name="repositories_none_to_show">No hay repositorios que mostrar</string>
+    <string name="repositories_not_downloaded">No descargado</string>
+    <string name="repositories_not_downloaded_hint">No descargado. Ejecuta git submodule update en la carpeta del proyecto.</string>
+    <string name="repositories_not_now">Ahora no</string>
+    <string name="repositories_not_pushed">Este trabajo no se ha enviado.</string>
+    <string name="repositories_on_instead">En %1$s en lugar de %2$s.</string>
+    <string name="repositories_problem_choose">%s: elige una rama</string>
+    <string name="repositories_problem_not_found">%1$s: no se encontró %2$s</string>
+    <string name="repositories_problem_unreadable">%s: no se pudieron leer las ramas</string>
+    <string name="repositories_remote">Remoto</string>
+    <string name="repositories_removal_refused">No se eliminó nada. Hay trabajo que no se ha subido.</string>
+    <plurals name="repositories_repos_on_branch">
+        <item quantity="one">%1$d repo en %2$s</item>
+        <item quantity="other">%1$d repos en %2$s</item>
+    </plurals>
+    <string name="repositories_repos_on_branches">%1$s repos en %2$s ramas</string>
+    <string name="repositories_repositories">Repositorios</string>
+    <string name="repositories_repository_description">Descripción</string>
+    <string name="repositories_restore_branch">Restaurar rama</string>
+    <string name="repositories_rewind_summary">Los archivos se restauran en estos repositorios. Los commits se conservan.</string>
+    <string name="repositories_rewind_untouched">Añadidos después y sin cambios: %1$s</string>
+    <string name="repositories_search_branches">Buscar ramas</string>
+    <string name="repositories_search_count">Buscar en %s repos</string>
+    <string name="repositories_search_failed">No se pudieron buscar repositorios en esta carpeta.</string>
+    <string name="repositories_search_repos">Buscar repos</string>
+    <string name="repositories_truncated">Esta carpeta es demasiado grande para buscar en toda ella. Añade tú los repositorios que falten.</string>
+    <string name="repositories_try_again">Intentar de nuevo</string>
+    <string name="repositories_uncertain">El host no lo confirmó. Inténtalo de nuevo para terminar.</string>
+    <string name="repositories_unchecked">No se pudo comprobar si hay trabajo sin enviar.</string>
+    <string name="repositories_unchecked_named">No se pudo comprobar si %s tiene trabajo sin enviar.</string>
+    <string name="repositories_use_one_branch">Usar una misma rama</string>
+    <string name="repositories_changes_kept">Los cambios también se quedan en las carpetas principales de %s.</string>
+    <string name="repositories_setup_failed">El hilo se movió, pero sus scripts de configuración no se iniciaron.</string>
+    <string name="repositories_mode_branch">Rama</string>
+    <string name="repositories_mode_worktree">Worktree</string>
+    <string name="repositories_mode_worktree_with_changes">Worktree + cambios</string>
+</resources>

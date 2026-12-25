@@ -191,6 +191,9 @@ impl AppControlsMcpServer {
         if let Some(result) = self.git_tool(name, args, identity) {
             return result;
         }
+        if let Some(result) = self.repository_tool(name, args, identity) {
+            return result;
+        }
         if let Some(result) = self.git_remote_tool(name, args, identity) {
             return result;
         }

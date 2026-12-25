@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="repositories_add_names">Thêm %s</string>
+    <string name="repositories_add_to_thread">Thêm %s vào luồng này?</string>
+    <string name="repositories_all_repos">Tất cả kho</string>
+    <string name="repositories_base_branch">Nhánh gốc</string>
+    <string name="repositories_branch_not_found">Không tìm thấy %s</string>
+    <string name="repositories_branch_of_named">Nhánh của %1$s: %2$s</string>
+    <string name="repositories_change_repos">Đổi kho</string>
+    <plurals name="repositories_changed_files">
+        <item quantity="other">%d tệp đã thay đổi</item>
+    </plurals>
+    <string name="repositories_changes_move">Các thay đổi này sẽ chuyển cùng luồng.</string>
+    <string name="repositories_changes_unreadable">%s: không đọc được thay đổi</string>
+    <string name="repositories_choose_branch">Chọn một nhánh</string>
+    <string name="repositories_choose_repositories">Chọn kho lưu trữ</string>
+    <string name="repositories_choose_to_commit">Chọn kho lưu trữ để commit</string>
+    <string name="repositories_commit">Commit</string>
+    <plurals name="repositories_commits">
+        <item quantity="other">%d commit</item>
+    </plurals>
+    <string name="repositories_could_not_read_branches">Không đọc được các nhánh</string>
+    <string name="repositories_could_not_read_changes">Không thể đọc các thay đổi trong %s.</string>
+    <string name="repositories_default_branch">Nhánh mặc định của kho lưu trữ</string>
+    <string name="repositories_delete_worktree">Xóa cây làm việc</string>
+    <string name="repositories_detached_instead">Đang ở HEAD tách rời thay vì %s.</string>
+    <string name="repositories_folder_not_found">Không tìm thấy thư mục</string>
+    <string name="repositories_folder_stays">Thư mục được giữ lại</string>
+    <string name="repositories_hidden">Đã ẩn</string>
+    <string name="repositories_hide_from_git">Ẩn khỏi Git</string>
+    <plurals name="repositories_in_repositories">
+        <item quantity="other">trong %1$d trên %2$d kho</item>
+    </plurals>
+    <string name="repositories_in_use">Đang dùng</string>
+    <string name="repositories_local">Cục bộ</string>
+    <string name="repositories_move_thread">Chuyển luồng</string>
+    <string name="repositories_move_title">Chuyển sang cây làm việc?</string>
+    <string name="repositories_names_from">%1$s từ %2$s</string>
+    <string name="repositories_names_from_count">%1$s từ %2$s nhánh</string>
+    <string name="repositories_needs_branch">%s: cần một nhánh</string>
+    <string name="repositories_no_changes">Không có thay đổi trong kho lưu trữ nào</string>
+    <string name="repositories_none_found">Không tìm thấy kho lưu trữ</string>
+    <string name="repositories_none_to_show">Không có kho lưu trữ để hiển thị</string>
+    <string name="repositories_not_downloaded">Chưa tải xuống</string>
+    <string name="repositories_not_downloaded_hint">Chưa tải xuống. Chạy git submodule update trong thư mục dự án.</string>
+    <string name="repositories_not_now">Để sau</string>
+    <string name="repositories_not_pushed">Công việc này chưa được đẩy lên.</string>
+    <string name="repositories_on_instead">Đang ở %1$s thay vì %2$s.</string>
+    <string name="repositories_problem_choose">%s: hãy chọn một nhánh</string>
+    <string name="repositories_problem_not_found">%1$s: không tìm thấy %2$s</string>
+    <string name="repositories_problem_unreadable">%s: không đọc được các nhánh</string>
+    <string name="repositories_remote">Từ xa</string>
+    <string name="repositories_removal_refused">Chưa xóa gì. Có công việc chưa được đẩy lên.</string>
+    <plurals name="repositories_repos_on_branch">
+        <item quantity="other">%1$d kho trên %2$s</item>
+    </plurals>
+    <string name="repositories_repos_on_branches">%1$s kho trên %2$s nhánh</string>
+    <string name="repositories_repositories">Kho lưu trữ</string>
+    <string name="repositories_repository_description">Mô tả</string>
+    <string name="repositories_restore_branch">Khôi phục nhánh</string>
+    <string name="repositories_rewind_summary">Các tệp được khôi phục trong những kho lưu trữ này. Các commit được giữ lại.</string>
+    <string name="repositories_rewind_untouched">Được thêm sau và giữ nguyên: %1$s</string>
+    <string name="repositories_search_branches">Tìm nhánh</string>
+    <string name="repositories_search_count">Tìm trong %s kho</string>
+    <string name="repositories_search_failed">Không thể tìm kho lưu trữ trong thư mục này.</string>
+    <string name="repositories_search_repos">Tìm kho</string>
+    <string name="repositories_truncated">Thư mục này quá lớn để tìm kiếm toàn bộ. Hãy tự thêm các kho lưu trữ còn thiếu.</string>
+    <string name="repositories_try_again">Thử lại</string>
+    <string name="repositories_uncertain">Máy chủ chưa xác nhận. Hãy thử lại để hoàn tất.</string>
+    <string name="repositories_unchecked">Không thể kiểm tra công việc chưa được đẩy lên.</string>
+    <string name="repositories_unchecked_named">Không thể kiểm tra công việc chưa được đẩy lên trong %s.</string>
+    <string name="repositories_use_one_branch">Dùng một nhánh</string>
+    <string name="repositories_changes_kept">Các thay đổi cũng được giữ lại trong thư mục chính của %s.</string>
+    <string name="repositories_setup_failed">Luồng đã được chuyển nhưng các tập lệnh thiết lập chưa chạy.</string>
+    <string name="repositories_mode_branch">Nhánh</string>
+    <string name="repositories_mode_worktree">Worktree</string>
+    <string name="repositories_mode_worktree_with_changes">Worktree + thay đổi</string>
+</resources>

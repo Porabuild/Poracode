@@ -32,12 +32,21 @@ pub(crate) fn start_worktree_setup(
     registered: &str,
     script: &str,
 ) -> Result<(), String> {
+    start_setup_shell(native, project, registered, registered, script)
+}
+
+/// Runs `script` in the checkout at `folder`, in a terminal that belongs to the
+/// worktree at `registered`.
+pub(crate) fn start_setup_shell(
+    native: &crate::native_supervisor::NativeSupervisor,
+    project: &Value,
+    registered: &str,
+    folder: &str,
+    script: &str,
+) -> Result<(), String> {
     let location = &project["location"];
     let project_id = project["id"].as_str().unwrap_or_default();
-    let mut key = registered
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_owned();
+    let mut key = folder.replace('\\', "/").trim_end_matches('/').to_owned();
     if location["kind"] == "windows" {
         key = key.to_lowercase();
     }
@@ -48,7 +57,7 @@ pub(crate) fn start_worktree_setup(
             (hash ^ u32::from(unit)).wrapping_mul(0x01000193)
         });
     let worktree =
-        crate::native_supervisor::sessions::apply_reopen_worktree_location(location, registered);
+        crate::native_supervisor::sessions::apply_reopen_worktree_location(location, folder);
     native
         .terminal()
         .start_shell(
@@ -91,6 +100,14 @@ pub(crate) fn prepare_worktree(
             "project_not_found",
             "Project not found.",
         ));
+    }
+    if let Some(registered) = recorded_thread_folder(db, &project, path)? {
+        let native = require_native(ctx)?;
+        native
+            .start_repository_setups(&project, &registered)
+            .map_err(|msg| V3Response::error(502, "worktree_setup_failed", &msg))?;
+        show_setup_terminal(ctx, body, &registered);
+        return Ok(());
     }
     let location = &project["location"];
     let listed = ctx.call_supervisor("gitListWorktrees", json!({"projectLocation":location}))?;
@@ -144,23 +161,119 @@ pub(crate) fn prepare_worktree(
         .as_str()
         .filter(|s| !s.trim().is_empty())
     {
-        let native = ctx.native_supervisor.ok_or_else(|| {
-            V3Response::error(
-                503,
-                "supervisor_unavailable",
-                "Supervisor is not available.",
-            )
-        })?;
+        let native = require_native(ctx)?;
         start_worktree_setup(native, &project, registered, script)
             .map_err(|msg| V3Response::error(502, "worktree_setup_failed", &msg))?;
     }
-    // A desktop owning this host shows the setup terminal.
+    show_setup_terminal(ctx, body, registered);
+    Ok(())
+}
+
+/// A desktop owning this host shows the setup terminal.
+fn show_setup_terminal(ctx: &V3DispatchContext<'_>, body: &Value, registered: &str) {
     let _ = ctx.call_native_request(
         "dispatch-thread-command",
-        json!({"kind":"prepare-worktree", "threadId":body["threadId"], "projectId":project_id,
-            "worktreePath":registered}),
+        json!({"kind":"prepare-worktree", "threadId":body["threadId"],
+            "projectId":body["projectId"], "worktreePath":registered}),
     );
-    Ok(())
+}
+
+fn require_native<'a>(
+    ctx: &V3DispatchContext<'a>,
+) -> Result<&'a crate::native_supervisor::NativeSupervisor, V3Response> {
+    ctx.native_supervisor.ok_or_else(|| {
+        V3Response::error(
+            503,
+            "supervisor_unavailable",
+            "Supervisor is not available.",
+        )
+    })
+}
+
+/// The stored path of a thread folder with several repositories, which the
+/// project's own Git may not know.
+fn recorded_thread_folder(
+    db: &crate::db::EmbeddedDb,
+    project: &Value,
+    path: &str,
+) -> Result<Option<String>, V3Response> {
+    let (Some(id), Some(location)) = (
+        project["id"].as_str(),
+        crate::repositories::parse_location(&project["location"]),
+    ) else {
+        return Ok(None);
+    };
+    let rows = crate::repositories::thread_folder_rows(db, id, &location, path)
+        .map_err(|error| V3Response::error(500, &error.code, &error.message))?;
+    Ok(rows
+        .into_iter()
+        .find(|row| row.state == "ready")
+        .map(|row| row.worktree_path))
+}
+
+/// Makes the folder for a start that names `repositories`, and puts it into
+/// the request as if the client had made it.
+fn make_requested_folder(
+    ctx: &V3DispatchContext<'_>,
+    thread_id: &str,
+    body: &mut Value,
+) -> Result<Option<ThreadFolder>, V3Response> {
+    let Some(requested) = body.get("repositories").filter(|list| !list.is_null()) else {
+        return Ok(None);
+    };
+    if body["worktreePath"]
+        .as_str()
+        .is_some_and(|path| !path.is_empty())
+    {
+        return Err(V3Response::error(
+            400,
+            "invalid_request",
+            "repositories cannot be combined with worktreePath.",
+        ));
+    }
+    let folder = require_native(ctx)?
+        .make_thread_folder(&FolderRequest {
+            project_id: body["projectId"].as_str().unwrap_or_default(),
+            repositories: Some(requested),
+            parent: Parent::None,
+            branch: body["worktreeBranch"]
+                .as_str()
+                .filter(|branch| !branch.is_empty()),
+            key: thread_id,
+            with_changes: false,
+        })
+        .map_err(|error| V3Response::error(error.status, &error.code, &error.message))?;
+    body["worktreePath"] = json!(folder.path);
+    body["worktreeBranch"] = json!(folder.branch);
+    body["isNewWorktree"] = json!(true);
+    Ok(Some(folder))
+}
+
+/// The client could not snapshot a folder that did not exist when it sent the
+/// first message. A failed snapshot only means that this turn has none.
+fn capture_first_checkpoint(
+    ctx: &V3DispatchContext<'_>,
+    thread_id: &str,
+    body: &Value,
+    launch: &Value,
+) {
+    let Some(item) = body["userMessageItemId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+    else {
+        return;
+    };
+    let payload = json!({
+        "threadId": thread_id,
+        "checkpointItemId": item,
+        "projectLocation": launch["projectLocation"],
+    });
+    if let Some(Err(error)) = ctx
+        .native_supervisor
+        .and_then(|native| native.try_dispatch("createFileCheckpoint", &payload))
+    {
+        eprintln!("poracode-hostd: first checkpoint of {thread_id}: {error}");
+    }
 }
 
 pub(crate) fn import_session(
@@ -447,6 +560,28 @@ pub(super) fn handle_thread_command(
                 Ok(receipt) => receipt,
                 Err(resp) => return resp,
             };
+            let folder = match make_requested_folder(ctx, thread_id, &mut body) {
+                Ok(folder) => folder,
+                Err(resp) => {
+                    receipt.fail();
+                    return resp;
+                }
+            };
+            // A saved thread keeps its folder, so that it can be started again.
+            let is_saved = || {
+                db.execute_op("read_thread", &json!({ "id": thread_id }))
+                    .map_or(true, |thread| !thread.is_null())
+            };
+            let take_back = || {
+                if let (Some(folder), Some(native)) = (&folder, ctx.native_supervisor)
+                    && !is_saved()
+                {
+                    let left = native.remove_thread_folder_of(folder, String::new());
+                    if !left.is_empty() {
+                        eprintln!("poracode-hostd:{left}");
+                    }
+                }
+            };
             let preparing = body["isNewWorktree"] == true && body["worktreePath"].is_string();
             let preflight = if preparing {
                 prepare_worktree(ctx, &body)
@@ -458,7 +593,8 @@ pub(super) fn handle_thread_command(
             {
                 Ok(l) => l,
                 Err(resp) => {
-                    if preparing && resp.status != 404 {
+                    take_back();
+                    if preparing && folder.is_none() && resp.status != 404 {
                         receipt.uncertain();
                     } else {
                         receipt.fail();
@@ -470,6 +606,9 @@ pub(super) fn handle_thread_command(
                 "type": "remote-threads-changed",
                 "threadIds": [thread_id],
             }));
+            if folder.is_some() {
+                capture_first_checkpoint(ctx, thread_id, &body, &launch);
+            }
             match ctx.call_supervisor("startThread", launch) {
                 Ok(_) => {
                     let result = json!({ "ok": true });
@@ -636,10 +775,15 @@ pub(super) fn handle_thread_command(
                     "Bulk thread removal anchor must be the first thread id.",
                 );
             }
+            let confirmed_work = match ConfirmedWork::read(&body) {
+                Ok(confirmed) => confirmed,
+                Err(error) => return V3Response::error(error.status, &error.code, &error.message),
+            };
             let request = RemoveThreads {
                 thread_ids: &ids,
                 archive: body["action"] == "archive",
                 worktrees: body["removeOwnedWorktrees"] == true,
+                confirmed_work,
             };
             run_thread_command(ctx, db, |commands| commands.remove_threads(&request))
         }
@@ -683,8 +827,12 @@ pub(super) fn handle_thread_command(
                 return V3Response::error(400, "invalid_request", "worktreePath is required.");
             };
             let ids = command_thread_ids(&body, thread_id);
+            let confirmed_work = match ConfirmedWork::read(&body) {
+                Ok(confirmed) => confirmed,
+                Err(error) => return V3Response::error(error.status, &error.code, &error.message),
+            };
             run_thread_command(ctx, db, |commands| {
-                commands.delete_worktree_group(project_id, path, &ids)
+                commands.delete_worktree_group(project_id, path, &ids, &confirmed_work)
             })
         }
         "create" | "fork" => {

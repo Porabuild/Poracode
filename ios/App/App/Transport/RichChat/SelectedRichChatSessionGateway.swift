@@ -176,6 +176,9 @@ actor SelectedRichChatSessionGateway {
     if error.code == "invalid_response" { return .invalidResponse }
     guard error.status > 0 else { return .transport }
     let code = sanitizedCode(error.code)
+    if code?.hasPrefix("checkpoint_repository_") == true, !error.message.isEmpty {
+      return .repositoryBlocked(message: error.message)
+    }
     let missingScope = error.status == 403 && code == "missing_scope" ? requiredScope : nil
     return .http(statusCode: error.status, code: code, missingScope: missingScope)
   }

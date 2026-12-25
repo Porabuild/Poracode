@@ -64,10 +64,12 @@ vi.mock("./parts/UsageProviderCard", () => ({
     id,
     label,
     draggable,
+    footer,
   }: {
     id: string;
     label: string;
     draggable?: boolean;
+    footer?: ReactNode;
   }) => {
     const usage = useProviderUsage(id);
     cardRendered(id);
@@ -79,6 +81,7 @@ vi.mock("./parts/UsageProviderCard", () => ({
         data-draggable={String(draggable ?? true)}
       >
         {usage?.windows[0]?.usedPercent}
+        {footer ? <span data-testid={`usage-card-footer-${id}`}>{footer}</span> : null}
       </span>
     );
   },
@@ -578,5 +581,81 @@ describe("usage panel host ownership", () => {
       "codex",
       "grok",
     ]);
+  });
+
+  it("shows a per-card updated footer only for healthy providers lagging at least 2m behind the panel timestamp", async () => {
+    const now = Date.now();
+    const freshAt = now - 10_000;
+    const withinThresholdAt = freshAt - 119_000;
+    const staleAt = now - 12 * 60_000;
+    const snapshots = {
+      claude: { providerId: "claude", status: "ok" as const, windows: [], fetchedAt: freshAt },
+      codex: {
+        providerId: "codex",
+        status: "ok" as const,
+        windows: [],
+        fetchedAt: withinThresholdAt,
+      },
+      muse: { providerId: "muse", status: "ok" as const, windows: [], fetchedAt: staleAt },
+      grok: {
+        providerId: "grok",
+        status: "error" as const,
+        error: "HTTP 503",
+        windows: [],
+        fetchedAt: staleAt,
+      },
+    };
+    useSharedSettings.setState((state) => ({
+      usage: { ...state.usage, providerOrder: ["claude", "codex", "muse", "grok"] },
+    }));
+    useProviderUsageStore.setState({ snapshots });
+    bridge.getProviderUsage.mockResolvedValueOnce({
+      snapshots: Object.values(snapshots) as never,
+      fromCache: true,
+    });
+
+    render(<UsagePanel />);
+    await act(async () => {});
+
+    expect(screen.queryByTestId("usage-card-footer-claude")).toBeNull();
+    expect(screen.queryByTestId("usage-card-footer-codex")).toBeNull();
+    expect(screen.queryByTestId("usage-card-footer-grok")).toBeNull();
+    expect(screen.getByTestId("usage-card-footer-muse")).toHaveTextContent(/Updated 12m ago/);
+  });
+
+  it("shows the per-card updated footer through real UsageProviderCardView on remote hosts", () => {
+    const now = Date.now();
+    const freshAt = now - 10_000;
+    const staleAt = now - 12 * 60_000;
+    useRemoteServersStore.setState({
+      servers: [
+        {
+          desktopId: "remote-a",
+          label: "Remote A",
+          scopes: ["session:read", "session:operate"],
+        } as never,
+      ],
+      runtime: { "remote-a": { status: "online" } as never },
+    });
+    useUsageScopeStore.setState({ desktopId: "remote-a" });
+    const store = useHostUsageStore.getState();
+    store.complete("remote-a", store.begin("remote-a"), [
+      {
+        providerId: "claude",
+        status: "ok",
+        windows: [{ id: "session-5h", label: "Session (5h)", usedPercent: 10 }],
+        fetchedAt: freshAt,
+      },
+      {
+        providerId: "muse",
+        status: "ok",
+        windows: [{ id: "session-5h", label: "Session (5h)", usedPercent: 20 }],
+        fetchedAt: staleAt,
+      },
+    ]);
+
+    render(<UsagePanel />);
+
+    expect(screen.getAllByText(/Updated 12m ago/)).toHaveLength(1);
   });
 });

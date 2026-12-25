@@ -6,6 +6,7 @@
 
 mod claude_token;
 pub mod cloud_and_cli;
+mod codex_token;
 mod factory_credentials;
 mod grok_sdk;
 mod grok_token;
@@ -27,9 +28,10 @@ use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::binary_exec::user_home_dir;
@@ -40,7 +42,6 @@ use super::secrets::UsageSecretStore;
 const MAX_USAGE_HTTP_BYTES: usize = 2 * 1024 * 1024;
 pub const USER_AGENT: &str = "Poracode";
 
-#[derive(Clone)]
 pub struct CollectorContext {
     pub provider_id: String,
     pub secrets: Arc<UsageSecretStore>,
@@ -53,6 +54,10 @@ pub struct CollectorContext {
     pub home: Option<PathBuf>,
     /// Distributions that may hold a sign-in Windows does not.
     pub wsl: Option<Arc<WslSignIns>>,
+    /// Exact post-write file generation recorded when this collector renewed a
+    /// profile credential file in place, so the host can adopt the new scope
+    /// without accepting unrelated external credential swaps.
+    pub renewed_generation: Mutex<Option<String>>,
 }
 
 /// Test builds never reach the user's home, environment or credential stores,
@@ -298,7 +303,7 @@ pub const BUILTIN_COLLECTORS: &[CollectorSpec] = &[
     },
     CollectorSpec {
         id: "antigravity",
-        default_interval_minutes: 15,
+        default_interval_minutes: 0,
         backoff_ms: SLOW_BACKOFF_MS,
         home_env_key: None,
         account: None,
@@ -875,6 +880,19 @@ mod transport_tests {
         }
         Ok(())
     }
+}
+
+pub(super) fn record_renewed_credential(slot: &Mutex<Option<String>>, path: &Path) {
+    let generation = credential_file_generation(path);
+    *slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(generation);
+}
+
+pub(super) fn jwt_claims(token: &str) -> Option<Value> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 pub fn simple_snapshot(

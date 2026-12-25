@@ -25,6 +25,12 @@ import { buildBranchPrKey, resolvePrKey } from "@/renderer/state/gitSelectors";
 import { autoLinkBranchPullRequest } from "@/renderer/actions/threadPrActions";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { isTabBottomDocked } from "@/renderer/state/panelDockSelectors";
+import {
+  hasKnownRepositories,
+  hasNoRepositoryAtRoot,
+  loadProjectRepositories,
+  useProjectRepositoriesStore,
+} from "@/renderer/state/projectRepositories/projectRepositoriesStore";
 import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useAuxiliaryThreadWindows } from "./auxiliaryThreadWindows";
@@ -938,6 +944,16 @@ export async function refreshGitProject(
 ): Promise<void> {
   const isActive = options.isActive ?? alwaysActive;
   if (!isActive()) return;
+  // Its repositories are read one by one where they are shown. After a restart
+  // the layout is not known yet, only that there were several.
+  if (
+    hasKnownRepositories(project.id) &&
+    !useProjectRepositoriesStore.getState().entries[project.id]?.data
+  ) {
+    await loadProjectRepositories(project.id);
+    if (!isActive()) return;
+  }
+  if (hasNoRepositoryAtRoot(project.id)) return;
   if (refreshingProjects.has(project.id)) {
     if (reason === "watcher" || reason === "watcher-details") {
       recordPendingWatcherScope(project.id, options, reason === "watcher-details");

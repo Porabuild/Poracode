@@ -106,6 +106,8 @@ struct GitRemoveWorktreeRequest: Codable, Equatable, Sendable {
   var expectedBranch: String?
   var expectedOwnerToken: String?
   var force: Bool?
+  /// The listed work of several repositories that the user agreed to lose.
+  var confirmedRepositoryWork: [ConfirmedRepositoryWork]?
 }
 
 struct GitFileRequest: Codable, Equatable, Sendable {

@@ -144,6 +144,17 @@ const INVALID_RESULT_CASES = [
   ["ensureThreadRunning", null],
   ["createRevertAnchor", null],
   ["relocateProject", null],
+  ["listProjectRepositories", null],
+  ["updateProjectRepository", null],
+  ["addProjectRepository", null],
+  ["removeProjectRepository", null],
+  ["createProjectFromFolders", null],
+  ["listWorktreeRepositories", null],
+  ["inspectWorktreeRemoval", null],
+  ["createRepositoryWorktree", null],
+  ["addWorktreeRepositories", null],
+  ["moveThreadToRepositoryWorktree", null],
+  ["restoreRepositoryBranch", null],
   ["cloneRepo", null],
   ["extractContext", null],
   ["connectThreadVoice", null],
@@ -168,15 +179,15 @@ describe("remote procedure result goldens", () => {
     );
   });
 
-  it("counts 201 allowlisted procedures, contracts, and unique contracts", () => {
+  it("counts 212 allowlisted procedures, contracts, and unique contracts", () => {
     expect({
       allowlisted: PROCEDURE_NAMES.length,
       contracts: REMOTE_PROCEDURE_CONTRACTS.length,
       uniqueContracts: CONTRACTS_BY_NAME.size,
-    }).toEqual({ allowlisted: 201, contracts: 201, uniqueContracts: 201 });
+    }).toEqual({ allowlisted: 212, contracts: 212, uniqueContracts: 212 });
   });
 
-  it("partitions 69 omitted and 132 json result procedures by fixture and producer schema", () => {
+  it("partitions 69 omitted and 143 json result procedures by fixture and producer schema", () => {
     expect(
       OMITTED_NAMES.filter((name) => ipcProcedureMap[name].resultSchema !== omittedResultSchema),
       "fixture-omitted procedures missing the producer omitted schema",
@@ -191,7 +202,7 @@ describe("remote procedure result goldens", () => {
       omittedSchemas: OMITTED_SCHEMA_NAMES.length,
     }).toEqual({
       omittedFixtures: 69,
-      jsonContracts: 132,
+      jsonContracts: 143,
       omittedSchemas: 69,
     });
   });

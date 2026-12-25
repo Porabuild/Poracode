@@ -444,9 +444,9 @@ export const ImageCard = memo(function ImageCard({
         <span className="poracode-image-action-toolbar absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-lg bg-black/50 p-0.5 backdrop-blur-sm transition-opacity duration-150">
           <CopyImageButton resolveFullSource={fullSource} />
           <DownloadImageButton fileName={source.fileName} resolveFullSource={fullSource} />
-          <IconButton label={t`Open preview`} onClick={openPreview}>
+          <ImageActionButton label={t`Open preview`} onClick={openPreview}>
             <Maximize2 className="size-3.5" />
-          </IconButton>
+          </ImageActionButton>
         </span>
       ) : null}
     </span>
@@ -478,9 +478,9 @@ function CopyImageButton({
   }
 
   return (
-    <IconButton label={copied ? t`Copied` : t`Copy image`} onClick={() => void onCopy()}>
+    <ImageActionButton label={copied ? t`Copied` : t`Copy image`} onClick={() => void onCopy()}>
       {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
-    </IconButton>
+    </ImageActionButton>
   );
 }
 
@@ -503,13 +503,13 @@ function DownloadImageButton({
   }
 
   return (
-    <IconButton label={t`Download image`} onClick={() => void onDownload()}>
+    <ImageActionButton label={t`Download image`} onClick={() => void onDownload()}>
       <Download className="size-3.5" />
-    </IconButton>
+    </ImageActionButton>
   );
 }
 
-function IconButton({
+function ImageActionButton({
   label,
   onClick,
   children,
@@ -523,7 +523,7 @@ function IconButton({
       type="button"
       aria-label={label}
       title={label}
-      className="flex size-6 items-center justify-center rounded text-white/80 transition-colors hover:bg-white/20 hover:text-white"
+      className="flex size-6 items-center justify-center rounded-3xl text-white/80 transition-colors hover:bg-white/20 hover:text-white"
       onClick={(event) => {
         event.stopPropagation();
         onClick();

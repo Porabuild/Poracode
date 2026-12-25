@@ -388,6 +388,50 @@ final class SettingsUICompositionTests: XCTestCase {
     XCTAssertNotNil(hidden)
   }
 
+  func testUsagePresentationStaleUpdatedDateOnlyFlagsLaggingHealthyCards() {
+    func snapshot(status: SettingsUsageStatus, fetchedAt: Int64) -> SettingsUsageSnapshot {
+      SettingsUsageSnapshot(
+        providerId: "muse",
+        status: status,
+        windows: [],
+        fetchedAt: fetchedAt,
+        authenticatedAs: nil,
+        plan: nil,
+        error: nil,
+        rateLimitedUntil: nil,
+        cost: nil,
+        credits: nil,
+        tokens: nil
+      )
+    }
+
+    let latest: Int64 = 1_700_000_600_000
+    XCTAssertNotNil(
+      SettingsUsagePresentation.staleUpdatedDate(
+        for: snapshot(status: .ok, fetchedAt: latest - 120_000),
+        latestFetchedAt: latest
+      )
+    )
+    XCTAssertNil(
+      SettingsUsagePresentation.staleUpdatedDate(
+        for: snapshot(status: .ok, fetchedAt: latest - 119_999),
+        latestFetchedAt: latest
+      )
+    )
+    XCTAssertNil(
+      SettingsUsagePresentation.staleUpdatedDate(
+        for: snapshot(status: .error, fetchedAt: latest - 600_000),
+        latestFetchedAt: latest
+      )
+    )
+    XCTAssertNil(
+      SettingsUsagePresentation.staleUpdatedDate(
+        for: snapshot(status: .ok, fetchedAt: 0),
+        latestFetchedAt: latest
+      )
+    )
+  }
+
   func testUsageDisplayMigratesLegacyFieldsOnceAndKeepsThemAcrossHosts() throws {
     let usage = SettingsUsagePreferences(
       autoRefresh: true,

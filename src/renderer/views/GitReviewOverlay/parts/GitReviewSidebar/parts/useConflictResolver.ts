@@ -15,6 +15,11 @@ import {
 } from "@/renderer/components/providers/conflictResolver";
 import { recordAiAction } from "@/renderer/state/usageRecorder";
 
+import {
+  owningProject,
+  owningProjectPath,
+  repositoryScopeOf,
+} from "@/renderer/state/projectRepositories/repositoryScope";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -47,7 +52,10 @@ export function useConflictResolver(params: {
   onLaunchResolverThread?: ((input: ConflictResolverLaunchInput) => void) | undefined;
 }) {
   const { t } = useLingui();
-  const { project, mergeConflictFiles, worktreePath, worktreeBranch } = params;
+  const { project, mergeConflictFiles } = params;
+  const checkout = repositoryScopeOf(project)?.checkout;
+  const worktreePath = checkout?.worktreePath ?? params.worktreePath;
+  const worktreeBranch = checkout?.branch ?? params.worktreeBranch;
 
   const agentStatuses = useAgentStatusesStore((s) => s.agentStatuses);
   const wslAgentStatuses = useAgentStatusesStore((s) => s.wslAgentStatuses);
@@ -100,7 +108,9 @@ export function useConflictResolver(params: {
 
     const config = resolveConflictResolverSettingsLaunchConfig(liveSettings, provider);
 
-    const fileList = mergeConflictFiles.map((f) => `- ${f.path}`).join("\n");
+    const fileList = mergeConflictFiles
+      .map((file) => `- ${owningProjectPath(project, file.path)}`)
+      .join("\n");
     const prompt = t`Resolve conflicts in this worktree. First inspect Git status and the active operation; the file list below may be stale. Compare both sides and the base, preserving intended behavior and unrelated edits. During rebase, verify what ours/theirs refer to. Handle rename/delete, binary, and generated-file conflicts using repository conventions. If intent is ambiguous, ask before discarding changes. Validate the resolution with appropriate checks, then stage only resolved paths. Do not commit, continue or abort the operation, or push. Report resolutions, checks, and remaining conflicts.
 
 Files:
@@ -132,7 +142,7 @@ ${fileList}`;
 
     const store = useAppStore.getState();
     const thread = store.createThread({
-      projectId: project.id,
+      projectId: owningProject(project).id,
       agentKind: launchInput.agentKind,
       config: launchInput.config,
       prompt,

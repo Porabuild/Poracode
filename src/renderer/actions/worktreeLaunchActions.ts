@@ -1,5 +1,5 @@
 import { msg } from "@lingui/core/macro";
-import type { Project } from "@/shared/contracts";
+import type { Project, WorktreeRepository } from "@/shared/contracts";
 import { worktreeScriptShellId } from "@/shared/worktreeScriptShell";
 import { buildWorktreeLocation, normalizeWorktreePathForComparison } from "@/shared/worktree";
 import { projectHostRunsOnThisMachine } from "@/renderer/state/hostLocality";
@@ -10,6 +10,7 @@ import { removeTerminalTab } from "@/renderer/actions/terminalTabActions";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { revealRightPanelTab } from "@/renderer/state/panelFocusScope";
 import { getProjectActiveWorktreePaths } from "@/renderer/state/gitRefresh";
+import { hasNoRepositoryAtRoot } from "@/renderer/state/projectRepositories/projectRepositoriesStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import {
@@ -65,7 +66,7 @@ export async function primeWorktreeGitStates(
   const watchWorktrees = readBridge()
     .gitWatchWorktrees({ projectId: project.id, worktreePaths: watched })
     .catch(() => undefined);
-  if (project.location.kind === "wsl") return;
+  if (project.location.kind === "wsl" || hasNoRepositoryAtRoot(project.id)) return;
   await watchWorktrees;
   void readBridge()
     .gitWorktreeStatusBatch({ projectLocation: project.location, worktreePaths: targets })
@@ -77,11 +78,17 @@ export async function primeWorktreeGitStates(
     .catch(() => undefined);
 }
 
+export interface WorktreeSetupOptions {
+  openTerminalPanel?: boolean;
+  /** Runs in this repository's checkout. The terminal still belongs to the thread's folder. */
+  repository?: Pick<WorktreeRepository, "name" | "location">;
+}
+
 export function runWorktreeSetupScript(
   project: Project,
   worktreePath: string,
   setupScript: string,
-  options: { openTerminalPanel?: boolean } = {},
+  options: WorktreeSetupOptions = {},
 ): Promise<void> {
   // Blank / comments-only scripts have nothing to run — skip the terminal
   // entirely rather than leaving an idle "setup" shell behind.
@@ -158,11 +165,15 @@ function startWorktreeSetupScript(
   project: Project,
   worktreePath: string,
   setupScript: string,
-  options: { openTerminalPanel?: boolean },
+  options: WorktreeSetupOptions,
 ): Promise<void> {
-  const wtLocation = buildWorktreeLocation(project.location, worktreePath);
+  const wtLocation =
+    options.repository?.location ?? buildWorktreeLocation(project.location, worktreePath);
   const store = useDevTerminalStore.getState();
-  const tab = store.addTab(project.id, setupTabTitle(), worktreePath);
+  const title = options.repository
+    ? `${setupTabTitle()} · ${options.repository.name}`
+    : setupTabTitle();
+  const tab = store.addTab(project.id, title, worktreePath);
   const openTerminalPanel = options.openTerminalPanel !== false;
   const autoShow = openTerminalPanel && useSharedSettings.getState().autoShowTerminalPanel;
   if (autoShow) {

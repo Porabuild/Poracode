@@ -413,6 +413,15 @@ describe("assertTuiTerminal", () => {
 });
 
 describe("parseTuiCliOptions", () => {
+  it("collects --repo for new threads only", () => {
+    expect(parseTuiCliOptions(["--repo", "api", "--repo", "web-app@main"])).toEqual({
+      repositories: ["api", "web-app@main"],
+    });
+    expect(() => parseTuiCliOptions(["--repo", "api", "--continue"])).toThrow("new threads");
+    expect(() => parseTuiCliOptions(["--repo", "api", "--session", "s"])).toThrow("new threads");
+    expect(() => parseTuiCliOptions(["--repo", "@main"])).toThrow("repository name or id");
+  });
+
   describe("parses explicit TUI flags and one-shot print aliases", () => {
     it("-c --session saved --prompt --auto path", () => {
       expect(

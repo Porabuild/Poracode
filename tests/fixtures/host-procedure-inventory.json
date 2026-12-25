@@ -2,17 +2,17 @@
   "snapshotDate": "2026-12-07",
   "ipcMapVersion": 19,
   "counts": {
-    "ipc": 417,
+    "ipc": 428,
     "byCategory": {
       "client-local": 30,
       "electron-only": 57,
       "host-domain-local": 47,
       "internal-legacy": 45,
-      "remote-passthrough": 201,
+      "remote-passthrough": 212,
       "remote-routed": 37
     },
-    "router": 238,
-    "passthrough": 201,
+    "router": 249,
+    "passthrough": 212,
     "nonRouter": 179,
     "httpRoutes": 136
   },
@@ -5428,6 +5428,171 @@
         "src/shared/ipc/procedures/thread.ts",
         "src/renderer/remoteProcedureRoutes.ts",
         "src/shared/remote/ipcAdapter.ts"
+      ]
+    },
+    {
+      "name": "listProjectRepositories",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/repositories",
+      "group": "repositories",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "project",
+      "evidence": [
+        "src/shared/ipc/procedures/repositories.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "updateProjectRepository",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/repositories",
+      "group": "repositories",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "project",
+      "evidence": [
+        "src/shared/ipc/procedures/repositories.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "addProjectRepository",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/repositories",
+      "group": "repositories",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "project",
+      "evidence": [
+        "src/shared/ipc/procedures/repositories.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "removeProjectRepository",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/repositories",
+      "group": "repositories",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "project",
+      "evidence": [
+        "src/shared/ipc/procedures/repositories.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "createProjectFromFolders",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/repositories",
+      "group": "repositories",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "desktop",
+      "evidence": [
+        "src/shared/ipc/procedures/repositories.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "listWorktreeRepositories",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/repositories",
+      "group": "repositories",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "project",
+      "evidence": [
+        "src/shared/ipc/procedures/repositories.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "inspectWorktreeRemoval",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/repositories",
+      "group": "repositories",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "project",
+      "evidence": [
+        "src/shared/ipc/procedures/repositories.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "createRepositoryWorktree",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/repositories",
+      "group": "repositories",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "project",
+      "evidence": [
+        "src/shared/ipc/procedures/repositories.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "addWorktreeRepositories",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/repositories",
+      "group": "repositories",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "project",
+      "evidence": [
+        "src/shared/ipc/procedures/repositories.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "moveThreadToRepositoryWorktree",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/repositories",
+      "group": "repositories",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "thread",
+      "evidence": [
+        "src/shared/ipc/procedures/repositories.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
+      ]
+    },
+    {
+      "name": "restoreRepositoryBranch",
+      "category": "remote-passthrough",
+      "surfaces": ["renderer-router", "remote-procedure"],
+      "owner": "supervisor/repositories",
+      "group": "repositories",
+      "transport": "supervisor",
+      "routeHandler": "passthrough",
+      "routeOwner": "project",
+      "evidence": [
+        "src/shared/ipc/procedures/repositories.ts",
+        "src/renderer/remoteProcedureRoutes.ts",
+        "src/shared/remote/procedures.ts"
       ]
     }
   ],

@@ -64,6 +64,9 @@ impl ThreadSessionService {
         request_id: &str,
         response: Value,
     ) -> Result<(), String> {
+        if super::host_requests::is_host_request(request_id) {
+            return self.answer_host_request(request_id, &response);
+        }
         let Some((run, request)) = delegated_request(request_id) else {
             return handle.respond_server_request(request_id, response);
         };

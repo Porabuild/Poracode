@@ -185,7 +185,7 @@ fn catalog() -> Vec<(&'static str, &'static str, Value)> {
     vec![
         (
             "spawn_agent",
-            "Call only after the user explicitly asked to delegate in this thread; never spawn before it. Spawns one task or parallel tasks=[...] and waits by default (background=true returns run_id). With tasks=[...], root provider/model/reasoning/fast/permissions/role/user_requested are batch defaults. This also applies to runtimeVariant.",
+            "Call only after the user explicitly asked to delegate in this thread; never spawn before it. Spawns one in-chat subagent or parallel tasks=[...] (preferred over poracode.create_thread) and waits by default (background=true returns run_id). With tasks=[...], root provider/model/reasoning/fast/permissions/role/user_requested are batch defaults. This also applies to runtimeVariant.",
             spawn_schema(),
         ),
         (

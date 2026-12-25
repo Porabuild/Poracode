@@ -1,0 +1,22 @@
+diff --git a/packages/tui/test/dialog-status-slot.test.tsx b/packages/tui/test/dialog-status-slot.test.tsx
+new file mode 100644
+index 0000000..5bdbf3a
+--- /dev/null
++++ b/packages/tui/test/dialog-status-slot.test.tsx
+@@ -0,0 +1,16 @@
++import { expect, test } from "bun:test"
++import { createAppFixture } from "./fixture/app"
++import { copyPlugin } from "./fixture/fixture"
++
++// poracode: dialogs render outside PluginProvider, where a slot would throw.
++test("the status dialog shows plugin rows", async () => {
++  await using plugin = await copyPlugin("dialog-status")
++  await using setup = await createAppFixture({ config: { animations: false, plugins: [plugin.directory] } })
++  await setup.ready
++  await setup.waitForFrame((frame) => frame.includes("Plugin ready"))
++  await setup.mockInput.typeText("/status")
++  await setup.waitForFrame((frame) => frame.includes("View status"))
++  setup.mockInput.pressEnter()
++  const frame = await setup.waitForFrame((value) => value.includes("No MCP servers"))
++  expect(frame ?? setup.captureCharFrame()).toContain("2 repositories")
++})

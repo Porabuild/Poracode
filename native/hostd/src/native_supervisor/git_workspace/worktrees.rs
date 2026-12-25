@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// A checked request for one worktree.
+pub(super) struct NewWorktree<'a> {
+    pub location: &'a ProjectLocation,
+    pub path: &'a str,
+    pub branch: Option<&'a str>,
+    pub create_branch: bool,
+    /// Resolved: a ref or a commit.
+    pub start_point: Option<&'a str>,
+    /// Recorded as the branch the new one came from.
+    pub source_branch: Option<&'a str>,
+    pub owner_token: Option<&'a str>,
+    pub copy_patterns: &'a [String],
+    pub transfer_uncommitted: bool,
+    pub keep_changes_in_source: bool,
+}
+
 impl GitWorkspaceService {
     pub(super) fn list_worktrees_internal(
         &self,
@@ -272,30 +288,58 @@ impl GitWorkspaceService {
             None => None,
         };
 
-        self.with_repo_lock(&location, || {
+        self.add_worktree(NewWorktree {
+            location: &location,
+            path: &resolved_path,
+            branch,
+            create_branch,
+            start_point: resolved_start_point.as_deref(),
+            source_branch: validated_source_branch.as_deref(),
+            owner_token,
+            copy_patterns: &copy_ignored_patterns,
+            transfer_uncommitted,
+            keep_changes_in_source,
+        })
+    }
+
+    /// Adds one worktree. The caller has checked the request.
+    pub(super) fn add_worktree(&self, new: NewWorktree<'_>) -> Result<Value, String> {
+        let NewWorktree {
+            location,
+            path: resolved_path,
+            branch,
+            create_branch,
+            start_point: resolved_start_point,
+            source_branch: validated_source_branch,
+            owner_token,
+            copy_patterns: copy_ignored_patterns,
+            transfer_uncommitted,
+            keep_changes_in_source,
+        } = new;
+        self.with_repo_lock(location, || {
             let owned_branch_prepared = owner_token.is_some();
             if let Some(token) = owner_token {
                 let (Some(b), true, Some(sp), Some(sb)) = (
                     branch,
                     create_branch,
-                    resolved_start_point.as_deref(),
-                    validated_source_branch.as_deref(),
+                    resolved_start_point,
+                    validated_source_branch,
                 ) else {
                     return Err("A worktree owner requires a frozen branch source".to_owned());
                 };
-                self.prepare_owned_branch(&location, b, sp, sb, token)?;
+                self.prepare_owned_branch(location, b, sp, sb, token)?;
             }
 
-            let carry_changes = transfer_uncommitted && self.has_local_changes(&location)?;
+            let carry_changes = transfer_uncommitted && self.has_local_changes(location)?;
             let stash_sha = if carry_changes {
                 let verb = if keep_changes_in_source {
                     "copy"
                 } else {
                     "move"
                 };
-                let target_label = branch.unwrap_or(&resolved_path);
+                let target_label = branch.unwrap_or(resolved_path);
                 let msg = format!("Poracode: {verb} changes to {target_label}");
-                self.push_transfer_stash(&location, &msg)?
+                self.push_transfer_stash(location, &msg)?
             } else {
                 None
             };
@@ -305,12 +349,12 @@ impl GitWorkspaceService {
                 && let Some(b) = branch
                 && !owned_branch_prepared
             {
-                args.extend(["--no-track", "-b", b, &resolved_path]);
-                if let Some(ref sp) = resolved_start_point {
-                    args.push(sp.as_str());
+                args.extend(["--no-track", "-b", b, resolved_path]);
+                if let Some(sp) = resolved_start_point {
+                    args.push(sp);
                 }
             } else {
-                args.push(&resolved_path);
+                args.push(resolved_path);
                 if let Some(b) = branch {
                     args.push(b);
                 }
@@ -320,13 +364,13 @@ impl GitWorkspaceService {
                 timeout: GIT_WORKTREE_ADD_TIMEOUT,
                 ..GitExecOptions::default()
             };
-            if let Err(err) = exec_git_opts(&location, &args, &add_opts) {
+            if let Err(err) = exec_git_opts(location, &args, &add_opts) {
                 if let Some(ref sha) = stash_sha {
-                    self.restore_source_stash(&location, sha);
+                    self.restore_source_stash(location, sha);
                 }
                 if owned_branch_prepared
                     && let Some(b) = branch
-                    && let Err(rb_err) = self.delete_branch_with_prune_retry(&location, b, true)
+                    && let Err(rb_err) = self.delete_branch_with_prune_retry(location, b, true)
                 {
                     return Err(format!(
                         "Failed to create owned worktree: {err}. Rollback left branch {b}: {rb_err}"
@@ -335,15 +379,17 @@ impl GitWorkspaceService {
                 return Err(err);
             }
 
+            repository_set::mark_worktree(location, resolved_path);
+
             let mut changes_transferred: Option<bool> = None;
             if let Some(ref sha) = stash_sha {
-                let wt_loc = location.with_worktree_path(&resolved_path);
+                let wt_loc = location.with_worktree_path(resolved_path);
                 let applied = self.apply_stash_into(&wt_loc, sha);
                 changes_transferred = Some(applied);
                 if keep_changes_in_source {
-                    self.restore_source_stash(&location, sha);
+                    self.restore_source_stash(location, sha);
                 } else if applied {
-                    self.drop_stash_by_sha(&location, sha);
+                    self.drop_stash_by_sha(location, sha);
                 }
             }
 
@@ -352,27 +398,27 @@ impl GitWorkspaceService {
                 && !owned_branch_prepared
             {
                 let source_branch = validated_source_branch
-                    .clone()
-                    .or_else(|| resolved_start_point.clone())
-                    .or_else(|| self.get_current_branch(&location));
+                    .or(resolved_start_point)
+                    .map(str::to_owned)
+                    .or_else(|| self.get_current_branch(location));
                 if let Some(ref sb) = source_branch
                     && sb != b
                 {
                     if validated_source_branch.is_some() {
                         if let Err(meta_err) =
-                            self.write_worktree_source_branch_strict(&location, b, sb)
+                            self.write_worktree_source_branch_strict(location, b, sb)
                         {
                             // The wording is the message catalog's
                             // `experiment.worktree.sourceMetadataRollbackFailed`.
                             let mut left = Vec::new();
                             if let Err(error) = exec_git(
-                                &location,
-                                &["worktree", "remove", "--force", &resolved_path],
+                                location,
+                                &["worktree", "remove", "--force", resolved_path],
                             ) {
                                 left.push(format!("worktree at {resolved_path}: {error}"));
                             }
                             if let Err(error) =
-                                self.delete_branch_with_prune_retry(&location, b, true)
+                                self.delete_branch_with_prune_retry(location, b, true)
                             {
                                 left.push(format!("branch {b}: {error}"));
                             }
@@ -386,18 +432,18 @@ impl GitWorkspaceService {
                             });
                         }
                     } else {
-                        let _ = self.write_worktree_source_branch_strict(&location, b, sb);
+                        let _ = self.write_worktree_source_branch_strict(location, b, sb);
                     }
                 }
                 let _ =
-                    self.write_worktree_config(&location, &["branch", "--unset-upstream", b], &[]);
+                    self.write_worktree_config(location, &["branch", "--unset-upstream", b], &[]);
             }
 
             if !copy_ignored_patterns.is_empty() {
                 self.copy_ignored_files_into_worktree(
-                    &location,
-                    &resolved_path,
-                    &copy_ignored_patterns,
+                    location,
+                    resolved_path,
+                    copy_ignored_patterns,
                 );
             }
 
@@ -813,6 +859,18 @@ impl GitWorkspaceService {
             }
         }
 
+        // A checkout in another project's thread folder is unknown to the client.
+        // Without the records nothing can be called unused.
+        let recorded: HashSet<String> = match self.repositories.get() {
+            Some(repositories) => repositories
+                .recorded_worktrees()?
+                .iter()
+                .flat_map(|row| [&row.worktree_path, &row.checkout_path])
+                .map(|path| comparable_worktree_path(&location, path))
+                .collect(),
+            None => HashSet::new(),
+        };
+
         exec_git(&location, &["worktree", "prune"])?;
         let worktrees = self.list_worktrees_internal(&location)?;
         let mut failures = Vec::new();
@@ -824,7 +882,8 @@ impl GitWorkspaceService {
             let is_managed = managed_roots
                 .iter()
                 .any(|root| is_path_under_root(&norm_wt, root));
-            let is_active = active_paths.iter().any(|p| p == &norm_wt);
+            let is_active =
+                active_paths.iter().any(|p| p == &norm_wt) || recorded.contains(&norm_wt);
             if is_managed && !is_active {
                 self.watcher.unwatch_worktree(&wt.path);
                 if let Err(err) = self.with_repo_lock(&location, || {
@@ -1075,6 +1134,16 @@ impl GitWorkspaceService {
             .and_then(Value::as_str)
             .unwrap_or("full");
 
+        let own: HashMap<&str, OnceLock<Vec<String>>> = worktree_paths
+            .iter()
+            .map(|path| (path.as_str(), OnceLock::new()))
+            .collect();
+        let submodules = |path: &str| -> &[String] {
+            own.get(path).map_or(&[], |options| {
+                options
+                    .get_or_init(|| self.own_submodule_options(&location.with_worktree_path(path)))
+            })
+        };
         let statuses = collect_worktree_status_batch(
             &worktree_paths,
             |paths, concurrency| {
@@ -1099,9 +1168,18 @@ impl GitWorkspaceService {
                 ))
             },
             |path, entry| {
-                self.decode_helper_status(&location.with_worktree_path(path), detail, entry)
+                let at = location.with_worktree_path(path);
+                // The helper does not know which submodules are repositories.
+                if submodules(path).is_empty() {
+                    self.decode_helper_status(&at, detail, entry)
+                } else {
+                    None
+                }
             },
-            |path| self.get_status_without_helper(&location.with_worktree_path(path), detail),
+            |path| {
+                let at = location.with_worktree_path(path);
+                self.get_status_without_helper(&at, detail, submodules(path))
+            },
         )?;
         Ok(json!({ "statuses": statuses }))
     }
@@ -1169,7 +1247,7 @@ pub(super) fn canonicalize_preserving_tail(raw: &Path) -> PathBuf {
     raw.to_path_buf()
 }
 
-pub(super) fn comparable_worktree_path(location: &ProjectLocation, path: &str) -> String {
+pub(crate) fn comparable_worktree_path(location: &ProjectLocation, path: &str) -> String {
     if location.is_wsl() {
         return path.to_owned();
     }

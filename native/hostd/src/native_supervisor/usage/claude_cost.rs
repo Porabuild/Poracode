@@ -233,6 +233,7 @@ mod tests {
             isolated_home: true,
             home: Some(dir.path().to_path_buf()),
             wsl: None,
+            renewed_generation: std::sync::Mutex::new(None),
         };
         let mut snapshot = json!({"status":"ok"});
         enrich(&mut snapshot, &ctx, dir.path(), &tokio::sync::Notify::new());

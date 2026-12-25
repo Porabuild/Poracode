@@ -15,6 +15,8 @@ import { moveThreadToWorktree } from "@/renderer/actions/moveThreadToWorktreeAct
 import { applyRootCatalogThreadRows } from "./rootCatalogRows";
 import { forgetPendingCatalogEdit } from "@/renderer/state/pendingCatalogEdits";
 import { __resetManagedRootLaunchMetadataCapabilityForTest } from "./rootLaunchMetadataCapability";
+import { testRepositories, testRepository } from "@/renderer/testUtils/repositories";
+import { useProjectRepositoriesStore } from "@/renderer/state/projectRepositories/projectRepositoriesStore";
 import { sendManagedRootThreadCommand } from "./rootCatalogCommands";
 import {
   activate,
@@ -30,6 +32,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   createWorktree: vi.fn<() => Promise<{ path: string }>>(),
+  createRepositoryWorktree: vi.fn<() => Promise<unknown>>(),
   generateTitleWithFallback: vi.fn<() => Promise<string>>(),
   danger: vi.fn<(message: string) => void>(),
   performWorktreeRemoval: vi.fn<() => Promise<void>>(async () => {}),
@@ -51,6 +54,13 @@ vi.mock("@/renderer/actions/worktreeLaunchActions", () => ({
   primeWorktreeGitState: vi.fn<() => Promise<void>>(async () => {}),
   runWorktreeSetupScript: mocks.runWorktreeSetupScript,
 }));
+vi.mock(
+  import("@/renderer/state/projectRepositories/repositoryWorktreeBridge"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    createRepositoryWorktree: mocks.createRepositoryWorktree as never,
+  }),
+);
 vi.mock("@/renderer/state/gitRefresh", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/renderer/state/gitRefresh")>()),
   refreshGitProject: vi.fn<() => void>(),
@@ -122,6 +132,67 @@ describe("worktree thread creation over the real host authority", () => {
     expect(supervisorCalls).not.toContain("startShell");
     expect(supervisorCalls).not.toContain("gitWatchWorktrees");
     expect(mocks.danger).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["each repository", ["", "api"]],
+    ["the project's own repository alone", [""]],
+  ])("sets up %s of a new thread once, and the host none", async (_name, repositoryIds) => {
+    const supervisorCalls: string[] = [];
+    getSqlite()
+      .prepare("UPDATE projects SET scripts = ? WHERE id = 'p-1'")
+      .run(JSON.stringify({ actions: [], setupScript: "echo root" }));
+    await activate({
+      preloadProcedures: { dbSetState: () => null },
+      supervisorObserver: (procedure) => {
+        supervisorCalls.push(procedure);
+      },
+    });
+    const project = useAppStore.getState().projects.find((row) => row.id === "p-1")!;
+    const path = "/tmp/repo/worktrees/feature";
+    const checkout = (repositoryId: string) => ({
+      repositoryId,
+      name: repositoryId || "acme-workspace",
+      location: { kind: "posix", path: repositoryId ? `${path}/${repositoryId}` : path },
+      branch: "feature",
+      state: "ready",
+    });
+    const checkouts = repositoryIds.map(checkout);
+    mocks.createRepositoryWorktree.mockResolvedValue({
+      worktreePath: path,
+      branch: "feature",
+      repositories: checkouts,
+    });
+    useProjectRepositoriesStore.setState({
+      entries: {
+        "p-1": {
+          loading: false,
+          data: testRepositories("superproject", [
+            testRepository(""),
+            testRepository("api", { setupScript: "echo api" }),
+          ]),
+        },
+      },
+    });
+
+    await startThreadFromDraft(project, {
+      ...draft,
+      repositoryLaunch: {
+        operationKey: "operation-1",
+        branch: "feature",
+        selections: repositoryIds.map((repositoryId) => ({ repositoryId, baseBranch: "main" })),
+        withChanges: false,
+      },
+    });
+
+    expect(supervisorTrace.startThreadCalls).toBe(1);
+    expect(hostThreadRow(draft.threadId)?.worktree_path).toBe(path);
+    expect(mocks.createWorktree).not.toHaveBeenCalled();
+    expect(mocks.runWorktreeSetupScript.mock.calls).toEqual([
+      [project, path, "echo root"],
+      ...checkouts.slice(1).map((repository) => [project, path, "echo api", { repository }]),
+    ]);
+    expect(supervisorCalls).not.toContain("startShell");
   });
 
   it("persists the thread and its early generated title before worktree creation finishes", async () => {

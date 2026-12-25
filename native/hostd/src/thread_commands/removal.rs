@@ -1,6 +1,9 @@
 //! Archiving and deleting threads together with the worktrees they own.
 
 use super::*;
+use crate::native_supervisor::{CHECK_THREAD_FOLDER, CLEAN_UP_CHECKPOINTS, REMOVE_THREAD_FOLDER};
+use crate::repositories::worktree_set::ConfirmedWork;
+use crate::repositories::{parse_location, thread_folder_rows};
 
 const REMOVAL_ATTEMPTS: usize = 3;
 /// How long a removal waits for the source host to name a branch's pull request.
@@ -11,6 +14,9 @@ pub struct RemoveThreads<'i> {
     pub archive: bool,
     /// Also removes a worktree when every thread in it is being deleted.
     pub worktrees: bool,
+    /// What the user agreed to lose. It does not say in which thread folder, so
+    /// it can only be used if a single one holds such work.
+    pub confirmed_work: ConfirmedWork,
 }
 
 struct Worktree {
@@ -59,21 +65,19 @@ impl ThreadCommands<'_> {
             return Ok(());
         }
 
-        self.while_removing(ids, || self.delete_threads(ids, &wanted, request.worktrees))
+        self.while_removing(ids, || self.delete_threads(request, &wanted))
     }
 
-    fn delete_threads(
-        &self,
-        ids: &[String],
-        wanted: &HashSet<&str>,
-        worktrees: bool,
-    ) -> Outcome<()> {
+    fn delete_threads(&self, request: &RemoveThreads<'_>, wanted: &HashSet<&str>) -> Outcome<()> {
+        let ids = request.thread_ids;
         self.refuse_running_revert(ids)?;
-        let owned = if worktrees {
+        let owned = if request.worktrees {
             self.owned_worktrees(wanted)?
         } else {
             Vec::new()
         };
+        let with_work = self.check_owned_folders(&owned, &request.confirmed_work)?;
+        let unconfirmed = ConfirmedWork::default();
         if !owned.is_empty() {
             // Removing files can take minutes. Clients hide the threads now.
             self.publish_changed(ids);
@@ -82,8 +86,15 @@ impl ThreadCommands<'_> {
         let mut kept: HashSet<String> = HashSet::new();
         let mut deleted: Vec<String> = Vec::new();
         let mut failure = None;
-        for (project_id, path, linked) in owned {
-            match self.remove_worktree_group(&project_id, &path, &linked) {
+        for (index, (project_id, path, linked)) in owned.into_iter().enumerate() {
+            // The confirmation is for one folder. Another one can get work
+            // while the first is being removed.
+            let confirmed = if with_work == Some(index) {
+                &request.confirmed_work
+            } else {
+                &unconfirmed
+            };
+            match self.remove_worktree_group(&project_id, &path, &linked, confirmed) {
                 Ok(()) => deleted.extend(linked),
                 Err(error) => {
                     failure.get_or_insert(error);
@@ -111,13 +122,68 @@ impl ThreadCommands<'_> {
         failure.map_or(Ok(()), Err)
     }
 
+    /// Refuses the whole command while nothing has been stopped or deleted.
+    /// Otherwise names the folder that `confirmed_work` is for.
+    fn check_owned_folders(
+        &self,
+        owned: &[(String, String, Vec<String>)],
+        confirmed_work: &ConfirmedWork,
+    ) -> Outcome<Option<usize>> {
+        let mut at_risk = Vec::new();
+        let mut refusal = None;
+        for (index, (project_id, path, _)) in owned.iter().enumerate() {
+            match self.check_thread_folder(project_id, path, confirmed_work) {
+                Ok(true) => at_risk.push(index),
+                Ok(false) => {}
+                Err(error) => {
+                    if error.code == "repository_work_at_risk" {
+                        at_risk.push(index);
+                    }
+                    refusal.get_or_insert(error);
+                }
+            }
+        }
+        if at_risk.len() > 1 && !confirmed_work.is_empty() {
+            return Err(CommandError::new(
+                400,
+                "invalid_request",
+                "Several of these worktrees hold unsaved work, and the confirmation does not say which one it is for. Delete them one at a time.",
+            ));
+        }
+        refusal.map_or(Ok(at_risk.first().copied()), Err)
+    }
+
+    /// Whether a folder with several repositories holds work that would be
+    /// lost. More than `confirmed_work` is refused.
+    fn check_thread_folder(
+        &self,
+        project_id: &str,
+        path: &str,
+        confirmed_work: &ConfirmedWork,
+    ) -> Outcome<bool> {
+        if !self.supervises() {
+            return Ok(false);
+        }
+        let project = self.project(&json!(project_id))?;
+        let location = &project["location"];
+        if !self.has_several_repositories(project_id, location, path)? {
+            return Ok(false);
+        }
+        let mut request = json!({ "projectLocation": location, "path": path });
+        confirmed_work.add_to(&mut request);
+        let checked = self.supervise_typed(CHECK_THREAD_FOLDER, request)?;
+        Ok(checked["workAtRisk"] == true)
+    }
+
     /// Deletes one worktree and all of its threads. `thread_ids` is what the
-    /// user approved; a thread added since then stops the command.
+    /// user approved; a thread added since then stops the command. So does more
+    /// work in one of several repositories than `confirmed_work` lists.
     pub fn delete_worktree_group(
         &self,
         project_id: &str,
         path: &str,
         thread_ids: &[String],
+        confirmed_work: &ConfirmedWork,
     ) -> Outcome<()> {
         experiment_guard::refuse_candidates(self.db, thread_ids.iter().map(String::as_str))?;
         self.while_removing(thread_ids, || {
@@ -126,7 +192,7 @@ impl ThreadCommands<'_> {
             self.refuse_running_revert(thread_ids)?;
             // Removing files can take minutes. Clients hide the threads now.
             self.publish_changed(thread_ids);
-            self.remove_worktree_group(project_id, path, thread_ids)?;
+            self.remove_worktree_group(project_id, path, thread_ids, confirmed_work)?;
             self.publish_deleted(thread_ids);
             Ok(())
         })
@@ -159,11 +225,14 @@ impl ThreadCommands<'_> {
         project_id: &str,
         path: &str,
         thread_ids: &[String],
+        confirmed_work: &ConfirmedWork,
     ) -> Outcome<()> {
+        // Known before an agent is stopped or a script runs.
+        self.check_thread_folder(project_id, path, confirmed_work)?;
         for id in thread_ids {
             self.stop_thread(id)?;
         }
-        self.remove_worktree(project_id, path, thread_ids)?;
+        self.remove_worktree(project_id, path, thread_ids, confirmed_work)?;
         for id in thread_ids {
             self.delete_row(id)?;
         }
@@ -191,7 +260,12 @@ impl ThreadCommands<'_> {
         }
         let ids = [thread_id.to_owned()];
         self.refuse_running_revert(&ids)?;
-        match self.remove_worktree(&project_id, &path, &ids) {
+        // Nobody is asked here, so work that exists nowhere else keeps the thread.
+        let nothing_confirmed = ConfirmedWork::default();
+        let removed = self
+            .check_thread_folder(&project_id, &path, &nothing_confirmed)
+            .and_then(|_| self.remove_worktree(&project_id, &path, &ids, &nothing_confirmed));
+        match removed {
             Ok(()) => Ok(()),
             // A sibling attached concurrently or the project row is already gone.
             Err(error) if error.code == "worktree_threads_changed" || error.status == 404 => Ok(()),
@@ -201,9 +275,9 @@ impl ThreadCommands<'_> {
 
     /// Whether deleting `branch` could lose commits its pull request still
     /// needs. The source host is asked now; no answer counts as yes.
-    fn may_need_commits(&self, project: &Value, branch: &str) -> bool {
+    fn may_need_commits(&self, project: &Value, location: &Value, branch: &str) -> bool {
         let mut request = json!({
-            "projectLocation": project["location"],
+            "projectLocation": location,
             "branch": branch,
             "withinMs": PR_LOOKUP_MS,
         });
@@ -222,13 +296,21 @@ impl ThreadCommands<'_> {
     /// Runs the cleanup script, removes the worktree, then deletes its branch.
     /// Everything is checked again before each step, because the script can
     /// take a while and another client can use the worktree meanwhile.
-    fn remove_worktree(&self, project_id: &str, path: &str, thread_ids: &[String]) -> Outcome<()> {
-        // A host without a supervisor has no checkouts of its own.
-        if (self.supervisor)("getThreadFollowUpQueue", json!({ "threadId": "" })).is_none() {
+    fn remove_worktree(
+        &self,
+        project_id: &str,
+        path: &str,
+        thread_ids: &[String],
+        confirmed_work: &ConfirmedWork,
+    ) -> Outcome<()> {
+        if !self.supervises() {
             return Ok(());
         }
         let project = self.project(&json!(project_id))?;
         let location = &project["location"];
+        if self.has_several_repositories(project_id, location, path)? {
+            return self.remove_thread_folder(&project, path, thread_ids, confirmed_work);
+        }
         let saved_branch = self
             .linked_threads(project_id, &[path.to_owned()])?
             .iter()
@@ -286,8 +368,70 @@ impl ThreadCommands<'_> {
         }
 
         let Some(branch) = branch else { return Ok(()) };
+        self.delete_branch(&project, location, &branch)
+    }
+
+    /// A host without a supervisor has no checkouts of its own.
+    fn supervises(&self) -> bool {
+        (self.supervisor)("getThreadFollowUpQueue", json!({ "threadId": "" })).is_some()
+    }
+
+    fn has_several_repositories(
+        &self,
+        project_id: &str,
+        location: &Value,
+        path: &str,
+    ) -> Outcome<bool> {
+        let Some(location) = parse_location(location) else {
+            return Ok(false);
+        };
+        thread_folder_rows(self.db, project_id, &location, path)
+            .map(|rows| !rows.is_empty())
+            .map_err(|error| CommandError::database(error.message))
+    }
+
+    /// Like [`Self::remove_worktree`], for a folder that holds a checkout of
+    /// several repositories. The supervisor knows what it put there.
+    fn remove_thread_folder(
+        &self,
+        project: &Value,
+        path: &str,
+        thread_ids: &[String],
+        confirmed_work: &ConfirmedWork,
+    ) -> Outcome<()> {
+        let mut paths = vec![path.to_owned()];
+        self.check_removal(project, &mut paths, None, thread_ids)?;
+        let location = &project["location"];
+        if let Some(script) = project["scripts"]["cleanupScript"]
+            .as_str()
+            .filter(|script| !script.trim().is_empty())
+        {
+            let target = crate::worktree_location::thread_location(
+                location,
+                &json!({ "worktreePath": path }),
+            );
+            if let Err(error) = (self.run_script)(&target, script) {
+                eprintln!("poracode-hostd: cleanup script failed in {path}: {error}");
+            }
+            self.check_removal(project, &mut paths, None, thread_ids)?;
+        }
+        let mut request = json!({ "projectLocation": location, "path": path });
+        confirmed_work.add_to(&mut request);
+        let removed = self.supervise_typed(REMOVE_THREAD_FOLDER, request)?;
+        let mut result = Ok(());
+        for checkout in removed.as_array().into_iter().flatten() {
+            if let Some(branch) = checkout["branch"].as_str() {
+                let deleted = self.delete_branch(project, &checkout["location"], branch);
+                result = result.and(deleted);
+            }
+        }
+        result
+    }
+
+    /// Deletes the branch of a removed worktree.
+    fn delete_branch(&self, project: &Value, location: &Value, branch: &str) -> Outcome<()> {
         // An unfinished pull request still needs its commits, so Git decides.
-        let force = !self.may_need_commits(&project, &branch);
+        let force = !self.may_need_commits(project, location, branch);
         let request = json!({ "projectLocation": location, "branch": branch, "force": force });
         match self.supervise("gitDeleteBranch", request) {
             Ok(_) => Ok(()),
@@ -474,6 +618,17 @@ impl ThreadCommands<'_> {
         Err(CommandError::new(500, "worktree_remove_failed", reason))
     }
 
+    /// Keeps the code of a refusal, which tells a client what to ask the user.
+    pub(super) fn supervise_typed(&self, method: &str, payload: Value) -> Outcome<Value> {
+        (self.supervisor)(method, payload).unwrap_or_else(|| {
+            Err(CommandError::new(
+                500,
+                "worktree_remove_failed",
+                "This host cannot manage worktrees.",
+            ))
+        })
+    }
+
     fn supervise(&self, method: &str, payload: Value) -> Result<Value, String> {
         match (self.supervisor)(method, payload) {
             Some(Ok(reply)) => Ok(reply),
@@ -490,6 +645,14 @@ impl ThreadCommands<'_> {
     }
 
     fn publish_deleted(&self, thread_ids: &[String]) {
+        // The snapshots of several repositories are listed by the database.
+        if self
+            .db
+            .checkpoint_ref_cleanup()
+            .is_ok_and(|refs| !refs.is_empty())
+        {
+            let _ = (self.supervisor)(CLEAN_UP_CHECKPOINTS, json!({}));
+        }
         publish_threads_changed(self.events, thread_ids, true);
     }
 }

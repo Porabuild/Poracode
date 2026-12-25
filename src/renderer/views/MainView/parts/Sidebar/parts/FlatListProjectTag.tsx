@@ -1,6 +1,7 @@
 import { memo } from "react";
 import type { Project } from "@/shared/contracts";
 import { ProjectAvatar } from "@/renderer/components/common/ProjectIcon";
+import { useRepositorySummary } from "@/renderer/components/repositories/RepositorySummary";
 import { TuxIcon } from "@/renderer/components/common/TuxIcon";
 import {
   ProjectRemoteServerChip,
@@ -19,6 +20,7 @@ function FlatListProjectTagInner(props: {
   stacked: boolean;
 }) {
   const { project, remote, stacked } = props;
+  const names = useRepositorySummary()?.names;
   return (
     <span
       className={`${stacked ? "min-w-0 flex-1" : "ml-auto max-w-[9rem] shrink-0 pl-1"} flex items-center gap-1 text-[10px] leading-4 text-muted/70`}
@@ -26,7 +28,7 @@ function FlatListProjectTagInner(props: {
       {/* Sized to match the 10px tag icons and cap height so a discovered icon
           or monogram stays optically centered with the label. */}
       <ProjectAvatar project={project} size="xs" />
-      <span className="truncate">{project.name}</span>
+      <span className="truncate">{names || project.name}</span>
       <ProjectRemoteServerChip info={remote} size="xs" />
       {/* Mirrors the grouped header's trailing WSL marker. */}
       {project.location.kind === "wsl" ? (

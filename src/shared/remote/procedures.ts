@@ -298,6 +298,21 @@ export const REMOTE_PROCEDURE_SPECS = {
   createRevertAnchor: operate("thread"),
   restoreToRevertAnchor: operate("thread"),
   relocateProject: manageProjects("project"),
+  // The host searches the project folder. Changing the set opens more folders
+  // and scripts to agents, so it needs the scope that adds projects.
+  listProjectRepositories: longRunning(read("project")),
+  updateProjectRepository: mutating(manageProjects("project")),
+  addProjectRepository: mutating(longRunning(manageProjects("project"))),
+  removeProjectRepository: mutating(manageProjects("project")),
+  // There is no project yet, so the call names the host it runs on.
+  createProjectFromFolders: mutating(longRunning(manageProjects("desktop"))),
+  // Thread folders. Like one worktree, but in several repositories at once.
+  listWorktreeRepositories: longRunning(read("project")),
+  inspectWorktreeRemoval: longRunning(read("project")),
+  createRepositoryWorktree: mutating(longRunning(operate("project"))),
+  addWorktreeRepositories: mutating(longRunning(operate("project"))),
+  moveThreadToRepositoryWorktree: mutating(longRunning(operate("thread"))),
+  restoreRepositoryBranch: mutating(longRunning(operate("project"))),
   cloneRepo: manageProjects("parentLocation"),
   extractContext: operate("thread"),
   cancelExtractContext: operate("thread"),

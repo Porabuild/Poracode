@@ -46,6 +46,8 @@ internal fun ProjectManagementScreen(
     initialPullRequestNumber: Long? = null,
     initialDestination: ProjectManagementDestination = ProjectManagementDestination.Detail,
     hostName: String? = null,
+    /** Worktree of the open thread this workspace was opened from. */
+    initialWorktreePath: String? = null,
 ) {
     val lease by runtime.hostLease.collectAsStateWithLifecycle()
     val guideWriters by runtime.guideWriters.collectAsStateWithLifecycle()
@@ -158,6 +160,7 @@ internal fun ProjectManagementScreen(
             initialGithubSection = initialWorkspace?.githubSection
                 ?: ProjectGithubSection.PullRequests,
             initialPullRequestNumber = initialPullRequestNumber,
+            worktreePath = initialWorktreePath.takeIf { workspaceProject.id == initialProjectId },
         )
         return
     }

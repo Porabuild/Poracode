@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="repositories_add_names">%s hinzufügen</string>
+    <string name="repositories_add_to_thread">%s zu diesem Thread hinzufügen?</string>
+    <string name="repositories_all_repos">Alle Repos</string>
+    <string name="repositories_base_branch">Basis-Branch</string>
+    <string name="repositories_branch_not_found">%s nicht gefunden</string>
+    <string name="repositories_branch_of_named">Zweig von %1$s: %2$s</string>
+    <string name="repositories_change_repos">Repos ändern</string>
+    <plurals name="repositories_changed_files">
+        <item quantity="one">%d geänderte Datei</item>
+        <item quantity="other">%d geänderte Dateien</item>
+    </plurals>
+    <string name="repositories_changes_move">Diese Änderungen werden mit dem Thread verschoben.</string>
+    <string name="repositories_changes_unreadable">%s: Änderungen konnten nicht gelesen werden</string>
+    <string name="repositories_choose_branch">Zweig auswählen</string>
+    <string name="repositories_choose_repositories">Repositorys auswählen</string>
+    <string name="repositories_choose_to_commit">Repository zum Committen wählen</string>
+    <string name="repositories_commit">Commit</string>
+    <plurals name="repositories_commits">
+        <item quantity="one">%d Commit</item>
+        <item quantity="other">%d Commits</item>
+    </plurals>
+    <string name="repositories_could_not_read_branches">Zweige nicht lesbar</string>
+    <string name="repositories_could_not_read_changes">Änderungen in %s konnten nicht gelesen werden.</string>
+    <string name="repositories_default_branch">Standard-Branch des Repositorys</string>
+    <string name="repositories_delete_worktree">Worktree löschen</string>
+    <string name="repositories_detached_instead">Auf losgelöstem HEAD statt %s.</string>
+    <string name="repositories_folder_not_found">Ordner nicht gefunden</string>
+    <string name="repositories_folder_stays">Ordner bleibt</string>
+    <string name="repositories_hidden">Ausgeblendet</string>
+    <string name="repositories_hide_from_git">In Git ausblenden</string>
+    <plurals name="repositories_in_repositories">
+        <item quantity="one">in %1$d von %2$d Repo</item>
+        <item quantity="other">in %1$d von %2$d Repos</item>
+    </plurals>
+    <string name="repositories_in_use">In Verwendung</string>
+    <string name="repositories_local">Lokal</string>
+    <string name="repositories_move_thread">Thread verschieben</string>
+    <string name="repositories_move_title">In einen Worktree verschieben?</string>
+    <string name="repositories_names_from">%1$s von %2$s</string>
+    <string name="repositories_names_from_count">%1$s von %2$s Zweigen</string>
+    <string name="repositories_needs_branch">%s: Zweig fehlt</string>
+    <string name="repositories_no_changes">Keine Änderungen in den Repositorys</string>
+    <string name="repositories_none_found">Keine Repositorys gefunden</string>
+    <string name="repositories_none_to_show">Keine Repositorys zum Anzeigen</string>
+    <string name="repositories_not_downloaded">Nicht heruntergeladen</string>
+    <string name="repositories_not_downloaded_hint">Nicht heruntergeladen. Führe git submodule update im Projektordner aus.</string>
+    <string name="repositories_not_now">Nicht jetzt</string>
+    <string name="repositories_not_pushed">Diese Arbeit wurde nicht gepusht.</string>
+    <string name="repositories_on_instead">Auf %1$s statt %2$s.</string>
+    <string name="repositories_problem_choose">%s: Zweig auswählen</string>
+    <string name="repositories_problem_not_found">%1$s: %2$s nicht gefunden</string>
+    <string name="repositories_problem_unreadable">%s: Zweige konnten nicht gelesen werden</string>
+    <string name="repositories_remote">Remote</string>
+    <string name="repositories_removal_refused">Es wurde nichts gelöscht. Einige Arbeiten wurden noch nicht gepusht.</string>
+    <plurals name="repositories_repos_on_branch">
+        <item quantity="one">%1$d Repo auf %2$s</item>
+        <item quantity="other">%1$d Repos auf %2$s</item>
+    </plurals>
+    <string name="repositories_repos_on_branches">%1$s Repos auf %2$s Zweigen</string>
+    <string name="repositories_repositories">Repositorys</string>
+    <string name="repositories_repository_description">Beschreibung</string>
+    <string name="repositories_restore_branch">Zweig wiederherstellen</string>
+    <string name="repositories_rewind_summary">Dateien werden in diesen Repositorys zurückgesetzt. Commits bleiben erhalten.</string>
+    <string name="repositories_rewind_untouched">Später hinzugefügt und unverändert: %1$s</string>
+    <string name="repositories_search_branches">Zweige durchsuchen</string>
+    <string name="repositories_search_count">%s Repos durchsuchen</string>
+    <string name="repositories_search_failed">In diesem Ordner konnte nicht nach Repositorys gesucht werden.</string>
+    <string name="repositories_search_repos">Repos durchsuchen</string>
+    <string name="repositories_truncated">Dieser Ordner ist zu groß, um ihn vollständig zu durchsuchen. Füge fehlende Repositorys selbst hinzu.</string>
+    <string name="repositories_try_again">Erneut versuchen</string>
+    <string name="repositories_uncertain">Der Host hat dies nicht bestätigt. Versuche es erneut, um es abzuschließen.</string>
+    <string name="repositories_unchecked">Es konnte nicht geprüft werden, ob es nicht gepushte Arbeit gibt.</string>
+    <string name="repositories_unchecked_named">%s konnte nicht auf nicht gepushte Arbeit geprüft werden.</string>
+    <string name="repositories_use_one_branch">Einen Zweig für alle verwenden</string>
+    <string name="repositories_changes_kept">Die Änderungen bleiben auch in den Hauptordnern von %s.</string>
+    <string name="repositories_setup_failed">Der Thread wurde verschoben, aber seine Setup-Skripte wurden nicht gestartet.</string>
+    <string name="repositories_mode_branch">Branch</string>
+    <string name="repositories_mode_worktree">Worktree</string>
+    <string name="repositories_mode_worktree_with_changes">Worktree + Änderungen</string>
+</resources>

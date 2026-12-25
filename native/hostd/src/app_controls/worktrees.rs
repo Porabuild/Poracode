@@ -27,7 +27,17 @@ impl AppControlsMcpServer {
     fn list_worktrees(&self, args: &Value) -> Result<Value, String> {
         let id = arg(args, "projectId");
         let location = self.require_project(id)?["location"].take();
-        let worktrees = self.worktrees(&location)?;
+        let folders = self.recorded_thread_folders(id)?;
+        let mut worktrees = match self.worktrees(&location) {
+            Ok(worktrees) => worktrees,
+            // Git knows no worktrees of a folder that is not a repository.
+            Err(error) => {
+                if !self.has_no_own_repository(id)? {
+                    return Err(error);
+                }
+                Vec::new()
+            }
+        };
         let paths: Vec<&Value> = worktrees.iter().map(|w| &w["path"]).collect();
         // Change counts are extra; the list stands without them.
         let statuses = if paths.is_empty() {
@@ -39,6 +49,17 @@ impl AppControlsMcpServer {
             )
             .unwrap_or_default()
         };
+        let windows = location["kind"] == "windows";
+        let same = |a: &Value, b: &Value| {
+            worktree_key(arg(a, "path"), windows) == worktree_key(arg(b, "path"), windows)
+        };
+        let known = worktrees.len();
+        for folder in &folders {
+            if !worktrees[..known].iter().any(|tree| same(tree, folder)) {
+                worktrees.push(json!({ "path": folder["path"], "branch": folder["branch"],
+                    "commit": null, "isMain": false }));
+            }
+        }
         let rows: Vec<Value> = worktrees
             .iter()
             .map(|worktree| {
@@ -58,10 +79,40 @@ impl AppControlsMcpServer {
                         "changed": count("staged") + count("unstaged"),
                     });
                 }
+                if let Some(folder) = folders.iter().find(|folder| same(folder, worktree)) {
+                    row["repositories"] = folder["repositories"].clone();
+                }
                 row
             })
             .collect();
         Ok(json!({ "projectId": id, "count": rows.len(), "worktrees": rows }))
+    }
+
+    /// The thread folders that hold several repositories.
+    fn recorded_thread_folders(&self, project_id: &str) -> Result<Vec<Value>, String> {
+        let rows = self
+            .db
+            .worktree_repositories(None, Some(project_id))
+            .map_err(|error| error.message)?;
+        let mut folders: Vec<Value> = Vec::new();
+        for row in rows.iter().filter(|row| row.state == "ready") {
+            let entry = json!({ "repository": row.repository_id, "name": row.name,
+                "folder": row.checkout_path });
+            let known = folders
+                .iter_mut()
+                .find(|folder| folder["path"] == row.worktree_path.as_str());
+            match known.and_then(|folder| folder["repositories"].as_array_mut()) {
+                Some(repositories) => repositories.push(entry),
+                None => folders.push(json!({ "path": row.worktree_path, "branch": row.branch,
+                    "repositories": [entry] })),
+            }
+        }
+        Ok(folders)
+    }
+
+    fn has_no_own_repository(&self, project_id: &str) -> Result<bool, String> {
+        let layout = self.repository_layout(project_id)?;
+        Ok(matches!(layout.as_str(), "folder" | "separate"))
     }
 
     fn create_worktree(&self, args: &Value) -> Result<Value, String> {
@@ -69,6 +120,9 @@ impl AppControlsMcpServer {
         let project = self.require_project(id)?;
         if id == HOME_PROJECT_ID {
             return Err("Choose a Git project to create a worktree.".to_owned());
+        }
+        if self.has_no_own_repository(id)? {
+            return Err("This project has several repositories and none of its own. Use create_thread with worktreeIsNewBranch: true and repositories.".to_owned());
         }
         let branch = args.get("branch").is_some();
         let path = args["path"].as_str();
@@ -140,6 +194,9 @@ impl AppControlsMcpServer {
         });
         if !branch.is_empty() {
             request["expectedBranch"] = json!(branch);
+        }
+        if let Some(confirmed) = args.get("confirmedRepositoryWork") {
+            request["confirmedRepositoryWork"] = confirmed.clone();
         }
         self.guarded("gitRemoveWorktree", request)?;
         let mut result = json!({ "projectId": id, "worktreePath": path, "removed": true });
@@ -369,6 +426,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "force": boolean(),
                 "deleteBranch": boolean(),
                 "expectedBranch": text(),
+                "confirmedRepositoryWork": super::thread_lifecycle::confirmed_work_schema(),
             }),
         ),
         tool(

@@ -75,6 +75,7 @@ extension ProjectWorkspaceView {
       preferredCompactColumn = .sidebar
       if nextMode == .git {
         await gitController.loadStatus(detail: .full)
+        await repositoryReview?.refresh()
       } else {
         await fileController.listTree(directoryPath: currentDirectory)
       }
@@ -152,6 +153,7 @@ extension ProjectWorkspaceView {
     selectedFile = nil
     selectedLine = nil
     selectedChange = nil
+    repositoryReview?.selection = nil
     pendingAction = nil
     presentedAlert = nil
     editor.clear()

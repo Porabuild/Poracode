@@ -121,7 +121,8 @@ enum RichChatTerminalWatchPolicy {
   static func isRetryableWatchFailure(_ failure: RichChatControllerFailure) -> Bool {
     switch failure {
     case .authenticationExpired, .authorizationDenied, .authorizationMissingScope,
-      .capabilityMissing, .invalidRequest, .invalidResponse, .rawTransportUnavailable:
+      .capabilityMissing, .invalidRequest, .invalidResponse, .rawTransportUnavailable,
+      .repositoryBlocked:
       return false
     case .unavailable, .offline, .notReady, .busy, .ambiguousOutcome, .rejected, .transport:
       return true

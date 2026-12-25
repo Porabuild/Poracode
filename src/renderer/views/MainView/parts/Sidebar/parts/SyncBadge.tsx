@@ -4,6 +4,7 @@ import { TriangleAlert } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { useShallow } from "zustand/shallow";
 import { useGitStore } from "@/renderer/state/gitStore";
+import { useHasSeveralRepositories } from "@/renderer/hooks/useHasSeveralRepositories";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useGitReviewActionStore } from "@/renderer/state/gitReviewActionStore";
 import { readBridge } from "@/renderer/bridge";
@@ -72,13 +73,15 @@ export function SyncBadge(props: {
       }),
     );
 
+  const hasRepositories = useHasSeveralRepositories(props.projectId, props.worktreePath);
   const syncKey = props.worktreePath ?? props.projectId;
   const isSyncing = useGitReviewActionStore((state) => state.panels[syncKey]?.isSyncing ?? false);
   const setIsSyncing = (value: boolean) =>
     useGitReviewActionStore.getState().patch(syncKey, { isSyncing: value });
 
   if (!hasRemote) return null;
-  if (ahead === 0 && behind === 0) {
+  // Each repository is pushed on its own, from the Git panel, where it has a name.
+  if (hasRepositories || (ahead === 0 && behind === 0)) {
     if (!props.showFetchProblemWhenSynced || fetchProblemRemote === null) return null;
     return (
       <Tooltip delay={300}>

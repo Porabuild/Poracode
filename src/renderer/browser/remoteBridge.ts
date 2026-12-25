@@ -511,10 +511,22 @@ const remoteBridgeOverrides = {
   // the desktop's built-in browser through the remote command API. The state
   // they read arrives via runBrowserCommand/the mirror watch stream.
   browserGetState: () => withClient((client) => client.browserState()),
-  browserCreateTab: async (payload: {
-    url?: string;
-    activate?: boolean;
-  }): Promise<BrowserTabInfo> => {
+  browserCreateTab: async (
+    payload: Parameters<PoracodeBridge["browserCreateTab"]>[0],
+  ): Promise<BrowserTabInfo> => {
+    if (payload.ifEmpty) {
+      const store = useBrowserPanelStore.getState();
+      if (store.residentTabs.length > 0) {
+        return (
+          store.residentTabs.find((t) => t.tabId === store.activeTabId) ?? store.residentTabs[0]!
+        );
+      }
+      const current = await withClient((client) => client.browserState());
+      useBrowserPanelStore.getState().setState(current);
+      if (current.tabs.length > 0) {
+        return current.tabs.find((t) => t.tabId === current.activeTabId) ?? current.tabs[0]!;
+      }
+    }
     const state = await runBrowserCommand({
       kind: "create-tab",
       ...(payload.url ? { url: payload.url } : {}),

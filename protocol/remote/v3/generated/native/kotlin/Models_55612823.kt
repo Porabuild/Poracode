@@ -115,35 +115,12 @@ sealed interface RoutemcpU2DSettingsU2DCommandRequest_990414ab42 {
 }
 
 @Serializable
-data class RoutemcpU2DSettingsU2DCommandResponseU2DServersU2DItem_d66267c393(
-    @SerialName("description") val description: String,
-    @SerialName("disabledTools") val disabledTools: RemoteField<List<String>> = RemoteField.Missing,
-    @SerialName("enabled") val enabled: Boolean,
-    @SerialName("id") val id: String,
-    @SerialName("name") val name: String,
-    @SerialName("timeoutMs") val timeoutMs: Long,
-    @SerialName("transport") val transport: ProcedurediscoverExternalMcpServersResultU2DGroupsU2DItemU2DServersU2DItemU2DTransport_5296d6b04d,
-) {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("description", "String", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("disabledTools", "List<String>", false, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("enabled", "Boolean", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("id", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("name", "String", true, false, null, null, 1, null, null, null, "^[A-Za-z0-9][A-Za-z0-9_.-]*\$", null, listOf()),
-            RemoteFieldDescriptor("timeoutMs", "Long", true, false, null, 9007199254740991.0, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("transport", "ProcedurediscoverExternalMcpServersResultU2DGroupsU2DItemU2DServersU2DItemU2DTransport_5296d6b04d", true, false, null, null, null, null, null, null, null, null, listOf()),
-        ), listOf("mcp.reserved-name"))
-    }
-}
-
-@Serializable
 data class RoutemcpU2DSettingsU2DCommandResponse_e761211b82(
-    @SerialName("servers") val servers: List<RoutemcpU2DSettingsU2DCommandResponseU2DServersU2DItem_d66267c393>,
+    @SerialName("servers") val servers: List<ProcedurecreateProjectFromFoldersResultU2DMcpServersU2DItem_d66267c393>,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("servers", "List<RoutemcpU2DSettingsU2DCommandResponseU2DServersU2DItem_d66267c393>", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("servers", "List<ProcedurecreateProjectFromFoldersResultU2DMcpServersU2DItem_d66267c393>", true, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }

@@ -152,10 +152,10 @@ export const LOCAL_USAGE_PROVIDER_DESCRIPTORS: readonly UsageProviderDescriptor[
     mechanism: "cli-jsonrpc",
     needsLogin: false,
     windowIds: [],
-    // Signed-in CLI/ACP probes are heavier than HTTP collectors; keep explicit
-    // per-provider settings authoritative.
+    // Inherits the global default refresh interval (5 min); keep slow
+    // rate-limit backoff if the CLI quota probe is ever throttled.
     refreshPolicy: {
-      defaultIntervalMinutes: 15,
+      defaultIntervalMinutes: 0,
       rateLimitBackoffMs: [15, 30, 60].map((minutes) => minutes * 60_000),
     },
   },

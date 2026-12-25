@@ -471,9 +471,18 @@ impl ThreadSessionInner {
         Ok(())
     }
 
-    pub(super) fn collect_mcp_env(&self) -> BTreeMap<String, String> {
+    /// What every agent at `location` gets from Poracode itself.
+    pub(super) fn collect_host_env(&self, location: &Value) -> BTreeMap<String, String> {
+        use super::super::terminal::project_root::{PROJECT_ROOT, project_root};
         let mut env = lock_unpoisoned(&self.extra_env).clone();
         env.retain(|key, _| !super::super::host_only_env(key));
+        let distro = location["distro"].as_str();
+        let folder = location["linuxPath"].as_str();
+        if let Some(folder) = folder.or_else(|| location["path"].as_str())
+            && let Some(root) = project_root(Some(&self.db), distro, folder)
+        {
+            env.insert(PROJECT_ROOT.to_owned(), root);
+        }
         env
     }
 }

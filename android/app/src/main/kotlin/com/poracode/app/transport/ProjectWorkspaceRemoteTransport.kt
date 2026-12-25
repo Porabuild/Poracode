@@ -7,6 +7,7 @@ import com.poracode.app.model.GitProjectSnapshotResult
 import com.poracode.app.protocol.ProtocolConstants
 import com.poracode.app.protocol.git.GitProcedure
 import com.poracode.app.protocol.github.GithubProcedure
+import com.poracode.app.protocol.repositories.RepositoryProcedure
 import com.poracode.app.model.GitStatusDetail
 import com.poracode.app.model.GitStatusResult
 import com.poracode.app.model.ProjectFileReadResult
@@ -114,6 +115,10 @@ interface ProjectWorkspaceRemoteGateway {
 
     suspend fun forgeReviewCall(procedure: com.poracode.app.protocol.forge.ForgeReviewOperation, payload: JsonObject): JsonElement =
         throw UnsupportedOperationException("Source review procedure transport is unavailable")
+
+    /** Executes one repository procedure; a rejected request keeps the host's code and sentence. */
+    suspend fun repositoryCall(procedure: RepositoryProcedure, payload: JsonObject): JsonElement =
+        throw UnsupportedOperationException("Repository procedure transport is unavailable")
 }
 
 fun interface ProjectWorkspaceRemoteGatewayProvider {

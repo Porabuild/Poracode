@@ -47,6 +47,7 @@ use crate::scrollback::{
     TerminalColumnChange, TerminalScrollbackPersistence, utf16_len,
 };
 
+pub(super) mod project_root;
 mod script;
 mod workflow_chat;
 mod workflow_transcripts;
@@ -784,6 +785,17 @@ impl TerminalAndCoreService {
             super::binary_exec::collect_sanitized_env_with_merged_path()
         };
         super::binary_exec::set_terminal_type(&mut env);
+        // One that Poracode itself was started with names another project.
+        env.remove(project_root::PROJECT_ROOT);
+        let distro = match &location {
+            ProjectLocation::Wsl { distro, .. } => Some(distro.as_str()),
+            _ => None,
+        };
+        if let Some(worktree) = &worktree_path
+            && let Some(root) = project_root::project_root(self.db.as_deref(), distro, worktree)
+        {
+            env.insert(project_root::PROJECT_ROOT.to_owned(), root);
+        }
         if let ProjectLocation::Wsl { .. } = &location {
             let existing = env.get("WSLENV").cloned().unwrap_or_default();
             let mut parts: Vec<String> = if existing.is_empty() {
@@ -798,6 +810,10 @@ impl TerminalAndCoreService {
                 {
                     parts.push(key.to_owned());
                 }
+            }
+            if env.contains_key(project_root::PROJECT_ROOT) {
+                // A Linux path, so it is passed on as it is.
+                parts.push(project_root::PROJECT_ROOT.to_owned());
             }
             if !parts.is_empty() {
                 env.insert("WSLENV".to_owned(), parts.join(":"));

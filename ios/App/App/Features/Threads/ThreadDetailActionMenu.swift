@@ -27,6 +27,9 @@ struct ThreadDetailActionMenu<InformationControls: View>: View {
   @State var relaunchIntent: ThreadRelaunchIntent?
   @State var worktreeComposeIntent: ThreadWorktreeComposeIntent?
   @State var worktreeMoveIntent: ThreadWorktreeMoveMode?
+  @State var repositoryMoveIntent: ThreadWorktreeMoveMode?
+  @State var repositoryMoveResult: RepositoryMoveNotice?
+  @State var repositoryMoveNotice: RepositoryMoveNotice?
   @State var isChoosingHandoffMode = false
   @State var handoffIntent: ThreadProviderHandoffIntent?
   @State var openedThreadID: String?
@@ -85,7 +88,7 @@ struct ThreadDetailActionMenu<InformationControls: View>: View {
           worktreeBranch: worktree.branch
         )
       },
-      moveToWorktree: { worktreeMoveIntent = $0 },
+      moveToWorktree: requestMoveToWorktree,
       chooseHandoff: { isChoosingHandoffMode = true },
       refresh: refresh,
       perform: perform,
@@ -117,6 +120,19 @@ struct ThreadDetailActionMenu<InformationControls: View>: View {
         openedThreadID = threadID
       }
     }
+    .sheet(
+      item: $repositoryMoveIntent,
+      onDismiss: {
+        // An alert can only appear once the sheet is gone.
+        repositoryMoveNotice = repositoryMoveResult
+        repositoryMoveResult = nil
+      }
+    ) { mode in
+      RepositoryMoveSheet(session: session, thread: thread, project: project, mode: mode) {
+        repositoryMoveResult = $0
+      }
+    }
+    .repositoryMoveNotice($repositoryMoveNotice)
     .sheet(item: $handoffIntent) { intent in
       if intent.owns(ownedTarget), let target = handoffTarget {
         ThreadProviderHandoffSheet(

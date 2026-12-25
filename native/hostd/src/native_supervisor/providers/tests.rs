@@ -1276,10 +1276,14 @@ fn codex_wsl_environment_keeps_host_credentials_out() {
         ("WSLENV".into(), "TOKEN".into()),
         ("TOKEN".into(), "private".into()),
         ("LANG".into(), "en_US.UTF-8".into()),
+        ("PORACODE_PROJECT_ROOT".into(), "/src/acme app".into()),
     ]);
     assert_eq!(
         codex_wsl_env(&env).unwrap(),
-        BTreeMap::from([("LANG".into(), "en_US.UTF-8".into())])
+        BTreeMap::from([
+            ("LANG".into(), "en_US.UTF-8".into()),
+            ("PORACODE_PROJECT_ROOT".into(), "/src/acme app".into()),
+        ])
     );
     let profile = BTreeMap::from([
         ("CODEX_HOME".into(), "/home/me/.codex work".into()),

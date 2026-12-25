@@ -25,6 +25,7 @@ struct ProjectWorkspaceSessionView: View {
   @State private var activeGitHubContext: GitHubControllerContext?
   @State private var reviewController: ProjectReviewInterestController
   @State private var prGenerationSource: AdvancedOperationsSelectionSource
+  @State private var repositoryReview: RepositoryReviewModel
   @State private var lifetime = ProjectWorkspaceSessionLifetime()
   @State private var prGenerationComposition: AdvancedOperationsComposition
   @State private var prGenerationTransport: AdvancedOperationsExactHostTransportSource
@@ -88,6 +89,8 @@ struct ProjectWorkspaceSessionView: View {
         contextProvider: { @MainActor [weak source] in source?.reviewContext }
       )
     )
+    _repositoryReview = State(
+      initialValue: session.makeRepositoryReview(identity: identity, location: location))
     _prGenerationSource = State(initialValue: prGenerationSource)
     _prGenerationComposition = State(
       initialValue: session.makeAdvancedOperationsComposition(source: prGenerationSource)
@@ -98,8 +101,31 @@ struct ProjectWorkspaceSessionView: View {
     settingsGateway = session.makeSettingsSessionGateway()
   }
 
+  private var worktreePath: String? {
+    workspaceLocation == location ? nil : workspaceLocation.displayPath
+  }
+
+  private var repositoryScope: ThreadRepositoryScope {
+    session.repositories.scope(projectID: identity.projectId, worktreePath: worktreePath)
+  }
+
+  /// A project with one repository leaves this idle.
+  private func synchronizeRepositories() async {
+    guard scenePhase != .background else { return }
+    repositoryReview.synchronize(repositoryScope)
+    await repositoryReview.refresh()
+  }
+
   var body: some View {
     content
+      .environment(\.repositoryGitPolicy, session.repositories.gitPolicy(projectID: identity.projectId))
+      .task(id: session.repositoryReadID(projectID: identity.projectId, worktreePath: worktreePath)) {
+        await session.repositories.loadScope(projectID: identity.projectId, worktreePath: worktreePath)
+      }
+      .task(
+        id: RepositoryReviewID(
+          scope: repositoryScope, activation: ProjectWorkspaceActivationID(source.gitOperationsContext))
+      ) { await synchronizeRepositories() }
       .task(
         id: ProjectWorkspaceSessionID(
           identity: identity,
@@ -141,12 +167,14 @@ struct ProjectWorkspaceSessionView: View {
       .onChange(of: scenePhase) { _, phase in
         switch phase {
         case .background:
+          repositoryReview.enterBackground()
           gitOperationsController.enterBackground()
           gitHubOperationsControllers.enterBackground()
           activeGitHubContext = nil
           reviewController.release()
           prGenerationSource.enterBackground()
         case .active:
+          repositoryReview.activate()
           synchronizeGitOperationsOwnership()
           synchronizeGitHubOperationsOwnership()
           prGenerationSource.leaveBackground()
@@ -166,7 +194,11 @@ struct ProjectWorkspaceSessionView: View {
       // state is destroyed, and resynchronize whenever it is visible again.
       .onAppear {
         lifetime.release = {
-          [gitOperationsController, gitHubOperationsControllers, reviewController, prGenerationSource] in
+          [
+            gitOperationsController, gitHubOperationsControllers, reviewController, prGenerationSource,
+            repositoryReview,
+          ] in
+          repositoryReview.deactivate()
           gitOperationsController.deactivate()
           gitHubOperationsControllers.deactivate()
           reviewController.release()
@@ -197,7 +229,13 @@ struct ProjectWorkspaceSessionView: View {
         linkedSocketOnline: initialFile == nil ? nil : session.socketState == .online,
         showsModePicker: showsModePicker,
         externalMode: externalMode,
-        closeFromKeyboard: closeFromKeyboard
+        closeFromKeyboard: closeFromKeyboard,
+        repositoryReview: repositoryReview,
+        restoreRepositoryBranch: { repositoryID in
+          guard let worktreePath else { return }
+          try await session.repositories.restoreBranch(
+            identity.projectId, path: worktreePath, repositoryID: repositoryID)
+        }
       )
     case .gitHubActions:
       GitHubActionsPageView(
@@ -342,4 +380,9 @@ struct ProjectWorkspaceSessionView: View {
     else { throw AdvancedOperationFailure.invalidResponse }
     return summary
   }
+}
+
+private struct RepositoryReviewID: Equatable {
+  let scope: ThreadRepositoryScope
+  let activation: ProjectWorkspaceActivationID
 }

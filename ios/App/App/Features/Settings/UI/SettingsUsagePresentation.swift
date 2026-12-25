@@ -152,6 +152,22 @@ struct SettingsUsagePace: Equatable {
 }
 
 enum SettingsUsagePresentation {
+  /// Show a per-card timestamp when an `ok` card lags at least two minutes
+  /// behind the newest displayed card's footer timestamp.
+  static let staleCardLagMs: Int64 = 120_000
+
+  static func staleUpdatedDate(
+    for snapshot: SettingsUsageSnapshot,
+    latestFetchedAt: Int64?
+  ) -> Date? {
+    guard snapshot.status == .ok,
+      snapshot.fetchedAt > 0,
+      let latestFetchedAt,
+      latestFetchedAt - snapshot.fetchedAt >= staleCardLagMs
+    else { return nil }
+    return Date(timeIntervalSince1970: TimeInterval(snapshot.fetchedAt) / 1_000)
+  }
+
   static func sidebarSnapshots(
     _ usage: SettingsProviderUsage,
     preferences: SettingsUsagePreferences?,

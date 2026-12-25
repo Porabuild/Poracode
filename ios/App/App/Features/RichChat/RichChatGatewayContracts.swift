@@ -44,6 +44,8 @@ enum RichChatGatewayError: Error, Equatable, Sendable {
   case rawTransportUnavailable
   case ambiguousOutcome
   case transport
+  /// A rewind that would lose work in one repository. The host names it and why.
+  case repositoryBlocked(message: String)
 }
 
 protocol RichChatHistoryGateway: Sendable {

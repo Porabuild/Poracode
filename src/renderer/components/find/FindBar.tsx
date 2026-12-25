@@ -116,10 +116,7 @@ export const FindBar = forwardRef<HTMLInputElement, FindBarProps>(function FindB
   );
 });
 
-/**
- * 28px icon button in the floating-glass material. Its radius nests inside the
- * bar's composer-matched corner (bar radius minus the bar's padding).
- */
+/** 28px icon button in the floating-glass material. */
 function FindBarButton({
   label,
   pressed,
@@ -141,7 +138,7 @@ function FindBarButton({
       {...(pressed === undefined ? {} : { "aria-pressed": pressed })}
       disabled={disabled}
       onClick={onPress}
-      className={`flex size-7 shrink-0 items-center justify-center rounded-2xl transition-colors focus-visible:focus-ring disabled:pointer-events-none disabled:opacity-40 ${
+      className={`flex size-7 shrink-0 items-center justify-center rounded-3xl transition-colors focus-visible:focus-ring disabled:pointer-events-none disabled:opacity-40 ${
         pressed
           ? "bg-accent/15 text-accent"
           : "text-muted hover:bg-[var(--row-hover)] hover:text-foreground"

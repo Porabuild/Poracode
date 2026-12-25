@@ -3268,6 +3268,7 @@ mod antigravity_tests {
             isolated_home,
             home: Some(dir.path().to_path_buf()),
             wsl: None,
+            renewed_generation: std::sync::Mutex::new(None),
         };
 
         let isolated = collect_antigravity(&make_ctx("antigravity", true));
