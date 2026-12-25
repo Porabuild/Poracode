@@ -939,4 +939,123 @@ describe("ThreadDocksPanel cards", () => {
       imageCache.dispose();
     }
   });
+
+  it("opens Thread info at the top on reopen and thread switches while keeping Media scrolled to its trailing end", async () => {
+    const page = await browserPage();
+    await page.viewport(420, 600);
+
+    const makeMediaItems = (prefix: string) => {
+      const ids: string[] = [];
+      const items: Record<string, RuntimeChatItem> = {};
+      for (let i = 1; i <= 8; i++) {
+        const id = `${prefix}-img-${i}`;
+        ids.push(id);
+        items[id] = {
+          id,
+          type: "image_view",
+          state: "completed",
+          payload: {
+            name: "imageGeneration",
+            status: "success",
+            result: { image: sampleImageSvg(`${prefix} ${i}`, "#60a5fa", "#0f172a") },
+          },
+          streams: {},
+        };
+      }
+      return { ids, items };
+    };
+
+    const mediaA = makeMediaItems("A");
+    const mediaB = makeMediaItems("B");
+    const baseItems = useAppStore.getState().runtimeItemsByIdByThread["thread-cards"]!;
+    const threadB: Thread = {
+      ...sampleThread,
+      id: "thread-cards-b",
+      title: "Second thread",
+    };
+
+    useSharedSettings.setState({
+      threadDocksPlacement: "right",
+      threadDocksOrder: ["goal", "plan", "info", "context", "usage", "images"],
+    });
+    useAppStore.setState({
+      threads: [sampleThread, threadB],
+      runtimeItemIdsByThread: {
+        "thread-cards": ["goal-1", "plan-1", ...mediaA.ids],
+        "thread-cards-b": ["goal-b", "plan-b", ...mediaB.ids],
+      },
+      runtimeItemsByIdByThread: {
+        "thread-cards": {
+          "goal-1": baseItems["goal-1"]!,
+          "plan-1": baseItems["plan-1"]!,
+          ...mediaA.items,
+        },
+        "thread-cards-b": {
+          "goal-b": { ...baseItems["goal-1"]!, id: "goal-b" },
+          "plan-b": { ...baseItems["plan-1"]!, id: "plan-b" },
+          ...mediaB.items,
+        },
+      },
+      runtimeStructuralVersionByThread: { "thread-cards": 10, "thread-cards-b": 10 },
+    });
+
+    const panelElement = (threadId: string, visible: boolean, key = threadId) => (
+      <AppProvider>
+        <div style={{ width: 380, height: 340 }}>
+          <ThreadDocksPanel key={key} threadId={threadId} visible={visible} />
+        </div>
+      </AppProvider>
+    );
+
+    // 1. Open Thread info via the Media bubble: vertical scroller jumps to Media (bottom),
+    // and Media's horizontal strip starts at its trailing/right end.
+    usePanelStore.getState().openThreadDocksPanel("images", "thread-cards");
+    const view = render(panelElement("thread-cards", true));
+    await nextAnimationFrame();
+
+    const getVerticalScroller = () =>
+      screen.getByRole("region", { name: "Thread docks" }).firstElementChild as HTMLElement;
+    const getMediaStrip = () => screen.getByRole("list", { name: "Thread media" });
+
+    expect(getVerticalScroller().scrollHeight).toBeGreaterThan(getVerticalScroller().clientHeight);
+    expect(getVerticalScroller().scrollTop).toBeGreaterThan(0);
+    expect(getMediaStrip().scrollLeft).toBeGreaterThan(0);
+
+    // 2. Hide (switch to another right-panel tab) and reopen Thread info without a section focus:
+    // vertical scroller must return to the start (0), while Media stays anchored to its trailing end.
+    view.rerender(panelElement("thread-cards", false));
+    await new Promise((resolve) => setTimeout(resolve, 180));
+
+    usePanelStore.getState().openThreadDocksPanel();
+    view.rerender(panelElement("thread-cards", true));
+    await nextAnimationFrame();
+
+    expect(getVerticalScroller().scrollTop).toBe(0);
+    expect(getMediaStrip().scrollLeft).toBeGreaterThan(0);
+
+    // 3. Re-focus Media on thread A, then switch to thread B:
+    // thread B must open at the start (scrollTop === 0), with only Media scrolled to its trailing end.
+    usePanelStore.getState().openThreadDocksPanel("images", "thread-cards");
+    view.rerender(panelElement("thread-cards", true));
+    await nextAnimationFrame();
+    expect(getVerticalScroller().scrollTop).toBeGreaterThan(0);
+
+    view.rerender(panelElement("thread-cards-b", true));
+    await nextAnimationFrame();
+
+    expect(getVerticalScroller().scrollTop).toBe(0);
+    expect(getMediaStrip().scrollLeft).toBeGreaterThan(0);
+
+    // 4. Even when Plan sits below the fold with an in-progress step, opening Thread info
+    // without a focus keeps the vertical scroller at the top instead of scrolling down to Plan.
+    useSharedSettings.setState({
+      threadDocksOrder: ["goal", "info", "context", "usage", "images", "plan"],
+    });
+    usePanelStore.getState().openThreadDocksPanel();
+    view.rerender(panelElement("thread-cards", true, "thread-cards-plan-last"));
+    await nextAnimationFrame();
+
+    expect(getVerticalScroller().scrollTop).toBe(0);
+    expect(getMediaStrip().scrollLeft).toBeGreaterThan(0);
+  });
 });

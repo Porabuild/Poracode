@@ -3,14 +3,14 @@
   "contract": "poracode.remote",
   "protocolVersion": 17,
   "bindingFormatVersion": 2,
-  "manifestHash": "sha256:6eff1244f1dd9e4917a6d823adb9e52929eb65e3592a52c64dc7097c7c54f2f8",
-  "keyCount": 410,
+  "manifestHash": "sha256:d6bc4953b33c60e7091f0262618b7b8c7f030fdf23a17e7bf924ae131fc61ba2",
+  "keyCount": 413,
   "counts": {
     "route": 136,
     "procedure": 212,
     "ws-client": 13,
     "ws-server": 14,
-    "replay": 19,
+    "replay": 22,
     "runtime": 16
   },
   "operations": {
@@ -889,6 +889,18 @@
     "replay:remote-user-notification": {
       "kind": "replay",
       "id": "remote-user-notification"
+    },
+    "replay:schedule-deleted": {
+      "kind": "replay",
+      "id": "schedule-deleted"
+    },
+    "replay:schedule-run-updated": {
+      "kind": "replay",
+      "id": "schedule-run-updated"
+    },
+    "replay:schedule-upserted": {
+      "kind": "replay",
+      "id": "schedule-upserted"
     },
     "replay:thread-exited": {
       "kind": "replay",

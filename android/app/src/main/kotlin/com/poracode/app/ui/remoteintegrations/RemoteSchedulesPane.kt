@@ -50,6 +50,7 @@ internal fun RemoteSchedulesPane(
     composition: RemoteIntegrationsComposition,
     threads: List<ScheduleRunThreadTarget>,
     completionAgentKinds: Set<String>,
+    supportsAutomationOptions: Boolean,
     onOpenThread: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -140,6 +141,7 @@ internal fun RemoteSchedulesPane(
             initial = draft,
             threads = threads,
             completionAgentKinds = completionAgentKinds,
+            supportsAutomationOptions = supportsAutomationOptions,
             onDismiss = { editor = null },
             onConfirm = { completed ->
                 editor = null
@@ -225,6 +227,9 @@ private fun ScheduleCard(
     IntegrationSectionCard(task.draft.name) {
         Text(scheduleRecurrenceLabel(task.draft.recurrence))
         Text(scheduleStatusLabel(task.lastStatus), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val automation = ScheduleAutomationDraft.from(task.draft.automation)
+        if (automation.shell) Text(stringResource(R.string.automations_shell_command))
+        automation.endsAt?.let { Text(stringResource(R.string.automations_ends_value, scheduleEndLabel(it))) }
         if (!task.draft.enabled) Text(stringResource(R.string.remote_integrations_disabled))
         if (task.hasLastError) {
             Text(

@@ -271,6 +271,11 @@ public struct RouteautomationsU2DSnapshotQuery_8cdebfa85e: Codable, Sendable, Re
   }
 }
 
+public enum RouteautomationsU2DSnapshotResponseU2DRunsU2DItemU2DAutomationSnapshotU2DAction_51c4681f2d: String, Codable, Sendable {
+  case `agent` = "agent"
+  case `shell` = "shell"
+}
+
 public enum RouteautomationsU2DSnapshotResponseU2DRunsU2DItemU2DAutomationSnapshotU2DCompletionPolicyU2DOptionU2D1U2DKind_c028422c57: String, Codable, Sendable {
   case `none` = "none"
 }
@@ -335,6 +340,8 @@ public enum RouteautomationsU2DSnapshotResponseU2DRunsU2DItemU2DAutomationSnapsh
     }
   }
 }
+
+public typealias RouteautomationsU2DSnapshotResponseU2DRunsU2DItemU2DAutomationSnapshotU2DEndsAt_595da89b21 = String?
 
 public typealias RouteautomationsU2DSnapshotResponseU2DRunsU2DItemU2DAutomationSnapshotU2DMaxIterations_e82ae39cda = Int64?
 

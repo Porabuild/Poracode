@@ -37,6 +37,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_51c4681f2d4442a5 = RemoteSchema(type: "string", literals: [.string("agent"), .string("shell")], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_51cc694dc5da9f2a = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_47fd370c6dedf4fa, RemoteSchemas.schema_43639d56ca3f1150], unknownPolicy: .strip)
 }
 

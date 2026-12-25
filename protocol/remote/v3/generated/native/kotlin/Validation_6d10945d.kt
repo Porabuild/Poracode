@@ -77,6 +77,10 @@ internal val schema_9ab386636c31e53c: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("ready"), JsonPrimitive("unsupported_host"), JsonPrimitive("missing_sdk"), JsonPrimitive("missing_xcode"), JsonPrimitive("missing_idb"), JsonPrimitive("unavailable")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_9ac64e50a4cf9e56: RemoteSchema by lazy {
+    RemoteSchema(type = "array", items = schema_e9248bb78a900f31, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_9addfc34d28f29dc: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("browser"), JsonPrimitive("chrome"), JsonPrimitive("computer")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

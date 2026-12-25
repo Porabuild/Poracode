@@ -124,6 +124,12 @@ export const DeferredPullRequestsOverlay = /* @__PURE__ */ preloadable(() =>
   ),
 );
 
+export const DeferredAutomationsView = /* @__PURE__ */ preloadable(() =>
+  import("@/renderer/views/AutomationsView/AutomationsView").then(
+    (module) => module.AutomationsView,
+  ),
+);
+
 export const DeferredGitHubActionsView = /* @__PURE__ */ preloadable(() =>
   import("@/renderer/views/GitHubActionsView/GitHubActionsView").then(
     (module) => module.GitHubActionsView,
@@ -167,6 +173,7 @@ const desktopPrewarmTasks = () =>
     DeferredGitReviewPanel.preload,
     DeferredGitReviewOverlay.preload,
     DeferredPullRequestsOverlay.preload,
+    DeferredAutomationsView.preload,
     DeferredGitHubActionsView.preload,
     DeferredInlineDiffView.preload,
   ] as const;

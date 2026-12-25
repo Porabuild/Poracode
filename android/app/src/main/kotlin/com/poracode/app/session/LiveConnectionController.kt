@@ -365,6 +365,7 @@ class LiveConnectionController(
                                         liveBrowserForwardVersions = versions,
                                         liveRuntimeHistoryNoticeVersions = noticeVersions,
                                         liveThreadForkVersions = capabilities?.threadForks?.versions.orEmpty().toSet(),
+                                        liveAutomationOptionVersions = capabilities?.automationOptions?.versions.orEmpty().toSet(),
                                         liveTerminalCursorSyncVersions = capabilities?.terminalCursorSync?.versions.orEmpty().toSet(),
                                         liveChunkedAttachmentUpload = capabilities?.chunkedAttachmentUpload?.takeIf {
                                             it.isSupported()

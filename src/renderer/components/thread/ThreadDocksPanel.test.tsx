@@ -22,6 +22,7 @@ import {
 import { useThreadSubAgentDockStore } from "@/renderer/state/threadSubAgentDockStore";
 import { useThreadComposerControlStore } from "@/renderer/state/threadComposerControlStore";
 import { useWorkflowRunStore } from "@/renderer/state/workflowRunStore";
+import { PanelExitContent } from "@/renderer/components/layout/panelMotion";
 import { ThreadDocksPanel } from "./ThreadDocksPanel";
 import { ThreadDockBubbles } from "./ThreadDockBubbles";
 import {
@@ -41,6 +42,33 @@ vi.mock("@/renderer/state/threadHistoryIndex", async (importOriginal) => {
     ),
   };
 });
+
+function withScrollIntoViewSpy(
+  run: (
+    scrollIntoView: ReturnType<typeof vi.fn<(options?: ScrollIntoViewOptions) => void>>,
+    scrolled: Element[],
+  ) => void,
+) {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  const scrolled: Element[] = [];
+  const scrollIntoView = vi.fn<(options?: ScrollIntoViewOptions) => void>(function (this: Element) {
+    scrolled.push(this);
+  });
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    writable: true,
+    value: scrollIntoView,
+  });
+  try {
+    run(scrollIntoView, scrolled);
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", descriptor);
+    } else {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  }
+}
 
 function TaskBubbles() {
   const summary = useThreadDocksSummary("thread-1", null, null);
@@ -148,7 +176,11 @@ describe("ThreadDocksPanel", () => {
   });
   beforeEach(() => {
     useProviderUsageStore.setState({ snapshots: {} });
-    usePanelStore.setState({ threadDocksPanelOpen: false, threadDocksFocus: null });
+    usePanelStore.setState({
+      threadDocksPanelOpen: false,
+      threadDocksFocus: null,
+      threadDocksFocusThreadId: null,
+    });
     useThreadGoalDockStore.setState({ dismissedByThread: {} });
     useThreadSubAgentDockStore.setState({ dismissedByThread: {} });
     resetThreadBackgroundTasksDockStore();
@@ -1052,19 +1084,7 @@ describe("ThreadDocksPanel", () => {
     });
     usePanelStore.getState().openThreadDocksPanel("agents");
 
-    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
-    const scrolled: Element[] = [];
-    const scrollIntoView = vi.fn<(options?: ScrollIntoViewOptions) => void>(function (
-      this: Element,
-    ) {
-      scrolled.push(this);
-    });
-    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
-      configurable: true,
-      writable: true,
-      value: scrollIntoView,
-    });
-    try {
+    withScrollIntoViewSpy((scrollIntoView, scrolled) => {
       render(
         <AppProvider>
           <ThreadDocksPanel threadId={threadId} visible />
@@ -1073,13 +1093,7 @@ describe("ThreadDocksPanel", () => {
       expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
       expect(scrolled).toHaveLength(1);
       expect(scrolled[0]).toHaveAttribute("data-dock-kind", "crossagents");
-    } finally {
-      if (descriptor) {
-        Object.defineProperty(HTMLElement.prototype, "scrollIntoView", descriptor);
-      } else {
-        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
-      }
-    }
+    });
   });
 
   it("scrolls to Crossagents when focused on agents and Crossagents is ordered before Subagents", () => {
@@ -1124,19 +1138,7 @@ describe("ThreadDocksPanel", () => {
     });
     usePanelStore.getState().openThreadDocksPanel("agents");
 
-    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
-    const scrolled: Element[] = [];
-    const scrollIntoView = vi.fn<(options?: ScrollIntoViewOptions) => void>(function (
-      this: Element,
-    ) {
-      scrolled.push(this);
-    });
-    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
-      configurable: true,
-      writable: true,
-      value: scrollIntoView,
-    });
-    try {
+    withScrollIntoViewSpy((scrollIntoView, scrolled) => {
       render(
         <AppProvider>
           <ThreadDocksPanel threadId={threadId} visible />
@@ -1145,13 +1147,7 @@ describe("ThreadDocksPanel", () => {
       expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
       expect(scrolled).toHaveLength(1);
       expect(scrolled[0]).toHaveAttribute("data-dock-kind", "crossagents");
-    } finally {
-      if (descriptor) {
-        Object.defineProperty(HTMLElement.prototype, "scrollIntoView", descriptor);
-      } else {
-        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
-      }
-    }
+    });
   });
 
   it("mounts settled-only Crossagents as its own sortable dock and unmounts it cleanly when its last row is dismissed", () => {
@@ -1487,6 +1483,207 @@ describe("ThreadDocksPanel", () => {
     } finally {
       useWorkflowRunStore.setState({ byItemId: previousWorkflowRuns });
     }
+  });
+
+  it("consumes media focus after scrolling so switching threads and reopening Thread info start at the top", () => {
+    const makeImage = (id: string, b64: string): RuntimeChatItem => ({
+      id,
+      type: "image_view",
+      state: "completed",
+      payload: {
+        name: "imageGeneration",
+        status: "success",
+        result: { image: `data:image/png;base64,${b64}` },
+      },
+      streams: {},
+    });
+    const makeThread = (id: string): Thread =>
+      ({
+        id,
+        projectId: "project-1",
+        agentKind: "codex",
+        title: id,
+        config: { model: "gpt-5.5" },
+        status: "idle",
+        attention: "none",
+        canResumeWithConfig: true,
+        presentationMode: "gui",
+        archived: false,
+        done: false,
+        starred: false,
+        createdAt: "2026-12-24T00:00:00.000Z",
+        updatedAt: "2026-12-24T00:00:00.000Z",
+      }) as unknown as Thread;
+
+    useAppStore.setState({
+      threads: [makeThread("thread-a"), makeThread("thread-b")],
+      runtimeItemIdsByThread: {
+        "thread-a": ["img-a"],
+        "thread-b": ["img-b"],
+      },
+      runtimeItemsByIdByThread: {
+        "thread-a": { "img-a": makeImage("img-a", "AAA") },
+        "thread-b": { "img-b": makeImage("img-b", "BBB") },
+      },
+      runtimeStructuralVersionByThread: { "thread-a": 1, "thread-b": 1 },
+      runtimeBackgroundTasksByThread: {},
+    });
+    useSharedSettings.setState({
+      threadDocksPlacement: "right",
+      threadDocksOrder: ["info", "context", "images"],
+    });
+
+    withScrollIntoViewSpy((scrollIntoView, scrolled) => {
+      // 1. Opening via the Media bubble scrolls thread-a to Media and consumes the focus.
+      usePanelStore.getState().openThreadDocksPanel("images", "thread-a");
+      const view = render(
+        <AppProvider>
+          <PanelExitContent visible>
+            <ThreadDocksPanel key="thread-a" threadId="thread-a" visible />
+          </PanelExitContent>
+        </AppProvider>,
+      );
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrolled[0]).toHaveAttribute("data-dock-kind", "images");
+      expect(usePanelStore.getState().threadDocksFocus).toBeNull();
+      expect(usePanelStore.getState().threadDocksFocusThreadId).toBeNull();
+
+      // 2. Closing and reopening through an outer PanelExitContent freeze resets scrollTop to 0.
+      const scroller = view.container.querySelector<HTMLElement>(".overflow-y-auto")!;
+      scroller.scrollTop = 240;
+      view.rerender(
+        <AppProvider>
+          <PanelExitContent visible={false}>
+            <ThreadDocksPanel key="thread-a" threadId="thread-a" visible />
+          </PanelExitContent>
+        </AppProvider>,
+      );
+      view.rerender(
+        <AppProvider>
+          <PanelExitContent visible>
+            <ThreadDocksPanel key="thread-a" threadId="thread-a" visible />
+          </PanelExitContent>
+        </AppProvider>,
+      );
+      expect(scroller.scrollTop).toBe(0);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      // 3. Switching tabs (ThreadDocksPanel visible false -> true) resets scrollTop to 0.
+      scroller.scrollTop = 180;
+      view.rerender(
+        <AppProvider>
+          <PanelExitContent visible>
+            <ThreadDocksPanel key="thread-a" threadId="thread-a" visible={false} />
+          </PanelExitContent>
+        </AppProvider>,
+      );
+      view.rerender(
+        <AppProvider>
+          <PanelExitContent visible>
+            <ThreadDocksPanel key="thread-a" threadId="thread-a" visible />
+          </PanelExitContent>
+        </AppProvider>,
+      );
+      expect(scroller.scrollTop).toBe(0);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      // 4. Switching threadId in-place (without changing key) resets scrollTop to 0.
+      scroller.scrollTop = 160;
+      view.rerender(
+        <AppProvider>
+          <PanelExitContent visible>
+            <ThreadDocksPanel key="thread-a" threadId="thread-b" visible />
+          </PanelExitContent>
+        </AppProvider>,
+      );
+      expect(scroller.scrollTop).toBe(0);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      // 5. An unconsumed focus from thread-a cannot leak into thread-b.
+      act(() => usePanelStore.getState().openThreadDocksPanel("images", "thread-a"));
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(usePanelStore.getState().threadDocksFocus).toBeNull();
+      expect(usePanelStore.getState().threadDocksFocusThreadId).toBeNull();
+    });
+  });
+
+  it("consumes focus for a missing section immediately so later arrivals do not hijack scroll", () => {
+    const thread = {
+      id: "thread-empty-media",
+      projectId: "project-1",
+      agentKind: "codex",
+      title: "Empty media",
+      config: { model: "gpt-5.5" },
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: true,
+      presentationMode: "gui",
+      archived: false,
+      done: false,
+      starred: false,
+      createdAt: "2026-12-24T00:00:00.000Z",
+      updatedAt: "2026-12-24T00:00:00.000Z",
+    } as unknown as Thread;
+
+    useAppStore.setState({
+      threads: [thread],
+      runtimeItemIdsByThread: { [thread.id]: [] },
+      runtimeItemsByIdByThread: { [thread.id]: {} },
+      runtimeStructuralVersionByThread: { [thread.id]: 1 },
+      runtimeBackgroundTasksByThread: {},
+    });
+    useSharedSettings.setState({
+      threadDocksPlacement: "right",
+      threadDocksOrder: ["info", "context", "images"],
+    });
+
+    withScrollIntoViewSpy((scrollIntoView) => {
+      usePanelStore.getState().openThreadDocksPanel("images", thread.id);
+      render(
+        <AppProvider>
+          <ThreadDocksPanel threadId={thread.id} visible />
+        </AppProvider>,
+      );
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(usePanelStore.getState().threadDocksFocus).toBeNull();
+      expect(usePanelStore.getState().threadDocksFocusThreadId).toBeNull();
+
+      act(() => {
+        useAppStore.setState({
+          runtimeItemIdsByThread: { [thread.id]: ["late-img"] },
+          runtimeItemsByIdByThread: {
+            [thread.id]: {
+              "late-img": {
+                id: "late-img",
+                type: "image_view",
+                state: "completed",
+                payload: {
+                  name: "imageGeneration",
+                  status: "success",
+                  result: { image: "data:image/png;base64,AAA" },
+                },
+                streams: {},
+              },
+            },
+          },
+          runtimeStructuralVersionByThread: { [thread.id]: 2 },
+        });
+      });
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    });
+  });
+
+  it("clears stale focus when opening Thread info without a section target", () => {
+    usePanelStore.setState({
+      threadDocksPanelOpen: false,
+      rightPanelTab: "git",
+      threadDocksFocus: "images",
+      threadDocksFocusThreadId: "thread-a",
+    });
+    usePanelStore.getState().openThreadDocksPanel();
+    expect(usePanelStore.getState().threadDocksFocus).toBeNull();
+    expect(usePanelStore.getState().threadDocksFocusThreadId).toBeNull();
+    usePanelStore.getState().setThreadDocksPanelOpen(false);
   });
 });
 

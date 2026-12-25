@@ -13,7 +13,7 @@
     <string name="settings_device_terminal_description">Tamanho do texto nos terminais de agente e projeto</string>
     <string name="settings_device_git">Git</string>
     <string name="settings_device_git_description">Padrões de Git do desktop e dos projetos</string>
-    <string name="settings_desktop_index_description">Perfil, uso, agendas, agentes e integrações</string>
+    <string name="settings_desktop_index_description">Perfil, uso, automações, agentes e integrações</string>
     <string name="settings_privacy">Privacidade</string>
     <string name="settings_privacy_description">Leia a política de privacidade do Poracode</string>
     <string name="settings_support">Suporte</string>

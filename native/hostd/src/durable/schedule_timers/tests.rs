@@ -66,7 +66,8 @@ fn a_failed_attempt_runs_again_after_its_delay() {
     assert_eq!(schedule(&svc)["lastStatus"], "running");
     // Neither the delay nor Run now starts a second attempt early.
     assert_eq!(svc.tick_schedules_once(later(1)).expect("tick").launched, 0);
-    svc.run_schedule_now("s").expect("run now");
+    svc.run_schedule_now("s", ScheduleCaller::Host)
+        .expect("run now");
     assert_eq!(runs(&svc).len(), 1);
 
     assert_eq!(
@@ -185,6 +186,7 @@ fn stop_rules_disable_the_schedule_unless_it_was_edited() {
                     "recurrence": {"kind": "hourly", "minute": 0},
                     "enabled": true
                 }),
+                ScheduleCaller::Host,
             )
             .expect("edit");
         }
@@ -264,4 +266,30 @@ fn startup_closes_orphan_runs_and_keeps_a_missed_run_due() {
     assert_eq!(runs(&svc)[0]["result"]["stopReason"], "interrupted");
     assert_eq!(schedule(&svc)["lastStatus"], "interrupted");
     assert_eq!(schedule(&svc)["nextRunAt"], AT);
+}
+
+#[test]
+fn startup_turns_off_a_schedule_whose_end_passed() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (svc, _lease) = test_services(tmp.path());
+    let mut automation = serde_json::to_value(Automation::default()).expect("automation");
+    automation["endsAt"] = json!(AT);
+    svc.db
+        .upsert_schedule(
+            &json!({
+                "id": "s", "name": "Hourly", "prompt": "Check", "agentKind": "codex",
+                "config": {"model": "m"},
+                "recurrence": {"kind": "hourly", "minute": 0},
+                "enabled": true, "nextRunAt": "2999-01-01T00:00:00.000Z",
+                "lastStatus": "never", "automation": automation,
+                "createdAt": AT, "updatedAt": AT
+            }),
+            &svc.events,
+        )
+        .expect("save schedule");
+
+    svc.recover_schedules().expect("recover");
+
+    assert_eq!(schedule(&svc)["enabled"], false);
+    assert_eq!(schedule(&svc)["nextRunAt"], Value::Null);
 }

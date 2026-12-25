@@ -10,6 +10,13 @@ export function usePanelContentDeferred(): boolean {
   return useContext(PanelContentDeferredContext);
 }
 
+const PanelVisibleContext = createContext(true);
+
+/** Live panel visibility, updating even through ancestor `PanelExitContent` freezes. */
+export function usePanelVisible(): boolean {
+  return useContext(PanelVisibleContext);
+}
+
 /** Suspend presentation effects after the tab's cross-fade, retaining its DOM and state. */
 export function PanelActivity({ visible, children }: { visible: boolean; children: ReactNode }) {
   const [exiting, setExiting] = useState(visible);
@@ -28,7 +35,12 @@ export function PanelActivity({ visible, children }: { visible: boolean; childre
 
 /** Preserve the last open view when closing clears its selection/context. */
 export function PanelExitContent({ visible, children }: { visible: boolean; children: ReactNode }) {
+  const parentVisible = useContext(PanelVisibleContext);
   const [lastVisibleChildren, setLastVisibleChildren] = useState(children);
   if (visible && children !== lastVisibleChildren) setLastVisibleChildren(children);
-  return visible ? children : lastVisibleChildren;
+  return (
+    <PanelVisibleContext value={parentVisible && visible}>
+      {visible ? children : lastVisibleChildren}
+    </PanelVisibleContext>
+  );
 }

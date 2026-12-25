@@ -19,7 +19,7 @@ pub(super) struct LaunchError {
 }
 
 impl LaunchError {
-    fn configuration(message: impl Into<String>) -> Self {
+    pub(super) fn configuration(message: impl Into<String>) -> Self {
         Self {
             stop_reason: "configuration-error",
             message: message.into(),
@@ -27,7 +27,7 @@ impl LaunchError {
         }
     }
 
-    fn launch(message: impl Into<String>) -> Self {
+    pub(super) fn launch(message: impl Into<String>) -> Self {
         Self {
             stop_reason: "launch-error",
             message: message.into(),
@@ -47,17 +47,19 @@ impl DurableServices {
     pub(super) fn launch_schedule_run(
         &self,
         task: &Value,
-        mode: &ExecutionMode,
-        run_id: &str,
-        thread_id: &str,
+        run: &ActiveScheduleRun,
     ) -> Result<(), LaunchError> {
         let project = self
             .schedule_project(task)
             .map_err(LaunchError::configuration)?;
-        match mode {
+        let thread_id = run.thread_id.as_str();
+        if let Some(exit) = &run.shell_exit {
+            return self.start_schedule_shell(task, &project, thread_id, exit);
+        }
+        match &run.automation.mode {
             ExecutionMode::NewThread => self.start_schedule_thread(task, &project, thread_id),
             ExecutionMode::Heartbeat { .. } => {
-                self.send_heartbeat(task, &project, run_id, thread_id)
+                self.send_heartbeat(task, &project, &run.run_id, thread_id)
             }
         }
     }

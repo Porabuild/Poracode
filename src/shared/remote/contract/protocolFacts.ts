@@ -96,6 +96,9 @@ export const REMOTE_REPLAYABLE_EVENT_TYPES: readonly string[] = [
   "remote-projects-changed",
   "remote-threads-changed",
   "remote-user-notification",
+  "schedule-upserted",
+  "schedule-deleted",
+  "schedule-run-updated",
 ];
 
 /**

@@ -142,6 +142,7 @@ struct SessionRuntimeState {
     /// authority. Connection-scoped (never persisted); reset with the host.
     var runtimeHistoryNoticesDeclared = false
     var threadForksSupported = false
+    var automationOptionsSupported = false
     var conversationSnapshotsSupported = false
     var catalogMutationsSupported = false
     /// Chunked attachment upload v1 from the selected host's latest handshake.
@@ -283,6 +284,7 @@ struct SessionRuntimeState {
         browserForwardRefresh = nil
         runtimeHistoryNoticesDeclared = false
         threadForksSupported = false
+        automationOptionsSupported = false
         conversationSnapshotsSupported = false
         catalogMutationsSupported = false
         chunkedAttachmentUpload = nil

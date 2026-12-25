@@ -38,6 +38,10 @@ impl DurableServices {
                 .collect()
         };
         for (schedule_id, mut run) in expired {
+            if run.shell_exit.is_some() {
+                // Closing the shell discards what it printed.
+                run.evaluation = Some(self.schedule_shell_items(&run.thread_id));
+            }
             if !self.interrupt_schedule_thread(&run.thread_id) {
                 // Running it again could put a second agent beside the first.
                 run.automation.retry_policy = RetryPolicy::None;

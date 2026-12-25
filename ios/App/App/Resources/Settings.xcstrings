@@ -3656,82 +3656,82 @@
     "settings.desktop.description": {
       "extractionState": "manual",
       "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Zeitpläne, KI, Agenten und archivierte Threads auf dem gekoppelten Desktop"
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Schedules, AI, agents, and archived threads on the paired desktop"
+            "value": "Automations, AI, agents, and archived threads on the paired desktop"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatisierungen, KI, Agenten und archivierte Threads auf dem gekoppelten Desktop"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Programaciones, IA, agentes e hilos archivados en el escritorio emparejado"
+            "value": "Automatizaciones, IA, agentes e hilos archivados en el escritorio vinculado"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Planifications, IA, agents et fils archivés sur l’ordinateur associé"
+            "value": "Automatisations, IA, agents et fils archivés sur l’ordinateur associé"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ペアリングしたデスクトップのスケジュール、AI、エージェント、アーカイブ済みスレッド"
+            "value": "ペアリング済みデスクトップのオートメーション、AI、エージェント、アーカイブ済みスレッド"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "페어링된 데스크톱의 일정, AI, 에이전트 및 보관된 스레드"
+            "value": "페어링된 데스크톱의 자동화, AI, 에이전트 및 보관된 스레드"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Harmonogramy, AI, agenci i zarchiwizowane wątki na sparowanym komputerze"
+            "value": "Automatyzacje, AI, agenci i zarchiwizowane wątki na sparowanym komputerze"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agendamentos, IA, agentes e threads arquivadas no desktop pareado"
+            "value": "Automações, IA, agentes e conversas arquivadas no computador pareado"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Расписания, ИИ, агенты и архивные потоки на сопряжённом компьютере"
+            "value": "Автоматизации, ИИ, агенты и архивные потоки на сопряжённом компьютере"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eşleştirilmiş masaüstündeki zamanlamalar, yapay zekâ, aracılar ve arşivlenmiş ileti dizileri"
+            "value": "Eşleştirilmiş masaüstündeki otomasyonlar, yapay zekâ, ajanlar ve arşivlenmiş iş parçacıkları"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Розклади, ШІ, агенти й архівовані потоки на спареному комп’ютері"
+            "value": "Автоматизації, ШІ, агенти та архівовані потоки на спареному комп’ютері"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Lịch biểu, AI, tác nhân và luồng đã lưu trữ trên máy tính được ghép nối"
+            "value": "Tác vụ tự động, AI, tác nhân và luồng đã lưu trữ trên máy tính đã ghép nối"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已配对桌面上的计划、AI、代理和已归档线程"
+            "value": "已配对桌面设备上的自动化、AI、智能体和已归档线程"
           }
         }
       }

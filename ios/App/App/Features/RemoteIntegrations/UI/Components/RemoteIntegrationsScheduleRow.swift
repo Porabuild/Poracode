@@ -6,6 +6,10 @@ struct RemoteIntegrationsScheduleRow: View {
   let onEdit: () -> Void
   let showRuns: () -> Void
 
+  private var automation: RemoteIntegrationsAutomationDraft {
+    RemoteIntegrationsAutomationDraft(schedule.automation)
+  }
+
   private var statusCaption: String {
     if schedule.lastStatus == .running { return RemoteIntegrationsStrings.runningNowCaption }
     if !schedule.enabled { return RemoteIntegrationsStrings.pausedCaption }
@@ -19,7 +23,7 @@ struct RemoteIntegrationsScheduleRow: View {
     HStack(spacing: 8) {
       Button(action: onEdit) {
         HStack(spacing: 12) {
-          Image(systemName: schedule.enabled ? "calendar.badge.clock" : "calendar.badge.minus")
+          Image(systemName: automation.isShell ? "terminal" : schedule.enabled ? "calendar.badge.clock" : "calendar.badge.minus")
             .foregroundStyle(iconColor)
             .accessibilityHidden(true)
           VStack(alignment: .leading, spacing: 4) {
@@ -32,6 +36,11 @@ struct RemoteIntegrationsScheduleRow: View {
             Text(statusCaption)
               .font(.caption2)
               .foregroundStyle(.secondary)
+            if let lastDay = automation.lastDay {
+              Text(RemoteAutomationsStrings.endsValue(lastDay.formatted(date: .abbreviated, time: .omitted)))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
           }
           Spacer(minLength: 0)
         }

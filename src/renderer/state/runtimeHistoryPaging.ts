@@ -1,10 +1,13 @@
+import { useSyncExternalStore } from "react";
 import type { PersistedRuntimeItem } from "@/shared/ipc";
 import { useAppStore } from "./appStore";
 import {
   isRuntimeHistoryAnchor,
   isRuntimeHistoryBoundaryCurrent,
+  peekRuntimeHistoryBoundary,
   runtimeHistoryBoundary,
   runtimeHistorySourceStart,
+  subscribeRuntimeHistoryBoundaries,
 } from "./runtimeHistoryBoundary";
 
 const MAX_WINDOW_PAGE_READS = 16;
@@ -17,6 +20,20 @@ export function runtimeWindowPageCursor(threadId: string): number | null | undef
     boundary.scan?.beforePosition ??
     (boundary.needsRebase ? Number.MAX_SAFE_INTEGER : boundary.cursor)
   );
+}
+
+/**
+ * Identifies the history a thread can currently page through: null until its
+ * position is known, then a new object each time an authoritative install
+ * replaces the read proof. Paging within one history keeps the same object.
+ */
+export function useReadableRuntimeHistory(threadId: string | null): object | null {
+  return useSyncExternalStore(subscribeRuntimeHistoryBoundaries, () => {
+    const boundary = threadId === null ? undefined : peekRuntimeHistoryBoundary(threadId);
+    return threadId !== null && boundary && runtimeWindowPageCursor(threadId) !== undefined
+      ? boundary.generation
+      : null;
+  });
 }
 
 export interface RuntimeWindowPage {

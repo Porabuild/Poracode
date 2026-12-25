@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use super::{AppControlsMcpServer, McpThreadIdentity, ToolSpec, req_str, tool};
 use crate::db::HOME_PROJECT_ID;
-use crate::durable::{DurableServices, ScheduleError};
+use crate::durable::{DurableServices, SHELL_AGENT_KIND, ScheduleCaller, ScheduleError};
 
 #[cfg(test)]
 mod tests;
@@ -102,6 +102,13 @@ impl AppControlsMcpServer {
                 .collect();
             input.insert("config".into(), config.into());
         }
+        if input
+            .get("automation")
+            .is_some_and(|automation| automation["action"] == "shell")
+        {
+            input.insert("agentKind".into(), json!(SHELL_AGENT_KIND));
+            input.insert("config".into(), json!({ "model": SHELL_AGENT_KIND }));
+        }
         if !input.contains_key("agentKind") || !input.contains_key("config") {
             return Err(
                 "Provide agentKind and config when the calling thread has no defaults.".to_owned(),
@@ -113,7 +120,7 @@ impl AppControlsMcpServer {
         };
         input.insert("projectId".into(), project);
         self.schedule_service()?
-            .create_schedule(&input.into())
+            .create_schedule(&input.into(), ScheduleCaller::Host)
             .map_err(|e| e.to_string())
     }
 
@@ -140,14 +147,14 @@ impl AppControlsMcpServer {
             input.insert("projectId".into(), self.schedule_project(requested)?);
         }
         self.schedule_service()?
-            .update_schedule(id, &input.into())
+            .update_schedule(id, &input.into(), ScheduleCaller::Host)
             .map_err(|e| e.to_string())
     }
 
     fn run_schedule(&self, args: &Value) -> Result<Value, String> {
         let id = req_str(args, "id")?;
         self.schedule_service()?
-            .run_schedule_now(id)
+            .run_schedule_now(id, ScheduleCaller::Host)
             .map_err(|e| e.to_string())
     }
 
@@ -242,7 +249,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     );
     let automation = json!({
         "type": "object",
-        "description": "All of version (1), mode, maxRuntimeSeconds, maxIterations, stopOnError, misfirePolicy, retryPolicy and completionPolicy.",
+        "description": "All of version (1), mode, maxRuntimeSeconds, maxIterations, stopOnError, misfirePolicy, retryPolicy and completionPolicy. action and endsAt are optional.",
         "required": ["version", "mode", "maxRuntimeSeconds", "maxIterations", "stopOnError",
             "misfirePolicy", "retryPolicy", "completionPolicy"],
         "properties": {
@@ -257,11 +264,16 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "{kind: none}, {kind: fixed, maxAttempts, delaySeconds} or {kind: exponential, maxAttempts, initialDelaySeconds, maxDelaySeconds}" },
             "completionPolicy": { "type": "object", "description":
                 "{kind: none} or, for heartbeat only, {kind: ai-evaluated, stopWhen, confidenceThreshold}" },
+            "action": { "enum": ["agent", "shell"], "default": "agent", "description":
+                "shell runs prompt as a shell command in the project folder, without an agent; mode must be new-thread" },
+            "endsAt": { "type": ["string", "null"], "format": "date-time", "description":
+                "UTC time after which no scheduled run starts; null never ends" },
         },
     });
     let fields = json!({
         "name": text(120),
-        "prompt": text(50_000),
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 50_000, "description":
+            "What the agent is asked, or the command when automation.action is shell (8000 characters)" },
         "agentKind": { "type": "string", "minLength": 1 },
         "config": config,
         "recurrence": recurrence,
@@ -294,7 +306,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "create_schedule",
-            "Create a schedule. Omitted project, agent and model config inherit the calling thread's; projectId null is Home. In a project with several repositories each run gets its own worktree with repositories, or with the project's last choice when omitted.",
+            "Create a schedule. Omitted project, agent and model config inherit the calling thread's; projectId null is Home. In a project with several repositories each agent run gets its own worktree with repositories, or with the project's last choice when omitted. Set automation.action to shell to run a command in the project folder instead of an agent.",
             false,
             object(&["name", "prompt", "recurrence"], fields),
         ),

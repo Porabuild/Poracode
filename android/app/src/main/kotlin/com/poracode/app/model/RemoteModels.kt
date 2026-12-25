@@ -39,6 +39,7 @@ data class RemoteEnvironmentDescriptor(
     @Serializable
     data class Capabilities(
         val threadForks: VersionedCapability? = null,
+        val automationOptions: VersionedCapability? = null,
         val browserForward: VersionedCapability? = null,
         val sshEnvironments: VersionedCapability? = null,
         val runtimeHistoryNotices: VersionedCapability? = null,
@@ -88,6 +89,7 @@ data class RemoteEnvironmentDescriptor(
     data class VersionedCapability(val versions: List<Int> = emptyList())
 
     companion object {
+        const val AUTOMATION_OPTIONS_VERSION = 1
         const val BROWSER_FORWARD_ENTRY_VERSION = 1
         const val SSH_ENVIRONMENTS_VERSION = 1
         const val RUNTIME_HISTORY_NOTICES_VERSION = 1

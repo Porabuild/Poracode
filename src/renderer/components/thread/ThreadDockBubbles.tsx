@@ -58,6 +58,7 @@ export function ThreadDockBubbles({
       <DockBubble
         key="agents"
         kind="agents"
+        threadId={threadId}
         label={t`Agents`}
         active={isActive("agents")}
         icon={<WorkingAgentsBubbleIcon />}
@@ -69,12 +70,13 @@ export function ThreadDockBubbles({
   const bubbles: Record<ThreadDockKind, ReactNode> = {
     vision: null,
     goal: summary.goal ? (
-      <GoalBubble key="goal" state={summary.goal} active={isActive("goal")} />
+      <GoalBubble key="goal" threadId={threadId} state={summary.goal} active={isActive("goal")} />
     ) : null,
     plan: summary.plan ? (
       <DockBubble
         key="plan"
         kind="plan"
+        threadId={threadId}
         label={t`Plan`}
         active={isActive("plan")}
         icon={<ListChecks className="size-3.5 shrink-0 text-muted" />}
@@ -136,8 +138,8 @@ export function ThreadBackgroundTasksBubble({
       onPress={() => {
         useThreadBackgroundTasksDockStore.getState().show(threadId);
         if (docksInComposer) return;
-        if (tasksHidden) usePanelStore.getState().openThreadDocksPanel("backgroundTasks");
-        else toggleThreadDocksPanel("backgroundTasks");
+        if (tasksHidden) usePanelStore.getState().openThreadDocksPanel("backgroundTasks", threadId);
+        else toggleThreadDocksPanel("backgroundTasks", threadId);
       }}
       icon={<Activity className="size-3.5 shrink-0 text-muted" />}
     >
@@ -146,12 +148,21 @@ export function ThreadBackgroundTasksBubble({
   );
 }
 
-function GoalBubble({ state, active }: { state: ThreadGoalDockState; active: boolean }) {
+function GoalBubble({
+  threadId,
+  state,
+  active,
+}: {
+  threadId: string;
+  state: ThreadGoalDockState;
+  active: boolean;
+}) {
   const { t } = useLingui();
   const elapsedSeconds = useGoalElapsedSeconds(state);
   return (
     <DockBubble
       kind="goal"
+      threadId={threadId}
       label={t`Goal`}
       tooltip={state.objective}
       active={active}
@@ -209,6 +220,7 @@ function WorkingAgentsBubbleIcon() {
 
 function DockBubble({
   kind,
+  threadId,
   label,
   tooltip,
   active,
@@ -217,6 +229,7 @@ function DockBubble({
   onPress,
 }: {
   kind: ThreadDockKind;
+  threadId?: string;
   label: string;
   tooltip?: string;
   active: boolean;
@@ -231,7 +244,7 @@ function DockBubble({
       {...(tooltip ? { tooltip } : {})}
       active={active}
       icon={icon}
-      onPress={onPress ?? (() => toggleThreadDocksPanel(kind))}
+      onPress={onPress ?? (() => toggleThreadDocksPanel(kind, threadId))}
     >
       {children}
     </ThreadDockBubble>

@@ -62,4 +62,15 @@
     <string name="automations_run_again">Запустити знову</string>
     <string name="automations_all">Усі</string>
     <string name="automations_completion_unavailable">Цей агент не може перевіряти завершення. Виберіть іншого агента або видаліть умову зупинки.</string>
+    <string name="automations_action">Дія</string>
+    <string name="automations_shell_command">Команда оболонки</string>
+    <string name="automations_command">Команда</string>
+    <string name="automations_command_note">Виконується в папці проєкту без запиту на підтвердження.</string>
+    <string name="automations_ends">Завершення</string>
+    <string name="automations_ends_value">Завершення: %1$s</string>
+    <string name="automations_never">Ніколи</string>
+    <string name="automations_end_passed">Виберіть дату завершення, яка ще не минула.</string>
+    <string name="automations_command_failed">Команда завершилася помилкою.</string>
+    <string name="automations_command_stopped">Команду зупинено.</string>
+    <string name="automations_command_no_output">Команда нічого не вивела.</string>
 </resources>

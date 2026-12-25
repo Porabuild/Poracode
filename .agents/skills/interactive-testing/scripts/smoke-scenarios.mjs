@@ -286,8 +286,8 @@ export const functionalAreas = [
   },
   {
     id: "schedules",
-    title: "Device scheduled tasks, persistence, and remote management",
-    patterns: [/schedule/i],
+    title: "Automations: scheduled tasks, persistence, and remote management",
+    patterns: [/schedule/i, /AutomationsView/],
     automated: ["baseline", "schedules"],
     manual: ["ipc-roundtrip", "remote-client"],
   },

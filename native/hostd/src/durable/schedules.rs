@@ -5,9 +5,11 @@ use super::schedule_input::{Automation, ExecutionMode, MisfirePolicy, RetryPolic
 use super::schedule_launch::LaunchError;
 use super::schedule_policy::missed;
 use super::schedule_settlement::ended_run;
+use super::schedule_shell::shell_id;
 use super::schedule_timers::PendingRetry;
 use super::schedule_turn::{Outcome, TurnProgress};
 use super::*;
+use crate::native_supervisor::terminal::ShellExit;
 
 #[cfg(test)]
 mod tests;
@@ -30,8 +32,11 @@ pub(super) struct ActiveScheduleRun {
     pub(super) edited: bool,
     /// When the run exceeds its maximum runtime.
     pub(super) deadline_ms: Option<u64>,
-    /// What the turn produced, while its completion condition is judged.
+    /// What the run produced, once read: while a completion condition is judged,
+    /// or before a shell that ran out of time is closed.
     pub(super) evaluation: Option<Value>,
+    /// The status of a shell command's run, once its shell has ended.
+    pub(super) shell_exit: Option<ShellExit>,
 }
 
 #[derive(Default)]
@@ -159,6 +164,17 @@ impl DurableServices {
                 }
             },
         };
+        // A run that was due before the end but noticed after it is not made up.
+        let ended = automation.end_ms().is_some_and(|end| {
+            let due = parse_iso_ms(scheduled_for).unwrap_or_default();
+            let now = parse_iso_ms(started_at).unwrap_or_default();
+            let busy = lock_unpoisoned(&self.schedule_state).busy;
+            due > end || (now > end && missed(due, now, busy))
+        });
+        if scheduled && ended {
+            self.disable_schedule(task, schedule_id, None)?;
+            return Ok(Attempt::Skipped);
+        }
         let iteration = task["iterationCount"].as_i64().unwrap_or(0) + 1;
         let run = self.new_schedule_run(automation, scheduled_for, iteration, 1)?;
         if scheduled
@@ -205,7 +221,7 @@ impl DurableServices {
                     None
                 }
             };
-            let (has_next, next) = next_run_value(next);
+            let (has_next, next) = next_run_value(next, run.automation.end_ms());
             enabled = json!(has_next);
             next_run_at = next;
         }
@@ -271,7 +287,9 @@ impl DurableServices {
         iteration: i64,
         attempt: u32,
     ) -> Result<ActiveScheduleRun, String> {
+        let run_id = Uuid::new_v4().to_string();
         let thread_id = match &automation.mode {
+            ExecutionMode::NewThread if automation.is_shell() => shell_id(&run_id),
             ExecutionMode::NewThread => Uuid::new_v4().to_string(),
             ExecutionMode::Heartbeat { target_thread_id } => target_thread_id.clone(),
         };
@@ -285,7 +303,8 @@ impl DurableServices {
             .as_i64()
             .unwrap_or(-1);
         Ok(ActiveScheduleRun {
-            run_id: Uuid::new_v4().to_string(),
+            run_id,
+            shell_exit: automation.is_shell().then(ShellExit::default),
             thread_id,
             cursor,
             attempt,
@@ -404,7 +423,7 @@ impl DurableServices {
                 unanswered: false,
             })
         } else {
-            self.launch_schedule_run(task, &run.automation.mode, &run_id, &thread_id)
+            self.launch_schedule_run(task, &run)
         };
 
         if let Err(error) = launched {
@@ -496,7 +515,7 @@ impl DurableServices {
             signed_ms(parse_iso_ms(&run.scheduled_for).unwrap_or_default()),
             signed_ms(parse_iso_ms(now).unwrap_or_default()),
         )?;
-        let (enabled, next) = next_run_value(next);
+        let (enabled, next) = next_run_value(next, run.automation.end_ms());
         let mut skipped = ended_run(
             schedule_id.to_owned(),
             run,
@@ -621,10 +640,11 @@ pub(super) fn spawn_schedule_timer(svc: Arc<DurableServices>) -> Result<JoinHand
 }
 
 /// `enabled` and `nextRunAt` for a schedule computed from `now`. A schedule with
-/// nothing left to run is disabled.
+/// nothing left to run before `end` is disabled.
 pub(super) fn resolve_enablement(
     recurrence: &Value,
     enabled: bool,
+    end: Option<u64>,
     now_ms_val: u64,
 ) -> Result<(bool, Value), String> {
     let recurrence = Recurrence::parse(recurrence)?;
@@ -633,6 +653,7 @@ pub(super) fn resolve_enablement(
     }
     Ok(next_run_value(
         recurrence.next_after(signed_ms(now_ms_val))?,
+        end,
     ))
 }
 
@@ -640,8 +661,11 @@ fn signed_ms(ms: u64) -> i64 {
     i64::try_from(ms).unwrap_or(i64::MAX)
 }
 
-fn next_run_value(next: Option<i64>) -> (bool, Value) {
-    match next.and_then(|ms| u64::try_from(ms).ok()) {
+fn next_run_value(next: Option<i64>, end: Option<u64>) -> (bool, Value) {
+    match next
+        .and_then(|ms| u64::try_from(ms).ok())
+        .filter(|ms| end.is_none_or(|end| *ms <= end))
+    {
         Some(ms) => (true, json!(format_iso_ms(ms))),
         None => (false, Value::Null),
     }

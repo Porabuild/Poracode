@@ -1,6 +1,7 @@
 //! What a stopped host leaves behind: unfinished runs and due times computed
 //! by an earlier process.
 
+use super::schedule_input::Automation;
 use super::schedule_turn::Outcome;
 use super::*;
 
@@ -53,7 +54,10 @@ impl DurableServices {
         // A future interval run keeps the anchor it was scheduled from.
         let anchored = enabled && due.is_some() && task["recurrence"]["kind"] == "interval";
         if enabled && !missed && !anchored {
-            match resolve_enablement(&task["recurrence"], true, now) {
+            let end = Automation::parse(&task["automation"])
+                .ok()
+                .and_then(|automation| automation.end_ms());
+            match resolve_enablement(&task["recurrence"], true, end, now) {
                 Ok((enabled, next)) => {
                     if next != task["nextRunAt"] {
                         patch.insert("enabled".into(), json!(enabled));

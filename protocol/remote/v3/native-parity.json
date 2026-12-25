@@ -1976,6 +1976,7 @@
         "id": "schedules-command",
         "scopes": ["session:operate"],
         "batch": "settings-integrations",
+        "note": "Shell actions and end dates are negotiated through environment.automationOptions v1. Saving or running a shell automation also needs terminal:operate, which the host enforces.",
         "ios": {
           "wire": {
             "disposition": "implemented",
@@ -13583,6 +13584,105 @@
             "disposition": "partial",
             "evidence": [
               "android/app/src/main/kotlin/com/poracode/app/ui/home/RemoteUserNotificationBanner.kt"
+            ],
+            "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        }
+      },
+      {
+        "id": "schedule-upserted",
+        "batch": "settings-integrations",
+        "note": "Carries only the schedule id. Both natives reload their open automations from the scoped schedule routes.",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": ["ios/App/App/Features/Session/SessionEventRouter.swift"]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/RemoteIntegrations/UI/RemoteIntegrationsSchedulesView.swift"
+            ],
+            "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/session/SessionEventRouter.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/remoteintegrations/RemoteSchedulesPane.kt"
+            ],
+            "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        }
+      },
+      {
+        "id": "schedule-deleted",
+        "batch": "settings-integrations",
+        "note": "Carries only the schedule id. Both natives reload their open automations from the scoped schedule routes.",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": ["ios/App/App/Features/Session/SessionEventRouter.swift"]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/RemoteIntegrations/UI/RemoteIntegrationsSchedulesView.swift"
+            ],
+            "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/session/SessionEventRouter.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/remoteintegrations/RemoteSchedulesPane.kt"
+            ],
+            "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        }
+      },
+      {
+        "id": "schedule-run-updated",
+        "batch": "settings-integrations",
+        "note": "Carries only the schedule id. Both natives reload their open automations from the scoped schedule routes.",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": ["ios/App/App/Features/Session/SessionEventRouter.swift"]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/RemoteIntegrations/UI/RemoteIntegrationsSchedulesView.swift"
+            ],
+            "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/session/SessionEventRouter.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/remoteintegrations/RemoteSchedulesPane.kt"
             ],
             "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
           }

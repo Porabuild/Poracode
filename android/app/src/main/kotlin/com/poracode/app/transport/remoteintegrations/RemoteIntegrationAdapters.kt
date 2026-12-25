@@ -59,6 +59,7 @@ internal object RemoteIntegrationAdapters {
                 attempt = (item["attempt"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 1,
                 iteration = (item["iteration"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 1,
                 result = item.objOrNull("result"),
+                shell = item.objOrNull("automationSnapshot")?.optionalString("action") == "shell",
             )
         }
     }

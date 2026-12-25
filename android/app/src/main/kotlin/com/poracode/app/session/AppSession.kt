@@ -80,6 +80,7 @@ class AppSession(
          */
         val liveProjectCommandResultVersions: Set<Int> = emptySet(),
         val liveThreadForkVersions: Set<Int> = emptySet(),
+        val liveAutomationOptionVersions: Set<Int> = emptySet(),
         val liveTerminalCursorSyncVersions: Set<Int> = emptySet(),
         /**
          * Live `capabilities.chunkedAttachmentUpload` when version 1 is

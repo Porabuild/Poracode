@@ -33,6 +33,10 @@ internal val schema_6a8ee4e736a740c4: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("projectLocation"), properties = mapOf("branch" to schema_bf0b727f7b1c6d07, "copyIgnoredPatterns" to schema_0f732b9fceb2c6ac, "createBranch" to schema_f8b6dd8128e8bfe0, "keepChangesInSource" to schema_f8b6dd8128e8bfe0, "ownerToken" to schema_8e43cad70cd70de7, "path" to schema_36fea325bf1aca70, "projectLocation" to schema_080f9cc154af9e27, "sourceBranch" to schema_9bc1c08248602f5c, "startPoint" to schema_bf0b727f7b1c6d07, "transferUncommitted" to schema_f8b6dd8128e8bfe0, "worktreeOmitRepoDir" to schema_feeb8bb50144d96d, "worktreeRoot" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP, semanticIds = listOf("git.add-worktree.frozen-source"))
 }
 
+internal val schema_6adbe90e6f6a8b08: RemoteSchema by lazy {
+    RemoteSchema(unionKind = "oneOf", options = listOf(schema_f1f48be1951c35d2, schema_ff64a689ac814176, schema_e7cab2d2c052144f, schema_09f700fdeb3e5213), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_6b0c595baf01d8a1: RemoteSchema by lazy {
     RemoteSchema(type = "array", maxItems = 256, items = schema_fc7c6fe82d0f6eb6, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -175,10 +179,6 @@ internal val schema_6ef72b13e31a5a70: RemoteSchema by lazy {
 
 internal val schema_6f0725742a0d6031: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("ok"), properties = mapOf("created" to schema_feeb8bb50144d96d, "ok" to schema_d2dd3595e1b5e5dc, "project" to schema_5908bf4f6da10b34), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_6f4c2b2449f0afb5: RemoteSchema by lazy {
-    RemoteSchema(type = "object", properties = mapOf("cancelled" to schema_feeb8bb50144d96d, "run" to schema_b6411354a37352f2), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_6f5933af0336650b: RemoteSchema by lazy {

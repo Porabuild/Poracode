@@ -5,22 +5,31 @@ import com.poracode.app.model.remoteintegrations.PrWatchDraft
 import com.poracode.app.model.remoteintegrations.PrWatchKey
 import com.poracode.app.model.remoteintegrations.ScheduleDraft
 import com.poracode.app.model.remoteintegrations.ScheduleRecurrence
-import com.poracode.app.transport.ForegroundNetworkGate
-import com.poracode.app.transport.remoteintegrations.RemoteIntegrationsApiClient
-import com.poracode.app.transport.remoteintegrations.ScheduleCommand
-import com.poracode.app.transport.remoteintegrations.RemoteIntegrationAdapters
-import com.poracode.app.ui.remoteintegrations.ScheduleAutomationDraft
 import com.poracode.app.protocol.ProtocolConstants
 import com.poracode.app.protocol.remoteintegrations.IntegrationRouteId
 import com.poracode.app.protocol.remoteintegrations.RemoteV3IntegrationsContract
+import com.poracode.app.transport.ForegroundNetworkGate
+import com.poracode.app.transport.remoteintegrations.RemoteIntegrationAdapters
+import com.poracode.app.transport.remoteintegrations.RemoteIntegrationsApiClient
+import com.poracode.app.transport.remoteintegrations.ScheduleCommand
+import com.poracode.app.ui.remoteintegrations.ScheduleAutomationDraft
+import com.poracode.app.ui.remoteintegrations.ScheduleEditorDraft
+import com.poracode.app.ui.remoteintegrations.scheduleEndDay
+import com.poracode.app.ui.remoteintegrations.scheduleEndOfDay
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -45,7 +54,52 @@ class RemoteIntegrationsApiClientTest {
         assertEquals(raw["config"], paused["config"])
         assertEquals(raw["recurrence"], paused["recurrence"])
         assertEquals(raw["automation"], paused["automation"])
-        assertEquals(raw["automation"], ScheduleAutomationDraft.from(task.draft.automation).value())
+        // The editor states the action and end explicitly, so the host never keeps stale ones.
+        val edited = ScheduleAutomationDraft.from(task.draft.automation).value()!!
+        assertEquals(raw["automation"], JsonObject(edited - "action" - "endsAt"))
+        assertEquals(JsonPrimitive("agent"), edited["action"])
+        assertEquals(JsonNull, edited["endsAt"])
+    }
+
+    @Test
+    fun shellAutomationKeepsItsCommandApartFromInstructions() {
+        val raw = Json.parseToJsonElement("""
+            {"id":"995f9ee6-83de-44da-a90a-4f4e3425bbac","name":"Tests","prompt":"bun run test","agentKind":"shell","enabled":true,"projectId":null,
+             "config":{"model":"shell"},"recurrence":{"kind":"hourly","minute":0},"nextRunAt":null,"lastRunAt":null,"lastStatus":"never","lastError":null,
+             "automation":{"version":1,"action":"shell","endsAt":"2099-03-04T10:30:00.000Z","mode":{"kind":"new-thread"},"maxRuntimeSeconds":3600,"maxIterations":null,"stopOnError":false,"misfirePolicy":"skip",
+               "retryPolicy":{"kind":"none"},"completionPolicy":{"kind":"none"}}}
+        """).jsonObject
+        val task = RemoteIntegrationAdapters.schedules(JsonObject(mapOf("schedules" to JsonArray(listOf(raw))))).single()
+        val editor = ScheduleEditorDraft.from(task)
+        assertEquals("" to "bun run test", editor.prompt to editor.command)
+
+        val saved = editor.domain()!!
+        assertEquals("shell" to "bun run test", saved.agentKind to saved.prompt)
+        assertEquals("shell", saved.configuration.model)
+        assertEquals(raw["automation"], saved.automation)
+
+        assertEquals(null, editor.copy(command = "# only a note").domain())
+        assertEquals(null, editor.copy(command = "x".repeat(8_001)).domain())
+
+        // Switching to an agent needs new instructions and a real model.
+        val agent = editor.copy(automation = editor.automation.copy(action = "agent"))
+        assertEquals(null, agent.domain())
+        assertEquals("codex", agent.copy(prompt = "Check", model = "model").domain()!!.agentKind)
+        val heartbeat = editor.automation.copy(mode = "heartbeat", targetThreadId = "thread", evaluate = true)
+        assertEquals("new-thread", heartbeat.value()!!["mode"]!!.jsonObject["kind"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun endDateCoversTheWholeLocalDayAndCannotHavePassed() {
+        val zone = ZoneId.of("America/New_York")
+        val end = scheduleEndOfDay(LocalDate.of(2026, 7, 10), zone)
+        assertEquals("2026-07-11T03:59:59.999Z", end)
+        assertEquals(LocalDate.of(2026, 7, 10), scheduleEndDay(end, zone))
+        val draft = ScheduleEditorDraft(automation = ScheduleAutomationDraft(endsAt = end))
+        assertEquals(false, draft.endHasPassed(Instant.parse("2026-07-11T03:00:00Z")))
+        assertEquals(true, draft.endHasPassed(Instant.parse("2026-07-11T04:00:00Z")))
+        assertEquals(false, draft.copy(enabled = false).endHasPassed(Instant.parse("2027-01-01T00:00:00Z")))
+        assertEquals(false, draft.copy(recurrenceKind = "once").endHasPassed(Instant.parse("2027-01-01T00:00:00Z")))
     }
 
     @Test

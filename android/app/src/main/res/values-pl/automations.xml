@@ -62,4 +62,15 @@
     <string name="automations_run_again">Uruchom ponownie</string>
     <string name="automations_all">Wszystko</string>
     <string name="automations_completion_unavailable">Ten agent nie może sprawdzać ukończenia. Wybierz innego agenta lub usuń warunek zatrzymania.</string>
+    <string name="automations_action">Akcja</string>
+    <string name="automations_shell_command">Polecenie powłoki</string>
+    <string name="automations_command">Polecenie</string>
+    <string name="automations_command_note">Działa w folderze projektu bez pytania o zgodę.</string>
+    <string name="automations_ends">Koniec</string>
+    <string name="automations_ends_value">Koniec: %1$s</string>
+    <string name="automations_never">Nigdy</string>
+    <string name="automations_end_passed">Wybierz datę zakończenia, która jeszcze nie minęła.</string>
+    <string name="automations_command_failed">Polecenie nie powiodło się.</string>
+    <string name="automations_command_stopped">Polecenie zostało zatrzymane.</string>
+    <string name="automations_command_no_output">Polecenie niczego nie wypisało.</string>
 </resources>

@@ -10,6 +10,7 @@ import { RemoteClientError, isRemoteTransportFailure } from "@/shared/remote/cli
 import { REMOTE_SOCKET_POLICY } from "@/shared/remote/socketPolicy";
 import { REMOTE_BROWSER_FORWARD_VERSION } from "@/shared/remote/protocol";
 import { REMOTE_MEMORY_CATALOG_VERSION } from "@/shared/memory";
+import { hostSupportsAutomationOptions } from "@/shared/remote/protocol/core";
 import {
   environmentAdvertisesRuntimeHistoryNotices,
   forgetRuntimeHistoryNoticesCapability,
@@ -431,6 +432,9 @@ export function createSessionReconnectActions(deps: SessionReconnectActionDeps) 
           environment.capabilities?.memoryCatalog?.versions.includes(
             REMOTE_MEMORY_CATALOG_VERSION,
           ) ?? false,
+        automationOptionsAvailable: hostSupportsAutomationOptions(
+          environment.capabilities?.automationOptions,
+        ),
         ...(environment.platform ? { platform: environment.platform } : {}),
         ...(environment.hostMode ? { hostMode: environment.hostMode } : {}),
       };

@@ -7,6 +7,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::recurrence::{Recurrence, canonical_time_zone, normalize_cron};
+use super::{format_iso_ms, parse_iso_ms};
+use crate::native_supervisor::terminal::script_lines;
+
+/// The agent and model stored for an automation that runs a shell command. No
+/// agent has this name, so a host or client too old to know about shell commands
+/// can still read the schedule but fails to launch it, rather than handing the
+/// command to an agent as a prompt.
+pub(crate) const SHELL_AGENT_KIND: &str = "shell";
+
+/// What fits on every platform's command line once encoded.
+const MAX_COMMAND_CHARS: usize = 8_000;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +30,29 @@ pub(crate) struct Automation {
     pub misfire_policy: MisfirePolicy,
     pub retry_policy: RetryPolicy,
     pub completion_policy: CompletionPolicy,
+    #[serde(default, skip_serializing_if = "Action::is_agent")]
+    pub action: Action,
+    /// UTC. No scheduled run starts after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
+}
+
+/// What a run does with the schedule's prompt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Action {
+    /// Sends it to an agent.
+    #[default]
+    Agent,
+    /// Runs it as a shell command in the project's folder.
+    Shell,
+}
+
+impl Action {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+    fn is_agent(&self) -> bool {
+        *self == Self::Agent
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -84,6 +118,8 @@ impl Default for Automation {
             misfire_policy: MisfirePolicy::Coalesce,
             retry_policy: RetryPolicy::None,
             completion_policy: CompletionPolicy::None,
+            action: Action::Agent,
+            ends_at: None,
         }
     }
 }
@@ -127,6 +163,15 @@ impl Automation {
             &automation.mode,
             ExecutionMode::Heartbeat { target_thread_id } if target_thread_id.is_empty()
         );
+        if let Some(ends_at) = &automation.ends_at {
+            let ms = parse_iso_ms(ends_at)
+                .filter(|_| ends_at.contains('T') && ends_at.ends_with('Z'))
+                .ok_or("An end date needs a UTC date and time.")?;
+            automation.ends_at = Some(format_iso_ms(ms));
+        }
+        if automation.action == Action::Shell && automation.mode != ExecutionMode::NewThread {
+            return Err("A shell command cannot continue a conversation.".to_owned());
+        }
         if automation.version == 1
             && (60..=86_400).contains(&automation.max_runtime_seconds)
             && automation
@@ -140,6 +185,15 @@ impl Automation {
         } else {
             Err("Invalid automation settings.".to_owned())
         }
+    }
+
+    pub(crate) fn is_shell(&self) -> bool {
+        self.action == Action::Shell
+    }
+
+    /// When the schedule ends.
+    pub(crate) fn end_ms(&self) -> Option<u64> {
+        self.ends_at.as_deref().and_then(parse_iso_ms)
     }
 }
 
@@ -274,6 +328,9 @@ pub(crate) struct ScheduleInput {
     /// never sends `repositories`, so its edits keep the stored choice.
     pub fields: Map<String, Value>,
     pub automation: Option<Automation>,
+    /// Clients that predate these settings leave them out.
+    names_action: bool,
+    names_end: bool,
 }
 
 impl ScheduleInput {
@@ -312,6 +369,61 @@ impl ScheduleInput {
             }
         }
         let automation = input.get("automation").map(Automation::parse).transpose()?;
-        Ok(Self { fields, automation })
+        let names = |key: &str| input["automation"].get(key).is_some();
+        Ok(Self {
+            names_action: names("action"),
+            names_end: names("endsAt"),
+            fields,
+            automation,
+        })
+    }
+
+    /// The settings to store, given those of the schedule being edited. Checks
+    /// them against the other fields, and gives a shell command its agent.
+    pub(crate) fn settle_automation(
+        &mut self,
+        previous: Option<&Automation>,
+    ) -> Result<Automation, String> {
+        let mut automation = self
+            .automation
+            .take()
+            .or_else(|| previous.cloned())
+            .unwrap_or_default();
+        let shell_agent = self.fields["agentKind"] == SHELL_AGENT_KIND;
+        if !self.names_action {
+            // Choosing an agent for a shell command makes it an agent's prompt.
+            let was_shell = previous.is_some_and(Automation::is_shell);
+            automation.action = if was_shell && shell_agent {
+                Action::Shell
+            } else {
+                Action::Agent
+            };
+        }
+        if !self.names_end {
+            automation.ends_at = previous.and_then(|previous| previous.ends_at.clone());
+        }
+        if !automation.is_shell() {
+            if shell_agent {
+                return Err("Choose an agent for this automation.".to_owned());
+            }
+            return Ok(automation);
+        }
+        if automation.mode != ExecutionMode::NewThread {
+            return Err("A shell command cannot continue a conversation.".to_owned());
+        }
+        let command = self.fields["prompt"].as_str().unwrap_or_default();
+        if !within(command, MAX_COMMAND_CHARS) {
+            return Err(format!(
+                "A shell command must be at most {MAX_COMMAND_CHARS} characters."
+            ));
+        }
+        if script_lines(command).is_empty() {
+            return Err("The shell command has nothing to run.".to_owned());
+        }
+        self.fields
+            .insert("agentKind".into(), json!(SHELL_AGENT_KIND));
+        self.fields
+            .insert("config".into(), json!({ "model": SHELL_AGENT_KIND }));
+        Ok(automation)
     }
 }

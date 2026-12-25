@@ -2661,7 +2661,10 @@
       "remote-git-state",
       "remote-projects-changed",
       "remote-threads-changed",
-      "remote-user-notification"
+      "remote-user-notification",
+      "schedule-upserted",
+      "schedule-deleted",
+      "schedule-run-updated"
     ],
     "runtimeEventTypes": [
       "background_tasks.changed",

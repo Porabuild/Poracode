@@ -57,6 +57,10 @@ internal val schema_ddc83cdddf708141: RemoteSchema by lazy {
     RemoteSchema(type = "array", maxItems = 4096, items = schema_f58c7e25807a46fe, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_ddebe4cd3bbcbce0: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("schedules"), properties = mapOf("schedule" to schema_e9248bb78a900f31, "schedules" to schema_9ac64e50a4cf9e56), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_ddec8c4a92583c0c: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("search")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -443,8 +447,4 @@ internal val schema_e8296209cb9a16ca: RemoteSchema by lazy {
 
 internal val schema_e82ae39cda9f878d: RemoteSchema by lazy {
     RemoteSchema(unionKind = "anyOf", options = listOf(schema_f9e7f90793023053, schema_b7c373d0981a5441), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_e841af2cbd75708d: RemoteSchema by lazy {
-    RemoteSchema(type = "string", literals = listOf(JsonPrimitive("toggle")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

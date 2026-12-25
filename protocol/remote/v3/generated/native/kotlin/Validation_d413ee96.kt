@@ -49,10 +49,6 @@ internal val schema_70ab564010eb05b0: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("remove-threads")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
-internal val schema_70b9b4868567cce6: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("kind", "task"), properties = mapOf("kind" to schema_1f4518886240126e, "task" to schema_bebd5e5ed4fd9186), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
 internal val schema_70c198324af8bd9f: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("received"), properties = mapOf("received" to schema_56aa0e45cbdce0d0), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

@@ -139,6 +139,7 @@ interface PanelState {
   prReviewContext: PrReviewContext | null;
   /** The pull-request overlay is open on its list even without a selected review. */
   pullRequestsOverlayOpen: boolean;
+  automationsOverlayOpen: boolean;
   githubActionsContext: GitHubActionsContext | null;
   filesPanelContext: FilesPanelContext | null;
   subAgentPanelContext: SubAgentPanelContext | null;
@@ -180,13 +181,10 @@ interface PanelState {
   threadDocksPanelOpen: boolean;
   /** Keep a returned Thread Info page available if its last task has finished. */
   threadDocksReturnThreadId: string | null;
-  /** Dock section the Docks tab should scroll to on its next open; consumed once. */
+  /** Dock section the Docks tab should scroll to (and expand) on its next open; consumed once. */
   threadDocksFocus: ThreadDockFocus | null;
-  /**
-   * Section a bubble click asked to open, cleared once the panel shows it. Kept
-   * apart from `threadDocksFocus`, which outlives tab and thread switches.
-   */
-  threadDocksOpenRequest: ThreadDockFocus | null;
+  /** Thread that originated `threadDocksFocus`, so an unconsumed focus cannot leak across threads. */
+  threadDocksFocusThreadId: string | null;
   browserOverlayOpen: boolean;
   browserOverlayMaximized: boolean;
   browserOverlayDrawerWidth: number;
@@ -225,6 +223,8 @@ interface PanelState {
   openPullRequestsOverlay: () => void;
   /** Closes the overlay and clears its selection. */
   closePullRequestsOverlay: () => void;
+  openAutomationsOverlay: () => void;
+  closeAutomationsOverlay: () => void;
   setGitHubActionsContext: (ctx: GitHubActionsContext | null) => void;
   setFilesPanelContext: (ctx: FilesPanelContext | null) => void;
   setSubAgentPanelContext: (ctx: SubAgentPanelContext | null) => void;
@@ -244,8 +244,8 @@ interface PanelState {
   setUsagePanelOpen: (v: boolean) => void;
   openUsagePanel: () => void;
   setThreadDocksPanelOpen: (v: boolean) => void;
-  openThreadDocksPanel: (focus?: ThreadDockFocus) => void;
-  clearThreadDocksOpenRequest: () => void;
+  openThreadDocksPanel: (focus?: ThreadDockFocus, threadId?: string) => void;
+  clearThreadDocksFocus: () => void;
   returnToThreadDocksPanel: (threadId: string) => void;
   setNotesPanelOpen: (v: boolean) => void;
   openNotesPanel: () => void;
@@ -391,6 +391,7 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
   gitOverlayOpen: false,
   prReviewContext: null,
   pullRequestsOverlayOpen: false,
+  automationsOverlayOpen: false,
   githubActionsContext: null,
   filesPanelContext: null,
   subAgentPanelContext: null,
@@ -415,7 +416,7 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
   threadDocksPanelOpen: false,
   threadDocksReturnThreadId: null,
   threadDocksFocus: null,
-  threadDocksOpenRequest: null,
+  threadDocksFocusThreadId: null,
   browserOverlayOpen: false,
   browserOverlayMaximized: false,
   browserOverlayDrawerWidth: clampDrawerWidth(
@@ -475,6 +476,8 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
     }),
   openPullRequestsOverlay: () =>
     set((state) => (state.pullRequestsOverlayOpen ? {} : { pullRequestsOverlayOpen: true })),
+  openAutomationsOverlay: () => set({ automationsOverlayOpen: true }),
+  closeAutomationsOverlay: () => set({ automationsOverlayOpen: false }),
   closePullRequestsOverlay: () =>
     set((state) =>
       !state.pullRequestsOverlayOpen && state.prReviewContext === null
@@ -696,25 +699,33 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
               ? {}
               : {
                   threadDocksFocus: null,
-                  threadDocksOpenRequest: null,
+                  threadDocksFocusThreadId: null,
                   threadDocksReturnThreadId: null,
                 }),
           },
     ),
-  openThreadDocksPanel: (focus) =>
-    set((state) => ({
+  openThreadDocksPanel: (focus, threadId) =>
+    set({
       threadDocksPanelOpen: true,
       rightPanelTab: "docks" as const,
-      threadDocksFocus: focus ?? state.threadDocksFocus,
-      threadDocksOpenRequest: focus ?? null,
-    })),
-  clearThreadDocksOpenRequest: () => set({ threadDocksOpenRequest: null }),
+      threadDocksFocus: focus ?? null,
+      threadDocksFocusThreadId: focus ? (threadId ?? null) : null,
+      threadDocksReturnThreadId: null,
+    }),
+  clearThreadDocksFocus: () =>
+    set((state) =>
+      state.threadDocksFocus === null && state.threadDocksFocusThreadId === null
+        ? state
+        : { threadDocksFocus: null, threadDocksFocusThreadId: null },
+    ),
   returnToThreadDocksPanel: (threadId) =>
     set({
       subAgentPanelContext: null,
       subAgentPanelOpen: false,
       threadDocksPanelOpen: true,
       threadDocksReturnThreadId: threadId,
+      threadDocksFocus: null,
+      threadDocksFocusThreadId: null,
       rightPanelTab: "docks",
     }),
   setDeviceWorkspaceThreadId: (threadId) =>
@@ -922,7 +933,7 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
         threadDocksPanelOpen: false,
         threadDocksReturnThreadId: null,
         threadDocksFocus: null,
-        threadDocksOpenRequest: null,
+        threadDocksFocusThreadId: null,
         rightPanelSplit: null,
       };
       const alreadyClosed =
@@ -979,6 +990,7 @@ export function selectAnyObstructingOverlayOpen(): boolean {
     p.projectSettingsId !== null ||
     p.gitOverlayOpen ||
     selectPullRequestsOverlayVisible(p) ||
+    p.automationsOverlayOpen ||
     p.githubActionsContext !== null ||
     useCommandPaletteStore.getState().isOpen
   ) {

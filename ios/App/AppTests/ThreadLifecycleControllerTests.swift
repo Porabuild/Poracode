@@ -197,7 +197,7 @@ final class ThreadLifecycleControllerTests: XCTestCase {
         projectId: projectID,
         title: id,
         agentKind: "codex",
-        config: ThreadConfig(model: "default"),
+        config: ThreadConfig(model: "model"),
         status: "inactive",
         attention: "none",
         worktreePath: worktreePath,

@@ -265,13 +265,13 @@ export function setThreadDocksPlacement(placement: ThreadDocksPlacement): void {
  * standing in for one panel, so any of them closes it — clicking Plan while
  * Agents is showing hides the panel rather than scrolling within it.
  */
-export function toggleThreadDocksPanel(focus: ThreadDockFocus): void {
+export function toggleThreadDocksPanel(focus: ThreadDockFocus, threadId?: string): void {
   const panelStore = usePanelStore.getState();
   if (panelStore.threadDocksPanelOpen && panelStore.rightPanelTab === "docks") {
     closeAllPanels();
     return;
   }
-  panelStore.openThreadDocksPanel(focus);
+  panelStore.openThreadDocksPanel(focus, threadId);
 }
 
 export function toggleThreadInfoPanel(
@@ -289,12 +289,7 @@ export function toggleThreadInfoPanel(
     closeAllPanels();
     return;
   }
-  usePanelStore.setState({
-    threadDocksPanelOpen: true,
-    rightPanelTab: "docks",
-    threadDocksFocus: null,
-    threadDocksReturnThreadId: null,
-  });
+  usePanelStore.getState().openThreadDocksPanel();
 }
 
 /** Close right-panel content. */
