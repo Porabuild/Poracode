@@ -1,5 +1,9 @@
 import type { WebContents } from "electron";
-import type { CdpEventHandler, CdpSession } from "@/main/browser-host/cdp/session";
+import {
+  CDP_DETACHED_EVENT,
+  type CdpEventHandler,
+  type CdpSession,
+} from "@/main/browser-host/cdp/session";
 
 /**
  * Native Electron adapter for the host-owned {@link CdpSession} contract: the
@@ -41,6 +45,7 @@ export class CdpClient implements CdpSession {
     const handler = () => {
       this.attached = false;
       this.removeDebuggerListeners();
+      this.emit(CDP_DETACHED_EVENT, {});
     };
     this.detachListener = handler;
     try {
@@ -51,18 +56,20 @@ export class CdpClient implements CdpSession {
   private installRawListener(): void {
     if (this.rawListener || this.wc.isDestroyed()) return;
     const handler = (_event: Electron.Event, method: string, params: unknown) => {
-      const set = this.listeners.get(method);
-      if (!set) return;
-      for (const h of set) {
-        try {
-          h(params);
-        } catch {}
-      }
+      this.emit(method, params);
     };
     this.rawListener = handler;
     try {
       this.wc.debugger.on("message", handler);
     } catch {}
+  }
+
+  private emit(method: string, params: unknown): void {
+    for (const handler of [...(this.listeners.get(method) ?? [])]) {
+      try {
+        handler(params);
+      } catch {}
+    }
   }
 
   private removeDebuggerListeners(): void {
@@ -86,8 +93,10 @@ export class CdpClient implements CdpSession {
         this.wc.debugger.detach();
       } catch {}
     }
+    const wasAttached = this.attached;
     this.attached = false;
     this.removeDebuggerListeners();
+    if (wasAttached) this.emit(CDP_DETACHED_EVENT, {});
     this.listeners.clear();
   }
 

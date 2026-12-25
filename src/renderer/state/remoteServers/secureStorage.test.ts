@@ -542,6 +542,31 @@ describe("secure remote-server persistence", () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
+  it("adds a last-connected time to a record saved before it existed", async () => {
+    const main = createSecureRemoteServersStorage<PersistedState>();
+    const sideChat = createSecureRemoteServersStorage<PersistedState>();
+    await main.setItem("servers", stateValue([server("web-1", "token-1")]));
+    const [saved] = (await sideChat.getItem("servers"))!.state.servers;
+    expect(saved).toEqual(server("web-1", "token-1"));
+
+    await main.setItem(
+      "servers",
+      stateValue([{ ...server("web-1", "token-1"), lastConnectedAt: 5 }]),
+    );
+    const apply = vi.fn<(changes: RemoteServersDurableChanges) => void>();
+    await sideChat.reconcile("servers", apply);
+    expect(apply).toHaveBeenCalledExactlyOnceWith({
+      added: [],
+      changed: [{ key: "web-1", fields: { lastConnectedAt: 5 } }],
+      removed: [],
+      fields: [],
+    });
+    __resetTokenVaultForTest();
+    expect((await main.getItem("servers"))?.state.servers).toEqual([
+      { ...server("web-1", "token-1"), lastConnectedAt: 5 },
+    ]);
+  });
+
   it("keeps a failed legacy migration alongside a successfully encrypted pairing", async () => {
     const writeToken = tokenVault.setDesktopToken;
     vi.spyOn(tokenVault, "setDesktopToken").mockImplementation((key, token) =>

@@ -7,12 +7,8 @@ import { Input, PixelLoader, ToggleSwitch } from "@/renderer/components/common";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import type { RemoteAccessTailscaleStatus } from "@/shared/ipc";
 import type { RemoteAccessPairingInfo } from "@/shared/remote";
-import {
-  CopyValueRow,
-  PairingReady,
-  pairingExpiryMs,
-  useCopyValue,
-} from "./RemoteAccessPairingCard";
+import { CopyValueRow, PairingReady, pairingExpiryMs } from "./RemoteAccessPairingCard";
+import { useCopyValue } from "./useCopyValue";
 import { ManagedHostEnvironmentsSection } from "./ManagedHostEnvironmentsSection";
 import { SettingRow, SettingsPage } from "./SettingsForm";
 

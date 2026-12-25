@@ -24,10 +24,10 @@ vi.mock("./parts/useSidebarOverlay", () => ({
 }));
 vi.mock("@/renderer/hooks/useTwoRafReady", () => ({ useTwoRafReady: (active: boolean) => active }));
 vi.mock("@/renderer/hooks/useGlassState", () => ({ useSidebarGlassActive: () => false }));
-const chromeMock = vi.hoisted(() => ({ rightWindowChrome: false }));
+const chromeMock = vi.hoisted(() => ({ rightWindowChrome: false, macWindowChrome: false }));
 vi.mock("@/renderer/components/layout/windowChrome", () => ({
-  hasMacWindowChrome: () => false,
-  hasNativeWindowChrome: () => chromeMock.rightWindowChrome,
+  hasMacWindowChrome: () => chromeMock.macWindowChrome,
+  hasNativeWindowChrome: () => chromeMock.rightWindowChrome || chromeMock.macWindowChrome,
   hasRightWindowChrome: () => chromeMock.rightWindowChrome,
 }));
 const { handleSidebarResizeStart } = vi.hoisted(() => ({
@@ -48,6 +48,7 @@ vi.mock("./parts/useResizablePanels", () => ({
 
 beforeEach(() => {
   chromeMock.rightWindowChrome = false;
+  chromeMock.macWindowChrome = false;
   handleSidebarResizeStart.mockClear();
   usePanelStore.setState({
     deviceWorkspaceThreadId: null,
@@ -280,6 +281,7 @@ it("scopes reclaimed drag strip and full-height sidebar divider to reclaimed hea
   expect(shellEl).not.toHaveAttribute("data-right-chrome-owner");
   expect(container.querySelector(".poracode-sidebar-body")?.className).toContain("border-r");
   expect(container.querySelector(".poracode-content-drag-region")).toBeNull();
+  expect(container.querySelector("main")).not.toHaveAttribute("data-content-drag-region");
 
   // Reclaimed main shell drops contentHeader: full-height divider moves to aside + drag region mounts
   rerender(
@@ -295,7 +297,118 @@ it("scopes reclaimed drag strip and full-height sidebar divider to reclaimed hea
   expect(shellEl).toHaveAttribute("data-right-chrome-owner", "content");
   expect(container.querySelector(".poracode-sidebar-aside")?.className).toContain("border-r");
   expect(container.querySelector(".poracode-sidebar-body")?.className).not.toContain("border-r");
-  expect(container.querySelector(".poracode-content-drag-region")).not.toBeNull();
+  const mainEl = container.querySelector("main");
+  expect(mainEl).toHaveAttribute("data-content-drag-region", "");
+  const mainDragRegion = mainEl?.querySelector(":scope > .poracode-content-drag-region");
+  expect(mainDragRegion).not.toBeNull();
+  const mainContentLayer = screen.getByText("main content").parentElement;
+  expect(mainContentLayer?.className).toContain("z-[1]");
+});
+
+it("mounts a top drag region behind open vertical panels when no content header is present", () => {
+  chromeMock.macWindowChrome = true;
+  useSidebarOverlayStore.setState({ shellWidth: 1500, isCollapsed: false });
+
+  const { container, rerender } = render(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+        rightPanel={<div>panel content</div>}
+        rightPanelOpen
+        rightPanelPlacement="right"
+      />
+    </I18nProvider>,
+  );
+
+  const verticalAside = screen.getByText("panel content").closest("aside");
+  expect(verticalAside).toHaveAttribute("data-content-drag-region", "");
+  expect(verticalAside?.querySelector(":scope > .poracode-content-drag-region")).not.toBeNull();
+  expect(screen.getByText("panel content").parentElement?.className).toContain("z-[1]");
+
+  // Closing the panel immediately drops its drag region while animating closed.
+  rerender(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+        rightPanel={<div>panel content</div>}
+        rightPanelOpen={false}
+        rightPanelPlacement="right"
+      />
+    </I18nProvider>,
+  );
+  const closedAside = screen.getByText("panel content").closest("aside");
+  expect(closedAside).not.toHaveAttribute("data-content-drag-region");
+  expect(closedAside?.querySelector(":scope > .poracode-content-drag-region")).toBeNull();
+  expect(screen.getByText("panel content").parentElement?.className).not.toContain("z-[1]");
+
+  // Open gitPanel gets the same top drag region, and drops it when closed.
+  panelMock.open = true;
+  rerender(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+        gitPanel={<div>git panel content</div>}
+      />
+    </I18nProvider>,
+  );
+  const openGitAside = screen.getByText("git panel content").closest("aside");
+  expect(openGitAside).toHaveAttribute("data-content-drag-region", "");
+  expect(openGitAside?.querySelector(":scope > .poracode-content-drag-region")).not.toBeNull();
+
+  panelMock.open = false;
+  rerender(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+        gitPanel={<div>git panel content</div>}
+      />
+    </I18nProvider>,
+  );
+  const closedGitAside = screen.getByText("git panel content").closest("aside");
+  expect(closedGitAside).not.toHaveAttribute("data-content-drag-region");
+  expect(closedGitAside?.querySelector(":scope > .poracode-content-drag-region")).toBeNull();
+  panelMock.open = true;
+
+  // Bottom-docked panels do not touch the window's top edge, so they get no top drag region.
+  rerender(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+        rightPanel={<div>panel content</div>}
+        rightPanelOpen
+        rightPanelPlacement="bottom"
+      />
+    </I18nProvider>,
+  );
+  const horizontalAside = screen.getByText("panel content").closest("aside");
+  expect(horizontalAside).not.toHaveAttribute("data-content-drag-region");
+  expect(horizontalAside?.querySelector(":scope > .poracode-content-drag-region")).toBeNull();
+
+  // Shells with a dedicated contentHeader already span the top edge above the panel.
+  rerender(
+    <I18nProvider i18n={i18n}>
+      <AppShell
+        sidebarHeader={<div>sidebar header</div>}
+        contentHeader={<div>overlay header</div>}
+        sidebar={<div>sidebar</div>}
+        content={<div>main content</div>}
+        rightPanel={<div>panel content</div>}
+        rightPanelOpen
+        rightPanelPlacement="right"
+      />
+    </I18nProvider>,
+  );
+  expect(container.querySelector(".poracode-content-drag-region")).toBeNull();
 });
 
 it("reopens a narrow overlay without motion when a thread switch opens it", () => {

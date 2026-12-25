@@ -901,17 +901,12 @@ pub fn parse_copilot_usage(body: &Value, now_ms: u64) -> Value {
         let used_pct = if entitlement.is_some_and(|e| e <= 0.0) {
             None
         } else {
-            json_f64(&q["percent_remaining"])
-                .map(|r| 100.0 - r)
-                .or_else(|| {
-                    if let (Some(e), Some(r)) = (entitlement, remaining)
-                        && e > 0.0
-                    {
-                        Some(((e - r) / e) * 100.0)
-                    } else {
-                        None
-                    }
-                })
+            json_f64(&q["percent_remaining"]).map(|r| 100.0 - r).or(
+                match (entitlement, remaining) {
+                    (Some(e), Some(r)) if e > 0.0 => Some(((e - r) / e) * 100.0),
+                    _ => None,
+                },
+            )
         };
         if let Some(pct) = used_pct {
             let mut w = Map::new();

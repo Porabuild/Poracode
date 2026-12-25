@@ -130,7 +130,7 @@ impl ForgeService {
         if let Err(error) = &result
             && is_access_lost(error)
         {
-            self.picker.forget(&repo.place);
+            self.forget_gh_choice(&repo.place);
         }
         result
     }

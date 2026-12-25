@@ -23,7 +23,6 @@ import { useCanInstall, promptInstall } from "@/renderer/pwa/install";
 import { hasClientCapability } from "@/renderer/clientRuntime";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import {
-  environmentTransportHasParent,
   isEnvironmentServer,
   remoteConnectionKey,
   type RemoteServerRecord,
@@ -50,18 +49,12 @@ import {
 } from "@/renderer/components/common/RemoteServerStatusDot";
 import { InlineRenameInput } from "@/renderer/views/MainView/parts/Sidebar/parts/InlineRenameInput";
 import { MobileRemoteProjectsSheet } from "./MobileRemoteProjectsSheet";
+import { remoteServerAddress } from "./remoteServerAddress";
+import { useRemoteServerRemoval } from "./useRemoveRemoteServer";
 
 const SshConnectionForm = lazy(() =>
   import("./SshConnectionForm").then((module) => ({ default: module.SshConnectionForm })),
 );
-
-function endpointHost(endpoint: string): string {
-  try {
-    return new URL(endpoint).host;
-  } catch {
-    return "";
-  }
-}
 
 function MobileRemoteServerRow(props: {
   readonly server: RemoteServerRecord;
@@ -71,42 +64,20 @@ function MobileRemoteServerRow(props: {
   const { t } = useLingui();
   const { server } = props;
   const connectionKey = remoteConnectionKey(server);
-  const environmentRecord = isEnvironmentServer(server);
-  // Select the stable `servers` array and derive dependents outside the hook:
-  // a filtering selector allocates a new array per snapshot, which
-  // useSyncExternalStore reads as a perpetually fresh snapshot and loops the
-  // row into React #185. Same predicate as the remove cascade.
-  const servers = useRemoteServersStore((state) => state.servers);
-  const parentRef = { kind: "connection", connectionId: connectionKey } as const;
-  const dependents = servers.filter(
-    (candidate) =>
-      candidate.transport?.kind === "environment" &&
-      environmentTransportHasParent(candidate.transport, parentRef),
-  );
+  const removal = useRemoteServerRemoval(server);
   const runtime = useRemoteServersStore((state) => state.runtime[connectionKey]);
   const lastKnownProjects = useRemoteServersStore(
     (state) => state.lastKnownProjects[connectionKey],
   );
   const renameServer = useRemoteServersStore((state) => state.renameServer);
-  const removeServer = useRemoteServersStore((state) => state.removeServer);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
-  const requestRemove = () => {
-    if (!environmentRecord && dependents.length > 0) {
-      setConfirmRemoveOpen(true);
-      return;
-    }
-    removeServer(connectionKey);
-  };
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const status = runtime?.status ?? "offline";
   const statusLabel = useRemoteServerStatusLabel(status);
   const title = desktopTitle(server.label);
-  const endpoint =
-    server.transport?.kind === "ssh"
-      ? server.transport.connection.target
-      : endpointHost(server.endpoint);
+  const endpoint = remoteServerAddress(server) ?? t`Host-owned environment`;
   const isLive = status === "online" || status === "connecting";
   const projects = runtime?.projects ?? lastKnownProjects ?? [];
   const openMenu = () => setMenuOpen(true);
@@ -183,7 +154,7 @@ function MobileRemoteServerRow(props: {
                 setProjectsOpen(true);
               }}
             />
-            {!environmentRecord ? (
+            {!isEnvironmentServer(server) ? (
               <EnvironmentSettingsSection
                 parent={{ kind: "connection", connectionId: connectionKey }}
                 parentScopes={server.scopes}
@@ -222,15 +193,9 @@ function MobileRemoteServerRow(props: {
               label={<span className="text-danger">{t`Remove connection`}</span>}
               onPress={() => {
                 setMenuOpen(false);
-                requestRemove();
+                setConfirmRemoveOpen(true);
               }}
             />
-            <p className="px-3 pb-2 text-xs text-muted">
-              <Trans>
-                Removes this device's saved connection and credentials. It does not stop the host or
-                revoke access on other devices.
-              </Trans>
-            </p>
           </div>
         </BottomSheet>
       ) : null}
@@ -244,20 +209,21 @@ function MobileRemoteServerRow(props: {
       ) : null}
       {confirmRemoveOpen ? (
         <BottomSheet
-          label={t`Remove this connection?`}
+          label={removal.title}
           closeLabel={t`Cancel`}
           onClose={() => setConfirmRemoveOpen(false)}
         >
           <div className="m-sheet-head">
-            <span>{t`Remove this connection?`}</span>
+            <span>{removal.title}</span>
           </div>
+          <p className="px-3 pb-2 text-xs text-muted">{removal.body}</p>
           <div className="m-sheet-list">
             <SidebarButton
               icon={<Trash2 className="size-4 text-danger" />}
-              label={<span className="text-danger">{t`Remove connection and environments`}</span>}
+              label={<span className="text-danger">{removal.confirmLabel}</span>}
               onPress={() => {
                 setConfirmRemoveOpen(false);
-                removeServer(connectionKey, { cascadeEnvironments: true });
+                removal.remove();
               }}
             />
             <SidebarButton

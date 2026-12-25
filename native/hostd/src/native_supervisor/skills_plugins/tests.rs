@@ -1,4 +1,5 @@
 use super::*;
+use base64::Engine as _;
 
 #[test]
 fn bundled_always_on_plugins_use_manifest_identity_without_install_state() {

@@ -41,7 +41,11 @@ impl Timing {
         } else if active(status) {
             self.start = Some(if active(&self.status) { start } else { now }.to_owned());
         }
-        if let Some(stamp) = updated.filter(|stamp| *stamp > self.updated.as_str()) {
+        // Every state event is stamped, also when a session merely opens or closes.
+        // Only work is activity; clients apply the same rule to live events.
+        if let Some(stamp) =
+            updated.filter(|stamp| status == "working" && *stamp > self.updated.as_str())
+        {
             self.updated = stamp.to_owned();
         } else if entering && now > self.updated.as_str() {
             self.updated = now.to_owned();
@@ -225,5 +229,37 @@ mod tests {
             (1, first.into(), last.into(), "answer".into(), first.into())
         );
         Ok(())
+    }
+
+    #[test]
+    fn only_a_working_state_moves_the_activity_time() {
+        let stored = "2026-10-01T10:00:00.000Z";
+        let later = "2026-10-01T10:00:05.000Z";
+        let after = |from: &str, to: &str, stamp: Option<&str>| {
+            let mut timing = Timing {
+                status: from.into(),
+                updated: stored.into(),
+                start: None,
+                last_start: None,
+                last_end: None,
+            };
+            timing.transition(to, stamp, later);
+            timing.updated
+        };
+        for (from, to) in [
+            ("inactive", "launching"),
+            ("launching", "idle"),
+            ("inactive", "idle"),
+            ("idle", "inactive"),
+            ("working", "idle"),
+            ("working", "needs_reply"),
+            ("idle", "error"),
+        ] {
+            assert_eq!(after(from, to, Some(later)), stored, "{from} -> {to}");
+        }
+        assert_eq!(after("idle", "working", Some(later)), later);
+        assert_eq!(after("idle", "working", None), later);
+        assert_eq!(after("working", "working", Some(later)), later);
+        assert_eq!(after("working", "working", None), stored);
     }
 }

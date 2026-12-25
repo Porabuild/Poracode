@@ -85,6 +85,7 @@ describe("PrStateMenu", () => {
     );
 
     const trigger = screen.getByRole("button", { name: "Change state" });
+    expect(trigger).toHaveClass("poracode-overlay-header__controls");
     expect(trigger).toHaveTextContent("Queued #3");
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Remove from merge queue" }));

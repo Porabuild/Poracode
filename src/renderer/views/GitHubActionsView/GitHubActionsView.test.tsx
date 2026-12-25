@@ -775,10 +775,11 @@ describe("GitHubActionsView", () => {
     expect(await screen.findByText("Refreshed CI run")).toBeInTheDocument();
   });
 
-  it("renders workflows and runs from cache on the first frame after reopening", async () => {
-    useAppStore.setState({
-      projects: [{ ...project, ghAccount: { host: "github.com", login: "octocat" } }],
-    });
+  it.each([
+    ["a selected account", { ghAccount: { host: "github.com", login: "octocat" } }],
+    ["the account the host picks", {}],
+  ])("renders the cached page on the first frame after reopening with %s", async (_, account) => {
+    useAppStore.setState({ projects: [{ ...project, ...account }] });
     const { unmount } = render(<GitHubActionsView projectId={project.id} onClose={() => {}} />);
     expect(await screen.findByText(run.title)).toBeInTheDocument();
 
@@ -806,6 +807,39 @@ describe("GitHubActionsView", () => {
         workflows: [{ id: 11, name: "CI", path: ".github/workflows/ci.yml", state: "active" }],
       });
     });
+    expect(screen.getByText(run.title)).toBeInTheDocument();
+  });
+
+  it("keeps the runs on screen when a refresh outlives their cache entry and fails", async () => {
+    render(<GitHubActionsView projectId={project.id} onClose={() => {}} />);
+    expect(await screen.findByText(run.title)).toBeInTheDocument();
+
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 60_000);
+    let failRuns: ((error: Error) => void) | undefined;
+    bridge.ghListWorkflowRuns.mockImplementation(
+      () => new Promise((_, reject) => (failRuns = reject)),
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: /refresh/i })[0]!);
+    await waitFor(() => expect(failRuns).toBeDefined());
+    expect(screen.getByText(run.title)).toBeInTheDocument();
+    await act(async () => failRuns!(new Error("offline")));
+    expect(screen.getByText(run.title)).toBeInTheDocument();
+    now.mockRestore();
+  });
+
+  it("seeds from cache when switching to a project with another account", async () => {
+    const other = { ...project, id: "project-2", name: "Other" };
+    useAppStore.setState({
+      projects: [{ ...project, ghAccount: { host: "github.com", login: "octocat" } }, other],
+    });
+    const opened = render(<GitHubActionsView projectId={other.id} onClose={() => {}} />);
+    expect(await screen.findByText(run.title)).toBeInTheDocument();
+    opened.rerender(<GitHubActionsView projectId={project.id} onClose={() => {}} />);
+    expect(await screen.findByText(run.title)).toBeInTheDocument();
+
+    bridge.ghListWorkflows.mockReturnValue(new Promise(() => {}));
+    opened.rerender(<GitHubActionsView projectId={other.id} onClose={() => {}} />);
+    expect(screen.getByRole("heading", { name: "CI" })).toBeInTheDocument();
     expect(screen.getByText(run.title)).toBeInTheDocument();
   });
 

@@ -1122,3 +1122,25 @@ fn an_answer_to_a_question_form_names_the_form() {
         .expect("user message");
     assert_eq!(message["payload"]["questionAnswer"], answer);
 }
+
+/// Opening a thread and closing the host are not activity in it.
+#[test]
+fn opening_an_idle_thread_leaves_it_in_place() {
+    let h = harness();
+    stored_thread(&h, "t");
+    let stored = || {
+        h.db.execute_op("read_thread", &json!({"id":"t"}))
+            .expect("read")
+    };
+    h.service
+        .dispatch(
+            "ensureThreadRunning",
+            &gui_start_payload("t", "mock-acp", ""),
+        )
+        .expect("open");
+    assert_eq!(h.backend.opened_configs().len(), 1);
+    assert_eq!(stored()["updatedAt"], "2026-01-01T00:00:00.000Z");
+    h.service.clean_shutdown();
+    assert_eq!(stored()["status"], "inactive");
+    assert_eq!(stored()["updatedAt"], "2026-01-01T00:00:00.000Z");
+}

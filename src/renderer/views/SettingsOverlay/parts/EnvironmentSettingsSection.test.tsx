@@ -91,6 +91,18 @@ describe("EnvironmentSettingsSection scope gating (ADR §6)", () => {
     expect(screen.getByText("Delete")).toBeTruthy();
   });
 
+  it("shows an empty list only to a client that can add to it", () => {
+    const empty = { byParent: { [PARENT_BUCKET]: { status: "ready" as const, environments: [] } } };
+    useEnvironmentManagementStore.setState(empty);
+    const viewer = renderSection(["session:read"]);
+    expect(viewer.container.textContent).toBe("");
+    viewer.unmount();
+
+    useEnvironmentManagementStore.setState(empty);
+    renderSection(["session:read", "session:operate", "ports:forward", "projects:manage"]);
+    expect(screen.getByText("New environment")).toBeTruthy();
+  });
+
   it("renders nothing without read scope", () => {
     const view = renderSection(["session:operate"]);
     expect(view.container.textContent).toBe("");

@@ -75,6 +75,18 @@ it.each([390, 700])(
   },
 );
 
+it("shows desktop dialogs with the ghost close button", async () => {
+  await useViewport(1200, 800);
+  render(<CrewLikeModal />);
+  const close = screen
+    .getByRole("dialog", { name: "Edit crew" })
+    .querySelector(".modal__close-trigger")!;
+  const style = getComputedStyle(close);
+  expect(style.width).toBe("28px");
+  expect(style.height).toBe("28px");
+  await waitFor(() => expect(getComputedStyle(close).backgroundColor).toBe("rgba(0, 0, 0, 0)"));
+});
+
 function ModalWithSheetOpener() {
   const [sheetOpen, setSheetOpen] = useState(false);
   return (

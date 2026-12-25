@@ -5,6 +5,16 @@
 use super::github::RESPONSE_INVALID;
 use super::*;
 
+/// How long the answer for a named account stays in use. The checkout's remotes
+/// and default repository are part of the key, so only a change on the host
+/// waits for it. Without a name it depends on who `gh` acts as, which can
+/// change at any time, so that answer lives as briefly as the login does.
+const REPOSITORY_TTL: Duration = Duration::from_secs(60);
+
+fn repository_key_prefix(place: &Place) -> String {
+    format!("gh-repository\0{place:?}\0")
+}
+
 /// The repository `gh` named.
 struct GhRepository {
     /// HTTPS origin.
@@ -33,11 +43,22 @@ impl ForgeService {
         Ok(found.writable)
     }
 
+    /// Choose the account and ask `gh` for the repository again on the next request.
+    pub(super) fn forget_gh_choice(&self, place: &Place) {
+        self.picker.forget(place);
+        self.accounts.forget_prefix(&repository_key_prefix(place));
+    }
+
     fn gh_repository(&self, repo: &ResolvedRepo) -> Result<GhRepository, String> {
         let login = repo.account.as_ref().map_or("", |a| a.login.as_str());
+        // What `gh` chooses from: every remote, and the `gh repo set-default` mark.
+        let remotes = self.git(&repo.place, &["config", "--get-regexp", r"^remote\."])?;
         let key = format!(
-            "gh-repository\0{:?}\0{login}\0{}\0{}",
-            repo.place, repo.host, repo.repository
+            "{}{login}\0{}\0{}\0{}",
+            repository_key_prefix(&repo.place),
+            repo.host,
+            repo.repository,
+            remotes.stdout
         );
         if let Some(known) = self.accounts.get(&key)
             && let [host, repository, writable] = known.split('\n').collect::<Vec<_>>()[..]
@@ -81,9 +102,14 @@ impl ForgeService {
         {
             return Err(HOST_MISMATCH.to_owned());
         }
-        self.accounts.put(
+        self.accounts.put_for(
             key,
             format!("{}\n{}\n{}", found.host, found.repository, found.writable),
+            if login.is_empty() {
+                ACCOUNT_TTL
+            } else {
+                REPOSITORY_TTL
+            },
         );
         Ok(found)
     }

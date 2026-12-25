@@ -477,6 +477,25 @@ describe("browser MCP tool registry", () => {
     }
   });
 
+  it("fits a large screenshot to the limit before encoding it", async () => {
+    const ctx = createDispatchContext(createRoutingSend());
+    const encoded: number[] = [];
+    const image = (width: number, height: number): Record<string, unknown> => ({
+      getSize: () => ({ width, height }),
+      resize: (size: { width: number; height: number }) => image(size.width, size.height),
+      toJPEG: () => {
+        encoded.push(width);
+        return Buffer.from("jpg");
+      },
+    });
+    const capturePage = ctx.manager.getActiveTab()!.webContents.capturePage;
+    vi.mocked(capturePage).mockResolvedValue(image(2800, 1400) as never);
+    await expect(
+      dispatchTool("screenshot", { format: "jpeg", maxDimension: 960 }, ctx),
+    ).resolves.toMatchObject({ width: 960, height: 480, downscaled: true });
+    expect(encoded).toEqual([960]);
+  });
+
   it("includes screenshot metadata next to image content", async () => {
     const send = createRoutingSend();
     const ctx = createDispatchContext(send);

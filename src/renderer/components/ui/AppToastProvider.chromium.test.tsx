@@ -53,10 +53,10 @@ it("renders single-line, thread-notification, and error-copy toasts with compact
   render(<AppToastProvider />);
 
   act(() => {
-    toast.success("Chat starred", { timeout: 0 });
+    toast.success("Chat pinned to top", { timeout: 0 });
   });
 
-  const singleTitle = await screen.findByText("Chat starred");
+  const singleTitle = await screen.findByText("Chat pinned to top");
   const singleToast = singleTitle.closest('[data-slot="toast"]');
   expect(singleToast).not.toBeNull();
   await expectSettledInViewport(singleToast!);
@@ -71,7 +71,7 @@ it("renders single-line, thread-notification, and error-copy toasts with compact
     toast.clear();
   });
   await waitFor(() => {
-    expect(screen.queryByText("Chat starred")).not.toBeInTheDocument();
+    expect(screen.queryByText("Chat pinned to top")).not.toBeInTheDocument();
   });
 
   let openCalls = 0;

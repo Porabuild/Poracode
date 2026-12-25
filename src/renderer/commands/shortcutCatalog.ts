@@ -253,6 +253,7 @@ export function buildShortcutRows(
           whenTemplate: bindings[0]?.when ?? defaultBindings[0]?.when ?? null,
         },
         resolve,
+        command.keywords,
       );
     });
 
@@ -402,6 +403,7 @@ export function groupRowsBySection(rows: readonly ShortcutRow[]): ShortcutSectio
 function rowWithSearchText(
   row: Omit<ShortcutRow, "searchText">,
   resolve: ResolveLabel,
+  keywords: readonly string[] = [],
 ): ShortcutRow {
   return {
     ...row,
@@ -411,6 +413,7 @@ function rowWithSearchText(
       row.group,
       row.keys.join(" "),
       row.contexts.map((context) => resolve(labelForContext(context))).join(" "),
+      ...keywords,
     ]
       .join(" ")
       .toLowerCase(),

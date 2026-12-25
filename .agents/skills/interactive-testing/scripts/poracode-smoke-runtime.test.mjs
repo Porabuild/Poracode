@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { test } from "node:test";
+import { hostdScriptInputs } from "../../../../scripts/lib/native-helper-prepare.mjs";
 import { startSmokeRenderer, waitForSmokeRenderer } from "./smoke-runtime-processes.mjs";
 import { stopOwnedProcess } from "./smoke-owned-process.mjs";
-import { hostdScriptInputs } from "../../../../scripts/lib/native-helper-prepare.mjs";
 import {
   buildSmokeRuntime,
   rendererViteBuildOptions,
@@ -17,11 +17,12 @@ import {
   smokeRuntimeDependencyRoots,
 } from "./smoke-runtime-build.mjs";
 import {
+  SOURCE_PATHS,
   prepareSmokeRuntime,
   removeSmokeRuntime,
   smokeElectronLaunch,
   smokeRuntimeEnvironment,
-  SOURCE_PATHS,
+  sourceFiles,
   validateSmokeNativeDependencies,
   verifyReusableSmokeRuntime,
   verifySmokeRuntime,
@@ -56,13 +57,6 @@ void test("production renderer mode builds minified PROD assets and the app env 
   assert.equal(env.PORACODE_BASE_DIR, "/session/data");
   for (const key of ["VITEST", "VITEST_WORKER_ID", "VITEST_POOL_ID"])
     assert.equal(env[key], undefined, `${key} must not reach a managed app`);
-});
-
-void test("the snapshot carries every file the host build reads outside native/", () => {
-  const missing = hostdScriptInputs("")
-    .map((path) => path.replaceAll("\\", "/").replace(/^\//u, ""))
-    .filter((path) => !SOURCE_PATHS.some((root) => path === root || path.startsWith(`${root}/`)));
-  assert.deepEqual(missing, []);
 });
 
 void test("the frozen renderer serves pinned assets without checkout tooling or dependencies", async () => {
@@ -730,4 +724,32 @@ void test("integration artifacts default to the managed directory and respect ex
   assert.equal(integrationOutputDirectory(session, override), override);
   assert.notEqual(integrationOutputDirectory({ root, outDir: override }), override);
   assert.match(integrationOutputDirectory(null), /integration-\d+$/);
+});
+
+void test("SOURCE_PATHS covers every hostdScriptInputs entry", async () => {
+  const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
+  const normalizedSourcePaths = SOURCE_PATHS.map((entry) =>
+    entry.replaceAll("\\", "/").replace(/\/+$/u, ""),
+  );
+  const inputs = hostdScriptInputs(repoRoot);
+  assert.ok(inputs.length > 0, "hostdScriptInputs must return at least one input");
+  const staged = await sourceFiles(repoRoot);
+  for (const inputPath of inputs) {
+    const rel = relative(repoRoot, inputPath).split(sep).join("/");
+    assert.ok(
+      rel && !isAbsolute(rel) && rel !== ".." && !rel.startsWith("../"),
+      `hostdScriptInputs entry must stay inside repoRoot: ${inputPath}`,
+    );
+    const covered = normalizedSourcePaths.some(
+      (entry) => rel === entry || rel.startsWith(`${entry}/`),
+    );
+    assert.ok(
+      covered,
+      `hostdScriptInputs entry "${rel}" is not covered by SOURCE_PATHS in poracode-smoke-runtime.mjs`,
+    );
+    assert.ok(
+      staged.has(rel),
+      `hostdScriptInputs entry "${rel}" was not selected by sourceFiles() for smoke runtime staging`,
+    );
+  }
 });
