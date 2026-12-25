@@ -18,7 +18,10 @@ const { bridge, toast, deleteThread } = vi.hoisted(() => ({
   deleteThread: vi.fn<(threadId: string, worktreePath?: string, projectId?: string) => void>(),
 }));
 
-vi.mock("@/renderer/actions/threadActions", () => ({ deleteThread }));
+vi.mock("@/renderer/actions/threadActions", () => ({
+  deleteThread,
+  removeConfirmedThreadsAndWorktrees: vi.fn<() => void>(),
+}));
 
 vi.mock("@heroui/react", () => ({ toast }));
 
@@ -26,6 +29,23 @@ vi.mock("@/renderer/bridge", () => ({
   readBridge: () => bridge,
 }));
 
+vi.mock("@/renderer/components/repositories/MoveThreadDialog", () => ({
+  MoveThreadDialog: () => null,
+}));
+vi.mock("@/renderer/components/repositories/RemoveWorktreeDialog", () => ({
+  RemoveWorktreeDialog: () => null,
+}));
+vi.mock("@/renderer/components/repositories/RemoveThreadsDialog", () => ({
+  RemoveThreadsDialog: () => null,
+}));
+vi.mock("@/renderer/components/repositories/worktreeRemoval", () => ({
+  WorktreeRemovalRisk: () => null,
+  useWorktreeRemovalCheck: () => ({
+    applies: false,
+    isChecking: false,
+    findings: { atRisk: [] },
+  }),
+}));
 vi.mock("@/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover", () => ({
   DeleteThreadPopover: (props: {
     anchorPosition: { x: number; y: number };
@@ -119,6 +139,7 @@ describe("WorktreeDeleteDialogs", () => {
       worktreeThread.id,
       worktreeThread.worktreePath,
       project.id,
+      {},
     );
     expect(useWorktreeDeleteStore.getState().dialog).toBeNull();
   });
@@ -139,7 +160,7 @@ describe("WorktreeDeleteDialogs", () => {
     expect(screen.getByTestId("delete-branch")).toHaveTextContent("none");
     fireEvent.click(screen.getByRole("button", { name: "delete" }));
 
-    expect(deleteThread).toHaveBeenCalledWith(thread.id, undefined, project.id);
+    expect(deleteThread).toHaveBeenCalledWith(thread.id, undefined, project.id, {});
     expect(useWorktreeDeleteStore.getState().dialog).toBeNull();
   });
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FolderOpen } from "lucide-react";
+import { FolderOpen, Plus } from "lucide-react";
 import { Button, Label } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Input } from "@/renderer/components/common";
@@ -18,6 +18,7 @@ import { readBridge } from "@/renderer/bridge";
 import { loadHomeScopeLocation } from "@/renderer/actions/projectActions";
 import {
   commitCreateProject,
+  commitProjectFromFolders,
   commitRemoteCreateProject,
   machinePathLocation,
   resolveMachineHomeLocation,
@@ -26,14 +27,16 @@ import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { MachineFolderPicker } from "./MachineFolderPicker";
 import { machineConnectionKey, useMachinePlatform, useProjectMachines } from "./projectMachines";
+import { ProjectFolderList } from "./ProjectFolderList";
 import { ProjectRuntimePicker } from "./ProjectRuntimePicker";
 
 /**
  * Modal for the "New project" flow: name a project, choose a runtime
  * (Local / WSL when distros exist / a reachable paired machine) and a parent
  * folder, then create the new directory there. A paired machine browses its own
- * folders and creates and registers the project itself. "Add folder" does
- * not use this modal.
+ * folders and creates and registers the project itself. A project can also be
+ * made of folders that already exist. Opening one folder from the menu does not
+ * use this modal.
  */
 export function CreateProjectModal() {
   const open = usePanelStore((s) => s.createProjectModalOpen);
@@ -71,7 +74,10 @@ function CreateProjectForm() {
   const machines = useProjectMachines();
   const machineKey = machineConnectionKey(runtimeKey);
   const machinePlatform = useMachinePlatform(machineKey);
-  const [machinePickerOpen, setMachinePickerOpen] = useState(false);
+  const [machinePicker, setMachinePicker] = useState<"location" | "folder" | null>(null);
+  /** Existing folders to make the project of, instead of a new directory. */
+  const [folders, setFolders] = useState<readonly string[]>([]);
+  const usesFolders = folders.length > 0;
 
   useEffect(() => {
     let active = true;
@@ -94,6 +100,7 @@ function CreateProjectForm() {
   if (prevRuntimeKey !== runtimeKey) {
     setPrevRuntimeKey(runtimeKey);
     setDir("");
+    setFolders([]);
     setSubmitError(null);
   }
 
@@ -146,11 +153,16 @@ function CreateProjectForm() {
       ? null
       : t`Choose a folder…`
     : validateScratchParent(scratchParent, choice);
-  const validationError = nameError ?? parentError;
+  // One folder can go by its own name. Several have none in common.
+  const validationError = usesFolders
+    ? folders.length > 1 && !name.trim()
+      ? nameError
+      : null
+    : (nameError ?? parentError);
   // Only surface a runtime/path *mismatch* inline (not the "nothing picked yet"
   // case, which would flash an error while the home dir is still resolving).
   const parentMismatch = scratchParent ? parentError : null;
-  const inlineError = submitError ?? parentMismatch;
+  const inlineError = submitError ?? (usesFolders ? null : parentMismatch);
 
   // Show the full target path right in the picker (no separate preview line, so
   // the body height stays stable). Append the leaf only once the name is valid
@@ -164,7 +176,7 @@ function CreateProjectForm() {
 
   async function handleBrowse() {
     if (machineKey) {
-      setMachinePickerOpen(true);
+      setMachinePicker("location");
       return;
     }
     const picked = await readBridge().pickFolder(scratchParent || undefined);
@@ -173,13 +185,29 @@ function CreateProjectForm() {
     setSubmitError(null);
   }
 
+  function addFolder(path: string) {
+    setFolders((current) => (current.includes(path) ? current : [...current, path]));
+    setSubmitError(null);
+  }
+
+  async function handleAddFolder() {
+    if (machineKey) {
+      setMachinePicker("folder");
+      return;
+    }
+    const picked = await readBridge().pickFolder(scratchParent || undefined);
+    if (picked) addFolder(picked);
+  }
+
   async function handleSubmit() {
     setBusy(true);
     setSubmitError(null);
     try {
-      await (machineKey
-        ? commitRemoteCreateProject({ connectionKey: machineKey, parentDir: scratchParent, name })
-        : commitCreateProject({ mode: "scratch", choice, dir: scratchParent, name }));
+      await (usesFolders
+        ? commitProjectFromFolders({ connectionKey: machineKey, choice, name, paths: folders })
+        : machineKey
+          ? commitRemoteCreateProject({ connectionKey: machineKey, parentDir: scratchParent, name })
+          : commitCreateProject({ mode: "scratch", choice, dir: scratchParent, name }));
       usePanelStore.getState().closeCreateProjectModal();
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : t`Couldn't create the project.`);
@@ -192,7 +220,13 @@ function CreateProjectForm() {
     <>
       <Modal.Header
         title={<Trans>New project</Trans>}
-        description={<Trans>Name your project and choose where to create it.</Trans>}
+        description={
+          usesFolders ? (
+            <Trans>Threads can work in every folder you add.</Trans>
+          ) : (
+            <Trans>Name your project and choose where to create it.</Trans>
+          )
+        }
       />
       <Modal.Body className="flex flex-col gap-3">
         <div className="flex flex-col gap-1.5">
@@ -222,31 +256,53 @@ function CreateProjectForm() {
           />
         ) : null}
 
-        <div className="flex flex-col gap-1.5">
-          <Label className="text-xs font-medium text-muted">
-            <Trans>Location</Trans>
-          </Label>
-          <Button
-            aria-label={t`Browse for parent folder`}
-            variant="tertiary"
-            className="form-field w-full justify-start gap-2 font-normal"
-            onPress={() => void handleBrowse()}
-          >
-            <FolderOpen className="size-4 shrink-0 text-muted" />
-            {pickerLeaf ? (
-              // Middle-ellipsis: head truncates with `…`, the leaf stays pinned, so
-              // a long path never pushes the button past the modal width.
-              <span className="flex min-w-0 flex-1 items-center text-left">
-                <span className="truncate">{pickerLeaf.head}</span>
-                <span className="shrink-0">{pickerLeaf.tail}</span>
-              </span>
-            ) : (
-              <span className="flex-1 text-left text-muted">
-                <Trans>Choose a folder…</Trans>
-              </span>
-            )}
-          </Button>
-        </div>
+        {usesFolders ? (
+          <ProjectFolderList
+            paths={folders}
+            isDisabled={busy}
+            onRemove={(path) => {
+              setFolders((current) => current.filter((entry) => entry !== path));
+              setSubmitError(null);
+            }}
+          />
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            <Label className="text-xs font-medium text-muted">
+              <Trans>Location</Trans>
+            </Label>
+            <Button
+              aria-label={t`Browse for parent folder`}
+              variant="tertiary"
+              className="form-field w-full justify-start gap-2 font-normal"
+              onPress={() => void handleBrowse()}
+            >
+              <FolderOpen className="size-4 shrink-0 text-muted" />
+              {pickerLeaf ? (
+                // Middle-ellipsis: head truncates with `…`, the leaf stays pinned, so
+                // a long path never pushes the button past the modal width.
+                <span className="flex min-w-0 flex-1 items-center text-left">
+                  <span className="truncate">{pickerLeaf.head}</span>
+                  <span className="shrink-0">{pickerLeaf.tail}</span>
+                </span>
+              ) : (
+                <span className="flex-1 text-left text-muted">
+                  <Trans>Choose a folder…</Trans>
+                </span>
+              )}
+            </Button>
+          </div>
+        )}
+
+        <Button
+          size="sm"
+          variant="ghost"
+          className="self-start"
+          isDisabled={busy}
+          onPress={() => void handleAddFolder()}
+        >
+          <Plus className="size-3.5" />
+          <Trans>Add folder</Trans>
+        </Button>
 
         {inlineError ? <p className="text-xs text-danger">{inlineError}</p> : null}
       </Modal.Body>
@@ -260,12 +316,16 @@ function CreateProjectForm() {
           <Trans>Create project</Trans>
         </Modal.ActionButton>
       </Modal.Footer>
-      {machinePickerOpen && machineKey ? (
+      {machinePicker && machineKey ? (
         <MachineFolderPicker
           connectionKey={machineKey}
           initialPath={scratchParent}
-          onClose={() => setMachinePickerOpen(false)}
+          onClose={() => setMachinePicker(null)}
           onSelect={(path) => {
+            if (machinePicker === "folder") {
+              addFolder(path);
+              return;
+            }
             setDir(path);
             setSubmitError(null);
           }}

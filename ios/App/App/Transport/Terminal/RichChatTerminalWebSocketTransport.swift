@@ -672,7 +672,7 @@ actor RichChatTerminalWebSocketTransport: RichChatTerminalSocketSending {
       switch error {
       case .http(let statusCode, _, _):
         return statusCode != 401 && statusCode != 403
-      case .invalidRequest, .invalidResponse, .rawTransportUnavailable:
+      case .invalidRequest, .invalidResponse, .rawTransportUnavailable, .repositoryBlocked:
         return false
       case .unavailable, .ambiguousOutcome, .transport:
         return true

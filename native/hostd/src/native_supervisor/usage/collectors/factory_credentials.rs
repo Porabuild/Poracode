@@ -5,10 +5,7 @@ use std::path::Path;
 
 use aes_gcm::aead::{Aead, KeyInit, consts::U16};
 use aes_gcm::{AesGcm, Nonce};
-use base64::{
-    Engine,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 use super::{CollectorContext, http_request};
@@ -108,10 +105,7 @@ pub(super) fn unwrap_token(raw: &str) -> Option<String> {
 /// Whether an access token is worth sending: a readable expiry must be a minute
 /// or more away.
 pub(super) fn likely_valid(token: &str, now_ms: u64) -> bool {
-    let expiry = token.split('.').nth(1).and_then(|payload| {
-        let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
-        serde_json::from_slice::<Value>(&bytes).ok()?["exp"].as_u64()
-    });
+    let expiry = super::jwt_claims(token).and_then(|claims| claims["exp"].as_u64());
     expiry.is_none_or(|seconds| now_ms < seconds.saturating_mul(1000).saturating_sub(60_000))
 }
 

@@ -18,7 +18,9 @@ import {
   hostRunFilesResumeCommandSchema,
   hostRunFilesDirectoryCommandSchema,
   hostRunInteractiveCommandSchema,
+  hostRunRepositoriesCommandSchema,
 } from "./contracts/hostRun";
+import { launchRepositoriesSchema } from "./contracts/repositories";
 import { customAcpAgentCommandSchema } from "./contracts/customAcpAgents";
 import {
   isValidMcpServerName,
@@ -88,6 +90,8 @@ export const HOST_ADMIN_V22_VERSION = 22;
 export const HOST_ADMIN_V23_VERSION = 23;
 // Tool activity is an opt-in extension; v1-v23 callers retain the old event stream.
 export const HOST_ADMIN_V24_VERSION = 24;
+// Runs in several repositories; older owners refuse instead of ignoring them.
+export const HOST_ADMIN_V25_VERSION = 25;
 
 const hostRunToolEventsPreparationCommandSchema = z.union([
   hostRunPreparationCommandSchema,
@@ -102,6 +106,15 @@ export const hostRunToolEventsCommandSchema = z.strictObject({
   action: z.literal("run-tool-events-prepare"),
   command: hostRunToolEventsPreparationCommandSchema,
 });
+export const hostRunRepositoriesPreparationCommandSchema = z.strictObject({
+  action: z.literal("run-repositories-prepare"),
+  command: z.union([hostRunToolEventsPreparationCommandSchema, hostRunToolEventsCommandSchema]),
+  repositories: launchRepositoriesSchema,
+});
+const hostAdminV25CommandSchema = z.union([
+  hostRunRepositoriesCommandSchema,
+  hostRunRepositoriesPreparationCommandSchema,
+]);
 export const hostAdminCustomAcpCommandSchema = z.strictObject({
   action: z.literal("custom-providers"),
   command: customAcpAgentCommandSchema,
@@ -550,7 +563,8 @@ export type HostAdminCommand =
   | z.infer<typeof hostRunDirectoryCommandSchema>
   | z.infer<typeof hostRunFilesCommandSchema>
   | z.infer<typeof hostRunInteractiveCommandSchema>
-  | z.infer<typeof hostRunToolEventsCommandSchema>;
+  | z.infer<typeof hostRunToolEventsCommandSchema>
+  | z.infer<typeof hostAdminV25CommandSchema>;
 export const hostAdminV1RequestSchema = z.strictObject({
   adminVersion: z.literal(HOST_ADMIN_VERSION),
   command: hostAdminCommandSchema,
@@ -649,6 +663,10 @@ export const hostAdminRequestSchema = z.discriminatedUnion("adminVersion", [
     adminVersion: z.literal(HOST_ADMIN_V24_VERSION),
     command: hostRunToolEventsCommandSchema,
   }),
+  z.strictObject({
+    adminVersion: z.literal(HOST_ADMIN_V25_VERSION),
+    command: hostAdminV25CommandSchema,
+  }),
 ]);
 export type HostAdminRequest = z.infer<typeof hostAdminRequestSchema>;
 export function hostAdminRequest(command: HostAdminCommand): HostAdminRequest {
@@ -701,7 +719,10 @@ export function hostAdminRequest(command: HostAdminCommand): HostAdminRequest {
                                               : hostRunToolEventsCommandSchema.safeParse(command)
                                                     .success
                                                 ? HOST_ADMIN_V24_VERSION
-                                                : HOST_ADMIN_V23_VERSION,
+                                                : hostAdminV25CommandSchema.safeParse(command)
+                                                      .success
+                                                  ? HOST_ADMIN_V25_VERSION
+                                                  : HOST_ADMIN_V23_VERSION,
     command,
   });
 }
@@ -737,5 +758,6 @@ export const hostAdminResultSchema = z.discriminatedUnion("adminVersion", [
   hostAdminV1ResultSchema.extend({ adminVersion: z.literal(HOST_ADMIN_V22_VERSION) }),
   hostAdminV1ResultSchema.extend({ adminVersion: z.literal(HOST_ADMIN_V23_VERSION) }),
   hostAdminV1ResultSchema.extend({ adminVersion: z.literal(HOST_ADMIN_V24_VERSION) }),
+  hostAdminV1ResultSchema.extend({ adminVersion: z.literal(HOST_ADMIN_V25_VERSION) }),
 ]);
 export type HostAdminResult = z.infer<typeof hostAdminResultSchema>;

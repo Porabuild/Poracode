@@ -21,6 +21,8 @@ import com.poracode.app.protocol.git.GitProcedure
 import com.poracode.app.protocol.git.RemoteV3GitContract
 import com.poracode.app.protocol.github.GithubProcedure
 import com.poracode.app.protocol.github.RemoteV3GithubContract
+import com.poracode.app.protocol.repositories.RemoteV3RepositoriesContract
+import com.poracode.app.protocol.repositories.RepositoryProcedure
 import com.poracode.app.protocol.advancedops.AdvancedOperation
 import com.poracode.app.protocol.advancedops.AdvancedOpsContract
 import com.poracode.app.protocol.advancedops.AdvancedPayloads
@@ -216,7 +218,7 @@ class ProjectWorkspaceRemoteApiClient private constructor(
             jsonBody = body,
             expectedStatus = route.expectedStatus,
             // Include time waiting behind other repository mutations and the host's RPC deadline.
-            timeoutMs = if (procedure == GitProcedure.AddWorktree) 660_000 else null,
+            timeoutMs = if (procedure == GitProcedure.AddWorktree) CHECKOUT_TIMEOUT_MS else null,
         )
         return RemoteV3GitContract.result(procedure, envelope)
     }
@@ -251,6 +253,25 @@ class ProjectWorkspaceRemoteApiClient private constructor(
         }
         val envelope = http.requestText(path = "/api/git/call", method = "POST", jsonBody = body, expectedStatus = 200)
         return com.poracode.app.protocol.forge.RemoteV3ForgeReviewContract.result(procedure, envelope)
+    }
+
+    override suspend fun repositoryCall(
+        procedure: RepositoryProcedure,
+        payload: JsonObject,
+    ): JsonElement {
+        val body = try {
+            RemoteV3RepositoriesContract.request(procedure, payload)
+        } catch (error: RemoteClientException) {
+            throw GitRequestValidationException(error)
+        }
+        val envelope = http.requestText(
+            path = RemoteV3RepositoriesContract.PROCEDURE_PATH,
+            method = "POST",
+            jsonBody = body,
+            expectedStatus = 200,
+            timeoutMs = if (procedure.createsCheckouts) CHECKOUT_TIMEOUT_MS else null,
+        )
+        return RemoteV3RepositoriesContract.result(procedure, envelope)
     }
 
     private suspend fun entryCall(operation: AdvancedOperation, payload: JsonObject) {
@@ -313,5 +334,6 @@ class ProjectWorkspaceRemoteApiClient private constructor(
 
     companion object {
         private const val PROCEDURE_CALL_PATH = "/api/git/call"
+        private const val CHECKOUT_TIMEOUT_MS = 660_000L
     }
 }

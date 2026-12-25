@@ -86,6 +86,7 @@ extension HomeQuickComposeView {
       launchConfiguration.runtimeVariant = "cli"
     }
     draft.failureMessage = nil
+    draft.repositories.hasFailed = false
     let attachments = draft.attachments
     let textSegments: [ThreadPromptSegment] = if !typedText.isEmpty {
       [.text(content: draft.prompt)]
@@ -136,9 +137,29 @@ extension HomeQuickComposeView {
         await finishLaunch(target: target)
         return
       }
-      let worktree: (path: String, branch: String, isNew: Bool)?
-      if let selection = draft.branchSelection, let path = selection.worktreePath {
-        worktree = (path, selection.branch, false)
+      let worktree: ThreadLaunchWorktree?
+      var repositoryWorktree: ThreadLaunchWorktree?
+      var route = RepositoryLaunchRoute.oneBranch
+      if draft.branchSelection?.worktreePath == nil {
+        do {
+          route = try await repositoryRoute(for: project)
+          if route == .repositoryWorktree {
+            draft.preparingWorktree = true
+            defer { draft.preparingWorktree = false }
+            repositoryWorktree = try await prepareRepositoryWorktree(project: project)
+          }
+        } catch is CancellationError {
+          return
+        } catch {
+          draft.failureMessage = RepositoriesStrings.message(error)
+          draft.repositories.hasFailed = true
+          return
+        }
+      }
+      if route != .oneBranch {
+        worktree = repositoryWorktree
+      } else if let selection = draft.branchSelection, let path = selection.worktreePath {
+        worktree = .init(path: path, branch: selection.branch, isNew: false)
       } else if draft.worktreeSelection == .branch {
         worktree = nil
       } else {
@@ -149,40 +170,42 @@ extension HomeQuickComposeView {
         )
         draft.preparingWorktree = false
         guard let prepared else { return }
-        worktree = (prepared.path, prepared.branch, true)
+        worktree = .init(path: prepared.path, branch: prepared.branch, isNew: true)
       }
       guard session.currentThreadHostLease == target.lease else { return }
       draft.lifecycle.activate(target)
-      await draft.lifecycle.relaunch(
-        ThreadRelaunchRequest(
-          projectID: project.id,
-          agentKind: launchAgentKind,
-          config: launchConfiguration,
-          prompt: launchPrompt,
-          agentInstanceID: launchAgentInstanceID,
-          focus: launchSeed?.parentThreadID == nil,
-          groupID: launchSeed?.groupID,
-          groupName: launchSeed?.groupName,
-          isNewWorktree: worktree?.isNew == true ? true : nil,
-          parentThreadID: launchSeed?.parentThreadID,
-          presentationMode: presentationMode,
-          segments: launchSegments,
-          title: launchSeed?.title,
-          worktreeBranch: worktree?.branch ?? launchSeed?.worktreeBranch,
-          worktreePath: worktree?.path ?? launchSeed?.worktreePath,
-          automaticPrompt: automaticPrompt
-        ),
-        target: target
+      var request = ThreadRelaunchRequest(
+        projectID: project.id,
+        agentKind: launchAgentKind,
+        config: launchConfiguration,
+        prompt: launchPrompt,
+        agentInstanceID: launchAgentInstanceID,
+        focus: launchSeed?.parentThreadID == nil,
+        groupID: launchSeed?.groupID,
+        groupName: launchSeed?.groupName,
+        parentThreadID: launchSeed?.parentThreadID,
+        presentationMode: presentationMode,
+        segments: launchSegments,
+        title: launchSeed?.title,
+        worktreeBranch: launchSeed?.worktreeBranch,
+        worktreePath: launchSeed?.worktreePath,
+        automaticPrompt: automaticPrompt
       )
-      await finishLaunch(target: target)
+      if let worktree { request.use(worktree) }
+      await draft.lifecycle.relaunch(request, target: target)
+      await finishLaunch(target: target, usedRepositories: repositoryWorktree != nil)
     }
   }
 
-  private func finishLaunch(target: ThreadLifecycleTarget) async {
+  private func finishLaunch(target: ThreadLifecycleTarget, usedRepositories: Bool = false) async {
     switch draft.lifecycle.lastOutcome {
     case .succeeded:
       if session.currentThreadHostLease == target.lease { await session.refreshSnapshot() }
       draft.clearSubmittedContent()
+      if usedRepositories {
+        draft.repositories.reset()
+        draft.worktreeBranchName = ThreadWorktreeBranchName.generate()
+      }
       if session.currentThreadHostLease == target.lease {
         if isCurrentPresentation { collapseComposer(animated: false) }
         onStarted(target.threadID)
@@ -191,6 +214,7 @@ extension HomeQuickComposeView {
       activateMedia()
     case .failed(_, let failure):
       draft.failureMessage = launchSeed?.failureMessage?(failure) ?? ThreadLifecycleStrings.failureMessage(failure)
+      draft.repositories.hasFailed = usedRepositories
     case nil:
       break
     }

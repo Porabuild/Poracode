@@ -4,6 +4,8 @@ struct RichCheckpointChangedFile: Sendable, Equatable {
   let path: String
   let oldPath: String?
   let status: String
+  /// The project repository `path` is relative to. Absent for the one at the project folder.
+  var repositoryID: String?
 }
 
 struct RichCheckpoint: Sendable, Equatable, Identifiable {
@@ -16,6 +18,9 @@ struct RichCheckpoint: Sendable, Equatable, Identifiable {
   let baseCheckpointItemID: String?
   let baseRef: String?
   let changedFiles: [RichCheckpointChangedFile]?
+  /// Repositories saved at this checkpoint, the root as "". A rewind to it leaves
+  /// the others alone. Absent when only the project folder was saved.
+  var repositoryIDs: [String]?
 
   var isTurn: Bool { baseCheckpointItemID != nil }
 }
@@ -42,6 +47,11 @@ enum RichCheckpointDecoder {
       throw RichDomainDecodeError.invalidCheckpoint
     }
     let changedFiles = try files.value?.map(decodeChangedFile)
+    let repositories = RichDecoding.optionalArray(object, "repositoryIds")
+    let repositoryIDs = repositories.value?.compactMap(\.stringValue)
+    guard repositories != .invalid, repositoryIDs?.count == repositories.value?.count else {
+      throw RichDomainDecodeError.invalidCheckpoint
+    }
     return RichCheckpoint(
       threadID: threadID,
       checkpointItemID: itemID,
@@ -50,7 +60,8 @@ enum RichCheckpointDecoder {
       capturedAt: capturedAt,
       baseCheckpointItemID: baseID.value,
       baseRef: baseRef.value,
-      changedFiles: changedFiles
+      changedFiles: changedFiles,
+      repositoryIDs: repositoryIDs
     )
   }
 
@@ -65,7 +76,9 @@ enum RichCheckpointDecoder {
       let status = RichDecoding.requiredString(object, "status", allowEmpty: false)
     else { throw RichDomainDecodeError.invalidCheckpoint }
     let oldPath = RichDecoding.optionalString(object, "oldPath", allowEmpty: false)
-    guard oldPath != .invalid else { throw RichDomainDecodeError.invalidCheckpoint }
-    return RichCheckpointChangedFile(path: path, oldPath: oldPath.value, status: status)
+    let repositoryID = RichDecoding.optionalString(object, "repositoryId", allowEmpty: false)
+    guard oldPath != .invalid, repositoryID != .invalid else { throw RichDomainDecodeError.invalidCheckpoint }
+    return RichCheckpointChangedFile(
+      path: path, oldPath: oldPath.value, status: status, repositoryID: repositoryID.value)
   }
 }

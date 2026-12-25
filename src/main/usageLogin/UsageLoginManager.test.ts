@@ -23,7 +23,11 @@ const TOKEN_URL = "/login/oauth/access_token";
 
 function makePanel() {
   return {
-    createTab: vi.fn<() => Promise<{ tabId: string }>>(async () => ({ tabId: "tab-1" })),
+    openLoginTab: vi.fn<
+      (
+        url: string,
+      ) => Promise<{ ok: true; tabId: string } | { ok: false; cancelled?: boolean; error?: string }>
+    >(async () => ({ ok: true, tabId: "tab-1" })),
     closeTab: vi.fn<(tabId: string) => Promise<void>>(async () => {}),
     showUsageLoginDeviceCode: vi.fn<(deviceCode: unknown) => void>(),
     clearUsageLoginDeviceCode: vi.fn<(providerId: string) => void>(),
@@ -157,10 +161,34 @@ describe("UsageLoginManager GitHub device flow", () => {
     const result = await promise;
 
     expect(result).toEqual({ ok: true });
+    expect(panel.openLoginTab).toHaveBeenCalledWith("https://github.com/login/device");
     expect(hasUsageSecret(cacheDir, "copilot")).toBe(true);
     expect(panel.showUsageLoginDeviceCode).toHaveBeenCalledOnce();
     expect(panel.clearUsageLoginDeviceCode).toHaveBeenCalledWith("copilot");
     expect(panel.closeTab).toHaveBeenCalledWith("tab-1");
+  });
+
+  it("cancels cleanly without polling or copying when cancelled while opening the login tab", async () => {
+    installFetch();
+    const { clipboard } = await import("electron");
+    const openDeferred = Promise.withResolvers<
+      { ok: true; tabId: string } | { ok: false; cancelled?: boolean; error?: string }
+    >();
+    const panel = makePanel();
+    panel.openLoginTab.mockReturnValueOnce(openDeferred.promise);
+    const manager = newManager(panel);
+
+    const promise = manager.startLogin("copilot");
+    await vi.waitFor(() => expect(panel.openLoginTab).toHaveBeenCalledOnce());
+
+    manager.cancelLogin("copilot");
+    openDeferred.resolve({ ok: true, tabId: "tab-1" });
+
+    await expect(promise).resolves.toEqual({ ok: false, cancelled: true });
+    expect(panel.closeTab).toHaveBeenCalledWith("tab-1");
+    expect(clipboard.writeText).not.toHaveBeenCalled();
+    expect(panel.showUsageLoginDeviceCode).not.toHaveBeenCalled();
+    expect(hasUsageSecret(cacheDir, "copilot")).toBe(false);
   });
 
   it("handles slow_down and still completes", async () => {

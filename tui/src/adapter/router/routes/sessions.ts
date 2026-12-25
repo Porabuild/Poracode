@@ -168,7 +168,10 @@ export async function handleSessionRoutes({
     // the host runs prepare-worktree setup via the worktree fields.
     let worktreePath: string | undefined;
     let worktreeBranch: string | undefined;
-    const startPoint = ctx.draftWorktreeStartPoint(current.id);
+    const startPoint =
+      input.launchRepositories?.projectId === current.id
+        ? undefined
+        : ctx.draftWorktreeStartPoint(current.id);
     const atProjectRoot =
       !requestedDirectory || samePath(requestedDirectory, directoryOf(current.location));
     if (startPoint) {

@@ -1,5 +1,5 @@
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index 032655c..635fd62 100644
+index 032655c..e0f2346 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
 @@ -6,6 +6,7 @@ import { Effect, Latch } from "effect"
@@ -28,14 +28,16 @@ index 032655c..635fd62 100644
  import { DialogStatus } from "./component/dialog-status"
  import { DialogConfig } from "./component/dialog-config"
  import { DialogDebug } from "./component/dialog-debug"
-@@ -97,6 +95,7 @@ import { PromptRefProvider, usePromptRef } from "./context/prompt"
+@@ -97,7 +95,8 @@ import { PromptRefProvider, usePromptRef } from "./context/prompt"
  import { Config, ConfigProvider, useConfig } from "./config"
  import { newSessionLocation } from "./config/new-session-location"
  import { UpdateNotificationProvider, useUpdateNotification, type UpdateSource } from "./context/update-notification"
+-import { PluginProvider, usePlugin, type PackageSource } from "./plugin/context"
 +import type { Plugin } from "@opencode/plugin/tui"
- import { PluginProvider, usePlugin, type PackageSource } from "./plugin/context"
++import { PluginProvider, PluginValueProvider, usePlugin, type PackageSource } from "./plugin/context"
  import { localPluginDirectories } from "./plugin/discovery"
  import { PluginRoute, Slot } from "./plugin/render"
+ import { CommandPaletteDialog } from "./component/command-palette"
 @@ -189,11 +188,16 @@ export type TuiInput = {
    server: {
      endpoint: Endpoint
@@ -202,7 +204,17 @@ index 032655c..635fd62 100644
          ? [
              {
                name: "opencode.highlights",
-@@ -1059,11 +1064,11 @@ function App() {
+@@ -1055,15 +1060,20 @@ function App() {
+         title: "View status",
+         slash: { name: "status" },
+         run: () => {
+-          dialog.replace(() => <DialogStatus />)
++          // poracode: the dialog publishes a plugin slot.
++          dialog.replace(() => (
++            <PluginValueProvider value={plugins}>
++              <DialogStatus />
++            </PluginValueProvider>
++          ))
          },
          category: "System",
        },
@@ -216,7 +228,7 @@ index 032655c..635fd62 100644
                slash: { name: "update" },
                run: () => updater.open?.("manual"),
                category: "System",
-@@ -1169,7 +1174,7 @@ function App() {
+@@ -1169,7 +1179,7 @@ function App() {
          name: "docs.open",
          title: "Open docs",
          run: () => {

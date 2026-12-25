@@ -55,6 +55,13 @@ msgstr "{0, plural, one {# automação pertence a um projeto em outro espaço de
 msgid "{0, plural, one {# candidate} other {# candidates}}"
 msgstr "{0, plural, one {# candidato} other {# candidatos}}"
 
+#. placeholder {0}: changedFileCount(entry.status)
+#. placeholder {0}: props.uncommitted
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "{0, plural, one {# changed file} other {# changed files}}"
+msgstr "{0, plural, one {# arquivo alterado} other {# arquivos alterados}}"
+
 #. placeholder {0}: entry.characters
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 msgid "{0, plural, one {# character} other {# characters}}"
@@ -69,6 +76,11 @@ msgstr "{0, plural, one {# verificação} other {# verificações}}"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "{0, plural, one {# comment} other {# comments}}"
 msgstr "{0, plural, one {# comentário} other {# comentários}}"
+
+#. placeholder {0}: props.unpushed
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "{0, plural, one {# commit} other {# commits}}"
+msgstr "{0, plural, one {# commit} other {# commits}}"
 
 #. placeholder {0}: drafts.length
 #: src/renderer/views/PullRequestsOverlay/changes/ReviewDraftSummary.tsx
@@ -88,6 +100,7 @@ msgstr "{0, plural, one {# arquivo listado sem conteúdo} other {# arquivos list
 #. placeholder {0}: changed.length
 #. placeholder {0}: details.changedFiles
 #. placeholder {0}: entry.files
+#: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ChatPullRequestCard.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
@@ -499,6 +512,12 @@ msgstr "{0}, Em execução"
 msgid "{0}: {stateLabel}"
 msgstr "{0}: {stateLabel}"
 
+#. One or more repository names, for example: web-app: couldn't read changes
+#. placeholder {0}: unreadable.map((entry) => entry.repository.name).join(", ")
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "{0}: couldn't read changes"
+msgstr "{0}: não foi possível ler as alterações"
+
 #. placeholder {0}: currentPeriod.activeDays
 #. placeholder {1}: currentPeriod.days
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
@@ -596,6 +615,17 @@ msgstr "{ahead} à frente"
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 msgid "{behind} behind"
 msgstr "{behind} atrás"
+
+#. One or more repository names, for example: web-app needs a branch
+#. One or more repository names, for example: web-app needs a branch
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "{blockedNames} needs a branch"
+msgstr "{blockedNames}: falta a branch"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "{branchName} not found"
+msgstr "{branchName} não encontrada"
 
 #: src/renderer/views/PullRequestsOverlay/summary/RailChanges.tsx
 msgid "{commentCount, plural, one {# comment} other {# comments}}"
@@ -783,6 +813,35 @@ msgstr "{movedCount, plural, one {# projeto movido para {target}.} other {# proj
 msgid "{name}: {0}"
 msgstr "{name}: {0}"
 
+#: src/renderer/actions/repositoryWorktreeActions.ts
+msgid "{name}: {branch} not found"
+msgstr "{name}: {branch} não encontrada"
+
+#: src/renderer/actions/repositoryWorktreeActions.ts
+msgid "{name}: choose a branch"
+msgstr "{name}: escolha uma branch"
+
+#: src/renderer/actions/repositoryWorktreeActions.ts
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
+msgid "{name}: couldn't read the branches"
+msgstr "{name}: não foi possível ler as branches"
+
+#. Repository names and the branch their worktrees start from
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "{names} from {branch}"
+msgstr "{names} de {branch}"
+
+#. Repository names; count is always 2 or more
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "{names} from {count} branches"
+msgstr "{names} de {count} branches"
+
+#. Repository names and the branch the thread works on
+#: src/renderer/components/repositories/WorktreeRepositoryControl.tsx
+msgid "{names} on {branch}"
+msgstr "{names} em {branch}"
+
 #: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 msgid "{openCount, plural, one {# open} other {# open}}"
 msgstr "{openCount, plural, one {# pendente} other {# pendentes}}"
@@ -871,6 +930,15 @@ msgstr "{prs} PRs"
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoList.tsx
 msgid "{remaining, plural, one {# open} other {# open}}"
 msgstr "{remaining, plural, one {# aberto} other {# abertos}}"
+
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "{repositoryCount, plural, one {# repo on {branch}} other {# repos on {branch}}}"
+msgstr "{repositoryCount, plural, one {# repositório em {branch}} other {# repositórios em {branch}}}"
+
+#. Both counts are always 2 or more
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "{repositoryCount} repos on {branchCount} branches"
+msgstr "{repositoryCount} repositórios em {branchCount} branches"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WebSearchItem.tsx
@@ -1519,6 +1587,18 @@ msgstr "Adicionar"
 msgid "Add {0}"
 msgstr "Adicionar {0}"
 
+#: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/AddRepositoryRequest.tsx
+msgid "Add {name}"
+msgstr "Adicionar {name}"
+
+#: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/AddRepositoryRequest.tsx
+msgid "Add {name} to this thread?"
+msgstr "Adicionar {name} a este tópico?"
+
+#: src/renderer/components/repositories/WorktreeRepositoryControl.tsx
+msgid "Add {names}"
+msgstr "Adicionar {names}"
+
 #: src/renderer/commands/registry.ts
 msgid "Add a local project"
 msgstr "Adicione um projeto local"
@@ -1644,6 +1724,7 @@ msgid "Add files, drop here, or paste an image"
 msgstr "Adicione arquivos, solte aqui ou cole uma imagem"
 
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
+#: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Add folder"
 msgstr "Adicionar pasta"
@@ -1712,6 +1793,12 @@ msgstr "Adicionar remoto"
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
 msgid "Add remote connection"
 msgstr "Adicionar conexão remota"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/AddRepositoryRow.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/useAddRepository.tsx
+msgid "Add repository"
+msgstr "Adicionar repositório"
 
 #: src/renderer/components/crew/AddCrewRoleMenu.tsx
 msgid "Add role"
@@ -1795,6 +1882,10 @@ msgstr "Adicionar espaço de trabalho"
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
 msgid "Added"
 msgstr "Adicionado"
+
+#: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
+msgid "Added later and left as they are: {names}"
+msgstr "Adicionados depois e mantidos como estão: {names}"
 
 #. placeholder {0}: prData.number
 #: src/renderer/hooks/usePrWriteActions.ts
@@ -2087,7 +2178,7 @@ msgstr "Todos os dispositivos"
 msgid "All efforts"
 msgstr "Todos os níveis de esforço"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 msgid "All files"
 msgstr "Todos os arquivos"
 
@@ -2118,6 +2209,10 @@ msgstr "Todos os pull requests"
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 msgid "All release notes"
 msgstr "Todas as notas de versão"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryFilter.tsx
+msgid "All repos"
+msgstr "Todos os repositórios"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
@@ -2396,7 +2491,7 @@ msgstr "aprovado"
 msgid "Approved"
 msgstr "Aprovado"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Archive"
@@ -2460,8 +2555,11 @@ msgstr "Tem certeza de que deseja reverter <0>{0}</0>? Isto não pode ser desfei
 msgid "Are you sure you want to revert <0>{path}</0>? This cannot be undone."
 msgstr "Tem certeza de que deseja reverter <0>{path}</0>? Isto não pode ser desfeito."
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/RevertAllBody.tsx
+msgid "Are you sure you want to revert all unstaged changes in <0>{repositoryName}</0>? This cannot be undone."
+msgstr "Tem certeza de que deseja reverter todas as alterações não preparadas em <0>{repositoryName}</0>? Isto não pode ser desfeito."
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/RevertAllBody.tsx
 msgid "Are you sure you want to revert all unstaged changes? This cannot be undone."
 msgstr "Tem certeza de que deseja reverter todas as alterações não preparadas? Isto não pode ser desfeito."
 
@@ -2837,6 +2935,10 @@ msgstr "Revisão pendente"
 msgid "Back"
 msgstr "Voltar"
 
+#: src/renderer/components/repositories/PickerBackButton.tsx
+msgid "Back from {title}"
+msgstr "Voltar de {title}"
+
 #: src/renderer/components/thread/ChatPane/parts/items/WindowedPlainText.tsx
 msgid "Back to latest"
 msgstr "Voltar ao texto mais recente"
@@ -2896,6 +2998,10 @@ msgstr "Backspace"
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 msgid "Base"
 msgstr "Base"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Base branch"
+msgstr "Branch base"
 
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Base branch is ahead — branch must be updated first."
@@ -3055,6 +3161,10 @@ msgstr "Branch de onde novas árvores de trabalho partem. Você também pode mar
 #: src/renderer/views/MainView/parts/Sidebar/parts/ForceDeleteBranchDialog.tsx
 msgid "Branch not fully merged"
 msgstr "Branch não totalmente mesclado"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Branch of {name}: {branch}"
+msgstr "Branch de {name}: {branch}"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 msgid "Branch or tag"
@@ -3347,6 +3457,7 @@ msgstr "Não é possível usar esta seleção de modelo nesta interface"
 #: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
 #: src/renderer/components/skills/SkillViewModal.tsx
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
@@ -3368,7 +3479,7 @@ msgstr "Não é possível usar esta seleção de modelo nesta interface"
 #: src/renderer/views/GitReviewOverlay/parts/DiffAnnotationView.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/MainView/parts/AppOverlays.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
@@ -3554,6 +3665,10 @@ msgstr "Alterar pasta do projeto"
 msgid "Change project icon"
 msgstr "Alterar ícone do projeto"
 
+#: src/renderer/components/repositories/RepositoryLaunchFailure.tsx
+msgid "Change repos"
+msgstr "Mudar repositórios"
+
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 #: src/renderer/components/thread/DraftHookInstallProposal.tsx
 msgid "Change servers in provider settings"
@@ -3595,8 +3710,11 @@ msgstr "Registro de alterações"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/GitReviewSidebarNav.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/usePrDetailTabs.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailChanges.tsx
@@ -3604,13 +3722,17 @@ msgid "Changes"
 msgstr "Mudanças"
 
 #. placeholder {0}: gitStatus.unstaged.length
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 msgid "Changes ({0})"
 msgstr "Mudanças ({0})"
 
 #: src/renderer/components/devices/DeviceTools.tsx
 msgid "Changes affect the selected emulator. App permissions depend on its Android version and the permissions requested by the app."
 msgstr "As alterações afetam o emulador selecionado. As permissões dependem da versão do Android e das permissões solicitadas pelo app."
+
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
+msgid "Changes also remain in the original folder of {names}."
+msgstr "As alterações também permanecem na pasta original de {names}."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Changes apply globally to this environment."
@@ -3846,6 +3968,14 @@ msgstr "Verificações: {0} ignoradas"
 msgid "Checks: none reported"
 msgstr "Verificações: nenhuma informada"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Choose a branch"
+msgstr "Escolha uma branch"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Choose a branch of {name}"
+msgstr "Escolha uma branch de {name}"
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Choose a completed turn to fork from."
 msgstr "Escolha um turno concluído para ramificar."
@@ -3890,6 +4020,14 @@ msgstr "Escolha um projeto para as sessões cuja pasta não existe mais."
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "Choose a project icon image"
 msgstr "Escolha uma imagem de ícone do projeto"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "Choose a repository to commit"
+msgstr "Escolha um repositório para fazer commit"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "Choose a repository to push"
+msgstr "Escolha um repositório para fazer push"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Choose a saved credential to sign out."
@@ -3955,6 +4093,11 @@ msgstr "Escolha ou insira um ID de modelo"
 #: src/renderer/components/mcp/McpProjectSettingsPicker.tsx
 msgid "Choose project"
 msgstr "Escolher projeto"
+
+#: src/renderer/actions/repositoryWorktreeActions.ts
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "Choose repositories"
+msgstr "Escolher repositórios"
 
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Choose shells for the Terminal panel and Poracode's internal commands."
@@ -4723,6 +4866,7 @@ msgstr "Comentários em linhas que não aparecem neste diff"
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 msgid "Commit"
 msgstr "Commit"
 
@@ -5346,6 +5490,7 @@ msgstr "Copiar diagnóstico"
 msgid "Copy failed"
 msgstr "Falha na cópia"
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Copy ignored files"
 msgstr "Copiar arquivos ignorados"
@@ -5583,6 +5728,14 @@ msgstr "Não foi possível escrever o guia. Tente reescrevê-lo."
 msgid "Couldn't access the GitHub account \"{login}\". Run \"gh auth login\" and try again."
 msgstr "Não foi possível acessar a conta do GitHub \"{login}\". Execute \"gh auth login\" e tente novamente."
 
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "Couldn't check {name} for work that has not been pushed."
+msgstr "Não foi possível verificar se há trabalho não enviado em {name}."
+
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "Couldn't check for work that has not been pushed."
+msgstr "Não foi possível verificar se há trabalho não enviado."
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Couldn't clone the repository."
 msgstr "Não foi possível clonar o repositório."
@@ -5659,9 +5812,31 @@ msgstr "Não foi possível carregar as configurações de servidores MCP deste p
 msgid "Couldn't load your profile stats."
 msgstr "Não foi possível carregar as estatísticas do seu perfil."
 
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
+#: src/renderer/actions/repositoryWorktreeActions.ts
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/AddRepositoryRow.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+msgid "Couldn't look for repositories in this folder."
+msgstr "Não foi possível procurar repositórios nesta pasta."
+
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Couldn't manage plugins. Check the package name, OpenCode version, and network connection, then retry."
 msgstr "Não foi possível gerenciar os plugins. Verifique o nome do pacote, a versão do OpenCode e a conexão de rede e tente novamente."
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Couldn't read branches"
+msgstr "Não foi possível ler as branches"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "Couldn't read changes in {name}."
+msgstr "Não foi possível ler as alterações em {name}."
+
+#: src/renderer/components/repositories/RepositoryBranchList.tsx
+msgid "Couldn't read the branches."
+msgstr "Não foi possível ler as branches."
 
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Couldn't save memory."
@@ -5834,6 +6009,7 @@ msgstr "Criar tarefa"
 msgid "Create with Agent"
 msgstr "Criar com agente"
 
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
 #: src/renderer/actions/moveThreadToWorktreeActions.ts
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 msgid "Created a worktree on \"{newBranch}\", but the changes conflicted and remain in a git stash — resolve them in the worktree."
@@ -6323,12 +6499,13 @@ msgstr "Delegue o trabalho a outros agentes de IA."
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/repositories/RemoveThreadsDialog.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 #: src/renderer/views/AutomationsView/AutomationsView.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
@@ -6446,6 +6623,10 @@ msgstr "Excluir conversa lateral"
 msgid "Delete skill"
 msgstr "Excluir skill"
 
+#: src/renderer/components/repositories/RemoveWorktreeDialog.tsx
+msgid "Delete the {branch} worktree?"
+msgstr "Excluir a árvore de trabalho {branch}?"
+
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 msgid "Delete theme"
 msgstr "Excluir tema"
@@ -6471,6 +6652,14 @@ msgstr "Excluir grupo de threads?"
 msgid "Delete thread?"
 msgstr "Excluir tópico?"
 
+#: src/renderer/components/repositories/RemoveThreadsDialog.tsx
+msgid "Delete threads and their worktrees?"
+msgstr "Excluir os tópicos e suas árvores de trabalho?"
+
+#: src/renderer/components/repositories/RemoveThreadsDialog.tsx
+msgid "Delete threads?"
+msgstr "Excluir tópicos?"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 msgid "Delete to-do"
 msgstr "Excluir tarefa"
@@ -6491,6 +6680,10 @@ msgstr "Excluir espaço de trabalho"
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Delete workspace?"
 msgstr "Excluir o espaço de trabalho?"
+
+#: src/renderer/components/repositories/RemoveWorktreeDialog.tsx
+msgid "Delete worktree"
+msgstr "Excluir árvore de trabalho"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Delete Worktree"
@@ -6539,6 +6732,7 @@ msgstr "Descreva o que fazer aqui"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.tsx
 msgid "Description"
 msgstr "Descrição"
@@ -6593,6 +6787,7 @@ msgstr "Desacoplar conversa lateral"
 msgid "Detached commit"
 msgstr "Commit desanexado"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/i18n/sharedMessages.ts
 msgid "detached HEAD"
 msgstr "HEAD desanexado"
@@ -7080,6 +7275,7 @@ msgstr "feito"
 #: src/renderer/components/composer/ImageCanvasAreas.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
+#: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
 #: src/renderer/notifications.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
@@ -8420,6 +8616,10 @@ msgstr "Arquivos para {0}"
 msgid "Files for {projectName}"
 msgstr "Arquivos para {projectName}"
 
+#: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
+msgid "Files go back in these repositories. Commits stay."
+msgstr "Os arquivos são restaurados nestes repositórios. Os commits permanecem."
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Files matching these globs are hidden from the @file mention search."
@@ -8702,10 +8902,19 @@ msgstr "Nome da pasta"
 msgid "Folder no longer exists — imports into the project chosen above."
 msgstr "A pasta não existe mais — importa no projeto escolhido acima."
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Folder not found"
+msgstr "Pasta não encontrada"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteProjectsSection.tsx
 msgid "Folder path on the server"
 msgstr "Caminho da pasta no servidor"
+
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "Folder stays"
+msgstr "A pasta permanece"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
@@ -8715,6 +8924,10 @@ msgstr "Pasta que contém todas as árvores de trabalho. Dica: um Dev Drive aqui
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeLocation.tsx
 msgid "Folder that holds this project's worktrees. Reset to use the global setting."
 msgstr "Pasta que contém as árvores de trabalho deste projeto. Redefina para usar a configuração global."
+
+#: src/renderer/views/MainView/parts/CreateProject/ProjectFolderList.tsx
+msgid "Folders"
+msgstr "Pastas"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Folding is unavailable on this host."
@@ -9028,7 +9241,7 @@ msgid "Git {command} failed: {detail}"
 msgstr "Git {command} falhou: {detail}"
 
 #: src/renderer/views/GitReviewOverlay/CompactGitReviewOverlay.tsx
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 msgid "Git Review"
 msgstr "Revisão do Git"
 
@@ -9439,13 +9652,18 @@ msgstr "O tempo limite do Hex foi excedido. Tente novamente."
 msgid "Hex voice model"
 msgstr "Modelo de voz do Hex"
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Hidden"
+msgstr "Oculto"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Hidden resumable threads are swept every 5 minutes and unloaded after this idle age."
 msgstr "Tópicos recuperáveis ocultos são varridos a cada 5 minutos e descarregados após esse período ocioso."
 
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/WhatsNewButton.tsx
 msgid "Hide"
 msgstr "Esconder"
@@ -9453,6 +9671,10 @@ msgstr "Esconder"
 #: src/renderer/components/thread/ThreadDockUI.tsx
 msgid "Hide {label}"
 msgstr "Ocultar {label}"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Hide {name}"
+msgstr "Ocultar {name}"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
@@ -9477,6 +9699,10 @@ msgstr "Ocultar rascunhos"
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 msgid "Hide file tree"
 msgstr "Ocultar árvore de arquivos"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Hide from Git"
+msgstr "Ocultar no Git"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.tsx
 msgid "Hide keyboard"
@@ -9512,7 +9738,7 @@ msgstr "Ocultar conversa lateral"
 
 #: src/renderer/views/AutomationsView/AutomationsSidebar.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/GitReviewSidebarNav.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
@@ -9925,6 +10151,10 @@ msgstr "Melhorado"
 msgid "Improved in {version}"
 msgstr "Melhorado na {version}"
 
+#: src/renderer/components/repositories/SharedBranchList.tsx
+msgid "in {count} of {total, plural, one {# repo} other {# repos}}"
+msgstr "em {count} de {total, plural, one {# repositório} other {# repositórios}}"
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "In progress"
 msgstr "Em andamento"
@@ -9933,6 +10163,10 @@ msgstr "Em andamento"
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 msgid "In Safari, tap Share, then Add to Home Screen."
 msgstr "No Safari, toque em Compartilhar e depois em Adicionar à tela inicial."
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "In use"
+msgstr "Em uso"
 
 #: src/renderer/components/common/QrScanner.tsx
 msgid "In-app camera scanning only works over HTTPS or on localhost. Scan the desktop code with your phone's camera app instead, or paste the pairing link."
@@ -11098,11 +11332,14 @@ msgstr "Carregando:"
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
+#: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/useHistoryItemDetails.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrReadOnlyNotice.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
@@ -12164,8 +12401,8 @@ msgstr "Mais ações para o candidato {0} ({label})"
 msgid "More approval options"
 msgstr "Mais opções de aprovação"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "More branch options"
 msgstr "Mais opções de branch"
 
@@ -12176,6 +12413,10 @@ msgstr "Mais opções de commit"
 #: src/renderer/views/AutomationsView/list/CreateMenu.tsx
 msgid "More creation options"
 msgstr "Mais opções de criação"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+msgid "More options"
+msgstr "Mais opções"
 
 #: src/renderer/views/PullRequestsOverlay/summary/ReviewerPicker.tsx
 msgid "More people match. Refine your search."
@@ -12304,10 +12545,18 @@ msgstr "Mover painel"
 msgid "Move panel"
 msgstr "Mover painel"
 
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "Move thread"
+msgstr "Mover tópico"
+
 #. placeholder {0}: props.thread.title
 #: src/renderer/commands/EverythingSearchResultRow.tsx
 msgid "Move thread {0}"
 msgstr "Mover a conversa {0}"
+
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "Move to a worktree?"
+msgstr "Mover para uma árvore de trabalho?"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/MoveThreadDialog.tsx
@@ -12355,6 +12604,7 @@ msgstr "O tópico e suas alterações foram movidos para uma nova árvore de tra
 msgid "Moved the thread and your changes to a new worktree on \"{newBranch}\". \"{currentBranch}\" is now clean."
 msgstr "O tópico e suas alterações foram movidos para uma nova árvore de trabalho em \"{newBranch}\". \"{currentBranch}\" agora está limpo."
 
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
 #: src/renderer/actions/moveThreadToWorktreeActions.ts
 msgid "Moved the thread to a new worktree on \"{branch}\"."
 msgstr "O tópico foi movido para uma nova árvore de trabalho em \"{branch}\"."
@@ -12835,6 +13085,7 @@ msgid "No bookmarks yet — add the current page with the star."
 msgstr "Ainda não há favoritos — adicione a página atual com a estrela."
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
 msgid "No branches found"
 msgstr "Nenhuma branch encontrada"
 
@@ -12850,6 +13101,10 @@ msgstr "Nenhuma câmera encontrada"
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesTab.tsx
 msgid "No changes"
 msgstr "Sem alterações"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "No changes in any repository"
+msgstr "Nenhuma alteração nos repositórios"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitDiffContent/GitDiffContent.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitDiffContent/parts/SingleFileDiff.tsx
@@ -13243,9 +13498,19 @@ msgstr "Ainda não há ambientes remotos conectados."
 msgid "No repositories"
 msgstr "Sem repositórios"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+msgid "No repositories found"
+msgstr "Nenhum repositório encontrado"
+
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "No repositories found."
 msgstr "Nenhum repositório encontrado."
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "No repositories to show"
+msgstr "Nenhum repositório para mostrar"
 
 #: src/renderer/commands/EverythingSearchResults.tsx
 #: src/renderer/components/find/FindBar.tsx
@@ -13381,7 +13646,8 @@ msgid "No workflow runs found."
 msgstr "Nenhuma execução de fluxo de trabalho encontrada."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "No wrap"
 msgstr "Sem quebra de linha"
 
@@ -13417,6 +13683,14 @@ msgstr "Não é um repositório Git"
 msgid "Not detected on this machine yet."
 msgstr "Ainda não detectado nesta máquina."
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Not downloaded"
+msgstr "Não baixado"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Not downloaded. Run git submodule update in the project folder."
+msgstr "Não baixado. Execute git submodule update na pasta do projeto."
+
 #: src/renderer/views/SettingsOverlay/parts/nativeAgentRuntimes.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentSection.tsx
 msgid "not installed"
@@ -13437,6 +13711,10 @@ msgstr "Não instalado"
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 msgid "Not loaded"
 msgstr "Não carregado"
+
+#: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/AddRepositoryRequest.tsx
+msgid "Not now"
+msgstr "Agora não"
 
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Not reported by service"
@@ -13668,6 +13946,14 @@ msgstr "Em"
 msgid "On {0}"
 msgstr "Em {0}"
 
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
+msgid "On {currentBranch} instead of {branch}."
+msgstr "Em {currentBranch} em vez de {branch}."
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
+msgid "On a detached HEAD instead of {branch}."
+msgstr "Em um HEAD desanexado em vez de {branch}."
+
 #: src/renderer/views/AutomationsView/editor/AutomationEditor.tsx
 msgid "On the hour"
 msgstr "Na hora exata"
@@ -13813,7 +14099,8 @@ msgstr "Abrir tudo no grupo"
 msgid "Open app"
 msgstr "Abrir aplicativo"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "Open as page"
 msgstr "Abrir como página"
 
@@ -15751,6 +16038,7 @@ msgstr "Fazendo pull…"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push"
 msgstr "Push"
@@ -16152,13 +16440,15 @@ msgstr "Referência"
 #: src/renderer/components/providers/settings/UsageProviderRow.tsx
 #: src/renderer/components/providers/UsageProviderCardView.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/parts/PortsPanelHeaderActions.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/parts/UsagePanelHeaderActions.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListHeaderControls.tsx
@@ -16348,12 +16638,12 @@ msgstr "Sessão remota revogada."
 msgid "Remote URL"
 msgstr "URL remota"
 
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/composer/mentionInputHelpers.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
+#: src/renderer/components/repositories/RemoveWorktreeDialog.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -16379,6 +16669,14 @@ msgstr "Remover {0}"
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove {label} from panel"
 msgstr "Remover {label} do painel"
+
+#: src/renderer/views/MainView/parts/CreateProject/ProjectFolderList.tsx
+msgid "Remove {name}"
+msgstr "Remover {name}"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Remove {name}?"
+msgstr "Remover {name}?"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
@@ -16467,6 +16765,10 @@ msgstr "Remover da fila de merge"
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "Remover do painel"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Remove from project"
+msgstr "Remover do projeto"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
@@ -16566,8 +16868,7 @@ msgstr "Remover esta rota de modelos? As credenciais salvas serão mantidas. As 
 msgid "Remove this plugin and its service accounts from Poracode?"
 msgstr "Remover este plugin e suas contas de serviço do Poracode?"
 
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
+#: src/renderer/components/repositories/RemoveWorktreeDialog.tsx
 msgid "Remove worktree?"
 msgstr "Remover árvore de trabalho?"
 
@@ -16757,6 +17058,19 @@ msgstr "Relate um bug ou sugira uma ideia."
 msgid "Report an Issue"
 msgstr "Informar um problema"
 
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+#: src/renderer/components/repositories/WorktreeRepositoryControl.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/AddRepositoryRow.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/MobileProjectSettingsIndex.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
+#: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+msgid "Repositories"
+msgstr "Repositórios"
+
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Repositories (optional)"
 msgstr "Repositórios (opcional)"
@@ -16767,12 +17081,14 @@ msgstr "repositório"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryFilter.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Repository"
 msgstr "Repositório"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeBaseBranch.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 msgid "Repository default branch"
 msgstr "Branch padrão do repositório"
 
@@ -17020,6 +17336,10 @@ msgstr "Restaurar"
 msgid "Restore a copy"
 msgstr "Restaurar uma cópia"
 
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
+msgid "Restore branch"
+msgstr "Restaurar branch"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 msgid "Restore browser"
 msgstr "Restaurar navegador"
@@ -17097,6 +17417,7 @@ msgstr "Somente o uso retido neste host."
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
+#: src/renderer/components/repositories/RepositoryBranchList.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
@@ -17112,10 +17433,13 @@ msgstr "Somente o uso retido neste host."
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useSourceBranchData.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
 #: src/renderer/views/MainView/parts/MobileUtilityPage.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/RemoteBrowserMirror.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/AddRepositoryRow.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
 #: src/renderer/views/PullRequestsOverlay/chat/PrAskChatPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/guide/PrReviewGuideTab.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrLoadError.tsx
@@ -17196,7 +17520,7 @@ msgstr "Tentar novamente como administrador"
 #: src/renderer/views/FileEditorOverlay/FileEditorOverlay.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/GitReviewSidebarNav.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
@@ -17234,12 +17558,12 @@ msgstr "Revelar senha"
 msgid "Revert"
 msgstr "Reverter"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
 msgid "Revert all"
 msgstr "Reverter tudo"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
 msgid "Revert all changes"
 msgstr "Reverter todas as alterações"
@@ -18004,6 +18328,10 @@ msgstr "SDK não instalado"
 msgid "Search"
 msgstr "Pesquisar"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Search {count} repos"
+msgstr "Buscar em {count} repositórios"
+
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Search agents"
 msgstr "Pesquisar agentes"
@@ -18015,6 +18343,11 @@ msgstr "Procurar agentes..."
 #: src/renderer/views/AutomationsView/AutomationsView.tsx
 msgid "Search automations"
 msgstr "Pesquisar automações"
+
+#: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
+msgid "Search branches"
+msgstr "Buscar branches"
 
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 msgid "Search branches..."
@@ -18123,6 +18456,10 @@ msgstr "Buscar pull requests"
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Search recent chats"
 msgstr "Pesquisar conversas recentes"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Search repos"
+msgstr "Buscar repositórios"
 
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Search repositories"
@@ -18605,6 +18942,7 @@ msgstr "configuração"
 msgid "Setup required"
 msgstr "Configuração necessária"
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Setup script"
 msgstr "Script de configuração"
@@ -18887,7 +19225,7 @@ msgstr "Mostrar painel de depuração em tempo de execução"
 
 #: src/renderer/views/AutomationsView/AutomationsSidebar.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/GitReviewSidebarNav.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
@@ -19437,7 +19775,7 @@ msgstr "Gasto"
 msgid "Split Terminal"
 msgstr "Terminal dividido"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Split view"
@@ -19532,7 +19870,7 @@ msgstr "Pull requests empilhados"
 msgid "Stage"
 msgstr "Adicionar ao stage"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
 msgid "Stage all"
 msgstr "Adicionar tudo ao stage"
@@ -19541,13 +19879,15 @@ msgstr "Adicionar tudo ao stage"
 msgid "staged"
 msgstr "em stage"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
 msgid "Staged"
 msgstr "Em stage"
 
 #. placeholder {0}: gitStatus.staged.length
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 msgid "Staged ({0})"
 msgstr "Em stage ({0})"
 
@@ -20044,8 +20384,8 @@ msgstr "Alternar agente"
 msgid "Switch agent…"
 msgstr "Alternar agente…"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "Switch branch"
 msgstr "Mudar de branch"
 
@@ -20132,6 +20472,7 @@ msgstr "Alternar inicia um novo tópico com o mesmo título, porque o chat só p
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
@@ -20720,6 +21061,14 @@ msgstr "O estado do experimento é grande demais para ser carregado ou alterado 
 msgid "The file path is outside the project."
 msgstr "O caminho do arquivo está fora do projeto."
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "The folder stays on disk."
+msgstr "A pasta permanece no disco."
+
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
+msgid "The folders and branches stay."
+msgstr "As pastas e os branches permanecem."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The fork's saved conversation is unavailable."
 msgstr "A conversa salva da ramificação não está disponível."
@@ -21262,6 +21611,10 @@ msgstr "Tema e tamanho da fonte do chat"
 msgid "Theme name"
 msgstr "Nome do tema"
 
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "These changes move with the thread."
+msgstr "Estas alterações são movidas com o tópico."
+
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "These choices apply to Chat. In CLI mode, configure the workspace from the terminal."
 msgstr "Essas escolhas se aplicam ao chat. No modo CLI, configure o espaço de trabalho pelo terminal."
@@ -21329,6 +21682,11 @@ msgstr "A resposta deste candidato é grande demais para comparar. Divida o expe
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "This cannot be undone."
 msgstr "Esta ação não pode ser desfeita."
+
+#. placeholder {0}: props.threadCount
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
+msgid "This closes {0, plural, one {# linked thread} other {# linked threads}}. The folders and branches stay."
+msgstr "Isso fecha {0, plural, one {# tópico vinculado} other {# tópicos vinculados}}. As pastas e os branches permanecem."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This code expires in {countdown}"
@@ -21422,6 +21780,10 @@ msgstr "Esta pasta já está registrada como um projeto."
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 msgid "This folder is empty."
 msgstr "Esta pasta está vazia."
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+msgid "This folder is too large to search completely. Add missing repositories yourself."
+msgstr "Esta pasta é grande demais para uma busca completa. Adicione você mesmo os repositórios que faltam."
 
 #: src/renderer/views/PullRequestsOverlay/guide/PrReviewGuideTab.tsx
 msgid "This guide is out of date. Rewrite it to see excerpts for the current change."
@@ -21798,6 +22160,10 @@ msgstr "Isso excluirá permanentemente a thread e removerá a worktree <0>{0}</0
 msgid "This will permanently delete the thread."
 msgstr "Isso excluirá permanentemente a thread."
 
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "This work has not been pushed."
+msgstr "Este trabalho não foi enviado."
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "This workflow cannot be started manually."
@@ -21904,6 +22270,10 @@ msgstr "Doca de tarefas do tópico"
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Threads"
 msgstr "Tópicos"
+
+#: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
+msgid "Threads can work in every folder you add."
+msgstr "Os tópicos podem trabalhar em todas as pastas que você adicionar."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/i18n/sharedMessages.ts
@@ -22205,6 +22575,10 @@ msgstr "Confiança total"
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Try a crew"
 msgstr "Experimentar uma equipe"
+
+#: src/renderer/components/repositories/RepositoryLaunchFailure.tsx
+msgid "Try again"
+msgstr "Tentar de novo"
 
 #: src/renderer/commands/EverythingSearchResults.tsx
 msgid "Try different keywords or choose a category."
@@ -22732,7 +23106,7 @@ msgstr "Desagrupar"
 msgid "Ungroup All"
 msgstr "Desagrupar tudo"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Unified view"
@@ -22856,7 +23230,7 @@ msgstr "Alterações não salvas"
 msgid "Unstage"
 msgstr "Remover do stage"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
 msgid "Unstage all"
 msgstr "Remover tudo do stage"
@@ -23354,6 +23728,11 @@ msgstr "Usar memória"
 msgid "Use model"
 msgstr "Usar modelo"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
+msgid "Use one branch"
+msgstr "Usar uma única branch"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
 msgid "Use one global folder, or nest worktrees inside each project at .poracode/worktrees."
@@ -23672,6 +24051,7 @@ msgstr "Aguarde o agente terminar antes de mover este tópico."
 msgid "Wait for the source conversation to finish before forking."
 msgstr "Aguarde o término da conversa de origem antes de ramificar."
 
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
 #: src/renderer/actions/moveThreadToWorktreeActions.ts
 msgid "Wait for the thread to finish starting before moving it to a worktree."
 msgstr "Aguarde o tópico terminar de iniciar antes de movê-lo para uma árvore de trabalho."
@@ -24103,6 +24483,7 @@ msgstr "Visualização do espaço de trabalho"
 msgid "Workspaces"
 msgstr "Espaços de trabalho"
 
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
 #: src/renderer/components/thread/WorktreeModeSelect.tsx
@@ -24177,7 +24558,8 @@ msgid "Worktrees"
 msgstr "Árvores de trabalho"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Wrap lines"

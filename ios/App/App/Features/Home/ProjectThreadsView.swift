@@ -169,7 +169,8 @@ struct ProjectThreadsView: View {
             hasDraft: hasDraft(thread),
             showsRelativeTime: true,
             showsGitBranch: thread.worktreePath?.isEmpty == false,
-            hasBackgroundActivity: session.workflowActivity.isLive(connectionID: session.selectedConnectionId, threadID: thread.id)
+            hasBackgroundActivity: session.workflowActivity.isLive(connectionID: session.selectedConnectionId, threadID: thread.id),
+            connectionID: connectionID
           )
         }
         .accessibilityLabel(threadAccessibilityLabel(thread))
@@ -343,11 +344,18 @@ struct ProjectThreadsView: View {
       caseInsensitive: isWindows,
       seedIDs: threads.map(\.id)
     )
-    lifecycle.deleteWorktreeGroup(
-      projectID: project.id,
-      worktreePath: group.worktreePath,
-      threadIDs: linkedIDs
-    )
+    let target = lifecycle.target
+    Task {
+      // A worktree of several repositories may hold work that exists nowhere else.
+      let findings = await session.repositories.removalRisk(project.id, path: group.worktreePath)
+      guard lifecycle.target == target else { return }
+      lifecycle.deleteWorktreeGroup(
+        projectID: project.id,
+        worktreePath: group.worktreePath,
+        threadIDs: linkedIDs,
+        findings: findings
+      )
+    }
   }
 
   static func normalizeWorktreePathForComparison(_ path: String, caseInsensitive: Bool) -> String {

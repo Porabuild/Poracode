@@ -65,6 +65,7 @@ internal fun Throwable.asRichChatFailure(
                 code = gateway?.code ?: "remote_error",
                 requestMayHaveCommitted = gateway?.requestMayHaveCommitted
                     ?: defaultMayHaveCommitted,
+                hostMessage = gateway?.hostMessage,
             )
         }
     }

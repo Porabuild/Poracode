@@ -5,6 +5,7 @@ import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { isRemoteSession } from "@/renderer/bridge";
 import { Button, Select, type SelectOption } from "@/renderer/components/common";
 import { Modal } from "@/renderer/components/common/Modal";
+import { iconButtonClass } from "@/renderer/components/common/IconButton";
 import { BottomSheet } from "@/renderer/components/common/BottomSheet";
 import { Input } from "@/renderer/components/common/Input";
 import { MobileMachineToolbar } from "@/renderer/components/common/MobileMachineToolbar";
@@ -401,7 +402,7 @@ export function MemoryCatalogDialog(props: {
             setQuery("");
             searchInputRef.current?.focus();
           }}
-          className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted transition-colors hover:text-foreground"
+          className={`absolute right-1.5 top-1/2 -translate-y-1/2 ${iconButtonClass({ iconSize: "xs" })}`}
         >
           <X className="size-3.5" aria-hidden="true" />
         </button>
@@ -583,7 +584,7 @@ export function MemoryCatalogDialog(props: {
                     type="button"
                     aria-label={t`Clear search`}
                     onClick={() => setQuery("")}
-                    className="flex size-5 shrink-0 items-center justify-center rounded text-muted hover:text-foreground"
+                    className={iconButtonClass({ iconSize: "xs" })}
                   >
                     <X className="size-3.5" aria-hidden="true" />
                   </button>

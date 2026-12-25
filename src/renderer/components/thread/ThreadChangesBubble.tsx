@@ -21,6 +21,7 @@ import { useGitStore } from "@/renderer/state/gitStore";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useThread } from "@/renderer/state/useThread";
+import { useThreadChanges } from "./useThreadChanges";
 import {
   aggregatePrChecksStatus,
   combineChecksStatus,
@@ -47,9 +48,8 @@ export function ThreadChangesBubble(props: {
   const { t } = useLingui();
   const compactLayout = useCompactLayout();
   const linkedPrs = useThread(props.threadId)?.pullRequests;
+  const { insertions, deletions } = useThreadChanges(props.projectId, props.worktreePath);
   const {
-    insertions,
-    deletions,
     prNumber,
     prState,
     prIsDraft,
@@ -67,8 +67,6 @@ export function ThreadChangesBubble(props: {
       const pr = s.prData[resolvePrKey(props.projectId, props.worktreePath)];
       const details = pr?.number ? s.prDetails[`${props.projectId}#${pr.number}`] : undefined;
       return {
-        insertions: status?.totalInsertions ?? 0,
-        deletions: status?.totalDeletions ?? 0,
         prNumber: pr?.number,
         prState: pr?.state,
         prIsDraft: pr?.isDraft ?? false,

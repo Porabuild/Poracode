@@ -64,6 +64,7 @@ mod delegated;
 mod failed_start;
 mod follow_ups;
 mod hook_launch;
+pub(super) mod host_requests;
 mod inherited_history;
 mod input;
 mod instance_launch;
@@ -76,6 +77,7 @@ pub(crate) use launch_profile::managed_profile_home;
 mod profile_resolve;
 mod provider_sink;
 mod recover;
+mod repositories;
 mod retire;
 mod skill_prompts;
 mod state_order;
@@ -307,6 +309,8 @@ struct LiveThreadSession {
     thread_mention_tools_available: bool,
     /// Told to the agent with the next prompt, never shown in the transcript.
     handoff_note: Option<String>,
+    /// The same, for repositories the user added to the thread meanwhile.
+    repository_note: Option<String>,
     mcp_title: Option<String>,
     launch_instructions: Option<launch_instructions::LaunchInstructions>,
     /// The latest turn that carried `launch_instructions`.
@@ -665,6 +669,9 @@ struct ThreadSessionInner {
     backend: Arc<dyn ProviderBackend>,
     mcp: Mutex<Option<Arc<super::mcp::McpService>>>,
     plugins: OnceLock<Arc<super::skills_plugins::SkillsPluginsService>>,
+    repositories: OnceLock<Arc<crate::repositories::worktree_set::WorktreeSet>>,
+    /// Questions of Poracode itself that wait for the user.
+    host_requests: host_requests::WaitingRequests,
     app_controls: Mutex<Option<Arc<AppControlsMcpServer>>>,
     /// Where the packaged helpers, including the hook forwarder, are installed.
     helpers_dir: Mutex<Option<PathBuf>>,
@@ -827,6 +834,8 @@ impl ThreadSessionService {
             backend,
             mcp: Mutex::new(None),
             plugins: OnceLock::new(),
+            repositories: OnceLock::new(),
+            host_requests: Mutex::default(),
             app_controls: Mutex::new(None),
             helpers_dir: Mutex::new(super::hook_plugins::installed_helpers_dir()),
             #[cfg(test)]

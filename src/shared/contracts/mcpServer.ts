@@ -261,6 +261,8 @@ export const BUILT_IN_MCP_SERVER_TOOL_NAMES = {
     "manage_provider_profiles",
     "git_log",
     "git_range_diff",
+    "list_repositories",
+    "add_repository",
     "git_status",
     "git_diff",
     "git_stage",

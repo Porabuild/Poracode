@@ -420,6 +420,7 @@ export function createLocalIpcHandlers(
         ...(payload.url !== undefined ? { url: payload.url } : {}),
         ...(payload.activate !== undefined ? { activate: payload.activate } : {}),
         ...(payload.reveal !== undefined ? { reveal: payload.reveal } : {}),
+        ...(payload.ifEmpty !== undefined ? { ifEmpty: payload.ifEmpty } : {}),
       }),
     browserPreviewClientPdf: ({ data }) =>
       requireBrowserPanel(options.getBrowserPanelManager).previewClientPdf(data),

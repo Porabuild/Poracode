@@ -7,10 +7,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -28,7 +25,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
 import com.poracode.app.model.AgentStatusEntry
@@ -53,7 +49,6 @@ import com.poracode.app.ui.richchat.LocalChatLinkOpener
 import com.poracode.app.ui.richchat.RichChatComposerDraftStore
 import com.poracode.app.ui.settings.SettingsUiComposition
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -91,6 +86,7 @@ internal fun HomeScreen(
     onOpenPinnedSettings: (PinnedSettingsShortcut) -> Unit,
     onOpenAgentSettings: () -> Unit,
     onOpenProjectUtility: (ClientConnectionId, String, HomeProjectUtility) -> Unit,
+    onOpenThreadWorkspace: (ClientConnectionId, String, worktreePath: String?) -> Unit,
     onOpenPullRequestReview: (ClientConnectionId, String, Long) -> Unit,
     onManageWorkspaces: () -> Unit,
     excludedProjectIds: Map<String, Set<String>>,
@@ -174,24 +170,14 @@ internal fun HomeScreen(
     val rootFocusRequester = remember { FocusRequester() }
 
     val homeScope = rememberCoroutineScope()
-    var moveInFlight by remember { mutableStateOf(false) }
-    var moveFailed by remember { mutableStateOf(false) }
+    val mover = rememberHomeThreadMover(
+        richChat, threadRuntime, projectRuntime,
+        openThreadId = state.openThreadId, onOpenThread = onOpenThread, onRefresh = onRefresh,
+    )
     val moveOpenThreadToWorktree: (Boolean) -> Unit = { bringChanges ->
         val item = findOpenHomeThread(state, threads, selectedPresentedThreadId)
         val target = openProjectTarget(state)
-        if (item != null && target != null && !moveInFlight) {
-            moveInFlight = true
-            homeScope.launch {
-                val moved = moveHomeThreadToWorktree(
-                    thread = item.thread, project = item.project, target = target,
-                    bringChanges = bringChanges, richChat = richChat,
-                    threadRuntime = threadRuntime, projectRuntime = projectRuntime,
-                    onOpenThread = onOpenThread,
-                )
-                moveInFlight = false
-                if (!moved) moveFailed = true
-            }
-        }
+        if (item != null && target != null) mover.start(item, target, bringChanges)
     }
     val handoffAgents = openProjectLocation(state)?.let { location ->
         val mode = if (openThread(state)?.presentationMode == "terminal") {
@@ -207,19 +193,6 @@ internal fun HomeScreen(
         delay(6_000)
         onDismissNotification(id)
     }
-    if (moveFailed) {
-        AlertDialog(
-            onDismissRequest = { moveFailed = false },
-            title = { Text(stringResource(R.string.thread_lifecycle_failed)) },
-            text = { Text(stringResource(R.string.thread_lifecycle_failure_generic)) },
-            confirmButton = {
-                TextButton(onClick = { moveFailed = false }) {
-                    Text(stringResource(R.string.thread_lifecycle_close))
-                }
-            },
-        )
-    }
-
     val threadActionCallbacks = remember(
         state,
         workspaceState,
@@ -232,9 +205,6 @@ internal fun HomeScreen(
             workspaces = workspaces,
             excludedProjectIds = excludedProjectIds,
             scope = homeScope,
-            richChat = richChat,
-            threadRuntime = threadRuntime,
-            projectRuntime = projectRuntime,
             settingsComposition = settingsComposition,
             onSelectHost = onSelectHost,
             onRefresh = onRefresh,
@@ -244,7 +214,8 @@ internal fun HomeScreen(
             onNewThreadInWorktree = { projId, wtPath ->
                 uiState.openQuickCompose(projectId = projId, worktreePath = wtPath)
             },
-            onMoveFailed = { moveFailed = true },
+            onMoveFailed = mover::reportFailure,
+            onMoveThread = mover::start,
         )
     }
     val inlineSearchApiProvider: suspend () -> com.poracode.app.transport.RemoteApiClient? =
@@ -339,7 +310,14 @@ internal fun HomeScreen(
                         onOpenThread = onOpenThread, onCloseThread = onCloseThread,
                         onMoveToWorktree = moveOpenThreadToWorktree, onOpenAgentSettings = onOpenAgentSettings,
                         onOpenBrowserMirror = onOpenBrowserMirror, onManagePorts = onManagePorts,
-                        onOpenProjectUtility = onOpenProjectUtility, terminalTextSizeSp = terminalTextSizeSp,
+                        onOpenProjectUtility = { connectionId, projectId, utility ->
+                            if (utility == HomeProjectUtility.Workspace) {
+                                onOpenThreadWorkspace(connectionId, projectId, openThread(state)?.worktreePath)
+                            } else {
+                                onOpenProjectUtility(connectionId, projectId, utility)
+                            }
+                        },
+                        terminalTextSizeSp = terminalTextSizeSp,
                         layout = layout, findToggleSeq = findToggleSeq,
                         inspectorOpen = isInspectorOpen, onToggleInspector = { isInspectorOpen = !isInspectorOpen },
                         onCloseInspector = { isInspectorOpen = false },

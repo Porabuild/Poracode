@@ -5,8 +5,7 @@ import { joinRuntimeShutdown } from "@/shared/joinRuntimeShutdown";
 import { connectHostAdministration } from "./cliAdmin";
 import { parseRunCli, runRunCli } from "./cliRun";
 import { installShutdown } from "./cliRuntime";
-import { terminalText } from "./cliPrompts";
-import { redactDiagnosticLine } from "./serverDoctorIo";
+import { terminalErrorText } from "./cliPrompts";
 import {
   createHeadlessRemoteHost,
   HeadlessCompositionShutdownError,
@@ -153,10 +152,7 @@ export async function runStandaloneCli(
   } catch (error) {
     exitCode = 1;
     try {
-      writeSync(
-        2,
-        `[poracode] ${terminalText(redactDiagnosticLine(error instanceof Error ? error.message : "Standalone run failed."))}\n`,
-      );
+      writeSync(2, `[poracode] ${terminalErrorText(error, "Standalone run failed.")}\n`);
     } catch {
       // The diagnostics pipe can be the failure being retired.
     }

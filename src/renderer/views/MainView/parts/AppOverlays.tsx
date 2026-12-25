@@ -34,7 +34,8 @@ import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { selectPullRequestsOverlayVisible, usePanelStore } from "@/renderer/state/panelStore";
 
 import { resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
-import { deleteWorktreeGroup, linkedWorktreeThreadIds } from "@/renderer/actions/worktreeActions";
+import { linkedWorktreeThreadIds } from "@/renderer/actions/worktreeActions";
+import { requestWorktreeGroupRemoval } from "@/renderer/actions/worktreeRemovalActions";
 
 import { readBridge } from "@/renderer/bridge";
 import { useBrowserPanelStore } from "@/renderer/state/browserPanelStore";
@@ -216,7 +217,11 @@ export function AppOverlays() {
                                 [],
                                 gitReviewProject.location.kind === "windows",
                               );
-                              deleteWorktreeGroup(gitReviewProject.id, wtPath, siblingIds);
+                              void requestWorktreeGroupRemoval(
+                                gitReviewProject.id,
+                                wtPath,
+                                siblingIds,
+                              );
                             }
                           },
                         }),

@@ -30,13 +30,20 @@ pub(super) fn read(path: &Path) -> Option<(String, Value)> {
 }
 
 /// Keep the file private to its owner. A failed write is not fatal: the token
-/// in hand still works for this read.
-pub(super) fn write(path: &Path, content: &str) {
-    if let Err(error) = crate::private_file::replace(path, content) {
-        eprintln!("Could not store a renewed usage token: {error}");
+/// in hand still works for this read. Returns `true` when the file was replaced.
+pub(super) fn write(path: &Path, content: &str) -> bool {
+    match crate::private_file::replace(path, content) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("Could not store a renewed usage token: {error}");
+            false
+        }
     }
 }
 
 pub(super) fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value[key].as_str().filter(|text| !text.trim().is_empty())
+    value[key]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
 }

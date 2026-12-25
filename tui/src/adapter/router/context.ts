@@ -26,6 +26,7 @@ import type { z } from "zod";
 import type { CrewMemberSelection, SavedCrew, ThreadCrewBinding } from "@/shared/crew";
 import type { CrewResult, CrewSaveResult, CrewState } from "./crewFacade";
 import type { CrewModelChoice, CrewPick } from "./crews";
+import type { LaunchRepositoryChoice, RepositoryStatus } from "./repositories";
 
 export interface RouterInput {
   bootstrap: TuiBootstrap;
@@ -44,6 +45,8 @@ export interface RouterInput {
   resetThread: (threadId: string) => void;
   hasActiveRun: (sessionID: string) => boolean;
   registerThreadContext: (threadId: string, context: ThreadEventContext) => void;
+  /** `--repo`: the host makes a folder for every new thread of this project. */
+  launchRepositories?: LaunchRepositoryChoice;
 }
 
 export type InboxEntry = {
@@ -187,6 +190,9 @@ export interface RouterContext {
   projectForDirectory: (directory: string) => Promise<RemoteProject>;
   runInRequestScope: <T>(url: URL, run: () => Promise<T>) => Promise<T>;
   runInSessionScope: <T>(session: string, run: () => Promise<T>) => Promise<T>;
+
+  // repositories.ts
+  threadRepositories: (session: string) => Promise<RepositoryStatus[] | undefined>;
 
   // checkpoints.ts
   captureFileCheckpoint: (

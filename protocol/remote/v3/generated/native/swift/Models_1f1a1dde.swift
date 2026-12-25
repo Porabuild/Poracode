@@ -4,14 +4,16 @@ public enum RoutethreadU2DCommandRequestU2DOptionU2D13U2DKind_70ab564010: String
   case `removeU2DThreads` = "remove-threads"
 }
 
-public struct RoutethreadU2DCommandRequestU2DOptionU2D13_65b6b00dc3: Codable, Sendable, RemoteModelMetadata {
+public struct RoutethreadU2DCommandRequestU2DOptionU2D13_a1015ce718: Codable, Sendable, RemoteModelMetadata {
   public var action: RoutethreadU2DCommandRequestU2DOptionU2D13U2DAction_e9d06fff5d
+  public var confirmedRepositoryWork: RemoteField<[ProceduregitRemoveWorktreeRequestU2DConfirmedRepositoryWorkU2DItem_2418d4dfdf]> = .missing
   public var kind: RoutethreadU2DCommandRequestU2DOptionU2D13U2DKind_70ab564010
   public var removeOwnedWorktrees: RemoteField<Bool> = .missing
   public var threadIds: [String]
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
     .init(wireName: "action", typeName: "RoutethreadU2DCommandRequestU2DOptionU2D13U2DAction_e9d06fff5d", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "confirmedRepositoryWork", typeName: "[ProceduregitRemoveWorktreeRequestU2DConfirmedRepositoryWorkU2DItem_2418d4dfdf]", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: 500, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "kind", typeName: "RoutethreadU2DCommandRequestU2DOptionU2D13U2DKind_70ab564010", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "removeOwnedWorktrees", typeName: "Bool", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "threadIds", typeName: "[String]", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: 1, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
@@ -19,6 +21,7 @@ public struct RoutethreadU2DCommandRequestU2DOptionU2D13_65b6b00dc3: Codable, Se
   public static let semanticValidatorIds: [String] = []
   private enum CodingKeys: String, CodingKey {
     case action = "action"
+    case confirmedRepositoryWork = "confirmedRepositoryWork"
     case kind = "kind"
     case removeOwnedWorktrees = "removeOwnedWorktrees"
     case threadIds = "threadIds"

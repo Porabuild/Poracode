@@ -235,12 +235,20 @@ function ModalRoot({
   );
 }
 
+function ModalHeading(props: ComponentProps<typeof HeroModal.Heading>) {
+  return <HeroModal.Heading {...props} />;
+}
+
+function ModalCloseTrigger(props: ComponentProps<typeof HeroModal.CloseTrigger>) {
+  return <HeroModal.CloseTrigger {...props} />;
+}
+
 export const Modal = Object.assign(ModalRoot, {
   Header: ModalHeader,
-  Heading: HeroModal.Heading,
+  Heading: ModalHeading,
   Body: ModalBody,
   Footer: ModalFooter,
-  CloseTrigger: HeroModal.CloseTrigger,
+  CloseTrigger: ModalCloseTrigger,
   CancelButton: DialogCancelButton,
   ActionButton: DialogActionButton,
 });

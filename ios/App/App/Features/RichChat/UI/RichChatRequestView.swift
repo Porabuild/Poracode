@@ -151,6 +151,10 @@ private struct RichChatRequestCard: View {
           .lineLimit(3)
         Text(RichChatStrings.failure(.invalidRequest))
           .poracodeChatText(.metadata)
+      } else if let addition = AddRepositoryRequest(request) {
+        AddRepositoryRequestView(request: addition, isEnabled: canResolve && !isResolving) {
+          resolve([$0])
+        }
       } else {
         approvalControls
       }

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   listWslDistros: vi.fn<() => Promise<string[]>>().mockResolvedValue([]),
   loadHomeScopeLocation: vi.fn<() => Promise<{ kind: string; path: string }>>(),
   commitCreateProject: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  commitProjectFromFolders: vi.fn<(p: unknown) => Promise<void>>().mockResolvedValue(undefined),
   commitRemoteCreateProject: vi.fn<(p: unknown) => Promise<void>>().mockResolvedValue(undefined),
   resolveMachineHomeLocation: vi.fn<(connectionKey: string) => Promise<unknown>>(),
   pickFolder: vi.fn<(d?: string) => Promise<string | null>>().mockResolvedValue(null),
@@ -30,6 +31,7 @@ vi.mock("@/renderer/actions/projectActions", () => ({
 }));
 vi.mock("@/renderer/actions/createProjectActions", () => ({
   commitCreateProject: mocks.commitCreateProject,
+  commitProjectFromFolders: mocks.commitProjectFromFolders,
   commitRemoteCreateProject: mocks.commitRemoteCreateProject,
   resolveMachineHomeLocation: mocks.resolveMachineHomeLocation,
   machinePathLocation: (connectionKey: string, path: string) => ({
@@ -70,6 +72,38 @@ describe("CreateProjectModal", () => {
     });
     useSharedSettings.setState({ lastUsedProjectDirs: {} });
     usePanelStore.setState({ createProjectModalOpen: false });
+  });
+
+  test("makes one project of several picked folders", async () => {
+    usePanelStore.setState({ createProjectModalOpen: true });
+    render(<CreateProjectModal />);
+    const add = await screen.findByRole("button", { name: "Add folder" });
+    for (const path of ["/work/api", "/work/docs", "/work/web-app", "/work/api"]) {
+      mocks.pickFolder.mockResolvedValueOnce(path);
+      await act(async () => {
+        fireEvent.click(add);
+      });
+    }
+    // The same folder twice is one folder, and a new directory is no longer asked for.
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: "Browse for parent folder" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove docs" }));
+    const create = screen.getByRole<HTMLButtonElement>("button", { name: "Create project" });
+    expect(create.disabled).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), {
+      target: { value: "UI libraries" },
+    });
+    await act(async () => {
+      fireEvent.click(create);
+    });
+    expect(mocks.commitProjectFromFolders).toHaveBeenCalledWith({
+      connectionKey: undefined,
+      choice: { kind: "native" },
+      name: "UI libraries",
+      paths: ["/work/api", "/work/web-app"],
+    });
+    expect(mocks.commitCreateProject).not.toHaveBeenCalled();
+    expect(usePanelStore.getState().createProjectModalOpen).toBe(false);
   });
 
   function pairMachine() {

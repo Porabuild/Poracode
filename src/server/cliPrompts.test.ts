@@ -1,6 +1,7 @@
 import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { promptCli, terminalText } from "./cliPrompts";
+import { z } from "zod";
+import { CliLinesError, promptCli, terminalErrorText, terminalText } from "./cliPrompts";
 
 class TerminalInput extends PassThrough {
   isTTY = true;
@@ -219,5 +220,23 @@ describe("interactive CLI prompts", () => {
     expect(terminalText("Name\u001b[2J\nnext\u009b31m")).toBe(
       "Name\\u001b[2J\\u000anext\\u009b31m",
     );
+  });
+
+  it("breaks only between the lines of an error, not inside a name", () => {
+    const error = new CliLinesError(["Choices:", "api\nfake\u001b[2J", "Bearer synthetic-key"]);
+    expect(error.message).toContain("Choices:\napi");
+    expect(terminalErrorText(error, "Failed.")).toBe(
+      "Choices:\napi\\u000afake\\u001b[2J\nBearer [redacted]",
+    );
+    expect(terminalErrorText(new Error("api\nfake"), "Failed.")).toBe("api\\u000afake");
+    expect(terminalErrorText("no error", "Failed.")).toBe("Failed.");
+
+    const invalid = z
+      .string()
+      .refine(() => false, "api\nfake")
+      .safeParse("").error;
+    const text = terminalErrorText(invalid, "Failed.");
+    expect(text).toMatch(/^\[\n/u);
+    expect(text).toContain('"api\\nfake"');
   });
 });

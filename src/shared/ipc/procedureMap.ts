@@ -17,6 +17,7 @@ import { prWatchProcedures } from "./procedures/prWatches";
 import { scheduleProcedures } from "./procedures/schedules";
 import { skillProcedures } from "./procedures/skills";
 import { projectTreeProcedures } from "./procedures/projectTree";
+import { repositoriesProcedures } from "./procedures/repositories";
 import { sessionImportProcedures } from "./procedures/sessionImport";
 import { memoryProcedures } from "./procedures/memory";
 import { settingsProcedures } from "./procedures/settings";
@@ -53,6 +54,7 @@ export const groupedIpcProcedures = {
   plugins: pluginProcedures,
   agentCredentials: agentCredentialProcedures,
   modelProviders: modelProviderProcedures,
+  repositories: repositoriesProcedures,
   sessionImport: sessionImportProcedures,
   memory: memoryProcedures,
 } as const;
@@ -83,6 +85,7 @@ export const ipcProcedureMap = {
   ...pluginProcedures,
   ...agentCredentialProcedures,
   ...modelProviderProcedures,
+  ...repositoriesProcedures,
   ...sessionImportProcedures,
   ...memoryProcedures,
 } as const;

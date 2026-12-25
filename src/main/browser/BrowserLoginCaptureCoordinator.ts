@@ -38,6 +38,39 @@ export class BrowserLoginCaptureCoordinator {
 
   constructor(private readonly host: BrowserLoginHost) {}
 
+  openLoginTab(
+    loginUrl: string,
+  ): Promise<{ ok: true; tabId: string } | { ok: false; cancelled?: boolean; error?: string }> {
+    return this.openLoginTabInternal(loginUrl);
+  }
+
+  private async openLoginTabInternal(
+    loginUrl: string,
+  ): Promise<{ ok: true; tabId: string } | { ok: false; cancelled?: boolean; error?: string }> {
+    // Cancel any superseded login before registering this run's pre-attach
+    // cancel hook, and only clear `activeLoginCancel` when it still points to
+    // this run so an older settling `createTab` never clears a newer login.
+    this.activeLoginCancel?.();
+    let cancelledBeforeReady = false;
+    const cancel = () => {
+      cancelledBeforeReady = true;
+    };
+    this.activeLoginCancel = cancel;
+    let tabId: string;
+    try {
+      tabId = (await this.host.createTab({ url: loginUrl, activate: true })).tabId;
+    } catch (err) {
+      if (this.activeLoginCancel === cancel) this.activeLoginCancel = null;
+      return { ok: false, error: (err as Error).message ?? "Failed to open login tab" };
+    }
+    if (this.activeLoginCancel === cancel) this.activeLoginCancel = null;
+    if (cancelledBeforeReady) {
+      if (this.host.findTab(tabId)) void this.host.closeTab(tabId).catch(() => {});
+      return { ok: false, cancelled: true };
+    }
+    return { ok: true, tabId };
+  }
+
   /**
    * Open a provider login in a real panel tab and capture its web session
    * cookies once the user signs in. Reuses the in-app browser (its webContents
@@ -67,14 +100,9 @@ export class BrowserLoginCaptureCoordinator {
     cancelled?: boolean;
     error?: string;
   }> {
-    // The caller (renderer) opens the browser-overlay drawer; we just create the
-    // login tab in it and capture cookies — presentation is the renderer's call.
-    let tabId: string;
-    try {
-      tabId = (await this.host.createTab({ url: opts.loginUrl, activate: true })).tabId;
-    } catch (err) {
-      return { ok: false, error: (err as Error).message ?? "Failed to open login tab" };
-    }
+    const opened = await this.openLoginTab(opts.loginUrl);
+    if (!opened.ok) return opened;
+    const { tabId } = opened;
 
     return await new Promise((resolve) => {
       let settled = false;
@@ -97,7 +125,7 @@ export class BrowserLoginCaptureCoordinator {
       }): void => {
         if (settled) return;
         settled = true;
-        this.activeLoginCancel = null;
+        if (this.activeLoginCancel === cancel) this.activeLoginCancel = null;
         this.cancelLoginConfirmations();
         clearInterval(timer);
         clearTimeout(timeout);
@@ -107,7 +135,8 @@ export class BrowserLoginCaptureCoordinator {
       };
       // Let an external signal (e.g. the user closing the overlay) cancel the
       // in-flight capture instead of waiting out the timeout.
-      this.activeLoginCancel = () => finish({ ok: false, cancelled: true });
+      const cancel = () => finish({ ok: false, cancelled: true });
+      this.activeLoginCancel = cancel;
       /** The tab's current URL, or undefined when destroyed / mid-navigation. */
       const tabUrl = (tab: BrowserTab): string | undefined => {
         try {
@@ -245,12 +274,9 @@ export class BrowserLoginCaptureCoordinator {
     cancelled?: boolean;
     error?: string;
   }> {
-    let tabId: string;
-    try {
-      tabId = (await this.host.createTab({ url: opts.loginUrl, activate: true })).tabId;
-    } catch (err) {
-      return { ok: false, error: (err as Error).message ?? "Failed to open login tab" };
-    }
+    const opened = await this.openLoginTab(opts.loginUrl);
+    if (!opened.ok) return opened;
+    const { tabId } = opened;
 
     return await new Promise((resolve) => {
       let settled = false;
@@ -266,7 +292,7 @@ export class BrowserLoginCaptureCoordinator {
       }): void => {
         if (settled) return;
         settled = true;
-        this.activeLoginCancel = null;
+        if (this.activeLoginCancel === cancel) this.activeLoginCancel = null;
         this.cancelLoginConfirmations();
         clearInterval(timer);
         clearTimeout(timeout);
@@ -284,7 +310,8 @@ export class BrowserLoginCaptureCoordinator {
         if (!retained && this.host.findTab(tabId)) void this.host.closeTab(tabId).catch(() => {});
         resolve(result);
       };
-      this.activeLoginCancel = () => finish({ ok: false, cancelled: true });
+      const cancel = () => finish({ ok: false, cancelled: true });
+      this.activeLoginCancel = cancel;
 
       const tryCapture = async (): Promise<void> => {
         if (settled || confirming || reading) return;

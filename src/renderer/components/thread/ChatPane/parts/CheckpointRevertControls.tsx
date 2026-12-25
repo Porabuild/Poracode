@@ -2,9 +2,10 @@ import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { memo } from "react";
 import { Checkbox, Tooltip } from "@heroui/react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
-import { RotateCcw } from "lucide-react";
+import { FolderGit2, RotateCcw } from "lucide-react";
 import { Button } from "@/renderer/components/common/Button";
 import { AlertModal } from "@/renderer/components/common/ConfirmDialog";
+import type { RepositoryChangedFiles } from "@/renderer/state/projectRepositories/checkpointRepositories";
 
 /**
  * Revert affordance data handed to rows that can revert: the checkpoint item
@@ -66,6 +67,10 @@ export const RevertCheckpointDialog = memo(function RevertCheckpointDialog(props
   checkpointGuard: CheckpointGuard;
   canRestoreFiles: boolean;
   errorMessage?: string | undefined;
+  /** Repositories whose files go back. Empty for a project with one repository. */
+  repositories?: readonly RepositoryChangedFiles[];
+  /** Names of repositories that the checkpoint does not hold. */
+  repositoriesLeftAsIs?: string;
   /** The compound revert is running server-side; actions stay locked until it
    * settles so a close cannot hide the outcome (WS6 in-progress indicator). */
   isInFlight?: boolean;
@@ -73,6 +78,7 @@ export const RevertCheckpointDialog = memo(function RevertCheckpointDialog(props
   onClose: () => void;
   onConfirm: () => void;
 }) {
+  const names = props.repositoriesLeftAsIs;
   return (
     <AlertModal
       isOpen={props.isOpen}
@@ -92,6 +98,34 @@ export const RevertCheckpointDialog = memo(function RevertCheckpointDialog(props
           <ContentSurface variant="row" className="px-2.5 py-2 text-xs leading-5 text-muted">
             <Trans>No file checkpoint is stored for this message.</Trans>
           </ContentSurface>
+        ) : null}
+        {props.repositories?.length ? (
+          <>
+            <p className="mb-1.5 text-xs text-muted">
+              <Trans>Files go back in these repositories. Commits stay.</Trans>
+            </p>
+            <ul className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+              {props.repositories.map((entry) => (
+                <li key={entry.repositoryId}>
+                  <ContentSurface
+                    variant="row"
+                    className="flex items-center gap-2 px-2.5 py-2 text-xs"
+                  >
+                    <FolderGit2 className="size-3.5 shrink-0 text-muted" aria-hidden />
+                    <span className="min-w-0 flex-1 truncate text-foreground">{entry.name}</span>
+                    <span className="shrink-0 text-muted">
+                      <Plural value={entry.files.length} one="# file" other="# files" />
+                    </span>
+                  </ContentSurface>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+        {names ? (
+          <p className="mt-1.5 text-xs break-words text-muted">
+            <Trans>Added later and left as they are: {names}</Trans>
+          </p>
         ) : null}
         {props.checkpointGuard.hasSharedTree ? (
           <div className="mt-2 rounded-lg border border-warning-soft-foreground/20 bg-warning-soft/60 px-2.5 py-2 text-xs leading-5 text-warning-soft-foreground">

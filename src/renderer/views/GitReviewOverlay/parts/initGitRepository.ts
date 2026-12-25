@@ -3,6 +3,8 @@ import type { Project, ProjectLocation } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
 import { useGitStore } from "@/renderer/state/gitStore";
+import { repositoryScopeOf } from "@/renderer/state/projectRepositories/repositoryScope";
+import { readRepositoryDetails } from "@/renderer/state/projectRepositories/repositoryStatuses";
 import { refreshGitProject } from "@/renderer/state/gitRefresh";
 
 /**
@@ -53,6 +55,10 @@ export async function addGitRemote(params: {
     if (statusKey && effectiveLocation !== project.location) {
       const status = await readBridge().getGitStatus({ projectLocation: effectiveLocation });
       useGitStore.getState().setWorktreeStatus(statusKey, status);
+      return true;
+    }
+    if (repositoryScopeOf(project)) {
+      await readRepositoryDetails(project);
       return true;
     }
     await refreshGitProject({ id: project.id, location: project.location }, "manual", "full");

@@ -69,7 +69,7 @@ function SortableShortcutRow(props: {
         ref={handleRef}
         type="button"
         aria-label={t`Reorder ${shortcut.label}`}
-        className="flex size-5 shrink-0 cursor-grab items-center justify-center rounded text-muted/50 transition-colors hover:text-foreground active:cursor-grabbing"
+        className="flex size-5 shrink-0 cursor-grab items-center justify-center rounded-3xl text-muted/50 transition-colors hover:bg-[var(--row-hover)] hover:text-foreground active:cursor-grabbing"
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
           if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {

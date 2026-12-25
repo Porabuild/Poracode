@@ -185,6 +185,10 @@ impl DurableServices {
         let Value::Object(mut task) = current else {
             return Err(ScheduleError::Failed("Stored schedule is invalid.".into()));
         };
+        // The ids belong to the project they were chosen in.
+        if fields.contains_key("projectId") && fields["projectId"] != task["projectId"] {
+            task.remove("repositories");
+        }
         task.extend(fields);
         task.insert("automation".into(), automation_value(&automation)?);
         task.insert("enabled".into(), json!(enabled));

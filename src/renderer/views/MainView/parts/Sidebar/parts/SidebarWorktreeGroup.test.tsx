@@ -174,7 +174,7 @@ describe("SidebarWorktreeGroup delete", () => {
     await askToDelete();
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
 
-    expect(deleteWorktreeGroup).toHaveBeenCalledWith(project.id, worktreePath, ["t1", "t2"]);
+    expect(deleteWorktreeGroup).toHaveBeenCalledWith(project.id, worktreePath, ["t1", "t2"], {});
   });
 
   it("includes archived siblings on the same worktree when confirming removal", async () => {
@@ -189,11 +189,12 @@ describe("SidebarWorktreeGroup delete", () => {
     expect(screen.getByText(/3 linked threads/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
 
-    expect(deleteWorktreeGroup).toHaveBeenCalledWith(project.id, worktreePath, [
-      "t1",
-      "t2",
-      "t-archived",
-    ]);
+    expect(deleteWorktreeGroup).toHaveBeenCalledWith(
+      project.id,
+      worktreePath,
+      ["t1", "t2", "t-archived"],
+      {},
+    );
   });
 
   it("keeps the worktree when the dialog is cancelled", async () => {

@@ -92,7 +92,7 @@ export async function exerciseAllProcedures(
   accessToken: string,
 ): Promise<void> {
   const fixtures = allConfiguredProcedureFixtures();
-  assert.equal(fixtures.length, 201);
+  assert.equal(fixtures.length, 212);
   for (const fixture of fixtures) {
     const body = await callProcedure(
       harness,

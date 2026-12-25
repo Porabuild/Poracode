@@ -46,6 +46,7 @@ fn effect(name: &str) -> Option<Effect> {
         | "git_log"
         | "git_range_diff"
         | "list_worktrees"
+        | "list_repositories"
         | "list_mcp_servers"
         | "discover_mcp_servers"
         | "list_plugin_catalogs"
@@ -72,6 +73,7 @@ fn effect(name: &str) -> Option<Effect> {
         | "create_project_directory"
         | "set_project_draft_config"
         | "create_workspace"
+        | "add_repository"
         | "notify_user"
         // A search records when the notes it returned were last used.
         | "search_memory" => LocalNonDestructive,

@@ -1,8 +1,12 @@
 package com.poracode.app.session.projects
 
 import com.poracode.app.model.ClientConnectionId
+import com.poracode.app.model.ProjectIdentity
 import com.poracode.app.model.RemoteProject
 import com.poracode.app.session.AppSession
+import com.poracode.app.session.repositories.GeneratedRepositoriesGateway
+import com.poracode.app.session.repositories.RepositoriesStore
+import com.poracode.app.session.repositories.RepositoryReview
 import com.poracode.app.storage.MultiHostCredentialRepository
 import com.poracode.app.storage.ProjectSyncPreferences
 import com.poracode.app.transport.ProjectRemoteGatewayFactory
@@ -55,6 +59,11 @@ class ProjectSessionRuntime(
     val gitOperations = GitOperationsController(hostLease, gitGateway)
     val githubGateway = GeneratedGithubOperationsGateway(hostLease, workspaceProvider)
     val githubOperations = GithubOperationsController(hostLease, githubGateway, reviewCache)
+    val repositories = RepositoriesStore(
+        hostLease,
+        GeneratedRepositoriesGateway(workspaceProvider),
+        CoroutineScope(scope.coroutineContext + dispatcher),
+    )
     private val refreshScheduler = DebouncedProjectRefreshScheduler(
         scope = scope,
         dispatcher = dispatcher,
@@ -77,6 +86,7 @@ class ProjectSessionRuntime(
             workspace.onProjectsChanged(connectionId)
             gitOperations.onProjectsChanged(connectionId)
             githubOperations.onProjectsChanged(connectionId)
+            repositories.onProjectsChanged(connectionId)
         },
     )
     val directory = HostDirectoryController(hostLease, gateway)
@@ -92,6 +102,11 @@ class ProjectSessionRuntime(
     private val latestSession = ConcurrentHashMap<ClientConnectionId, ProjectSessionKey>()
     @Volatile private var lastLeaseKey: ProjectSessionKey? = null
     @Volatile private var lastGitRevision: Int = 0
+    private var lastProjectsRevision = appState.value.projectsRevision
+    private val mutableGitRevision = MutableStateFlow(0)
+
+    /** Changes with every Git notice of the selected host. */
+    val gitRevision: StateFlow<Int> = mutableGitRevision.asStateFlow()
     private val observation: Job = scope.launch(dispatcher) {
         appState.collect { state ->
             leaseSource.update(state)
@@ -100,6 +115,7 @@ class ProjectSessionRuntime(
                     it.installed && it.authState != "missing" && it.capabilities["supportsReadOnlyOneShotWorkspace"] == kotlinx.serialization.json.JsonPrimitive(true)
                 }
             driveGitRefresh(state)
+            forwardProjectsChange(state)
             installSnapshotIfCurrent(state)
         }
     }
@@ -109,10 +125,21 @@ class ProjectSessionRuntime(
         gitRefresh.setActiveTarget(target)
     }
 
+    /** Each review sends its Git actions to the checkouts it was given. */
+    fun repositoryReview(identity: ProjectIdentity) =
+        RepositoryReview(identity, hostLease, workspaceGateway, gitGateway)
+
     fun close() {
         observation.cancel()
         refreshScheduler.close()
         notes.close()
+    }
+
+    /** Other clients and the agents change repositories too, not only commands sent from here. */
+    private fun forwardProjectsChange(state: AppSession.UiState) {
+        if (state.projectsRevision == lastProjectsRevision) return
+        lastProjectsRevision = state.projectsRevision
+        hostLease.value?.let { repositories.onProjectsChanged(it.connectionId) }
     }
 
     private fun installSnapshotIfCurrent(state: AppSession.UiState) {
@@ -150,6 +177,7 @@ class ProjectSessionRuntime(
         val revision = state.hostReplay.gitStateRevision
         if (revision != lastGitRevision) {
             lastGitRevision = revision
+            mutableGitRevision.value = revision
             if (revision > 0) gitRefresh.onRevisionSeen(lease.connectionId, revision)
         }
     }

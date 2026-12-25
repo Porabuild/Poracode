@@ -1,6 +1,7 @@
 package com.poracode.app.ui.projects.workspace
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import com.poracode.app.model.GitOperationRequest
 import com.poracode.app.model.ProjectLocation
 
@@ -14,6 +15,8 @@ internal fun ProjectWorkspaceBranchWorktreeOverlays(
     location: ProjectLocation,
     branches: GitBranchListResult?,
     worktrees: List<GitWorktreeInfo>?,
+    /** False once the project has several repositories, which also closes what is open. */
+    offered: Boolean,
     enabled: Boolean,
     showingBranches: Boolean,
     showingWorktrees: Boolean,
@@ -21,6 +24,13 @@ internal fun ProjectWorkspaceBranchWorktreeOverlays(
     onDismissBranches: () -> Unit,
     onDismissWorktrees: () -> Unit,
 ) {
+    LaunchedEffect(offered) {
+        if (!offered) {
+            onDismissBranches()
+            onDismissWorktrees()
+        }
+    }
+    if (!offered) return
     ProjectWorkspaceBranchOverlay(
         visible = showingBranches,
         branchList = branches,

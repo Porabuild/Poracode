@@ -1,16 +1,22 @@
 diff --git a/packages/tui/src/component/dialog-status.tsx b/packages/tui/src/component/dialog-status.tsx
-index f94f906..633c9de 100644
+index f94f906..e33858e 100644
 --- a/packages/tui/src/component/dialog-status.tsx
 +++ b/packages/tui/src/component/dialog-status.tsx
-@@ -2,6 +2,7 @@ import { useTheme } from "../context/theme"
+@@ -2,9 +2,13 @@ import { useTheme } from "../context/theme"
  import { DialogHeader, DialogLayout } from "../ui/dialog"
  import { useData } from "../context/data"
  import { For, Match, Switch, Show, createMemo } from "solid-js"
 +import { BRAND } from "../brand"
++import { useRoute } from "../context/route"
++import { Slot } from "../plugin/render"
  
  export function DialogStatus() {
    const data = useData()
-@@ -15,7 +16,7 @@ export function DialogStatus() {
++  const route = useRoute()
+   const theme = useTheme().surface("dialog")
+ 
+   const mcp = createMemo(() => data.location.mcp.server.list() ?? [])
+@@ -15,7 +19,7 @@ export function DialogStatus() {
      return theme.text.muted
    }
    return (
@@ -19,3 +25,12 @@ index f94f906..633c9de 100644
        <Show when={mcp().length > 0} fallback={<text fg={theme.text.base}>No MCP servers</text>}>
          <box>
            <text fg={theme.text.base}>
+@@ -45,6 +49,8 @@ export function DialogStatus() {
+           </For>
+         </box>
+       </Show>
++      {/* poracode: */}
++      <Slot path="dialog.status" input={route.data.type === "session" ? { sessionID: route.data.sessionID } : {}} />
+     </DialogLayout>
+   )
+ }

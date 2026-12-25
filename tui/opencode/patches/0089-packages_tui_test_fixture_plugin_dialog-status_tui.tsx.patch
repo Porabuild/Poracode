@@ -1,0 +1,15 @@
+diff --git a/packages/tui/test/fixture/plugin/dialog-status/tui.tsx b/packages/tui/test/fixture/plugin/dialog-status/tui.tsx
+new file mode 100644
+index 0000000..0d1744f
+--- /dev/null
++++ b/packages/tui/test/fixture/plugin/dialog-status/tui.tsx
+@@ -0,0 +1,9 @@
++import { Plugin } from "@opencode/plugin/tui"
++
++export default Plugin.define({
++  id: "fixture.dialog-status",
++  setup(context) {
++    context.ui.slot({ append: "home.footer", render: () => <text>Plugin ready</text> })
++    context.ui.slot({ append: "dialog.status", render: () => <text>2 repositories</text> })
++  },
++})

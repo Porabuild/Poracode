@@ -5,8 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -188,12 +186,7 @@ fn text(value: &Value) -> Option<&str> {
 }
 
 fn jwt_claims(token: &str) -> Value {
-    token
-        .split('.')
-        .nth(1)
-        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    super::jwt_claims(token).unwrap_or_default()
 }
 
 /// `encodeURIComponent`.

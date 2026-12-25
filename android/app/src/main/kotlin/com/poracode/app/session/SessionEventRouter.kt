@@ -185,6 +185,7 @@ class SessionEventRouter(
                 return
             }
             "remote-projects-changed" -> {
+                updateState { it.copy(projectsRevision = it.projectsRevision + 1) }
                 if (catalog != null) catalog.onMembershipChanged(projects = true)
                 else scheduleShellRefresh()
                 return

@@ -14,6 +14,7 @@ export * from "./LightballTabs";
 export * from "./Modal";
 export * from "./MultiSelect";
 export * from "./FileStatusBadge";
+export * from "./IconButton";
 export * from "./InfoTooltip";
 export * from "./Input";
 export * from "./OptionMenu";

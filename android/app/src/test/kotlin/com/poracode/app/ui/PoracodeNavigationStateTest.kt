@@ -67,4 +67,20 @@ class PoracodeNavigationStateTest {
         navigation.clearProjectUtility()
         assertNull(navigation.projectUtilityPullRequestNumber)
     }
+
+    @Test
+    fun workspaceOfAThreadKeepsItsWorktreeUntilItIsLeft() {
+        val navigation = PoracodeNavigationState()
+        navigation.openProjectUtility(
+            "project-a",
+            "connection-a",
+            com.poracode.app.ui.home.HomeProjectUtility.Workspace,
+            initialCommand = null,
+            worktreePath = "/worktrees/feature",
+        )
+        assertEquals("/worktrees/feature", navigation.projectUtilityWorktreePath)
+
+        navigation.clearProjectUtility()
+        assertNull(navigation.projectUtilityWorktreePath)
+    }
 }

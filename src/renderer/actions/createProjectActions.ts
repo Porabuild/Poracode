@@ -23,6 +23,7 @@ import {
 } from "@/renderer/state/managedRootCatalog/rootCatalogCommands";
 import { applyRootCatalogProjectRows } from "@/renderer/state/managedRootCatalog/rootCatalogRows";
 import { refreshManagedRootCatalogSoon } from "@/renderer/state/managedRootCatalog/rootCatalogAdapter";
+import { createProjectFromFolders } from "@/renderer/state/projectRepositories/repositoryWorktreeBridge";
 import { remoteProjectId } from "@/renderer/state/remoteProjection";
 import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
@@ -268,6 +269,55 @@ export async function commitRemoteCreateProject(
     name: params.name.trim(),
   });
   openRegisteredRemoteProject(params.connectionKey, response);
+}
+
+/**
+ * "New project" from folders that already exist, on this computer or a paired
+ * machine. One folder is registered as "Add folder" would; several become one
+ * project the host creates. Errors propagate so the modal can surface them.
+ */
+export async function commitProjectFromFolders(params: {
+  connectionKey?: string | undefined;
+  choice: RuntimeChoice;
+  name: string;
+  paths: readonly string[];
+}): Promise<void> {
+  const { connectionKey, choice, paths } = params;
+  const name = params.name.trim();
+  const only = paths.length === 1 ? paths[0] : undefined;
+  if (only !== undefined && !connectionKey) {
+    await commitCreateProject({ mode: "existing", choice, dir: only, name });
+    return;
+  }
+  if (only !== undefined && connectionKey) {
+    const response = await useRemoteServersStore.getState().runProjectCommand(connectionKey, {
+      kind: "add-existing",
+      path: only,
+      ...(name ? { name } : {}),
+    });
+    openRegisteredRemoteProject(connectionKey, response);
+    return;
+  }
+  if (connectionKey) {
+    const project = await createProjectFromFolders({ name, paths: [...paths] }, connectionKey);
+    openRegisteredRemoteProject(connectionKey, { ok: true, project, created: true });
+    return;
+  }
+  const workspaceId = getActiveWorkspaceId();
+  const project = await createProjectFromFolders({
+    name,
+    paths: [...paths],
+    ...(workspaceId ? { workspaceId } : {}),
+  });
+  refreshManagedRootCatalogSoon();
+  startTransition(() => {
+    applyRootCatalogProjectRows([project]);
+    captureProductEvent("project.added", {
+      location_kind: project.location.kind,
+      source: "existing",
+    });
+    useAppStore.getState().openDraft(project.id);
+  });
 }
 
 /**

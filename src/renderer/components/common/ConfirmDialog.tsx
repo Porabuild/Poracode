@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { AlertDialog } from "@heroui/react";
 import {
   DialogActionButton,
@@ -106,10 +106,18 @@ function AlertModalRoot({
   );
 }
 
+function AlertModalBody(props: ComponentProps<typeof AlertDialog.Body>) {
+  return <AlertDialog.Body {...props} />;
+}
+
+function AlertModalFooter(props: ComponentProps<typeof AlertDialog.Footer>) {
+  return <AlertDialog.Footer {...props} />;
+}
+
 export const AlertModal = Object.assign(AlertModalRoot, {
   Header: AlertModalHeader,
-  Body: AlertDialog.Body,
-  Footer: AlertDialog.Footer,
+  Body: AlertModalBody,
+  Footer: AlertModalFooter,
   CancelButton: DialogCancelButton,
   ActionButton: DialogActionButton,
 });

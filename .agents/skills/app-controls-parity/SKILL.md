@@ -166,6 +166,23 @@ and branch-range inputs.
 `review_manage` reuses the account-scoped forge commands for labels,
 reviewer assignments, viewed files, comment edits, reactions, and inline
 reviews. Writes use command receipts through the owning host.
+Projects with several repositories use the shared worktree set
+(`native/hostd/src/repositories/worktree_set.rs`). `create_thread`,
+`move_thread_to_worktree`, `create_schedule` and `update_schedule` take
+`repositories`; `move_thread_to_worktree` and the app's
+`moveThreadToRepositoryWorktree` run one service in
+`thread_commands/moving.rs`. `add_repository` mirrors the app's Add repository
+dialog for the calling thread. It asks through the thread's own request surface
+(`details.kind` is `add_repository`), or adds at once and leaves a notice when
+the thread has full access. Terminal threads cannot show the request, so the
+tool refers to the user. The Git tools other than `git_status` and `git_diff`
+take no `repository` yet.
+`create_worktree` refuses a project without a repository of its own, because
+only a thread folder can hold its repositories. The user alone makes a project
+from folders, adds, removes or configures its repositories, and restores the
+branch of one (`createProjectFromFolders`, `addProjectRepository`,
+`removeProjectRepository`, `updateProjectRepository`,
+`restoreRepositoryBranch`); these have no tool.
 `remove_worktree` checks the selected registration and open threads before
 passing the app's force and branch-deletion choices to the Git supervisor.
 
