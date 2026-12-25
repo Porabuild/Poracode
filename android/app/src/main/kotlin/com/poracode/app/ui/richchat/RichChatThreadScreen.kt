@@ -72,6 +72,9 @@ internal fun RichChatThreadScreen(
     onOpenThread: (String) -> Unit = {},
     onOpenWorkspaceGit: () -> Unit = {},
     onMoveToWorktree: ((Boolean) -> Unit)? = null,
+    onShowRepositories: (() -> Unit)? = null,
+    /** False when the move opens a sheet that asks by itself. */
+    confirmsMove: Boolean = true,
     handoffAgents: List<AgentStatusEntry> = emptyList(),
     onOpenProjectUtility: (HomeProjectUtility) -> Unit = {},
     projectName: String? = null, hostName: String? = null, hostOnline: Boolean = false,
@@ -342,8 +345,9 @@ internal fun RichChatThreadScreen(
                 onForkThread = state.transcript?.completedTurns?.lastOrNull()?.anchorItemId?.let { anchor ->
                     requestFork?.let { fork -> { fork(anchor) } }
                 },
+                onShowRepositories = onShowRepositories,
                 onMoveToWorktree = if (onMoveToWorktree != null && canMutate && canMoveThreadToWorktree(thread)) {
-                    { pendingMoveBringChanges = it }
+                    { if (confirmsMove) pendingMoveBringChanges = it else onMoveToWorktree(it) }
                 } else null,
                 onContinueInProvider = if (canMutate && thread != null && handoffAgents.any { isHandoffCandidate(thread, it) }) {
                     { showHandoff = true }

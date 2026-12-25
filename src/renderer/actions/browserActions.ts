@@ -60,11 +60,15 @@ export function runBrowserNavigation(tabId: string, write: () => Promise<unknown
   ).catch(() => {});
 }
 
-export function createBrowserTab(url: string): void {
+export function createBrowserTab(url: string, options?: { ifEmpty?: boolean }): void {
   const key = browserActionKey("browser:create", useBrowserPanelStore.getState().ownerRevision);
-  void runRendererAction(key, () => readBridge().browserCreateTab({ url, activate: true })).catch(
-    () => {},
-  );
+  void runRendererAction(key, () =>
+    readBridge().browserCreateTab({
+      url,
+      activate: true,
+      ...(options?.ifEmpty ? { ifEmpty: true } : {}),
+    }),
+  ).catch(() => {});
 }
 
 /** Paint reversible browser state before the native/remote command completes. */

@@ -10,6 +10,7 @@ import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { refreshWatchedFiles } from "@/renderer/state/fileEditorStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
+import { hasNoRepositoryAtRoot } from "@/renderer/state/projectRepositories/projectRepositoriesStore";
 import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useAuxiliaryThreadWindows } from "@/renderer/state/auxiliaryThreadWindows";
@@ -428,6 +429,7 @@ export function useGitRefresh(storeHydrated: boolean, scopeProjectId?: string) {
         !startupSettled ||
         !initializedProjects.has(project.id) ||
         startupFetches.has(project.id) ||
+        hasNoRepositoryAtRoot(project.id) ||
         !document.hasFocus()
       )
         return;

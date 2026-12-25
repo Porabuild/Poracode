@@ -59,6 +59,13 @@ enum Change {
         worktree_path: String,
         worktree_branch: Option<String>,
     },
+    /// Takes an assignment back that did not lead to a running thread.
+    UnassignWorktree {
+        project_id: String,
+        worktree_path: String,
+        /// The branch the thread had before.
+        worktree_branch: Option<String>,
+    },
     RenameBranch {
         project_id: String,
         worktree_path: String,
@@ -169,6 +176,10 @@ fn apply(tx: &Transaction<'_>, id: &str, now: &str, change: Change) -> OpResult<
             "UPDATE threads SET worktree_path=?, worktree_branch=?, updated_at=?
              WHERE id=? AND project_id=? AND archived=0 AND (worktree_path IS NULL OR worktree_path='')",
             params![worktree_path,worktree_branch,now,id,project_id]),
+        Change::UnassignWorktree {project_id,worktree_path,worktree_branch} => tx.execute(
+            "UPDATE threads SET worktree_path=NULL, worktree_branch=?, updated_at=?
+             WHERE id=? AND project_id=? AND worktree_path=?",
+            params![worktree_branch,now,id,project_id,worktree_path]),
         Change::RenameBranch {project_id,worktree_path,worktree_branch} => tx.execute(
             "UPDATE threads SET worktree_branch=?, updated_at=? WHERE id=? AND project_id=? AND worktree_path=?",
             params![worktree_branch,now,id,project_id,worktree_path]),

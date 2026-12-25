@@ -45,9 +45,11 @@ pub(super) const TERMINAL: TerminalProvider = TerminalProvider {
     },
 };
 
+/// Only the composer's own hints count. The workspace trust dialog also shows the
+/// product name and the `⟩` marker, and there Enter grants trust.
 fn ready(output: &str) -> bool {
     static READY: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r"(?i)\bMuse\s+Code\b|Voice\s+input|⟩").ok());
+        LazyLock::new(|| Regex::new(r"(?i)Voice\s+input|@\s+to\s+search\s+and\s+insert").ok());
     READY.as_ref().is_some_and(|re| re.is_match(output))
 }
 

@@ -14,6 +14,7 @@ import {
   ContextMenuSurface,
   dismissOpenContextMenus,
 } from "@/renderer/components/common/ContextMenu";
+import { RepositorySummaryProvider } from "@/renderer/components/repositories/RepositorySummary";
 import { usePostDragClickGuard } from "@/renderer/components/common/usePostDragClickGuard";
 import { useProject, useThread } from "@/renderer/state/useThread";
 import { useThreadActionMenu } from "@/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu";
@@ -478,21 +479,27 @@ export const ThreadHeaderActions = forwardRef<
         {passiveIdentity}
       </div>
       {menu ? (
-        <ThreadHeaderMenu
-          thread={props.thread}
-          project={project}
-          surface={props.surface ?? "main"}
-          position={menu.position}
-          returnFocusElement={menu.trigger}
-          canContinueInProvider={props.canContinueInProvider}
-          onRename={props.onRename}
-          {...(props.onMarkDone ? { onMarkDone: props.onMarkDone } : {})}
-          {...(props.onOpenContinueDialog
-            ? { onOpenContinueDialog: props.onOpenContinueDialog }
-            : {})}
-          {...(props.runtimeDebug ? { runtimeDebug: props.runtimeDebug } : {})}
-          onClose={closeMenu}
-        />
+        <RepositorySummaryProvider
+          projectId={project.id}
+          worktreePath={props.thread.worktreePath}
+          version={props.thread.status}
+        >
+          <ThreadHeaderMenu
+            thread={props.thread}
+            project={project}
+            surface={props.surface ?? "main"}
+            position={menu.position}
+            returnFocusElement={menu.trigger}
+            canContinueInProvider={props.canContinueInProvider}
+            onRename={props.onRename}
+            {...(props.onMarkDone ? { onMarkDone: props.onMarkDone } : {})}
+            {...(props.onOpenContinueDialog
+              ? { onOpenContinueDialog: props.onOpenContinueDialog }
+              : {})}
+            {...(props.runtimeDebug ? { runtimeDebug: props.runtimeDebug } : {})}
+            onClose={closeMenu}
+          />
+        </RepositorySummaryProvider>
       ) : null}
     </>
   );

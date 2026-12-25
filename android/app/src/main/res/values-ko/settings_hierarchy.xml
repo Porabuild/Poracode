@@ -13,7 +13,7 @@
     <string name="settings_device_terminal_description">에이전트 및 프로젝트 터미널 글자 크기</string>
     <string name="settings_device_git">Git</string>
     <string name="settings_device_git_description">데스크톱 및 프로젝트 Git 기본값</string>
-    <string name="settings_desktop_index_description">프로필, 사용량, 일정, 에이전트 및 통합</string>
+    <string name="settings_desktop_index_description">프로필, 사용량, 자동화, 에이전트 및 통합</string>
     <string name="settings_privacy">개인정보 보호</string>
     <string name="settings_privacy_description">Poracode 개인정보 처리방침 보기</string>
     <string name="settings_support">지원</string>

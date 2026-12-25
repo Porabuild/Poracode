@@ -361,6 +361,14 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_34cd5347cde0dfdc = RemoteSchema(type: "object", required: Set(["operationKey", "projectId", "selections"]), properties: ["branch": RemoteSchemas.schema_00876431431924e0, "keepChangesInSource": RemoteSchemas.schema_feeb8bb50144d96d, "operationKey": RemoteSchemas.schema_76ba6b1ee1436f68, "projectId": RemoteSchemas.schema_36fea325bf1aca70, "selections": RemoteSchemas.schema_5f45dcab91cdaa88, "transferUncommitted": RemoteSchemas.schema_feeb8bb50144d96d], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_34e161f1da575ac0 = RemoteSchema(type: "array", items: RemoteSchemas.schema_e5b858ff78d791dd, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_3512bd687eb85e90 = RemoteSchema(type: "string", literals: [.string("before"), .string("after")], unknownPolicy: .strip)
 }
 
@@ -373,10 +381,6 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_3544a81094481639 = RemoteSchema(type: "object", properties: ["boundedCatalogChanges": RemoteSchemas.schema_a9266ff57466f267, "browserForward": RemoteSchemas.schema_a9266ff57466f267, "bulkThreadRemoval": RemoteSchemas.schema_a9266ff57466f267, "catalogMutations": RemoteSchemas.schema_a9266ff57466f267, "chunkedAttachmentUpload": RemoteSchemas.schema_690edd43e063b547, "conversationSearch": RemoteSchemas.schema_a9266ff57466f267, "conversationSnapshots": RemoteSchemas.schema_a9266ff57466f267, "crossHostReadRelay": RemoteSchemas.schema_a9266ff57466f267, "crossHostThreadReads": RemoteSchemas.schema_a9266ff57466f267, "deviceWorkspace": RemoteSchemas.schema_c288e6607451a3b8, "experiments": RemoteSchemas.schema_a9266ff57466f267, "flatThreadReorder": RemoteSchemas.schema_a9266ff57466f267, "historyDetails": RemoteSchemas.schema_a9266ff57466f267, "memoryCatalog": RemoteSchemas.schema_a9266ff57466f267, "projectCommandResults": RemoteSchemas.schema_a9266ff57466f267, "pushRouting": RemoteSchemas.schema_a9266ff57466f267, "runtimeHistoryNotices": RemoteSchemas.schema_a9266ff57466f267, "sessionImport": RemoteSchemas.schema_a9266ff57466f267, "sshEnvironments": RemoteSchemas.schema_a9266ff57466f267, "terminalCursorSync": RemoteSchemas.schema_a9266ff57466f267, "terminalInput": RemoteSchemas.schema_a9266ff57466f267, "threadConversationReads": RemoteSchemas.schema_a9266ff57466f267, "threadForks": RemoteSchemas.schema_a9266ff57466f267, "threadHistoryResume": RemoteSchemas.schema_a9266ff57466f267, "threadLaunchMetadata": RemoteSchemas.schema_a9266ff57466f267, "threadRuntimeSelection": RemoteSchemas.schema_a9266ff57466f267, "threadTransfer": RemoteSchemas.schema_f28a72c68f9441ae], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
   static let schema_356ae1fc455ec4c8 = RemoteSchema(type: "string", literals: [.string("rename")], unknownPolicy: .strip)
 }
 
@@ -386,6 +390,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_35c107fafb96bccf = RemoteSchema(type: "string", literals: [.string("home"), .string("back"), .string("enter"), .string("backspace")], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_3612d3af910be70f = RemoteSchema(type: "array", items: RemoteSchemas.schema_9a86c086ebd15591, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

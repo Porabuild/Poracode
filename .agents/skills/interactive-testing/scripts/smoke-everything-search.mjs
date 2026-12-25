@@ -66,14 +66,19 @@ export async function runEverythingSearchScenario({
       `(() => {
       const input = document.querySelector(${JSON.stringify(inputSelector)});
       const active = input?.getAttribute("aria-activedescendant");
-      return { open: window.__poracodeDev.stores.commandPalette.getState().isOpen,
+      // The dialog scales in, so a control measured before that ends is clicked
+      // where it no longer is.
+      const settled = !document.getAnimations().some(({ playState, effect }) =>
+        playState === "running" && effect?.target?.contains(input));
+      return { settled, open: window.__poracodeDev.stores.commandPalette.getState().isOpen,
         focused: input === document.activeElement,
         categories: [...document.querySelectorAll(${JSON.stringify(categories)})].map(button => button.textContent.trim()),
         options: document.querySelectorAll('#everything-search-results [role="option"]').length,
         activeExists: Boolean(active && document.getElementById(active)),
         actions: document.querySelector('#everything-search-results')?.textContent.includes("Smoke check") };
     })()`,
-      (state) => state.open && state.focused && state.options > 0 && state.activeExists,
+      (state) =>
+        state.settled && state.open && state.focused && state.options > 0 && state.activeExists,
       "unified search open and focus",
     );
     assert.deepEqual(initial.categories, [

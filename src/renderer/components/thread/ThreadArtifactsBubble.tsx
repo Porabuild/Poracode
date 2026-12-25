@@ -31,7 +31,7 @@ export function ThreadArtifactsBubble({ threadId }: { threadId: string }) {
       {...(showLabel ? { showLabel } : {})}
       active={panelShowing}
       icon={<FileText className="size-3.5 shrink-0 text-muted" />}
-      onPress={() => toggleThreadDocksPanel(focusTarget)}
+      onPress={() => toggleThreadDocksPanel(focusTarget, threadId)}
     >
       <span className="[font-variant-numeric:tabular-nums]">{totalCount}</span>
     </ThreadDockBubble>

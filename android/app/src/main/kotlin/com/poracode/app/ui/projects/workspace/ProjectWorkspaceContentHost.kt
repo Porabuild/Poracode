@@ -95,12 +95,14 @@ internal fun ProjectWorkspaceContentHost(
     diffState: ProjectGitDiffUiState,
     gitAppliedEpoch: Int,
     embeddedInInspector: Boolean,
+    repositories: ProjectRepositoryReview,
     callbacks: WorkspaceHostCallbacks,
     modifier: Modifier = Modifier,
 ) {
     val isBusy = entry.loadingTree || entry.searching || entry.loadingFile ||
         entry.savingFile || entry.mutatingEntry || entry.loadingGit ||
         diffState == ProjectGitDiffUiState.Loading
+    val showsBranchActions = showsWorkspaceBranchActions(section, repositories.isMulti)
     val refreshEnabled = when (section) {
         ProjectWorkspaceSection.Files -> actions.canBrowse
         ProjectWorkspaceSection.Git -> actions.canRefreshGit
@@ -136,6 +138,7 @@ internal fun ProjectWorkspaceContentHost(
                 onRequest = callbacks.onSubmitGit,
                 onAutoCreatePr = if (access.canWrite) callbacks.onOpenCreatePr else null,
                 onOpenReviewDetails = callbacks.onOpenReviewDetails,
+                allowsInit = repositories.allowsInit,
             )
         }
     }
@@ -172,26 +175,36 @@ internal fun ProjectWorkspaceContentHost(
                 onMutation = callbacks.onMutation,
                 modifier = listModifier,
             )
-            ProjectWorkspaceSection.Git -> GitChangeListPane(
-                status = entry.gitSnapshot?.status,
-                snapshotLoaded = entry.gitSnapshot != null,
-                loading = entry.loadingGit,
-                failure = gitEntry?.failure ?: entry.failure,
-                selectedPath = selectedDiffPath,
-                selectedStaged = selectedDiffStaged,
-                canLoadDiff = actions.canLoadDiff,
-                onSelectChange = callbacks.onSelectChange,
-                canOperate = access.canWrite && gitEntry?.activeMutation == null,
-                onStage = callbacks.onStage,
-                onUnstage = callbacks.onUnstage,
-                onRevert = callbacks.onRevert,
-                actions = gitActionsBlock,
-                inlineCommit = inlineCommitBlock,
-                onResolveConflict = callbacks.onResolveConflict,
-                onRetry = callbacks.onRetryGit,
-                bottomClearance = bottomClearance,
-                modifier = listModifier,
-            )
+            ProjectWorkspaceSection.Git -> if (repositories.isMulti) {
+                RepositoryReviewPane(
+                    repositories = repositories,
+                    canOperate = access.canWrite,
+                    failure = gitEntry?.failure,
+                    bottomClearance = bottomClearance,
+                    modifier = listModifier,
+                )
+            } else {
+                GitChangeListPane(
+                    status = entry.gitSnapshot?.status,
+                    snapshotLoaded = entry.gitSnapshot != null,
+                    loading = entry.loadingGit,
+                    failure = gitEntry?.failure ?: entry.failure,
+                    selectedPath = selectedDiffPath,
+                    selectedStaged = selectedDiffStaged,
+                    canLoadDiff = actions.canLoadDiff,
+                    onSelectChange = callbacks.onSelectChange,
+                    canOperate = access.canWrite && gitEntry?.activeMutation == null,
+                    onStage = callbacks.onStage,
+                    onUnstage = callbacks.onUnstage,
+                    onRevert = callbacks.onRevert,
+                    actions = gitActionsBlock,
+                    inlineCommit = inlineCommitBlock,
+                    onResolveConflict = callbacks.onResolveConflict,
+                    onRetry = callbacks.onRetryGit,
+                    bottomClearance = bottomClearance,
+                    modifier = listModifier,
+                )
+            }
             ProjectWorkspaceSection.Github -> ProjectGithubListPane(
                 hostState = githubHostState,
                 entry = githubEntry,
@@ -307,6 +320,7 @@ internal fun ProjectWorkspaceContentHost(
                         section = section,
                         access = access,
                         actions = actions,
+                        showsBranchActions = showsBranchActions,
                         onBack = compactBack,
                         onShowBranches = callbacks.onShowBranches,
                         onShowWorktrees = callbacks.onShowWorktrees,
@@ -367,7 +381,7 @@ internal fun ProjectWorkspaceContentHost(
                         )
                     },
                     trailing = {
-                        if (section == ProjectWorkspaceSection.Git) {
+                        if (showsBranchActions) {
                             PoracodeIconButton(
                                 icon = PoracodeIcons.CallSplit,
                                 contentDescription = stringResource(R.string.git_view_branches),

@@ -29,7 +29,7 @@ import {
   runProjectAction,
   stopProjectAction,
 } from "@/renderer/actions/terminalActions";
-import { deleteWorktreeGroup } from "@/renderer/actions/worktreeActions";
+import { deleteWorktreeGroup, linkedWorktreeThreadIds } from "@/renderer/actions/worktreeActions";
 import {
   markThreadDone,
   openNewThreadInWorktree,
@@ -45,8 +45,7 @@ import { gitMenuIcons } from "./gitMenuIcons";
 import type { WorktreeThreadGroup } from "./groupThreads";
 import { useWorktreeGitItems } from "./useWorktreeActions";
 import { getWorktreeGroupStatusTone, WorktreeGroupHeader } from "./WorktreeGroupHeader";
-import { ConfirmDialog } from "@/renderer/components/common";
-import { RemoveWorktreeSummary } from "@/renderer/components/common/RemoveWorktreeSummary";
+import { RemoveWorktreeDialog } from "@/renderer/components/repositories/RemoveWorktreeDialog";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 
 export function SidebarWorktreeGroup(props: {
@@ -62,7 +61,7 @@ export function SidebarWorktreeGroup(props: {
   const { group, project, sortDisabled = false } = props;
   const { t } = useLingui();
   const compactLayout = useCompactLayout();
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleteThreadIds, setDeleteThreadIds] = useState<string[] | null>(null);
   const isGroupCollapsed = useIsWorktreeCollapsed(group.worktreePath);
   const toggleWorktreeCollapsed = useSidebarUiStore((s) => s.toggleWorktreeCollapsed);
   const worktreeGitItems = useWorktreeGitItems(project.id, group.worktreePath, gitMenuIcons);
@@ -102,6 +101,17 @@ export function SidebarWorktreeGroup(props: {
     });
   }
   const groupThreadIds = group.threads.map((thread) => thread.id);
+  const requestDeleteWorktree = () => {
+    setDeleteThreadIds(
+      linkedWorktreeThreadIds(
+        useAppStore.getState().threads,
+        project.id,
+        group.worktreePath,
+        groupThreadIds,
+        project.location.kind === "windows",
+      ),
+    );
+  };
   const activeThreads = group.threads.filter((thread) => !thread.done);
   const isDone = group.threads.every((thread) => thread.done);
   const latestThreadUpdatedAt = group.threads.reduce(
@@ -193,7 +203,7 @@ export function SidebarWorktreeGroup(props: {
             });
           if (key === "git-review") openWorktreeGit();
           if (key === "github-actions") useAppStore.getState().openGitHubActions(project.id);
-          if (key === "delete-worktree") setConfirmingDelete(true);
+          if (key === "delete-worktree") requestDeleteWorktree();
           if (key === "mark-all-done") {
             for (const thread of group.threads) {
               markThreadDone(thread.id);
@@ -232,7 +242,7 @@ export function SidebarWorktreeGroup(props: {
           onOpenFiles={openWorktreeFiles}
           onOpenGitReview={openWorktreeGit}
           onOpenTerminal={() => openWorktreeTerminal(project.id, group.worktreePath)}
-          onDeleteWorktree={() => setConfirmingDelete(true)}
+          onDeleteWorktree={requestDeleteWorktree}
           isDragging={isDragging}
           isDraggingAnything={!!source}
           isDone={isDone}
@@ -241,23 +251,20 @@ export function SidebarWorktreeGroup(props: {
           {...(props.projectTag !== undefined ? { projectTag: props.projectTag } : {})}
         />
       </ResponsiveContextMenu>
-      <ConfirmDialog
-        isOpen={confirmingDelete}
-        title={t`Remove worktree?`}
-        body={
-          <RemoveWorktreeSummary
-            branchName={
-              resolveWorktreeBranch(project.id, group.worktreePath, group.worktreeBranch) ??
-              group.worktreeBranch
-            }
-            threadCount={groupThreadIds.length}
-          />
+      <RemoveWorktreeDialog
+        isOpen={deleteThreadIds !== null}
+        projectId={project.id}
+        worktreePath={group.worktreePath}
+        branch={
+          resolveWorktreeBranch(project.id, group.worktreePath, group.worktreeBranch) ??
+          group.worktreeBranch
         }
-        confirmLabel={t`Remove`}
-        onClose={() => setConfirmingDelete(false)}
-        onConfirm={() => {
-          setConfirmingDelete(false);
-          deleteWorktreeGroup(project.id, group.worktreePath, groupThreadIds);
+        threadCount={deleteThreadIds?.length ?? groupThreadIds.length}
+        onClose={() => setDeleteThreadIds(null)}
+        onConfirm={(consent) => {
+          const threadIds = deleteThreadIds ?? groupThreadIds;
+          setDeleteThreadIds(null);
+          deleteWorktreeGroup(project.id, group.worktreePath, threadIds, consent);
         }}
       />
     </div>

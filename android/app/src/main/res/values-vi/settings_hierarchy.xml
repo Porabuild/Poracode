@@ -13,7 +13,7 @@
     <string name="settings_device_terminal_description">Cỡ chữ cho thiết bị đầu cuối của tác nhân và dự án</string>
     <string name="settings_device_git">Git</string>
     <string name="settings_device_git_description">Mặc định Git của máy tính và dự án</string>
-    <string name="settings_desktop_index_description">Hồ sơ, mức sử dụng, lịch, tác nhân và tích hợp</string>
+    <string name="settings_desktop_index_description">Hồ sơ, mức sử dụng, tác vụ tự động, tác nhân và tích hợp</string>
     <string name="settings_privacy">Quyền riêng tư</string>
     <string name="settings_privacy_description">Đọc chính sách quyền riêng tư của Poracode</string>
     <string name="settings_support">Hỗ trợ</string>

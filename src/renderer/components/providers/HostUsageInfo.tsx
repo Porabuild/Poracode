@@ -16,7 +16,11 @@ export function HostUsageInfo(props: { className?: string }) {
         variant="ghost"
         aria-label={t`About usage`}
         aria-expanded={open}
-        className={props.className ?? "size-7 min-h-7 min-w-7 text-muted"}
+        className={
+          props.className
+            ? `min-h-0 min-w-0 p-0 [--button-bg-hover:var(--row-hover)] ${props.className}`
+            : "size-7 min-h-7 min-w-7 text-muted [--button-bg-hover:var(--row-hover)]"
+        }
         onPress={() => setOpen(!open)}
       >
         <Info className="size-3.5" aria-hidden />

@@ -50,7 +50,7 @@ internal fun ScheduleAutomationControls(
     threads: List<ScheduleRunThreadTarget>,
     onChange: (ScheduleAutomationDraft) -> Unit,
 ) {
-    AutomationChoice(
+    if (!draft.shell) AutomationChoice(
         R.string.automations_execution,
         draft.mode,
         listOf(
@@ -58,7 +58,7 @@ internal fun ScheduleAutomationControls(
             "heartbeat" to stringResource(R.string.automations_existing_conversation),
         ),
     ) { onChange(draft.copy(mode = it)) }
-    if (draft.mode == "heartbeat") {
+    if (draft.mode == "heartbeat" && !draft.shell) {
         AutomationChoice(
             R.string.automations_conversation,
             draft.targetThreadId,

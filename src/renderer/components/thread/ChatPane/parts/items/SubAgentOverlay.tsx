@@ -13,6 +13,7 @@ import { useAppStore } from "@/renderer/state/appStore";
 import { useProject, useThread } from "@/renderer/state/useThread";
 import { useThreadRuntimeItem } from "@/renderer/state/useThreadRuntimeItem";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { IconButton } from "@/renderer/components/common/IconButton";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { useThreadTranscriptImageActions } from "../../useThreadTranscriptImageActions";
 import {
@@ -586,14 +587,9 @@ function Shell({
             ) : null}
           </span>
           {onClose ? (
-            <button
-              type="button"
-              aria-label={closeLabel ?? t`Close subagent`}
-              className="shrink-0 rounded p-1 text-muted/60 transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
-              onClick={onClose}
-            >
+            <IconButton aria-label={closeLabel ?? t`Close subagent`} onPress={onClose}>
               <X className="size-3.5" />
-            </button>
+            </IconButton>
           ) : null}
         </div>
       )}

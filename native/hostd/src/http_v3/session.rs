@@ -246,6 +246,8 @@ pub(crate) fn build_environment_descriptor(ctx: &V3DispatchContext<'_>) -> Value
         json!({ "versions": [1] }),
     );
     capabilities.insert("bulkThreadRemoval".to_owned(), json!({ "versions": [1] }));
+    // v1: automations accept `endsAt` and `action: "shell"`. Older hosts drop both.
+    capabilities.insert("automationOptions".to_owned(), json!({ "versions": [1] }));
     if ctx.db.is_some() {
         capabilities.insert(
             "runtimeHistoryNotices".to_owned(),

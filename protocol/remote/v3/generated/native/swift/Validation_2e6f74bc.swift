@@ -9,7 +9,7 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_4f0d65fc0beb94ec = RemoteSchema(type: "array", items: RemoteSchemas.schema_07ac8126ebacba78, unknownPolicy: .strip)
+  static let schema_4f00dedf9f0128d3 = RemoteSchema(type: "object", required: Set(["branch", "createdByUs", "location", "name", "repositoryId", "state"]), properties: ["baseCommit": RemoteSchemas.schema_bf0b727f7b1c6d07, "baseRef": RemoteSchemas.schema_bf0b727f7b1c6d07, "branch": RemoteSchemas.schema_bf0b727f7b1c6d07, "createdByUs": RemoteSchemas.schema_feeb8bb50144d96d, "currentBranch": RemoteSchemas.schema_bf0b727f7b1c6d07, "location": RemoteSchemas.schema_080f9cc154af9e27, "missing": RemoteSchemas.schema_feeb8bb50144d96d, "name": RemoteSchemas.schema_bf0b727f7b1c6d07, "repositoryId": RemoteSchemas.schema_dfc3f3726c991dbe, "state": RemoteSchemas.schema_cc1ffdd5da88b826], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -53,15 +53,15 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_50216c5a5c13886e = RemoteSchema(type: "array", maxItems: 500, items: RemoteSchemas.schema_2418d4dfdff80934, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_5027b509e87ee5fb = RemoteSchema(type: "object", required: Set(["path", "projectLocation", "type"]), properties: ["path": RemoteSchemas.schema_36fea325bf1aca70, "projectLocation": RemoteSchemas.schema_080f9cc154af9e27, "type": RemoteSchemas.schema_8d3732b59a0dd026], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
   static let schema_504e56daa51b991f = RemoteSchema(type: "object", required: Set(["profiles"]), properties: ["instance": RemoteSchemas.schema_b6587f8e609b1452, "profiles": RemoteSchemas.schema_444f48ad16efccca], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_505ae61467accdeb = RemoteSchema(type: "object", required: Set(["checkpoint"]), properties: ["checkpoint": RemoteSchemas.schema_09b66dd237e8c823], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

@@ -10,6 +10,8 @@ use crate::auth::AuthenticatedSession;
 use crate::command::{CommandError, Outcome};
 use crate::command_receipts::CommandReceipt;
 use crate::experiment_guard;
+use crate::native_supervisor::thread_folders::{FolderRequest, ThreadFolder};
+use crate::repositories::worktree_set::{ConfirmedWork, Parent};
 use crate::thread_commands::{RemoveThreads, ThreadCommands};
 use poracode_hostdb_writer::writer::now_iso;
 
@@ -25,7 +27,9 @@ mod runtime_gap;
 mod start;
 
 use commands::*;
-pub(crate) use commands::{import_session, prepare_worktree, start_worktree_setup};
+pub(crate) use commands::{
+    import_session, prepare_worktree, start_setup_shell, start_worktree_setup,
+};
 pub(crate) use history::decode_completed_turn_cursor;
 use history::*;
 use runtime_gap::*;

@@ -10,7 +10,7 @@ enum RemoteIntegrationsStrings {
   static var updateDescription: String {
     text("remoteIntegrations.route.update.description", "Desktop version and updates")
   }
-  static var schedules: String { text("remoteIntegrations.route.schedules", "Schedules") }
+  static var schedules: String { text("remoteIntegrations.route.schedules", "Automations") }
   static var schedulesDescription: String {
     text("remoteIntegrations.route.schedules.description", "Automated tasks on this desktop")
   }
@@ -43,12 +43,12 @@ enum RemoteIntegrationsStrings {
   static var loading: String { text("remoteIntegrations.state.loading", "Loading…") }
   static var unavailable: String { text("remoteIntegrations.state.unavailable", "Unavailable") }
   static var noSchedules: String {
-    text("remoteIntegrations.state.noSchedules", "No scheduled tasks")
+    text("remoteIntegrations.state.noSchedules", "No automations")
   }
   static var noSchedulesDescription: String {
     text(
       "remoteIntegrations.state.noSchedules.description",
-      "Create a task to run an agent automatically."
+      "Create an automation to run an agent or a command automatically."
     )
   }
   static var selectPR: String {
@@ -136,7 +136,7 @@ enum RemoteIntegrationsStrings {
     text("remoteIntegrations.schedule.noRuns", "No runs yet")
   }
   static var createSchedule: String {
-    text("remoteIntegrations.schedule.create", "Create Schedule")
+    text("remoteIntegrations.schedule.create", "Create Automation")
   }
   static var createWithAgent: String {
     text("remoteIntegrations.schedule.createWithAgent", "Create with Agent")
@@ -144,28 +144,28 @@ enum RemoteIntegrationsStrings {
   static var createWithAgentPrompt: String {
     text(
       "remoteIntegrations.schedule.createWithAgent.prompt",
-      "Help me create a schedule. Ask for any missing details, then use the Poracode schedule controls to create it for me."
+      "Help me create an automation. Ask for any missing details, then use the Poracode schedule controls to create it for me."
     )
   }
   static var editSchedule: String {
-    text("remoteIntegrations.schedule.edit", "Edit Schedule")
+    text("remoteIntegrations.schedule.edit", "Edit Automation")
   }
   static var confirmCreateSchedule: String {
-    text("remoteIntegrations.schedule.confirmCreate", "Create this schedule?")
+    text("remoteIntegrations.schedule.confirmCreate", "Create this automation?")
   }
   static var confirmEditSchedule: String {
-    text("remoteIntegrations.schedule.confirmEdit", "Save changes to this schedule?")
+    text("remoteIntegrations.schedule.confirmEdit", "Save changes to this automation?")
   }
   static var confirmRunSchedule: String {
-    text("remoteIntegrations.schedule.confirmRun", "Run this schedule now?")
+    text("remoteIntegrations.schedule.confirmRun", "Run automation now?")
   }
   static var confirmDeleteSchedule: String {
-    text("remoteIntegrations.schedule.confirmDelete", "Delete this schedule?")
+    text("remoteIntegrations.schedule.confirmDelete", "Delete automation?")
   }
   static var deleteScheduleMessage: String {
     text(
       "remoteIntegrations.schedule.deleteMessage",
-      "This removes the schedule and all its saved run results."
+      "This removes the automation and all its saved run results."
     )
   }
   static var filterAll: String {
@@ -190,10 +190,10 @@ enum RemoteIntegrationsStrings {
     text("remoteIntegrations.schedule.runningNow", "Running now")
   }
   static var noMatchingSchedules: String {
-    text("remoteIntegrations.schedule.noMatching", "No matching schedules.")
+    text("remoteIntegrations.schedule.noMatching", "No matching automations.")
   }
   static var searchSchedules: String {
-    text("remoteIntegrations.schedule.search", "Search scheduled tasks")
+    text("remoteIntegrations.schedule.search", "Search automations")
   }
   static var suggestions: String {
     text("remoteIntegrations.schedule.suggestions", "Suggestions")

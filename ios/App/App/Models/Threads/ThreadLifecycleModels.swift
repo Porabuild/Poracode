@@ -447,7 +447,7 @@ enum ThreadRemoteCommand: Encodable, Hashable, Sendable {
   case setDone(Bool)
   case setStarred(Bool)
   case setWorktree(path: String, branch: String? = nil, isNew: Bool? = nil)
-  case deleteWorktreeGroup(projectID: String, worktreePath: String, threadIDs: [String])
+  case deleteWorktreeGroup(projectID: String, worktreePath: String, threadIDs: [String], confirmedRepositoryWork: [ConfirmedRepositoryWork]? = nil)
   case archive
   case unarchive
   case delete
@@ -492,11 +492,12 @@ enum ThreadRemoteCommand: Encodable, Hashable, Sendable {
       try values.encode(path, forKey: .worktreePath)
       try values.encodeIfPresent(branch, forKey: .worktreeBranch)
       try values.encodeIfPresent(isNew, forKey: .isNewWorktree)
-    case .deleteWorktreeGroup(let projectID, let worktreePath, let threadIDs):
+    case .deleteWorktreeGroup(let projectID, let worktreePath, let threadIDs, let confirmed):
       try values.encode("delete-worktree-group", forKey: .kind)
       try values.encode(projectID, forKey: .projectID)
       try values.encode(worktreePath, forKey: .worktreePath)
       try values.encode(threadIDs, forKey: .threadIDs)
+      try values.encodeIfPresent(confirmed, forKey: .confirmedRepositoryWork)
     case .archive:
       try values.encode("archive", forKey: .kind)
     case .unarchive:
@@ -527,6 +528,7 @@ enum ThreadRemoteCommand: Encodable, Hashable, Sendable {
     case worktreeBranch
     case isNewWorktree
     case threadIDs = "threadIds"
+    case confirmedRepositoryWork
     case link
     case force
     case repository

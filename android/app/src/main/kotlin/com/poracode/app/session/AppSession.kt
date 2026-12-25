@@ -63,6 +63,8 @@ class AppSession(
     )
     data class UiState(
         val scheduleRevision: Long = 0,
+        /** Raised by each projects-changed event and each resync, which may have missed one. */
+        val projectsRevision: Long = 0,
         val phase: Phase = Phase.Launching,
         val profile: com.poracode.app.model.ConnectionProfile? = null,
         val socketState: RemoteWebSocketClient.ConnectionState =
@@ -78,6 +80,7 @@ class AppSession(
          */
         val liveProjectCommandResultVersions: Set<Int> = emptySet(),
         val liveThreadForkVersions: Set<Int> = emptySet(),
+        val liveAutomationOptionVersions: Set<Int> = emptySet(),
         val liveTerminalCursorSyncVersions: Set<Int> = emptySet(),
         /**
          * Live `capabilities.chunkedAttachmentUpload` when version 1 is

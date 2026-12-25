@@ -365,6 +365,14 @@ internal val schema_34c6abe4c0f0f18b: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("id", "label", "selection"), properties = mapOf("brief" to schema_ba7dfbe6c754d186, "fallbacks" to schema_1a1739a8f993b2cd, "id" to schema_020cad6f356d7c67, "label" to schema_6350bebbf3d13115, "noEdits" to schema_d2dd3595e1b5e5dc, "parallel" to schema_26b4e18f34e4cea0, "selection" to schema_f6d58afb72e70c14), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_34cd5347cde0dfdc: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("operationKey", "projectId", "selections"), properties = mapOf("branch" to schema_00876431431924e0, "keepChangesInSource" to schema_feeb8bb50144d96d, "operationKey" to schema_76ba6b1ee1436f68, "projectId" to schema_36fea325bf1aca70, "selections" to schema_5f45dcab91cdaa88, "transferUncommitted" to schema_feeb8bb50144d96d), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_34e161f1da575ac0: RemoteSchema by lazy {
+    RemoteSchema(type = "array", items = schema_e5b858ff78d791dd, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_3512bd687eb85e90: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("before"), JsonPrimitive("after")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -377,10 +385,6 @@ internal val schema_35421c706b792d4c: RemoteSchema by lazy {
     RemoteSchema(unionKind = "oneOf", options = listOf(schema_4093b2937e4bbe14, schema_bc854d61f3c8dc6e, schema_145d8a7cbac565e1, schema_7bae770a0efbe60b), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
-internal val schema_3544a81094481639: RemoteSchema by lazy {
-    RemoteSchema(type = "object", properties = mapOf("boundedCatalogChanges" to schema_a9266ff57466f267, "browserForward" to schema_a9266ff57466f267, "bulkThreadRemoval" to schema_a9266ff57466f267, "catalogMutations" to schema_a9266ff57466f267, "chunkedAttachmentUpload" to schema_690edd43e063b547, "conversationSearch" to schema_a9266ff57466f267, "conversationSnapshots" to schema_a9266ff57466f267, "crossHostReadRelay" to schema_a9266ff57466f267, "crossHostThreadReads" to schema_a9266ff57466f267, "deviceWorkspace" to schema_c288e6607451a3b8, "experiments" to schema_a9266ff57466f267, "flatThreadReorder" to schema_a9266ff57466f267, "historyDetails" to schema_a9266ff57466f267, "memoryCatalog" to schema_a9266ff57466f267, "projectCommandResults" to schema_a9266ff57466f267, "pushRouting" to schema_a9266ff57466f267, "runtimeHistoryNotices" to schema_a9266ff57466f267, "sessionImport" to schema_a9266ff57466f267, "sshEnvironments" to schema_a9266ff57466f267, "terminalCursorSync" to schema_a9266ff57466f267, "terminalInput" to schema_a9266ff57466f267, "threadConversationReads" to schema_a9266ff57466f267, "threadForks" to schema_a9266ff57466f267, "threadHistoryResume" to schema_a9266ff57466f267, "threadLaunchMetadata" to schema_a9266ff57466f267, "threadRuntimeSelection" to schema_a9266ff57466f267, "threadTransfer" to schema_f28a72c68f9441ae), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
 internal val schema_356ae1fc455ec4c8: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("rename")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -391,6 +395,10 @@ internal val schema_35962a43ae5cecce: RemoteSchema by lazy {
 
 internal val schema_35c107fafb96bccf: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("home"), JsonPrimitive("back"), JsonPrimitive("enter"), JsonPrimitive("backspace")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_3612d3af910be70f: RemoteSchema by lazy {
+    RemoteSchema(type = "array", items = schema_9a86c086ebd15591, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_3615f9310cd4ee9d: RemoteSchema by lazy {

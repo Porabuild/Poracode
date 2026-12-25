@@ -11,6 +11,8 @@ mod tests;
 #[derive(Debug, PartialEq)]
 pub(crate) enum ScheduleError {
     Invalid(String),
+    /// The caller may not run shell commands on this host.
+    ShellForbidden,
     NotFound,
     Failed(String),
 }
@@ -20,8 +22,34 @@ impl std::fmt::Display for ScheduleError {
         match self {
             Self::Invalid(message) | Self::Failed(message) => f.write_str(message),
             Self::NotFound => f.write_str("Scheduled task not found."),
+            Self::ShellForbidden => {
+                f.write_str("This device does not have terminal access to this host.")
+            }
         }
     }
+}
+
+/// Who is asking. A paired device needs terminal access to save or start a
+/// shell command, as it would to type one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ScheduleCaller {
+    Host,
+    Device { terminal: bool },
+}
+
+fn check_shell(caller: ScheduleCaller, automation: &Automation) -> Result<(), ScheduleError> {
+    if automation.is_shell() && caller == (ScheduleCaller::Device { terminal: false }) {
+        return Err(ScheduleError::ShellForbidden);
+    }
+    Ok(())
+}
+
+/// Whether settings that will be stored without validation could run a shell
+/// command. Settings that do not parse count, because storing them rewrites
+/// some spellings (`1.0` becomes `1`) into ones that do.
+pub(crate) fn may_run_shell(automation: &Value) -> bool {
+    !automation.is_null()
+        && Automation::parse(automation).map_or(true, |automation| automation.is_shell())
 }
 
 fn automation_value(automation: &Automation) -> Result<Value, ScheduleError> {
@@ -73,20 +101,30 @@ impl DurableServices {
             })
     }
 
-    pub(crate) fn create_schedule(&self, input: &Value) -> Result<Value, ScheduleError> {
-        let input = ScheduleInput::parse(input).map_err(ScheduleError::Invalid)?;
+    pub(crate) fn create_schedule(
+        &self,
+        input: &Value,
+        caller: ScheduleCaller,
+    ) -> Result<Value, ScheduleError> {
+        let mut input = ScheduleInput::parse(input).map_err(ScheduleError::Invalid)?;
+        let automation = input
+            .settle_automation(None)
+            .map_err(ScheduleError::Invalid)?;
+        check_shell(caller, &automation)?;
         let _edit = lock_unpoisoned(&self.schedule_tick);
         let now = now_ms();
         let mut task = input.fields;
-        let (enabled, next) = resolve_enablement(&task["recurrence"], task["enabled"] == true, now)
-            .map_err(ScheduleError::Invalid)?;
+        let (enabled, next) = resolve_enablement(
+            &task["recurrence"],
+            task["enabled"] == true,
+            automation.end_ms(),
+            now,
+        )
+        .map_err(ScheduleError::Invalid)?;
         let now = format_iso_ms(now);
         let fresh = [
             ("id", json!(Uuid::new_v4().to_string())),
-            (
-                "automation",
-                automation_value(&input.automation.unwrap_or_default())?,
-            ),
+            ("automation", automation_value(&automation)?),
             ("enabled", json!(enabled)),
             ("nextRunAt", next),
             ("lastRunAt", Value::Null),
@@ -102,10 +140,19 @@ impl DurableServices {
         self.write_schedule(task)
     }
 
-    pub(crate) fn update_schedule(&self, id: &str, input: &Value) -> Result<Value, ScheduleError> {
-        let input = ScheduleInput::parse(input).map_err(ScheduleError::Invalid)?;
+    pub(crate) fn update_schedule(
+        &self,
+        id: &str,
+        input: &Value,
+        caller: ScheduleCaller,
+    ) -> Result<Value, ScheduleError> {
+        let mut input = ScheduleInput::parse(input).map_err(ScheduleError::Invalid)?;
         let _edit = lock_unpoisoned(&self.schedule_tick);
-        self.stored_schedule(id)?;
+        let previous = Automation::parse(&self.stored_schedule(id)?["automation"]).ok();
+        let automation = input
+            .settle_automation(previous.as_ref())
+            .map_err(ScheduleError::Invalid)?;
+        check_shell(caller, &automation)?;
         self.supersede_schedule_runs(id)?;
         let current = self.stored_schedule(id)?;
         let now = now_ms();
@@ -114,17 +161,15 @@ impl DurableServices {
         let kept = wants_enabled
             .then(|| kept_interval_run(&current, &fields["recurrence"], now))
             .flatten();
+        let end = automation.end_ms();
         let (enabled, next) = match kept {
-            Some(next) => (true, json!(next)),
-            None => resolve_enablement(&fields["recurrence"], wants_enabled, now)
+            Some(next) if end.is_none_or(|end| parse_iso_ms(&next) <= Some(end)) => {
+                (true, json!(next))
+            }
+            Some(_) => (false, Value::Null),
+            None => resolve_enablement(&fields["recurrence"], wants_enabled, end, now)
                 .map_err(ScheduleError::Invalid)?,
         };
-
-        let previous = Automation::parse(&current["automation"]).ok();
-        let automation = input
-            .automation
-            .or_else(|| previous.clone())
-            .unwrap_or_default();
         let restarts =
             (current["enabled"] != true && enabled) || previous.as_ref() != Some(&automation);
 
@@ -140,6 +185,10 @@ impl DurableServices {
         let Value::Object(mut task) = current else {
             return Err(ScheduleError::Failed("Stored schedule is invalid.".into()));
         };
+        // The ids belong to the project they were chosen in.
+        if fields.contains_key("projectId") && fields["projectId"] != task["projectId"] {
+            task.remove("repositories");
+        }
         task.extend(fields);
         task.insert("automation".into(), automation_value(&automation)?);
         task.insert("enabled".into(), json!(enabled));
@@ -183,14 +232,21 @@ impl DurableServices {
 
     /// Start a schedule immediately. Its next scheduled run is unchanged, and
     /// a schedule that is already running is left alone.
-    pub(crate) fn run_schedule_now(&self, id: &str) -> Result<Value, ScheduleError> {
+    pub(crate) fn run_schedule_now(
+        &self,
+        id: &str,
+        caller: ScheduleCaller,
+    ) -> Result<Value, ScheduleError> {
         let _tick = lock_unpoisoned(&self.schedule_tick);
         let mut task = self.stored_schedule(id)?;
+        let automation = Automation::parse(&task["automation"]).ok();
+        if let Some(automation) = &automation {
+            check_shell(caller, automation)?;
+        }
         if self.is_schedule_busy(id) {
             return Ok(task);
         }
-        let spent = Automation::parse(&task["automation"])
-            .ok()
+        let spent = automation
             .and_then(|automation| automation.max_iterations)
             .is_some_and(|max| task["iterationCount"].as_u64() >= Some(u64::from(max)));
         if spent {

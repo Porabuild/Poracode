@@ -163,11 +163,13 @@ struct SettingsUsageView: View {
     let snapshots = SettingsUsagePresentation.ordered(
       usage.snapshots, providerOrder: display.order
     )
+    let latestFetchedAt = snapshots.lazy.map(\.fetchedAt).max()
     ForEach(snapshots, id: \.providerId) { snapshot in
       SettingsUsageProviderSection(
         snapshot: snapshot,
         displayMode: display.usageDisplayMode,
         showsEstimatedCost: display.showEstimatedCost,
+        latestFetchedAt: latestFetchedAt,
         isExpanded: Binding(
           get: { expandedSidebarProvider == snapshot.providerId || !display.isCollapsed(snapshot.providerId) },
           set: { expanded in
@@ -186,7 +188,7 @@ struct SettingsUsageView: View {
         $0.order = visible + $0.order.filter { !visibleSet.contains($0) }
       }
     }
-    if let fetchedAt = usage.snapshots.map(\.fetchedAt).max() {
+    if let fetchedAt = latestFetchedAt, fetchedAt > 0 {
       let date = Date(timeIntervalSince1970: TimeInterval(fetchedAt) / 1_000)
       Text(SettingsUIStrings.updatedAgo(SettingsUsageRelative.format(date)))
         .font(.footnote)
@@ -233,6 +235,7 @@ struct SettingsUsageProviderSection: View {
   let snapshot: SettingsUsageSnapshot
   var displayMode: SettingsUsageDisplayMode = .used
   let showsEstimatedCost: Bool
+  var latestFetchedAt: Int64? = nil
   @Binding var isExpanded: Bool
 
   @Environment(\.colorScheme) private var colorScheme
@@ -258,6 +261,11 @@ struct SettingsUsageProviderSection: View {
         }
         if let meta = metaLine {
           UsageCostLine(text: meta)
+        }
+        if let staleDate = staleUpdatedDate {
+          Text(SettingsUIStrings.updatedAgo(SettingsUsageRelative.format(staleDate)))
+            .font(.caption2)
+            .foregroundStyle(.secondary)
         }
       }
       .padding(.vertical, 2)
@@ -312,6 +320,10 @@ struct SettingsUsageProviderSection: View {
       snapshot,
       showsEstimatedCost: showsEstimatedCost
     )
+  }
+
+  private var staleUpdatedDate: Date? {
+    SettingsUsagePresentation.staleUpdatedDate(for: snapshot, latestFetchedAt: latestFetchedAt)
   }
 
   private func statusLabel(_ status: SettingsUsageStatus) -> String {

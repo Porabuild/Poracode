@@ -41,6 +41,10 @@ pub const USAGE_CACHE_VERSION: u32 = 23;
 const DEFAULT_REFRESH_INTERVAL_MS: u64 = 5 * 60_000;
 const MIN_REFRESH_INTERVAL_MS: u64 = 2 * 60_000;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS: u64 = 5 * 60_000;
+/// Cap individual condvar waits so wall-clock jumps across system sleep/wake
+/// trigger overdue refreshes promptly instead of waiting out a frozen monotonic
+/// timer.
+const WAKE_CHECK_SLICE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Serialize, Deserialize)]
 struct UsageCacheFile {
@@ -75,6 +79,27 @@ fn fresh_balance(captured: u64, now: u64) -> bool {
     captured > 0 && captured <= now && now - captured < 86_400_000
 }
 
+fn profile_instance<'a>(id: &str, settings: &'a Value) -> Option<&'a Value> {
+    id.split_once(':')?;
+    let profiles = settings.get("agentInstances")?.as_object()?;
+    profiles
+        .iter()
+        .rev()
+        .find(|(key, instance)| {
+            collectors::profile_identity(key, instance).is_some_and(|(key, _)| key == id)
+        })
+        .map(|(_, instance)| instance)
+}
+
+fn profile_scope_with_generation(instance: &Value, generation: Option<&str>) -> Option<String> {
+    match generation {
+        Some(generation) => Some(sha256_hex(
+            &serde_json::to_string(&(instance, generation)).ok()?,
+        )),
+        None => Some(sha256_hex(&instance.to_string())),
+    }
+}
+
 fn profile_scope(id: &str, settings: &Value) -> Option<String> {
     if let Some(spec) = BUILTIN_COLLECTORS.iter().find(|spec| spec.id == id) {
         return spec
@@ -82,17 +107,40 @@ fn profile_scope(id: &str, settings: &Value) -> Option<String> {
             .and_then(|account| account(settings))
             .map(|account| sha256_hex(&account));
     }
-    id.split_once(':')?;
-    let profiles = settings.get("agentInstances")?.as_object()?;
-    let (_, instance) = profiles.iter().rev().find(|(key, instance)| {
-        collectors::profile_identity(key, instance).is_some_and(|(key, _)| key == id)
-    })?;
-    match collectors::profile_credential_generation(id, instance) {
-        Some(generation) => Some(sha256_hex(
-            &serde_json::to_string(&(instance, generation)).ok()?,
-        )),
-        None => Some(sha256_hex(&instance.to_string())),
+    let instance = profile_instance(id, settings)?;
+    let generation = collectors::profile_credential_generation(id, instance);
+    profile_scope_with_generation(instance, generation.as_deref())
+}
+
+/// Reconcile a profile's pre-collection `scope` against `current_settings`.
+///
+/// When the collector itself renewed the profile's credential file in place,
+/// `renewed_generation` holds the exact file generation written by that renewal:
+/// we compute the expected scope from `(initial_instance, renewed_generation)`
+/// and still compare it against `profile_scope(id, current_settings)` so any
+/// external account swap, deletion, or `agentInstances` edit after renewal is
+/// still rejected.
+fn reconcile_profile_scope(
+    id: &str,
+    initial_settings: &Value,
+    current_settings: &Value,
+    renewed_generation: Option<&str>,
+    scope: &mut Option<String>,
+) -> bool {
+    let current_scope = profile_scope(id, current_settings);
+    if id.contains(':')
+        && let Some(generation) = renewed_generation
+        && let Some(cur_instance) = profile_instance(id, current_settings)
+        && Some(cur_instance) == profile_instance(id, initial_settings)
+    {
+        let expected = profile_scope_with_generation(cur_instance, Some(generation));
+        if expected.is_some() && expected == current_scope {
+            *scope = expected;
+            return true;
+        }
+        return false;
     }
+    *scope == current_scope
 }
 
 fn configured_cache_ids(settings: &Value) -> Option<BTreeSet<String>> {
@@ -728,14 +776,16 @@ impl UsageInner {
                     snap.and_then(|s| s["rateLimitedUntil"].as_u64())
                         .unwrap_or(0),
                 );
-                // A failed collection must not spin on an already-expired snapshot.
+                // A failed collection must not spin on an already-expired snapshot,
+                // and a backward clock jump must not stretch the retry wait past
+                // `MIN_REFRESH_INTERVAL_MS`.
                 if due_at > now_ms {
                     due_at - now_ms
                 } else {
                     last_tick_ms
                         .saturating_add(MIN_REFRESH_INTERVAL_MS)
                         .saturating_sub(now_ms)
-                        .max(1)
+                        .clamp(1, MIN_REFRESH_INTERVAL_MS)
                 }
             })
             .min()
@@ -870,7 +920,7 @@ impl UsageInner {
                             break;
                         };
 
-                        let scope = profile_scope(&target.provider_id, &settings_doc);
+                        let mut scope = profile_scope(&target.provider_id, &settings_doc);
                         let prev_snap = self.snapshots.lock().ok().and_then(|g| {
                             g.get(&target.provider_id)?
                                 .for_provider(&target.provider_id, &scope)
@@ -897,6 +947,7 @@ impl UsageInner {
                             isolated_home: target.isolated_home,
                             home: None,
                             wsl: Some(Arc::clone(&wsl)),
+                            renewed_generation: Mutex::new(None),
                         };
                         let mut snap = (target.spec.collect)(&ctx);
 
@@ -934,16 +985,14 @@ impl UsageInner {
                             map.remove(&target.provider_id);
                         }
 
-                        // A periodic quota refresh must not rescan conversation logs
-                        // or erase the last explicit activity read for this profile.
-                        let activity = if force && !background {
-                            collectors::local_activity::read(&ctx)
-                        } else {
-                            prev_snap
-                                .as_ref()
-                                .and_then(|s| s.get("localActivity"))
-                                .cloned()
-                        };
+                        // Metadata-fingerprinted local activity avoids rescanning
+                        // unchanged journals while picking up newly written turns
+                        // automatically during background refreshes.
+                        let activity = collectors::local_activity::read_cached(
+                            &ctx,
+                            force && !background,
+                            prev_snap.as_ref().and_then(|s| s.get("localActivity")),
+                        );
                         let mut final_snap = retain_on_transient_failure(prev_snap, snap);
                         if let Some(obj) = final_snap.as_object_mut() {
                             obj.remove("localActivity");
@@ -951,6 +1000,11 @@ impl UsageInner {
                                 obj.insert("localActivity".into(), activity);
                             }
                         }
+                        let renewed_gen = ctx
+                            .renewed_generation
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone();
                         if target.spec.id == "claude" && estimates_enabled(&settings_doc) {
                             // A scanner already runs bounded parallel workers. Avoid multiplying
                             // their memory footprint across concurrent profile refreshes.
@@ -963,7 +1017,13 @@ impl UsageInner {
                             }
                             let current = self.read_settings_doc();
                             if estimates_enabled(&current)
-                                && scope == profile_scope(&target.provider_id, &current)
+                                && reconcile_profile_scope(
+                                    &target.provider_id,
+                                    &settings_doc,
+                                    &current,
+                                    renewed_gen.as_deref(),
+                                    &mut scope,
+                                )
                             {
                                 claude_cost::enrich(
                                     &mut final_snap,
@@ -988,11 +1048,18 @@ impl UsageInner {
                         {
                             continue;
                         }
-                        if (target.provider_id.contains(':') && scope.is_none())
-                            || ((target.provider_id == "gemini"
-                                || target.provider_id.contains(':'))
-                                && scope != profile_scope(&target.provider_id, current))
+                        if (target.provider_id == "gemini" || target.provider_id.contains(':'))
+                            && !reconcile_profile_scope(
+                                &target.provider_id,
+                                &settings_doc,
+                                current,
+                                renewed_gen.as_deref(),
+                                &mut scope,
+                            )
                         {
+                            continue;
+                        }
+                        if target.provider_id.contains(':') && scope.is_none() {
                             continue;
                         }
                         if let Ok(mut guard) = self.snapshots.lock() {
@@ -1083,21 +1150,52 @@ fn retain_on_transient_failure(prev: Option<Value>, snap: Value) -> Value {
     }
     merged
 }
+#[derive(Clone, Copy, Debug)]
+struct RefreshSchedule {
+    monotonic_deadline: Instant,
+    wall_deadline_ms: u64,
+}
+
+impl RefreshSchedule {
+    fn after(now_instant: Instant, now_ms: u64, interval_ms: u64) -> Option<Self> {
+        let monotonic_deadline = now_instant.checked_add(Duration::from_millis(interval_ms))?;
+        Some(Self {
+            monotonic_deadline,
+            wall_deadline_ms: now_ms.saturating_add(interval_ms),
+        })
+    }
+
+    fn is_due(self, now_instant: Instant, now_ms: u64) -> bool {
+        now_instant >= self.monotonic_deadline || now_ms >= self.wall_deadline_ms
+    }
+
+    fn next_wait(self, now_instant: Instant, now_ms: u64, max_slice: Duration) -> Option<Duration> {
+        if self.is_due(now_instant, now_ms) {
+            return None;
+        }
+        let mono_rem = self
+            .monotonic_deadline
+            .saturating_duration_since(now_instant);
+        let wall_rem = Duration::from_millis(self.wall_deadline_ms.saturating_sub(now_ms));
+        Some(mono_rem.min(wall_rem).min(max_slice))
+    }
+}
+
 fn auto_refresh_loop(inner: &Arc<UsageInner>) {
-    let mut deadline = None;
+    let mut schedule = None;
     let mut reschedule = true;
     let mut last_tick_ms = epoch_ms_now();
     loop {
         if reschedule {
             let doc = inner.read_settings_doc();
             // The legacy SQLite-only host has no settings commit listener.
-            deadline = if inner.settings.is_some() && !usage_auto_refresh_enabled(&doc) {
+            schedule = if inner.settings.is_some() && !usage_auto_refresh_enabled(&doc) {
                 None
             } else {
                 let ids = inner.resolve_target_ids(&doc, None);
-                let interval =
-                    inner.next_refresh_delay_ms(&doc, &ids, epoch_ms_now(), last_tick_ms);
-                Instant::now().checked_add(Duration::from_millis(interval))
+                let now_ms = epoch_ms_now();
+                let interval = inner.next_refresh_delay_ms(&doc, &ids, now_ms, last_tick_ms);
+                RefreshSchedule::after(Instant::now(), now_ms, interval)
             };
         }
         let mut state = inner
@@ -1109,8 +1207,10 @@ fn auto_refresh_loop(inner: &Arc<UsageInner>) {
             && state.pending.is_empty()
             && !inner.shutdown.load(Ordering::Acquire)
         {
-            state = if let Some(at) = deadline {
-                let Some(delay) = at.checked_duration_since(Instant::now()) else {
+            state = if let Some(target) = schedule {
+                let Some(delay) =
+                    target.next_wait(Instant::now(), epoch_ms_now(), WAKE_CHECK_SLICE)
+                else {
                     break;
                 };
                 inner
@@ -1132,7 +1232,7 @@ fn auto_refresh_loop(inner: &Arc<UsageInner>) {
             reschedule = true;
             continue;
         }
-        let due = deadline.is_some_and(|at| Instant::now() >= at);
+        let due = schedule.is_some_and(|target| target.is_due(Instant::now(), epoch_ms_now()));
         let all = std::mem::take(&mut state.all);
         let pending: Vec<_> = std::mem::take(&mut state.pending).into_iter().collect();
         drop(state);
@@ -1824,11 +1924,152 @@ mod tests {
         );
         assert_eq!(
             provider_refresh_interval_ms(&settings, "antigravity"),
-            15 * 60_000
+            10 * 60_000
         );
         assert_eq!(
             provider_refresh_interval_ms(&settings, "claude"),
             10 * 60_000
+        );
+        assert_eq!(
+            provider_refresh_interval_ms(&Value::Null, "antigravity"),
+            5 * 60_000
+        );
+        assert_eq!(
+            provider_refresh_interval_ms(&Value::Null, "muse"),
+            15 * 60_000
+        );
+    }
+
+    #[test]
+    fn reconcile_profile_scope_adopts_own_renewal_and_rejects_external_changes() {
+        let home = tempfile::tempdir().unwrap();
+        let profile_home = home.path().join("codex-work");
+        fs::create_dir_all(&profile_home).unwrap();
+        let auth = profile_home.join("auth.json");
+        fs::write(&auth, b"initial").unwrap();
+        let id = "codex:work";
+        let settings = json!({
+            "agentInstances": {
+                "work": {"driver": "codex", "config": {"homeDir": profile_home}}
+            }
+        });
+        let mut scope = profile_scope(id, &settings);
+
+        // Simulate in-place renewal replacing auth.json atomically.
+        let replacement = profile_home.join("auth.json.tmp");
+        fs::write(&replacement, b"renewed-token").unwrap();
+        fs::rename(&replacement, &auth).unwrap();
+        let renewed_gen =
+            collectors::profile_credential_generation(id, profile_instance(id, &settings).unwrap());
+        assert!(reconcile_profile_scope(
+            id,
+            &settings,
+            &settings,
+            renewed_gen.as_deref(),
+            &mut scope,
+        ));
+        assert_eq!(scope, profile_scope(id, &settings));
+
+        // An external account swap after renewal changes the file generation again -> must reject.
+        let swap = profile_home.join("auth.json.swap");
+        fs::write(&swap, b"different-account").unwrap();
+        fs::rename(&swap, &auth).unwrap();
+        let mut stale_scope = scope.clone();
+        assert!(!reconcile_profile_scope(
+            id,
+            &settings,
+            &settings,
+            renewed_gen.as_deref(),
+            &mut stale_scope,
+        ));
+
+        // Deleting auth.json after renewal -> must reject.
+        fs::remove_file(&auth).unwrap();
+        let mut deleted_scope = scope.clone();
+        assert!(!reconcile_profile_scope(
+            id,
+            &settings,
+            &settings,
+            renewed_gen.as_deref(),
+            &mut deleted_scope,
+        ));
+
+        // Editing agentInstances after renewal -> must reject.
+        let changed_settings = json!({
+            "agentInstances": {
+                "work": {"driver": "codex", "config": {"homeDir": home.path().join("other")}}
+            }
+        });
+        assert!(!reconcile_profile_scope(
+            id,
+            &settings,
+            &changed_settings,
+            renewed_gen.as_deref(),
+            &mut scope,
+        ));
+    }
+
+    #[test]
+    fn next_refresh_delay_clamps_backward_clock_jump_for_due_snapshots() {
+        let (_dir, svc) = test_usage_service();
+        let settings = json!({"usage": {"refreshIntervalMinutes": 5}});
+        let ids = vec!["claude".to_owned()];
+        let last_tick = 10_000_000_000u64;
+        // Snapshot already expired relative to now, while clock jumped backward behind last_tick.
+        svc.inner.snapshots.lock().unwrap().insert(
+            "claude".to_owned(),
+            CachedUsage {
+                value: json!({"providerId": "claude", "fetchedAt": 1}),
+                scope: None,
+            },
+        );
+        let delay =
+            svc.inner
+                .next_refresh_delay_ms(&settings, &ids, last_tick - 3_600_000, last_tick);
+        assert_eq!(delay, MIN_REFRESH_INTERVAL_MS);
+    }
+
+    #[test]
+    fn refresh_schedule_catches_up_after_sleep_and_survives_backward_clock_jumps() {
+        let t0 = Instant::now();
+        let wall0 = 1_700_000_000_000u64;
+        let sched = RefreshSchedule::after(t0, wall0, 5 * 60_000).expect("schedule");
+
+        // Normal sleep caps each slice to WAKE_CHECK_SLICE.
+        assert_eq!(
+            sched.next_wait(t0, wall0, WAKE_CHECK_SLICE),
+            Some(WAKE_CHECK_SLICE)
+        );
+        // Final slice waits only the exact remainder.
+        assert_eq!(
+            sched.next_wait(
+                t0 + Duration::from_secs(290),
+                wall0 + 290_000,
+                WAKE_CHECK_SLICE
+            ),
+            Some(Duration::from_secs(10))
+        );
+
+        // macOS sleep/wake: Instant barely moved, but wall clock jumped 2 hours.
+        assert!(sched.is_due(t0 + Duration::from_secs(5), wall0 + 2 * 3_600_000));
+        assert_eq!(
+            sched.next_wait(
+                t0 + Duration::from_secs(5),
+                wall0 + 2 * 3_600_000,
+                WAKE_CHECK_SLICE
+            ),
+            None
+        );
+
+        // Backward NTP clock jump: wall clock went back 2 hours, but monotonic deadline fires on time.
+        assert!(sched.is_due(t0 + Duration::from_secs(300), wall0 - 2 * 3_600_000));
+        assert_eq!(
+            sched.next_wait(
+                t0 + Duration::from_secs(290),
+                wall0 - 2 * 3_600_000,
+                WAKE_CHECK_SLICE
+            ),
+            Some(Duration::from_secs(10))
         );
     }
 

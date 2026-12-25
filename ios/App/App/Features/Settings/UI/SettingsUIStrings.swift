@@ -200,7 +200,7 @@ enum SettingsUIStrings {
   static var desktopSettingsDescription: String {
     text(
       "settings.desktop.description",
-      "Schedules, AI, agents, and archived threads on the paired desktop"
+      "Automations, AI, agents, and archived threads on the paired desktop"
     )
   }
   static var desktopSettingsSummary: String {

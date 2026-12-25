@@ -10,7 +10,7 @@ import { openTodoActions } from "./todoActions";
 import { TodoCheckButton } from "./TodoCheckButton";
 
 const todoActionButtonClass =
-  "flex size-[18px] shrink-0 items-center justify-center rounded text-muted/55 transition group-hover/todo:opacity-100 focus-visible:opacity-100";
+  "flex size-[18px] shrink-0 items-center justify-center rounded-3xl text-muted/55 transition hover:bg-[var(--row-hover)] group-hover/todo:opacity-100 focus-visible:opacity-100";
 
 export function TodoRow(props: {
   todo: NotesTodoItem;

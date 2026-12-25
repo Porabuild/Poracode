@@ -118,6 +118,7 @@ final class AppSession {
     var auxiliaryRichChatSuites: [ObjectIdentifier: RichChatControllerSuite] = [:]
     var richChatPresentationOwners: [ObjectIdentifier: Set<UUID>] = [:]
     let sideChats = SideChatStore()
+    let repositories = RepositoriesStore()
     let checkpointRevertAttempts = RichChatCheckpointRevertAttempts()
 
     // Tracked foreground tasks — cancelled on background / unpair / host swap.
@@ -173,6 +174,8 @@ final class AppSession {
         self.events = SessionEventRouter(host: self)
         self.resync = ResyncEngine(host: self)
         self.sessionPool = SessionPool(host: self)
+        repositories.connectionProvider = { [weak self] in self?.selectedConnectionId }
+        repositories.accessProvider = { [weak self] in self?.repositoryAccess }
     }
 
     // MARK: - Public API
@@ -295,6 +298,7 @@ final class AppSession {
         state.catalog.resetForHostChange()
         state.runtimeHistoryNoticesDeclared = false
         state.threadForksSupported = false
+        state.automationOptionsSupported = false
         state.conversationSnapshotsSupported = false
         state.catalogMutationsSupported = false
         state.chunkedAttachmentUpload = nil
@@ -539,6 +543,7 @@ final class AppSession {
               state.workGeneration == presentationGeneration, state.api === api else { return }
         state.runtimeHistoryNoticesDeclared = notices
         state.threadForksSupported = descriptor.capabilities?.threadForks?.versions.contains(1) == true
+        state.automationOptionsSupported = descriptor.capabilities?.automationOptions?.versions.contains(1) == true
         state.conversationSnapshotsSupported = descriptor.advertisesConversationSnapshots
         state.catalogMutationsSupported = descriptor.capabilities?.catalogMutations?.versions.contains(1) == true
         state.chunkedAttachmentUpload = descriptor.capabilities?.chunkedAttachmentUpload.flatMap { capability in

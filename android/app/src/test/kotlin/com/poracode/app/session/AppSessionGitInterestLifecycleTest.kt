@@ -61,6 +61,21 @@ class AppSessionGitInterestLifecycleTest {
     }
 
     @Test
+    fun projectChangesAndResyncsRaiseTheProjectsRevision() = runTest {
+        val session = buildSession()
+        val original = session.state.value.projectsRevision
+        val event = kotlinx.serialization.json.JsonObject(
+            mapOf("type" to kotlinx.serialization.json.JsonPrimitive("remote-projects-changed")),
+        )
+        socket(session).emitEvent(101, event)
+        advanceUntilIdle()
+        assertEquals(original + 1, session.state.value.projectsRevision)
+        socket(session).emitResyncRequired(seq = 110)
+        advanceUntilIdle()
+        assertEquals(original + 2, session.state.value.projectsRevision)
+    }
+
+    @Test
     fun selectedIdleThreadUpdatesInterestsAndCloseClearsThem() = runTest {
         val session = buildSession()
         val socket = socket(session)

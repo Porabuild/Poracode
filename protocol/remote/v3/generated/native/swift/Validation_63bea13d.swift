@@ -25,6 +25,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_6adbe90e6f6a8b08 = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_f1f48be1951c35d2, RemoteSchemas.schema_ff64a689ac814176, RemoteSchemas.schema_e7cab2d2c052144f, RemoteSchemas.schema_09f700fdeb3e5213], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_6b0c595baf01d8a1 = RemoteSchema(type: "array", maxItems: 256, items: RemoteSchemas.schema_fc7c6fe82d0f6eb6, unknownPolicy: .strip)
 }
 
@@ -50,10 +54,6 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_6bb6e13415c8cbba = RemoteSchema(type: "string", format: "uri", unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_6bb8833850792a45 = RemoteSchema(type: "object", required: Set(["runs", "schedules", "unreadCount"]), properties: ["runs": RemoteSchemas.schema_280ab70e288f77f7, "schedules": RemoteSchemas.schema_4f0d65fc0beb94ec, "unreadCount": RemoteSchemas.schema_56aa0e45cbdce0d0], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -89,11 +89,11 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_6ccb3f9f839a5656 = RemoteSchema(type: "array", items: RemoteSchemas.schema_63cf2bb53100cbd8, unknownPolicy: .strip)
+  static let schema_6cba388606c5c0d7 = RemoteSchema(type: "array", items: RemoteSchemas.schema_4f00dedf9f0128d3, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
-  static let schema_6ccd9f7e982cf4d3 = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_8d889103a9834b21, RemoteSchemas.schema_891d4598b0ce7d6d, RemoteSchemas.schema_b01e26e0438140cd, RemoteSchemas.schema_dac47b6d07b1d97e, RemoteSchemas.schema_21cd039cb32b3851, RemoteSchemas.schema_1ae7de2180f145f4, RemoteSchemas.schema_2e4d2aaed030369e, RemoteSchemas.schema_c3363423bb669510, RemoteSchemas.schema_80906c6ddc7c6c9e, RemoteSchemas.schema_ebd70a208b453fe1, RemoteSchemas.schema_b79d8f64de4f41bd, RemoteSchemas.schema_09765c7778825d10, RemoteSchemas.schema_65b6b00dc35d2b27, RemoteSchemas.schema_431be1ab7e1b0dc9, RemoteSchemas.schema_a93ba7bf23f9b121, RemoteSchemas.schema_370ff0ec0af5649a, RemoteSchemas.schema_2062bc5ac9057c02, RemoteSchemas.schema_efd9410c7543c4c0, RemoteSchemas.schema_69af29ff385f1e03, RemoteSchemas.schema_a7b79a122ceb7358, RemoteSchemas.schema_acfc5a8edb731299, RemoteSchemas.schema_046177e27a9f845b], unknownPolicy: .strip)
+  static let schema_6ccb3f9f839a5656 = RemoteSchema(type: "array", items: RemoteSchemas.schema_63cf2bb53100cbd8, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -110,6 +110,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_6d40bf61903aed2d = RemoteSchema(type: "string", minLength: 1, maxLength: 32000, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_6d4b485fa138b8bd = RemoteSchema(type: "object", required: Set(["branch", "threadId", "worktreePath"]), properties: ["branch": RemoteSchemas.schema_36fea325bf1aca70, "changesKeptIn": RemoteSchemas.schema_0f732b9fceb2c6ac, "changesTransferred": RemoteSchemas.schema_feeb8bb50144d96d, "threadId": RemoteSchemas.schema_36fea325bf1aca70, "worktreePath": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -166,10 +170,6 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_6f0725742a0d6031 = RemoteSchema(type: "object", required: Set(["ok"]), properties: ["created": RemoteSchemas.schema_feeb8bb50144d96d, "ok": RemoteSchemas.schema_d2dd3595e1b5e5dc, "project": RemoteSchemas.schema_5908bf4f6da10b34], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
-  static let schema_6f4c2b2449f0afb5 = RemoteSchema(type: "object", properties: ["cancelled": RemoteSchemas.schema_feeb8bb50144d96d, "run": RemoteSchemas.schema_b6411354a37352f2], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

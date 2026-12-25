@@ -134,6 +134,7 @@ struct RichChatThreadView: View {
       }
     }
     .modifier(RichChatForkPresentation(page: self))
+    .modifier(ThreadRepositoriesModifier(session: session, thread: thread, project: pageState.project))
     .modifier(RichChatSourceFilePresentation(session: session, threadID: threadID, destination: $sourceFileDestination))
     .modifier(RichChatPullRequestPresentation(session: session, destination: $pullRequestDestination))
     .confirmationDialog(

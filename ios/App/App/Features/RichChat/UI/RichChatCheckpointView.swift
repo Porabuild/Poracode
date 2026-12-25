@@ -61,6 +61,7 @@ struct RichChatCheckpointSheet: View {
   let canOperate: Bool
 
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.rewindRepositories) private var rewindRepositories
   @State private var confirmation: Confirmation?
 
   private enum Confirmation: Identifiable {
@@ -208,10 +209,32 @@ struct RichChatCheckpointSheet: View {
 
   private var confirmationMessage: String {
     switch confirmation {
-    case .restore: RichChatStrings.restoreMessage
-    case .rollback: RichChatStrings.rollbackMessage
+    case .restore(let checkpoint):
+      withRepositories(
+        RichChatStrings.restoreMessage, to: checkpoint.id,
+        files: RepositoryChangedFiles.after(checkpoint, turns: controller.state.collection.turns))
+    case .rollback:
+      rollbackMessage
     case nil: ""
     }
+  }
+
+  private var rollbackMessage: String {
+    let last = controller.state.collection.turns.max { $0.capturedAt < $1.capturedAt }
+    return withRepositories(
+      RichChatStrings.rollbackMessage, to: last?.baseCheckpointItemID,
+      files: last?.changedFiles ?? [])
+  }
+
+  private func withRepositories(
+    _ message: String, to checkpointItemID: String?, files: [RichCheckpointChangedFile]
+  ) -> String {
+    guard
+      let repositories = rewindRepositories?.message(
+        to: checkpointItemID, files: files,
+        checkpoints: controller.state.collection.turns + controller.state.collection.checkpoints)
+    else { return message }
+    return "\(message)\n\n\(repositories)"
   }
 
   private func changedFilesText(_ count: Int) -> String {

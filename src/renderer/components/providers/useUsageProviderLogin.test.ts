@@ -175,9 +175,15 @@ describe("useUsageProviderLogin", () => {
     await act(async () => {
       signInDone = result.current.handleSignIn();
     });
-    expect(usePanelStore.getState().browserOverlayOpen).toBe(true);
+    // The host publishes the login tab before revealing the drawer so an empty
+    // browser overlay never opens and creates a competing default tab.
+    expect(usePanelStore.getState().browserOverlayOpen).toBe(false);
 
-    // Simulate tab cleanup closing the overlay while main is still sealing the cookie.
+    // Simulate main revealing the drawer after creating the login tab, then
+    // tab cleanup closing the overlay while main is still sealing the cookie.
+    await act(async () => {
+      usePanelStore.getState().setBrowserOverlayOpen(true);
+    });
     await act(async () => {
       usePanelStore.getState().setBrowserOverlayOpen(false);
     });

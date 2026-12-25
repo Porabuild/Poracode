@@ -20,7 +20,7 @@ use crate::app_controls::redact_mcp_server;
 use crate::auth::AuthenticatedSession;
 use crate::command_receipts::CommandReceipt;
 use crate::db::WorktreeObservation;
-use crate::durable::ScheduleError;
+use crate::durable::{ScheduleCaller, ScheduleError};
 use crate::forward_registry::ForwardLifetime;
 use crate::managed_upload::{MAX_CHUNK_BYTES, save_attachment};
 use crate::project_commands::{ProjectCommands, publish_projects_changed};
@@ -344,7 +344,7 @@ pub fn handle(
         "attachment-upload-chunk" => handle_attachment_upload_chunk(req, ctx, params, session),
         "attachment-upload-cancel" => handle_attachment_upload_cancel(ctx, params, session),
         "schedules-read" => handle_schedules_read(ctx),
-        "schedules-command" => handle_schedules_command(req, ctx),
+        "schedules-command" => handle_schedules_command(req, ctx, session),
         "schedule-runs-read" => handle_schedule_runs_read(req, ctx),
         "automations-snapshot" => handle_automations_snapshot(req, ctx),
         "schedule-run-inbox" => handle_schedule_run_inbox(req, ctx),
@@ -428,7 +428,17 @@ fn extract_project_location_path(loc: &Value) -> Result<&str, V3Response> {
         })
 }
 
-fn validate_regular_media_file(path: &Path) -> Result<(u64, u64), V3Response> {
+/// Exact modification time, as the editor's file reads report it. Clients
+/// compare the two, so neither may be rounded.
+fn modified_at_ms(meta: &std::fs::Metadata) -> f64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+fn validate_regular_media_file(path: &Path) -> Result<(u64, f64), V3Response> {
     let sym_meta = std::fs::symlink_metadata(path)
         .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
     if sym_meta.file_type().is_symlink() {
@@ -460,13 +470,7 @@ fn validate_regular_media_file(path: &Path) -> Result<(u64, u64), V3Response> {
             "File exceeds the maximum supported media size.",
         ));
     }
-    let modified_at_ms = sym_meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(0))
-        .unwrap_or(0);
-    Ok((size_bytes, modified_at_ms))
+    Ok((size_bytes, modified_at_ms(&sym_meta)))
 }
 
 fn open_regular_file_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
@@ -691,16 +695,43 @@ fn authorize_registered_location(
 ) -> Result<Value, V3Response> {
     let _ = extract_project_location_path(requested)?;
     let locations = collect_registered_locations(ctx, include_home)?;
-    locations
-        .into_iter()
+    if let Some((_, location)) = locations
+        .iter()
         .find(|(_, loc)| same_registered_location(loc, requested))
-        .map(|(_, loc)| loc)
-        .ok_or_else(|| {
-            V3Response::error(
-                403,
-                "project_location_not_registered",
-                "Project location is not registered on this desktop.",
-            )
+    {
+        return Ok(location.clone());
+    }
+    found_repository_location(ctx, &locations, requested).ok_or_else(|| {
+        V3Response::error(
+            403,
+            "project_location_not_registered",
+            "Project location is not registered on this desktop.",
+        )
+    })
+}
+
+/// A repository inside a registered project folder. Asked last, because it may
+/// have to look at the disk.
+fn found_repository_location(
+    ctx: &V3DispatchContext<'_>,
+    locations: &[(String, Value)],
+    requested: &Value,
+) -> Option<Value> {
+    use crate::repositories::parse_location;
+    let repositories = ctx.native_supervisor?.repositories();
+    let wanted = parse_location(requested)?;
+    let mut seen = std::collections::HashSet::new();
+    locations
+        .iter()
+        // A project's own folder is listed before its worktrees.
+        .filter(|(project, _)| seen.insert(project.as_str()))
+        .filter(|(_, folder)| folder["kind"] == requested["kind"])
+        .find_map(|(project, folder)| {
+            let path =
+                repositories.found_repository_path(project, &parse_location(folder)?, &wanted)?;
+            let location = build_worktree_location(folder, &path)?;
+            // Also settles the distribution and the server it belongs to.
+            same_registered_location(&location, requested).then_some(location)
         })
 }
 
@@ -712,7 +743,7 @@ struct MediaTarget {
     content_type: String,
     attachment: bool,
     size_bytes: u64,
-    modified_at_ms: u64,
+    modified_at_ms: f64,
 }
 
 fn resolve_media_file_target(
@@ -2070,12 +2101,17 @@ fn schedule_error(error: ScheduleError) -> V3Response {
     let (status, code) = match error {
         ScheduleError::Invalid(_) => (400, "invalid_schedule"),
         ScheduleError::NotFound => (404, "schedule_not_found"),
+        ScheduleError::ShellForbidden => (403, "insufficient_scope"),
         ScheduleError::Failed(_) => (500, "schedule_failed"),
     };
     V3Response::error(status, code, &error.to_string())
 }
 
-fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+fn handle_schedules_command(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
         Err(resp) => return resp,
@@ -2097,15 +2133,20 @@ fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
             .filter(|id| !id.is_empty())
             .ok_or_else(|| ScheduleError::Invalid("Schedule id is required.".to_owned()))
     };
+    let caller = ScheduleCaller::Device {
+        terminal: session.is_some_and(|s| s.scopes.iter().any(|sc| sc == "terminal:operate")),
+    };
     let outcome = match body.get("kind").and_then(Value::as_str) {
-        Some("create") => durable.create_schedule(&body["task"]).map(Some),
+        Some("create") => durable.create_schedule(&body["task"], caller).map(Some),
         Some("update") => id()
-            .and_then(|id| durable.update_schedule(id, &body["task"]))
+            .and_then(|id| durable.update_schedule(id, &body["task"], caller))
             .map(Some),
         Some("delete") => id()
             .and_then(|id| durable.delete_schedule(id))
             .map(|()| None),
-        Some("run") => id().and_then(|id| durable.run_schedule_now(id)).map(Some),
+        Some("run") => id()
+            .and_then(|id| durable.run_schedule_now(id, caller))
+            .map(Some),
         _ => Err(ScheduleError::Invalid(
             "Unknown schedule command kind.".to_owned(),
         )),
@@ -2485,12 +2526,7 @@ fn try_read_local_project_file(payload: &Value) -> Option<Value> {
     if !meta.is_file() {
         return None;
     }
-    let modified_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs_f64() * 1000.0)
-        .unwrap_or(0.0);
+    let modified_ms = modified_at_ms(&meta);
     if meta.len() > MAX_EDITABLE_FILE_SIZE as u64 {
         return Some(json!({
             "path": req_path,
@@ -2589,6 +2625,13 @@ fn remote_procedure_owner(procedure: &str, scope: &str) -> ProcedureLocationOwne
         | "importSkills"
         | "ghListAccounts"
         | "ghListRepos"
+        | "listProjectRepositories"
+        | "listWorktreeRepositories"
+        | "inspectWorktreeRemoval"
+        | "createRepositoryWorktree"
+        | "addWorktreeRepositories"
+        | "moveThreadToRepositoryWorktree"
+        | "restoreRepositoryBranch"
         | "gitWatchWorktrees"
         | "gitUnwatchProject"
         | "listThreadSessionActions"
@@ -2903,6 +2946,25 @@ fn handle_procedure_call(
             &payload,
             |started| json!({ "result": started }),
         );
+    }
+    if let Some(native) = ctx.native_supervisor
+        && let Some(outcome) = native.run_repository_procedure(procedure, &payload)
+    {
+        return match outcome {
+            Ok(result) => {
+                let out = if is_void_remote_procedure(procedure) {
+                    json!({})
+                } else {
+                    json!({ "result": result })
+                };
+                receipt.complete(&out);
+                V3Response::json(200, out)
+            }
+            Err(error) => {
+                receipt.fail();
+                V3Response::error(error.status, &error.code, &error.message)
+            }
+        };
     }
     // Numbered before Git is asked, so a slow older listing changes nothing.
     let observed = matches!(procedure, "gitProjectSnapshot" | "gitListWorktrees")
@@ -3315,6 +3377,9 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
         | "searchProjectTree"
         | "readProjectFile"
         | "detectSetupScript"
+        | "listProjectRepositories"
+        | "listWorktreeRepositories"
+        | "inspectWorktreeRemoval"
         | "getGitStatus"
         | "getGitDiff"
         | "getGitDiffBatch"
@@ -3370,10 +3435,18 @@ fn remote_procedure_scope(name: &str) -> Option<&'static str> {
         | "readExternalFile"
         | "writeExternalFile"
         | "relocateProject"
+        | "updateProjectRepository"
+        | "addProjectRepository"
+        | "removeProjectRepository"
+        | "createProjectFromFolders"
         | "cloneRepo" => Some("projects:manage"),
 
         // session:operate procedures
         "hexVoice"
+        | "createRepositoryWorktree"
+        | "addWorktreeRepositories"
+        | "moveThreadToRepositoryWorktree"
+        | "restoreRepositoryBranch"
         | "refreshProviderUsage"
         | "applyNativeMcpSetup"
         | "reloadAgentMcpServers"
@@ -3741,5 +3814,9 @@ fn format_iso_ms(epoch_ms: u64) -> String {
     )
 }
 
+#[cfg(test)]
+mod repository_tests;
+#[cfg(test)]
+mod repository_thread_tests;
 #[cfg(test)]
 mod tests;

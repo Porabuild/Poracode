@@ -907,6 +907,13 @@
 		ECA001000000000000000001 /* HomeProjectsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECA002000000000000000001 /* HomeProjectsView.swift */; };
 		43267F7087DA5C9751D205DF /* SessionImportTestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC719154E11344CC633A0531 /* SessionImportTestSupport.swift */; };
 		271F18C2DCF1369FD4B00129 /* SessionImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BC9D7928422BC6E046926F1 /* SessionImportTests.swift */; };
+		4D5265706F00000000000201 /* RepositoriesStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5265706F00000000000101 /* RepositoriesStoreTests.swift */; };
+		4D5265706F00000000000202 /* RepositoryLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5265706F00000000000102 /* RepositoryLaunchTests.swift */; };
+		4D5265706F00000000000203 /* RepositoryRemovalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5265706F00000000000103 /* RepositoryRemovalTests.swift */; };
+		4D5265706F00000000000204 /* RepositoryReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5265706F00000000000104 /* RepositoryReviewTests.swift */; };
+		4D5265706F00000000000205 /* RepositoryRootTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5265706F00000000000105 /* RepositoryRootTests.swift */; };
+		4D5265706F00000000000206 /* RepositorySelectionRulesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5265706F00000000000106 /* RepositorySelectionRulesTests.swift */; };
+		4D5265706F00000000000207 /* RepositoryTestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5265706F00000000000107 /* RepositoryTestSupport.swift */; };
 		7C25A596BD73F156B596DEEE /* HomeQuickComposeStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C4BA3E5202415222CF21AE1 /* HomeQuickComposeStateTests.swift */; };
 		D262F8F45F4FD817FD5AE5E8 /* PoracodeKeyboardAvoidance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81BDB4A61CD7748F079AAD0A /* PoracodeKeyboardAvoidance.swift */; };
 		D3801A5F487E4071B392C4D1 /* PoracodeNavigationRetention.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00F42544DB1A08B48289FBE0 /* PoracodeNavigationRetention.swift */; };
@@ -1983,6 +1990,13 @@
 		ECA002000000000000000001 /* HomeProjectsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pages/HomeProjectsView.swift; sourceTree = "<group>"; };
 		BC719154E11344CC633A0531 /* SessionImportTestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionImportTestSupport.swift; sourceTree = "<group>"; };
 		7BC9D7928422BC6E046926F1 /* SessionImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionImportTests.swift; sourceTree = "<group>"; };
+		4D5265706F00000000000101 /* RepositoriesStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoriesStoreTests.swift; sourceTree = "<group>"; };
+		4D5265706F00000000000102 /* RepositoryLaunchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryLaunchTests.swift; sourceTree = "<group>"; };
+		4D5265706F00000000000103 /* RepositoryRemovalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryRemovalTests.swift; sourceTree = "<group>"; };
+		4D5265706F00000000000104 /* RepositoryReviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryReviewTests.swift; sourceTree = "<group>"; };
+		4D5265706F00000000000105 /* RepositoryRootTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryRootTests.swift; sourceTree = "<group>"; };
+		4D5265706F00000000000106 /* RepositorySelectionRulesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositorySelectionRulesTests.swift; sourceTree = "<group>"; };
+		4D5265706F00000000000107 /* RepositoryTestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryTestSupport.swift; sourceTree = "<group>"; };
 		4C4BA3E5202415222CF21AE1 /* HomeQuickComposeStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeQuickComposeStateTests.swift; sourceTree = "<group>"; };
 		81BDB4A61CD7748F079AAD0A /* PoracodeKeyboardAvoidance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeKeyboardAvoidance.swift; sourceTree = "<group>"; };
 		00F42544DB1A08B48289FBE0 /* PoracodeNavigationRetention.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeNavigationRetention.swift; sourceTree = "<group>"; };
@@ -2212,6 +2226,16 @@
 			path = App/Features/RichChat/RequestForms;
 			sourceTree = SOURCE_ROOT;
 		};
+		4D5265706F000000000000A1 /* Repositories */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App/Features/Repositories;
+			sourceTree = SOURCE_ROOT;
+		};
+		4D5265706F000000000000A2 /* RepositoriesTransport */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App/Transport/Projects/Repositories;
+			sourceTree = SOURCE_ROOT;
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -2430,11 +2454,14 @@
 				BE48D8714369193AE7C6D9BA /* HomeNews */,
 				034B8734B9E0A8D6BE2692EB /* CustomThemes */,
 				43CF89BABBE8E339042778A7 /* KeyboardShortcuts */,
+				4D5265706F000000000000A1 /* Repositories */,
+				4D5265706F000000000000A2 /* RepositoriesTransport */,
 				CB8370CC21E24A8348B5554B /* SessionImportTransport */,
 				F06FF8279A40988D991ABF9D /* SessionImport */,
 				B10000000000000000000072 /* native-bindings.json */,
 				D40000000000000000000001 /* PoracodeActivities */,
 				E40000000000000000000001 /* AppTests */,
+				4D5265706F000000000000A3 /* RepositoriesTests */,
 				C74000000000000000000001 /* NativeE2ETests */,
 				504EC3051FED79650016851F /* Products */,
 			);
@@ -3843,6 +3870,20 @@
 			path = SessionImport;
 			sourceTree = "<group>";
 		};
+		4D5265706F000000000000A3 /* RepositoriesTests */ = {
+			isa = PBXGroup;
+			children = (
+				4D5265706F00000000000101 /* RepositoriesStoreTests.swift */,
+				4D5265706F00000000000102 /* RepositoryLaunchTests.swift */,
+				4D5265706F00000000000103 /* RepositoryRemovalTests.swift */,
+				4D5265706F00000000000104 /* RepositoryReviewTests.swift */,
+				4D5265706F00000000000105 /* RepositoryRootTests.swift */,
+				4D5265706F00000000000106 /* RepositorySelectionRulesTests.swift */,
+				4D5265706F00000000000107 /* RepositoryTestSupport.swift */,
+			);
+			path = AppTests/Repositories;
+			sourceTree = SOURCE_ROOT;
+		};
 		5C5000000000000000000001 /* Components */ = {
 			isa = PBXGroup;
 			children = (
@@ -4039,6 +4080,8 @@
 				034B8734B9E0A8D6BE2692EB /* CustomThemes */,
 				43CF89BABBE8E339042778A7 /* KeyboardShortcuts */,
 				F30000000000000000000001 /* RichChatNotices */,
+				4D5265706F000000000000A1 /* Repositories */,
+				4D5265706F000000000000A2 /* RepositoriesTransport */,
 				CB8370CC21E24A8348B5554B /* SessionImportTransport */,
 				F06FF8279A40988D991ABF9D /* SessionImport */,
 			);
@@ -4990,6 +5033,13 @@
 				7C25A596BD73F156B596DEEE /* HomeQuickComposeStateTests.swift in Sources */,
 				43267F7087DA5C9751D205DF /* SessionImportTestSupport.swift in Sources */,
 				271F18C2DCF1369FD4B00129 /* SessionImportTests.swift in Sources */,
+				4D5265706F00000000000201 /* RepositoriesStoreTests.swift in Sources */,
+				4D5265706F00000000000202 /* RepositoryLaunchTests.swift in Sources */,
+				4D5265706F00000000000203 /* RepositoryRemovalTests.swift in Sources */,
+				4D5265706F00000000000204 /* RepositoryReviewTests.swift in Sources */,
+				4D5265706F00000000000205 /* RepositoryRootTests.swift in Sources */,
+				4D5265706F00000000000206 /* RepositorySelectionRulesTests.swift in Sources */,
+				4D5265706F00000000000207 /* RepositoryTestSupport.swift in Sources */,
 				BF0100000000000000000005 /* RichChatOlderTurnsTests.swift in Sources */,
 				BF0100000000000000000006 /* BoundedCatalogCorrectionTests.swift in Sources */,
 				BF0100000000000000000007 /* RichChatHistoryNoticeTests.swift in Sources */,

@@ -87,7 +87,7 @@ export function MainPageLayout(props: { onTitleClick: () => void }) {
     if (activeMobileUtilityPage === "ports") return t`Ports`;
     if (activeMobileUtilityPage === "notes") return t`Notes`;
     if (activeMobileUtilityPage === "pullRequests") return t`Pull requests`;
-    if (activeMobileUtilityPage === "schedules") return t`Schedules`;
+    if (activeMobileUtilityPage === "schedules") return t`Automations`;
     if (activeMobileUtilityPage === "githubActions") return t`GitHub Actions`;
     if (activeMobileUtilityPage === "subagent") return t`Subagent`;
     if (activeMobileUtilityPage === "settings") return t`Settings`;
@@ -100,7 +100,7 @@ export function MainPageLayout(props: { onTitleClick: () => void }) {
     if (state.view.kind === "draft") return t`New thread`;
     if (state.view.kind === "experiment") return experimentTitle ?? t`Experiment`;
     if (state.view.kind === "pullRequests") return t`Pull requests`;
-    if (state.view.kind === "schedules") return t`Schedules`;
+    if (state.view.kind === "schedules") return t`Automations`;
     return getAppName(channel, isDev);
   });
 

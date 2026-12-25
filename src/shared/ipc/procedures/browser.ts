@@ -86,6 +86,9 @@ export const browserCreateTabPayloadSchema = z.object({
   activate: z.boolean().optional(),
   /** When true, reveal the browser using the user's panel/overlay preference. */
   reveal: z.boolean().optional(),
+  /** When true, only create the tab if the browser currently has no tabs;
+   *  otherwise keep the existing active tab untouched. */
+  ifEmpty: z.boolean().optional(),
 });
 
 export const browserTabIdPayloadSchema = z.object({

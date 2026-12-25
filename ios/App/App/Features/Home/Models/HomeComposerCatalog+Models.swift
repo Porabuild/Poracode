@@ -188,7 +188,7 @@ extension HomeComposerCatalog {
 }
 
 enum HomeComposerSelector: String, Identifiable {
-  case project, model, add, controls, crew
+  case project, model, add, controls, crew, repositories
   var id: String { rawValue }
   var title: String {
     switch self {
@@ -197,6 +197,7 @@ enum HomeComposerSelector: String, Identifiable {
     case .add: HomeStrings.context
     case .controls: RichChatStrings.composerControls
     case .crew: RichChatStrings.crew
+    case .repositories: RepositoriesStrings.repositories
     }
   }
 }

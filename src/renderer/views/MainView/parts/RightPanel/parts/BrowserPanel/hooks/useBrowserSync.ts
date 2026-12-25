@@ -39,7 +39,8 @@ export function useBrowserSync(): void {
     const unsub = readBridge().onBrowserEvent((event) => {
       if (event.type === "state") {
         receivedState = true;
-        const hadTabs = useBrowserPanelStore.getState().tabs.length > 0;
+        const prev = useBrowserPanelStore.getState();
+        const hadTabs = prev.tabs.length > 0 || prev.residentTabs.length > 0;
         setState(event.state);
         if (event.state.extracted && isMainWindow) {
           usePanelStore.getState().setBrowserOverlayOpen(false);
@@ -70,11 +71,13 @@ export function useBrowserSync(): void {
         if (!reactsToPresentation()) return;
         const panel = usePanelStore.getState();
         const wantsFullscreen = event.mode === "overlay";
-        if (wantsFullscreen || selectAnyObstructingOverlayOpen()) {
+        const wantsDrawer = event.mode === "drawer";
+        if (wantsFullscreen || wantsDrawer || selectAnyObstructingOverlayOpen()) {
           if (panel.browserPanelOpen) panel.setRightPanelTab("browser");
           // Float the overlay above any active z-50 surface. Fullscreen when the
           // user explicitly chose "overlay" presentation, drawer (z-60) when
-          // forced because an obstructing overlay would otherwise hide the page.
+          // explicitly requested (e.g. usage login) or forced because an
+          // obstructing overlay would otherwise hide the page.
           panel.setBrowserOverlayMaximized(wantsFullscreen);
           panel.setBrowserOverlayOpen(true);
         } else {

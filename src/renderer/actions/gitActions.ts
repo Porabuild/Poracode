@@ -16,7 +16,8 @@ import {
   showGitActionError,
   showGitOperationFailure,
 } from "./gitCommandRunner";
-import { deleteWorktreeGroup } from "./worktreeActions";
+import { linkedWorktreeThreadIds } from "./worktreeActions";
+import { requestWorktreeGroupRemoval } from "./worktreeRemovalActions";
 import { runGitActionWithFeedback } from "./gitActionFeedback";
 
 function captureGitActionError(error: unknown): void {
@@ -218,12 +219,14 @@ export function gitMergeAndRemove(projectId: string, worktreePath: string): void
         });
         if (!result.merged) return;
         const allThreads = useAppStore.getState().threads;
-        const siblings = allThreads.filter((t) => t.worktreePath === worktreePath);
-        deleteWorktreeGroup(
+        const siblingIds = linkedWorktreeThreadIds(
+          allThreads,
           projectId,
           worktreePath,
-          siblings.map((sibling) => sibling.id),
+          [],
+          project.location.kind === "windows",
         );
+        await requestWorktreeGroupRemoval(projectId, worktreePath, siblingIds);
       } catch (error) {
         captureGitActionError(error);
         // ignored — user can open git review for details

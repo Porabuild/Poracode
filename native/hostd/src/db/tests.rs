@@ -239,7 +239,7 @@ fn workspace_locations_only_load_registered_paths_in_catalog_order() {
 fn embedded_round_trip_through_writer_ops() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("open embedded db");
-    assert_eq!(db.schema_version(), 85);
+    assert_eq!(db.schema_version(), 86);
     db.execute_op(
         "upsert_project",
         &json!({ "project": {"id": "p1", "name": "P", "location": {"kind": "posix", "path": "/tmp/p1"}, "createdAt": "2026-01-01T00:00:00.000Z"}, "sortOrder": 0 }),
@@ -1743,6 +1743,45 @@ fn startup_recovery_projects_scoped_errors_and_preserves_stop_intent() {
     let stopped = read("stopped");
     assert_eq!(stopped["status"], "inactive");
     assert!(stopped["interruptedTurn"].is_null());
+}
+
+#[test]
+fn startup_recovery_closes_requests_whose_agent_died_with_the_host() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let db = EmbeddedDb::open(&dir.path().join("host.sqlite")).expect("open");
+    db.lock().execute_batch("
+            INSERT INTO projects(id,name,location_kind,location_path,created_at)
+              VALUES ('p','test','posix','/tmp','2026-01-01');
+            INSERT INTO threads(id,project_id,title,agent_kind,config,status,attention,created_at,updated_at,interrupted_turn)
+              VALUES ('asking','p','test','test','{}','needs_approval','needs_approval','2026-01-01','2026-01-01',NULL),
+                     ('blocked','p','test','test','{}','needs_approval','needs_approval','2026-01-01','2026-01-01',NULL),
+                     ('older','p','test','test','{}','inactive','none','2026-01-01','2026-01-01','restart');
+            INSERT INTO thread_runtime_items(thread_id,item_id,position,type,state,payload)
+              VALUES ('asking','pending_request:r1',1,'pending_request','started','{}'),
+                     ('asking','tool',2,'command_execution','updated','{}'),
+                     ('blocked','pending_request:r2',1,'pending_request','started','{}'),
+                     ('older','pending_request:r3',1,'pending_request','started','{}');
+        ").expect("seed");
+    let state = |thread: &str, item: &str| -> String {
+        db.lock()
+            .query_row(
+                "SELECT state FROM thread_runtime_items WHERE thread_id = ?1 AND item_id = ?2",
+                [thread, item],
+                |row| row.get(0),
+            )
+            .expect("item")
+    };
+    db.reconcile_startup_threads(&HashSet::from(["blocked".to_owned()]), true)
+        .expect("reconcile");
+    assert_eq!(state("asking", "pending_request:r1"), "completed");
+    assert_eq!(state("asking", "tool"), "updated");
+    // Left behind by a version that did not close it.
+    assert_eq!(state("older", "pending_request:r3"), "completed");
+    // Its agent may still be alive, so its request stays answerable.
+    assert_eq!(state("blocked", "pending_request:r2"), "started");
+    db.reconcile_startup_threads(&HashSet::new(), true)
+        .expect("released");
+    assert_eq!(state("blocked", "pending_request:r2"), "completed");
 }
 
 #[test]

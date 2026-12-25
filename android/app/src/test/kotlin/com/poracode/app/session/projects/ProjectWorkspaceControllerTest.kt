@@ -189,7 +189,7 @@ class ProjectWorkspaceControllerTest {
     }
 }
 
-private class FakeWorkspaceGateway : ProjectWorkspaceGateway {
+internal open class FakeWorkspaceGateway : ProjectWorkspaceGateway {
     var writeCalls = 0
     val writeBases = mutableListOf<Double>()
     val treePaths = mutableListOf<String>()

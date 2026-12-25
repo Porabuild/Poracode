@@ -144,7 +144,7 @@ export const FEATURE_CATALOG: readonly DiscoverableFeature[] = [
     covers: ["sidebar:schedules"],
     icon: CalendarClock,
     pitch: msg`Run agents on a schedule, like a nightly test fix`,
-    action: msg`Create a schedule`,
+    action: msg`Create an automation`,
     open: () => useAppStore.getState().openSchedules(),
     isUsed: (c) => (c.schedules ?? 0) > 0 || c.seen("view:schedules"),
   },

@@ -204,7 +204,7 @@ internal fun AutomationResultsSheet(
                                         style = MaterialTheme.typography.labelSmall,
                                     )
                                 }
-                                (run.result.text("summary") ?: run.summary)?.let {
+                                run.displaySummary?.let {
                                     Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 3)
                                 }
                                 Text(
@@ -247,14 +247,22 @@ internal fun ScheduleResultDetails(
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(historyStatusLabel(run.status), style = MaterialTheme.typography.titleMedium)
         Text("${stringResource(R.string.automations_attempts)}: ${run.attempt} · ${stringResource(R.string.automations_iteration)}: ${run.iteration}")
-        (run.result.text("summary") ?: run.summary)?.let { Text(it) }
-        if (run.hasError) Text(stringResource(R.string.automations_safe_error), color = MaterialTheme.colorScheme.error)
+        if (run.hasError) {
+            Text(
+                stringResource(
+                    if (run.shell) R.string.automations_command_failed else R.string.automations_safe_error,
+                ),
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        if (run.shell) ScheduleCommandOutput(run) else run.displaySummary?.let { Text(it) }
         val reasonLabel = when (run.stopReason) {
             "completion-condition" -> R.string.automations_condition_met
             "retry-pending" -> R.string.automations_retry_pending
             "retry-cancelled" -> R.string.automations_retry_cancelled
             "time-limit" -> R.string.automations_time_limit_reached
             "cancelled" -> R.string.automations_cancelled
+            "command-stopped" -> R.string.automations_command_stopped
             "interrupted", "supervisor-reset", "host-shutdown" -> R.string.automations_host_restarted
             "misfire-policy" -> R.string.automations_skipped
             "iteration-limit" -> R.string.automations_run_limit_reached
@@ -284,6 +292,10 @@ internal fun ScheduleResultDetails(
         }
     }
 }
+
+/** The inbox summary is shortened; a command's output is worth reading in full. */
+private val ScheduleRun.displaySummary: String?
+    get() = if (shell) summary?.trim()?.ifEmpty { null } else result.text("summary") ?: summary
 
 private fun JsonObject?.text(key: String): String? =
     (this?.get(key) as? JsonPrimitive)?.takeUnless { it.content == "null" }?.content

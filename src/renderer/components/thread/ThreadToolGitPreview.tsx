@@ -1,3 +1,4 @@
+import { useHasSeveralRepositories } from "@/renderer/hooks/useHasSeveralRepositories";
 import { useShallow } from "zustand/shallow";
 import {
   ArrowDownToLine,
@@ -122,6 +123,7 @@ export function GitToolPreview(props: {
   const busy = useGitReviewActionStore((s) =>
     isGitActionLeaseHeld(s.panels[gitReviewActionStoreKey(projectId, worktreePath)]),
   );
+  const hasRepositories = useHasSeveralRepositories(projectId, worktreePath);
   const title = t`Git`;
   if (status && !status.isRepo) {
     return <ThreadToolPreviewCard icon={FileDiff} title={title} empty={t`Not a Git repository`} />;
@@ -404,9 +406,11 @@ export function GitToolPreview(props: {
       </div>
     ) : null;
 
-  const syncAction = status
-    ? railGitSyncAction({ status, worktreeSyncAction: visibility?.syncAction })
-    : null;
+  // Actions here would reach one of several repositories without naming it.
+  const syncAction =
+    status && !hasRepositories
+      ? railGitSyncAction({ status, worktreeSyncAction: visibility?.syncAction })
+      : null;
   const runSync = () => {
     if (busy) return;
     if (!worktreePath) {
@@ -428,7 +432,8 @@ export function GitToolPreview(props: {
         ? ArrowDownToLine
         : RefreshCw;
   const prUrl = pr && hasVisiblePr ? pr.url : undefined;
-  const showCreatePr = !prUrl && worktreePath !== undefined && visibility?.showCreatePr === true;
+  const showCreatePr =
+    !hasRepositories && !prUrl && worktreePath !== undefined && visibility?.showCreatePr === true;
   const hasActions = syncAction !== null || prUrl !== undefined || showCreatePr;
 
   return (

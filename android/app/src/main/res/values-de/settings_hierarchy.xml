@@ -13,7 +13,7 @@
     <string name="settings_device_terminal_description">Textgröße für Agenten- und Projektterminals</string>
     <string name="settings_device_git">Git</string>
     <string name="settings_device_git_description">Git-Standards für Desktop und Projekte</string>
-    <string name="settings_desktop_index_description">Profil, Nutzung, Zeitpläne, Agenten und Integrationen</string>
+    <string name="settings_desktop_index_description">Profil, Nutzung, Automatisierungen, Agenten und Integrationen</string>
     <string name="settings_privacy">Datenschutz</string>
     <string name="settings_privacy_description">Poracode-Datenschutzerklärung lesen</string>
     <string name="settings_support">Support</string>

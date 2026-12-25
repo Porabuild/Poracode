@@ -9,7 +9,6 @@ import { bumpRemoteServerGeneration } from "@/renderer/state/remoteServers/event
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 
 const actions = vi.hoisted(() => ({
-  deleteThreadRecord: vi.fn<(thread: Thread) => Promise<void>>(),
   deleteThreadsAndOwnedWorktrees: vi.fn<(threads: readonly Thread[]) => void>(),
   unarchiveThread: vi.fn<(threadId: string) => void>(),
 }));
@@ -75,7 +74,6 @@ function thread(
 describe("ArchivedThreadsSettings", () => {
   beforeEach(() => {
     runtime.paired = false;
-    actions.deleteThreadRecord.mockReset().mockResolvedValue(undefined);
     actions.deleteThreadsAndOwnedWorktrees.mockReset();
     actions.unarchiveThread.mockReset();
     useAppStore.setState({
@@ -226,7 +224,7 @@ describe("ArchivedThreadsSettings", () => {
     expect(screen.getByRole("button", { name: "Delete thread" })).toBeEnabled();
   });
 
-  it("offers paired archive actions on the selected desktop without worktree cleanup", () => {
+  it("offers paired archive actions on the selected desktop with owned worktree cleanup", () => {
     runtime.paired = true;
     useRemoteServersStore.setState((state) => ({
       servers: state.servers.map((server) => ({
@@ -252,13 +250,26 @@ describe("ArchivedThreadsSettings", () => {
     expect(actions.unarchiveThread).toHaveBeenCalledWith("remote-row");
 
     fireEvent.click(screen.getByRole("button", { name: "Delete thread" }));
-    expect(screen.queryByText(/Associated worktrees/)).not.toBeInTheDocument();
-    expect(actions.deleteThreadRecord).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    expect(actions.deleteThreadRecord).toHaveBeenCalledWith(
-      expect.objectContaining({ remoteServerId: "d1", id: "remote-row" }),
-    );
+    expect(screen.getByText(/Associated worktrees with no remaining threads/i)).toBeInTheDocument();
     expect(actions.deleteThreadsAndOwnedWorktrees).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(actions.deleteThreadsAndOwnedWorktrees).toHaveBeenCalledWith([
+      expect.objectContaining({ remoteServerId: "d1", id: "remote-row" }),
+    ]);
+  });
+
+  it("omits worktree removal disclosure for a paired archived thread without a worktree", () => {
+    runtime.paired = true;
+    useRemoteServersStore.setState((state) => ({
+      servers: state.servers.map((server) => ({
+        ...server,
+        scopes: ["session:read", "session:operate"],
+      })),
+    }));
+    render(<ArchiveSettings />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete thread" }));
+    expect(screen.queryByText(/Associated worktrees/i)).not.toBeInTheDocument();
   });
 
   it("keeps the paired archive read-only with a read grant", () => {
@@ -286,7 +297,6 @@ describe("ArchivedThreadsSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete thread" }));
     bumpRemoteServerGeneration("d1");
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    expect(actions.deleteThreadRecord).not.toHaveBeenCalled();
     expect(actions.deleteThreadsAndOwnedWorktrees).not.toHaveBeenCalled();
   });
 });

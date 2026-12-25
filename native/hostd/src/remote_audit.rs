@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, LazyLock, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -16,6 +16,8 @@ const MAX_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_FILES: u64 = 5;
 const QUEUE_LIMIT: usize = 20_000;
 const BATCH: usize = 512;
+const RETRY: Duration = Duration::from_millis(100);
+const FLUSH_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The audited routes. `auditRoutes.test.ts` keeps this equal to the `audit`
 /// attribute of the remote route contracts.
@@ -51,6 +53,23 @@ fn event(kind: &str, session_id: Option<&str>, detail: Value) -> Value {
     line
 }
 
+/// Waits for a process that holds the trail. New events queue up meanwhile, and
+/// the queue counts the ones it has no room for.
+fn append(root: &std::path::Path, events: &[Value]) -> std::io::Result<()> {
+    let mut reported = false;
+    loop {
+        match crate::managed_audit::append_batch(root, events, MAX_BYTES, MAX_FILES) {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if !std::mem::replace(&mut reported, true) {
+                    eprintln!("poracode-hostd: the remote audit log is busy, waiting for it");
+                }
+                std::thread::sleep(RETRY);
+            }
+            result => return result,
+        }
+    }
+}
+
 fn write(root: &std::path::Path, receiver: Receiver<Message>, dropped: Arc<AtomicU64>) {
     while let Ok(first) = receiver.recv() {
         let mut events = Vec::new();
@@ -74,10 +93,7 @@ fn write(root: &std::path::Path, receiver: Receiver<Message>, dropped: Arc<Atomi
             ));
         }
         if !events.is_empty()
-            && let Err(error) = crate::managed_audit::append_events(
-                root,
-                &json!({ "events": events, "maxBytes": MAX_BYTES, "maxFiles": MAX_FILES }),
-            )
+            && let Err(error) = append(root, &events)
         {
             eprintln!("poracode-hostd: could not append the remote audit log: {error}");
         }
@@ -130,10 +146,18 @@ impl RemoteAudit {
         let Some(Some(queue)) = self.queue.get() else {
             return;
         };
+        let deadline = Instant::now() + FLUSH_DEADLINE;
         let (done, wait) = sync_channel(1);
-        if queue.send(Message::Flush(done)).is_ok() {
-            let _ = wait.recv_timeout(Duration::from_secs(5));
+        let mut request = Message::Flush(done);
+        // A blocking send on a full queue could outlast the deadline.
+        while let Err(TrySendError::Full(unsent)) = queue.try_send(request) {
+            if Instant::now() >= deadline {
+                return;
+            }
+            request = unsent;
+            std::thread::sleep(Duration::from_millis(5));
         }
+        let _ = wait.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     }
 }
 
@@ -196,6 +220,25 @@ mod tests {
         ] {
             assert!(!text.contains(&secret), "a credential reached the log");
         }
+    }
+
+    #[test]
+    fn events_wait_in_order_while_another_process_holds_the_trail() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let audit = RemoteAudit::new(dir.path().to_path_buf());
+        let held = crate::managed_audit::lock_audit(dir.path()).expect("lock");
+        audit.record("pair", None, json!({ "n": 1 }));
+        // Longer than one attempt waits for the lock.
+        std::thread::sleep(Duration::from_millis(400));
+        audit.record("revoke", None, json!({ "n": 2 }));
+        assert!(!dir.path().join("remote-audit.jsonl").exists());
+        drop(held);
+        audit.flush();
+        let kinds: Vec<Value> = lines(dir.path())
+            .into_iter()
+            .map(|line| line["kind"].clone())
+            .collect();
+        assert_eq!(kinds, ["pair", "revoke"]);
     }
 
     #[test]

@@ -465,6 +465,21 @@ export function hostSupportsBulkThreadRemoval(
   return capability?.versions.includes(REMOTE_BULK_THREAD_REMOVAL_VERSION) === true;
 }
 
+/**
+ * Shell actions and end dates on schedules (`automation.action` and
+ * `automation.endsAt`). Additive within protocol v17: an older host omits this
+ * capability and would strip both fields, so clients MUST hide the controls
+ * when it is absent. Older clients omit the fields and the host keeps what was
+ * saved.
+ */
+export const REMOTE_AUTOMATION_OPTIONS_VERSION = 1 as const;
+
+export function hostSupportsAutomationOptions(
+  capability: { readonly versions: readonly number[] } | undefined,
+): boolean {
+  return capability?.versions.includes(REMOTE_AUTOMATION_OPTIONS_VERSION) === true;
+}
+
 export const remoteEnvironmentCapabilitiesSchema = z.object({
   crossHostThreadReads: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
   crossHostReadRelay: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
@@ -535,6 +550,8 @@ export const remoteEnvironmentCapabilitiesSchema = z.object({
   projectCommandResults: remoteProjectCommandResultsCapabilitySchema.optional(),
   experiments: remoteExperimentsCapabilitySchema.optional(),
   bulkThreadRemoval: remoteBulkThreadRemovalCapabilitySchema.optional(),
+  /** Shell actions and end dates on schedules. */
+  automationOptions: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
 });
 export type RemoteEnvironmentCapabilities = z.infer<typeof remoteEnvironmentCapabilitiesSchema>;
 

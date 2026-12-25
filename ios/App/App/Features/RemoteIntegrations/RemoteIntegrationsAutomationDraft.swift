@@ -3,6 +3,10 @@ import Foundation
 /// Editable projection of generated, validated automation JSON. The generated
 /// schedule-command codec is the authority for all limits and cross-field rules.
 struct RemoteIntegrationsAutomationDraft: Equatable, Sendable {
+  /// `agent`, or `shell` to run the task's prompt as a command.
+  var action = "agent"
+  /// ISO time after which no scheduled run starts; nil means no end.
+  var endsAt: String?
   var mode = "new-thread"
   var targetThreadId = ""
   var maxRuntimeSeconds = 3600
@@ -19,6 +23,8 @@ struct RemoteIntegrationsAutomationDraft: Equatable, Sendable {
 
   init(_ raw: JSONValue? = nil) {
     guard let raw else { return }
+    action = raw["action"]?.stringValue ?? action
+    endsAt = raw["endsAt"]?.stringValue
     mode = raw["mode"]?["kind"]?.stringValue ?? mode
     targetThreadId = raw["mode"]?["targetThreadId"]?.stringValue ?? ""
     maxRuntimeSeconds = raw["maxRuntimeSeconds"]?.scheduleInt ?? 3600
@@ -35,8 +41,25 @@ struct RemoteIntegrationsAutomationDraft: Equatable, Sendable {
     confidenceThreshold = raw["completionPolicy"]?["confidenceThreshold"]?.scheduleNumber ?? 0.9
   }
 
+  var isShell: Bool { action == "shell" }
+
+  /// Only an agent can continue a conversation.
+  var isHeartbeat: Bool { mode == "heartbeat" && !isShell }
+
+  /// The last local day it may run. Setting a day keeps an exact saved time on that day.
+  var lastDay: Date? {
+    get { endsAt.flatMap(RemoteIntegrationsISODate.date) }
+    set {
+      guard let newValue else { return endsAt = nil }
+      if let current = lastDay, Calendar.current.isDate(current, inSameDayAs: newValue) { return }
+      let start = Calendar.current.startOfDay(for: newValue)
+      let next = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start
+      endsAt = RemoteIntegrationsISODate.string(next.addingTimeInterval(-0.001))
+    }
+  }
+
   func completionIsAvailable(supported: Bool) -> Bool {
-    mode != "heartbeat" || !evaluateCompletion || supported
+    !isHeartbeat || !evaluateCompletion || supported
   }
 
   var value: JSONValue {
@@ -49,13 +72,15 @@ struct RemoteIntegrationsAutomationDraft: Equatable, Sendable {
         retry["maxDelaySeconds"] = .number(Double(maxRetryDelay))
       }
     }
-    var target: [String: JSONValue] = ["kind": .string(mode)]
-    if mode == "heartbeat" { target["targetThreadId"] = .string(targetThreadId) }
-    let completion: JSONValue = mode == "heartbeat" && evaluateCompletion ? .object([
+    var target: [String: JSONValue] = ["kind": .string(isHeartbeat ? "heartbeat" : "new-thread")]
+    if isHeartbeat { target["targetThreadId"] = .string(targetThreadId) }
+    let completion: JSONValue = isHeartbeat && evaluateCompletion ? .object([
       "kind": .string("ai-evaluated"), "stopWhen": .string(stopWhen),
       "confidenceThreshold": .number(confidenceThreshold),
     ]) : .object(["kind": .string("none")])
     return .object([
+      // Always sent: the host keeps saved values that an older client omits.
+      "action": .string(action), "endsAt": endsAt.map(JSONValue.string) ?? .null,
       "version": .number(1), "mode": .object(target),
       "maxRuntimeSeconds": .number(Double(maxRuntimeSeconds)),
       "maxIterations": maxIterations == 0 ? .null : .number(Double(maxIterations)),

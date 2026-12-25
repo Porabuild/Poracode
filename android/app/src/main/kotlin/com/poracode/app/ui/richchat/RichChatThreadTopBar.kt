@@ -55,6 +55,7 @@ internal fun RichChatThreadTopBar(
     onOpenWorkspaceGit: () -> Unit = {},
     onForkThread: (() -> Unit)? = null,
     onMoveToWorktree: ((Boolean) -> Unit)? = null,
+    onShowRepositories: (() -> Unit)? = null,
     onContinueInProvider: (() -> Unit)? = null,
     agentLabel: String? = null,
     projectName: String? = null,
@@ -191,6 +192,16 @@ internal fun RichChatThreadTopBar(
                         label = stringResource(R.string.rich_chat_new_thread_in_worktree),
                         icon = PoracodeIcons.Add,
                         onClick = onNewThreadInWorktree,
+                    ),
+                )
+            }
+            onShowRepositories?.let { show ->
+                add(
+                    ThreadSheetAction(
+                        label = stringResource(R.string.repositories_repositories),
+                        icon = PoracodeIcons.AccountTree,
+                        enabled = canMutate,
+                        onClick = show,
                     ),
                 )
             }

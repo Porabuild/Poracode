@@ -324,7 +324,8 @@ struct HomeThreadSearchView: View {
         hasDraft: hasDraft(item),
         showsRelativeTime: true,
         showsGitBranch: item.thread.worktreePath?.isEmpty == false,
-        hasBackgroundActivity: hasBackgroundActivity(item)
+        hasBackgroundActivity: hasBackgroundActivity(item),
+        connectionID: item.connectionID
       )
     }
     .buttonStyle(.plain)

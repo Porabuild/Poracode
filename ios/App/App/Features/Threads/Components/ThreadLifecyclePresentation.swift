@@ -5,11 +5,22 @@ enum ThreadLifecycleDestructivePresentation {
     switch intent {
     case .archive:
       ThreadLifecycleStrings.archiveConfirmation
-    case .delete, .deleteWorktreeGroup:
+    case .delete:
       ThreadLifecycleStrings.deleteConfirmation
+    case .deleteWorktreeGroup:
+      ThreadLifecycleStrings.deleteWorktreeConfirmation
     case nil:
       ThreadLifecycleStrings.actions
     }
+  }
+
+  /// What goes, and for a worktree with several repositories what would be lost.
+  static func message(_ intent: ThreadLifecycleDestructiveIntent?) -> String? {
+    guard case .deleteWorktreeGroup(_, _, _, let threadIDs, let findings)? = intent else { return nil }
+    return [
+      ThreadLifecycleStrings.deleteWorktreeMessage(threadCount: threadIDs.count),
+      findings.flatMap(RepositoriesStrings.removal),
+    ].compactMap { $0 }.joined(separator: "\n\n")
   }
 
   static func button(_ intent: ThreadLifecycleDestructiveIntent?) -> String {
@@ -89,6 +100,10 @@ private struct ThreadLifecycleDestructiveConfirmationModifier: ViewModifier {
       }
       Button(ThreadLifecycleStrings.cancel, role: .cancel) {
         controller.cancelDestructiveIntent()
+      }
+    } message: {
+      if let message = ThreadLifecycleDestructivePresentation.message(controller.pendingDestructiveIntent) {
+        Text(message)
       }
     }
   }

@@ -279,6 +279,91 @@ function fixture(
   return { request, connect, stdout, stdin: Readable.from([]), output: () => output };
 }
 
+const repositories = {
+  formatVersion: 1,
+  scope: "controlled-run-repositories",
+  repositories: {
+    projectId: "project",
+    layout: "folder",
+    repositories: ["api", "web-app"].map((name) => ({
+      id: name,
+      name,
+      location: { kind: "posix", path: `/work/${name}` },
+      source: "found",
+      submodule: false,
+      state: "ready",
+      hidden: false,
+    })),
+  },
+};
+/** The fixture as an owner that knows admin25, or refuses it. */
+function repositoryFixture(listed: unknown = repositories) {
+  const f = fixture();
+  const request = vi.fn<(command: HostAdminCommand) => Promise<unknown>>(async (command) => {
+    if (command.action === "run-repositories") {
+      if (listed instanceof Error) throw listed;
+      return listed;
+    }
+    return f.request(command.action === "run-repositories-prepare" ? command.command : command);
+  });
+  return { ...f, request, connect: async () => request };
+}
+
+it.each(["text", "json"])("sends --repo before any other request in %s", async (format) => {
+  const f = repositoryFixture();
+  const input = parseRunCli(
+    ["run", "--provider", "neutral", "--directory", ".", "--repo", "api"].concat([
+      "--repo",
+      "web-app@release/2",
+      "--format",
+      format,
+      "Explain",
+    ]),
+    { oneShot: true },
+  )!;
+  await runRunCli(input, f.connect, f);
+  const sent = f.request.mock.calls.map(([command]) => command);
+  expect(sent.map((command) => command.action).slice(0, 3)).toEqual([
+    "run-repositories",
+    "run-directory-options",
+    "run-repositories-prepare",
+  ]);
+  expect(sent[2]).toMatchObject({
+    command: { action: format === "json" ? "run-tool-events-prepare" : "run-directory-prepare" },
+    repositories: [{ repositoryId: "api" }, { repositoryId: "web-app", baseBranch: "release/2" }],
+  });
+  expect(hostAdminRequest(sent[0]!).adminVersion).toBe(25);
+  expect(hostAdminRequest(sent[2]!).adminVersion).toBe(25);
+});
+
+it.each([
+  [
+    new Error("Upgrade it", { cause: new HostControlUnsupportedOperationError(400) }),
+    "does not support --repo",
+  ],
+  [
+    { ...repositories, repositories: { ...repositories.repositories, layout: "single" } },
+    "has one repository",
+  ],
+  [repositories, "Known repositories: api, web-app"],
+])("stops after the repository list when it cannot be used", async (listed, message) => {
+  const f = repositoryFixture(listed);
+  await expect(
+    runRunCli(parseRunCli([...args, "--repo", "mobile", "Explain"])!, f.connect, f),
+  ).rejects.toThrow(message);
+  expect(f.request).toHaveBeenCalledTimes(1);
+});
+
+it("refuses --repo where no new thread is started", () => {
+  expect(() => parseRunCli(["run", "--session", "thread", "--repo", "api", "Go"])).toThrow(
+    "saved session's exact project",
+  );
+  expect(() => parseRunCli(["run", "--options", "--project", "p", "--repo", "api"])).toThrow(
+    "--repo is for a task",
+  );
+  expect(() => parseRunCli([...args, "--repo", "", "Go"])).toThrow("requires a repository name");
+});
+
 it("joins the owned lifetime before retiring output listeners and preserves late stream failure", async () => {
   const f = fixture();
   const entered = Promise.withResolvers<void>();

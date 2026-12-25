@@ -152,6 +152,16 @@ fun PoracodeApp(
                         selectedConnectionId = state.hostCatalog.selectedConnectionId,
                         projectUtility = projectUtility,
                     )
+                    val repositories = androidx.compose.runtime.remember(projects) {
+                        com.poracode.app.ui.repositories.RepositoriesAccess(
+                            projects.repositories,
+                            projects.gitRevision,
+                            projects::repositoryReview,
+                        )
+                    }
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        com.poracode.app.ui.repositories.LocalRepositories provides repositories,
+                    ) {
                     AnimatedContent(
                         targetState = destination,
                         contentKey = { it.kind },
@@ -310,6 +320,7 @@ fun PoracodeApp(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

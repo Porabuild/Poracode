@@ -3,17 +3,25 @@
   "contract": "poracode.remote",
   "protocolVersion": 17,
   "bindingFormatVersion": 2,
-  "manifestHash": "sha256:839ad143f54a8fa67da6434d0595d74a0b76d78837df9e96e4f45bc087520233",
-  "keyCount": 399,
+  "manifestHash": "sha256:d6bc4953b33c60e7091f0262618b7b8c7f030fdf23a17e7bf924ae131fc61ba2",
+  "keyCount": 413,
   "counts": {
     "route": 136,
-    "procedure": 201,
+    "procedure": 212,
     "ws-client": 13,
     "ws-server": 14,
-    "replay": 19,
+    "replay": 22,
     "runtime": 16
   },
   "operations": {
+    "procedure:addProjectRepository": {
+      "kind": "procedure",
+      "id": "addProjectRepository"
+    },
+    "procedure:addWorktreeRepositories": {
+      "kind": "procedure",
+      "id": "addWorktreeRepositories"
+    },
     "procedure:applyNativeMcpSetup": {
       "kind": "procedure",
       "id": "applyNativeMcpSetup"
@@ -57,6 +65,14 @@
     "procedure:createProjectEntry": {
       "kind": "procedure",
       "id": "createProjectEntry"
+    },
+    "procedure:createProjectFromFolders": {
+      "kind": "procedure",
+      "id": "createProjectFromFolders"
+    },
+    "procedure:createRepositoryWorktree": {
+      "kind": "procedure",
+      "id": "createRepositoryWorktree"
     },
     "procedure:createRevertAnchor": {
       "kind": "procedure",
@@ -570,6 +586,10 @@
       "kind": "procedure",
       "id": "importSkills"
     },
+    "procedure:inspectWorktreeRemoval": {
+      "kind": "procedure",
+      "id": "inspectWorktreeRemoval"
+    },
     "procedure:installAcpRegistryAgent": {
       "kind": "procedure",
       "id": "installAcpRegistryAgent"
@@ -602,6 +622,10 @@
       "kind": "procedure",
       "id": "listPlugins"
     },
+    "procedure:listProjectRepositories": {
+      "kind": "procedure",
+      "id": "listProjectRepositories"
+    },
     "procedure:listProjectTree": {
       "kind": "procedure",
       "id": "listProjectTree"
@@ -613,6 +637,10 @@
     "procedure:listThreadSessionActions": {
       "kind": "procedure",
       "id": "listThreadSessionActions"
+    },
+    "procedure:listWorktreeRepositories": {
+      "kind": "procedure",
+      "id": "listWorktreeRepositories"
     },
     "procedure:logoutAcpAgent": {
       "kind": "procedure",
@@ -637,6 +665,10 @@
     "procedure:moveProjectEntry": {
       "kind": "procedure",
       "id": "moveProjectEntry"
+    },
+    "procedure:moveThreadToRepositoryWorktree": {
+      "kind": "procedure",
+      "id": "moveThreadToRepositoryWorktree"
     },
     "procedure:pauseThreadFollowUps": {
       "kind": "procedure",
@@ -710,6 +742,10 @@
       "kind": "procedure",
       "id": "removeAcpRegistryAgent"
     },
+    "procedure:removeProjectRepository": {
+      "kind": "procedure",
+      "id": "removeProjectRepository"
+    },
     "procedure:removeQueuedThreadFollowUp": {
       "kind": "procedure",
       "id": "removeQueuedThreadFollowUp"
@@ -733,6 +769,10 @@
     "procedure:restoreFileCheckpoint": {
       "kind": "procedure",
       "id": "restoreFileCheckpoint"
+    },
+    "procedure:restoreRepositoryBranch": {
+      "kind": "procedure",
+      "id": "restoreRepositoryBranch"
     },
     "procedure:restoreToRevertAnchor": {
       "kind": "procedure",
@@ -798,6 +838,10 @@
       "kind": "procedure",
       "id": "updateAgentBinary"
     },
+    "procedure:updateProjectRepository": {
+      "kind": "procedure",
+      "id": "updateProjectRepository"
+    },
     "procedure:waitMcpServerOauth": {
       "kind": "procedure",
       "id": "waitMcpServerOauth"
@@ -845,6 +889,18 @@
     "replay:remote-user-notification": {
       "kind": "replay",
       "id": "remote-user-notification"
+    },
+    "replay:schedule-deleted": {
+      "kind": "replay",
+      "id": "schedule-deleted"
+    },
+    "replay:schedule-run-updated": {
+      "kind": "replay",
+      "id": "schedule-run-updated"
+    },
+    "replay:schedule-upserted": {
+      "kind": "replay",
+      "id": "schedule-upserted"
     },
     "replay:thread-exited": {
       "kind": "replay",

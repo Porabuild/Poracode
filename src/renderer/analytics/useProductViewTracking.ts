@@ -30,6 +30,7 @@ function isBlockedByOverlay(): boolean {
   return (
     panels.gitOverlayOpen ||
     selectPullRequestsOverlayVisible(panels) ||
+    panels.automationsOverlayOpen ||
     (panels.browserOverlayOpen && panels.browserOverlayMaximized) ||
     useFileEditorStore.getState().overlayMode === "fullscreen"
   );
@@ -61,6 +62,7 @@ export function subscribeProductSurfaceVisibility(
       state.gitOverlayOpen !== previous.gitOverlayOpen ||
       state.prReviewContext !== previous.prReviewContext ||
       state.pullRequestsOverlayOpen !== previous.pullRequestsOverlayOpen ||
+      state.automationsOverlayOpen !== previous.automationsOverlayOpen ||
       state.browserOverlayOpen !== previous.browserOverlayOpen ||
       state.browserOverlayMaximized !== previous.browserOverlayMaximized
     ) {

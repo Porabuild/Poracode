@@ -2,6 +2,7 @@
 //! The watcher only records dirty checkouts. Git and database reads run off its thread.
 use super::*;
 use crate::events::GitObserver;
+use crate::repositories::Repositories;
 
 type Target = (String, Option<String>);
 type Targets = HashMap<Target, ProjectLocation>;
@@ -13,7 +14,16 @@ pub(super) struct Watches {
     pub(super) local: HashMap<String, LocalWatch>,
     pub(super) remote: Targets,
     pub(super) registered: HashMap<String, String>,
+    /// Folders of the repositories watched next to each project's own.
+    repositories: HashMap<String, Vec<String>>,
 }
+
+/// More repositories than this are read again only when a client asks. Inside
+/// a watched folder one costs no operating system watch on macOS and Windows,
+/// but Linux watches every folder and WSL starts a process for each.
+const MAX_WATCHED_REPOSITORIES: usize = 96;
+const MAX_WATCHED_PER_PROJECT: usize = 32;
+const MAX_WATCHED_PER_WSL_PROJECT: usize = 8;
 
 /// What HTTP clients and the host itself watch in one project. Each owner
 /// changes only its own share, so one client cannot silence another.
@@ -78,6 +88,7 @@ impl Watches {
             .or_else(|| self.remote.get(&(id.into(), None)))
         else {
             self.registered.remove(id);
+            self.repositories.remove(id);
             watcher.unwatch_project(id);
             return true;
         };
@@ -90,6 +101,49 @@ impl Watches {
             self.registered.insert(id.to_owned(), identity);
         }
         self.apply_paths(watcher, id);
+        true
+    }
+
+    /// The worktrees someone watches in a project, or `None` if nobody watches
+    /// the project itself.
+    fn watched_worktrees(&self, id: &str) -> Option<Vec<String>> {
+        self.registered.contains_key(id).then(|| {
+            let local = self.local.get(id).into_iter();
+            let mut paths: Vec<String> = local
+                .flat_map(|watch| watch.paths.values().flatten().cloned())
+                .collect();
+            paths.extend(
+                self.remote
+                    .keys()
+                    .filter(|(project, _)| project == id)
+                    .filter_map(|(_, path)| path.clone()),
+            );
+            paths
+        })
+    }
+
+    /// Returns whether the set changed.
+    fn set_repositories(&mut self, id: &str, mut paths: Vec<String>) -> bool {
+        let others: usize = self
+            .repositories
+            .iter()
+            .filter(|(project, _)| *project != id)
+            .map(|(_, paths)| paths.len())
+            .sum();
+        let wsl = self
+            .registered
+            .get(id)
+            .is_some_and(|identity| identity.starts_with("wsl:"));
+        let limit = if wsl {
+            MAX_WATCHED_PER_WSL_PROJECT
+        } else {
+            MAX_WATCHED_PER_PROJECT
+        };
+        paths.truncate(limit.min(MAX_WATCHED_REPOSITORIES.saturating_sub(others)));
+        if self.repositories.get(id).map_or(&[][..], Vec::as_slice) == paths {
+            return false;
+        }
+        self.repositories.insert(id.to_owned(), paths);
         true
     }
 
@@ -106,6 +160,7 @@ impl Watches {
                 .filter(|(project, _)| project == id)
                 .filter_map(|(_, path)| path.clone()),
         );
+        paths.extend(self.repositories.get(id).into_iter().flatten().cloned());
         paths.sort();
         paths.dedup();
         watcher.watch_worktrees(id, paths);
@@ -219,6 +274,31 @@ impl GitWorkspaceService {
         self.watcher.events.watch_git(Arc::downgrade(&observer));
         let _ = self.live.set(live);
     }
+
+    pub(crate) fn use_repositories(&self, repositories: Arc<Repositories>) {
+        let _ = self.repositories.set(repositories);
+    }
+
+    /// Watches the repositories of a watched project's threads, up to a limit.
+    /// Their changes are announced like those of a worktree, with the
+    /// repository's folder as `worktreePath`.
+    pub(crate) fn watch_repositories(&self, project_id: &str) {
+        let watches = || self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        let (Some(repositories), Some(worktrees)) = (
+            self.repositories.get(),
+            watches().watched_worktrees(project_id),
+        ) else {
+            return;
+        };
+        // May search the disk, so nothing is locked meanwhile.
+        let paths = repositories.folders_to_watch(project_id, &worktrees);
+        let mut watches = watches();
+        if watches.registered.contains_key(project_id)
+            && watches.set_repositories(project_id, paths)
+        {
+            watches.apply_paths(&self.watcher, project_id);
+        }
+    }
 }
 
 /// Status can fail for a moment while the machine is busy, and no later file
@@ -235,7 +315,11 @@ fn retry_status(failures: &mut HashMap<Target, u8>, key: &Target) -> bool {
 }
 
 // Never use a peer-supplied location as a filesystem authority.
-fn resolve(db: &crate::db::EmbeddedDb, requested: &HashSet<Target>) -> Targets {
+fn resolve(
+    db: &crate::db::EmbeddedDb,
+    repositories: Option<&Repositories>,
+    requested: &HashSet<Target>,
+) -> Targets {
     let mut result = Targets::new();
     if requested.is_empty() {
         return result;
@@ -264,9 +348,11 @@ fn resolve(db: &crate::db::EmbeddedDb, requested: &HashSet<Target>) -> Targets {
                 continue;
             }
             if let Some(path) = path
-                && db
+                && (db
                     .worktree_group_threads(id, path)
                     .is_ok_and(|rows| !rows.is_empty())
+                    || repositories
+                        .is_some_and(|repositories| repositories.owns_checkout(id, &root, path)))
             {
                 // The coordinator needs the root registration for shared refs.
                 result
@@ -314,7 +400,7 @@ fn run(
             let added = std::mem::take(&mut state.added);
             drop(state);
             let requested = events.git_targets();
-            let mut next = resolve(&db, &requested);
+            let mut next = resolve(&db, service.repositories.get().map(Arc::as_ref), &requested);
             let changed: HashSet<_> = next
                 .keys()
                 .chain(registrations.keys())
@@ -327,8 +413,12 @@ fn run(
             if !changed.is_empty() {
                 let mut watches = service.watches.lock().unwrap_or_else(|e| e.into_inner());
                 watches.remote = next.clone();
-                for id in changed {
-                    watches.apply(&service.watcher, &id);
+                for id in &changed {
+                    watches.apply(&service.watcher, id);
+                }
+                drop(watches);
+                for id in &changed {
+                    service.watch_repositories(id);
                 }
             }
             registrations = next.clone();
@@ -454,6 +544,7 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::BusMessage;
 
     #[test]
     fn a_failed_status_is_retried_a_few_times_per_change() {
@@ -484,7 +575,7 @@ mod tests {
             &events,
         )?;
         let requested = HashSet::from([("p".to_string(), Some(path.clone()))]);
-        assert!(resolve(&db, &requested).is_empty());
+        assert!(resolve(&db, None, &requested).is_empty());
         db.upsert_thread(
             &json!({
                 "id": "t", "projectId": "p", "title": "Thread",
@@ -494,10 +585,180 @@ mod tests {
             0,
             &events,
         )?;
-        let resolved = resolve(&db, &requested);
+        let resolved = resolve(&db, None, &requested);
         assert_eq!(resolved.len(), 2);
         assert!(resolved.contains_key(&("p".into(), Some(path))));
         assert!(resolved.contains_key(&("p".into(), None)));
+        Ok(())
+    }
+
+    struct Folder {
+        dir: tempfile::TempDir,
+        db: Arc<crate::db::EmbeddedDb>,
+        service: GitWorkspaceService,
+        paths: Vec<String>,
+    }
+
+    /// The repositories of a project whose folder is not one itself.
+    fn folder_of_repositories(count: usize) -> Result<Folder, Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let project = dir.path().join("acme-workspace");
+        let mut paths = Vec::new();
+        for at in 0..count {
+            let repository = project.join(format!("service-{at}"));
+            crate::repositories::tests::make_repository(&repository);
+            paths.push(repository.to_string_lossy().into_owned());
+        }
+        let db = Arc::new(crate::db::EmbeddedDb::open(
+            &dir.path().join("state.sqlite"),
+        )?);
+        crate::repositories::tests::seed_project(&db, "p", &project);
+        let events = Arc::new(crate::events::EventBus::new());
+        let service =
+            GitWorkspaceService::new(dir.path().join("data"), Arc::clone(&events), |_| Ok(()));
+        service.use_repositories(Arc::new(Repositories::new(Arc::clone(&db), events)));
+        Ok(Folder {
+            dir,
+            db,
+            service,
+            paths,
+        })
+    }
+
+    fn watched(service: &GitWorkspaceService) -> Vec<String> {
+        let watches = service.watches.lock().unwrap_or_else(|e| e.into_inner());
+        watches.repositories.get("p").cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_change_in_a_repository_is_announced_with_its_folder()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Folder {
+            dir,
+            service,
+            paths,
+            ..
+        } = folder_of_repositories(2)?;
+        let (_, changes) = service.watcher.events.subscribe_v3(true);
+        let project = dir.path().join("acme-workspace");
+        let watch = json!({ "projectId": "p", "projectLocation": { "kind": if cfg!(windows) { "windows" } else { "posix" }, "path": project } });
+        service.watch_repositories("p");
+        assert!(watched(&service).is_empty(), "nobody watches the project");
+        service.dispatch("gitWatchProject", &watch)?;
+        assert_eq!(watched(&service), paths);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut at = 0;
+        loop {
+            assert!(Instant::now() < deadline, "no event for the repository");
+            // The system may start to report a moment after the watch begins.
+            at += 1;
+            fs::write(project.join("service-1").join("file"), at.to_string())?;
+            let Ok(BusMessage::Desktop(_, event)) =
+                changes.recv_timeout(Duration::from_millis(500))
+            else {
+                continue;
+            };
+            if event["type"] == "project-tree-changed" && event["worktreePath"] == paths[1].as_str()
+            {
+                break;
+            }
+        }
+        service.clean_shutdown();
+        Ok(())
+    }
+
+    /// The folder of the thread itself is no repository, so only the watches of
+    /// its repositories can report a change.
+    #[test]
+    fn a_change_in_a_thread_folder_is_announced_with_its_repository()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Folder {
+            dir,
+            db,
+            service,
+            paths,
+        } = folder_of_repositories(2)?;
+        let kind = if cfg!(windows) { "windows" } else { "posix" };
+        let tree = dir.path().join("trees").join("fix");
+        let checkout = tree.join("service-1");
+        crate::repositories::tests::make_repository(&checkout);
+        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        let row = serde_json::from_value(json!({
+            "worktreePath": text(&tree), "repositoryId": "service-1", "projectId": "p",
+            "name": "service-1", "locationKind": kind, "sourcePath": paths[1],
+            "checkoutPath": text(&checkout), "branch": "fix", "createdByUs": true,
+            "state": "ready",
+        }))?;
+        db.save_worktree_repositories(&[row])
+            .map_err(|error| error.message)?;
+        let (_, changes) = service.watcher.events.subscribe_v3(true);
+        let project = dir.path().join("acme-workspace");
+        service.dispatch(
+            "gitWatchProject",
+            &json!({ "projectId": "p", "projectLocation": { "kind": kind, "path": project } }),
+        )?;
+        service.dispatch(
+            "gitWatchWorktrees",
+            &json!({ "projectId": "p", "worktreePaths": [text(&tree)] }),
+        )?;
+        assert!(watched(&service).contains(&text(&checkout)));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut at = 0;
+        loop {
+            assert!(Instant::now() < deadline, "no event for the repository");
+            at += 1;
+            fs::write(checkout.join("file"), at.to_string())?;
+            let Ok(BusMessage::Desktop(_, event)) =
+                changes.recv_timeout(Duration::from_millis(500))
+            else {
+                continue;
+            };
+            if event["type"] == "project-tree-changed"
+                && event["worktreePath"] == text(&checkout).as_str()
+            {
+                break;
+            }
+        }
+        service.clean_shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn watched_repositories_are_limited_and_the_last_used_come_first()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let Folder {
+            dir: _dir,
+            db,
+            service,
+            paths,
+        } = folder_of_repositories(40)?;
+        let mut watches = Watches::default();
+        watches.registered.insert("p".into(), "posix:/p".into());
+        watches
+            .registered
+            .insert("w".into(), "wsl:Ubuntu:/w".into());
+        for id in ["p", "p2", "p3", "p4"] {
+            watches.set_repositories(id, paths.clone());
+        }
+        let total: usize = watches.repositories.values().map(Vec::len).sum();
+        assert_eq!(watches.repositories["p"].len(), MAX_WATCHED_PER_PROJECT);
+        assert_eq!(total, MAX_WATCHED_REPOSITORIES);
+        assert!(!watches.repositories.contains_key("p4"));
+        watches.repositories.clear();
+        watches.set_repositories("w", paths.clone());
+        assert_eq!(watches.repositories["w"].len(), MAX_WATCHED_PER_WSL_PROJECT);
+        assert!(!watches.set_repositories("w", paths.clone()), "unchanged");
+
+        let Some(repositories) = service.repositories.get() else {
+            return Err("no repositories".into());
+        };
+        db.set_project_repository_selection("p", &["service-39".to_owned()])
+            .map_err(|error| error.message)?;
+        assert_eq!(repositories.folders_to_watch("p", &[])[0], paths[39]);
+        let project = repositories.location("p").map_err(|error| error.message)?;
+        assert!(repositories.owns_checkout("p", &project, &paths[39]));
+        let outside = format!("{}/../other", paths[0]);
+        assert!(!repositories.owns_checkout("p", &project, &outside));
         Ok(())
     }
 }

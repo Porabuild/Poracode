@@ -572,6 +572,37 @@ fn a_clone_uses_the_account_that_listed_the_repository() {
 }
 
 #[test]
+fn submodules_of_a_clone_use_the_same_account_on_its_host_only() {
+    let (service, runtime, _dir) = fake(|_, invocation| match invocation.program.as_str() {
+        "git" => ok(""),
+        _ => two_accounts(invocation),
+    });
+    service
+        .download_github_submodules(
+            &wsl_project(),
+            &json!({ "host": "github.com", "login": "work" }),
+        )
+        .unwrap();
+    let calls = runtime.calls.lock().unwrap();
+    let (_, update) = calls.last().unwrap();
+    assert_eq!(update.program, "git");
+    assert_eq!(
+        update.args[..7],
+        [
+            "-c",
+            "credential.https://github.com.helper=",
+            "-c",
+            "credential.https://github.com.helper=!gh auth git-credential",
+            "submodule",
+            "update",
+            "--init",
+        ]
+    );
+    let has = |key: &str, value: &str| update.env.contains(&(key.to_owned(), value.to_owned()));
+    assert!(has("GH_TOKEN", "work-token") && has("GIT_TERMINAL_PROMPT", "0"));
+}
+
+#[test]
 fn attachments_are_uploaded_only_from_inside_the_checkout() {
     let outside = tempfile::tempdir().unwrap();
     let checkout = outside.path().join("repo");

@@ -1,5 +1,6 @@
 package com.poracode.app.ui
 
+import com.poracode.app.model.RemoteEnvironmentDescriptor
 import androidx.compose.runtime.Composable
 import com.poracode.app.push.PushUiState
 import com.poracode.app.session.AppSession
@@ -117,6 +118,8 @@ internal fun RemoteIntegrationsDestinationContent(
                     kotlinx.serialization.json.JsonPrimitive(true)
             }
             .map { it.kind }.toSet(),
+        supportsAutomationOptions =
+            RemoteEnvironmentDescriptor.AUTOMATION_OPTIONS_VERSION in state.liveAutomationOptionVersions,
         scheduleThreads = session.unifiedThreads().filter {
             it.connectionId == state.hostCatalog.selectedConnectionId
         }.map {

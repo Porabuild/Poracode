@@ -88,10 +88,10 @@ describe("UsageProviderCard theme styles", () => {
           ),
         ).toBeLessThanOrEqual(1);
 
-        // Dense desktop header icon buttons keep their 20x20 footprint.
+        // Desktop header icon buttons match standard 24x24 rounded-3xl icon buttons.
         const collapseIconButton = screen
           .getAllByRole("button", { name: "Collapse Qoder" })
-          .find((button) => button.classList.contains("size-5"))!;
+          .find((button) => button.classList.contains("button"))!;
         expect(collapseIconButton).toBeDefined();
         for (const button of [
           screen.getByRole("button", { name: "Refresh Qoder" }),
@@ -99,8 +99,9 @@ describe("UsageProviderCard theme styles", () => {
           collapseIconButton,
         ]) {
           const rect = button.getBoundingClientRect();
-          expect(Math.round(rect.width)).toBe(20);
-          expect(Math.round(rect.height)).toBe(20);
+          expect(Math.round(rect.width)).toBe(24);
+          expect(Math.round(rect.height)).toBe(24);
+          expect(getComputedStyle(button).borderRadius).toBe("6px");
         }
 
         // Ghost buttons stay transparent at rest, use readable theme foreground text, and define a

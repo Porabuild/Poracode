@@ -611,7 +611,7 @@ describe("hostAdminRequestSchema", () => {
     });
   });
 
-  describe.each([0, 25, 99])("refuses unsupported admin version %s", (adminVersion) => {
+  describe.each([0, 26, 99])("refuses unsupported admin version %s", (adminVersion) => {
     it('rejects { adminVersion, command: { action: "clients-list" } }', () => {
       expect(
         hostAdminRequestSchema.safeParse({ adminVersion, command: { action: "clients-list" } }),
@@ -1105,7 +1105,7 @@ describe("hostAdminResultSchema", () => {
     });
   });
 
-  describe.each([0, 25, 99])("refuses unsupported admin version %s", (adminVersion) => {
+  describe.each([0, 26, 99])("refuses unsupported admin version %s", (adminVersion) => {
     it("rejects { adminVersion, outcome: { ok: true, data: {} } }", () => {
       expect(
         hostAdminResultSchema.safeParse({ adminVersion, outcome: { ok: true, data: {} } }),

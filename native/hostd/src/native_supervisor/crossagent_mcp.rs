@@ -295,6 +295,19 @@ mod tests {
         assert_eq!(value["models"][0]["value"], "m2");
         assert_eq!(value["models"].as_array().expect("models").len(), 1);
         assert_eq!(value["models"][0]["tier"], "fast-cheap");
+
+        let missing = call(
+            "get_agent",
+            &json!({"id":"absent"}),
+            "parent",
+            &[],
+            &context(&registry),
+            &|_| json!({"ranked":[],"catalog":{}}),
+        );
+        assert_eq!(missing["isError"], true);
+        let text = missing["content"][0]["text"].as_str().expect("error text");
+        assert!(text.contains("Unknown provider id: absent"), "{text}");
+        assert!(text.contains("poracode.create_thread"), "{text}");
     }
 
     /// The names `BUILT_IN_MCP_SERVER_TOOL_NAMES` offers the settings screen.

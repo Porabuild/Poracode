@@ -166,6 +166,23 @@ and branch-range inputs.
 `review_manage` reuses the account-scoped forge commands for labels,
 reviewer assignments, viewed files, comment edits, reactions, and inline
 reviews. Writes use command receipts through the owning host.
+Projects with several repositories use the shared worktree set
+(`native/hostd/src/repositories/worktree_set.rs`). `create_thread`,
+`move_thread_to_worktree`, `create_schedule` and `update_schedule` take
+`repositories`; `move_thread_to_worktree` and the app's
+`moveThreadToRepositoryWorktree` run one service in
+`thread_commands/moving.rs`. `add_repository` mirrors the app's Add repository
+dialog for the calling thread. It asks through the thread's own request surface
+(`details.kind` is `add_repository`), or adds at once and leaves a notice when
+the thread has full access. Terminal threads cannot show the request, so the
+tool refers to the user. The Git tools other than `git_status` and `git_diff`
+take no `repository` yet.
+`create_worktree` refuses a project without a repository of its own, because
+only a thread folder can hold its repositories. The user alone makes a project
+from folders, adds, removes or configures its repositories, and restores the
+branch of one (`createProjectFromFolders`, `addProjectRepository`,
+`removeProjectRepository`, `updateProjectRepository`,
+`restoreRepositoryBranch`); these have no tool.
 `remove_worktree` checks the selected registration and open threads before
 passing the app's force and branch-deletion choices to the Git supervisor.
 
@@ -188,7 +205,8 @@ The device tools act on the calling thread's own lease in the host's device
 workspace (`device_workspace/agent.rs`), so busy, limit and expiry rules match a
 client's. They need a session token bound to the thread and the Devices plugin
 on. The lease ends with its thread, with the host, or after a lifetime without
-use. No tool folds a device: the Rust host has no fold input.
+use. `control_device` with `fold` moves an iPhone Duo's hinge through the live
+preview hub, so it works only on a Mac whose hub is staged and qualified.
 
 Window placement, pane focus, and local draft editing are client actions. So is
 the image canvas, with its page captures and comments: it only fills a draft.

@@ -349,7 +349,9 @@ extension NativeFamilyJourneyUITests {
     keyboardProof("editor-before-keyboard-save")
     try await typeNativeE2EKey("s", modifiers: .command)
     try await waitForJournal(hostID: "primary", operationID: saveOperation, count: writesBeforeShortcut + 1)
-    app.typeKey("v", modifierFlags: [.control, .shift])
+    // An XCTest key event would detach the simulated hardware keyboard. The app
+    // then stops registering its shortcuts and iOS keeps Command-Shift-G.
+    try await typeNativeE2EKey("v", modifiers: [.control, .shift])
     XCTAssertTrue(app.staticTexts["File contents"].waitForExistence(timeout: 5))
     XCTAssertFalse(editor.isHittable)
     keyboardProof("markdown-preview-after-keyboard-save")
@@ -421,7 +423,8 @@ extension NativeFamilyJourneyUITests {
     _ = try await control(path: "/v1/reset", method: "POST")
     try await pairAndOpenFixtureThread()
 
-    app.typeKey("`", modifierFlags: .control)
+    // Not app.typeKey: it detaches the simulated keyboard for every later test.
+    try await typeNativeE2EKey("`", modifiers: .control)
     let send = app.buttons["native-e2e.terminal.send"]
     XCTAssertTrue(send.waitForExistence(timeout: 15))
     let input = app.descendants(matching: .any)["native-e2e.terminal.input"].firstMatch
@@ -487,7 +490,7 @@ extension NativeFamilyJourneyUITests {
     let browserCommand = "route:browser-command"
     let initialCount = try await journalCount(hostID: "primary", operationID: browserCommand)
     address.tap()
-    address.typeKey("a", modifierFlags: .command)
+    try await typeNativeE2EKey("a", modifiers: .command)
     let destination = "https://example.test/inspector"
     address.typeText(destination)
     let go = app.buttons["native-e2e.browser.go"].firstMatch

@@ -27,6 +27,7 @@ import type { MentionInputHandle } from "@/renderer/components/composer/MentionI
 import type { VoiceInputHandle } from "@/renderer/components/composer/VoiceInputButton";
 import { openMcpServersSettings } from "@/renderer/actions/panelActions";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import type { RepositoryLaunchAttempt } from "@/renderer/state/projectRepositories/repositorySelectionStore";
 import { ThreadDockHeader, ThreadDockIconButton, ThreadDockSection } from "./ThreadDockUI";
 import type { ComposerControl } from "./ThreadComposer";
 
@@ -41,6 +42,8 @@ export type DraftStartInput = ThreadWorktreeDraftFields & {
   segments?: PromptSegment[] | undefined;
   presentationMode?: ThreadPresentationMode | undefined;
   clientContext?: TurnClientContext | undefined;
+  /** Makes the new worktree from several repositories instead of from one branch. */
+  repositoryLaunch?: RepositoryLaunchAttempt | undefined;
 };
 
 export function HookInstallProposal(props: {

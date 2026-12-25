@@ -17,6 +17,9 @@ export function installFeatureUsageTracking(): () => void {
     if (settingsVisible && section && (section !== previous.activeSettingsSection || !wasVisible)) {
       recordFeatureSignal(`settings:${section}`);
     }
+    if (state.automationsOverlayOpen && !previous.automationsOverlayOpen) {
+      recordFeatureSignal("view:schedules");
+    }
     if (state.rightPanelTab !== previous.rightPanelTab) {
       recordFeatureSignal(`panel:${state.rightPanelTab}`);
     }

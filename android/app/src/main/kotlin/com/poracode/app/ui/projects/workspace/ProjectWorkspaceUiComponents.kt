@@ -80,7 +80,8 @@ internal fun workspaceFailureText(failure: ProjectOperationFailure): String = wh
         stringResource(R.string.workspace_project_changed)
     ProjectOperationFailure.InvalidResponse ->
         stringResource(R.string.workspace_invalid_response)
-    is ProjectOperationFailure.Remote -> stringResource(R.string.workspace_request_failed)
+    is ProjectOperationFailure.Remote ->
+        failure.hostMessage ?: stringResource(R.string.workspace_request_failed)
 }
 
 @Composable

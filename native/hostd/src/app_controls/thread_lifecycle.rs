@@ -3,10 +3,11 @@
 use serde_json::{Value, json};
 
 use super::host::{arg, object, refuse_self, text};
-use super::thread_launch::generate_worktree_branch;
 use super::*;
-use crate::command_receipts::CommandReceipt;
+use crate::command::{CommandError, Outcome};
 use crate::db::{ForkThreadError, HOME_PROJECT_ID};
+use crate::repositories::worktree_set::ConfirmedWork;
+use crate::thread_commands::moving::{MoveRequest, MoveSource, MoveTarget, NewHome};
 use crate::thread_commands::worktree_key;
 
 const TITLE_MAX: u64 = 200;
@@ -64,6 +65,7 @@ impl AppControlsMcpServer {
     fn delete_thread(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
         let id = arg(args, "threadId");
         refuse_self(identity, id, "delete")?;
+        let confirmed = ConfirmedWork::read(args).map_err(|error| error.message)?;
         let thread = self.require_thread(id)?;
         // Like the sidebar, a worktree goes with its last thread.
         let owned = match thread["worktreePath"].as_str().filter(|p| !p.is_empty()) {
@@ -88,9 +90,12 @@ impl AppControlsMcpServer {
             _ => None,
         };
         self.with_thread_commands(|commands| match owned {
-            Some(path) => {
-                commands.delete_worktree_group(arg(&thread, "projectId"), path, &[id.to_owned()])
-            }
+            Some(path) => commands.delete_worktree_group(
+                arg(&thread, "projectId"),
+                path,
+                &[id.to_owned()],
+                &confirmed,
+            ),
             None => commands.delete(id),
         })?;
         Ok(json!({ "threadId": id, "deleted": true, "removedOwnedWorktree": owned.is_some() }))
@@ -111,9 +116,12 @@ impl AppControlsMcpServer {
         for id in &ids {
             refuse_self(identity, id, "delete")?;
         }
+        let confirmed = ConfirmedWork::read(args).map_err(|error| error.message)?;
         let project = arg(args, "projectId");
         let path = arg(args, "worktreePath");
-        self.with_thread_commands(|commands| commands.delete_worktree_group(project, path, &ids))?;
+        self.with_thread_commands(|commands| {
+            commands.delete_worktree_group(project, path, &ids, &confirmed)
+        })?;
         Ok(json!({
             "projectId": project,
             "worktreePath": path,
@@ -129,136 +137,34 @@ impl AppControlsMcpServer {
     ) -> Result<Value, String> {
         let id = arg(args, "threadId");
         refuse_self(identity, id, "move")?;
-        let command = format!("app-controls:move-thread:{}", arg(args, "operationKey"));
-        let receipt = match CommandReceipt::claim(
-            Some((&self.db, command.as_str())),
-            "app-controls:move_thread_to_worktree",
-            None,
-            args,
-        ) {
-            Ok(receipt) => receipt,
-            // An earlier attempt with this key: its stored answer.
-            Err(response) => {
-                let body: Value =
-                    serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
-                return match body["error"]["message"].as_str() {
-                    Some(message) => Err(message.to_owned()),
-                    None => Ok(body),
-                };
-            }
-        };
-        // Refusals up to the close have no effect, so the key stays usable.
-        let source = self.movable_thread(id).inspect_err(|_| receipt.reset())?;
-        let closed = self.guarded("closeThreadConfirmed", json!({ "threadId": id }))?;
-        if closed["confirmed"] != true {
-            receipt.fail();
-            return Err("The original runtime's exit could not be confirmed.".to_owned());
-        }
-        let moved = self.move_closed_thread(args, &source)?;
-        receipt.complete(&moved);
-        Ok(moved)
-    }
-
-    fn movable_thread(&self, id: &str) -> Result<MoveSource, String> {
         let thread = self.require_thread(id)?;
-        if thread["archived"] == true
-            || thread["worktreePath"]
-                .as_str()
-                .is_some_and(|p| !p.is_empty())
-            || thread["projectId"] == HOME_PROJECT_ID
-        {
-            return Err(
-                "Choose a non-archived thread in a Git project's main checkout.".to_owned(),
-            );
+        let project_id = arg(&thread, "projectId");
+        if project_id != HOME_PROJECT_ID && self.has_several_repositories(project_id)? {
+            let native = self
+                .native_supervisor
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .ok_or("Supervisor is not available.")?;
+            return native
+                .move_thread_to_repository_worktree(args, true)
+                .map_err(|error| error.message);
         }
-        if thread["status"] == "launching" {
-            return Err("Wait for the thread to finish starting.".to_owned());
+        if args.get("repositories").is_some() {
+            return Err("This project has one repository. Leave out repositories.".to_owned());
         }
-        let project = self.require_project(arg(&thread, "projectId"))?;
-        crate::experiment_guard::refuse_candidates(&self.db, [id])
-            .map_err(|error| error.message)?;
-        self.with_thread_commands(|commands| commands.refuse_running_revert(&[id.to_owned()]))?;
-        let status = self.call_supervisor(
-            "getGitStatus",
-            json!({ "projectLocation": project["location"] }),
-        )?;
-        if status["isRepo"] != true {
-            return Err("The thread's project is outside a Git repository.".to_owned());
-        }
-        Ok(MoveSource { thread, project })
-    }
-
-    fn move_closed_thread(&self, args: &Value, source: &MoveSource) -> Result<Value, String> {
-        let id = arg(args, "threadId");
-        let with_changes = args["withChanges"] == true;
-        let was_active = source.thread["status"] != "inactive";
-        let branch = generate_worktree_branch();
-        let settings = self.settings.read_redacted().map_err(|e| e.to_string())?;
-        let added = self.add_worktree(
-            &source.project,
-            &settings,
-            json!({
-                "branch": branch,
-                "createBranch": true,
-                "transferUncommitted": with_changes,
-                "keepChangesInSource": false,
-            }),
-        );
-        let Some((path, changes)) = added.as_ref().ok().and_then(|added| {
-            Some((
-                added["path"].as_str()?.to_owned(),
-                added["changesTransferred"].clone(),
-            ))
-        }) else {
-            // A clean checkout leaves the source files alone, so the thread can
-            // go back. After a transfer the files may be in the stash.
-            let recovery = if !with_changes && was_active && self.reopen_moved(id).is_ok() {
-                "The thread was reopened in its source checkout."
-            } else {
-                "Check the original thread and any stashed changes before reopening."
-            };
-            let cause = added
-                .err()
-                .unwrap_or_else(|| "Git reported no folder.".to_owned());
-            return Err(format!(
-                "Could not confirm creation of worktree for branch {branch}: {cause} {recovery}"
-            ));
+        let command = format!("app-controls:move-thread:{}", arg(args, "operationKey"));
+        let request = MoveRequest {
+            thread_id: id,
+            with_changes: args["withChanges"] == true,
+            command: &command,
+            route: "app-controls:move_thread_to_worktree",
+            args,
         };
-        let mut result = json!({ "threadId": id, "worktreePath": path, "branch": branch });
-        if !changes.is_null() {
-            result["changesTransferred"] = changes;
-        }
-        if let Err(error) =
-            self.with_thread_commands(|commands| commands.set_worktree(id, &path, Some(&branch)))
-        {
-            result["outcome"] = json!("checkout_created");
-            result["runtime"] = json!("not_reopened");
-            result["note"] = json!(format!(
-                "The checkout was created and kept. The thread assignment did not complete: {error}"
-            ));
-            return Ok(result);
-        }
-        if let Err(error) = self.run_worktree_setup(&source.project, Some(&path)) {
-            result["setupError"] = json!(error);
-        }
-        result["outcome"] = json!("moved");
-        result["runtime"] = json!("not_reopened");
-        if was_active {
-            match self.reopen_moved(id) {
-                Ok(()) => result["runtime"] = json!("reopened"),
-                Err(error) => {
-                    result["runtime"] = json!("reopen_unconfirmed");
-                    result["note"] = json!(error);
-                }
-            }
-        }
-        Ok(result)
-    }
-
-    fn reopen_moved(&self, id: &str) -> Result<(), String> {
-        let launch = crate::http_v3::threads::build_reopen_launch_payload(&self.db, id, &json!({}))
-            .map_err(|_| format!("Cannot reopen thread {id}."))?;
-        self.guarded("ensureThreadRunning", launch).map(|_| ())
+        let target = OneRepository {
+            server: self,
+            with_changes: request.with_changes,
+        };
+        self.with_thread_commands(|commands| commands.move_to_new_worktree(&request, &target))
     }
 
     fn list_importable_sessions(
@@ -292,9 +198,83 @@ impl AppControlsMcpServer {
     }
 }
 
-struct MoveSource {
-    thread: Value,
-    project: Value,
+/// A worktree of the project's own repository.
+struct OneRepository<'a> {
+    server: &'a AppControlsMcpServer,
+    with_changes: bool,
+}
+
+impl MoveTarget for OneRepository<'_> {
+    fn check(&self, source: &MoveSource) -> Outcome<()> {
+        let status = self
+            .server
+            .call_supervisor(
+                "getGitStatus",
+                json!({ "projectLocation": source.project["location"] }),
+            )
+            .map_err(move_failed)?;
+        if status["isRepo"] == true {
+            return Ok(());
+        }
+        Err(move_failed(
+            "The thread's project is outside a Git repository.".to_owned(),
+        ))
+    }
+
+    fn make(&self, source: &MoveSource) -> Outcome<NewHome> {
+        let branch = generate_worktree_branch();
+        let settings = self
+            .server
+            .settings
+            .read_redacted()
+            .map_err(|error| move_failed(error.to_string()))?;
+        let added = self
+            .server
+            .add_worktree(
+                &source.project,
+                &settings,
+                json!({
+                    "branch": branch,
+                    "createBranch": true,
+                    "transferUncommitted": self.with_changes,
+                    "keepChangesInSource": false,
+                }),
+            )
+            .and_then(|added| {
+                let path = added["path"].as_str().ok_or("Git reported no folder.")?;
+                Ok((path.to_owned(), added["changesTransferred"].clone()))
+            });
+        match added {
+            Ok((path, changes_transferred)) => Ok(NewHome {
+                path,
+                branch,
+                changes_transferred,
+            }),
+            Err(cause) => Err(move_failed(format!(
+                "Could not confirm creation of worktree for branch {branch}: {cause}"
+            ))),
+        }
+    }
+
+    fn fails_clean(&self) -> bool {
+        !self.with_changes
+    }
+
+    fn take_back(&self) -> Option<Result<(), String>> {
+        None
+    }
+
+    fn set_up(&self, source: &MoveSource, path: &str) -> Result<(), String> {
+        self.server.run_worktree_setup(&source.project, Some(path))
+    }
+
+    fn finish(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+fn move_failed(message: String) -> CommandError {
+    CommandError::new(409, "thread_move_failed", message)
 }
 
 /// New rows sort to the top, as the other launchers do it.
@@ -302,6 +282,40 @@ pub(super) fn newest_sort_order() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| -i64::try_from(d.as_millis()).unwrap_or(0))
+}
+
+/// Mirrors `confirmedRepositoryWorkSchema` in `src/shared/contracts/repositories.ts`.
+pub(super) fn confirmed_work_schema() -> Value {
+    let count = json!({ "type": "integer", "minimum": 0 });
+    json!({
+        "type": "array",
+        "maxItems": 500,
+        "description": "Only for a folder with several repositories. A removal that would lose work is refused and names each repository with its counts. After the user agreed to lose exactly that work, repeat the call with those counts, one entry per repository. The removal is refused again if there is more by then. repositoryId is the id from list_repositories; the project's own repository and loose files of the folder have an empty id.",
+        "items": object(
+            &["repositoryId", "uncommitted", "unpushed"],
+            json!({
+                "repositoryId": { "type": "string", "maxLength": 4096 },
+                "uncommitted": count,
+                "unpushed": count,
+            }),
+        ),
+    })
+}
+
+/// Mirrors `launchRepositoriesSchema` in `src/shared/contracts/repositories.ts`.
+pub(in crate::app_controls) fn repositories_schema() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "description": "Only for a project with several repositories: the ones to check out, by their id from list_repositories. The project's own repository is always included.",
+        "items": object(
+            &["repositoryId"],
+            json!({
+                "repositoryId": { "type": "string", "maxLength": 4096 },
+                "baseBranch": { "type": "string", "minLength": 1, "maxLength": 1024 },
+            }),
+        ),
+    })
 }
 
 pub(super) fn specs() -> Vec<ToolSpec> {
@@ -328,6 +342,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 json!({
                     "threadId": text(),
                     "removeOwnedWorktree": { "type": "boolean", "default": true },
+                    "confirmedRepositoryWork": confirmed_work_schema(),
                 }),
             ),
         ),
@@ -340,17 +355,19 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "projectId": text(),
                     "worktreePath": text(),
                     "threadIds": { "type": "array", "items": text(), "minItems": 1 },
+                    "confirmedRepositoryWork": confirmed_work_schema(),
                 }),
             ),
         ),
         write(
             "move_thread_to_worktree",
-            "Move a saved thread in a Git project's main checkout to a new worktree and branch. Set withChanges:true to move uncommitted changes out of the source checkout. The default creates a clean checkout. The host confirms runtime retirement and tries to reopen a previously active thread in the new worktree. Requires user authorization, including approval to move uncommitted changes. Pass a unique operationKey for this move and reuse it to check the outcome after a lost response.",
+            "Move a saved thread in a Git project's main checkout to a new worktree and branch. Set withChanges:true to move uncommitted changes out of the source checkout. The default creates a clean checkout. The host confirms runtime retirement and tries to reopen a previously active thread in the new worktree. In a project with several repositories, repositories names the ones to check out (omitted: the project's last choice) and a failed move is taken back completely. Requires user authorization, including approval to move uncommitted changes. Pass a unique operationKey for this move and reuse it to check the outcome after a lost response.",
             object(
                 &["threadId", "operationKey"],
                 json!({
                     "threadId": text(),
                     "withChanges": { "type": "boolean" },
+                    "repositories": repositories_schema(),
                     "operationKey": { "type": "string", "minLength": 8, "maxLength": 128 },
                 }),
             ),

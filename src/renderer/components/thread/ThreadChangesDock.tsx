@@ -28,6 +28,8 @@ import { PrStateIcon } from "@/renderer/components/common/PrStateIcon";
 import { useLinkablePullRequests } from "@/renderer/hooks/useLinkablePullRequests";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { resolvePrKey, useCommitsAhead } from "@/renderer/state/gitSelectors";
+import { useProjectRepositoriesStore } from "@/renderer/state/projectRepositories/projectRepositoriesStore";
+import type { RepositoryChanges } from "@/renderer/hooks/useThreadRepositories";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { refreshPrAfterForgeActivity } from "@/renderer/state/gitRefresh";
 import { useHostSetting } from "@/renderer/state/pairedHostSettings";
@@ -38,6 +40,7 @@ import { ActionPhaseLabel } from "@/renderer/views/GitReviewOverlay/parts/GitRev
 import { LinkPrModal } from "@/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal";
 import { useThreadPullRequests, type ThreadWorkspacePullRequestItem } from "./ThreadDetailsDocks";
 import { ThreadPrRow } from "./ThreadPrRow";
+import { useThreadChanges } from "./useThreadChanges";
 import {
   ThreadDockBody,
   ThreadDockCollapseButton,
@@ -76,6 +79,7 @@ export function useHasThreadChangesDock(threadId: string): boolean {
   const project = useProject(thread?.projectId);
   const projectId = thread?.projectId;
   const worktreePath = thread?.worktreePath;
+  const { insertions, deletions } = useThreadChanges(projectId, worktreePath);
   const status = useCheckoutStatus(projectId, worktreePath);
   const commitsAhead = useCommitsAhead(
     projectId ? resolvePrKey(projectId, worktreePath) : undefined,
@@ -84,7 +88,9 @@ export function useHasThreadChangesDock(threadId: string): boolean {
     projectId ? state.prData[resolvePrKey(projectId, worktreePath)]?.state : undefined,
   );
   if (!project) return false;
-  if (hasCheckoutGitActivity(status) || commitsAhead > 0) return true;
+  if (insertions > 0 || deletions > 0 || hasCheckoutGitActivity(status) || commitsAhead > 0) {
+    return true;
+  }
   if ((thread?.pullRequests?.length ?? 0) > 0) return true;
   return isPrVisible(livePrState, Boolean(worktreePath));
 }
@@ -98,6 +104,7 @@ function ThreadChangesExpandedContent(props: {
   branch: string | undefined;
   livePr: PrData | null | undefined;
   pullRequests: readonly ThreadWorkspacePullRequestItem[];
+  repositories: readonly RepositoryChanges[];
   status: GitStatusResult | undefined;
   insertions: number;
   deletions: number;
@@ -112,6 +119,7 @@ function ThreadChangesExpandedContent(props: {
     branch,
     livePr,
     pullRequests,
+    repositories,
     status,
     insertions,
     deletions,
@@ -359,6 +367,32 @@ function ThreadChangesExpandedContent(props: {
           )}
         </div>
 
+        {repositories.length > 0 ? (
+          <ul aria-label={t`Repositories`} className="mt-0.5 flex flex-col gap-0.5">
+            {repositories.map((entry) => (
+              <li key={entry.repository.id}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    useProjectRepositoriesStore
+                      .getState()
+                      .setFilter(projectId, entry.repository.id);
+                    openGitPanel();
+                  }}
+                  className="flex w-full min-w-0 items-center gap-1.5 rounded-3xl py-1 pr-2 pl-7 text-left text-xs text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground focus-visible:bg-[var(--row-hover)] focus-visible:outline-none"
+                >
+                  <span className="min-w-0 truncate">{entry.repository.name}</span>
+                  <DiffStat
+                    className="ml-auto flex shrink-0 items-center gap-1 text-[11px] font-medium tabular-nums"
+                    insertions={entry.status?.totalInsertions ?? 0}
+                    deletions={entry.status?.totalDeletions ?? 0}
+                  />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
         {pullRequests.length > 0 ? (
           <div className="mt-1.5">
             <div
@@ -521,16 +555,20 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
 
   const { thread, project, projectId, worktreePath, branch, livePr, pullRequests } =
     useThreadPullRequests(threadId);
+  const { insertions, deletions, repositories } = useThreadChanges(projectId, worktreePath);
   const status = useCheckoutStatus(projectId, worktreePath);
   const commitsAhead = useCommitsAhead(
     projectId ? resolvePrKey(projectId, worktreePath) : undefined,
   );
 
   if (!project || !projectId) return null;
-  const insertions = status?.totalInsertions ?? 0;
-  const deletions = status?.totalDeletions ?? 0;
   const hasChanges = insertions > 0 || deletions > 0;
-  if (!hasCheckoutGitActivity(status) && commitsAhead === 0 && pullRequests.length === 0) {
+  if (
+    !hasChanges &&
+    !hasCheckoutGitActivity(status) &&
+    commitsAhead === 0 &&
+    pullRequests.length === 0
+  ) {
     return null;
   }
 
@@ -591,6 +629,7 @@ export function ThreadChangesDock({ threadId }: { threadId: string }) {
           branch={branch}
           livePr={livePr}
           pullRequests={pullRequests}
+          repositories={repositories}
           status={status}
           insertions={insertions}
           deletions={deletions}

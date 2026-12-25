@@ -71,6 +71,11 @@ export function json(value: unknown, status = 200) {
   });
 }
 
+/** The client shows only a top-level `message`; `error` keeps its code. */
+export function failure(error: { code: string; message: string }, status: number) {
+  return json({ message: error.message, error }, status);
+}
+
 export function record(value: unknown): Record<string, unknown> {
   const parsed = recordSchema.safeParse(value);
   return parsed.success ? parsed.data : {};

@@ -38,6 +38,8 @@ import { openPullRequestReview } from "@/renderer/utils/openPullRequestReview";
 export function PrSection(
   props: PrPanelActionsInput & {
     worktreePath?: string | undefined;
+    /** Off for a repository whose pull requests only its website can show. */
+    opensInApp?: boolean | undefined;
     /** The footer currently offers this pull request's next step. */
     footerOwnsNextStep?: boolean | undefined;
     onBypassChange?: ((bypass: boolean) => void) | undefined;
@@ -55,6 +57,7 @@ export function PrSection(
     prKey,
     projectId,
     worktreePath,
+    opensInApp = true,
     prLoading,
     bypass = false,
     footerOwnsNextStep = false,
@@ -177,7 +180,7 @@ export function PrSection(
           </span>
           <ExternalLink className="size-3.5 shrink-0" />
         </Link>
-        {canReview && details?.headBranch && (
+        {opensInApp && canReview && details?.headBranch && (
           <PrWatchControls
             projectId={projectId}
             prNumber={number}
@@ -195,7 +198,7 @@ export function PrSection(
             {...(onInitialWatchUsed ? { onInitialWatchUsed } : {})}
           />
         )}
-        {canReview && (
+        {opensInApp && canReview && (
           <Tooltip delay={300}>
             <Tooltip.Trigger>
               <button
@@ -275,7 +278,10 @@ export function PrSection(
         <PrStackLayers
           stack={stack}
           currentPrNumber={number}
-          onSelect={(prNumber) => openPullRequestReview({ projectId, worktreePath, prNumber })}
+          onSelect={(prNumber) => {
+            if (opensInApp) openPullRequestReview({ projectId, worktreePath, prNumber });
+            else if (url) openExternalWithFeedback(url.replace(/\d+$/, String(prNumber)));
+          }}
         />
       )}
       {stackBlockerText && <span className="block text-xs text-warning">{stackBlockerText}</span>}

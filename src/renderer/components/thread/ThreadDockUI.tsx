@@ -377,7 +377,7 @@ export function ThreadDockIconButton({
           className={`${compact ? "h-5 w-5" : "h-6 w-6"} min-w-0 shrink-0 text-muted/70 ${
             danger
               ? "hover:bg-danger-500/10 hover:text-danger-500"
-              : "hover:bg-foreground/5 hover:text-foreground"
+              : "[--button-bg-hover:var(--row-hover)] hover:text-foreground"
           }`}
           isDisabled={isDisabled}
           isPending={isPending}
@@ -412,7 +412,7 @@ export function ThreadDockCollapseButton({
           aria-label={label}
           aria-expanded={!collapsed}
           {...(controlsId ? { "aria-controls": controlsId } : {})}
-          className="inline-flex h-6 w-6 min-w-0 shrink-0 cursor-pointer items-center justify-center rounded-3xl text-muted/70 transition-colors hover:bg-foreground/5 hover:text-foreground outline-none focus-visible:focus-ring"
+          className="inline-flex h-6 w-6 min-w-0 shrink-0 cursor-pointer items-center justify-center rounded-3xl text-muted/70 transition-colors hover:bg-[var(--row-hover)] hover:text-foreground outline-none focus-visible:focus-ring"
           onClick={onPress}
         >
           <ChevronDown

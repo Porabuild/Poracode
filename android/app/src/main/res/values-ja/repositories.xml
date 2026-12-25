@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="repositories_add_names">%s を追加</string>
+    <string name="repositories_add_to_thread">このスレッドに %s を追加しますか？</string>
+    <string name="repositories_all_repos">すべてのリポジトリ</string>
+    <string name="repositories_base_branch">ベースブランチ</string>
+    <string name="repositories_branch_not_found">%s が見つかりません</string>
+    <string name="repositories_branch_of_named">%1$s のブランチ: %2$s</string>
+    <string name="repositories_change_repos">リポジトリを変更</string>
+    <plurals name="repositories_changed_files">
+        <item quantity="other">変更されたファイル %d 件</item>
+    </plurals>
+    <string name="repositories_changes_move">これらの変更はスレッドと一緒に移動します。</string>
+    <string name="repositories_changes_unreadable">%s: 変更を読み取れませんでした</string>
+    <string name="repositories_choose_branch">ブランチを選択</string>
+    <string name="repositories_choose_repositories">リポジトリを選択</string>
+    <string name="repositories_choose_to_commit">コミットするリポジトリを選択</string>
+    <string name="repositories_commit">コミット</string>
+    <plurals name="repositories_commits">
+        <item quantity="other">コミット %d 件</item>
+    </plurals>
+    <string name="repositories_could_not_read_branches">ブランチを読み取れません</string>
+    <string name="repositories_could_not_read_changes">%s の変更を読み取れませんでした。</string>
+    <string name="repositories_default_branch">リポジトリのデフォルトブランチ</string>
+    <string name="repositories_delete_worktree">ワークツリーを削除</string>
+    <string name="repositories_detached_instead">%s ではなくデタッチされた HEAD にあります。</string>
+    <string name="repositories_folder_not_found">フォルダーが見つかりません</string>
+    <string name="repositories_folder_stays">フォルダーは残ります</string>
+    <string name="repositories_hidden">非表示</string>
+    <string name="repositories_hide_from_git">Git で非表示にする</string>
+    <plurals name="repositories_in_repositories">
+        <item quantity="other">%2$d 個中 %1$d 個のリポジトリ</item>
+    </plurals>
+    <string name="repositories_in_use">使用中</string>
+    <string name="repositories_local">ローカル</string>
+    <string name="repositories_move_thread">スレッドを移動</string>
+    <string name="repositories_move_title">ワークツリーに移動しますか？</string>
+    <string name="repositories_names_from">%1$s（%2$s から）</string>
+    <string name="repositories_names_from_count">%1$s（%2$s 個のブランチから）</string>
+    <string name="repositories_needs_branch">%s: ブランチが必要です</string>
+    <string name="repositories_no_changes">変更のあるリポジトリはありません</string>
+    <string name="repositories_none_found">リポジトリが見つかりません</string>
+    <string name="repositories_none_to_show">表示するリポジトリはありません</string>
+    <string name="repositories_not_downloaded">未ダウンロード</string>
+    <string name="repositories_not_downloaded_hint">ダウンロードされていません。プロジェクトフォルダーで git submodule update を実行してください。</string>
+    <string name="repositories_not_now">今はしない</string>
+    <string name="repositories_not_pushed">この作業はプッシュされていません。</string>
+    <string name="repositories_on_instead">%2$s ではなく %1$s にあります。</string>
+    <string name="repositories_problem_choose">%s: ブランチを選択してください</string>
+    <string name="repositories_problem_not_found">%1$s: %2$s が見つかりません</string>
+    <string name="repositories_problem_unreadable">%s: ブランチを読み取れませんでした</string>
+    <string name="repositories_remote">リモート</string>
+    <string name="repositories_removal_refused">何も削除されていません。プッシュされていない作業があります。</string>
+    <plurals name="repositories_repos_on_branch">
+        <item quantity="other">%1$d 個のリポジトリが %2$s</item>
+    </plurals>
+    <string name="repositories_repos_on_branches">%1$s 個のリポジトリ、%2$s 個のブランチ</string>
+    <string name="repositories_repositories">リポジトリ</string>
+    <string name="repositories_repository_description">説明</string>
+    <string name="repositories_restore_branch">ブランチを復元</string>
+    <string name="repositories_rewind_summary">次のリポジトリのファイルが元に戻ります。コミットは残ります。</string>
+    <string name="repositories_rewind_untouched">後から追加され、そのまま残るリポジトリ: %1$s</string>
+    <string name="repositories_search_branches">ブランチを検索</string>
+    <string name="repositories_search_count">%s 個のリポジトリを検索</string>
+    <string name="repositories_search_failed">このフォルダー内のリポジトリを検索できませんでした。</string>
+    <string name="repositories_search_repos">リポジトリを検索</string>
+    <string name="repositories_truncated">このフォルダーは大きすぎるため、完全には検索できません。見つからないリポジトリは手動で追加してください。</string>
+    <string name="repositories_try_again">再試行</string>
+    <string name="repositories_uncertain">ホストからの確認がありません。もう一度試して完了してください。</string>
+    <string name="repositories_unchecked">プッシュされていない作業を確認できませんでした。</string>
+    <string name="repositories_unchecked_named">%s にプッシュされていない作業があるか確認できませんでした。</string>
+    <string name="repositories_use_one_branch">同じブランチを使用</string>
+    <string name="repositories_changes_kept">変更は %s のメインフォルダーにも残ります。</string>
+    <string name="repositories_setup_failed">スレッドは移動しましたが、セットアップスクリプトは開始されませんでした。</string>
+    <string name="repositories_mode_branch">ブランチ</string>
+    <string name="repositories_mode_worktree">Worktree</string>
+    <string name="repositories_mode_worktree_with_changes">Worktree + 変更</string>
+</resources>

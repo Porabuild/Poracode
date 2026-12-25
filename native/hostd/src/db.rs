@@ -26,6 +26,7 @@ use crate::settings_authority::{SettingsAuthority, read_compat_shared_object};
 mod attachments;
 mod fork;
 mod pr_watches;
+mod repositories;
 mod runtime_usage;
 mod worktree_links;
 pub(crate) use pr_watches::{
@@ -750,6 +751,12 @@ impl EmbeddedDb {
             false => params,
         };
         let conn = self.lock();
+        if self.refuses_unarchive_locked(op, params) {
+            return Err(OpError::new(
+                "thread_removal_in_progress",
+                "Thread removal is in progress.",
+            ));
+        }
         if matches!(
             op,
             "read_profile_core_rollup"
@@ -1030,7 +1037,9 @@ impl EmbeddedDb {
     }
 
     /// Keep both authorization reads under the same lock without materializing
-    /// the thread catalog or its configs for every project procedure.
+    /// the thread catalog or its configs for every project procedure. The
+    /// second list holds every checkout outside a project's own folder: thread
+    /// worktrees, their repositories, and repositories the user added.
     pub(crate) fn workspace_location_rows(&self) -> Result<(Vec<Value>, Vec<Value>), String> {
         let conn = self.lock();
         let projects = query_rows(
@@ -1039,12 +1048,20 @@ impl EmbeddedDb {
                     location_unc_path FROM projects ORDER BY sort_order, id",
             &[],
         )?;
-        let worktrees = query_rows(
+        let mut worktrees = query_rows(
             &conn,
             "SELECT project_id AS projectId, worktree_path AS worktreePath FROM threads \
              WHERE worktree_path <> '' ORDER BY sort_order, id",
             &[],
         )?;
+        worktrees.extend(query_rows(
+            &conn,
+            "SELECT project_id AS projectId, path AS worktreePath FROM project_repositories \
+             WHERE source='added' \
+             UNION SELECT project_id, checkout_path FROM worktree_repositories \
+             UNION SELECT project_id, worktree_path FROM worktree_repositories",
+            &[],
+        )?);
         drop(conn);
         Ok((
             projects.into_iter().map(with_camel_aliases).collect(),
@@ -2324,6 +2341,11 @@ impl EmbeddedDb {
             return Err("thread id must be a non-empty string".to_owned());
         }
         let conn = self.lock();
+        if update.get("archived") == Some(&Value::Bool(false))
+            && self.removals().is_removing_thread(thread_id)
+        {
+            return Err("Thread removal is in progress.".to_owned());
+        }
         self.drain_states(&conn, true)?;
         let changed = execute_op(
             &conn,
@@ -2344,6 +2366,26 @@ impl EmbeddedDb {
             }));
         }
         Ok(stored)
+    }
+
+    /// Reject unarchiving a thread while its removal is in progress. Checked
+    /// under `EmbeddedDb::lock` so it serializes against housekeeping's
+    /// eligibility read after the removal claim is taken.
+    fn refuses_unarchive_locked(&self, op: &str, params: &Value) -> bool {
+        let Some(thread_id) = params.get("threadId").and_then(Value::as_str) else {
+            return false;
+        };
+        let is_unarchive = match op {
+            "catalog_thread_edit" => params
+                .get("changes")
+                .and_then(Value::as_array)
+                .is_some_and(|changes| changes.iter().any(|change| change["kind"] == "unarchive")),
+            "catalog_thread_patch" => {
+                params.get("update").and_then(|u| u.get("archived")) == Some(&Value::Bool(false))
+            }
+            _ => false,
+        };
+        is_unarchive && self.removals().is_removing_thread(thread_id)
     }
 
     /// Delete one thread and publish `thread-deleted` when a row was actually

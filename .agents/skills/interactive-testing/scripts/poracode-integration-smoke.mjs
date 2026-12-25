@@ -1085,28 +1085,28 @@ async function schedulesScenario(client) {
       client,
       `(() => {
         const button = [...document.querySelectorAll('button, [role="button"]')].find(
-          (candidate) => candidate.getAttribute("aria-label") === "Schedules" || candidate.textContent?.trim() === "Schedules",
+          (candidate) => candidate.getAttribute("aria-label") === "Automations" || candidate.textContent?.trim() === "Automations",
         );
         if (!(button instanceof HTMLElement)) return false;
         button.click();
         return true;
       })()`,
     );
-    assert(opened, "Schedules was not available in the main sidebar");
+    assert(opened, "Automations was not available in the main sidebar");
     const rendered = await waitForValue(
       () =>
         evaluate(
           client,
           `(() => ({
             text: document.body.innerText,
-            viewKind: window.__poracodeDev.stores.app.getState().view.kind,
+            overlayOpen: window.__poracodeDev.stores.panel.getState().automationsOverlayOpen,
             settingsOpen: window.__poracodeDev.stores.panel.getState().settingsOpen,
-            runNow: Boolean(document.querySelector('[aria-label="Run now"]')),
-            pause: Boolean(document.querySelector('[aria-label="Pause"]')),
+            runNow: [...document.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Run now"),
+            pause: [...document.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Pause"),
           }))()`,
         ),
       (state) =>
-        state.viewKind === "schedules" &&
+        state.overlayOpen &&
         !state.settingsOpen &&
         state.text.includes(name) &&
         state.runNow &&

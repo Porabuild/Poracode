@@ -17,6 +17,7 @@ import {
 } from "@/renderer/components/common";
 import { handleKeyActivate } from "@/renderer/utils/a11y";
 import { openFileInEditor } from "@/renderer/utils/gitHelpers";
+import { owningProjectPath } from "@/renderer/state/projectRepositories/repositoryScope";
 import { useLongPress } from "@/renderer/hooks/useLongPress";
 import { useGitReviewRowPadX } from "../gitReviewPadXContext";
 import { useGitTouch } from "../gitTouchContext";
@@ -131,7 +132,7 @@ export function FileRow(props: {
         onDragStart={(event) => {
           event.dataTransfer.setData(
             COMPOSER_FILE_DRAG_TYPE,
-            JSON.stringify({ path, type: "file" }),
+            JSON.stringify({ path: owningProjectPath(project, path), type: "file" }),
           );
           event.dataTransfer.effectAllowed = "copy";
         }}

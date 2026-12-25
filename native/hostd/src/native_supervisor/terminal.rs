@@ -47,10 +47,11 @@ use crate::scrollback::{
     TerminalColumnChange, TerminalScrollbackPersistence, utf16_len,
 };
 
+pub(super) mod project_root;
 mod script;
 mod workflow_chat;
 mod workflow_transcripts;
-pub(crate) use script::{ProjectScript, ShellExit, script_lines};
+pub(crate) use script::{ProjectScript, ShellExit, script_lines, utf16_tail};
 
 /// Maximum in-memory live scrollback retained per terminal (UTF-16 code units).
 pub const MAX_TERMINAL_SCROLLBACK_CHARS: usize = MAX_PERSISTED_TERMINAL_SCROLLBACK_CHARS;
@@ -152,6 +153,29 @@ struct LiveTerminalSession {
 }
 
 impl LiveTerminalSession {
+    fn retained_snapshot(&self) -> RetainedTerminalSnapshot {
+        let (from_cursor, to_cursor, data, column_changes) =
+            self.scrollback.read_tail(MAX_TERMINAL_SCROLLBACK_CHARS);
+        let workspace_close = if self.report_workspace_close {
+            self.project_location
+                .clone()
+                .map(|location| (location, self.worktree_path.clone()))
+        } else {
+            None
+        };
+        RetainedTerminalSnapshot {
+            generation: self.instance_id.clone(),
+            from_cursor,
+            to_cursor,
+            data,
+            cols: self.cols,
+            rows: self.rows,
+            column_changes,
+            retained_at: Instant::now(),
+            workspace_close,
+        }
+    }
+
     fn pending_output_ack(&mut self, generation: &str, high_water: u64) -> Option<(String, u64)> {
         self.latest_unacked_commit = Some((generation.to_owned(), high_water));
         if self.last_acked_gen_id.as_deref() != Some(generation)
@@ -476,8 +500,19 @@ impl TerminalAndCoreService {
         }
         let sessions: Vec<Arc<Mutex<LiveTerminalSession>>> = {
             let mut guard = lock_unpoisoned(&self.state);
-            let mut all: Vec<Arc<Mutex<LiveTerminalSession>>> =
-                guard.sessions.drain().map(|(_, s)| s).collect();
+            let live: Vec<_> = guard.sessions.drain().collect();
+            let mut all = Vec::with_capacity(live.len());
+            for (id, session) in live {
+                // A shell automation is recorded after this, with its output.
+                let snapshot = {
+                    let shell = lock_unpoisoned(&session);
+                    shell.is_shell.then(|| shell.retained_snapshot())
+                };
+                if let Some(snapshot) = snapshot {
+                    guard.put_retained(id, snapshot);
+                }
+                all.push(session);
+            }
             all.extend(guard.retiring_shells.drain().map(|(_, s)| s));
             all
         };
@@ -544,7 +579,7 @@ impl TerminalAndCoreService {
         result
     }
 
-    pub(super) fn close_shell(&self, id: &str) -> Result<Option<bool>, String> {
+    pub(crate) fn close_shell(&self, id: &str) -> Result<Option<bool>, String> {
         let session = {
             let state = lock_unpoisoned(&self.state);
             let (state, _) = self
@@ -750,6 +785,17 @@ impl TerminalAndCoreService {
             super::binary_exec::collect_sanitized_env_with_merged_path()
         };
         super::binary_exec::set_terminal_type(&mut env);
+        // One that Poracode itself was started with names another project.
+        env.remove(project_root::PROJECT_ROOT);
+        let distro = match &location {
+            ProjectLocation::Wsl { distro, .. } => Some(distro.as_str()),
+            _ => None,
+        };
+        if let Some(worktree) = &worktree_path
+            && let Some(root) = project_root::project_root(self.db.as_deref(), distro, worktree)
+        {
+            env.insert(project_root::PROJECT_ROOT.to_owned(), root);
+        }
         if let ProjectLocation::Wsl { .. } = &location {
             let existing = env.get("WSLENV").cloned().unwrap_or_default();
             let mut parts: Vec<String> = if existing.is_empty() {
@@ -764,6 +810,10 @@ impl TerminalAndCoreService {
                 {
                     parts.push(key.to_owned());
                 }
+            }
+            if env.contains_key(project_root::PROJECT_ROOT) {
+                // A Linux path, so it is passed on as it is.
+                parts.push(project_root::PROJECT_ROOT.to_owned());
             }
             if !parts.is_empty() {
                 env.insert("WSLENV".to_owned(), parts.join(":"));
@@ -1027,26 +1077,7 @@ impl TerminalAndCoreService {
                     s.last_acked_gen_id.as_deref() != Some(gen_id.as_str())
                         || *byte > s.last_acked_byte
                 });
-                let (r_from, r_to, r_data, r_changes) =
-                    s.scrollback.read_tail(MAX_TERMINAL_SCROLLBACK_CHARS);
-                let workspace_close = if s.report_workspace_close {
-                    s.project_location
-                        .clone()
-                        .map(|loc| (loc, s.worktree_path.clone()))
-                } else {
-                    None
-                };
-                let snap = RetainedTerminalSnapshot {
-                    generation: s.instance_id.clone(),
-                    from_cursor: r_from,
-                    to_cursor: r_to,
-                    data: r_data,
-                    cols: s.cols,
-                    rows: s.rows,
-                    column_changes: r_changes,
-                    retained_at: Instant::now(),
-                    workspace_close,
-                };
+                let snap = s.retained_snapshot();
                 (
                     tail,
                     from,
@@ -1211,7 +1242,7 @@ impl TerminalAndCoreService {
         Ok(())
     }
 
-    fn read_terminal_scrollback(&self, thread_id: &str) -> String {
+    pub(crate) fn read_terminal_scrollback(&self, thread_id: &str) -> String {
         enum Lookup {
             Live(Arc<Mutex<LiveTerminalSession>>),
             Retained(Arc<RetainedTerminalSnapshot>),
@@ -1270,7 +1301,7 @@ impl TerminalAndCoreService {
         retained_size.unwrap_or(Value::Null)
     }
 
-    fn read_terminal_snapshot(&self, thread_id: &str) -> Value {
+    pub(crate) fn read_terminal_snapshot(&self, thread_id: &str) -> Value {
         enum Lookup {
             Live(Arc<Mutex<LiveTerminalSession>>),
             Retained(Arc<RetainedTerminalSnapshot>),

@@ -7,11 +7,13 @@ struct RemoteIntegrationsAutomationControls: View {
 
   var body: some View {
     Section(RemoteAutomationsStrings.execution) {
-      Picker(RemoteAutomationsStrings.execution, selection: $draft.mode) {
-        Text(RemoteAutomationsStrings.newConversation).tag("new-thread")
-        Text(RemoteAutomationsStrings.existingConversation).tag("heartbeat")
+      if !draft.isShell {
+        Picker(RemoteAutomationsStrings.execution, selection: $draft.mode) {
+          Text(RemoteAutomationsStrings.newConversation).tag("new-thread")
+          Text(RemoteAutomationsStrings.existingConversation).tag("heartbeat")
+        }
       }
-      if draft.mode == "heartbeat" {
+      if draft.isHeartbeat {
         Picker(RemoteAutomationsStrings.conversation, selection: $draft.targetThreadId) {
           Text(RemoteAutomationsStrings.chooseConversation).tag("")
           ForEach(targets) { thread in Text(thread.title).tag(thread.id) }
@@ -67,5 +69,56 @@ struct RemoteIntegrationsAutomationControls: View {
         }
       }
     }
+  }
+}
+
+/// Whether a run prompts an agent or runs a shell command.
+struct RemoteIntegrationsActionPicker: View {
+  @Binding var draft: RemoteIntegrationsAutomationDraft
+
+  var body: some View {
+    Picker(RemoteAutomationsStrings.action, selection: $draft.action) {
+      Text(RemoteIntegrationsStrings.agent).tag("agent")
+      Text(RemoteAutomationsStrings.shellCommand).tag("shell")
+    }
+    .pickerStyle(.segmented)
+  }
+}
+
+/// The last day an automation may run.
+struct RemoteIntegrationsEndDateControls: View {
+  @Binding var draft: RemoteIntegrationsAutomationDraft
+
+  var body: some View {
+    Toggle(
+      RemoteAutomationsStrings.ends,
+      isOn: Binding(
+        get: { draft.endsAt != nil },
+        set: { draft.lastDay = $0 ? Calendar.current.date(byAdding: .day, value: 30, to: Date()) : nil }
+      )
+    )
+    .poracodeSwitchStyle()
+    if draft.endsAt != nil {
+      DatePicker(
+        RemoteAutomationsStrings.lastDay,
+        selection: Binding(get: { draft.lastDay ?? Date() }, set: { draft.lastDay = $0 }),
+        displayedComponents: .date
+      )
+    }
+  }
+}
+
+/// Terminal output as it was printed, scrolling sideways instead of wrapping columns.
+struct RemoteIntegrationsCommandOutput: View {
+  let text: String
+
+  var body: some View {
+    ScrollView(.horizontal) {
+      Text(text)
+        .font(.footnote.monospaced())
+        .textSelection(.enabled)
+        .fixedSize(horizontal: true, vertical: true)
+    }
+    .privacySensitive()
   }
 }

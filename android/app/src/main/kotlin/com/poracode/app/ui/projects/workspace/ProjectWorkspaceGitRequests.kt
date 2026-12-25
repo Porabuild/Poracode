@@ -4,6 +4,7 @@ import com.poracode.app.model.GitOperationRequest
 import com.poracode.app.model.GitRequests
 import com.poracode.app.model.ProjectLocation
 import com.poracode.app.model.RemoteJson
+import com.poracode.app.model.repositories.ConfirmedRepositoryWork
 import com.poracode.app.protocol.git.GitProcedure
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
@@ -67,5 +68,18 @@ internal fun gitAbortMergeRequest(location: ProjectLocation): GitOperationReques
 internal fun gitFinishMergeRequest(location: ProjectLocation): GitOperationRequest =
     GitRequests.create(GitProcedure.FinishMerge, location)
 
-internal fun gitRemoveWorktreeRequest(location: ProjectLocation, path: String): GitOperationRequest =
-    GitRequests.create(GitProcedure.RemoveWorktree, location, mapOf("path" to JsonPrimitive(path)))
+internal fun gitRemoveWorktreeRequest(
+    location: ProjectLocation,
+    path: String,
+    /** Only the list the user has just confirmed for this path. */
+    confirmedWork: List<ConfirmedRepositoryWork>? = null,
+): GitOperationRequest = GitRequests.create(
+    GitProcedure.RemoveWorktree,
+    location,
+    buildMap {
+        put("path", JsonPrimitive(path))
+        if (!confirmedWork.isNullOrEmpty()) {
+            put("confirmedRepositoryWork", RemoteJson.encodeToJsonElement(confirmedWork))
+        }
+    },
+)

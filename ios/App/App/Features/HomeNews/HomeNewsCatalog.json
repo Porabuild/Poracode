@@ -224,19 +224,19 @@
         "tr": "Aracıları her gece test düzeltme gibi bir zamanlamayla çalıştırın"
       },
       "action": {
-        "en": "Create a schedule",
-        "es": "Crear una programación",
-        "ru": "Создать расписание",
-        "uk": "Створити розклад",
-        "zh-CN": "创建计划",
-        "ja": "スケジュールを作成",
-        "pt-BR": "Criar um agendamento",
-        "de": "Zeitplan erstellen",
-        "fr": "Créer une planification",
-        "ko": "일정 만들기",
-        "pl": "Utwórz harmonogram",
-        "vi": "Tạo lịch biểu",
-        "tr": "Zamanlama oluştur"
+        "en": "Create an automation",
+        "es": "Crear una automatización",
+        "ru": "Создать автоматизацию",
+        "uk": "Створити автоматизацію",
+        "zh-CN": "创建自动化",
+        "ja": "オートメーションを作成",
+        "pt-BR": "Criar uma automação",
+        "de": "Automatisierung erstellen",
+        "fr": "Créer une automatisation",
+        "ko": "자동화 만들기",
+        "pl": "Utwórz automatyzację",
+        "vi": "Tạo tác vụ tự động",
+        "tr": "Otomasyon oluştur"
       }
     },
     {

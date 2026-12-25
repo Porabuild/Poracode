@@ -35,7 +35,7 @@ import { PortsPanel } from "./RightPanel/parts/PortsPanel/PortsPanel";
 import { UsagePanel } from "./RightPanel/parts/UsagePanel/UsagePanel";
 import { MobileRemoteProjectsPage } from "../../SettingsOverlay/parts/MobileRemoteProjectsSheet";
 import { PullRequestsView } from "../../PullRequestsView/PullRequestsView";
-import { SchedulesView } from "../../SchedulesView/SchedulesView";
+import { AutomationsView } from "../../AutomationsView/AutomationsView";
 import { BrowserRemoteConnectionGate } from "./BrowserRemoteConnectionGate";
 import { MobileMachineToolbar } from "@/renderer/components/common/MobileMachineToolbar";
 import { MobileProjectPicker } from "@/renderer/components/common/MobileProjectPicker";
@@ -195,7 +195,7 @@ function MobileUtilityPageContent() {
       <div className="relative flex h-full min-h-0 flex-col">
         <div className="m-utility-page min-h-0 flex-1 overflow-y-auto">
           <BrowserRemoteConnectionGate allowOffline>
-            <SchedulesView
+            <AutomationsView
               key={remoteConnectionKey(selectedServer)}
               remoteDesktopId={remoteConnectionKey(selectedServer)}
               onRemoteDesktopChange={changeDesktop}

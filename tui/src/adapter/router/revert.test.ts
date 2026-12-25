@@ -1,5 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import { expect, spyOn, test } from "bun:test";
+import { RemoteClientError } from "@/shared/remote/client";
 import * as S from "./test-support";
 
 async function completeTurn(router: ReturnType<typeof S.router>["value"]) {
@@ -38,10 +39,12 @@ test("revert.stage anchors on the previous turn; commit runs the revert, clear d
     { id: "u2", type: "user_message", state: "completed", streams: {}, payload: {} },
   ];
   let outcome: Record<string, unknown> = { outcome: "completed" };
+  let refusal: Error | undefined;
   const client = S.promptClient({
     threadRuntimeItemsPage: async () => ({ items, nextCursor: null }),
     checkpointRevert: async (input: never) => {
       reverts.push(input);
+      if (refusal) throw refusal;
       return outcome;
     },
   });
@@ -100,6 +103,22 @@ test("revert.stage anchors on the previous turn; commit runs the revert, clear d
   expect((await post("/api/session/ses_thread-1/revert/commit")).status).toBe(409);
   outcome = { outcome: "failed" };
   expect((await post("/api/session/ses_thread-1/revert/commit")).status).toBe(400);
+  // The host names the repository that blocks a rewind; the client shows only `message`.
+  refusal = new RemoteClientError(
+    "Nothing was restored. web-app: a merge is in progress.",
+    409,
+    "checkpoint_repository_blocked",
+  );
+  const blocked = await post("/api/session/ses_thread-1/revert/commit");
+  expect(blocked.status).toBe(409);
+  expect(await blocked.json()).toEqual({
+    message: "Nothing was restored. web-app: a merge is in progress.",
+    error: {
+      code: "checkpoint_repository_blocked",
+      message: "Nothing was restored. web-app: a merge is in progress.",
+    },
+  });
+  refusal = undefined;
   outcome = { outcome: "completed" };
   expect((await post("/api/session/ses_thread-1/revert/commit")).status).toBe(204);
 

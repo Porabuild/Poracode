@@ -27,8 +27,8 @@ data class RoutethreadU2DCommandRequestU2DOptionU2D20_a7b79a122c(
     @SerialName("agentInstanceId") val agentInstanceId: RemoteField<String> = RemoteField.Missing,
     @SerialName("agentKind") val agentKind: String,
     @SerialName("config") val config: ProcedureconnectThreadVoiceRequestU2DConfig_3fa3b3f505,
-    @SerialName("groupId") val groupId: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
-    @SerialName("groupName") val groupName: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
+    @SerialName("groupId") val groupId: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = RemoteField.Missing,
+    @SerialName("groupName") val groupName: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = RemoteField.Missing,
     @SerialName("kind") val kind: RouteagentU2DProfilesU2DCommandRequestU2DOptionU2D1U2DKind_1f45188862,
     @SerialName("parentThreadId") val parentThreadId: RemoteField<String> = RemoteField.Missing,
     @SerialName("prNumber") val prNumber: RemoteField<Double> = RemoteField.Missing,
@@ -36,16 +36,16 @@ data class RoutethreadU2DCommandRequestU2DOptionU2D20_a7b79a122c(
     @SerialName("projectId") val projectId: String,
     @SerialName("title") val title: String,
     @SerialName("workspaceId") val workspaceId: RemoteField<String> = RemoteField.Missing,
-    @SerialName("worktreeBranch") val worktreeBranch: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
-    @SerialName("worktreePath") val worktreePath: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
+    @SerialName("worktreeBranch") val worktreeBranch: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = RemoteField.Missing,
+    @SerialName("worktreePath") val worktreePath: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = RemoteField.Missing,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
             RemoteFieldDescriptor("agentInstanceId", "String", false, false, null, null, 1, 120, null, null, "^[a-z0-9][a-z0-9_\\-:.]*\$", null, listOf()),
             RemoteFieldDescriptor("agentKind", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("config", "ProcedureconnectThreadVoiceRequestU2DConfig_3fa3b3f505", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("groupId", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("groupName", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("groupId", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("groupName", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("kind", "RouteagentU2DProfilesU2DCommandRequestU2DOptionU2D1U2DKind_1f45188862", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("parentThreadId", "String", false, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("prNumber", "Double", false, false, null, null, null, null, null, null, null, null, listOf()),
@@ -53,8 +53,8 @@ data class RoutethreadU2DCommandRequestU2DOptionU2D20_a7b79a122c(
             RemoteFieldDescriptor("projectId", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("title", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("workspaceId", "String", false, false, null, null, 1, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("worktreeBranch", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("worktreePath", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("worktreeBranch", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("worktreePath", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }
@@ -150,7 +150,7 @@ data class RoutethreadU2DCommandRequestU2DOptionU2D3_b01e26e043(
 }
 
 @Serializable
-data class RoutethreadU2DCommandRequestU2DOptionU2D4_dac47b6d07(
+data class RoutethreadU2DCommandRequestU2DOptionU2D4_d67aed1d5f(
     @SerialName("agentInstanceId") val agentInstanceId: RemoteField<String> = RemoteField.Missing,
     @SerialName("agentKind") val agentKind: String,
     @SerialName("automaticPrompt") val automaticPrompt: RemoteField<Boolean> = RemoteField.Missing,
@@ -167,13 +167,14 @@ data class RoutethreadU2DCommandRequestU2DOptionU2D4_dac47b6d07(
     @SerialName("prNumber") val prNumber: RemoteField<Long> = RemoteField.Missing,
     @SerialName("presentationMode") val presentationMode: RemoteField<ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DOwnerU2DPresentationMode_6508684ba6> = RemoteField.Missing,
     @SerialName("projectId") val projectId: String,
-    @SerialName("prompt") val prompt: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b,
+    @SerialName("prompt") val prompt: ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b,
     @SerialName("providerSwitch") val providerSwitch: RemoteField<ProcedureensureThreadRunningRequestU2DProviderSwitch_06461b1492> = RemoteField.Missing,
+    @SerialName("repositories") val repositories: RemoteField<List<RouteautomationsU2DSnapshotResponseU2DSchedulesU2DItemU2DRepositoriesU2DOptionU2D1U2DItem_ffdcba53f5>> = RemoteField.Missing,
     @SerialName("segments") val segments: RemoteField<List<ProcedureeditQueuedThreadFollowUpRequestU2DSegmentsU2DItem_a399fbc754>> = RemoteField.Missing,
     @SerialName("title") val title: RemoteField<String> = RemoteField.Missing,
     @SerialName("userMessageItemId") val userMessageItemId: RemoteField<String> = RemoteField.Missing,
     @SerialName("workspaceId") val workspaceId: RemoteField<String> = RemoteField.Missing,
-    @SerialName("worktreeBranch") val worktreeBranch: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
+    @SerialName("worktreeBranch") val worktreeBranch: RemoteField<ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b> = RemoteField.Missing,
     @SerialName("worktreePath") val worktreePath: RemoteField<String> = RemoteField.Missing,
 ) {
     companion object {
@@ -194,13 +195,14 @@ data class RoutethreadU2DCommandRequestU2DOptionU2D4_dac47b6d07(
             RemoteFieldDescriptor("prNumber", "Long", false, false, 1.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("presentationMode", "ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DOwnerU2DPresentationMode_6508684ba6", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("projectId", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("prompt", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("prompt", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("providerSwitch", "ProcedureensureThreadRunningRequestU2DProviderSwitch_06461b1492", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("repositories", "List<RouteautomationsU2DSnapshotResponseU2DSchedulesU2DItemU2DRepositoriesU2DOptionU2D1U2DItem_ffdcba53f5>", false, false, null, null, null, null, 1, null, null, null, listOf()),
             RemoteFieldDescriptor("segments", "List<ProcedureeditQueuedThreadFollowUpRequestU2DSegmentsU2DItem_a399fbc754>", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("title", "String", false, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("userMessageItemId", "String", false, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("workspaceId", "String", false, false, null, null, 1, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("worktreeBranch", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("worktreeBranch", "ProcedureaddProjectRepositoryResultU2DRepositoriesU2DItemU2DBaseBranch_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("worktreePath", "String", false, false, null, null, 1, null, null, null, null, null, listOf()),
         ), listOf())
     }
@@ -294,40 +296,40 @@ data class RoutethreadU2DCommandRequestU2DOptionU2D9_80906c6ddc(
     }
 }
 
-@Serializable(with = RoutethreadU2DCommandRequest_6ccd9f7e98.Serializer::class)
-sealed interface RoutethreadU2DCommandRequest_6ccd9f7e98 {
-    data class Option1(val value: RoutethreadU2DCommandRequestU2DOptionU2D1_8d889103a9) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option2(val value: RoutethreadU2DCommandRequestU2DOptionU2D2_891d4598b0) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option3(val value: RoutethreadU2DCommandRequestU2DOptionU2D3_b01e26e043) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option4(val value: RoutethreadU2DCommandRequestU2DOptionU2D4_dac47b6d07) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option5(val value: RoutethreadU2DCommandRequestU2DOptionU2D5_21cd039cb3) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option6(val value: RoutethreadU2DCommandRequestU2DOptionU2D6_1ae7de2180) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option7(val value: RoutethreadU2DCommandRequestU2DOptionU2D7_2e4d2aaed0) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option8(val value: RoutethreadU2DCommandRequestU2DOptionU2D8_c3363423bb) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option9(val value: RoutethreadU2DCommandRequestU2DOptionU2D9_80906c6ddc) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option10(val value: RoutethreadU2DCommandRequestU2DOptionU2D10_ebd70a208b) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option11(val value: RoutethreadU2DCommandRequestU2DOptionU2D11_b79d8f64de) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option12(val value: RoutethreadU2DCommandRequestU2DOptionU2D12_09765c7778) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option13(val value: RoutethreadU2DCommandRequestU2DOptionU2D13_65b6b00dc3) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option14(val value: RoutethreadU2DCommandRequestU2DOptionU2D14_431be1ab7e) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option15(val value: RoutethreadU2DCommandRequestU2DOptionU2D15_a93ba7bf23) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option16(val value: RoutethreadU2DCommandRequestU2DOptionU2D16_370ff0ec0a) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option17(val value: RoutethreadU2DCommandRequestU2DOptionU2D17_2062bc5ac9) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option18(val value: RoutethreadU2DCommandRequestU2DOptionU2D18_efd9410c75) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option19(val value: RoutethreadU2DCommandRequestU2DOptionU2D19_69af29ff38) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option20(val value: RoutethreadU2DCommandRequestU2DOptionU2D20_a7b79a122c) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option21(val value: RoutethreadU2DCommandRequestU2DOptionU2D21_acfc5a8edb) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    data class Option22(val value: RoutethreadU2DCommandRequestU2DOptionU2D22_046177e27a) : RoutethreadU2DCommandRequest_6ccd9f7e98
-    object Serializer : KSerializer<RoutethreadU2DCommandRequest_6ccd9f7e98> {
-        override val descriptor: SerialDescriptor = buildClassSerialDescriptor("RoutethreadU2DCommandRequest_6ccd9f7e98")
-        override fun deserialize(decoder: Decoder): RoutethreadU2DCommandRequest_6ccd9f7e98 {
-            val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("RoutethreadU2DCommandRequest_6ccd9f7e98 supports JSON only")
+@Serializable(with = RoutethreadU2DCommandRequest_1c166d525c.Serializer::class)
+sealed interface RoutethreadU2DCommandRequest_1c166d525c {
+    data class Option1(val value: RoutethreadU2DCommandRequestU2DOptionU2D1_8d889103a9) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option2(val value: RoutethreadU2DCommandRequestU2DOptionU2D2_891d4598b0) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option3(val value: RoutethreadU2DCommandRequestU2DOptionU2D3_b01e26e043) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option4(val value: RoutethreadU2DCommandRequestU2DOptionU2D4_d67aed1d5f) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option5(val value: RoutethreadU2DCommandRequestU2DOptionU2D5_21cd039cb3) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option6(val value: RoutethreadU2DCommandRequestU2DOptionU2D6_1ae7de2180) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option7(val value: RoutethreadU2DCommandRequestU2DOptionU2D7_2e4d2aaed0) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option8(val value: RoutethreadU2DCommandRequestU2DOptionU2D8_c3363423bb) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option9(val value: RoutethreadU2DCommandRequestU2DOptionU2D9_80906c6ddc) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option10(val value: RoutethreadU2DCommandRequestU2DOptionU2D10_ebd70a208b) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option11(val value: RoutethreadU2DCommandRequestU2DOptionU2D11_b79d8f64de) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option12(val value: RoutethreadU2DCommandRequestU2DOptionU2D12_5b8a9e0be2) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option13(val value: RoutethreadU2DCommandRequestU2DOptionU2D13_a1015ce718) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option14(val value: RoutethreadU2DCommandRequestU2DOptionU2D14_431be1ab7e) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option15(val value: RoutethreadU2DCommandRequestU2DOptionU2D15_a93ba7bf23) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option16(val value: RoutethreadU2DCommandRequestU2DOptionU2D16_370ff0ec0a) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option17(val value: RoutethreadU2DCommandRequestU2DOptionU2D17_2062bc5ac9) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option18(val value: RoutethreadU2DCommandRequestU2DOptionU2D18_efd9410c75) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option19(val value: RoutethreadU2DCommandRequestU2DOptionU2D19_69af29ff38) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option20(val value: RoutethreadU2DCommandRequestU2DOptionU2D20_a7b79a122c) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option21(val value: RoutethreadU2DCommandRequestU2DOptionU2D21_acfc5a8edb) : RoutethreadU2DCommandRequest_1c166d525c
+    data class Option22(val value: RoutethreadU2DCommandRequestU2DOptionU2D22_046177e27a) : RoutethreadU2DCommandRequest_1c166d525c
+    object Serializer : KSerializer<RoutethreadU2DCommandRequest_1c166d525c> {
+        override val descriptor: SerialDescriptor = buildClassSerialDescriptor("RoutethreadU2DCommandRequest_1c166d525c")
+        override fun deserialize(decoder: Decoder): RoutethreadU2DCommandRequest_1c166d525c {
+            val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("RoutethreadU2DCommandRequest_1c166d525c supports JSON only")
             val element = jsonDecoder.decodeJsonElement()
-            val matches = mutableListOf<RemoteUnionMatch<RoutethreadU2DCommandRequest_6ccd9f7e98>>()
+            val matches = mutableListOf<RemoteUnionMatch<RoutethreadU2DCommandRequest_1c166d525c>>()
             RemoteUnionCodec.tryOption(matches, 1, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("fork")))) { Option1(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D1_8d889103a9>(element)) }
             RemoteUnionCodec.tryOption(matches, 2, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("import-session")))) { Option2(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D2_891d4598b0>(element)) }
             RemoteUnionCodec.tryOption(matches, 3, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("prepare-worktree")))) { Option3(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D3_b01e26e043>(element)) }
-            RemoteUnionCodec.tryOption(matches, 4, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("start")))) { Option4(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D4_dac47b6d07>(element)) }
+            RemoteUnionCodec.tryOption(matches, 4, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("start")))) { Option4(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D4_d67aed1d5f>(element)) }
             RemoteUnionCodec.tryOption(matches, 5, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("set-group")))) { Option5(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D5_21cd039cb3>(element)) }
             RemoteUnionCodec.tryOption(matches, 6, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("clear-group")))) { Option6(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D6_1ae7de2180>(element)) }
             RemoteUnionCodec.tryOption(matches, 7, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("rename")))) { Option7(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D7_2e4d2aaed0>(element)) }
@@ -335,8 +337,8 @@ sealed interface RoutethreadU2DCommandRequest_6ccd9f7e98 {
             RemoteUnionCodec.tryOption(matches, 9, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("set-done")))) { Option9(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D9_80906c6ddc>(element)) }
             RemoteUnionCodec.tryOption(matches, 10, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("set-starred")))) { Option10(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D10_ebd70a208b>(element)) }
             RemoteUnionCodec.tryOption(matches, 11, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("set-worktree")))) { Option11(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D11_b79d8f64de>(element)) }
-            RemoteUnionCodec.tryOption(matches, 12, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("delete-worktree-group")))) { Option12(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D12_09765c7778>(element)) }
-            RemoteUnionCodec.tryOption(matches, 13, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("remove-threads")))) { Option13(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D13_65b6b00dc3>(element)) }
+            RemoteUnionCodec.tryOption(matches, 12, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("delete-worktree-group")))) { Option12(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D12_5b8a9e0be2>(element)) }
+            RemoteUnionCodec.tryOption(matches, 13, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("remove-threads")))) { Option13(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D13_a1015ce718>(element)) }
             RemoteUnionCodec.tryOption(matches, 14, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("archive")))) { Option14(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D14_431be1ab7e>(element)) }
             RemoteUnionCodec.tryOption(matches, 15, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("unarchive")))) { Option15(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D15_a93ba7bf23>(element)) }
             RemoteUnionCodec.tryOption(matches, 16, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("delete")))) { Option16(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D16_370ff0ec0a>(element)) }
@@ -346,15 +348,15 @@ sealed interface RoutethreadU2DCommandRequest_6ccd9f7e98 {
             RemoteUnionCodec.tryOption(matches, 20, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("create")))) { Option20(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D20_a7b79a122c>(element)) }
             RemoteUnionCodec.tryOption(matches, 21, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("link-pull-request")))) { Option21(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D21_acfc5a8edb>(element)) }
             RemoteUnionCodec.tryOption(matches, 22, RemoteUnionCodec.matchesProperty(element, "kind", listOf(JsonPrimitive("unlink-pull-request")))) { Option22(jsonDecoder.json.decodeFromJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D22_046177e27a>(element)) }
-            return RemoteUnionCodec.single("RoutethreadU2DCommandRequest_6ccd9f7e98", matches)
+            return RemoteUnionCodec.single("RoutethreadU2DCommandRequest_1c166d525c", matches)
         }
-        override fun serialize(encoder: Encoder, value: RoutethreadU2DCommandRequest_6ccd9f7e98) {
-            val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("RoutethreadU2DCommandRequest_6ccd9f7e98 supports JSON only")
+        override fun serialize(encoder: Encoder, value: RoutethreadU2DCommandRequest_1c166d525c) {
+            val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("RoutethreadU2DCommandRequest_1c166d525c supports JSON only")
             val element = when (value) {
                 is Option1 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D1_8d889103a9>(value.value)
                 is Option2 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D2_891d4598b0>(value.value)
                 is Option3 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D3_b01e26e043>(value.value)
-                is Option4 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D4_dac47b6d07>(value.value)
+                is Option4 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D4_d67aed1d5f>(value.value)
                 is Option5 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D5_21cd039cb3>(value.value)
                 is Option6 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D6_1ae7de2180>(value.value)
                 is Option7 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D7_2e4d2aaed0>(value.value)
@@ -362,8 +364,8 @@ sealed interface RoutethreadU2DCommandRequest_6ccd9f7e98 {
                 is Option9 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D9_80906c6ddc>(value.value)
                 is Option10 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D10_ebd70a208b>(value.value)
                 is Option11 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D11_b79d8f64de>(value.value)
-                is Option12 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D12_09765c7778>(value.value)
-                is Option13 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D13_65b6b00dc3>(value.value)
+                is Option12 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D12_5b8a9e0be2>(value.value)
+                is Option13 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D13_a1015ce718>(value.value)
                 is Option14 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D14_431be1ab7e>(value.value)
                 is Option15 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D15_a93ba7bf23>(value.value)
                 is Option16 -> jsonEncoder.json.encodeToJsonElement<RoutethreadU2DCommandRequestU2DOptionU2D16_370ff0ec0a>(value.value)

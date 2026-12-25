@@ -26,14 +26,14 @@ export interface OperationMapDocument {
 
 const EXPECTED_COUNTS = {
   route: 136,
-  procedure: 201,
+  procedure: 212,
   "ws-client": 13,
   "ws-server": 14,
-  replay: 19,
+  replay: 22,
   runtime: 16,
 } as const;
 
-export const EXPECTED_OPERATION_KEY_COUNT = 399;
+export const EXPECTED_OPERATION_KEY_COUNT = 413;
 
 interface ProtocolInventoryHeader {
   readonly sourceHash: string;

@@ -1769,9 +1769,7 @@ fn serve_connection_inner(
                             }
                             handler.begin_dispose();
                             native_requests.cancel_all("Backend host is disposing.");
-                            for worker in workers.drain(..) {
-                                let _ = worker.join();
-                            }
+                            drain_workers(std::mem::take(&mut workers));
                             let dispose_res = handler.handle_dispose();
                             match dispose_res {
                                 Ok(()) => {
@@ -1875,11 +1873,34 @@ fn finish_connection(
         handler.begin_dispose();
         native_requests.cancel_all("Desktop IPC connection closed.");
     }
-    for worker in workers {
-        let _ = worker.join();
-    }
+    drain_workers(workers);
     sender.close();
     result
+}
+
+/// How long a closing connection waits for the requests it still runs. The app
+/// kills this process about six seconds into a quit, and saving the profile and
+/// ending the sessions has to fit after this wait.
+const REQUEST_DRAIN: Duration = Duration::from_secs(2);
+
+/// Let running requests finish, but leave one that does not behind: it must not
+/// keep the host from shutting down.
+fn drain_workers(mut workers: Vec<JoinHandle<()>>) {
+    let deadline = Instant::now() + REQUEST_DRAIN;
+    loop {
+        workers.retain(|worker| !worker.is_finished());
+        if workers.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            eprintln!(
+                "poracode-hostd: shutting down with {} desktop requests unfinished",
+                workers.len()
+            );
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Loopback TCP listener for the desktop IPC protocol.
@@ -2982,6 +3003,80 @@ mod tests {
         client.shutdown(Shutdown::Both).expect("shutdown");
         assert!(server.join().expect("server thread").is_ok());
         assert_eq!(idle_reads, later_reads);
+    }
+
+    #[test]
+    fn dispose_is_answered_while_a_request_is_stuck() {
+        struct StuckHandler {
+            started: mpsc::SyncSender<()>,
+            release: Mutex<mpsc::Receiver<()>>,
+        }
+
+        impl DesktopIpcRequestHandler for StuckHandler {
+            fn handle_request(
+                &self,
+                _request: BackendHostRequest,
+                _sender: &DesktopIpcSender,
+            ) -> Result<Value, String> {
+                let _ = self.started.send(());
+                let _ = self.release.lock().expect("release lock").recv();
+                Ok(Value::Null)
+            }
+
+            fn handle_browser_event(&self, _event: BackendBrowserEvent) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn handle_dispose(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::channel();
+        let mut listener = DesktopIpcListener::bind(
+            Arc::new(StuckHandler {
+                started: started_tx,
+                release: Mutex::new(release_rx),
+            }),
+            Arc::new(NativeRequestManager::new()),
+            DesktopHandshakeConfig::tcp_server("secret-token-stuck"),
+        )
+        .expect("bind listener");
+        let mut client = DesktopIpcClient::connect_tcp(
+            listener.local_addr(),
+            "host",
+            "supervisor",
+            Some("secret-token-stuck"),
+        )
+        .expect("connect client");
+        client
+            .send_request(&BackendHostRequest::CallDatabase {
+                id: "stuck".into(),
+                call: BackendDatabaseCall {
+                    name: "dbGetProjects".into(),
+                    payload: json!({}),
+                },
+            })
+            .expect("send request");
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the request is running");
+        client
+            .send_request(&BackendHostRequest::Dispose { id: "quit".into() })
+            .expect("send dispose");
+
+        let reply = client.recv_timeout(Duration::from_secs(5));
+        let _ = release_tx.send(());
+        assert!(
+            matches!(
+                &reply,
+                Ok(BackendHostOutboundMessage::Reply { reply_to, outcome: Ok(_) }) if reply_to == "quit"
+            ),
+            "{reply:?}"
+        );
+        listener.shutdown();
+        client.close();
     }
 
     #[test]

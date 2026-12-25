@@ -102,7 +102,8 @@ struct RemoteIntegrationsSchedulesView: View {
         projects: projects,
         agents: agents,
         controller: composition.schedules,
-        threads: session.snapshot?.threads ?? []
+        threads: session.snapshot?.threads ?? [],
+        supportsOptions: session.state.automationOptionsSupported
       )
       .poracodeFormSheetSizing()
     }
@@ -161,7 +162,8 @@ struct RemoteIntegrationsSchedulesView: View {
     } label: {
       Label(RemoteIntegrationsStrings.create, systemImage: "plus")
     }
-    .disabled(mutationDisabled || agents.isEmpty)
+    // A shell command needs no agent.
+    .disabled(mutationDisabled || (agents.isEmpty && !session.state.automationOptionsSupported))
     .accessibilityIdentifier("native-e2e.schedules.create")
   }
 

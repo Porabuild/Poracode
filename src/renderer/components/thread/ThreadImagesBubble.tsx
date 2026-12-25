@@ -34,7 +34,7 @@ export function ThreadImagesBubble({ threadId }: { threadId: string }) {
       showLabel={t`Show media`}
       active={panelShowing}
       icon={<Images className="size-3.5 shrink-0 text-muted" />}
-      onPress={() => toggleThreadDocksPanel("images")}
+      onPress={() => toggleThreadDocksPanel("images", threadId)}
     >
       <span className="[font-variant-numeric:tabular-nums]">{mediaCount}</span>
     </ThreadDockBubble>

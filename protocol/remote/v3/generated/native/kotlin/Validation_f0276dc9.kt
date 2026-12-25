@@ -41,6 +41,10 @@ internal val schema_51b8dd645024c82d: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("running"), JsonPrimitive("stopped"), JsonPrimitive("starting")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_51c4681f2d4442a5: RemoteSchema by lazy {
+    RemoteSchema(type = "string", literals = listOf(JsonPrimitive("agent"), JsonPrimitive("shell")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_51cc694dc5da9f2a: RemoteSchema by lazy {
     RemoteSchema(unionKind = "oneOf", options = listOf(schema_47fd370c6dedf4fa, schema_43639d56ca3f1150), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -121,6 +125,10 @@ internal val schema_53db4bb96e351be6: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("serverUrl", "url"), properties = mapOf("serverUrl" to schema_36fea325bf1aca70, "url" to schema_2c6490416fcef343), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_53dba8a28f7180c6: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("projectId", "worktreePath"), properties = mapOf("projectId" to schema_36fea325bf1aca70, "worktreePath" to schema_bd85a52dd25effae), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_53dc1dce3c536b94: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("listTools")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -187,6 +195,10 @@ internal val schema_552de755ef856a71: RemoteSchema by lazy {
 
 internal val schema_553c5c509350e4e7: RemoteSchema by lazy {
     RemoteSchema(type = "array", items = schema_6508684ba659826b, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_558f9b04f8e6734a: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("name", "repositoryId", "uncommitted", "unpushed"), properties = mapOf("kept" to schema_feeb8bb50144d96d, "name" to schema_bf0b727f7b1c6d07, "repositoryId" to schema_dfc3f3726c991dbe, "uncommitted" to schema_56aa0e45cbdce0d0, "unpushed" to schema_56aa0e45cbdce0d0), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_559c498a020be6ad: RemoteSchema by lazy {

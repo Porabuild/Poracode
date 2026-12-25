@@ -2491,6 +2491,70 @@
       "scope": "projects:manage"
     },
     {
+      "name": "listProjectRepositories",
+      "owner": "project",
+      "scope": "session:read",
+      "timeout": "long"
+    },
+    {
+      "name": "updateProjectRepository",
+      "owner": "project",
+      "scope": "projects:manage"
+    },
+    {
+      "name": "addProjectRepository",
+      "owner": "project",
+      "scope": "projects:manage",
+      "timeout": "long"
+    },
+    {
+      "name": "removeProjectRepository",
+      "owner": "project",
+      "scope": "projects:manage"
+    },
+    {
+      "name": "createProjectFromFolders",
+      "owner": "desktop",
+      "scope": "projects:manage",
+      "timeout": "long"
+    },
+    {
+      "name": "listWorktreeRepositories",
+      "owner": "project",
+      "scope": "session:read",
+      "timeout": "long"
+    },
+    {
+      "name": "inspectWorktreeRemoval",
+      "owner": "project",
+      "scope": "session:read",
+      "timeout": "long"
+    },
+    {
+      "name": "createRepositoryWorktree",
+      "owner": "project",
+      "scope": "session:operate",
+      "timeout": "long"
+    },
+    {
+      "name": "addWorktreeRepositories",
+      "owner": "project",
+      "scope": "session:operate",
+      "timeout": "long"
+    },
+    {
+      "name": "moveThreadToRepositoryWorktree",
+      "owner": "thread",
+      "scope": "session:operate",
+      "timeout": "long"
+    },
+    {
+      "name": "restoreRepositoryBranch",
+      "owner": "project",
+      "scope": "session:operate",
+      "timeout": "long"
+    },
+    {
       "name": "cloneRepo",
       "owner": "parentLocation",
       "scope": "projects:manage"
@@ -2597,7 +2661,10 @@
       "remote-git-state",
       "remote-projects-changed",
       "remote-threads-changed",
-      "remote-user-notification"
+      "remote-user-notification",
+      "schedule-upserted",
+      "schedule-deleted",
+      "schedule-run-updated"
     ],
     "runtimeEventTypes": [
       "background_tasks.changed",

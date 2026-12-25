@@ -1196,12 +1196,14 @@ impl ComputerUseDispatcher {
             lu.end(tid, "disabled");
         }
 
-        if result
-            .get("refused")
-            .and_then(|r| r.get("code"))
-            .and_then(Value::as_str)
-            == Some("capability_unavailable")
-            || result.get("backend").and_then(Value::as_str) == Some("unavailable")
+        // A helper that never started refuses background input with its own code.
+        if matches!(
+            result
+                .get("refused")
+                .and_then(|r| r.get("code"))
+                .and_then(Value::as_str),
+            Some("capability_unavailable" | "background_unavailable")
+        ) || result.get("backend").and_then(Value::as_str) == Some("unavailable")
         {
             self.record_backend_notes_from_status();
         }
@@ -1953,5 +1955,27 @@ mod tests {
         dispatcher
             .dispatch("list_windows", &Map::new(), Some("thread-1"))
             .expect("re-enabled thread can read windows again");
+    }
+
+    #[test]
+    fn refused_background_input_tells_the_agent_why_the_helper_did_not_start() {
+        let driver = crate::computer_use::driver::CompositeComputerUseDriver::with_warn(
+            None,
+            Arc::new(|_: &str| {}),
+        );
+        let dispatcher = Arc::new(ComputerUseDispatcher::new(
+            Arc::new(driver),
+            None,
+            Arc::new(ComputerUseVisionStore::new()),
+            0,
+        ));
+        let args = json!({
+            "window": { "id": 1, "app": "Demo", "title": "Demo" }, "x": 1, "y": 1
+        });
+        let (result, notes) = dispatcher
+            .dispatch("click", args.as_object().unwrap(), None)
+            .unwrap();
+        assert_eq!(result["refused"]["code"], "background_unavailable");
+        assert!(!notes.is_empty(), "the cause never reached the agent");
     }
 }

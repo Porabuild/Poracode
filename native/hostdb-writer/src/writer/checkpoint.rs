@@ -114,6 +114,12 @@ fn checkpoint_row_to_json(conn: &Connection, operation_key: &str) -> OpResult<Op
     })))
 }
 
+/// The journal row of an operation, or null before its first attempt.
+pub(super) fn read(conn: &Connection, params: &Value) -> OpResult<Value> {
+    let row = checkpoint_row_to_json(conn, &req_str(params, "operationKey")?)?;
+    Ok(row.unwrap_or_default())
+}
+
 fn count_rollback_turns(
     conn: &Connection,
     thread_id: &str,

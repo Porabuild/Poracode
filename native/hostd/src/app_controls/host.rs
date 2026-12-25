@@ -32,6 +32,20 @@ impl AppControlsMcpServer {
         self.call_supervisor(method, payload)
     }
 
+    /// How the project's repositories lie on disk, as in `projectRepositories`.
+    pub(super) fn repository_layout(&self, project_id: &str) -> Result<String, String> {
+        let listed = self.call_supervisor(
+            "listProjectRepositories",
+            json!({ "projectId": project_id }),
+        )?;
+        Ok(listed["layout"].as_str().unwrap_or("single").to_owned())
+    }
+
+    /// Whether threads of this project can have several repositories.
+    pub(super) fn has_several_repositories(&self, project_id: &str) -> Result<bool, String> {
+        Ok(self.repository_layout(project_id)? != "single")
+    }
+
     pub(super) fn worktrees(&self, location: &Value) -> Result<Vec<Value>, String> {
         let listed =
             self.call_supervisor("gitListWorktrees", json!({ "projectLocation": location }))?;
@@ -48,6 +62,9 @@ impl AppControlsMcpServer {
     ) -> Result<Value, String> {
         let windows = location["kind"] == "windows";
         let key = worktree_key(path, windows);
+        if let Some(folder) = self.recorded_thread_folder(location, path)? {
+            return Ok(folder);
+        }
         self.worktrees(location)?
             .into_iter()
             .find(|tree| {
@@ -60,6 +77,34 @@ impl AppControlsMcpServer {
                     "No worktree found at {path}. Call list_worktrees to see the project's worktrees."
                 )
             })
+    }
+
+    /// The folder of a thread in a project without a repository of its own. Git
+    /// cannot list it; the host's records say that it belongs to the project.
+    fn recorded_thread_folder(
+        &self,
+        location: &Value,
+        path: &str,
+    ) -> Result<Option<Value>, String> {
+        let project = self
+            .db
+            .execute_op("read_project_by_location", &json!({ "location": location }))
+            .map_err(|error| error.message)?;
+        let (Some(project_id), Some(place)) = (
+            project["id"].as_str(),
+            crate::repositories::parse_location(location),
+        ) else {
+            return Ok(None);
+        };
+        let rows = crate::repositories::thread_folder_rows(&self.db, project_id, &place, path)
+            .map_err(|error| error.message)?;
+        let has_root = rows.iter().any(|row| {
+            row.repository_id == crate::repositories::ROOT_REPOSITORY_ID || row.state != "ready"
+        });
+        Ok(rows
+            .first()
+            .filter(|_| !has_root)
+            .map(|row| json!({ "path": row.worktree_path, "branch": row.branch, "isMain": false })))
     }
 
     /// The thread rules the remote API uses: experiment ownership, agents stopped
@@ -77,9 +122,8 @@ impl AppControlsMcpServer {
                 })
             })
         };
-        let run_script = |location: &Value, script: &str| match &native {
-            Some(native) => native.terminal().run_script(location, script),
-            None => Err("Supervisor is not available.".to_owned()),
+        let run_script = |location: &Value, script: &str| {
+            crate::thread_commands::run_worktree_script(native.as_deref(), location, script)
         };
         run(&ThreadCommands {
             db: &self.db,

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { modelSelectionSchema } from "../selectionBinding.schemas.ts";
 import { agentKindSchema, projectLocationSchema } from "./common";
 import { threadConfigSchema } from "./config";
+import { launchRepositoriesSchema } from "./repositories";
 
 const localTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/u);
 const NUMERIC_CRON_FIELD = /^[\d*,/-]+$/u;
@@ -162,9 +163,33 @@ export const scheduleCompletionPolicySchema = z.discriminatedUnion("kind", [
 ]);
 export type ScheduleCompletionPolicy = z.infer<typeof scheduleCompletionPolicySchema>;
 
+/** Longest shell command an automation can hold; the host enforces the same limit. */
+export const SCHEDULE_SHELL_COMMAND_MAX_LENGTH = 8_000;
+
+/**
+ * The agent a shell automation carries. No provider has this kind, so a host
+ * that predates shell automations fails the launch instead of handing the
+ * command to an agent as a prompt.
+ */
+export const SCHEDULE_SHELL_AGENT_KIND = "shell";
+
+export const scheduleActionSchema = z.enum(["agent", "shell"]);
+export type ScheduleAction = z.infer<typeof scheduleActionSchema>;
+
 export const scheduleAutomationSchema = z
   .object({
     version: z.literal(1),
+    /**
+     * What a run does; omitted means `agent`. With `shell`, the task's `prompt`
+     * is the command. An update that omits this keeps the saved action, so
+     * clients that know the field always send it.
+     */
+    action: scheduleActionSchema.optional(),
+    /**
+     * No scheduled run starts after this time; omitted or null means no end. An
+     * update that omits this keeps the saved end, and null clears it.
+     */
+    endsAt: z.iso.datetime().nullable().optional(),
     mode: scheduleExecutionModeSchema,
     maxRuntimeSeconds: z.number().int().min(60).max(86_400),
     maxIterations: z.number().int().min(1).max(100).nullable(),
@@ -174,6 +199,13 @@ export const scheduleAutomationSchema = z
     completionPolicy: scheduleCompletionPolicySchema,
   })
   .superRefine((automation, context) => {
+    if (automation.action === "shell" && automation.mode.kind !== "new-thread") {
+      context.addIssue({
+        code: "custom",
+        message: "Shell automations cannot continue a conversation.",
+        path: ["mode"],
+      });
+    }
     if (automation.mode.kind !== "heartbeat" && automation.completionPolicy.kind !== "none") {
       context.addIssue({
         code: "custom",
@@ -211,6 +243,10 @@ export function resolveScheduleAutomation(
   return automation ?? DEFAULT_SCHEDULE_AUTOMATION;
 }
 
+export function isShellAutomation(task: { automation?: ScheduleAutomation | undefined }): boolean {
+  return task.automation?.action === "shell";
+}
+
 export const scheduledTaskInputSchema = z.object({
   name: z.string().trim().min(1).max(120),
   prompt: z.string().trim().min(1).max(50_000),
@@ -225,6 +261,11 @@ export const scheduledTaskInputSchema = z.object({
    * existing project row at run time or the run fails.
    */
   projectId: z.string().nullable().optional(),
+  /**
+   * Repositories of each run's own folder. `null` clears them and an update
+   * without the field keeps them, so an older client cannot drop a choice.
+   */
+  repositories: launchRepositoriesSchema.nullable().optional(),
 });
 export type ScheduledTaskInput = z.infer<typeof scheduledTaskInputSchema>;
 

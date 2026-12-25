@@ -11,7 +11,7 @@ import { isMain, runScript } from "./lib/native-helper-prepare.mjs";
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const EXPECTED_PROTOCOL_VERSION = 1;
-const EXPECTED_LATEST_SCHEMA_VERSION = 85;
+const EXPECTED_LATEST_SCHEMA_VERSION = 86;
 const REGISTRY_DIGEST = /^[a-f0-9]{64}$/u;
 
 export const spec = {

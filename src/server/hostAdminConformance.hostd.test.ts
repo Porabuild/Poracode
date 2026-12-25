@@ -1,9 +1,18 @@
 // Contract between the CLI's admin schemas and the host that answers them. Each
 // reply is checked with the schema or renderer the CLI itself uses, so a field
 // the host drops or renames fails here instead of in front of a user.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { customAcpAgentResultSchema } from "@/shared/contracts/customAcpAgents";
@@ -12,6 +21,7 @@ import {
   hostRunCommandSchema,
   hostRunDirectoryOptionsSchema,
   hostRunEventSchema,
+  hostRunRepositoriesSchema,
 } from "@/shared/contracts/hostRun";
 import {
   hostAdminMcpAuthLogoutSchema,
@@ -459,6 +469,85 @@ describe.skipIf(!tryResolveHostdBinary())("host administration replies (real hos
           hostRunCommandSchema.parse({ action: "run-start", runId: String(events[0]!.runId) }),
         ),
       ).rejects.toThrow("Unknown or expired CLI run");
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "runs a task in several repositories",
+    async () => {
+      const workspace = join(root, "acme-workspace");
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync(
+          "git",
+          ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
+          {
+            cwd,
+            encoding: "utf8",
+            stdio: "pipe",
+          },
+        ).trim();
+      for (const name of ["api", "web-app"]) {
+        const path = join(workspace, name);
+        mkdirSync(path, { recursive: true });
+        git(path, "init", "-b", "main");
+        writeFileSync(join(path, "note.txt"), `${name} main\n`);
+        git(path, "add", ".");
+        git(path, "commit", "-m", "Start");
+      }
+      const web = join(workspace, "web-app");
+      git(web, "checkout", "-b", "release@2");
+      writeFileSync(join(web, "note.txt"), "web-app release\n");
+      git(web, "commit", "-am", "Release");
+      git(web, "checkout", "main");
+
+      const listed = hostRunRepositoriesSchema.parse(
+        await request({ action: "run-repositories", directory: workspace }),
+      ).repositories;
+      expect(listed.layout).toBe("folder");
+      expect(listed.repositories.map((entry) => entry.name).toSorted()).toEqual(["api", "web-app"]);
+      expect(
+        hostRunRepositoriesSchema.parse(
+          await request({ action: "run-repositories", projectId: listed.projectId }),
+        ).repositories.projectId,
+      ).toBe(listed.projectId);
+
+      const task = (directory: string, ...repo: string[]) =>
+        run([
+          ...["--directory", directory, "--provider", agentKind, "--approval-policy", "never"],
+          ...[
+            "--model",
+            "alpha",
+            ...repo.flatMap((value) => ["--repo", value]),
+            "--format",
+            "json",
+          ],
+          "Say hello",
+        ]);
+      const sessions = async () =>
+        (await checked({ action: "sessions-list", limit: 50 })).sessions as unknown[];
+      const before = (await sessions()).length;
+      await expect(task(workspace, "mobile")).rejects.toThrow("Known repositories: api, web-app");
+      await expect(task(workspace, "api@missing")).rejects.toThrow(/api/u);
+      await expect(task(project, "project")).rejects.toThrow("has one repository");
+      expect(await sessions()).toHaveLength(before);
+
+      const events = (await task(workspace, "api", "web-app@release@2")).lines();
+      expect(events.at(-1)).toMatchObject({ type: "run.finished", state: "completed" });
+      // Git names the checkout the host made for each repository.
+      const checkout = (name: string) =>
+        git(join(workspace, name), "worktree", "list", "--porcelain")
+          .split("\n")
+          .filter((line) => line.startsWith("worktree "))
+          .map((line) => line.slice("worktree ".length))[1]!;
+      const [api, webApp] = [checkout("api"), checkout("web-app")];
+      expect(dirname(webApp)).toBe(dirname(api));
+      expect(readFileSync(join(api, "note.txt"), "utf8")).toBe("api main\n");
+      expect(readFileSync(join(webApp, "note.txt"), "utf8")).toBe("web-app release\n");
+      expect(git(web, "branch", "--show-current")).toBe("main");
+      const branch = git(api, "branch", "--show-current");
+      expect(branch).not.toBe("main");
+      expect(git(webApp, "branch", "--show-current")).toBe(branch);
     },
     TEST_TIMEOUT_MS,
   );

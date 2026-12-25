@@ -21,7 +21,7 @@ fn viewer_scopes() -> HashSet<String> {
 
 #[test]
 fn remotely_consumed_allowlist_blocks_internal_events() {
-    assert_eq!(REMOTELY_CONSUMED_EVENT_TYPES.len(), 19);
+    assert_eq!(REMOTELY_CONSUMED_EVENT_TYPES.len(), 22);
     for allowed in REMOTELY_CONSUMED_EVENT_TYPES {
         assert!(is_remotely_consumed_event(&json!({ "type": allowed })));
         assert!(!is_desktop_internal_event_type(allowed));

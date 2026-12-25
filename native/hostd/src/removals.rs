@@ -144,6 +144,11 @@ impl Removals {
         Some(self.claim(&mut state, Kind::Preparing, vec![id.to_owned()]))
     }
 
+    /// True while a thread or its project is being removed.
+    pub(crate) fn is_removing_thread(&self, thread_id: &str) -> bool {
+        self.lock().hides(thread_id)
+    }
+
     /// The command error code and message for a start that must not happen.
     pub(crate) fn refused_start(
         &self,

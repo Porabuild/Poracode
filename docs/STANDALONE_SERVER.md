@@ -986,6 +986,25 @@ project ID. The v20-only directory envelope remains formatVersion 1 with
 legacy runs or format 2 after the v24 tool-event opt-in. It adds no public remote
 operation or credential domain.
 
+In a project with several repositories, repeat `--repo NAME_OR_ID[@BASE_BRANCH]`
+to start in a new thread folder with those repositories. `-p`, `run` and `tui`
+accept it; in the TUI it applies to every new thread of the launch project.
+
+```sh
+poracode -p "Add the endpoint and use it" --directory . --repo api --repo web-app@release/2
+```
+
+- The longest repository name or id followed by `@` or nothing is matched, and
+  the rest is the branch, so names, ids and branches may contain `@`. Without a
+  branch the repository's saved base branch is used.
+- `./FOLDER` always means the id of a repository inside the project, `.` is the
+  repository at the project folder, and `added:...` is one added from elsewhere.
+  The repository at the project folder is always included.
+- A name that matches two repositories, an unknown name and a project with one
+  repository are refused before anything starts.
+- `--repo` cannot be combined with `--session`, `--options` or `--continue`.
+  `run` and `-p` need local-admin v25, so an older owner refuses.
+
 Add `--interactive` with a quoted prompt for terminal review of task permissions
 and questions (closed local-admin v23). It requires terminal stdin and stderr;
 `--options` and `--prompt-stdin` refuse. Advertised options use explicit numbers,

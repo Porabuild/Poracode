@@ -33,6 +33,7 @@ export function useSidebarShortcuts(includeHidden = false): SidebarShortcutEntry
   const openSchedules = useAppStore((s) => s.openSchedules);
   const githubActionsOpen = usePanelStore((s) => s.githubActionsContext !== null);
   const pullRequestsOpen = usePanelStore(selectPullRequestsOverlayVisible);
+  const automationsOpen = usePanelStore((s) => s.automationsOverlayOpen);
   const settingsOpen = usePanelStore((s) => s.settingsOpen || s.mobileUtilityPage === "settings");
   const settingsSection = usePanelStore((s) => s.settingsSection ?? s.activeSettingsSection);
   const settingsDestinations = useSettingsShortcutDestinations();
@@ -65,7 +66,7 @@ export function useSidebarShortcuts(includeHidden = false): SidebarShortcutEntry
       {
         id: "schedules",
         icon: <CalendarClock className="size-4" />,
-        label: t`Schedules`,
+        label: t`Automations`,
         onPress: () => startTransition(() => openSchedules()),
       },
     ],
@@ -100,6 +101,6 @@ export function useSidebarShortcuts(includeHidden = false): SidebarShortcutEntry
             ? githubActionsOpen
             : shortcut.id === "pullRequests"
               ? pullRequestsOpen
-              : appView.kind === shortcut.id),
+              : appView.kind === shortcut.id || (shortcut.id === "schedules" && automationsOpen)),
     }));
 }

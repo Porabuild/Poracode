@@ -19,7 +19,7 @@ pub(super) struct LaunchError {
 }
 
 impl LaunchError {
-    fn configuration(message: impl Into<String>) -> Self {
+    pub(super) fn configuration(message: impl Into<String>) -> Self {
         Self {
             stop_reason: "configuration-error",
             message: message.into(),
@@ -27,7 +27,7 @@ impl LaunchError {
         }
     }
 
-    fn launch(message: impl Into<String>) -> Self {
+    pub(super) fn launch(message: impl Into<String>) -> Self {
         Self {
             stop_reason: "launch-error",
             message: message.into(),
@@ -47,17 +47,19 @@ impl DurableServices {
     pub(super) fn launch_schedule_run(
         &self,
         task: &Value,
-        mode: &ExecutionMode,
-        run_id: &str,
-        thread_id: &str,
+        run: &ActiveScheduleRun,
     ) -> Result<(), LaunchError> {
         let project = self
             .schedule_project(task)
             .map_err(LaunchError::configuration)?;
-        match mode {
+        let thread_id = run.thread_id.as_str();
+        if let Some(exit) = &run.shell_exit {
+            return self.start_schedule_shell(task, &project, thread_id, exit);
+        }
+        match &run.automation.mode {
             ExecutionMode::NewThread => self.start_schedule_thread(task, &project, thread_id),
             ExecutionMode::Heartbeat { .. } => {
-                self.send_heartbeat(task, &project, run_id, thread_id)
+                self.send_heartbeat(task, &project, &run.run_id, thread_id)
             }
         }
     }
@@ -83,7 +85,34 @@ impl DurableServices {
         project: &Value,
         thread_id: &str,
     ) -> Result<(), LaunchError> {
-        self.start_unattended_thread(task, project, thread_id, &json!({}))
+        let id = project["id"].as_str().unwrap_or_default();
+        let stored = task.get("repositories").filter(|chosen| chosen.is_array());
+        let native = self.native_supervisor.as_deref();
+        let folder = native
+            .map(|native| native.make_scheduled_folder(id, stored, thread_id))
+            .transpose()
+            .map_err(|error| LaunchError::configuration(error.message))?
+            .flatten();
+        let (Some(native), Some(folder)) = (native, folder) else {
+            return self.start_unattended_thread(task, project, thread_id, &json!({}));
+        };
+        if let Err(error) = native.start_repository_setups(project, &folder.path) {
+            eprintln!("poracode-hostd: a setup script of a scheduled run did not start: {error}");
+        }
+        let link = json!({ "worktreePath": folder.path, "worktreeBranch": folder.branch });
+        self.start_unattended_thread(task, project, thread_id, &link)
+            .map_err(|mut error| {
+                // The agent may be running there, so nothing is removed.
+                error.message = if error.unanswered {
+                    format!(
+                        "{} The run's folder {} was kept.",
+                        error.message, folder.path
+                    )
+                } else {
+                    native.remove_thread_folder_of(&folder, error.message)
+                };
+                error
+            })
     }
 
     /// Creates a native chat thread and starts its agent with `task`'s prompt,

@@ -314,6 +314,7 @@ internal fun RichChatRightPanel(
                                 ProjectWorkspaceSection.Files
                             },
                             embeddedInInspector = true,
+                            worktreePath = thread?.worktreePath,
                         )
                     }
                 }

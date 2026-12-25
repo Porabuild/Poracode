@@ -615,8 +615,8 @@ function printHelp(args: readonly string[]): void {
       SERVICE_HELP +
       CLI_COMPLETION_HELP +
       "\n" +
-      "Usage: poracode [tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | " +
-      "-p|--print PROMPT [--provider K] [--model M] [--effort E] [--format text|json] [--directory PATH] | " +
+      "Usage: poracode [tui [--continue|-c] [--session ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY] | " +
+      "-p|--print PROMPT [--provider K] [--model M] [--effort E] [--format text|json] [--directory PATH] [--repo NAME_OR_ID[@BASE_BRANCH] ...] | " +
       "serve [--open|--no-open] [--config <path>] [--host <host>] [--port <port>] [--trusted-proxies <list>] | " +
       "setup [--start|--no-start] [--skip-auth] | activate [--json] [--sign-in-again] | doctor [--json] [--log-file <path>] | logs [--follow] [--lines N] [--json] | backup --to <directory> [--json] | init-tls [--json] [--cert <path>] [--key <path>] | upgrade --from <tarball> [--prefix <path>] [--json] | update [VERSION] [--channel stable|nightly] | uninstall [--yes] | up [--tailnet|--lan|--local-only] [--relay-url URL] | pair --json [--scope viewer|operator] | status [--details] [--json] | stop [--if-pid PID] | --version | --help]\n" +
       "\nPORACODE_BASE_DIR selects a profile namespace. The server owns its .host-v1 sibling.\n" +

@@ -598,6 +598,7 @@ pub fn apply_pure_sql(conn: &Connection, version: i64) -> Result<bool, String> {
            ON thread_pull_requests (project_id, pr_number);
        ",
         )?,
+        86 => create_repository_schema(conn)?,
         _ => return Ok(false),
     }
     Ok(true)
@@ -1373,6 +1374,99 @@ pub(super) fn rebuild_conversation_search(tx: &rusqlite::Transaction<'_>) -> Res
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Repositories of a project, of a thread folder and of a checkpoint.
+///
+/// `worktree_repositories` has no foreign key on purpose: a row records a
+/// checkout on disk, so it outlives its project until cleanup removes both. It
+/// keeps the source checkout that cleanup then needs.
+/// Discovery results are never stored, only choices and what we created.
+fn create_repository_schema(conn: &Connection) -> Result<(), String> {
+    exec(
+        conn,
+        "
+    CREATE TABLE IF NOT EXISTS project_repositories (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE ON UPDATE CASCADE,
+      repository_id TEXT NOT NULL,
+      source TEXT NOT NULL CHECK(source IN ('root', 'found', 'added')),
+      path TEXT NOT NULL,
+      description TEXT,
+      base_branch TEXT,
+      hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0, 1)),
+      setup_script TEXT,
+      copy_patterns_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (project_id, repository_id)
+    );
+    CREATE TABLE IF NOT EXISTS project_repository_selections (
+      project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE ON UPDATE CASCADE,
+      repository_ids_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS worktree_repositories (
+      worktree_path TEXT NOT NULL,
+      repository_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      location_kind TEXT NOT NULL CHECK(location_kind IN ('posix', 'windows', 'wsl')),
+      location_distro TEXT,
+      source_path TEXT NOT NULL,
+      checkout_path TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      base_ref TEXT,
+      base_commit TEXT,
+      created_by_us INTEGER NOT NULL CHECK(created_by_us IN (0, 1)),
+      state TEXT NOT NULL CHECK(state IN ('creating', 'ready', 'removing')),
+      operation_key TEXT,
+      copied_files_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (worktree_path, repository_id),
+      CHECK((location_kind = 'wsl') = (location_distro IS NOT NULL))
+    );
+    CREATE INDEX IF NOT EXISTS idx_worktree_repositories_project
+      ON worktree_repositories (project_id);
+    CREATE TABLE IF NOT EXISTS checkpoint_repositories (
+      thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE ON UPDATE CASCADE,
+      checkpoint_item_id TEXT NOT NULL,
+      repository_id TEXT NOT NULL,
+      location_kind TEXT NOT NULL CHECK(location_kind IN ('posix', 'windows', 'wsl')),
+      location_distro TEXT,
+      checkout_path TEXT NOT NULL,
+      git_dir TEXT NOT NULL,
+      head_commit TEXT,
+      snapshot_ref TEXT,
+      snapshot_commit TEXT,
+      captured_at TEXT NOT NULL,
+      base_item_id TEXT,
+      changed_files_json TEXT,
+      safety_snapshot_ref TEXT,
+      restore_phase TEXT NOT NULL DEFAULT 'none'
+        CHECK(restore_phase IN ('none', 'prepared', 'restoring', 'restored', 'rolling_back')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (thread_id, checkpoint_item_id, repository_id),
+      CHECK((location_kind = 'wsl') = (location_distro IS NOT NULL))
+    );
+    CREATE TABLE IF NOT EXISTS checkpoint_ref_cleanup (
+      location_kind TEXT NOT NULL,
+      location_distro TEXT NOT NULL,
+      git_dir TEXT NOT NULL,
+      ref_name TEXT NOT NULL,
+      PRIMARY KEY (location_distro, git_dir, ref_name)
+    );
+    CREATE TRIGGER IF NOT EXISTS checkpoint_repositories_queue_ref_cleanup
+      AFTER DELETE ON checkpoint_repositories BEGIN
+        INSERT OR IGNORE INTO checkpoint_ref_cleanup(location_kind, location_distro, git_dir, ref_name)
+          SELECT OLD.location_kind, COALESCE(OLD.location_distro, ''), OLD.git_dir, value
+          FROM (SELECT OLD.snapshot_ref AS value UNION ALL SELECT OLD.safety_snapshot_ref)
+          WHERE value LIKE 'refs/%';
+      END;
+  ",
+    )?;
+    add_column_if_missing(conn, "scheduled_tasks", "repositories", "TEXT")
 }
 
 pub fn create_runtime_inline_image_schema(conn: &Connection) -> Result<(), String> {

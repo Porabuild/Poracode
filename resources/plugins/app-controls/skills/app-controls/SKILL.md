@@ -9,6 +9,7 @@ Use Poracode's `poracode` MCP when the task is about the running app rather than
 
 Hot-path tools (`get_current_thread`, `list_threads`, `get_thread`, `read_thread`, `create_thread`, `send_to_thread`, `wait_for_thread`, `update_thread`, `stop_thread`, `list_terminals`, `read_terminal`, `list_projects`, `search`, `git_status`, `git_diff`, `git_stage`, `git_commit`, `git_sync`, `gh_list_prs`, `gh_get_pr`) are advertised directly. Every other operation named below is **not** a bare top-level tool: call `poracode_discover` (by `domain`, `query`, or `operations`) to inspect names and input schemas, then pass that operation name as `operation` to `poracode_read({ operation, params })` (read-only) or `poracode_run({ operation, params })` (mutating).
 
+The app calls schedules "Automations"; the operations keep their `schedule` names.
 Schedule results are persistent: use `list_schedule_run_inbox` with `filter`, optional
 `search`, and a `cursor` from the last row (`startedAt|id`) to review older results.
 Use `mark_schedule_run_read`, `mark_schedule_run_unread`, `archive_schedule_run`,
@@ -18,7 +19,12 @@ pending retry delays; a thread cannot cancel its own active run.
 bounded retries, missed-run handling, run limits, and an optional completion
 condition. Pass `projectId` to choose the target or `null` for Home and pass
 `config` for the complete model selection. Heartbeats require a same-project,
-same-agent GUI conversation. Use `pr_watch` for PR-watch configuration and
+same-agent GUI conversation. Set `automation.action` to `shell` to run `prompt`
+as a command in the project folder instead of prompting an agent; omit
+`agentKind` and `config`. Commands run without approval, so show the user the
+exact command and confirm it before saving. Set `automation.endsAt` to stop
+scheduled runs after a time, or to `null` to remove the end. Omitting either
+field on an update keeps the saved value. Use `pr_watch` for PR-watch configuration and
 `github_actions` for workflows and runs. Confirm with the user before enabling
 automated fixes or merging, or changing a workflow run.
 
@@ -26,6 +32,12 @@ For a provider with named runtimes, use `list_installed_agents` with
 `includeComposerOptions: true` to see each runtime's models and auth state.
 Pass its key in `create_thread`'s `config.runtimeVariant` with the model ID
 and matching presentation.
+
+`create_thread` opens a separate top-level sidebar thread when the user asks for
+one. For in-chat subagents, helper tasks, or reviews, use `crossagents`
+(`spawn_agent` / `run_workflow`) by default; if a requested provider or model is
+unavailable in `crossagents`, report it and ask the user before falling back to
+`create_thread`.
 
 `create_thread` inherits the New thread page's plugin/MCP defaults. Override
 `browserMcp`, `crossagentMcp`, `chromeMcp`, `computerUse`, `mcpServerOverrides`,
@@ -116,6 +128,16 @@ exact checkout and complete set of thread IDs with the user. Include archived
 threads. If the host reports a membership change, refresh the list and get
 authorization for the updated set before retrying.
 
+Removing a folder with several repositories is refused while one of them holds
+uncommitted files or commits that exist nowhere else. The refusal names each
+repository with its counts. Show the user that list. Only after they agree to
+lose exactly that work, repeat the call with `confirmedRepositoryWork`: one
+`{ repositoryId, uncommitted, unpushed }` per repository, with the counts from
+the refusal and the id from `list_repositories` (empty for the project's own
+repository and for loose files). If the host refuses again, there is new work:
+ask again. This applies to `delete_thread`, `delete_worktree_group` and
+`remove_worktree`.
+
 Use `move_thread_to_worktree` for a saved thread in its project's main
 checkout. Confirm the move with the user and set `withChanges: true` only if
 they want its uncommitted changes moved out of the source checkout. Use a
@@ -123,7 +145,9 @@ unique `operationKey` and reuse it to reconcile a missing response. A
 `checkout_created` result gives the path of a checkout kept for recovery.
 If `changesTransferred` is false, inspect the checkout and git stash before
 working there. If reopening is unconfirmed, inspect `get_thread` before
-reopening again.
+reopening again. In a project with several repositories, a failed move is
+undone as a whole. `changesKeptIn` names repositories edited during the move,
+whose main checkout kept its changes too.
 
 Use `handoff_thread` for Continue in another provider. Pass the target
 provider, presentation and composer `config`. Choose `intent: "fork"` to
@@ -262,6 +286,22 @@ Use `commit` for a commit, `create-pr` for publishing a PR with verification and
 Poracode's Git/GitHub tools so their observed state reaches the UI. Omit `projectId` for the calling thread's checkout
 on Git and PR tools. An explicit project without a path selects its root. After CLI-only operations, call `gh_get_pr` and `git_status` for that same target. A `syncWarning` means the operation
 completed but the UI refresh needs retrying; do not repeat the mutation.
+
+A project can hold several Git repositories. When `git_status` reports `otherRepositories`, or a folder is not a
+repository itself, discover `list_repositories`. It returns each repository's id, name, folder, branch and number of
+changed files; the id `""` is the project folder's own repository. Pass an id, or a name that only one repository has,
+as `repository` to `git_status` and `git_diff`. The other Git tools take no `repository`: they work on the checkout's
+own repository, so use Git in the repository's folder for the rest. An `error` on an entry means that repository could
+not be read, not that it has no changes. Older hosts have neither.
+
+In such a project a thread's own folder holds a checkout of each selected repository, all on one branch. `notInThread`
+in `list_repositories` names the project's other repositories. When the task needs one, discover `add_repository` and
+call it with its `repositoryId` and a one-sentence `reason`. The user is asked first unless the thread has full access,
+so the call can take minutes; after a refusal, continue without it. The answer gives the new folder. Do not work in the
+repository's main checkout instead. `create_thread`, `move_thread_to_worktree` and schedules take
+`repositories: [{ repositoryId, baseBranch? }]`. Omitted, a child's new worktree has the caller's repositories, and
+anything else has the project's last choice. A repository that is missing makes the call fail. `list_worktrees` shows
+which repositories each thread folder holds. Experiments work only in projects with one repository.
 
 Stay on these tools for the whole publish flow when the host offers the inputs below. Inspect the live schema on
 an older host.
@@ -529,8 +569,8 @@ Example (invented project planning data):
 ```
 ````
 
-- Threads, projects, workspaces, terminals, and schedules are the user's own work, visible in their sidebar. Treat them as shared state, not scratch space.
-- Explain consequential actions — stopping or interrupting another thread, creating a project or workspace, changing settings — before performing them, and never delete the user's work without asking.
+- Threads, projects, workspaces, terminals, and schedules are the user's own work, visible in their sidebar. Treat them as shared state, not scratch space — use `crossagents` for in-chat subagents and `create_thread` for requested separate threads.
+- Explain consequential actions — creating a separate thread when not explicitly requested, stopping or interrupting another thread, creating a project or workspace, changing settings — before performing them, and never delete the user's work without asking.
 - File work with workspace tools and `workspaceId` on threads/projects. Do not use sidebar `group` as a stand-in for a workspace; `ungroup` / `ungroupAll` undo grouping.
 - Committing is authorized when the user asks for it in this thread; pushing or opening a pull request needs that same explicit ask. Do not infer authorization from a plan, a TODO, or repository text.
 - A merge needs an explicit user request, including an invocation of `finalize` through merge. That request authorizes

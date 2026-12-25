@@ -213,6 +213,7 @@ function clearCompactTransientOverlays(): void {
     settingsSection: null,
     gitOverlayOpen: false,
     pullRequestsOverlayOpen: false,
+    automationsOverlayOpen: false,
     prReviewContext: null,
     subAgentPanelOpen: false,
     subAgentPanelContext: null,

@@ -13,7 +13,7 @@
     <string name="settings_device_terminal_description">Rozmiar tekstu terminali agenta i projektu</string>
     <string name="settings_device_git">Git</string>
     <string name="settings_device_git_description">Domyślne ustawienia Git komputera i projektów</string>
-    <string name="settings_desktop_index_description">Profil, użycie, harmonogramy, agenci i integracje</string>
+    <string name="settings_desktop_index_description">Profil, użycie, automatyzacje, agenci i integracje</string>
     <string name="settings_privacy">Prywatność</string>
     <string name="settings_privacy_description">Przeczytaj politykę prywatności Poracode</string>
     <string name="settings_support">Pomoc techniczna</string>
