@@ -81,6 +81,44 @@ describe("rows that resize around a reader", () => {
       }
     },
   );
+
+  // Scrolling up as soon as the initial end-scroll lands (before the deferred
+  // completion frame sets isFollowingEnd) must supersede initial scroll instead
+  // of snapping the reader back to the bottom once the tail streams.
+  it.each([0, 1])(
+    "stays away from the bottom when the reader jumps %i frame(s) after first reaching the end",
+    async (extraFrames) => {
+      let rows = makeRows(200);
+      const { container, rerender } = render(<Transcript rows={rows} />);
+      const element = await new Promise<HTMLElement>((resolve) => {
+        const poll = () => {
+          try {
+            const el = scroller(container);
+            if (distanceFromBottom(el) <= 1) {
+              resolve(el);
+              return;
+            }
+          } catch {
+            // Wait until the scroller mounts and lands at the bottom.
+          }
+          requestAnimationFrame(poll);
+        };
+        requestAnimationFrame(poll);
+      });
+      if (extraFrames > 0) await frames(extraFrames);
+
+      const middle = Math.floor(element.scrollHeight / 2);
+      const reader = await readFrom(container, element, middle, 20);
+      expect(distanceFromBottom(element)).toBeGreaterThan(VIEWPORT * 4);
+
+      for (let step = 0; step < 20; step += 1) {
+        rows = grownTail(rows, 24);
+        rerender(<Transcript rows={rows} />);
+        await frames(1);
+        expect(driftOf(container, element, reader)).toBeLessThanOrEqual(1);
+      }
+    },
+  );
 });
 
 describe("rows that leave and return", () => {
