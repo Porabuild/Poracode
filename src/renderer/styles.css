@@ -9912,7 +9912,12 @@ html[data-compact-layout]
   padding: 0.125rem 0.5rem 0.625rem;
 }
 
-html[data-compact-layout] .poracode-composer-shell [data-composer-input-anchor] {
+/* One line while a thread's dock is a pill. The home bubble and the full-page
+   draft size their own input. */
+html[data-compact-layout]
+  .m-thread-compose-dock
+  .poracode-composer-shell
+  [data-composer-input-anchor] {
   max-height: var(--m-floating-control-line-height);
   transition: max-height 0.2s cubic-bezier(0.32, 0.72, 0, 1);
 }

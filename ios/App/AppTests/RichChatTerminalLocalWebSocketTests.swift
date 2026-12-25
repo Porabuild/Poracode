@@ -51,7 +51,10 @@ actor TerminalLocalWebSocketServer {
   private var connectedWaiters: [CheckedContinuation<Void, any Error>] = []
 
   func start() async throws -> UInt16 {
-    let listener = try NWListener(using: .tcp, on: .any)
+    let parameters = NWParameters.tcp
+    // On a wildcard address another process could take this port on loopback.
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: parameters)
     self.listener = listener
     listener.stateUpdateHandler = { [weak self, weak listener] state in
       Task { await self?.handleListenerState(state, listener: listener) }

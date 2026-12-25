@@ -75,7 +75,7 @@ describe("GeneralSettings", () => {
 
     const pullRequests = screen.getByRole("option", { name: /Pull requests/ });
     const githubActions = screen.getByRole("option", { name: /GitHub Actions/ });
-    const schedules = screen.getByRole("option", { name: /Schedules/ });
+    const schedules = screen.getByRole("option", { name: /Automations/ });
     expect(pullRequests).toHaveAttribute("aria-selected", "true");
     expect(githubActions).toHaveAttribute("aria-selected", "false");
     expect(schedules).toHaveAttribute("aria-selected", "true");

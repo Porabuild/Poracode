@@ -28,6 +28,7 @@ internal object LiveSessionStateTransitions {
         liveRuntimeHistoryNoticeVersions = emptySet(),
         liveProjectCommandResultVersions = emptySet(),
         liveThreadForkVersions = emptySet(),
+        liveAutomationOptionVersions = emptySet(),
         socketState = state,
         socketDetail = detail,
         sessionExpired = state == RemoteWebSocketClient.ConnectionState.SessionExpired ||

@@ -41,6 +41,7 @@ fun RemoteIntegrationsScreen(
     composition: RemoteIntegrationsComposition,
     scheduleThreads: List<ScheduleRunThreadTarget>,
     completionAgentKinds: Set<String>,
+    supportsAutomationOptions: Boolean,
     onOpenThread: (String) -> Unit,
     initialSection: RemoteIntegrationsSection = RemoteIntegrationsSection.Update,
     onBack: () -> Unit,
@@ -117,7 +118,7 @@ fun RemoteIntegrationsScreen(
                         ) {
                             SectionContent(
                                 section, access, state, composition, scheduleThreads,
-                                completionAgentKinds, onOpenThread, Modifier.fillMaxSize(),
+                                completionAgentKinds, supportsAutomationOptions, onOpenThread, Modifier.fillMaxSize(),
                             )
                         }
                     }
@@ -140,7 +141,7 @@ fun RemoteIntegrationsScreen(
                 detail = {
                     SectionContent(
                         section, access, state, composition, scheduleThreads,
-                        completionAgentKinds, onOpenThread, Modifier.fillMaxSize(),
+                        completionAgentKinds, supportsAutomationOptions, onOpenThread, Modifier.fillMaxSize(),
                     )
                 },
             )
@@ -156,6 +157,7 @@ private fun SectionContent(
     composition: RemoteIntegrationsComposition,
     scheduleThreads: List<ScheduleRunThreadTarget>,
     completionAgentKinds: Set<String>,
+    supportsAutomationOptions: Boolean,
     onOpenThread: (String) -> Unit,
     modifier: Modifier,
 ) {
@@ -167,6 +169,7 @@ private fun SectionContent(
             composition,
             scheduleThreads,
             completionAgentKinds,
+            supportsAutomationOptions,
             onOpenThread,
             modifier,
         )

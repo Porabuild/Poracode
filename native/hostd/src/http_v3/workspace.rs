@@ -20,7 +20,7 @@ use crate::app_controls::redact_mcp_server;
 use crate::auth::AuthenticatedSession;
 use crate::command_receipts::CommandReceipt;
 use crate::db::WorktreeObservation;
-use crate::durable::ScheduleError;
+use crate::durable::{ScheduleCaller, ScheduleError};
 use crate::forward_registry::ForwardLifetime;
 use crate::managed_upload::{MAX_CHUNK_BYTES, save_attachment};
 use crate::project_commands::{ProjectCommands, publish_projects_changed};
@@ -344,7 +344,7 @@ pub fn handle(
         "attachment-upload-chunk" => handle_attachment_upload_chunk(req, ctx, params, session),
         "attachment-upload-cancel" => handle_attachment_upload_cancel(ctx, params, session),
         "schedules-read" => handle_schedules_read(ctx),
-        "schedules-command" => handle_schedules_command(req, ctx),
+        "schedules-command" => handle_schedules_command(req, ctx, session),
         "schedule-runs-read" => handle_schedule_runs_read(req, ctx),
         "automations-snapshot" => handle_automations_snapshot(req, ctx),
         "schedule-run-inbox" => handle_schedule_run_inbox(req, ctx),
@@ -2070,12 +2070,17 @@ fn schedule_error(error: ScheduleError) -> V3Response {
     let (status, code) = match error {
         ScheduleError::Invalid(_) => (400, "invalid_schedule"),
         ScheduleError::NotFound => (404, "schedule_not_found"),
+        ScheduleError::ShellForbidden => (403, "insufficient_scope"),
         ScheduleError::Failed(_) => (500, "schedule_failed"),
     };
     V3Response::error(status, code, &error.to_string())
 }
 
-fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) -> V3Response {
+fn handle_schedules_command(
+    req: &V3Request<'_>,
+    ctx: &V3DispatchContext<'_>,
+    session: Option<&AuthenticatedSession>,
+) -> V3Response {
     let db = match ctx.require_db() {
         Ok(d) => d,
         Err(resp) => return resp,
@@ -2097,15 +2102,20 @@ fn handle_schedules_command(req: &V3Request<'_>, ctx: &V3DispatchContext<'_>) ->
             .filter(|id| !id.is_empty())
             .ok_or_else(|| ScheduleError::Invalid("Schedule id is required.".to_owned()))
     };
+    let caller = ScheduleCaller::Device {
+        terminal: session.is_some_and(|s| s.scopes.iter().any(|sc| sc == "terminal:operate")),
+    };
     let outcome = match body.get("kind").and_then(Value::as_str) {
-        Some("create") => durable.create_schedule(&body["task"]).map(Some),
+        Some("create") => durable.create_schedule(&body["task"], caller).map(Some),
         Some("update") => id()
-            .and_then(|id| durable.update_schedule(id, &body["task"]))
+            .and_then(|id| durable.update_schedule(id, &body["task"], caller))
             .map(Some),
         Some("delete") => id()
             .and_then(|id| durable.delete_schedule(id))
             .map(|()| None),
-        Some("run") => id().and_then(|id| durable.run_schedule_now(id)).map(Some),
+        Some("run") => id()
+            .and_then(|id| durable.run_schedule_now(id, caller))
+            .map(Some),
         _ => Err(ScheduleError::Invalid(
             "Unknown schedule command kind.".to_owned(),
         )),

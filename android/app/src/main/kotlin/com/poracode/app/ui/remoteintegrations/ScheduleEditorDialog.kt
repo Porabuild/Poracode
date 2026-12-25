@@ -50,10 +50,13 @@ internal fun ScheduleEditorDialog(
     onConfirm: (ScheduleEditorDraft) -> Unit,
     threads: List<ScheduleRunThreadTarget> = emptyList(),
     completionAgentKinds: Set<String> = emptySet(),
+    supportsAutomationOptions: Boolean = false,
 ) {
     var draft by remember(initial) { mutableStateOf(initial) }
     val supportsCompletionCheck = draft.agentKind in completionAgentKinds
-    val canSave = draft.domain() != null && draft.automation.completionIsAvailable(supportsCompletionCheck)
+    val shell = draft.automation.shell
+    val endHasPassed = draft.endHasPassed()
+    val canSave = draft.domain() != null && !endHasPassed && draft.automation.completionIsAvailable(supportsCompletionCheck)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -70,23 +73,32 @@ internal fun ScheduleEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 ScheduleField(draft.name, { draft = draft.copy(name = it) }, R.string.remote_integrations_name)
-                ScheduleField(
-                    draft.prompt,
-                    { draft = draft.copy(prompt = it) },
-                    R.string.remote_integrations_prompt,
-                    minLines = 3,
-                )
-                ScheduleField(
-                    draft.agentKind,
-                    { draft = draft.copy(agentKind = it) },
-                    R.string.remote_integrations_agent,
-                )
-                ScheduleField(draft.model, { draft = draft.copy(model = it) }, R.string.remote_integrations_model)
-                ScheduleField(
-                    draft.effort,
-                    { draft = draft.copy(effort = it) },
-                    R.string.remote_integrations_effort_optional,
-                )
+                if (supportsAutomationOptions) {
+                    ScheduleActionChoice(draft.automation.action) {
+                        draft = draft.copy(automation = draft.automation.copy(action = it))
+                    }
+                }
+                if (shell) {
+                    ScheduleCommandField(draft.command) { draft = draft.copy(command = it) }
+                } else {
+                    ScheduleField(
+                        draft.prompt,
+                        { draft = draft.copy(prompt = it) },
+                        R.string.remote_integrations_prompt,
+                        minLines = 3,
+                    )
+                    ScheduleField(
+                        draft.agentKind,
+                        { draft = draft.copy(agentKind = it) },
+                        R.string.remote_integrations_agent,
+                    )
+                    ScheduleField(draft.model, { draft = draft.copy(model = it) }, R.string.remote_integrations_model)
+                    ScheduleField(
+                        draft.effort,
+                        { draft = draft.copy(effort = it) },
+                        R.string.remote_integrations_effort_optional,
+                    )
+                }
                 ScheduleField(
                     draft.projectId,
                     { draft = draft.copy(projectId = it) },
@@ -144,10 +156,15 @@ internal fun ScheduleEditorDialog(
                         )
                     }
                 }
+                if (supportsAutomationOptions && draft.recurrenceKind != "once") {
+                    ScheduleEndField(draft.automation.endsAt) {
+                        draft = draft.copy(automation = draft.automation.copy(endsAt = it))
+                    }
+                }
                 ToggleRow(R.string.remote_integrations_enabled, draft.enabled) {
                     draft = draft.copy(enabled = it)
                 }
-                ToggleRow(R.string.remote_integrations_fast_mode, draft.fast) {
+                if (!shell) ToggleRow(R.string.remote_integrations_fast_mode, draft.fast) {
                     draft = draft.copy(fast = it)
                 }
                 ScheduleAutomationControls(
@@ -160,9 +177,12 @@ internal fun ScheduleEditorDialog(
                             it.gui
                     },
                 ) { draft = draft.copy(automation = it) }
-                if (draft.domain() == null) {
+                if (endHasPassed || draft.domain() == null) {
                     Text(
-                        stringResource(R.string.remote_integrations_invalid_schedule),
+                        stringResource(
+                            if (endHasPassed) R.string.automations_end_passed
+                            else R.string.remote_integrations_invalid_schedule,
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )

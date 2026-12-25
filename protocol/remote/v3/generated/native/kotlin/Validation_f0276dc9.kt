@@ -41,6 +41,10 @@ internal val schema_51b8dd645024c82d: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("running"), JsonPrimitive("stopped"), JsonPrimitive("starting")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_51c4681f2d4442a5: RemoteSchema by lazy {
+    RemoteSchema(type = "string", literals = listOf(JsonPrimitive("agent"), JsonPrimitive("shell")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_51cc694dc5da9f2a: RemoteSchema by lazy {
     RemoteSchema(unionKind = "oneOf", options = listOf(schema_47fd370c6dedf4fa, schema_43639d56ca3f1150), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

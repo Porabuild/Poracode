@@ -776,7 +776,7 @@ describe("SettingsOverlay", () => {
     ).toEqual([
       "ProfileIdentity and usage stats",
       "Provider UsageTracking and display",
-      "SchedulesScheduled tasks on this desktop",
+      "AutomationsAutomated tasks on this desktop",
       "AI HelpersTitle, commit, and conflict models",
       "SkillsShared skills across agents",
       "MemoryShared notes across providers",
@@ -1110,14 +1110,14 @@ describe("SettingsOverlay", () => {
     expect(scrollArea).not.toHaveClass("pb-8");
   });
 
-  it("opens Schedules from the compact Desktop Settings index", () => {
+  it("opens Automations from the compact Desktop Settings index", () => {
     stubCompactLayout();
     const onClose = vi.fn<() => void>();
 
     render(<SettingsOverlay onClose={onClose} />);
     const main = screen.getByRole("main");
     fireEvent.click(within(main).getByRole("button", { name: /Desktop Settings/ }));
-    fireEvent.click(within(main).getByRole("button", { name: /Schedules/ }));
+    fireEvent.click(within(main).getByRole("button", { name: /Automations/ }));
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(appState.openSchedules).toHaveBeenCalledTimes(1);
@@ -1439,7 +1439,7 @@ describe("SettingsOverlay", () => {
   it("routes split general sections from the sidebar", () => {
     render(<SettingsOverlay onClose={() => undefined} />);
 
-    expect(screen.queryByRole("button", { name: "Schedules" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Automations" })).not.toBeInTheDocument();
 
     for (const section of ["Appearance", "Terminal", "Threads", "Git", "Shortcuts"]) {
       fireEvent.click(screen.getByRole("button", { name: section }));

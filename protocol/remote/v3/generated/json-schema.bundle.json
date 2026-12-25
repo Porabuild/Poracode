@@ -48902,6 +48902,48 @@
           "type": "boolean"
         },
         "__schema10": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "new-thread",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "heartbeat",
+                  "type": "string"
+                },
+                "targetThreadId": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "targetThreadId"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            }
+          ]
+        },
+        "__schema11": {
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "__schema12": {
           "anyOf": [
             {
               "maximum": 100,
@@ -48913,10 +48955,10 @@
             }
           ]
         },
-        "__schema11": {
+        "__schema13": {
           "type": "boolean"
         },
-        "__schema12": {
+        "__schema14": {
           "enum": [
             "skip",
             "coalesce",
@@ -48924,7 +48966,7 @@
           ],
           "type": "string"
         },
-        "__schema13": {
+        "__schema15": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -49000,7 +49042,7 @@
             }
           ]
         },
-        "__schema14": {
+        "__schema16": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -49050,7 +49092,7 @@
             }
           ]
         },
-        "__schema15": {
+        "__schema17": {
           "type": "string"
         },
         "__schema2": {
@@ -49079,26 +49121,32 @@
         "__schema6": {
           "additionalProperties": true,
           "properties": {
-            "completionPolicy": {
-              "$ref": "#/$defs/__schema14"
-            },
-            "maxIterations": {
-              "$ref": "#/$defs/__schema10"
-            },
-            "maxRuntimeSeconds": {
-              "$ref": "#/$defs/__schema9"
-            },
-            "misfirePolicy": {
-              "$ref": "#/$defs/__schema12"
-            },
-            "mode": {
+            "action": {
               "$ref": "#/$defs/__schema8"
             },
+            "completionPolicy": {
+              "$ref": "#/$defs/__schema16"
+            },
+            "endsAt": {
+              "$ref": "#/$defs/__schema9"
+            },
+            "maxIterations": {
+              "$ref": "#/$defs/__schema12"
+            },
+            "maxRuntimeSeconds": {
+              "$ref": "#/$defs/__schema11"
+            },
+            "misfirePolicy": {
+              "$ref": "#/$defs/__schema14"
+            },
+            "mode": {
+              "$ref": "#/$defs/__schema10"
+            },
             "retryPolicy": {
-              "$ref": "#/$defs/__schema13"
+              "$ref": "#/$defs/__schema15"
             },
             "stopOnError": {
-              "$ref": "#/$defs/__schema11"
+              "$ref": "#/$defs/__schema13"
             },
             "version": {
               "$ref": "#/$defs/__schema7"
@@ -49125,46 +49173,23 @@
           "type": "number"
         },
         "__schema8": {
-          "oneOf": [
-            {
-              "additionalProperties": true,
-              "properties": {
-                "kind": {
-                  "const": "new-thread",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            },
-            {
-              "additionalProperties": true,
-              "properties": {
-                "kind": {
-                  "const": "heartbeat",
-                  "type": "string"
-                },
-                "targetThreadId": {
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "targetThreadId"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            }
-          ]
+          "enum": [
+            "agent",
+            "shell"
+          ],
+          "type": "string"
         },
         "__schema9": {
-          "maximum": 86400,
-          "minimum": 60,
-          "type": "integer"
+          "anyOf": [
+            {
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -49236,7 +49261,7 @@
                       },
                       "changedFiles": {
                         "items": {
-                          "$ref": "#/$defs/__schema15"
+                          "$ref": "#/$defs/__schema17"
                         },
                         "maxItems": 100,
                         "type": "array"
@@ -54844,6 +54869,19 @@
         "capabilities": {
           "additionalProperties": true,
           "properties": {
+            "automationOptions": {
+              "additionalProperties": true,
+              "properties": {
+                "versions": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              },
+              "required": [
+                "versions"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
             "boundedCatalogChanges": {
               "additionalProperties": true,
               "properties": {
@@ -57491,6 +57529,19 @@
         "capabilities": {
           "additionalProperties": true,
           "properties": {
+            "automationOptions": {
+              "additionalProperties": true,
+              "properties": {
+                "versions": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              },
+              "required": [
+                "versions"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
             "boundedCatalogChanges": {
               "additionalProperties": true,
               "properties": {
@@ -70857,7 +70908,76 @@
           "const": 1,
           "type": "number"
         },
+        "__schema10": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "none",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "confidenceThreshold": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "ai-evaluated",
+                  "type": "string"
+                },
+                "stopWhen": {
+                  "maxLength": 2000,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-poracode-semanticValidators": [
+                    "string.trim"
+                  ],
+                  "x-poracode-transforms": [
+                    "string.trim"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "stopWhen",
+                "confidenceThreshold"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            }
+          ]
+        },
         "__schema2": {
+          "enum": [
+            "agent",
+            "shell"
+          ],
+          "type": "string"
+        },
+        "__schema3": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "__schema4": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -70894,12 +71014,12 @@
             }
           ]
         },
-        "__schema3": {
+        "__schema5": {
           "maximum": 86400,
           "minimum": 60,
           "type": "integer"
         },
-        "__schema4": {
+        "__schema6": {
           "anyOf": [
             {
               "maximum": 100,
@@ -70911,10 +71031,10 @@
             }
           ]
         },
-        "__schema5": {
+        "__schema7": {
           "type": "boolean"
         },
-        "__schema6": {
+        "__schema8": {
           "enum": [
             "skip",
             "coalesce",
@@ -70922,7 +71042,7 @@
           ],
           "type": "string"
         },
-        "__schema7": {
+        "__schema9": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -70997,56 +71117,6 @@
               "x-poracode-unknownFields": "strip"
             }
           ]
-        },
-        "__schema8": {
-          "oneOf": [
-            {
-              "additionalProperties": true,
-              "properties": {
-                "kind": {
-                  "const": "none",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            },
-            {
-              "additionalProperties": true,
-              "properties": {
-                "confidenceThreshold": {
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
-                },
-                "kind": {
-                  "const": "ai-evaluated",
-                  "type": "string"
-                },
-                "stopWhen": {
-                  "maxLength": 2000,
-                  "minLength": 1,
-                  "type": "string",
-                  "x-poracode-semanticValidators": [
-                    "string.trim"
-                  ],
-                  "x-poracode-transforms": [
-                    "string.trim"
-                  ]
-                }
-              },
-              "required": [
-                "kind",
-                "stopWhen",
-                "confidenceThreshold"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            }
-          ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -71068,26 +71138,32 @@
                 "automationSnapshot": {
                   "additionalProperties": true,
                   "properties": {
-                    "completionPolicy": {
-                      "$ref": "#/$defs/__schema8"
-                    },
-                    "maxIterations": {
-                      "$ref": "#/$defs/__schema4"
-                    },
-                    "maxRuntimeSeconds": {
-                      "$ref": "#/$defs/__schema3"
-                    },
-                    "misfirePolicy": {
-                      "$ref": "#/$defs/__schema6"
-                    },
-                    "mode": {
+                    "action": {
                       "$ref": "#/$defs/__schema2"
                     },
+                    "completionPolicy": {
+                      "$ref": "#/$defs/__schema10"
+                    },
+                    "endsAt": {
+                      "$ref": "#/$defs/__schema3"
+                    },
+                    "maxIterations": {
+                      "$ref": "#/$defs/__schema6"
+                    },
+                    "maxRuntimeSeconds": {
+                      "$ref": "#/$defs/__schema5"
+                    },
+                    "misfirePolicy": {
+                      "$ref": "#/$defs/__schema8"
+                    },
+                    "mode": {
+                      "$ref": "#/$defs/__schema4"
+                    },
                     "retryPolicy": {
-                      "$ref": "#/$defs/__schema7"
+                      "$ref": "#/$defs/__schema9"
                     },
                     "stopOnError": {
-                      "$ref": "#/$defs/__schema5"
+                      "$ref": "#/$defs/__schema7"
                     },
                     "version": {
                       "$ref": "#/$defs/__schema1"
@@ -71391,7 +71467,76 @@
           "const": 1,
           "type": "number"
         },
+        "__schema10": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "none",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "confidenceThreshold": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "ai-evaluated",
+                  "type": "string"
+                },
+                "stopWhen": {
+                  "maxLength": 2000,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-poracode-semanticValidators": [
+                    "string.trim"
+                  ],
+                  "x-poracode-transforms": [
+                    "string.trim"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "stopWhen",
+                "confidenceThreshold"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            }
+          ]
+        },
         "__schema2": {
+          "enum": [
+            "agent",
+            "shell"
+          ],
+          "type": "string"
+        },
+        "__schema3": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "__schema4": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -71428,12 +71573,12 @@
             }
           ]
         },
-        "__schema3": {
+        "__schema5": {
           "maximum": 86400,
           "minimum": 60,
           "type": "integer"
         },
-        "__schema4": {
+        "__schema6": {
           "anyOf": [
             {
               "maximum": 100,
@@ -71445,10 +71590,10 @@
             }
           ]
         },
-        "__schema5": {
+        "__schema7": {
           "type": "boolean"
         },
-        "__schema6": {
+        "__schema8": {
           "enum": [
             "skip",
             "coalesce",
@@ -71456,7 +71601,7 @@
           ],
           "type": "string"
         },
-        "__schema7": {
+        "__schema9": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -71531,56 +71676,6 @@
               "x-poracode-unknownFields": "strip"
             }
           ]
-        },
-        "__schema8": {
-          "oneOf": [
-            {
-              "additionalProperties": true,
-              "properties": {
-                "kind": {
-                  "const": "none",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            },
-            {
-              "additionalProperties": true,
-              "properties": {
-                "confidenceThreshold": {
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
-                },
-                "kind": {
-                  "const": "ai-evaluated",
-                  "type": "string"
-                },
-                "stopWhen": {
-                  "maxLength": 2000,
-                  "minLength": 1,
-                  "type": "string",
-                  "x-poracode-semanticValidators": [
-                    "string.trim"
-                  ],
-                  "x-poracode-transforms": [
-                    "string.trim"
-                  ]
-                }
-              },
-              "required": [
-                "kind",
-                "stopWhen",
-                "confidenceThreshold"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            }
-          ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -71598,26 +71693,32 @@
               "automationSnapshot": {
                 "additionalProperties": true,
                 "properties": {
-                  "completionPolicy": {
-                    "$ref": "#/$defs/__schema8"
-                  },
-                  "maxIterations": {
-                    "$ref": "#/$defs/__schema4"
-                  },
-                  "maxRuntimeSeconds": {
-                    "$ref": "#/$defs/__schema3"
-                  },
-                  "misfirePolicy": {
-                    "$ref": "#/$defs/__schema6"
-                  },
-                  "mode": {
+                  "action": {
                     "$ref": "#/$defs/__schema2"
                   },
+                  "completionPolicy": {
+                    "$ref": "#/$defs/__schema10"
+                  },
+                  "endsAt": {
+                    "$ref": "#/$defs/__schema3"
+                  },
+                  "maxIterations": {
+                    "$ref": "#/$defs/__schema6"
+                  },
+                  "maxRuntimeSeconds": {
+                    "$ref": "#/$defs/__schema5"
+                  },
+                  "misfirePolicy": {
+                    "$ref": "#/$defs/__schema8"
+                  },
+                  "mode": {
+                    "$ref": "#/$defs/__schema4"
+                  },
                   "retryPolicy": {
-                    "$ref": "#/$defs/__schema7"
+                    "$ref": "#/$defs/__schema9"
                   },
                   "stopOnError": {
-                    "$ref": "#/$defs/__schema5"
+                    "$ref": "#/$defs/__schema7"
                   },
                   "version": {
                     "$ref": "#/$defs/__schema1"
@@ -71902,7 +72003,76 @@
           "const": 1,
           "type": "number"
         },
+        "__schema10": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "none",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "confidenceThreshold": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "ai-evaluated",
+                  "type": "string"
+                },
+                "stopWhen": {
+                  "maxLength": 2000,
+                  "minLength": 1,
+                  "type": "string",
+                  "x-poracode-semanticValidators": [
+                    "string.trim"
+                  ],
+                  "x-poracode-transforms": [
+                    "string.trim"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "stopWhen",
+                "confidenceThreshold"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            }
+          ]
+        },
         "__schema2": {
+          "enum": [
+            "agent",
+            "shell"
+          ],
+          "type": "string"
+        },
+        "__schema3": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "__schema4": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -71939,12 +72109,12 @@
             }
           ]
         },
-        "__schema3": {
+        "__schema5": {
           "maximum": 86400,
           "minimum": 60,
           "type": "integer"
         },
-        "__schema4": {
+        "__schema6": {
           "anyOf": [
             {
               "maximum": 100,
@@ -71956,10 +72126,10 @@
             }
           ]
         },
-        "__schema5": {
+        "__schema7": {
           "type": "boolean"
         },
-        "__schema6": {
+        "__schema8": {
           "enum": [
             "skip",
             "coalesce",
@@ -71967,7 +72137,7 @@
           ],
           "type": "string"
         },
-        "__schema7": {
+        "__schema9": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -72042,56 +72212,6 @@
               "x-poracode-unknownFields": "strip"
             }
           ]
-        },
-        "__schema8": {
-          "oneOf": [
-            {
-              "additionalProperties": true,
-              "properties": {
-                "kind": {
-                  "const": "none",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            },
-            {
-              "additionalProperties": true,
-              "properties": {
-                "confidenceThreshold": {
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
-                },
-                "kind": {
-                  "const": "ai-evaluated",
-                  "type": "string"
-                },
-                "stopWhen": {
-                  "maxLength": 2000,
-                  "minLength": 1,
-                  "type": "string",
-                  "x-poracode-semanticValidators": [
-                    "string.trim"
-                  ],
-                  "x-poracode-transforms": [
-                    "string.trim"
-                  ]
-                }
-              },
-              "required": [
-                "kind",
-                "stopWhen",
-                "confidenceThreshold"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            }
-          ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -72109,26 +72229,32 @@
               "automationSnapshot": {
                 "additionalProperties": true,
                 "properties": {
-                  "completionPolicy": {
-                    "$ref": "#/$defs/__schema8"
-                  },
-                  "maxIterations": {
-                    "$ref": "#/$defs/__schema4"
-                  },
-                  "maxRuntimeSeconds": {
-                    "$ref": "#/$defs/__schema3"
-                  },
-                  "misfirePolicy": {
-                    "$ref": "#/$defs/__schema6"
-                  },
-                  "mode": {
+                  "action": {
                     "$ref": "#/$defs/__schema2"
                   },
+                  "completionPolicy": {
+                    "$ref": "#/$defs/__schema10"
+                  },
+                  "endsAt": {
+                    "$ref": "#/$defs/__schema3"
+                  },
+                  "maxIterations": {
+                    "$ref": "#/$defs/__schema6"
+                  },
+                  "maxRuntimeSeconds": {
+                    "$ref": "#/$defs/__schema5"
+                  },
+                  "misfirePolicy": {
+                    "$ref": "#/$defs/__schema8"
+                  },
+                  "mode": {
+                    "$ref": "#/$defs/__schema4"
+                  },
                   "retryPolicy": {
-                    "$ref": "#/$defs/__schema7"
+                    "$ref": "#/$defs/__schema9"
                   },
                   "stopOnError": {
-                    "$ref": "#/$defs/__schema5"
+                    "$ref": "#/$defs/__schema7"
                   },
                   "version": {
                     "$ref": "#/$defs/__schema1"
@@ -72400,26 +72526,32 @@
             "automation": {
               "additionalProperties": true,
               "properties": {
-                "completionPolicy": {
-                  "$ref": "#/$defs/__schema14"
-                },
-                "maxIterations": {
-                  "$ref": "#/$defs/__schema10"
-                },
-                "maxRuntimeSeconds": {
-                  "$ref": "#/$defs/__schema9"
-                },
-                "misfirePolicy": {
-                  "$ref": "#/$defs/__schema12"
-                },
-                "mode": {
+                "action": {
                   "$ref": "#/$defs/__schema8"
                 },
+                "completionPolicy": {
+                  "$ref": "#/$defs/__schema16"
+                },
+                "endsAt": {
+                  "$ref": "#/$defs/__schema9"
+                },
+                "maxIterations": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "maxRuntimeSeconds": {
+                  "$ref": "#/$defs/__schema11"
+                },
+                "misfirePolicy": {
+                  "$ref": "#/$defs/__schema14"
+                },
+                "mode": {
+                  "$ref": "#/$defs/__schema10"
+                },
                 "retryPolicy": {
-                  "$ref": "#/$defs/__schema13"
+                  "$ref": "#/$defs/__schema15"
                 },
                 "stopOnError": {
-                  "$ref": "#/$defs/__schema11"
+                  "$ref": "#/$defs/__schema13"
                 },
                 "version": {
                   "$ref": "#/$defs/__schema7"
@@ -72804,6 +72936,48 @@
           "type": "string"
         },
         "__schema10": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "new-thread",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "heartbeat",
+                  "type": "string"
+                },
+                "targetThreadId": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "targetThreadId"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            }
+          ]
+        },
+        "__schema11": {
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "__schema12": {
           "anyOf": [
             {
               "maximum": 100,
@@ -72815,10 +72989,10 @@
             }
           ]
         },
-        "__schema11": {
+        "__schema13": {
           "type": "boolean"
         },
-        "__schema12": {
+        "__schema14": {
           "enum": [
             "skip",
             "coalesce",
@@ -72826,7 +73000,7 @@
           ],
           "type": "string"
         },
-        "__schema13": {
+        "__schema15": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -72902,7 +73076,7 @@
             }
           ]
         },
-        "__schema14": {
+        "__schema16": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -72952,7 +73126,7 @@
             }
           ]
         },
-        "__schema15": {
+        "__schema17": {
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
           "type": "string"
@@ -72988,46 +73162,23 @@
           "type": "number"
         },
         "__schema8": {
-          "oneOf": [
-            {
-              "additionalProperties": true,
-              "properties": {
-                "kind": {
-                  "const": "new-thread",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            },
-            {
-              "additionalProperties": true,
-              "properties": {
-                "kind": {
-                  "const": "heartbeat",
-                  "type": "string"
-                },
-                "targetThreadId": {
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "targetThreadId"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            }
-          ]
+          "enum": [
+            "agent",
+            "shell"
+          ],
+          "type": "string"
         },
         "__schema9": {
-          "maximum": 86400,
-          "minimum": 60,
-          "type": "integer"
+          "anyOf": [
+            {
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -73078,7 +73229,7 @@
           "additionalProperties": true,
           "properties": {
             "id": {
-              "$ref": "#/$defs/__schema15"
+              "$ref": "#/$defs/__schema17"
             },
             "kind": {
               "const": "delete",
@@ -73096,7 +73247,7 @@
           "additionalProperties": true,
           "properties": {
             "id": {
-              "$ref": "#/$defs/__schema15"
+              "$ref": "#/$defs/__schema17"
             },
             "kind": {
               "const": "run",
@@ -73124,26 +73275,32 @@
             "automation": {
               "additionalProperties": true,
               "properties": {
-                "completionPolicy": {
-                  "$ref": "#/$defs/__schema14"
-                },
-                "maxIterations": {
-                  "$ref": "#/$defs/__schema10"
-                },
-                "maxRuntimeSeconds": {
-                  "$ref": "#/$defs/__schema9"
-                },
-                "misfirePolicy": {
-                  "$ref": "#/$defs/__schema12"
-                },
-                "mode": {
+                "action": {
                   "$ref": "#/$defs/__schema8"
                 },
+                "completionPolicy": {
+                  "$ref": "#/$defs/__schema16"
+                },
+                "endsAt": {
+                  "$ref": "#/$defs/__schema9"
+                },
+                "maxIterations": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "maxRuntimeSeconds": {
+                  "$ref": "#/$defs/__schema11"
+                },
+                "misfirePolicy": {
+                  "$ref": "#/$defs/__schema14"
+                },
+                "mode": {
+                  "$ref": "#/$defs/__schema10"
+                },
                 "retryPolicy": {
-                  "$ref": "#/$defs/__schema13"
+                  "$ref": "#/$defs/__schema15"
                 },
                 "stopOnError": {
-                  "$ref": "#/$defs/__schema11"
+                  "$ref": "#/$defs/__schema13"
                 },
                 "version": {
                   "$ref": "#/$defs/__schema7"
@@ -73626,6 +73783,48 @@
           "type": "string"
         },
         "__schema10": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "new-thread",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "heartbeat",
+                  "type": "string"
+                },
+                "targetThreadId": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "targetThreadId"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            }
+          ]
+        },
+        "__schema11": {
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "__schema12": {
           "anyOf": [
             {
               "maximum": 100,
@@ -73637,10 +73836,10 @@
             }
           ]
         },
-        "__schema11": {
+        "__schema13": {
           "type": "boolean"
         },
-        "__schema12": {
+        "__schema14": {
           "enum": [
             "skip",
             "coalesce",
@@ -73648,7 +73847,7 @@
           ],
           "type": "string"
         },
-        "__schema13": {
+        "__schema15": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -73724,7 +73923,7 @@
             }
           ]
         },
-        "__schema14": {
+        "__schema16": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -73805,46 +74004,23 @@
           "type": "number"
         },
         "__schema8": {
-          "oneOf": [
-            {
-              "additionalProperties": true,
-              "properties": {
-                "kind": {
-                  "const": "new-thread",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            },
-            {
-              "additionalProperties": true,
-              "properties": {
-                "kind": {
-                  "const": "heartbeat",
-                  "type": "string"
-                },
-                "targetThreadId": {
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "targetThreadId"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            }
-          ]
+          "enum": [
+            "agent",
+            "shell"
+          ],
+          "type": "string"
         },
         "__schema9": {
-          "maximum": 86400,
-          "minimum": 60,
-          "type": "integer"
+          "anyOf": [
+            {
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -73878,26 +74054,32 @@
             "automation": {
               "additionalProperties": true,
               "properties": {
-                "completionPolicy": {
-                  "$ref": "#/$defs/__schema14"
-                },
-                "maxIterations": {
-                  "$ref": "#/$defs/__schema10"
-                },
-                "maxRuntimeSeconds": {
-                  "$ref": "#/$defs/__schema9"
-                },
-                "misfirePolicy": {
-                  "$ref": "#/$defs/__schema12"
-                },
-                "mode": {
+                "action": {
                   "$ref": "#/$defs/__schema8"
                 },
+                "completionPolicy": {
+                  "$ref": "#/$defs/__schema16"
+                },
+                "endsAt": {
+                  "$ref": "#/$defs/__schema9"
+                },
+                "maxIterations": {
+                  "$ref": "#/$defs/__schema12"
+                },
+                "maxRuntimeSeconds": {
+                  "$ref": "#/$defs/__schema11"
+                },
+                "misfirePolicy": {
+                  "$ref": "#/$defs/__schema14"
+                },
+                "mode": {
+                  "$ref": "#/$defs/__schema10"
+                },
                 "retryPolicy": {
-                  "$ref": "#/$defs/__schema13"
+                  "$ref": "#/$defs/__schema15"
                 },
                 "stopOnError": {
-                  "$ref": "#/$defs/__schema11"
+                  "$ref": "#/$defs/__schema13"
                 },
                 "version": {
                   "$ref": "#/$defs/__schema7"
@@ -74380,6 +74562,48 @@
           "type": "string"
         },
         "__schema10": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "new-thread",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "heartbeat",
+                  "type": "string"
+                },
+                "targetThreadId": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "targetThreadId"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            }
+          ]
+        },
+        "__schema11": {
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "__schema12": {
           "anyOf": [
             {
               "maximum": 100,
@@ -74391,10 +74615,10 @@
             }
           ]
         },
-        "__schema11": {
+        "__schema13": {
           "type": "boolean"
         },
-        "__schema12": {
+        "__schema14": {
           "enum": [
             "skip",
             "coalesce",
@@ -74402,7 +74626,7 @@
           ],
           "type": "string"
         },
-        "__schema13": {
+        "__schema15": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -74478,7 +74702,7 @@
             }
           ]
         },
-        "__schema14": {
+        "__schema16": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -74559,46 +74783,23 @@
           "type": "number"
         },
         "__schema8": {
-          "oneOf": [
-            {
-              "additionalProperties": true,
-              "properties": {
-                "kind": {
-                  "const": "new-thread",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            },
-            {
-              "additionalProperties": true,
-              "properties": {
-                "kind": {
-                  "const": "heartbeat",
-                  "type": "string"
-                },
-                "targetThreadId": {
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "targetThreadId"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            }
-          ]
+          "enum": [
+            "agent",
+            "shell"
+          ],
+          "type": "string"
         },
         "__schema9": {
-          "maximum": 86400,
-          "minimum": 60,
-          "type": "integer"
+          "anyOf": [
+            {
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -99715,14 +99916,14 @@
     "blockedProcedureResults": [],
     "jsonProcedureResults": 132,
     "procedures": 201,
-    "replayableEventTypes": 19,
+    "replayableEventTypes": 22,
     "routes": 136,
     "runtimeEventTypes": 16,
     "voidProcedureResults": 69,
     "webSocketClientMessages": 13,
     "webSocketServerMessages": 14
   },
-  "manifestHash": "sha256:8cce785316d9cedd13ecad3bec3be2fa2a861dc4f464ed9ec819f196a7462756",
+  "manifestHash": "sha256:0726ce8697b597dac16889ac599146d731290635ae27d215e5c6460205aec675",
   "protocolVersion": 17,
-  "sourceHash": "sha256:8f8067d7d0aac76d8d85c4e604648f6193d85bab044b502fec338b3dc5d3c169"
+  "sourceHash": "sha256:c68d9a48ba25b464d5071e8eb3ee270dcd5c416f9b0da2b595f11e6f57d65ce7"
 }

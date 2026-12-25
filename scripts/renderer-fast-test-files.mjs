@@ -275,7 +275,7 @@ export const rendererFastTestFiles = [
   "src/renderer/views/PullRequestsOverlay/changes/prReviewDraftStore.test.ts",
   "src/renderer/views/PullRequestsOverlay/chat/resolvePrAskAgent.test.ts",
   "src/renderer/views/PullRequestsOverlay/summary/labelModel.test.ts",
-  "src/renderer/views/SchedulesView/scheduleDraft.test.ts",
+  "src/renderer/views/AutomationsView/model/scheduleDraft.test.ts",
   "src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/modelSurfaceLabel.test.ts",
   "src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.test.ts",
   "src/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog.test.ts",

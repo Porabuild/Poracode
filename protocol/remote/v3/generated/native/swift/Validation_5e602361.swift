@@ -205,10 +205,6 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_77c9d94a0395bb96 = RemoteSchema(type: "object", required: Set(["kind", "task"]), properties: ["kind": RemoteSchemas.schema_1f4518886240126e, "task": RemoteSchemas.schema_3f9522136f4c0d7f], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
   static let schema_7818cad2506123cf = RemoteSchema(type: "array", maxItems: 128, items: RemoteSchemas.schema_dc77588f48189c8c, unknownPolicy: .strip)
 }
 

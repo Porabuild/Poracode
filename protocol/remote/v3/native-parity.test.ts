@@ -62,7 +62,7 @@ const EXPECTED_COUNTS = {
   webSocketClientMessages: 13,
   // 10 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
   webSocketServerMessages: 14,
-  replayableEventTypes: 19,
+  replayableEventTypes: 22,
   runtimeEventTypes: 16,
 } as const;
 

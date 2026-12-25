@@ -4239,6 +4239,12 @@ fn post_v1_schedule(request: &Request, state: &ServerState, db: &EmbeddedDb) -> 
     let Some(task) = schedule_task_from_body(&body) else {
         return Response::error(400, "invalid_schedule");
     };
+    // A shell command needs terminal access however it is saved.
+    if crate::durable::may_run_shell(&task["automation"])
+        && let Err(response) = require_api_scopes(request, state, &["terminal:operate"])
+    {
+        return response;
+    }
     match db.upsert_schedule(&task, &state.events) {
         Ok(schedule) => Response::json(200, json!({ "ok": true, "schedule": schedule })),
         Err(message) => Response::error_with_message(400, "invalid_schedule", &message),

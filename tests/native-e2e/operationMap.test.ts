@@ -38,7 +38,7 @@ describe("operation-map inventory lock", () => {
       procedure: 201,
       "ws-client": 13,
       "ws-server": 14,
-      replay: 19,
+      replay: 22,
       runtime: 16,
     });
   });

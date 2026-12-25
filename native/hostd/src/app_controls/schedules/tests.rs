@@ -79,6 +79,37 @@ fn a_partial_update_keeps_every_other_field() {
 }
 
 #[test]
+fn a_shell_command_needs_no_agent_and_keeps_its_end_date() {
+    let (_dir, server, _durable, _lease) = mcp();
+    let created = call(
+        &server,
+        "create_schedule",
+        json!({
+            "name": "Tests", "prompt": "bun run test",
+            "recurrence": { "kind": "hourly", "minute": 5 },
+            "automation": {
+            "version": 1, "mode": { "kind": "new-thread" }, "maxRuntimeSeconds": 60,
+            "maxIterations": null, "stopOnError": false, "misfirePolicy": "coalesce",
+            "retryPolicy": { "kind": "none" }, "completionPolicy": { "kind": "none" },
+            "action": "shell", "endsAt": "2999-01-01T00:00:00Z"
+        }
+        }),
+    )
+    .expect("create");
+    assert_eq!(created["agentKind"], "shell");
+    assert_eq!(created["automation"]["action"], "shell");
+
+    let renamed = call(
+        &server,
+        "update_schedule",
+        json!({ "id": created["id"], "name": "All tests" }),
+    )
+    .expect("update");
+    assert_eq!(renamed["automation"], created["automation"]);
+    assert_eq!(renamed["automation"]["endsAt"], "2999-01-01T00:00:00.000Z");
+}
+
+#[test]
 fn mistyped_and_unsupported_input_is_reported() {
     let (_dir, server, _durable, _lease) = mcp();
     let unknown = call(

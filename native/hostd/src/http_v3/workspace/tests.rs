@@ -383,6 +383,67 @@ fn schedules_command_create_without_id_update_and_delete() {
     let invalid = command(json!({ "kind": "create", "task": { "name": "no prompt" } }));
     assert_eq!(invalid.status, 400);
 
+    // A device without terminal access can neither save nor start a command.
+    let (pairing, _, _) = auth
+        .mint_pairing_with_options(
+            crate::auth::PairingOptions {
+                scopes: vec!["session:read".to_owned(), "session:operate".to_owned()],
+                label: None,
+                ttl_ms: crate::auth::PAIRING_TTL_MS,
+                ephemeral: false,
+                session_ttl_ms: None,
+            },
+            false,
+        )
+        .expect("mint limited");
+    let limited_token = auth
+        .exchange_pairing(&pairing, None, None)
+        .expect("exchange limited")["accessToken"]
+        .as_str()
+        .expect("token")
+        .to_owned();
+    let mut limited = headers.clone();
+    limited[0].1 = format!("Bearer {limited_token}");
+    let mut shell = json!({
+        "name": "Tests", "prompt": "echo hi",
+        "agentKind": "shell", "config": { "model": "shell" },
+        "recurrence": { "kind": "interval", "every": 30, "unit": "minutes" },
+        "enabled": true,
+        "automation": {
+            "version": 1, "mode": { "kind": "new-thread" }, "maxRuntimeSeconds": 60,
+            "maxIterations": null, "stopOnError": false, "misfirePolicy": "coalesce",
+            "retryPolicy": { "kind": "none" }, "completionPolicy": { "kind": "none" },
+            "action": "shell"
+        },
+    });
+    let saved = durable
+        .create_schedule(&shell, crate::durable::ScheduleCaller::Host)
+        .expect("host create");
+    shell["prompt"] = json!("echo other");
+    for request in [
+        json!({ "kind": "create", "task": shell }),
+        json!({ "kind": "update", "id": saved["id"], "task": shell }),
+        json!({ "kind": "run", "id": saved["id"] }),
+    ] {
+        let refused = dispatch_v3_api(
+            &V3Request {
+                method: "POST",
+                path: "/api/schedules/command",
+                query: &[],
+                headers: &limited,
+                body: &serde_json::to_vec(&request).expect("body"),
+            },
+            &ctx,
+        )
+        .expect("matched command");
+        assert_eq!(refused.status, 403);
+        let body: Value = serde_json::from_slice(&refused.body).expect("refusal json");
+        assert!(body.to_string().contains("insufficient_scope"), "{body}");
+    }
+    durable
+        .delete_schedule(saved["id"].as_str().expect("id"))
+        .expect("delete shell schedule");
+
     // 4. Delete schedule
     let delete_body = serde_json::to_vec(&json!({
         "kind": "delete",

@@ -62,4 +62,15 @@
     <string name="automations_run_again">Yeniden çalıştır</string>
     <string name="automations_all">Tümü</string>
     <string name="automations_completion_unavailable">Bu ajan tamamlanma denetimlerini çalıştıramaz. Başka bir ajan seçin veya durdurma koşulunu kaldırın.</string>
+    <string name="automations_action">Eylem</string>
+    <string name="automations_shell_command">Kabuk komutu</string>
+    <string name="automations_command">Komut</string>
+    <string name="automations_command_note">Onay istemeden proje klasöründe çalışır.</string>
+    <string name="automations_ends">Bitiş</string>
+    <string name="automations_ends_value">Bitiş: %1$s</string>
+    <string name="automations_never">Asla</string>
+    <string name="automations_end_passed">Geçmemiş bir bitiş tarihi seçin.</string>
+    <string name="automations_command_failed">Komut başarısız oldu.</string>
+    <string name="automations_command_stopped">Komut durduruldu.</string>
+    <string name="automations_command_no_output">Komut hiçbir çıktı vermedi.</string>
 </resources>

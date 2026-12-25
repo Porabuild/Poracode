@@ -221,6 +221,51 @@ fn v1_project_writes_require_the_project_scope() {
 }
 
 #[test]
+fn v1_schedules_need_terminal_access_for_any_spelling_of_a_shell_action() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(EmbeddedDb::open(&dir.path().join("state.sqlite")).expect("db"));
+    let (state, auth, access) = state_with_auth();
+    let state = state.with_db(Arc::clone(&db));
+    let (pairing, _, _) = auth.mint_pairing().expect("mint pairing");
+    let scopes = ["session:read".to_owned(), "session:operate".to_owned()];
+    let grant = auth
+        .exchange_pairing(&pairing, Some(&scopes), None)
+        .expect("exchange");
+    let limited = grant["accessToken"].as_str().expect("access");
+    let post = |token: &str, action: Value, version: Value| {
+        let task = json!({
+            "id": "s1", "name": "Run", "prompt": "echo hi", "agentKind": "shell",
+            "config": { "model": "shell" }, "enabled": true, "projectId": null,
+            "recurrence": { "kind": "hourly", "minute": 0 },
+            "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+            "automation": {
+                "version": version, "action": action, "mode": { "kind": "new-thread" },
+                "maxRuntimeSeconds": 60, "maxIterations": null, "stopOnError": false,
+                "misfirePolicy": "coalesce", "retryPolicy": { "kind": "none" },
+                "completionPolicy": { "kind": "none" },
+            },
+        });
+        let request = request_with_body("POST", "/api/v1/schedules", token, task);
+        api_dispatch(&request, &state).status
+    };
+    // The runner reads each of these as a shell action once it is stored.
+    for (action, version) in [
+        (json!("shell"), json!(1)),
+        (json!({ "shell": null }), json!(1)),
+        (json!("shell"), json!(1.0)),
+    ] {
+        assert_eq!(
+            post(limited, action.clone(), version.clone()),
+            403,
+            "{action} {version}"
+        );
+        assert!(db.schedule("s1").expect("read").is_none());
+    }
+    assert_eq!(post(limited, json!("agent"), json!(1)), 200);
+    assert_eq!(post(&access, json!("shell"), json!(1)), 200);
+}
+
+#[test]
 fn v1_project_and_thread_mutations_round_trip_and_publish_events() {
     let dir = tempfile::tempdir().expect("tempdir");
     let auth = Arc::new(AuthStore::open(&dir.path().join("auth.json")));

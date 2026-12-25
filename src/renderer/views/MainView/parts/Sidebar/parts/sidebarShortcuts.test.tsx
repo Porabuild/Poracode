@@ -64,7 +64,7 @@ describe("settings sidebar shortcuts", () => {
     const { rerender } = render(<Shortcuts />);
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Pull requests",
-      "Schedules",
+      "Automations",
     ]);
     act(() => useSharedSettings.getState().setSidebarShortcutVisible("settings:profile", true));
     fireEvent.click(screen.getByRole("button", { name: "Profile" }));
@@ -123,7 +123,7 @@ describe("settings sidebar shortcuts", () => {
     });
     render(<Shortcuts />);
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
-      "Schedules",
+      "Automations",
       "Profile",
     ]);
     const provider = agentStatusSchema.parse({
@@ -138,7 +138,7 @@ describe("settings sidebar shortcuts", () => {
     );
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
       "Fixture",
-      "Schedules",
+      "Automations",
       "Profile",
     ]);
     fireEvent.click(screen.getByRole("button", { name: "Fixture" }));

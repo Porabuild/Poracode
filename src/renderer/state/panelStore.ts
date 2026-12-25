@@ -139,6 +139,7 @@ interface PanelState {
   prReviewContext: PrReviewContext | null;
   /** The pull-request overlay is open on its list even without a selected review. */
   pullRequestsOverlayOpen: boolean;
+  automationsOverlayOpen: boolean;
   githubActionsContext: GitHubActionsContext | null;
   filesPanelContext: FilesPanelContext | null;
   subAgentPanelContext: SubAgentPanelContext | null;
@@ -222,6 +223,8 @@ interface PanelState {
   openPullRequestsOverlay: () => void;
   /** Closes the overlay and clears its selection. */
   closePullRequestsOverlay: () => void;
+  openAutomationsOverlay: () => void;
+  closeAutomationsOverlay: () => void;
   setGitHubActionsContext: (ctx: GitHubActionsContext | null) => void;
   setFilesPanelContext: (ctx: FilesPanelContext | null) => void;
   setSubAgentPanelContext: (ctx: SubAgentPanelContext | null) => void;
@@ -388,6 +391,7 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
   gitOverlayOpen: false,
   prReviewContext: null,
   pullRequestsOverlayOpen: false,
+  automationsOverlayOpen: false,
   githubActionsContext: null,
   filesPanelContext: null,
   subAgentPanelContext: null,
@@ -472,6 +476,8 @@ export const usePanelStore = create<PanelState>()((set, get) => ({
     }),
   openPullRequestsOverlay: () =>
     set((state) => (state.pullRequestsOverlayOpen ? {} : { pullRequestsOverlayOpen: true })),
+  openAutomationsOverlay: () => set({ automationsOverlayOpen: true }),
+  closeAutomationsOverlay: () => set({ automationsOverlayOpen: false }),
   closePullRequestsOverlay: () =>
     set((state) =>
       !state.pullRequestsOverlayOpen && state.prReviewContext === null
@@ -984,6 +990,7 @@ export function selectAnyObstructingOverlayOpen(): boolean {
     p.projectSettingsId !== null ||
     p.gitOverlayOpen ||
     selectPullRequestsOverlayVisible(p) ||
+    p.automationsOverlayOpen ||
     p.githubActionsContext !== null ||
     useCommandPaletteStore.getState().isOpen
   ) {

@@ -22,4 +22,5 @@ export const BrowserRuntimeServices = OmittedSurface;
 export const ProjectAuxiliaryPanel = OmittedSurface;
 export const MobileWorkspacePage = OmittedSurface;
 export const PullRequestsOverlay = OmittedSurface;
+export const AutomationsView = OmittedSurface;
 export const XTermSurface = OmittedSurface;

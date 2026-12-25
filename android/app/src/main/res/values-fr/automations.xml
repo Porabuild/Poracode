@@ -62,4 +62,15 @@
     <string name="automations_run_again">Exécuter à nouveau</string>
     <string name="automations_all">Tout</string>
     <string name="automations_completion_unavailable">Cet agent ne peut pas vérifier la fin de la tâche. Choisissez un autre agent ou supprimez la condition d’arrêt.</string>
+    <string name="automations_action">Action</string>
+    <string name="automations_shell_command">Commande shell</string>
+    <string name="automations_command">Commande</string>
+    <string name="automations_command_note">S’exécute dans le dossier du projet sans demander d’approbation.</string>
+    <string name="automations_ends">Se termine</string>
+    <string name="automations_ends_value">Se termine le %1$s</string>
+    <string name="automations_never">Jamais</string>
+    <string name="automations_end_passed">Choisissez une date de fin qui n’est pas passée.</string>
+    <string name="automations_command_failed">La commande a échoué.</string>
+    <string name="automations_command_stopped">La commande a été arrêtée.</string>
+    <string name="automations_command_no_output">La commande n’a rien affiché.</string>
 </resources>

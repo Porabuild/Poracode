@@ -1492,11 +1492,15 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn create_schedule(&self, input: &Value) -> Result<Value, ServiceRpcError> {
-        self.durable.create_schedule(input).map_err(Into::into)
+        self.durable
+            .create_schedule(input, crate::durable::ScheduleCaller::Host)
+            .map_err(Into::into)
     }
 
     fn update_schedule(&self, id: &str, task: &Value) -> Result<Value, ServiceRpcError> {
-        self.durable.update_schedule(id, task).map_err(Into::into)
+        self.durable
+            .update_schedule(id, task, crate::durable::ScheduleCaller::Host)
+            .map_err(Into::into)
     }
 
     fn delete_schedule(&self, id: &str) -> Result<(), ServiceRpcError> {
@@ -1504,7 +1508,9 @@ impl DesktopHostContext for HostdServiceContext {
     }
 
     fn run_schedule_now(&self, id: &str) -> Result<Value, ServiceRpcError> {
-        self.durable.run_schedule_now(id).map_err(Into::into)
+        self.durable
+            .run_schedule_now(id, crate::durable::ScheduleCaller::Host)
+            .map_err(Into::into)
     }
 
     fn get_pr_watch(&self, project_id: &str, pr_number: i64) -> Result<Value, ServiceRpcError> {

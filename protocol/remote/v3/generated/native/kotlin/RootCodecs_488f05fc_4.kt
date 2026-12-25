@@ -245,29 +245,29 @@ val RemoteRootCodecs.routeU2ERuntimeU2DImageU2EQuery: RemoteRootCodec<Routerunti
 val RemoteRootCodecs.routeU2EScheduleU2DRunU2DCommandU2ERequest: RemoteRootCodec<RoutescheduleU2DRunU2DCommandRequest_c4921dbeb3>
     get() = RemoteRootCodec("route.schedule-run-command.request", serializer<RoutescheduleU2DRunU2DCommandRequest_c4921dbeb3>(), schema_c4921dbeb36e2b97)
 
-val RemoteRootCodecs.routeU2EScheduleU2DRunU2DCommandU2EResponse: RemoteRootCodec<RoutescheduleU2DRunU2DCommandResponse_6f4c2b2449>
-    get() = RemoteRootCodec("route.schedule-run-command.response", serializer<RoutescheduleU2DRunU2DCommandResponse_6f4c2b2449>(), schema_6f4c2b2449f0afb5)
+val RemoteRootCodecs.routeU2EScheduleU2DRunU2DCommandU2EResponse: RemoteRootCodec<RoutescheduleU2DRunU2DCommandResponse_c757f77b84>
+    get() = RemoteRootCodec("route.schedule-run-command.response", serializer<RoutescheduleU2DRunU2DCommandResponse_c757f77b84>(), schema_c757f77b846a827d)
 
 val RemoteRootCodecs.routeU2EScheduleU2DRunU2DInboxU2EQuery: RemoteRootCodec<RouteautomationsU2DSnapshotQuery_8cdebfa85e>
     get() = RemoteRootCodec("route.schedule-run-inbox.query", serializer<RouteautomationsU2DSnapshotQuery_8cdebfa85e>(), schema_8cdebfa85eb53602)
 
-val RemoteRootCodecs.routeU2EScheduleU2DRunU2DInboxU2EResponse: RemoteRootCodec<RoutescheduleU2DRunU2DInboxResponse_d9b927ff80>
-    get() = RemoteRootCodec("route.schedule-run-inbox.response", serializer<RoutescheduleU2DRunU2DInboxResponse_d9b927ff80>(), schema_d9b927ff80c17b5c)
+val RemoteRootCodecs.routeU2EScheduleU2DRunU2DInboxU2EResponse: RemoteRootCodec<RoutescheduleU2DRunU2DInboxResponse_7e708b5ef4>
+    get() = RemoteRootCodec("route.schedule-run-inbox.response", serializer<RoutescheduleU2DRunU2DInboxResponse_7e708b5ef4>(), schema_7e708b5ef4cb5350)
 
 val RemoteRootCodecs.routeU2EScheduleU2DRunsU2DReadU2EQuery: RemoteRootCodec<RoutescheduleU2DRunsU2DReadQuery_08eb4244d2>
     get() = RemoteRootCodec("route.schedule-runs-read.query", serializer<RoutescheduleU2DRunsU2DReadQuery_08eb4244d2>(), schema_08eb4244d2d3b53e)
 
-val RemoteRootCodecs.routeU2EScheduleU2DRunsU2DReadU2EResponse: RemoteRootCodec<RoutescheduleU2DRunU2DInboxResponse_d9b927ff80>
-    get() = RemoteRootCodec("route.schedule-runs-read.response", serializer<RoutescheduleU2DRunU2DInboxResponse_d9b927ff80>(), schema_d9b927ff80c17b5c)
+val RemoteRootCodecs.routeU2EScheduleU2DRunsU2DReadU2EResponse: RemoteRootCodec<RoutescheduleU2DRunU2DInboxResponse_7e708b5ef4>
+    get() = RemoteRootCodec("route.schedule-runs-read.response", serializer<RoutescheduleU2DRunU2DInboxResponse_7e708b5ef4>(), schema_7e708b5ef4cb5350)
 
-val RemoteRootCodecs.routeU2ESchedulesU2DCommandU2ERequest: RemoteRootCodec<RouteschedulesU2DCommandRequest_10d6f6882d>
-    get() = RemoteRootCodec("route.schedules-command.request", serializer<RouteschedulesU2DCommandRequest_10d6f6882d>(), schema_10d6f6882df1e000)
+val RemoteRootCodecs.routeU2ESchedulesU2DCommandU2ERequest: RemoteRootCodec<RouteschedulesU2DCommandRequest_1e73efb1e4>
+    get() = RemoteRootCodec("route.schedules-command.request", serializer<RouteschedulesU2DCommandRequest_1e73efb1e4>(), schema_1e73efb1e485ae8d)
 
-val RemoteRootCodecs.routeU2ESchedulesU2DCommandU2EResponse: RemoteRootCodec<RouteschedulesU2DCommandResponse_842a89b71a>
-    get() = RemoteRootCodec("route.schedules-command.response", serializer<RouteschedulesU2DCommandResponse_842a89b71a>(), schema_842a89b71a66b37a)
+val RemoteRootCodecs.routeU2ESchedulesU2DCommandU2EResponse: RemoteRootCodec<RouteschedulesU2DCommandResponse_13a2677fb7>
+    get() = RemoteRootCodec("route.schedules-command.response", serializer<RouteschedulesU2DCommandResponse_13a2677fb7>(), schema_13a2677fb7e4bbd6)
 
-val RemoteRootCodecs.routeU2ESchedulesU2DReadU2EResponse: RemoteRootCodec<RouteschedulesU2DCommandResponse_842a89b71a>
-    get() = RemoteRootCodec("route.schedules-read.response", serializer<RouteschedulesU2DCommandResponse_842a89b71a>(), schema_842a89b71a66b37a)
+val RemoteRootCodecs.routeU2ESchedulesU2DReadU2EResponse: RemoteRootCodec<RouteschedulesU2DCommandResponse_13a2677fb7>
+    get() = RemoteRootCodec("route.schedules-read.response", serializer<RouteschedulesU2DCommandResponse_13a2677fb7>(), schema_13a2677fb7e4bbd6)
 
 val RemoteRootCodecs.routeU2ESettingsU2DReadU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_612c3f3d0e>
     get() = RemoteRootCodec("route.settings-read.response", serializer<RoutesettingsU2DReadResponse_612c3f3d0e>(), schema_612c3f3d0e85c0bb)

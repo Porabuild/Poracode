@@ -14,7 +14,7 @@ use super::host::{AppReceipt, arg, object, text};
 use super::*;
 use crate::native_supervisor::NativeSupervisor;
 use crate::native_supervisor::terminal::{
-    ProjectScript, ShellExit, WORKSPACE_TERMINAL_READ_LIMIT, script_lines,
+    ProjectScript, ShellExit, WORKSPACE_TERMINAL_READ_LIMIT, script_lines, utf16_tail,
 };
 
 const ROUTE: &str = "app-controls:project-action";
@@ -405,21 +405,6 @@ fn saved_actions(project: &Value) -> impl Iterator<Item = &Value> {
         .as_array()
         .into_iter()
         .flatten()
-}
-
-/// The last `max` UTF-16 units of `text`, never starting inside a character.
-fn utf16_tail(text: &str, max: usize) -> &str {
-    let mut units = 0;
-    let start = text
-        .char_indices()
-        .rev()
-        .take_while(|(_, character)| {
-            units += character.len_utf16();
-            units <= max
-        })
-        .last()
-        .map_or(text.len(), |(index, _)| index);
-    &text[start..]
 }
 
 pub(super) fn specs() -> Vec<ToolSpec> {

@@ -31,6 +31,8 @@ struct RemoteEnvironmentDescriptor: Codable, Sendable, Equatable {
     struct Capabilities: Codable, Sendable, Equatable {
         var sessionImport: VersionedCapability? = nil
         var threadForks: VersionedCapability? = nil
+        /// Shell actions and end dates on automations. Absent on older hosts, which drop both.
+        var automationOptions: VersionedCapability? = nil
         var conversationSnapshots: VersionedCapability? = nil
         var pushRouting: VersionedCapability?
         /// Additive since browser-origin forward entry shipped. Absent on older

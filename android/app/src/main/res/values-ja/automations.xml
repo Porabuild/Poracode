@@ -62,4 +62,15 @@
     <string name="automations_run_again">再実行</string>
     <string name="automations_all">全期間</string>
     <string name="automations_completion_unavailable">このエージェントは完了チェックを実行できません。別のエージェントを選択するか、停止条件を削除してください。</string>
+    <string name="automations_action">アクション</string>
+    <string name="automations_shell_command">シェルコマンド</string>
+    <string name="automations_command">コマンド</string>
+    <string name="automations_command_note">承認を求めずにプロジェクトフォルダーで実行されます。</string>
+    <string name="automations_ends">終了</string>
+    <string name="automations_ends_value">%1$s に終了</string>
+    <string name="automations_never">しない</string>
+    <string name="automations_end_passed">まだ過ぎていない終了日を選択してください。</string>
+    <string name="automations_command_failed">コマンドが失敗しました。</string>
+    <string name="automations_command_stopped">コマンドを停止しました。</string>
+    <string name="automations_command_no_output">コマンドの出力はありません。</string>
 </resources>

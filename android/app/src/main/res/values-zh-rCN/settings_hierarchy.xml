@@ -13,7 +13,7 @@
     <string name="settings_device_terminal_description">智能体和项目终端的文字大小</string>
     <string name="settings_device_git">Git</string>
     <string name="settings_device_git_description">桌面端和项目的 Git 默认设置</string>
-    <string name="settings_desktop_index_description">个人资料、用量、计划、智能体和集成</string>
+    <string name="settings_desktop_index_description">个人资料、用量、自动化、智能体和集成</string>
     <string name="settings_privacy">隐私</string>
     <string name="settings_privacy_description">阅读 Poracode 隐私政策</string>
     <string name="settings_support">支持</string>
