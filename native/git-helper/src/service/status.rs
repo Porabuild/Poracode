@@ -165,7 +165,7 @@ pub(super) fn collect(
     };
     let has_remote = remote_output
         .as_ref()
-        .map_or_else(|| !tracking.is_empty(), |output| !output.trim().is_empty());
+        .map_or(!tracking.is_empty(), |output| !output.trim().is_empty());
     let merge_in_progress = !conflicts.is_empty();
     let merge_message = if full && merge_in_progress {
         read_merge_message(&repo)
