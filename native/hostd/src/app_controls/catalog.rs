@@ -163,6 +163,7 @@ pub(super) fn build_tool_catalog() -> Vec<ToolSpec> {
     tools.extend(handoff::specs());
     tools.extend(catalog_order::specs());
     tools.extend(git::specs());
+    tools.extend(repositories::specs());
     tools.extend(git_remote::specs());
     tools.extend(worktrees::specs());
     tools.extend(git_text::specs());

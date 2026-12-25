@@ -1119,7 +1119,7 @@ fn is_codex_auth_error(info: &Value) -> bool {
 }
 
 /// What a Codex launch may take into a distribution: a profile home native to
-/// it, locale settings, and blanks that keep a profile off the account's own
+/// it, locale settings, the main checkout's folder, and blanks that keep a profile off the account's own
 /// credentials. Host credentials never cross.
 pub(crate) fn codex_wsl_env(
     env: &BTreeMap<String, String>,
@@ -1164,6 +1164,10 @@ pub(crate) fn codex_wsl_env(
             }
             carried.insert(key.to_owned(), value.clone());
         }
+    }
+    let project = crate::native_supervisor::terminal::project_root::PROJECT_ROOT;
+    if let Some(root) = env.get(project) {
+        carried.insert(project.to_owned(), root.clone());
     }
     Ok(carried)
 }

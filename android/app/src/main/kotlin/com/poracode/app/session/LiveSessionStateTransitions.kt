@@ -152,6 +152,7 @@ internal object LiveSessionStateTransitions {
             current.copy(
                 phase = AppSession.Phase.Ready,
                 snapshot = commit.shell,
+                projectsRevision = current.projectsRevision + 1,
                 projectsLoadState = if (commit.shell.projects.isEmpty() &&
                     commit.shell.threads.isEmpty()
                 ) {

@@ -2,6 +2,10 @@ import { useShallow } from "zustand/shallow";
 import { msg } from "@lingui/core/macro";
 import { i18n } from "@/renderer/i18n/i18n";
 import { isPrLookupBlocked } from "@/renderer/state/gitSelectors";
+import {
+  hasSeveralRepositories,
+  useWorktreeRepositoriesStore,
+} from "@/renderer/state/projectRepositories/worktreeRepositoriesStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { deriveSyncAction, type SyncAction } from "@/renderer/actions/gitCommandRunner";
 import { isPrActive } from "@/renderer/utils/prStatus";
@@ -54,7 +58,15 @@ export function useWorktreeGitItems(
   icons: GitMenuIcons,
 ): GitMenuItem[] {
   const visibility = useWorktreeActionVisibility(projectId, worktreePath);
-  return buildWorktreeGitItems(visibility, icons);
+  const hasRepositories = useWorktreeRepositoriesStore((state) =>
+    hasSeveralRepositories(state.entries, projectId, worktreePath),
+  );
+  const items = buildWorktreeGitItems(visibility, icons);
+  // The other actions would reach only the folder's own repository, and merging
+  // there would then remove the unmerged work of the rest.
+  return hasRepositories
+    ? items.filter((item) => item.id === "git-review" || item.id === "github-actions")
+    : items;
 }
 
 /**

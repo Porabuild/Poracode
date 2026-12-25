@@ -27,6 +27,7 @@ import {
   builtInMcpDisabledToolsSchema,
   mcpServerListSchema,
 } from "./mcpServer";
+import { confirmedRepositoryWorkSchema, launchRepositoriesSchema } from "./repositories";
 import { goalControlActionSchema, questionAnswerItemPayloadSchema } from "./runtimeEvent";
 import { turnClientContextSchema } from "./turnClientContext";
 import { threadPullRequestLinkSchema } from "./threadPullRequest";
@@ -709,6 +710,7 @@ export const deleteWorktreeGroupCommandSchema = z.object({
   projectId: z.string().min(1),
   worktreePath: z.string().min(1),
   threadIds: z.array(z.string().min(1)).min(1),
+  confirmedRepositoryWork: confirmedRepositoryWorkSchema.optional(),
 });
 
 // Bulk archive or delete of multiple threads on the owning host in one request.
@@ -719,6 +721,7 @@ export const removeThreadsCommandSchema = z.object({
   threadIds: z.array(z.string().min(1)).min(1),
   action: z.enum(["archive", "delete"]),
   removeOwnedWorktrees: z.boolean().optional(),
+  confirmedRepositoryWork: confirmedRepositoryWorkSchema.optional(),
 });
 
 export function isThreadRemovalCommandKind(kind: unknown): boolean {
@@ -804,6 +807,11 @@ export const remoteThreadCommandSchema = z.discriminatedUnion("kind", [
     worktreeBranch: z.string().optional(),
     prNumber: z.number().int().min(1).optional(),
     isNewWorktree: z.boolean().optional(),
+    /**
+     * The host makes the thread's folder with these repositories and runs their
+     * setup scripts. Cannot be combined with `worktreePath`.
+     */
+    repositories: launchRepositoriesSchema.optional(),
     /**
      * Workspace the new thread belongs to (Home threads carry the workspace
      * they were created in; real projects scope through the project row).

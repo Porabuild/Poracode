@@ -3,7 +3,7 @@ import { parseTuiModel, tuiModelKey } from "../modelRuntime";
 import { logAdapterDebug } from "../../diagnostics";
 import { openCodeEvent } from "../../events";
 import { threadId } from "../../ids";
-import { json, record, supportsMode } from "../helpers";
+import { failure, json, record, supportsMode } from "../helpers";
 import { isThreadTurnActive } from "@/shared/contracts";
 import type { RouteArgs } from "../context";
 import { CREW_PROVIDER_ID, resolveCrewPick, type CrewPick } from "../crews";
@@ -49,8 +49,8 @@ export async function handlePromptRoutes({
     }
     const promptResult = await sendPrompt(promptSession, await readBody());
     if ("error" in promptResult)
-      return json(
-        { error: promptResult.error },
+      return failure(
+        promptResult.error,
         "status" in promptResult && typeof promptResult.status === "number"
           ? promptResult.status
           : 400,
@@ -92,8 +92,7 @@ export async function handlePromptRoutes({
         400,
       );
     const compactResult = await sendPrompt(compactSession, { text: "/compact" });
-    if ("error" in compactResult)
-      return json({ error: compactResult.error }, compactResult.status ?? 400);
+    if ("error" in compactResult) return failure(compactResult.error, compactResult.status ?? 400);
     // session.compact declares 200 + SessionInboxCompaction.
     return json({
       data: {
@@ -118,8 +117,7 @@ export async function handlePromptRoutes({
     const commandResult = await sendPrompt(session, {
       text: `/${name}${args ? ` ${args}` : ""}`,
     });
-    if ("error" in commandResult)
-      return json({ error: commandResult.error }, commandResult.status ?? 400);
+    if ("error" in commandResult) return failure(commandResult.error, commandResult.status ?? 400);
     return new Response(null, { status: 204 });
   }
   const interruptMatch = path.match(/^\/api\/session\/([^/]+)\/interrupt$/u);

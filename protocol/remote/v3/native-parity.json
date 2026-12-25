@@ -10773,6 +10773,380 @@
         "note": "V6 B.2: loopback HTTP passthrough for the desktop data plane. Native clients do not surface this procedure; they use dedicated HTTP routes or stay on the desktop catalog."
       },
       {
+        "id": "listProjectRepositories",
+        "batch": "projects",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/Repositories/RepositoriesRemoteAPI.swift",
+              "ios/App/App/Features/Repositories/RepositoriesStore.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/Repositories/Views/RepositoryPickerSheet.swift",
+              "ios/App/App/Features/Repositories/Views/ProjectRepositoriesSettingsView.swift"
+            ],
+            "note": "Repository list, picker and thread row names wired on iOS; device qualification remains pending."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/repositories/RemoteV3RepositoriesContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/repositories/RepositoriesGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/repositories/RepositoryPickerSheet.kt",
+              "android/app/src/main/kotlin/com/poracode/app/ui/repositories/ProjectRepositoriesSettings.kt"
+            ],
+            "note": "Repository list, picker and thread row names wired on Android; device qualification against a live host remains pending."
+          }
+        },
+        "note": "Multi-repository projects."
+      },
+      {
+        "id": "updateProjectRepository",
+        "batch": "projects",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/Repositories/RepositoriesRemoteAPI.swift",
+              "ios/App/App/Features/Repositories/RepositoriesStore.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/Repositories/Views/ProjectRepositoriesSettingsView.swift"
+            ],
+            "note": "Description, base branch and hiding wired on iOS; setup script and copy patterns are not editable there, and device qualification remains pending."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/repositories/RemoteV3RepositoriesContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/repositories/RepositoriesGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/repositories/ProjectRepositoriesSettings.kt"
+            ],
+            "note": "Description, base branch and hiding wired on Android, while setup script and copy patterns are not editable there; device qualification against a live host remains pending."
+          }
+        },
+        "note": "Multi-repository projects."
+      },
+      {
+        "id": "addProjectRepository",
+        "batch": "projects",
+        "ios": {
+          "wire": {
+            "disposition": "planned",
+            "evidence": []
+          },
+          "ui": {
+            "disposition": "planned",
+            "evidence": []
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "planned",
+            "evidence": []
+          },
+          "ui": {
+            "disposition": "planned",
+            "evidence": []
+          }
+        },
+        "note": "Multi-repository projects."
+      },
+      {
+        "id": "removeProjectRepository",
+        "batch": "projects",
+        "ios": {
+          "wire": {
+            "disposition": "planned",
+            "evidence": []
+          },
+          "ui": {
+            "disposition": "planned",
+            "evidence": []
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "planned",
+            "evidence": []
+          },
+          "ui": {
+            "disposition": "planned",
+            "evidence": []
+          }
+        },
+        "note": "Multi-repository projects."
+      },
+      {
+        "id": "createProjectFromFolders",
+        "batch": "projects",
+        "ios": {
+          "wire": {
+            "disposition": "planned",
+            "evidence": []
+          },
+          "ui": {
+            "disposition": "planned",
+            "evidence": []
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "planned",
+            "evidence": []
+          },
+          "ui": {
+            "disposition": "planned",
+            "evidence": []
+          }
+        },
+        "note": "Multi-repository projects."
+      },
+      {
+        "id": "listWorktreeRepositories",
+        "batch": "projects",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/Repositories/RepositoriesRemoteAPI.swift",
+              "ios/App/App/Features/Repositories/RepositoriesStore.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/Repositories/Views/RepositoryReviewViews.swift",
+              "ios/App/App/Features/Repositories/Views/ThreadRepositoryNames.swift"
+            ],
+            "note": "Grouped Git review and thread row names wired on iOS; device qualification remains pending."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/repositories/RemoteV3RepositoriesContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/repositories/RepositoriesGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/projects/workspace/RepositoryReviewPane.kt",
+              "android/app/src/main/kotlin/com/poracode/app/ui/repositories/RepositoriesAccess.kt"
+            ],
+            "note": "Grouped Git review and thread row names wired on Android; device qualification against a live host remains pending."
+          }
+        },
+        "note": "Multi-repository projects."
+      },
+      {
+        "id": "inspectWorktreeRemoval",
+        "batch": "projects",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/Repositories/RepositoriesRemoteAPI.swift",
+              "ios/App/App/Features/Repositories/RepositoriesStore.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/Threads/Components/ThreadLifecyclePresentation.swift",
+              "ios/App/App/Features/Projects/GitOperations/GitOperationsPanel.swift"
+            ],
+            "note": "Removal confirmation lists work at risk on iOS; device qualification remains pending."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/repositories/RemoteV3RepositoriesContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/repositories/RepositoriesGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/repositories/RepositoryRemovalDialog.kt",
+              "android/app/src/main/kotlin/com/poracode/app/ui/projects/workspace/ProjectRepositoryReview.kt"
+            ],
+            "note": "Removal confirmation lists work at risk on Android; device qualification against a live host remains pending."
+          }
+        },
+        "note": "Multi-repository projects."
+      },
+      {
+        "id": "createRepositoryWorktree",
+        "batch": "projects",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/Repositories/RepositoriesRemoteAPI.swift",
+              "ios/App/App/Features/Repositories/RepositoriesStore.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "ios/App/App/Features/Repositories/Views/HomeComposerRepositories.swift",
+              "ios/App/App/Features/Repositories/Views/RepositoryPickerSheet.swift"
+            ],
+            "note": "New thread launch wired on iOS; device qualification remains pending."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/repositories/RemoteV3RepositoriesContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/repositories/RepositoriesGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/home/HomeQuickComposeRepositories.kt",
+              "android/app/src/main/kotlin/com/poracode/app/ui/repositories/RepositoryPickerSheet.kt"
+            ],
+            "note": "New thread launch wired on Android; device qualification against a live host remains pending."
+          }
+        },
+        "note": "Multi-repository projects."
+      },
+      {
+        "id": "addWorktreeRepositories",
+        "batch": "projects",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/Repositories/RepositoriesRemoteAPI.swift",
+              "ios/App/App/Features/Repositories/RepositoriesStore.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": ["ios/App/App/Features/Repositories/Views/ThreadRepositoryViews.swift"],
+            "note": "Adding to a running thread wired on iOS; device qualification remains pending."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/repositories/RemoteV3RepositoriesContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/repositories/RepositoriesGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/repositories/ThreadRepositoryViews.kt"
+            ],
+            "note": "Adding to a running thread wired on Android; device qualification against a live host remains pending."
+          }
+        },
+        "note": "Multi-repository projects."
+      },
+      {
+        "id": "moveThreadToRepositoryWorktree",
+        "batch": "projects",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/Repositories/RepositoriesRemoteAPI.swift",
+              "ios/App/App/Features/Repositories/RepositoriesStore.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": ["ios/App/App/Features/Repositories/Views/RepositoryMoveSheet.swift"],
+            "note": "Move confirmation wired on iOS; device qualification remains pending."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/repositories/RemoteV3RepositoriesContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/repositories/RepositoriesGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/repositories/RepositoryMoveSheet.kt",
+              "android/app/src/main/kotlin/com/poracode/app/ui/home/HomeThreadMoveActions.kt"
+            ],
+            "note": "Move confirmation wired on Android; device qualification against a live host remains pending."
+          }
+        },
+        "note": "Multi-repository projects."
+      },
+      {
+        "id": "restoreRepositoryBranch",
+        "batch": "projects",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "ios/App/App/Transport/Projects/Repositories/RepositoriesRemoteAPI.swift",
+              "ios/App/App/Features/Repositories/RepositoriesStore.swift"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": ["ios/App/App/Features/Repositories/Views/RepositoryReviewViews.swift"],
+            "note": "Restore branch wired in the grouped Git review on iOS; device qualification remains pending."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/protocol/repositories/RemoteV3RepositoriesContract.kt",
+              "android/app/src/main/kotlin/com/poracode/app/session/repositories/RepositoriesGateway.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/ui/projects/workspace/RepositoryReviewPane.kt"
+            ],
+            "note": "Restore branch wired in the grouped Git review on Android; device qualification against a live host remains pending."
+          }
+        },
+        "note": "Multi-repository projects."
+      },
+      {
         "id": "startThread",
         "batch": "explicitly-desktop-only",
         "ios": {

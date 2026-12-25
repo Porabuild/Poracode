@@ -11,6 +11,7 @@ import { renameProjectEverywhere } from "@/renderer/actions/projectGroupActions"
 import { Button, Input, PathDisplay } from "@/renderer/components/common";
 import { RemoteHostFolderPicker } from "@/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker";
 import { useProjectEnvironmentMachines } from "@/renderer/components/common/ProjectEnvironment";
+import { AddRepositoryRow } from "./AddRepositoryRow";
 import { ProjectIconPicker } from "./ProjectIconPicker";
 import { projectHostRunsOnThisMachine } from "@/renderer/state/hostLocality";
 import {
@@ -126,6 +127,7 @@ export function GeneralSection(props: { projectId: string }) {
               <PathDisplay path={projectPath} className="min-w-0 flex-1 text-xs" />
             </Button>
           </div>
+          <AddRepositoryRow projectId={project.id} />
         </div>
       </div>
       {remoteFolderPickerOpen && project.remoteServerId ? (

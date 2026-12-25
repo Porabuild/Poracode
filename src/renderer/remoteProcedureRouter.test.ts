@@ -155,6 +155,25 @@ describe("routeRemoteProcedure", () => {
     expect(calls).toEqual([{ desktopId: "d1", procedure, payload: expectedPayloads[spec.owner] }]);
   });
 
+  it("sends a move to several repositories whole, with the paired host's own thread id", async () => {
+    const { calls } = setup();
+    const move = {
+      selections: [{ repositoryId: "api", baseBranch: "main" }],
+      withChanges: true,
+      operationKey: "operation-1",
+    };
+    await remoteResult(
+      decide("moveThreadToRepositoryWorktree", { threadId: "projected-thread", ...move }),
+    );
+    expect(calls).toEqual([
+      {
+        desktopId: "d1",
+        procedure: "moveThreadToRepositoryWorktree",
+        payload: { threadId: "remote-thread", ...move },
+      },
+    ]);
+  });
+
   it("routes shared procedure getThreadFollowUpQueue by its declared owner", async () => {
     const { calls } = setup();
     const decision = decide("getThreadFollowUpQueue", payloadForOwner("thread", true));

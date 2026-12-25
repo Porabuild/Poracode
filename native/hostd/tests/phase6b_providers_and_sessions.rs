@@ -116,7 +116,9 @@ fn make_supervisor_with(
     (sup, sessions, rx)
 }
 
-const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 250] = [
+const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 261] = [
+    "addProjectRepository",
+    "addWorktreeRepositories",
     "appThreadRequests",
     "applyNativeMcpSetup",
     "authenticateAcpAgent",
@@ -146,6 +148,8 @@ const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 250] = [
     "createExperimentWorktrees",
     "createFileCheckpoint",
     "createProjectEntry",
+    "createProjectFromFolders",
+    "createRepositoryWorktree",
     "createRevertAnchor",
     "deleteProjectEntry",
     "deleteSkill",
@@ -285,6 +289,7 @@ const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 250] = [
     "hexVoice",
     "importSessionTranscript",
     "importSkills",
+    "inspectWorktreeRemoval",
     "installAcpRegistryAgent",
     "installAgentHookPlugin",
     "installMarketplaceSkill",
@@ -295,9 +300,11 @@ const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 250] = [
     "listFileCheckpoints",
     "listImportableSessions",
     "listPlugins",
+    "listProjectRepositories",
     "listProjectTree",
     "listSkillMarketplace",
     "listThreadSessionActions",
+    "listWorktreeRepositories",
     "listWslDistros",
     "logoutAcpAgent",
     "lspSendMessage",
@@ -307,6 +314,7 @@ const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 250] = [
     "manageAgentPlugins",
     "manageModelProviders",
     "moveProjectEntry",
+    "moveThreadToRepositoryWorktree",
     "pauseThreadFollowUps",
     "pluginAccounts",
     "pluginCatalog",
@@ -321,12 +329,13 @@ const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 250] = [
     "readTerminalSnapshot",
     "readThreadBackgroundTasks",
     "refreshAgentStatuses",
-    "refreshProviderUsage",
     "refreshPlugins",
+    "refreshProviderUsage",
     "reloadAgentMcpServers",
     "relocateProject",
     "removeAcpRegistryAgent",
     "removeExperimentWorktrees",
+    "removeProjectRepository",
     "removeQueuedThreadFollowUp",
     "renameProjectEntry",
     "reorderQueuedThreadFollowUp",
@@ -337,6 +346,7 @@ const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 250] = [
     "resolveMcpSessionIdentity",
     "resolveThreadServerRequest",
     "restoreFileCheckpoint",
+    "restoreRepositoryBranch",
     "restoreToRevertAnchor",
     "resumeThreadFollowUps",
     "rollbackThreadConversation",
@@ -361,6 +371,7 @@ const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 250] = [
     "uninstallAgentHookPlugin",
     "updateAcpRegistryAgent",
     "updateAgentBinary",
+    "updateProjectRepository",
     "waitMcpServerOauth",
     "workflowAgentChat",
     "workflowGetRun",
@@ -370,7 +381,7 @@ const EXPECTED_SUPERVISOR_IPC_METHODS: [&str; 250] = [
 ];
 
 #[test]
-fn native_supervisor_handles_all_250_ipc_procedures_without_bridge() {
+fn native_supervisor_handles_all_260_ipc_procedures_without_bridge() {
     let dir = TempDir::new().expect("tempdir");
     let dispatcher = ProviderRuntimeDispatcher::from_manifests(default_class1_acp_manifests())
         .expect("manifests");

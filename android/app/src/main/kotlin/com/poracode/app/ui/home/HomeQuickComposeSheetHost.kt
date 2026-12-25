@@ -34,6 +34,7 @@ internal fun HomeQuickComposeSheetHost(
     onWorktreeFailure: () -> Unit,
     onWorktreeCreated: (HomeQuickComposeWorktree) -> Unit,
     onCommandSelected: (HomeQuickComposeSlashCommand) -> Unit,
+    allowsWorktreeCreation: suspend () -> Boolean = { true },
 ) {
     if (showControls && catalog != null) {
         HomeQuickComposeControlsSheet(
@@ -61,6 +62,7 @@ internal fun HomeQuickComposeSheetHost(
         onSelect = onSelectWorktree,
         onFailure = onWorktreeFailure,
         onCreated = onWorktreeCreated,
+        allowsCreation = allowsWorktreeCreation,
     )
     if (showCommands) {
         HomeQuickComposeSlashCommandSheet(

@@ -113,6 +113,21 @@ pub(super) fn register(conn: &Connection, input: &Value) -> OpResult<Value> {
         return Err(failed("Project id already exists."));
     }
     run_project_upsert(&tx, project, order)?;
+    // A project made from folders is saved with them or not at all.
+    let now = super::now_iso();
+    for added in input["addedRepositories"].as_array().into_iter().flatten() {
+        tx.execute(
+            "INSERT INTO project_repositories(project_id,repository_id,source,path,created_at,updated_at)
+             VALUES (?1,?2,'added',?3,?4,?4)",
+            params![
+                id,
+                super::req_str(added, "repositoryId")?,
+                super::req_str(added, "path")?,
+                now
+            ],
+        )
+        .map_err(sql_failed)?;
+    }
     tx.commit().map_err(sql_failed)?;
     Ok(Value::Null)
 }

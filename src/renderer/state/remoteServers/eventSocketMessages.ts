@@ -25,6 +25,7 @@ import {
   emitRemoteTerminalReset,
   handleRemoteTerminalServerMessage,
 } from "@/renderer/state/remoteTerminalFeed";
+import { publishPairedProjectsChanged } from "@/renderer/state/projectRepositories/projectsChanged";
 import { noteShellExited } from "@/renderer/utils/shellStartRegistry";
 import { getDesktopBrowserMirrorSocket } from "./browserBridge";
 import { noteConnectionHeard } from "./lastConnected";
@@ -423,6 +424,9 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
                 removeConfirmedCatalogThreads(connectionKey, change.data.threadIds);
             }
             noteBoundedCatalogMembershipEvent(connectionKey, eventType);
+            if (eventType === "remote-projects-changed") {
+              publishPairedProjectsChanged(connectionKey);
+            }
             if (
               forward === null &&
               (eventType === "thread-state" || eventType === "thread-exited")
@@ -460,6 +464,8 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
         // host. Only this socket's cursor/frame history, or the epoch its
         // `ready` reported, proves a restart.
         applyResync(message.seq, socketEpochChanged || message.seq < socketSequenceFloor);
+        // A change notice may be among the missed events.
+        publishPairedProjectsChanged(connectionKey);
       }
     } catch {
       // HTTP snapshots remain authoritative; ignore malformed frames.

@@ -142,6 +142,8 @@ enum ThreadLifecycleStrings {
     switch failure {
     case .rejected(_, let code) where code == threadRuntimeSelectionUnsupportedCode:
       runtimeSelectionUnsupported
+    case .rejected(_, let code) where code == WorktreeRemovalFindings.refusalCode:
+      RepositoriesStrings.removalRefused
     case .ambiguousOutcome:
       localized(
         "thread.lifecycle.failure.ambiguous",

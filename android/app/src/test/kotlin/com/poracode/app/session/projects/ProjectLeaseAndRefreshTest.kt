@@ -5,7 +5,12 @@ import com.poracode.app.model.ConnectionProfile
 import com.poracode.app.model.HostRecord
 import com.poracode.app.session.AppSession
 import com.poracode.app.session.HostUiCatalog
+import com.poracode.app.storage.MultiHostCredentialRepository
+import com.poracode.app.storage.ProjectSyncDocumentStore
+import com.poracode.app.storage.ProjectSyncPreferences
 import com.poracode.app.transport.RemoteWebSocketClient
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Proxy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -69,6 +74,40 @@ class ProjectLeaseAndRefreshTest {
         assertEquals(supported.key, cleared.key)
         assertTrue(supported.browserEntrySupported)
         assertFalse(cleared.browserEntrySupported)
+    }
+
+    @Test
+    fun changesFromOtherClientsReachTheRepositories() = runTest {
+        val unused = InvocationHandler { _, method, _ -> error("Unexpected ${method.name}") }
+        val repository = Proxy.newProxyInstance(
+            javaClass.classLoader, arrayOf(MultiHostCredentialRepository::class.java), unused,
+        ) as MultiHostCredentialRepository
+        val state = appState(connectionA, profile(connectionA), AppSession.Phase.Ready, online = true)
+        val states = MutableStateFlow(state.copy(projectsRevision = 4))
+        val runtime = ProjectSessionRuntime(
+            appState = states,
+            repository = repository,
+            remoteFactory = { _, _ -> error("No request expected") },
+            workspaceRemoteFactory = { _, _ -> error("No request expected") },
+            scope = backgroundScope,
+            dispatcher = StandardTestDispatcher(testScheduler),
+            refreshSnapshot = {},
+            syncPreferences = ProjectSyncPreferences(
+                object : ProjectSyncDocumentStore {
+                    override fun read(): String? = null
+                    override fun write(document: String) = Unit
+                },
+            ),
+        )
+        runCurrent()
+        assertEquals(0, runtime.repositories.state.value.changeCount)
+        states.value = states.value.copy(scheduleRevision = 1)
+        runCurrent()
+        assertEquals(0, runtime.repositories.state.value.changeCount)
+        states.value = states.value.copy(projectsRevision = 5)
+        runCurrent()
+        assertEquals(1, runtime.repositories.state.value.changeCount)
+        runtime.close()
     }
 
     @Test

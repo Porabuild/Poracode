@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 
+use super::checkout::Checkout;
 use super::host::{arg, object, page_text, text};
 use super::*;
 
@@ -20,6 +21,7 @@ impl AppControlsMcpServer {
         identity: &McpThreadIdentity,
     ) -> Option<Result<Value, String>> {
         let run: fn(&Self, &Value, &McpThreadIdentity) -> Result<Value, String> = match name {
+            "list_repositories" => Self::list_repositories,
             "git_status" => Self::git_status,
             "git_diff" => Self::git_diff,
             "git_log" => Self::git_log,
@@ -37,8 +39,82 @@ impl AppControlsMcpServer {
         }))
     }
 
-    fn git_status(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
+    fn list_repositories(
+        &self,
+        args: &Value,
+        identity: &McpThreadIdentity,
+    ) -> Result<Value, String> {
         let checkout = self.checkout(args, identity)?;
+        let repositories = self.repositories(&checkout, true)?;
+        let mut result = json!({ "count": repositories.len(), "repositories": repositories });
+        if checkout.worktree_path.is_some() {
+            let available = self.repositories_to_add(&checkout, &repositories)?;
+            if !available.is_empty() {
+                result["notInThread"] = json!(available);
+            }
+        }
+        Ok(checkout.answer(result))
+    }
+
+    /// The project's repositories that a thread's folder does not have.
+    fn repositories_to_add(
+        &self,
+        checkout: &Checkout,
+        present: &[Value],
+    ) -> Result<Vec<Value>, String> {
+        let all = self.call_supervisor(
+            "listProjectRepositories",
+            json!({ "projectId": checkout.project_id }),
+        )?;
+        Ok(all["repositories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry["hidden"] != true && entry["source"] != "root")
+            .filter(|entry| {
+                !present
+                    .iter()
+                    .any(|known| known["repository"] == entry["id"])
+            })
+            .map(|entry| {
+                let mut shown = json!({ "repository": entry["id"], "name": entry["name"] });
+                if entry["description"].is_string() {
+                    shown["description"] = entry["description"].clone();
+                }
+                shown
+            })
+            .collect())
+    }
+
+    fn git_status(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
+        let mut checkout = self.checkout(args, identity)?;
+        let known = self.repositories(&checkout, true);
+        if let Some(wanted) = args["repository"].as_str() {
+            checkout = checkout.in_repository(wanted, known.as_ref().map_err(Clone::clone)?)?;
+        }
+        let mut answer = self.checkout_status(args, &checkout)?;
+        // The status stands without them, but a failure must not look like none.
+        match known {
+            Ok(repositories) => {
+                let own = checkout.repository.as_deref().unwrap_or_default();
+                let changed: Vec<Value> = repositories
+                    .into_iter()
+                    .filter(|entry| {
+                        entry["repository"] != own
+                            && (entry["changedFiles"] != 0 && !entry["changedFiles"].is_null()
+                                || !entry["error"].is_null())
+                    })
+                    .collect();
+                if !changed.is_empty() {
+                    answer["otherRepositories"] = json!(changed);
+                }
+            }
+            Err(error) => answer["otherRepositoriesError"] = json!(error),
+        }
+        Ok(answer)
+    }
+
+    fn checkout_status(&self, args: &Value, checkout: &Checkout) -> Result<Value, String> {
         let include = args["include"].as_array();
         let wants = |section: &str| include.is_some_and(|list| list.iter().any(|v| v == section));
         let full = if include.is_none() || wants("branches") || wants("worktrees") {
@@ -81,7 +157,7 @@ impl AppControlsMcpServer {
     }
 
     fn git_diff(&self, args: &Value, identity: &McpThreadIdentity) -> Result<Value, String> {
-        let checkout = self.checkout(args, identity)?;
+        let checkout = self.repository_checkout(args, identity)?;
         if let Some(file) = args["filePath"].as_str() {
             let result = self.call_supervisor(
                 "getGitDiff",
@@ -328,22 +404,30 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     let side_chars = json!({ "type": "integer", "minimum": 2, "maximum": SIDE_MAX_CHARS, "default": SIDE_DEFAULT_CHARS });
     let offset = json!({ "type": "integer", "minimum": 0 });
     vec![
+        read(
+            "list_repositories",
+            "List the Git repositories of a project or worktree with id, name, folder, branch and number of changed files. A project folder can hold several repositories; the id \"\" is the project folder's own. Pass an id as repository to git_status or git_diff. For a worktree, notInThread names the project's other repositories; add_repository adds one to your thread.",
+            false,
+            &[],
+            json!({}),
+        ),
         // Old hints: a status or diff can run repository-configured programs.
         write(
             "git_status",
-            "Read the calling checkout's branch, head SHA, ahead/behind and staged/unstaged changes. Use include: [] for compact status, or include: ['headFiles'] to also list files changed by that commit in one call. Omitting include adds all branches and worktrees. Read-only.",
+            "Read the calling checkout's branch, head SHA, ahead/behind and staged/unstaged changes. Use include: [] for compact status, or include: ['headFiles'] to also list files changed by that commit in one call. Omitting include adds all branches and worktrees. In a project with several repositories, discover list_repositories and pass repository for one of them; otherRepositories names the others that have changes. Read-only.",
             true,
             &[],
             json!({
                 "include": { "type": "array", "items": { "type": "string", "enum": ["branches", "worktrees", "headFiles"] } },
+                "repository": text(),
             }),
         ),
         write(
             "git_diff",
-            "Show uncommitted changes as a unified diff. For committed changes discover git_range_diff and git_log. Pass filePath for one file (set staged to diff the staged copy), or omit it for every changed file. Output is capped at 80000 characters (truncation is flagged). Read-only.",
+            "Show uncommitted changes as a unified diff. For committed changes discover git_range_diff and git_log. Pass filePath for one file (set staged to diff the staged copy), or omit it for every changed file. Pass repository for one of several repositories. Output is capped at 80000 characters (truncation is flagged). Read-only.",
             true,
             &[],
-            json!({ "filePath": text(), "staged": boolean() }),
+            json!({ "filePath": text(), "staged": boolean(), "repository": text() }),
         ),
         read(
             "git_log",

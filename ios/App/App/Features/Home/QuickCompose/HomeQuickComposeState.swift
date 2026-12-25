@@ -39,6 +39,20 @@ final class HomeQuickComposeState {
   private(set) var selectedAgentInstanceID: String?
   let launchSeed: HomeThreadLaunchSeed?
   let lifecycle: ThreadLifecycleController
+  @ObservationIgnored private weak var session: AppSession?
+  /// Repositories of the next thread, for a project that has several.
+  @ObservationIgnored private(set) lazy var repositories = RepositoryLaunchDraft(
+    projectBase: { [weak self] in
+      guard let self else { return nil }
+      return session?.projects.first { $0.id == self.projectID }?.worktreeBaseBranch
+    }
+  ) { [weak self] repository in
+    guard let self, let session else { throw RepositoryFailure.unavailable }
+    let projectID = projectID
+    return try await session.repositoryBranchLoader { [weak session] in
+      session?.projects.first { $0.id == projectID }
+    }(repository)
+  }
   let mediaSuite: RichChatControllerSuite
   let fileMentionController: RichChatFileMentionController
   var projectID: String {
@@ -106,6 +120,7 @@ final class HomeQuickComposeState {
   init(session: AppSession, initialProjectID: String? = nil,
     initialWorktree: HomeComposerBranchSelection? = nil, launchSeed: HomeThreadLaunchSeed? = nil
   ) {
+    self.session = session
     connectionID = session.selectedConnectionId
     preferences = session.composerPreferences
     projectDefaultsAreAuthoritative = { [weak session] in session?.state.catalogMutationsSupported == true }
@@ -178,6 +193,7 @@ final class HomeQuickComposeState {
     fileMentions = []
     mentionedMCPs = []
     additionalSegments = []
+    repositories.reset()
     restoreClientSelection()
   }
 

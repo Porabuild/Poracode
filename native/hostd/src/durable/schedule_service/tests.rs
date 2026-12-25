@@ -136,6 +136,53 @@ fn an_edit_keeps_cadence_and_saved_fields_until_the_recurrence_changes() {
     );
 }
 
+/// An older client sends every field it knows and never `repositories`.
+#[test]
+fn an_edit_that_does_not_name_repositories_keeps_them() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (svc, _lease) = test_services(tmp.path());
+    let mut new = input(every(5));
+    new["projectId"] = json!("p");
+    assert!(
+        svc.create_schedule(&new, ScheduleCaller::Host)
+            .expect("create")["repositories"]
+            .is_null(),
+        "nothing is made up"
+    );
+    let chosen =
+        json!([{ "repositoryId": "api", "baseBranch": "main" }, { "repositoryId": "web-app" }]);
+    new["repositories"] = chosen.clone();
+    let task = svc
+        .create_schedule(&new, ScheduleCaller::Host)
+        .expect("create");
+    assert_eq!(task["repositories"], chosen);
+
+    let edit = |patch: Value| {
+        let mut edited = input(every(5));
+        edited["projectId"] = json!("p");
+        for (key, value) in patch.as_object().expect("patch") {
+            edited[key] = value.clone();
+        }
+        svc.update_schedule(id(&task), &edited, ScheduleCaller::Host)
+            .expect("update")
+    };
+    assert_eq!(edit(json!({ "name": "Renamed" }))["repositories"], chosen);
+    // The ids mean nothing in another project.
+    assert!(edit(json!({ "projectId": "other" }))["repositories"].is_null());
+    let api = json!([{ "repositoryId": "api" }]);
+    assert_eq!(edit(json!({ "repositories": api }))["repositories"], api);
+    assert!(edit(json!({ "repositories": null }))["repositories"].is_null());
+    for bad in [
+        json!([]),
+        json!("api"),
+        json!([{ "repositoryId": "a" }, { "repositoryId": "a" }]),
+    ] {
+        let mut wrong = input(every(5));
+        wrong["repositories"] = bad;
+        assert!(svc.create_schedule(&wrong, ScheduleCaller::Host).is_err());
+    }
+}
+
 #[test]
 fn an_end_before_the_kept_next_run_finishes_the_schedule() {
     let tmp = tempfile::tempdir().expect("tempdir");

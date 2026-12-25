@@ -32,6 +32,9 @@ import com.poracode.app.ui.settings.GlobalMcpSettingsController
 import com.poracode.app.ui.settings.HostMemoryCatalogPane
 import com.poracode.app.ui.settings.HostPluginsManagementPane
 import com.poracode.app.ui.settingsintegrations.SettingsIntegrationsPage
+import com.poracode.app.ui.repositories.LocalRepositories
+import com.poracode.app.ui.repositories.ProjectRepositoriesSettings
+import com.poracode.app.ui.repositories.rememberShowsRepositorySettings
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
@@ -109,6 +112,7 @@ internal fun ProjectDetailPane(
                     onOpenAdvanced = onOpenAdvanced,
                     workspaceEnabled = access.canRead,
                     terminalEnabled = access.canOperate && canOpenTerminal,
+                    showsRepositories = rememberShowsRepositorySettings(identity),
                 )
                 ProjectSettingsPage.General -> ProjectGeneralSection(
                     runtime = runtime,
@@ -129,6 +133,9 @@ internal fun ProjectDetailPane(
                     commandBusy = commandBusy,
                     inheritedSettings = inheritedSettings,
                 )
+                ProjectSettingsPage.Repositories -> LocalRepositories.current?.let {
+                    ProjectRepositoriesSettings(it, identity.connectionId, identity.projectId)
+                }
                 ProjectSettingsPage.Actions -> ProjectActionsSettingsSection(
                     runtime = runtime,
                     project = project,

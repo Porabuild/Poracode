@@ -179,10 +179,43 @@ const mergeQueueAndStackProcedures = [
   "forgeRestackPr",
   "forgeMergePrStack",
 ] as const;
+// Multi-repository projects: 11 additive supervisor-backed procedures. Older
+// peers reject unknown names before side effects. Existing payloads gained only
+// optional fields that name repositories of the same host, so hop 19 stays
+// compatible after this map review.
+const repositoryProcedures = [
+  "listProjectRepositories",
+  "updateProjectRepository",
+  "addProjectRepository",
+  "removeProjectRepository",
+  "createProjectFromFolders",
+  "listWorktreeRepositories",
+  "inspectWorktreeRemoval",
+  "createRepositoryWorktree",
+  "addWorktreeRepositories",
+  "moveThreadToRepositoryWorktree",
+  "restoreRepositoryBranch",
+] as const;
+const repositoryScopes: Record<(typeof repositoryProcedures)[number], string> = {
+  listProjectRepositories: "session:read",
+  updateProjectRepository: "projects:manage",
+  addProjectRepository: "projects:manage",
+  removeProjectRepository: "projects:manage",
+  createProjectFromFolders: "projects:manage",
+  listWorktreeRepositories: "session:read",
+  inspectWorktreeRemoval: "session:read",
+  createRepositoryWorktree: "session:operate",
+  addWorktreeRepositories: "session:operate",
+  moveThreadToRepositoryWorktree: "session:operate",
+  restoreRepositoryBranch: "session:operate",
+};
+const beforeRepositories = (line: string) =>
+  !repositoryProcedures.some((name) => line.startsWith(name + ":"));
 const beforeGitTools = (line: string) => !gitTools.some((name) => line.startsWith(name + ":"));
 const beforeMergeQueueAndStacks = (line: string) =>
+  beforeRepositories(line) &&
   !mergeQueueAndStackProcedures.some((name) => line.startsWith(name + ":"));
-const HOP_PIN = `${IPC_PROCEDURE_MAP_VERSION}:9b06523b410682a74714bdb668ea20cc0221dd17f72cad44ce49fbe1beacdb9a`;
+const HOP_PIN = `${IPC_PROCEDURE_MAP_VERSION}:943be2a9c19981293c0bf33a5770088db1fbf0be9c41cfb45165a72ef1561a95`;
 
 const preWorkspaceTerminalMap = (line: string) =>
   beforeGitTools(line) &&
@@ -559,6 +592,18 @@ describe("IPC procedure map versioning", () => {
     for (const name of ["readClientDraftFile", "browserPreviewClientPdf"] as const) {
       expect(isRemoteProcedure(name)).toBe(false);
       expect(ipcProcedureMap[name].transport).toBe("main-local");
+    }
+  });
+
+  it("registers additive repository procedures on the supervisor with explicit scopes", () => {
+    const previous = ipcProcedureMapFingerprint().split("\n").filter(beforeRepositories).join("\n");
+    expect(createHash("sha256").update(previous).digest("hex")).toBe(
+      "9b06523b410682a74714bdb668ea20cc0221dd17f72cad44ce49fbe1beacdb9a",
+    );
+    for (const name of repositoryProcedures) {
+      expect(ipcProcedureMap[name].transport).toBe("supervisor");
+      expect(isRemoteProcedure(name)).toBe(true);
+      expect(REMOTE_PROCEDURE_SPECS[name].scope).toBe(repositoryScopes[name]);
     }
   });
 

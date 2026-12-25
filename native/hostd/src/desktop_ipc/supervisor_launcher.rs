@@ -917,6 +917,7 @@ where
         .filter(|v| !v.is_null())
         .cloned();
 
+    refuse_blocked_files(db, native, input, project_location.as_ref())?;
     let claim = db
         .execute_op(
             "begin_checkpoint_revert",
@@ -948,8 +949,15 @@ where
         .unwrap_or("finish")
         .to_owned();
     let mut row = claim.get("row").cloned().unwrap_or(Value::Null);
+    let mut files_refusal = None;
 
     while step != "finish" {
+        if let Some(message) = files_refusal.take_if(|_| step == "failed") {
+            return Err(SupervisorLauncherError::CheckpointRefused {
+                reason: "CHECKPOINT_REPOSITORY_RESTORE_FAILED".to_owned(),
+                message,
+            });
+        }
         if step == "replay" || step == "failed" {
             return Ok(revert_result_from_row(&row, step == "replay"));
         }
@@ -958,7 +966,7 @@ where
         let event = if step == "files" && !checkpoint_files_intact(db, input, &row)? {
             json!({ "kind": "filesSkipped" })
         } else {
-            run_checkpoint_effect(native, &call_bridge, &step, &row)?
+            run_checkpoint_effect(native, &call_bridge, &step, &row, &mut files_refusal)?
         };
         let advanced = db
             .execute_op(
@@ -999,6 +1007,9 @@ where
 
     let finished_row = receipt.get("row").cloned().unwrap_or(row);
     if receipt.get("truncated").and_then(Value::as_bool) == Some(true) {
+        if let Some(native) = native {
+            native.checkpoints().clean_up_soon();
+        }
         events.publish(json!({
             "type": "thread-runtime-event",
             "kind": "thread-runtime-event",
@@ -1058,6 +1069,35 @@ fn checkpoint_files_intact(
     Ok(current.is_some() && current == frozen)
 }
 
+/// Asks every repository of the thread whether its files can go back, before
+/// the conversation does. A rewind that is past its file step is not asked.
+fn refuse_blocked_files(
+    db: &EmbeddedDb,
+    native: Option<&NativeSupervisor>,
+    input: &RevertCheckpointHostCall,
+    location: Option<&Value>,
+) -> Result<(), SupervisorLauncherError> {
+    let (Some(native), Some(location)) = (native, location) else {
+        return Ok(());
+    };
+    let journal = db
+        .execute_op(
+            "read_checkpoint_revert",
+            &json!({ "operationKey": input.operation_key }),
+        )
+        .map_err(|e| SupervisorLauncherError::Database(e.message))?;
+    if !journal.is_null() && !matches!(journal["filesPhase"].as_str(), Some("pending" | "failed")) {
+        return Ok(());
+    }
+    native
+        .checkpoints()
+        .check_restore(&input.thread_id, &input.checkpoint_item_id, location)
+        .map_err(|error| SupervisorLauncherError::CheckpointRefused {
+            reason: error.code.to_uppercase(),
+            message: error.message,
+        })
+}
+
 fn inherited_history_refusal() -> SupervisorLauncherError {
     SupervisorLauncherError::CheckpointRefused {
         reason: "INHERITED_FORK_HISTORY".to_owned(),
@@ -1105,6 +1145,7 @@ fn run_checkpoint_effect<F>(
     call_bridge: &F,
     step: &str,
     row: &Value,
+    files_refusal: &mut Option<String>,
 ) -> Result<Value, SupervisorLauncherError>
 where
     F: Fn(&str, Value) -> Result<Value, SupervisorBridgeError>,
@@ -1131,6 +1172,20 @@ where
             "checkpointItemId": checkpoint_item_id,
             "projectLocation": location,
         });
+        // With several repositories the error names the one that failed.
+        if let Some(native_sup) = native
+            && let Some(res) = native_sup
+                .checkpoints()
+                .run("restoreFileCheckpoint", &restore_payload)
+        {
+            return match res {
+                Ok(_) => Ok(json!({ "kind": "filesCompleted" })),
+                Err(error) => {
+                    *files_refusal = Some(error.message);
+                    Ok(json!({ "kind": "filesFailed" }))
+                }
+            };
+        }
         if let Some(native_sup) = native
             && let Some(res) = native_sup.try_dispatch("restoreFileCheckpoint", &restore_payload)
         {

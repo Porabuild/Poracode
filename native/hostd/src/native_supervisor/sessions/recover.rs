@@ -219,6 +219,7 @@ impl ThreadSessionService {
             session_config_options: Some(Value::Null),
             thread_mention_tools_available: false,
             handoff_note: None,
+            repository_note: None,
             mcp_title: None,
             launch_instructions: None,
             launch_instructions_turn: None,

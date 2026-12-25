@@ -18,6 +18,11 @@ import { useDevTerminalStore, type DevTerminalTab } from "@/renderer/state/devTe
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { resolvePrKey } from "@/renderer/state/gitSelectors";
 import { useGitStore } from "@/renderer/state/gitStore";
+import {
+  __resetProjectRepositoriesForTest,
+  useProjectRepositoriesStore,
+} from "@/renderer/state/projectRepositories/projectRepositoriesStore";
+import { testRepositories, testRepository } from "@/renderer/testUtils/repositories";
 import { useNotesStore } from "@/renderer/state/notesStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useGitReviewActionStore } from "@/renderer/state/gitReviewActionStore";
@@ -350,6 +355,21 @@ describe("Git preview", () => {
     useGitStore.setState({ statuses: { [project.id]: gitStatus({ ahead: 2, hasRemote: false }) } });
     renderPreview("git");
     expect(screen.queryByRole("button", { name: "Sync" })).toBeNull();
+  });
+
+  it("leaves pushing to the Git panel in a project with several repositories", () => {
+    useProjectRepositoriesStore.setState({
+      entries: {
+        [project.id]: {
+          loading: false,
+          data: testRepositories("superproject", [testRepository(""), testRepository("api")]),
+        },
+      },
+    });
+    useGitStore.setState({ statuses: { [project.id]: gitStatus({ ahead: 2 }) } });
+    renderPreview("git");
+    expect(screen.queryByRole("button", { name: "Sync" })).toBeNull();
+    __resetProjectRepositoriesForTest();
   });
 
   it("shows only the file count for a summary-detail status that reports 0/0", () => {

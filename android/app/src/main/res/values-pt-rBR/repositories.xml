@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="repositories_add_names">Adicionar %s</string>
+    <string name="repositories_add_to_thread">Adicionar %s a este tópico?</string>
+    <string name="repositories_all_repos">Todos os repositórios</string>
+    <string name="repositories_base_branch">Branch base</string>
+    <string name="repositories_branch_not_found">%s não encontrada</string>
+    <string name="repositories_branch_of_named">Branch de %1$s: %2$s</string>
+    <string name="repositories_change_repos">Mudar repositórios</string>
+    <plurals name="repositories_changed_files">
+        <item quantity="one">%d arquivo alterado</item>
+        <item quantity="other">%d arquivos alterados</item>
+    </plurals>
+    <string name="repositories_changes_move">Estas alterações são movidas com o tópico.</string>
+    <string name="repositories_changes_unreadable">%s: não foi possível ler as alterações</string>
+    <string name="repositories_choose_branch">Escolha uma branch</string>
+    <string name="repositories_choose_repositories">Escolher repositórios</string>
+    <string name="repositories_choose_to_commit">Escolha um repositório para fazer commit</string>
+    <string name="repositories_commit">Commit</string>
+    <plurals name="repositories_commits">
+        <item quantity="one">%d commit</item>
+        <item quantity="other">%d commits</item>
+    </plurals>
+    <string name="repositories_could_not_read_branches">Não foi possível ler as branches</string>
+    <string name="repositories_could_not_read_changes">Não foi possível ler as alterações em %s.</string>
+    <string name="repositories_default_branch">Branch padrão do repositório</string>
+    <string name="repositories_delete_worktree">Excluir árvore de trabalho</string>
+    <string name="repositories_detached_instead">Em um HEAD desanexado em vez de %s.</string>
+    <string name="repositories_folder_not_found">Pasta não encontrada</string>
+    <string name="repositories_folder_stays">A pasta é mantida</string>
+    <string name="repositories_hidden">Oculto</string>
+    <string name="repositories_hide_from_git">Ocultar no Git</string>
+    <plurals name="repositories_in_repositories">
+        <item quantity="one">em %1$d de %2$d repositório</item>
+        <item quantity="other">em %1$d de %2$d repositórios</item>
+    </plurals>
+    <string name="repositories_in_use">Em uso</string>
+    <string name="repositories_local">Locais</string>
+    <string name="repositories_move_thread">Mover tópico</string>
+    <string name="repositories_move_title">Mover para uma árvore de trabalho?</string>
+    <string name="repositories_names_from">%1$s de %2$s</string>
+    <string name="repositories_names_from_count">%1$s de %2$s branches</string>
+    <string name="repositories_needs_branch">%s: falta a branch</string>
+    <string name="repositories_no_changes">Nenhuma alteração nos repositórios</string>
+    <string name="repositories_none_found">Nenhum repositório encontrado</string>
+    <string name="repositories_none_to_show">Nenhum repositório para mostrar</string>
+    <string name="repositories_not_downloaded">Não baixado</string>
+    <string name="repositories_not_downloaded_hint">Não baixado. Execute git submodule update na pasta do projeto.</string>
+    <string name="repositories_not_now">Agora não</string>
+    <string name="repositories_not_pushed">Este trabalho não foi enviado.</string>
+    <string name="repositories_on_instead">Em %1$s em vez de %2$s.</string>
+    <string name="repositories_problem_choose">%s: escolha uma branch</string>
+    <string name="repositories_problem_not_found">%1$s: %2$s não encontrada</string>
+    <string name="repositories_problem_unreadable">%s: não foi possível ler as branches</string>
+    <string name="repositories_remote">Remoto</string>
+    <string name="repositories_removal_refused">Nada foi excluído. Há trabalho que não foi enviado.</string>
+    <plurals name="repositories_repos_on_branch">
+        <item quantity="one">%1$d repositório em %2$s</item>
+        <item quantity="other">%1$d repositórios em %2$s</item>
+    </plurals>
+    <string name="repositories_repos_on_branches">%1$s repositórios em %2$s branches</string>
+    <string name="repositories_repositories">Repositórios</string>
+    <string name="repositories_repository_description">Descrição</string>
+    <string name="repositories_restore_branch">Restaurar branch</string>
+    <string name="repositories_rewind_summary">Os arquivos são restaurados nestes repositórios. Os commits permanecem.</string>
+    <string name="repositories_rewind_untouched">Adicionados depois e mantidos como estão: %1$s</string>
+    <string name="repositories_search_branches">Buscar branches</string>
+    <string name="repositories_search_count">Buscar em %s repositórios</string>
+    <string name="repositories_search_failed">Não foi possível procurar repositórios nesta pasta.</string>
+    <string name="repositories_search_repos">Buscar repositórios</string>
+    <string name="repositories_truncated">Esta pasta é grande demais para uma busca completa. Adicione você mesmo os repositórios que faltam.</string>
+    <string name="repositories_try_again">Tentar de novo</string>
+    <string name="repositories_uncertain">O host não confirmou. Tente novamente para concluir.</string>
+    <string name="repositories_unchecked">Não foi possível verificar se há trabalho não enviado.</string>
+    <string name="repositories_unchecked_named">Não foi possível verificar se há trabalho não enviado em %s.</string>
+    <string name="repositories_use_one_branch">Usar uma única branch</string>
+    <string name="repositories_changes_kept">As alterações também permanecem nas pastas principais de %s.</string>
+    <string name="repositories_setup_failed">O tópico foi movido, mas os scripts de configuração não foram iniciados.</string>
+    <string name="repositories_mode_branch">Branch</string>
+    <string name="repositories_mode_worktree">Worktree</string>
+    <string name="repositories_mode_worktree_with_changes">Worktree + alterações</string>
+</resources>

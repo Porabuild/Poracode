@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct RichChatTimelineView: View {
+  @Environment(\.rewindRepositories) var rewindRepositories
   let controller: RichChatTranscriptController
   let mediaController: RichChatMediaController
   /// Owns `thread-runtime-truncate`. Truncation is a thread-runtime mutation,

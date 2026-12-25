@@ -103,3 +103,111 @@ fn a_merge_uses_the_inferred_source_branch() {
     assert_eq!(payload["worktreeBranch"], "a");
     assert!(payload.get("expectedWorktreeCommit").is_none());
 }
+
+/// A checkout with the repositories `""`, `api` and `web-app`.
+fn server_with_repositories() -> (tempfile::TempDir, AppControlsMcpServer, Calls) {
+    let (dir, mcp, calls) = fake_mcp(|method, payload| {
+        // Asked from inside, a repository does not know the others.
+        if method == "describeRepositories" && payload["projectLocation"]["path"] != "/repo" {
+            return Ok(json!({ "repositories": [] }));
+        }
+        let entry = |id: &str, name: &str, path: &str, changed: u64| {
+            json!({ "repository": id, "name": name, "submodule": false, "branch": "main",
+                "location": { "kind": "posix", "path": path }, "changedFiles": changed })
+        };
+        match method {
+            "describeRepositories" => Ok(json!({ "repositories": [
+                entry("", "acme-workspace", "/repo", 1),
+                entry("api", "api", "/repo/api", 2),
+                entry("web-app", "web-app", "/repo/web-app", 0),
+                { "repository": "docs", "name": "docs", "error": "not available" },
+            ]})),
+            "getGitStatus" => Ok(json!({ "isRepo": true })),
+            "getGitDiffBatch" => Ok(json!({ "staged": {}, "unstaged": { "file": "d" } })),
+            _ => Ok(Value::Null),
+        }
+    });
+    seed_thread(&mcp, "me", json!({}));
+    (dir, mcp, calls)
+}
+
+#[test]
+fn status_names_the_other_repositories_that_have_changes() {
+    let (_dir, mcp, calls) = server_with_repositories();
+    let ids = |answer: &Value| -> Vec<String> {
+        answer["otherRepositories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["repository"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let status = call(&mcp, "git_status", json!({"include": []})).unwrap();
+    assert!(status.get("repository").is_none());
+    assert_eq!(ids(&status), ["api", "docs"]);
+    let status = call(
+        &mcp,
+        "git_status",
+        json!({"include": [], "repository": "api"}),
+    )
+    .unwrap();
+    assert_eq!(status["repository"], "api");
+    assert_eq!(ids(&status), ["", "docs"]);
+    let requested = calls.lock().unwrap();
+    let (_, payload) = requested
+        .iter()
+        .rfind(|(method, _)| method == "getGitStatus")
+        .unwrap();
+    assert_eq!(payload["projectLocation"]["path"], "/repo/api");
+}
+
+#[test]
+fn a_diff_reads_the_named_repository_only() {
+    let (_dir, mcp, calls) = server_with_repositories();
+    let diff = call(&mcp, "git_diff", json!({"repository": "web-app"})).unwrap();
+    assert_eq!(diff["repository"], "web-app");
+    assert_eq!(diff["unstagedFiles"], json!(["file"]));
+    assert_eq!(last(&calls).1["projectLocation"]["path"], "/repo/web-app");
+    for unknown in ["../secret", "docs"] {
+        let error = call(&mcp, "git_diff", json!({"repository": unknown})).unwrap_err();
+        assert!(error.contains(unknown), "{error}");
+    }
+    let listed = call(&mcp, "list_repositories", json!({})).unwrap();
+    assert_eq!(listed["count"], 4);
+}
+
+#[test]
+fn repositories_that_cannot_be_read_do_not_look_unchanged() {
+    let (_dir, mcp, _) = server();
+    let status = call(&mcp, "git_status", json!({"include": []})).unwrap();
+    assert!(status["otherRepositoriesError"].is_string(), "{status}");
+    assert!(call(&mcp, "list_repositories", json!({})).is_err());
+}
+
+/// Git cannot list the folder of a thread whose project has no repository of
+/// its own. The host's records can.
+#[test]
+fn a_thread_folder_without_a_root_repository_is_a_checkout() {
+    let (_dir, mcp, calls) = fake_mcp(|method, _| match method {
+        "gitListWorktrees" => Err("not a git repository".to_owned()),
+        "getGitStatus" => Ok(json!({ "isRepo": false })),
+        _ => Ok(Value::Null),
+    });
+    seed_thread(&mcp, "me", json!({ "worktreePath": "/trees/fix" }));
+    assert!(call(&mcp, "git_status", json!({ "include": [] })).is_err());
+    let row = serde_json::from_value(json!({
+        "worktreePath": "/trees/fix", "repositoryId": "api", "projectId": "p",
+        "name": "api", "locationKind": "posix", "sourcePath": "/repo/api",
+        "checkoutPath": "/trees/fix/api", "branch": "fix", "createdByUs": true, "state": "ready",
+    }))
+    .unwrap();
+    mcp.db.save_worktree_repositories(&[row]).unwrap();
+    let status = call(&mcp, "git_status", json!({ "include": [] })).unwrap();
+    assert_eq!(status["worktreePath"], "/trees/fix");
+    let requested = calls.lock().unwrap();
+    let (_, payload) = requested
+        .iter()
+        .rfind(|(method, _)| method == "getGitStatus")
+        .unwrap();
+    assert_eq!(payload["projectLocation"]["path"], "/trees/fix");
+}

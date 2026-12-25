@@ -165,6 +165,8 @@ impl Project<'_> {
         );
         let worktrees = match result {
             Ok(mut result) => result["worktrees"].take(),
+            // The folder of a project that is made of separate repositories.
+            Err(error) if error.to_lowercase().contains("not a git repository") => return,
             Err(error) => {
                 eprintln!("poracode-hostd: git worktree list failed: {error}");
                 return;

@@ -23,6 +23,7 @@ internal fun ProjectSettingsIndex(
     onOpenAdvanced: () -> Unit,
     workspaceEnabled: Boolean,
     terminalEnabled: Boolean,
+    showsRepositories: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -34,6 +35,11 @@ internal fun ProjectSettingsIndex(
         }
         ProjectIndexRow(R.string.projects_worktrees, PoracodeIcons.AccountTree) {
             onOpenPage(ProjectSettingsPage.Worktrees)
+        }
+        if (showsRepositories) {
+            ProjectIndexRow(R.string.repositories_repositories, PoracodeIcons.CallSplit) {
+                onOpenPage(ProjectSettingsPage.Repositories)
+            }
         }
         ProjectIndexRow(R.string.projects_actions, PoracodeIcons.PlayArrow) {
             onOpenPage(ProjectSettingsPage.Actions)

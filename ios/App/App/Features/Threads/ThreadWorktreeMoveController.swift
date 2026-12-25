@@ -53,6 +53,8 @@ enum ThreadWorktreeBranchName {
 final class ThreadWorktreeMoveController {
   private(set) var isMoving = false
   private(set) var failureMessage: String?
+  /// The project has several repositories, so the user confirms which move.
+  private(set) var needsRepositoryChoice = false
 
   func clearFailure() {
     failureMessage = nil
@@ -79,7 +81,22 @@ final class ThreadWorktreeMoveController {
 
     isMoving = true
     failureMessage = nil
+    needsRepositoryChoice = false
     defer { isMoving = false }
+
+    // Moving only the project's own repository would leave the others behind.
+    if session.repositories.list(project.id) == nil {
+      await session.repositories.loadProject(project.id)
+    }
+    if let list = session.repositories.list(project.id) {
+      if RepositorySelectionRules.controlKind(list) != .none {
+        needsRepositoryChoice = true
+        return false
+      }
+    } else if session.repositories.entry(project.id)?.failure != nil {
+      failureMessage = RepositoriesStrings.searchFailed
+      return false
+    }
 
     let plan = ThreadWorktreeMovePlan(
       thread: thread,

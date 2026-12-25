@@ -64,7 +64,10 @@ const TRANSFER_REF_ROOT: &str = "refs/poracode/transfers";
 
 const CHECKPOINT_REF_ROOT: &str = "refs/poracode/checkpoints";
 const LEGACY_CHECKPOINT_REF_ROOT: &str = "refs/lightcode/checkpoints";
-const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+pub(crate) const REWIND_REF_ROOT: &str = "refs/poracode/rewind";
+/// Files that a late rollback replaced. Nothing deletes these refs.
+pub(crate) const KEPT_REF_ROOT: &str = "refs/poracode/kept";
+pub(crate) const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const GIT_HELPER_BINARY_NAME: &str = "poracode-git-helper";
 const GIT_HELPER_PROTOCOL_VERSION: u32 = 6;
@@ -175,7 +178,7 @@ const HANDLED_METHODS: &[&str] = &[
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-enum ProjectLocation {
+pub(crate) enum ProjectLocation {
     Posix {
         path: String,
         #[serde(rename = "remoteServerId", skip_serializing_if = "Option::is_none")]
@@ -202,15 +205,15 @@ enum ProjectLocation {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-struct GitExecOptions<'a> {
-    timeout: Duration,
+pub(crate) struct GitExecOptions<'a> {
+    pub(crate) timeout: Duration,
     /// Ends the command soon after this is set.
-    stop: Option<&'a AtomicBool>,
-    max_buffer: usize,
-    accepted_exit_codes: &'a [i32],
-    allow_non_zero_with_stdout: bool,
-    env: &'a [(&'a str, &'a str)],
-    stdin_input: Option<&'a str>,
+    pub(crate) stop: Option<&'a AtomicBool>,
+    pub(crate) max_buffer: usize,
+    pub(crate) accepted_exit_codes: &'a [i32],
+    pub(crate) allow_non_zero_with_stdout: bool,
+    pub(crate) env: &'a [(&'a str, &'a str)],
+    pub(crate) stdin_input: Option<&'a str>,
 }
 
 impl Default for GitExecOptions<'_> {
@@ -462,6 +465,7 @@ type BeforeWorktreeRemove = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 mod live;
 
 mod checkpoints;
+pub(crate) use checkpoints::{checkpoint_ref_name, exclude_pathspec};
 mod dirty_set;
 pub(super) use dirty_set::read_dirty_set;
 mod distro_paths;
@@ -473,6 +477,12 @@ mod parse;
 mod reconcile;
 mod redaction;
 mod remote_identity;
+mod repository_set;
+pub(crate) use repository_set::{
+    NewCheckout, SavedChanges, StepError, WorkAtRisk, submodule_checkout_paths,
+    unfinished_operation,
+};
+mod root_excludes;
 mod search;
 mod shell_env;
 pub(crate) use shell_env::wsl_full_login_env;
@@ -491,7 +501,9 @@ use distro_paths::{ContainedRoot, DistroHost, ResolveError, SystemDistroHost};
 pub(crate) use exec::GIT_MISSING;
 pub(super) use exec::exec_git_untrusted;
 use exec::*;
+pub(crate) use exec::{exec_git_accepted, exec_git_opts, exec_shell_script};
 pub(crate) use files::*;
+pub(crate) use location::normalize_project_relative_path;
 use location::*;
 use parse::*;
 use redaction::redact_fetch_problem_message;
@@ -522,6 +534,7 @@ pub struct GitWorkspaceService {
     worktree_home: OnceLock<PathBuf>,
     live: OnceLock<Arc<live::LiveGit>>,
     watches: Mutex<live::Watches>,
+    repositories: OnceLock<Arc<crate::repositories::Repositories>>,
     base_dir: PathBuf,
     before_worktree_remove: Box<BeforeWorktreeRemove>,
     #[cfg(windows)]
@@ -555,6 +568,7 @@ impl GitWorkspaceService {
             removal_worker: Mutex::new(None),
             live: OnceLock::new(),
             watches: Mutex::default(),
+            repositories: OnceLock::new(),
             helper: HelperManager::new(),
             distro: Box::new(SystemDistroHost),
             config_locks: Mutex::new(HashMap::new()),
@@ -949,6 +963,38 @@ struct WorktreeSourceBranchResult {
     source_ahead: usize,
 }
 
+/// Fills the submodule folders that a clone leaves empty.
+pub(super) const DOWNLOAD_SUBMODULES: [&str; 6] = [
+    "submodule",
+    "update",
+    "--init",
+    "--recursive",
+    "--jobs",
+    "4",
+];
+
+fn cloned_location(parent: &ProjectLocation, name: &str) -> ProjectLocation {
+    parent.with_worktree_path(&resolve_cloned_project_path(parent, name))
+}
+
+fn has_submodules(checkout: &ProjectLocation) -> bool {
+    repository_set::submodule_checkout_paths(checkout).is_ok_and(|paths| !paths.is_empty())
+}
+
+fn download_submodules(checkout: &ProjectLocation, env: &[(&str, &str)]) -> Result<(), String> {
+    let options = GitExecOptions {
+        timeout: GIT_CLONE_TIMEOUT,
+        env,
+        ..GitExecOptions::default()
+    };
+    exec_git_opts(checkout, &DOWNLOAD_SUBMODULES, &options).map(drop)
+}
+
+/// The clone itself is complete. The project lists what is not downloaded.
+fn submodules_left_out(error: &str) {
+    eprintln!("[git] a clone is missing submodules: {error}");
+}
+
 impl GitWorkspaceService {
     /// `cloneRepo`. A GitHub source is cloned through the account that listed it.
     pub(super) fn clone_repo(
@@ -981,6 +1027,12 @@ impl GitWorkspaceService {
                         ..GitExecOptions::default()
                     },
                 )?;
+                let checkout = cloned_location(&parent, &name);
+                if has_submodules(&checkout)
+                    && let Err(error) = download_submodules(&checkout, &[])
+                {
+                    submodules_left_out(&error);
+                }
             }
             "github" => {
                 let name_with_owner = source
@@ -992,14 +1044,20 @@ impl GitWorkspaceService {
                 if name_with_owner.starts_with('-') || name.starts_with('-') {
                     return Err("The repository or folder name is not valid.".to_owned());
                 }
-                forges
-                    .ok_or_else(|| "GitHub is not available.".to_owned())?
-                    .clone_github(
-                        &payload["parentLocation"],
-                        &source["account"],
-                        name_with_owner,
-                        &name,
-                    )?;
+                let forges = forges.ok_or_else(|| "GitHub is not available.".to_owned())?;
+                forges.clone_github(
+                    &payload["parentLocation"],
+                    &source["account"],
+                    name_with_owner,
+                    &name,
+                )?;
+                let checkout = cloned_location(&parent, &name);
+                if has_submodules(&checkout)
+                    && let Err(error) =
+                        forges.download_github_submodules(&json!(checkout), &source["account"])
+                {
+                    submodules_left_out(&error);
+                }
             }
             other => return Err(format!("Unsupported clone source kind: {other}")),
         }

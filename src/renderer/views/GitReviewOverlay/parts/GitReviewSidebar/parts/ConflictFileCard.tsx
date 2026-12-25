@@ -7,6 +7,11 @@ import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { FileIcon, FileStatusBadge, PathDisplay, PixelLoader } from "@/renderer/components/common";
+import {
+  owningProject,
+  owningProjectPath,
+  owningWorktreePath,
+} from "@/renderer/state/projectRepositories/repositoryScope";
 import { openFileInEditor } from "@/renderer/utils/gitHelpers";
 import { handleKeyActivate } from "@/renderer/utils/a11y";
 import { useLongPress } from "@/renderer/hooks/useLongPress";
@@ -142,7 +147,7 @@ export function ConflictFileCard(props: {
         onDragStart={(event) => {
           event.dataTransfer.setData(
             COMPOSER_FILE_DRAG_TYPE,
-            JSON.stringify({ path: file.path, type: "file" }),
+            JSON.stringify({ path: owningProjectPath(project, file.path), type: "file" }),
           );
           event.dataTransfer.effectAllowed = "copy";
         }}
@@ -245,10 +250,10 @@ export function ConflictFileCard(props: {
           {body.kind === "diff" && (
             <DiffAnnotationView
               diffFile={body.diffFile}
-              filePath={file.path}
-              projectId={project.id}
+              filePath={owningProjectPath(project, file.path)}
+              projectId={owningProject(project).id}
               staged={false}
-              worktreePath={worktreePath}
+              worktreePath={owningWorktreePath(project, worktreePath)}
               diffViewMode={4}
               diffViewTheme={theme}
               diffViewFontSize={12}

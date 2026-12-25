@@ -240,25 +240,29 @@ internal fun HomeQuickComposeBranchRow(
     showCommands: Boolean,
     onPickWorktree: () -> Unit,
     onOpenCommands: () -> Unit,
+    showBranch: Boolean = true,
 ) {
+    if (!showBranch && !showCommands) return
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        PoracodeChip(
-            label = worktreeBranch?.let { stringResource(R.string.workspace_branch, it) }
-                ?: stringResource(R.string.home_quick_compose_current_branch),
-            onClick = onPickWorktree,
-            modifier = Modifier.weight(1f, fill = false),
-            leading = {
-                Icon(
-                    PoracodeIcons.AccountTree,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = PoracodeTheme.colors.muted,
-                )
-            },
-        )
+        if (showBranch) {
+            PoracodeChip(
+                label = worktreeBranch?.let { stringResource(R.string.workspace_branch, it) }
+                    ?: stringResource(R.string.home_quick_compose_current_branch),
+                onClick = onPickWorktree,
+                modifier = Modifier.weight(1f, fill = false),
+                leading = {
+                    Icon(
+                        PoracodeIcons.AccountTree,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = PoracodeTheme.colors.muted,
+                    )
+                },
+            )
+        }
         if (showCommands) {
             PoracodeChip(
                 label = stringResource(R.string.home_quick_compose_commands),

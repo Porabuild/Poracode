@@ -10,6 +10,7 @@ import { PixelLoader, TextArea } from "@/renderer/components/common";
 import { GitReviewSection } from "./GitReviewSection";
 import { ActionPhaseLabel } from "./ActionPhaseLabel";
 import type { PanelAction } from "./PanelActionPopover";
+import { withRepositoryName } from "./repositoryActionLabel";
 import { SplitActionButton } from "./SplitActionButton";
 import {
   COMMIT_ACTION_LABELS,
@@ -42,6 +43,8 @@ export function CommitPanel(props: {
   actionPhase: GitActionPhase | null;
   /** Any Git or pull request action is running against this checkout. */
   isBusy: boolean;
+  /** Names the repository on the button when the project has several. */
+  repositoryName?: string | undefined;
   /** Steps that do not need the changes committed, listed after the commit variants. */
   otherSteps: readonly PanelAction[];
   handleCommit: (addAll: boolean, pushAfter?: boolean) => Promise<boolean>;
@@ -64,6 +67,7 @@ export function CommitPanel(props: {
     prLoading,
     actionPhase,
     isBusy,
+    repositoryName,
     otherSteps,
     handleCommit,
     handleCommitAndCreatePr,
@@ -184,7 +188,7 @@ export function CommitPanel(props: {
       <SplitActionButton
         primary={{
           id: primaryCommitAction,
-          label: t(COMMIT_ACTION_LABELS[primaryCommitAction]),
+          label: withRepositoryName(t(COMMIT_ACTION_LABELS[primaryCommitAction]), repositoryName),
           icon: COMMIT_ACTION_ICONS[primaryCommitAction],
           isDisabled: !canRunCommitAction,
           isPending: commitPending,
@@ -196,7 +200,7 @@ export function CommitPanel(props: {
             .filter((action) => action !== primaryCommitAction)
             .map((action) => ({
               id: action,
-              label: t(COMMIT_ACTION_LABELS[action]),
+              label: withRepositoryName(t(COMMIT_ACTION_LABELS[action]), repositoryName),
               icon: COMMIT_ACTION_ICONS[action],
               isDisabled: !canRunCommitAction,
               onAction: () => selectCommitAction(action),

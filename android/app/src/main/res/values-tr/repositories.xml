@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="repositories_add_names">%s ekle</string>
+    <string name="repositories_add_to_thread">%s bu konuya eklensin mi?</string>
+    <string name="repositories_all_repos">Tüm depolar</string>
+    <string name="repositories_base_branch">Temel dal</string>
+    <string name="repositories_branch_not_found">%s bulunamadı</string>
+    <string name="repositories_branch_of_named">%1$s şubesi: %2$s</string>
+    <string name="repositories_change_repos">Depoları değiştir</string>
+    <plurals name="repositories_changed_files">
+        <item quantity="one">%d değişen dosya</item>
+        <item quantity="other">%d değişen dosya</item>
+    </plurals>
+    <string name="repositories_changes_move">Bu değişiklikler konuyla birlikte taşınır.</string>
+    <string name="repositories_changes_unreadable">%s: değişiklikler okunamadı</string>
+    <string name="repositories_choose_branch">Bir şube seçin</string>
+    <string name="repositories_choose_repositories">Depoları seç</string>
+    <string name="repositories_choose_to_commit">Commit yapılacak depoyu seçin</string>
+    <string name="repositories_commit">Commit</string>
+    <plurals name="repositories_commits">
+        <item quantity="one">%d commit</item>
+        <item quantity="other">%d commit</item>
+    </plurals>
+    <string name="repositories_could_not_read_branches">Şubeler okunamadı</string>
+    <string name="repositories_could_not_read_changes">%s içindeki değişiklikler okunamadı.</string>
+    <string name="repositories_default_branch">Deponun varsayılan dalı</string>
+    <string name="repositories_delete_worktree">Çalışma ağacını sil</string>
+    <string name="repositories_detached_instead">%s yerine ayrık HEAD üzerinde.</string>
+    <string name="repositories_folder_not_found">Klasör bulunamadı</string>
+    <string name="repositories_folder_stays">Klasör kalır</string>
+    <string name="repositories_hidden">Gizli</string>
+    <string name="repositories_hide_from_git">Git\'te gizle</string>
+    <plurals name="repositories_in_repositories">
+        <item quantity="one">%2$d deponun %1$d tanesinde</item>
+        <item quantity="other">%2$d deponun %1$d tanesinde</item>
+    </plurals>
+    <string name="repositories_in_use">Kullanımda</string>
+    <string name="repositories_local">Yerel</string>
+    <string name="repositories_move_thread">Konuyu taşı</string>
+    <string name="repositories_move_title">Çalışma ağacına taşınsın mı?</string>
+    <string name="repositories_names_from">%1$s, kaynak: %2$s</string>
+    <string name="repositories_names_from_count">%1$s, kaynak: %2$s şube</string>
+    <string name="repositories_needs_branch">%s: şube gerekli</string>
+    <string name="repositories_no_changes">Hiçbir depoda değişiklik yok</string>
+    <string name="repositories_none_found">Depo bulunamadı</string>
+    <string name="repositories_none_to_show">Gösterilecek depo yok</string>
+    <string name="repositories_not_downloaded">İndirilmedi</string>
+    <string name="repositories_not_downloaded_hint">İndirilmedi. Proje klasöründe git submodule update komutunu çalıştırın.</string>
+    <string name="repositories_not_now">Şimdi değil</string>
+    <string name="repositories_not_pushed">Bu çalışma gönderilmedi.</string>
+    <string name="repositories_on_instead">%2$s yerine %1$s üzerinde.</string>
+    <string name="repositories_problem_choose">%s: bir şube seçin</string>
+    <string name="repositories_problem_not_found">%1$s: %2$s bulunamadı</string>
+    <string name="repositories_problem_unreadable">%s: şubeler okunamadı</string>
+    <string name="repositories_remote">Uzak</string>
+    <string name="repositories_removal_refused">Hiçbir şey silinmedi. Gönderilmemiş çalışmalar var.</string>
+    <plurals name="repositories_repos_on_branch">
+        <item quantity="one">%2$s üzerinde %1$d depo</item>
+        <item quantity="other">%2$s üzerinde %1$d depo</item>
+    </plurals>
+    <string name="repositories_repos_on_branches">%2$s şubede %1$s depo</string>
+    <string name="repositories_repositories">Depolar</string>
+    <string name="repositories_repository_description">Açıklama</string>
+    <string name="repositories_restore_branch">Şubeyi geri yükle</string>
+    <string name="repositories_rewind_summary">Dosyalar bu depolarda geri alınır. Commit\'ler kalır.</string>
+    <string name="repositories_rewind_untouched">Sonradan eklenen ve olduğu gibi kalan depolar: %1$s</string>
+    <string name="repositories_search_branches">Şubelerde ara</string>
+    <string name="repositories_search_count">%s depoda ara</string>
+    <string name="repositories_search_failed">Bu klasörde depo aranamadı.</string>
+    <string name="repositories_search_repos">Depolarda ara</string>
+    <string name="repositories_truncated">Bu klasör tamamen aranamayacak kadar büyük. Eksik depoları kendiniz ekleyin.</string>
+    <string name="repositories_try_again">Yeniden dene</string>
+    <string name="repositories_uncertain">Ana makine bunu onaylamadı. Tamamlamak için yeniden deneyin.</string>
+    <string name="repositories_unchecked">Gönderilmemiş çalışma olup olmadığı denetlenemedi.</string>
+    <string name="repositories_unchecked_named">%s içinde gönderilmemiş çalışma olup olmadığı denetlenemedi.</string>
+    <string name="repositories_use_one_branch">Tek şube kullan</string>
+    <string name="repositories_changes_kept">Değişiklikler şu depoların ana klasörlerinde de kalır: %s.</string>
+    <string name="repositories_setup_failed">Konu taşındı ancak kurulum betikleri başlamadı.</string>
+    <string name="repositories_mode_branch">Dal</string>
+    <string name="repositories_mode_worktree">Worktree</string>
+    <string name="repositories_mode_worktree_with_changes">Worktree + değişiklikler</string>
+</resources>

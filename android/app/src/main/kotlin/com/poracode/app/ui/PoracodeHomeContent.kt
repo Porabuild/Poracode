@@ -139,6 +139,15 @@ internal fun HomeDestinationScreenContent(
             }
             navigation.openProjectUtility(projectId, connectionId.value, utility, null)
         },
+        onOpenThreadWorkspace = { connectionId, projectId, worktreePath ->
+            navigation.openProjectUtility(
+                projectId,
+                connectionId.value,
+                HomeProjectUtility.Workspace,
+                null,
+                worktreePath = worktreePath,
+            )
+        },
         onOpenPullRequestReview = { connectionId, projectId, number ->
             navigation.openProjectUtility(
                 projectId,

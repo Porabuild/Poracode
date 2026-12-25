@@ -108,6 +108,7 @@ struct SessionEventRouter {
             host.catalog.onMembershipEvent(
                 threads: true, projects: type == "remote-projects-changed"
             )
+            if type == "remote-projects-changed" { host.repositories.projectsChanged() }
             return
         }
         if type == "thread-state" {

@@ -15,6 +15,13 @@ import org.junit.Test
 
 class ProjectWorkspaceUiLogicTest {
     @Test
+    fun branchActionsBelongToAProjectWithOneRepository() {
+        assertTrue(showsWorkspaceBranchActions(ProjectWorkspaceSection.Git, hasSeveralRepositories = false))
+        assertFalse(showsWorkspaceBranchActions(ProjectWorkspaceSection.Git, hasSeveralRepositories = true))
+        assertFalse(showsWorkspaceBranchActions(ProjectWorkspaceSection.Files, hasSeveralRepositories = false))
+    }
+
+    @Test
     fun accessRequiresExactOnlineReadyHostAndIndividualScopes() {
         val identity = ProjectIdentity(HOST_A, "project")
         val lease = ProjectHostLease(
