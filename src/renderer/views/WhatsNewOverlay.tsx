@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { Sparkles } from "lucide-react";
-import { Button, Modal } from "@heroui/react";
 import { Trans } from "@lingui/react/macro";
 import { readBridge } from "@/renderer/bridge";
+import { Modal } from "@/renderer/components/common/Modal";
 import { ChangelogView } from "@/renderer/components/changelog/ChangelogView";
 import { openChangelogSettings } from "@/renderer/actions/panelActions";
 import { useChangelogStore, useUnseenReleases } from "@/renderer/state/changelogStore";
@@ -27,16 +27,15 @@ export function WhatsNewOverlay() {
   }, [bootstrapSeenState, loadChangelog]);
 
   return (
-    <Modal.Backdrop
+    <Modal
       isOpen={open}
       onOpenChange={(next) => {
         if (!next) useChangelogStore.getState().dismissWhatsNew();
       }}
+      size="md"
     >
-      <Modal.Container>
-        <Modal.Dialog className="sm:max-w-[560px]">{open ? <WhatsNewBody /> : null}</Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+      {open ? <WhatsNewBody /> : null}
+    </Modal>
   );
 }
 
@@ -63,36 +62,28 @@ function WhatsNewBody() {
 
   return (
     <>
-      <Modal.CloseTrigger />
-      <Modal.Header>
-        <div className="flex items-center gap-3">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent/15 text-accent">
-            <Sparkles className="size-5" />
-          </span>
-          <div className="min-w-0">
-            <Modal.Heading>
-              <Trans>What's New</Trans>
-            </Modal.Heading>
-            {isUpdate ? (
-              <p className="mt-0.5 text-xs text-muted">
-                <Trans>
-                  {productName} was updated to v{bridge.appVersion}.
-                </Trans>
-              </p>
-            ) : null}
-          </div>
-        </div>
-      </Modal.Header>
-      <Modal.Body className="max-h-[60vh] overflow-y-auto p-4">
+      <Modal.Header
+        icon={<Sparkles className="size-5" />}
+        iconClassName="bg-accent/15 text-accent"
+        title={<Trans>What's New</Trans>}
+        description={
+          isUpdate ? (
+            <Trans>
+              {productName} was updated to v{bridge.appVersion}.
+            </Trans>
+          ) : undefined
+        }
+      />
+      <Modal.Body className="max-h-[60vh]">
         <ChangelogView releases={releases} />
       </Modal.Body>
       <Modal.Footer>
-        <Button variant="ghost" className="text-muted" onPress={viewFullChangelog}>
+        <Modal.CancelButton onPress={viewFullChangelog}>
           <Trans>View full changelog</Trans>
-        </Button>
-        <Button variant="tertiary" className="!text-white" onPress={dismiss}>
+        </Modal.CancelButton>
+        <Modal.ActionButton onPress={dismiss}>
           <Trans>Got it</Trans>
-        </Button>
+        </Modal.ActionButton>
       </Modal.Footer>
     </>
   );

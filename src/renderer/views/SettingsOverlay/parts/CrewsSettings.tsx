@@ -1,11 +1,12 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Modal, Separator, Tabs, Tooltip } from "@heroui/react";
+import { Separator, Tabs, Tooltip } from "@heroui/react";
 import { Copy, Info, Lock, LockOpen, Pencil, PencilOff, Plus, Trash2, Zap } from "lucide-react";
 import { Button } from "@/renderer/components/common/Button";
 import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
 import { Input } from "@/renderer/components/common/Input";
+import { Modal } from "@/renderer/components/common/Modal";
 import { OptionMenu } from "@/renderer/components/common/OptionMenu";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { defaultFastEnabled } from "@/renderer/components/providers/modelConfig";
@@ -407,170 +408,166 @@ function CrewEditorModal(props: {
   const waitingForHost = saving && props.canSave;
 
   return (
-    <Modal.Backdrop isOpen onOpenChange={(open) => !open && !waitingForHost && props.onClose()}>
-      <Modal.Container placement="center" scroll="inside" size="md">
-        <Modal.Dialog className="sm:max-w-xl">
-          <Modal.CloseTrigger isDisabled={waitingForHost} aria-label={t`Close`} />
-          <Modal.Header>
-            <div className="flex items-center gap-1">
-              <Modal.Heading>{t`Edit crew`}</Modal.Heading>
-              <Tooltip
-                delay={300}
-                isOpen={infoOpen}
-                onOpenChange={setInfoOpen}
-                shouldCloseOnPress={false}
-              >
-                <Button
-                  isIconOnly
-                  size="sm"
-                  variant="ghost"
-                  aria-label={t`How crews work`}
-                  aria-expanded={infoOpen}
-                  className="size-7 min-h-7 min-w-7 text-muted"
-                  onPress={() => setInfoOpen((open) => !open)}
-                >
-                  <Info className="size-3.5" aria-hidden />
-                </Button>
-                <Tooltip.Content
-                  placement="bottom"
-                  className="max-w-72 space-y-1.5 text-xs leading-relaxed"
-                >
-                  <p>
-                    <Trans>
-                      If a role's agent is unavailable, its fallbacks run. Crew first may also use
-                      the next ranked agent.
-                    </Trans>
-                  </p>
-                  <p>
-                    <Trans>
-                      The pencil-off icon marks a role told not to edit files: an instruction in its
-                      brief, not a permission.
-                    </Trans>
-                  </p>
-                </Tooltip.Content>
-              </Tooltip>
-            </div>
-          </Modal.Header>
-          <Modal.Body className="space-y-3 p-4">
-            <div className="flex min-w-0 flex-col gap-1">
-              <span className="text-[11px] text-muted">{t`Name`}</span>
-              <Input
-                aria-label={t`Crew name`}
-                value={draft.name}
-                maxLength={40}
-                variant="secondary"
-                className="h-8 min-w-0 text-sm font-semibold"
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, name: event.target.value }))
-                }
-              />
-            </div>
-            <Tabs
-              selectedKey={draft.policy}
-              onSelectionChange={(key) => {
-                if (key === "crew-only" || key === "crew-first") {
-                  setDraft((current) => ({ ...current, policy: key }));
-                }
-              }}
-            >
-              <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
-                <Tabs.List aria-label={t`Crew policy`}>
-                  <Tabs.Tab
-                    id="crew-only"
-                    className="gap-1.5 whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
-                  >
-                    <Lock className="size-3.5 shrink-0" />
-                    <span>{t`Crew only`}</span>
-                    <Tabs.Indicator />
-                  </Tabs.Tab>
-                  <Tabs.Tab
-                    id="crew-first"
-                    className="gap-1.5 whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
-                  >
-                    <LockOpen className="size-3.5 shrink-0" />
-                    <span>{t`Crew first`}</span>
-                    <Tabs.Indicator />
-                  </Tabs.Tab>
-                </Tabs.List>
-              </Tabs.ListContainer>
-            </Tabs>
-            <ContentSurface className="overflow-hidden px-1.5 py-1">
-              <CrewMemberRow
-                model={model}
-                selection={draft.lead}
-                isLead
-                isEdited={false}
-                isEditing={false}
-                onEditToggle={() => {}}
-                onSelectionChange={(lead) => setDraft((current) => ({ ...current, lead }))}
-                onRoleChange={() => {}}
-                onRemoveRole={() => {}}
-              />
-              <Separator className="my-1 h-px w-full bg-border/70" />
-              {draft.roles.map((role) => (
-                <CrewMemberRow
-                  key={role.id}
-                  model={model}
-                  role={role}
-                  selection={role.selection}
-                  isLead={false}
-                  isEdited={false}
-                  isEditing={editingRoleId === role.id}
-                  onEditToggle={() =>
-                    setEditingRoleId((current) => (current === role.id ? undefined : role.id))
-                  }
-                  onSelectionChange={(selection) =>
-                    setDraft((current) => ({
-                      ...current,
-                      roles: current.roles.map((entry) =>
-                        entry.id === role.id ? { ...entry, selection } : entry,
-                      ),
-                    }))
-                  }
-                  onRoleChange={(patch) => {
-                    setDraft((current) => {
-                      const next = updateRole(draftBindingOf(current), role.id, patch);
-                      return { ...current, roles: next.roles };
-                    });
-                    // A predefined role replaces the id; keep its details expanded.
-                    if (patch.id && patch.id !== role.id) setEditingRoleId(patch.id);
-                  }}
-                  onRemoveRole={() => {
-                    setDraft((current) => ({
-                      ...current,
-                      roles: removeRole(draftBindingOf(current), role.id).roles,
-                    }));
-                    setEditingRoleId((current) => (current === role.id ? undefined : current));
-                  }}
-                />
-              ))}
-              <AddCrewRoleMenu
-                providers={helperOptions.providers}
-                isDisabled={draft.roles.length >= MAX_CREW_ROLES}
-                selectionFor={helperOptions.selectionFor}
-                onAdd={(selection) => {
-                  const result = addRole(binding, model.roleTemplates, selection);
-                  setDraft((current) => ({ ...current, roles: result.binding.roles }));
-                  if (result.roleId) setEditingRoleId(result.roleId);
-                }}
-              />
-            </ContentSurface>
-          </Modal.Body>
-          <Modal.Footer>
-            <Button slot="close" variant="ghost" className="text-muted" isDisabled={waitingForHost}>
-              <Trans>Cancel</Trans>
-            </Button>
+    <Modal
+      isOpen
+      onClose={props.onClose}
+      isDismissLocked={waitingForHost}
+      closeButtonLabel={t`Close`}
+      size="md"
+    >
+      <Modal.Header>
+        <div className="flex items-center gap-1">
+          <Modal.Heading>{t`Edit crew`}</Modal.Heading>
+          <Tooltip
+            delay={300}
+            isOpen={infoOpen}
+            onOpenChange={setInfoOpen}
+            shouldCloseOnPress={false}
+          >
             <Button
-              variant="tertiary"
-              isPending={saving}
-              isDisabled={!props.canSave || !preparedCrew}
-              onPress={handleSave}
+              isIconOnly
+              size="sm"
+              variant="ghost"
+              aria-label={t`How crews work`}
+              aria-expanded={infoOpen}
+              className="size-7 min-h-7 min-w-7 text-muted"
+              onPress={() => setInfoOpen((open) => !open)}
             >
-              <Trans>Save</Trans>
+              <Info className="size-3.5" aria-hidden />
             </Button>
-          </Modal.Footer>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+            <Tooltip.Content
+              placement="bottom"
+              className="max-w-72 space-y-1.5 text-xs leading-relaxed"
+            >
+              <p>
+                <Trans>
+                  If a role's agent is unavailable, its fallbacks run. Crew first may also use the
+                  next ranked agent.
+                </Trans>
+              </p>
+              <p>
+                <Trans>
+                  The pencil-off icon marks a role told not to edit files: an instruction in its
+                  brief, not a permission.
+                </Trans>
+              </p>
+            </Tooltip.Content>
+          </Tooltip>
+        </div>
+      </Modal.Header>
+      <Modal.Body className="space-y-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-[11px] text-muted">{t`Name`}</span>
+          <Input
+            aria-label={t`Crew name`}
+            value={draft.name}
+            maxLength={40}
+            variant="secondary"
+            className="h-8 min-w-0 text-sm font-semibold"
+            onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
+          />
+        </div>
+        <Tabs
+          selectedKey={draft.policy}
+          onSelectionChange={(key) => {
+            if (key === "crew-only" || key === "crew-first") {
+              setDraft((current) => ({ ...current, policy: key }));
+            }
+          }}
+        >
+          <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
+            <Tabs.List aria-label={t`Crew policy`}>
+              <Tabs.Tab
+                id="crew-only"
+                className="gap-1.5 whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+              >
+                <Lock className="size-3.5 shrink-0" />
+                <span>{t`Crew only`}</span>
+                <Tabs.Indicator />
+              </Tabs.Tab>
+              <Tabs.Tab
+                id="crew-first"
+                className="gap-1.5 whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+              >
+                <LockOpen className="size-3.5 shrink-0" />
+                <span>{t`Crew first`}</span>
+                <Tabs.Indicator />
+              </Tabs.Tab>
+            </Tabs.List>
+          </Tabs.ListContainer>
+        </Tabs>
+        <ContentSurface className="overflow-hidden px-1.5 py-1">
+          <CrewMemberRow
+            model={model}
+            selection={draft.lead}
+            isLead
+            isEdited={false}
+            isEditing={false}
+            onEditToggle={() => {}}
+            onSelectionChange={(lead) => setDraft((current) => ({ ...current, lead }))}
+            onRoleChange={() => {}}
+            onRemoveRole={() => {}}
+          />
+          <Separator className="my-1 h-px w-full bg-border/70" />
+          {draft.roles.map((role) => (
+            <CrewMemberRow
+              key={role.id}
+              model={model}
+              role={role}
+              selection={role.selection}
+              isLead={false}
+              isEdited={false}
+              isEditing={editingRoleId === role.id}
+              onEditToggle={() =>
+                setEditingRoleId((current) => (current === role.id ? undefined : role.id))
+              }
+              onSelectionChange={(selection) =>
+                setDraft((current) => ({
+                  ...current,
+                  roles: current.roles.map((entry) =>
+                    entry.id === role.id ? { ...entry, selection } : entry,
+                  ),
+                }))
+              }
+              onRoleChange={(patch) => {
+                setDraft((current) => {
+                  const next = updateRole(draftBindingOf(current), role.id, patch);
+                  return { ...current, roles: next.roles };
+                });
+                // A predefined role replaces the id; keep its details expanded.
+                if (patch.id && patch.id !== role.id) setEditingRoleId(patch.id);
+              }}
+              onRemoveRole={() => {
+                setDraft((current) => ({
+                  ...current,
+                  roles: removeRole(draftBindingOf(current), role.id).roles,
+                }));
+                setEditingRoleId((current) => (current === role.id ? undefined : current));
+              }}
+            />
+          ))}
+          <AddCrewRoleMenu
+            providers={helperOptions.providers}
+            isDisabled={draft.roles.length >= MAX_CREW_ROLES}
+            selectionFor={helperOptions.selectionFor}
+            onAdd={(selection) => {
+              const result = addRole(binding, model.roleTemplates, selection);
+              setDraft((current) => ({ ...current, roles: result.binding.roles }));
+              if (result.roleId) setEditingRoleId(result.roleId);
+            }}
+          />
+        </ContentSurface>
+      </Modal.Body>
+      <Modal.Footer>
+        <Modal.CancelButton isDisabled={waitingForHost} />
+        <Modal.ActionButton
+          isPending={saving}
+          isDisabled={!props.canSave || !preparedCrew}
+          onPress={handleSave}
+        >
+          <Trans>Save</Trans>
+        </Modal.ActionButton>
+      </Modal.Footer>
+    </Modal>
   );
 }

@@ -6,7 +6,7 @@ import {
   DEVICE_PREVIEW_WINDOW_URL,
 } from "@/shared/devicePreviewWindow";
 import type { ConnectionStatus } from "@expo/hub-client";
-import { Button, Dropdown, Input, Label, Modal, Slider, Tooltip } from "@heroui/react";
+import { Button, Dropdown, Input, Label, Slider, Tooltip } from "@heroui/react";
 import {
   ArrowLeft,
   ArrowUp,
@@ -47,6 +47,7 @@ import { supportsDeviceLivePreview } from "@/shared/remote/clientDevicePreview";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { SidebarButton } from "@/renderer/components/common/SidebarButton";
 import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
+import { Modal } from "@/renderer/components/common/Modal";
 import {
   panelHeaderIconButtonClass,
   panelHeaderTooltipTriggerResetClass,
@@ -1586,24 +1587,21 @@ export function DeviceWorkspace({
       ) : null}
       {createPortal(content, contentHost)}
       {session?.device.controls ? (
-        <Modal.Backdrop isOpen={toolsOpen && visible} onOpenChange={setToolsOpen}>
-          <Modal.Container placement="center" size="sm" className="max-sm:p-0">
-            <Modal.Dialog className="max-sm:h-dvh max-sm:w-screen max-sm:max-w-none max-sm:rounded-none! sm:max-w-[460px]">
-              <Modal.CloseTrigger aria-label={t`Close device settings`} />
-              <Modal.Header>
-                <Modal.Heading>{t`Device settings`}</Modal.Heading>
-              </Modal.Header>
-              <Modal.Body className="min-h-0 gap-3 p-4">
-                <DeviceTools
-                  device={session.device}
-                  state={controlState}
-                  disabled={!visible || busy || session.access !== "control"}
-                  onAction={applyControl}
-                />
-              </Modal.Body>
-            </Modal.Dialog>
-          </Modal.Container>
-        </Modal.Backdrop>
+        <Modal
+          isOpen={toolsOpen && visible}
+          onOpenChange={setToolsOpen}
+          size="sm"
+          closeButtonLabel={t`Close device settings`}
+          title={t`Device settings`}
+          bodyClassName="min-h-0"
+        >
+          <DeviceTools
+            device={session.device}
+            state={controlState}
+            disabled={!visible || busy || session.access !== "control"}
+            onAction={applyControl}
+          />
+        </Modal>
       ) : null}
       <ConfirmDialog
         isOpen={confirmPowerOff && visible}

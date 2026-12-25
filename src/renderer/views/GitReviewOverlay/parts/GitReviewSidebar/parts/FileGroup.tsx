@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { AlertDialog, Button, toast } from "@heroui/react";
+import { toast } from "@heroui/react";
 import { ChevronDown, ChevronRight, Minus, Plus, Undo2 } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { GitFileChange, Project } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
+import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
 import { DiffStat } from "@/renderer/components/common/DiffStat";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { compareFilesByDirThenName } from "@/renderer/utils/gitHelpers";
@@ -178,31 +179,20 @@ export function FileGroup(props: {
       </div>
 
       {!staged && (
-        <AlertDialog.Backdrop isOpen={revertAllOpen} onOpenChange={setRevertAllOpen}>
-          <AlertDialog.Container>
-            <AlertDialog.Dialog>
-              <AlertDialog.Header data-direct-alert-icon="">
-                <AlertDialog.Icon status="danger" />
-                <AlertDialog.Heading>
-                  <Trans>Revert all changes</Trans>
-                </AlertDialog.Heading>
-              </AlertDialog.Header>
-              <AlertDialog.Body>
-                <Trans>
-                  Are you sure you want to revert all unstaged changes? This cannot be undone.
-                </Trans>
-              </AlertDialog.Body>
-              <AlertDialog.Footer>
-                <Button slot="close" variant="tertiary">
-                  <Trans>Cancel</Trans>
-                </Button>
-                <Button variant="danger" onPress={handleRevertAll}>
-                  <Trans>Revert all</Trans>
-                </Button>
-              </AlertDialog.Footer>
-            </AlertDialog.Dialog>
-          </AlertDialog.Container>
-        </AlertDialog.Backdrop>
+        <ConfirmDialog
+          isOpen={revertAllOpen}
+          title={t`Revert all changes`}
+          body={
+            <Trans>
+              Are you sure you want to revert all unstaged changes? This cannot be undone.
+            </Trans>
+          }
+          confirmLabel={t`Revert all`}
+          confirmVariant="danger"
+          status="danger"
+          onConfirm={handleRevertAll}
+          onClose={() => setRevertAllOpen(false)}
+        />
       )}
       {expanded && (
         <VirtualizedFileRows

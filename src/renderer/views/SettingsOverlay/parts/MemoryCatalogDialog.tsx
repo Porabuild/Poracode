@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Modal } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Brain, Folder, Globe, Plus, Search, X } from "lucide-react";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { isRemoteSession } from "@/renderer/bridge";
 import { Button, Select, type SelectOption } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { BottomSheet } from "@/renderer/components/common/BottomSheet";
 import { Input } from "@/renderer/components/common/Input";
 import { MobileMachineToolbar } from "@/renderer/components/common/MobileMachineToolbar";
@@ -502,137 +502,132 @@ export function MemoryCatalogDialog(props: {
 
   return (
     <>
-      <Modal.Backdrop
+      <Modal
         isOpen
         isKeyboardDismissDisabled={editorState !== null}
         onOpenChange={(open) => {
           if (!open && editorState === null) props.onClose();
         }}
+        size="2xl"
+        dialogClassName="sm:h-[min(44rem,80vh)]"
       >
-        <Modal.Container placement="center" scroll="inside" size="lg">
-          <Modal.Dialog className="sm:h-[min(44rem,80vh)] sm:max-w-[880px]">
-            <Modal.CloseTrigger />
-            <Modal.Header>
-              <div className="flex items-center gap-2">
-                <Modal.Heading>
-                  <Trans>Memories</Trans>
-                </Modal.Heading>
-                {entries !== undefined ? (
-                  <span
-                    data-testid="memory-count"
-                    className="rounded-full bg-foreground/10 px-2 py-0.5 text-xs font-normal tabular-nums text-muted"
-                  >
-                    {isFiltered && visibleEntries
-                      ? `${visibleEntries.length} / ${entries.length}`
-                      : entries.length}
+        <Modal.Header>
+          <div className="flex items-center gap-2">
+            <Modal.Heading>
+              <Trans>Memories</Trans>
+            </Modal.Heading>
+            {entries !== undefined ? (
+              <span
+                data-testid="memory-count"
+                className="rounded-full bg-foreground/10 px-2 py-0.5 text-xs font-normal tabular-nums text-muted"
+              >
+                {isFiltered && visibleEntries
+                  ? `${visibleEntries.length} / ${entries.length}`
+                  : entries.length}
+              </span>
+            ) : null}
+          </div>
+        </Modal.Header>
+        <Modal.Body
+          className={
+            compact
+              ? "space-y-3 pb-[var(--m-floating-dock-clearance)]"
+              : "flex min-h-0 flex-1 flex-col gap-3 !overflow-hidden"
+          }
+        >
+          {error && (
+            <p className="shrink-0 text-xs text-danger" role="alert">
+              <Trans>Couldn't load memory.</Trans>
+            </p>
+          )}
+          {!compact ? (
+            <div className="flex shrink-0 items-center gap-2">
+              {searchInput}
+              {showScopeFilter ? (
+                <Select
+                  aria-label={t`Filter by scope`}
+                  className="w-44 shrink-0 [&_button]:h-9 [&_button]:min-h-0 [&_button]:items-center [&_button]:py-0 md:[&_button]:h-8"
+                  options={scopeFilterOptions}
+                  value={activeScopeFilter}
+                  onChange={setScopeFilter}
+                />
+              ) : null}
+              <Button
+                ref={addButtonRef}
+                size="sm"
+                variant="tertiary"
+                className="shrink-0"
+                onPress={openAddModal}
+              >
+                <Plus className="size-3.5" aria-hidden="true" />
+                <Trans>Add</Trans>
+              </Button>
+            </div>
+          ) : showScopeFilter || searchTerm ? (
+            <div className="flex flex-col gap-2">
+              {showScopeFilter ? (
+                <Select
+                  aria-label={t`Filter by scope`}
+                  fullWidth
+                  options={scopeFilterOptions}
+                  value={activeScopeFilter}
+                  onChange={setScopeFilter}
+                />
+              ) : null}
+              {searchTerm ? (
+                <div className="content-surface-row flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-muted">
+                  <span className="min-w-0 truncate">
+                    <Trans>Search: {query.trim()}</Trans>
                   </span>
-                ) : null}
-              </div>
-            </Modal.Header>
-            <Modal.Body
-              className={
-                compact
-                  ? "space-y-3 p-1 pb-[var(--m-floating-dock-clearance)]"
-                  : "flex min-h-0 flex-1 flex-col gap-3 !overflow-hidden p-1"
-              }
-            >
-              {error && (
-                <p className="shrink-0 text-xs text-danger" role="alert">
-                  <Trans>Couldn't load memory.</Trans>
-                </p>
-              )}
-              {!compact ? (
-                <div className="flex shrink-0 items-center gap-2">
-                  {searchInput}
-                  {showScopeFilter ? (
-                    <Select
-                      aria-label={t`Filter by scope`}
-                      className="w-44 shrink-0 [&_button]:h-9 [&_button]:min-h-0 [&_button]:items-center [&_button]:py-0 md:[&_button]:h-8"
-                      options={scopeFilterOptions}
-                      value={activeScopeFilter}
-                      onChange={setScopeFilter}
-                    />
-                  ) : null}
-                  <Button
-                    ref={addButtonRef}
-                    size="sm"
-                    variant="tertiary"
-                    className="shrink-0"
-                    onPress={openAddModal}
+                  <button
+                    type="button"
+                    aria-label={t`Clear search`}
+                    onClick={() => setQuery("")}
+                    className="flex size-5 shrink-0 items-center justify-center rounded text-muted hover:text-foreground"
                   >
-                    <Plus className="size-3.5" aria-hidden="true" />
-                    <Trans>Add</Trans>
-                  </Button>
-                </div>
-              ) : showScopeFilter || searchTerm ? (
-                <div className="flex flex-col gap-2">
-                  {showScopeFilter ? (
-                    <Select
-                      aria-label={t`Filter by scope`}
-                      fullWidth
-                      options={scopeFilterOptions}
-                      value={activeScopeFilter}
-                      onChange={setScopeFilter}
-                    />
-                  ) : null}
-                  {searchTerm ? (
-                    <div className="content-surface-row flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-muted">
-                      <span className="min-w-0 truncate">
-                        <Trans>Search: {query.trim()}</Trans>
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={t`Clear search`}
-                        onClick={() => setQuery("")}
-                        className="flex size-5 shrink-0 items-center justify-center rounded text-muted hover:text-foreground"
-                      >
-                        <X className="size-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
-                  ) : null}
+                    <X className="size-3.5" aria-hidden="true" />
+                  </button>
                 </div>
               ) : null}
-              {compact ? (
-                listContent
-              ) : (
-                <div className="scrollbar -mx-2 min-h-0 flex-1 overflow-y-auto px-2">
-                  {listContent}
-                </div>
-              )}
-            </Modal.Body>
-            {compact && (
-              <MobileMachineToolbar
-                leading={
-                  <MobileCircleButton
-                    aria-label={t`Search memories`}
-                    aria-haspopup="dialog"
-                    aria-expanded={mobileSearchOpen}
-                    onPress={() => setMobileSearchOpen(true)}
-                  >
-                    <Search className="size-5" />
-                  </MobileCircleButton>
-                }
-                trailing={
-                  <MobileCircleButton
-                    ref={addButtonRef}
-                    aria-label={t`Add a memory`}
-                    aria-haspopup="dialog"
-                    aria-expanded={editorState?.kind === "add"}
-                    onPress={openAddModal}
-                  >
-                    <Plus className="size-5" />
-                  </MobileCircleButton>
-                }
-              />
-            )}
-            {compact && mobileSearchOpen && (
-              <BottomSheet label={t`Search memories`} onClose={() => setMobileSearchOpen(false)}>
-                <div className="px-1 pb-2 pt-1">{searchInput}</div>
-              </BottomSheet>
-            )}
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
+            </div>
+          ) : null}
+          {compact ? (
+            listContent
+          ) : (
+            <div className="scrollbar -mx-2 min-h-0 flex-1 overflow-y-auto px-2">{listContent}</div>
+          )}
+        </Modal.Body>
+        {compact && (
+          <MobileMachineToolbar
+            leading={
+              <MobileCircleButton
+                aria-label={t`Search memories`}
+                aria-haspopup="dialog"
+                aria-expanded={mobileSearchOpen}
+                onPress={() => setMobileSearchOpen(true)}
+              >
+                <Search className="size-5" />
+              </MobileCircleButton>
+            }
+            trailing={
+              <MobileCircleButton
+                ref={addButtonRef}
+                aria-label={t`Add a memory`}
+                aria-haspopup="dialog"
+                aria-expanded={editorState?.kind === "add"}
+                onPress={openAddModal}
+              >
+                <Plus className="size-5" />
+              </MobileCircleButton>
+            }
+          />
+        )}
+        {compact && mobileSearchOpen && (
+          <BottomSheet label={t`Search memories`} onClose={() => setMobileSearchOpen(false)}>
+            <div className="px-1 pb-2 pt-1">{searchInput}</div>
+          </BottomSheet>
+        )}
+      </Modal>
       {editorState && (
         <MemoryEditorDialog
           key={editorState.kind === "edit" ? editorState.entry.id : "add"}

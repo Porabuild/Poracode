@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import { Modal } from "@heroui/react";
 import { msg } from "@lingui/core/macro";
 import type { MessageDescriptor } from "@lingui/core";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Check, Download, ExternalLink } from "lucide-react";
 import { Button, Select } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { readBridge } from "@/renderer/bridge";
 import { HexVoiceError } from "@/renderer/speech/hexVoice";
 import type { HexVoiceModel, HexVoiceSetup } from "@/shared/contracts/hexVoice";
@@ -231,92 +231,89 @@ export function HexSetupDialog({
   })();
 
   return (
-    <Modal.Backdrop isOpen={isOpen} onOpenChange={onOpenChange}>
-      <Modal.Container>
-        <Modal.Dialog className="sm:max-w-[460px]">
-          <Modal.CloseTrigger />
-          <Modal.Header>
-            <Modal.Heading>{t`Hex setup`}</Modal.Heading>
-          </Modal.Header>
-          <Modal.Body className="flex flex-col gap-3 p-4">
-            <div className="min-h-8 text-xs">
-              {connectionError ? (
-                <p role="alert" className="line-clamp-2 text-danger" title={connectionError}>
-                  {connectionError}
-                </p>
-              ) : (
-                <>
-                  <p className="truncate text-muted" title={processingLocation}>
-                    {processingLocation}
-                  </p>
-                  <p className="truncate text-muted" title={hostLine ?? undefined}>
-                    {hostLine ?? "\u00a0"}
-                  </p>
-                </>
-              )}
-            </div>
-            <SetupStep
-              number={1}
-              complete={Boolean(engineInstalled)}
-              title={t`Engine`}
-              action={engineAction}
-              detail={engineDetail.detail}
-              tone={engineDetail.tone}
-              progress={installing ? engine?.progress : null}
-              progressLabel={t`Engine installation progress`}
-            />
-            <SetupStep
-              number={2}
-              complete={ready}
-              title={t`Voice model`}
-              action={modelAction}
-              detail={modelDetail.detail}
-              tone={modelDetail.tone}
-              progress={preparing ? preparation?.progress : null}
-              progressLabel={t`Model preparation progress`}
-            >
-              <Select
-                aria-label={t`Hex voice model`}
-                className="w-full"
-                options={models.map((item) => ({
-                  id: item.id,
-                  label: item.installed && item.verified ? t`${item.name} · Installed` : item.name,
-                  detail: item.downloadBytes
-                    ? t`${Math.ceil(item.downloadBytes / 1_000_000)} MB download`
-                    : t`Download size unavailable`,
-                }))}
-                value={model}
-                isDisabled={busy || !engineInstalled || preparing || !models.length}
-                onChange={onModelChange}
-                placeholder={engineInstalled ? t`Select a model` : t`Install the engine first`}
-              />
-            </SetupStep>
-            <p className="text-xs text-muted">
-              <Trans>
-                Audio is sent only to your selected host, not to a cloud transcription service.
-                Recordings are limited to five minutes. Models have separate licenses; download size
-                is not memory usage.
-              </Trans>
+    <Modal
+      isOpen={isOpen}
+      onOpenChange={onOpenChange}
+      size="sm"
+      title={t`Hex setup`}
+      footer={
+        <>
+          <Button
+            variant="ghost"
+            className="mr-auto text-muted"
+            onPress={() =>
+              void readBridge().openExternal("https://github.com/anomalyco/hex#readme")
+            }
+          >
+            <ExternalLink className="size-3.5" aria-hidden="true" />
+            <Trans>Documentation and licenses</Trans>
+          </Button>
+          <Modal.CancelButton>
+            <Trans>Close</Trans>
+          </Modal.CancelButton>
+        </>
+      }
+    >
+      <div className="min-h-8 text-xs">
+        {connectionError ? (
+          <p role="alert" className="line-clamp-2 text-danger" title={connectionError}>
+            {connectionError}
+          </p>
+        ) : (
+          <>
+            <p className="truncate text-muted" title={processingLocation}>
+              {processingLocation}
             </p>
-          </Modal.Body>
-          <Modal.Footer>
-            <Button
-              variant="ghost"
-              className="mr-auto text-muted"
-              onPress={() =>
-                void readBridge().openExternal("https://github.com/anomalyco/hex#readme")
-              }
-            >
-              <ExternalLink className="size-3.5" aria-hidden="true" />
-              <Trans>Documentation and licenses</Trans>
-            </Button>
-            <Button slot="close" variant="ghost" className="text-muted">
-              <Trans>Close</Trans>
-            </Button>
-          </Modal.Footer>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+            <p className="truncate text-muted" title={hostLine ?? undefined}>
+              {hostLine ?? "\u00a0"}
+            </p>
+          </>
+        )}
+      </div>
+      <SetupStep
+        number={1}
+        complete={Boolean(engineInstalled)}
+        title={t`Engine`}
+        action={engineAction}
+        detail={engineDetail.detail}
+        tone={engineDetail.tone}
+        progress={installing ? engine?.progress : null}
+        progressLabel={t`Engine installation progress`}
+      />
+      <SetupStep
+        number={2}
+        complete={ready}
+        title={t`Voice model`}
+        action={modelAction}
+        detail={modelDetail.detail}
+        tone={modelDetail.tone}
+        progress={preparing ? preparation?.progress : null}
+        progressLabel={t`Model preparation progress`}
+      >
+        <Select
+          aria-label={t`Hex voice model`}
+          className="w-full"
+          options={models.map((item) => ({
+            id: item.id,
+            label: item.installed && item.verified ? t`${item.name} · Installed` : item.name,
+            detail: item.downloadBytes
+              ? t`${Math.ceil(item.downloadBytes / 1_000_000)} MB download`
+              : t`Download size unavailable`,
+          }))}
+          value={model}
+          isDisabled={busy || !engineInstalled || preparing || !models.length}
+          onChange={onModelChange}
+          placeholder={engineInstalled ? t`Select a model` : t`Install the engine first`}
+        />
+      </SetupStep>
+      <p className="text-xs text-muted">
+        <Trans>
+          Audio is sent only to your selected host, not to a cloud transcription service. Recordings
+          are limited to five minutes. Models have separate licenses; download size is not memory
+          usage.
+        </Trans>
+      </p>
+    </Modal>
   );
 }
 

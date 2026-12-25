@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { Label, Modal, TextField, toast } from "@heroui/react";
+import { Label, TextField, toast } from "@heroui/react";
 import { Pause, Pencil, Play, X } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { MAX_GOAL_OBJECTIVE_LENGTH, type ThreadGoalControl } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
-import { Button, TextArea } from "@/renderer/components/common";
+import { TextArea } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { ThreadDockIconButton } from "./ThreadDockUI";
 import type { ThreadGoalDockState } from "./threadGoalState";
 
@@ -94,47 +95,38 @@ export function ThreadGoalControls({ threadId, state, onDismiss }: ThreadGoalCon
         </ThreadDockIconButton>
       ) : null}
       {objectiveDraft !== null ? (
-        <Modal.Backdrop isOpen onOpenChange={(open) => !open && setObjectiveDraft(null)}>
-          <Modal.Container placement="center" size="md">
-            <Modal.Dialog>
-              <Modal.CloseTrigger />
-              <Modal.Header>
-                <Modal.Heading>
-                  <Trans>Edit goal</Trans>
-                </Modal.Heading>
-              </Modal.Header>
-              <Modal.Body className="p-4">
-                <TextField>
-                  <Label>
-                    <Trans>Goal objective</Trans>
-                  </Label>
-                  <TextArea
-                    autoFocus // eslint-disable-line jsx-a11y/no-autofocus -- opened edit dialog, expected focus target
-                    maxLength={MAX_GOAL_OBJECTIVE_LENGTH}
-                    rows={5}
-                    value={objectiveDraft}
-                    onChange={(event) => setObjectiveDraft(event.target.value)}
-                  />
-                </TextField>
-              </Modal.Body>
-              <Modal.Footer>
-                <Button slot="close" variant="ghost" size="sm" className="text-muted">
-                  <Trans>Cancel</Trans>
-                </Button>
-                <Button
-                  variant="tertiary"
-                  size="sm"
-                  className="text-white"
-                  isDisabled={!normalizedObjective || normalizedObjective === state.objective}
-                  isPending={pendingAction === "edit"}
-                  onPress={() => void saveObjective()}
-                >
-                  <Trans>Save</Trans>
-                </Button>
-              </Modal.Footer>
-            </Modal.Dialog>
-          </Modal.Container>
-        </Modal.Backdrop>
+        <Modal
+          isOpen
+          onClose={() => setObjectiveDraft(null)}
+          size="sm"
+          title={<Trans>Edit goal</Trans>}
+          footer={
+            <>
+              <Modal.CancelButton size="sm" />
+              <Modal.ActionButton
+                size="sm"
+                isDisabled={!normalizedObjective || normalizedObjective === state.objective}
+                isPending={pendingAction === "edit"}
+                onPress={() => void saveObjective()}
+              >
+                <Trans>Save</Trans>
+              </Modal.ActionButton>
+            </>
+          }
+        >
+          <TextField>
+            <Label>
+              <Trans>Goal objective</Trans>
+            </Label>
+            <TextArea
+              autoFocus // eslint-disable-line jsx-a11y/no-autofocus -- opened edit dialog, expected focus target
+              maxLength={MAX_GOAL_OBJECTIVE_LENGTH}
+              rows={5}
+              value={objectiveDraft}
+              onChange={(event) => setObjectiveDraft(event.target.value)}
+            />
+          </TextField>
+        </Modal>
       ) : null}
     </>
   );

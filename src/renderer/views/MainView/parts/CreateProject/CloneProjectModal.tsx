@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { FolderOpen, Link2 } from "lucide-react";
-import { Button, Label, Modal, Tabs } from "@heroui/react";
+import { Button, Label, Tabs } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { GitHubAccount, GitHubRepoSummary, ProjectLocation } from "@/shared/contracts";
 import {
@@ -24,6 +24,7 @@ import {
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { ContentSurface, Input, PixelLoader } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { GitHubMark } from "@/renderer/components/common/BrandIcons";
 import { GitHubAccountPicker, GitHubRepoBrowser } from "./GitHubRepoBrowser";
 import { MachineFolderPicker } from "./MachineFolderPicker";
@@ -72,19 +73,18 @@ export function CloneProjectModal() {
   const open = usePanelStore((s) => s.cloneProjectModalOpen);
 
   return (
-    <Modal.Backdrop
+    <Modal
       isOpen={open}
       onOpenChange={(next) => {
         if (!next) usePanelStore.getState().closeCloneProjectModal();
       }}
+      size="md"
+      showCloseButton={false}
+      /* Fixed height: tabs, loading, results and errors all swap in place. */
+      dialogClassName="h-[min(40rem,85vh)]"
     >
-      <Modal.Container scroll="inside">
-        {/* Fixed height: tabs, loading, results and errors all swap in place. */}
-        <Modal.Dialog className="h-[min(40rem,85vh)] sm:max-w-[560px]">
-          {open ? <CloneProjectForm /> : null}
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+      {open ? <CloneProjectForm /> : null}
+    </Modal>
   );
 }
 
@@ -325,11 +325,7 @@ function CloneProjectForm() {
   if (busy) {
     return (
       <>
-        <Modal.Header>
-          <Modal.Heading>
-            <Trans>Cloning…</Trans>
-          </Modal.Heading>
-        </Modal.Header>
+        <Modal.Header title={<Trans>Cloning…</Trans>} />
         <Modal.Body className="flex flex-col items-center justify-center gap-4 text-center">
           <PixelLoader size="lg" className="text-foreground" />
           <div className="flex flex-col gap-1">
@@ -345,9 +341,9 @@ function CloneProjectForm() {
           </div>
         </Modal.Body>
         <Modal.Footer>
-          <Button variant="tertiary" isDisabled isPending>
+          <Modal.ActionButton isDisabled isPending>
             <Trans>Cloning…</Trans>
-          </Button>
+          </Modal.ActionButton>
         </Modal.Footer>
       </>
     );
@@ -356,15 +352,11 @@ function CloneProjectForm() {
   return (
     <>
       <Modal.CloseTrigger />
-      <Modal.Header className="gap-1">
-        <Modal.Heading>
-          <Trans>Clone a repository</Trans>
-        </Modal.Heading>
-        <p className="text-xs text-muted">
-          <Trans>Browse your GitHub repositories or paste a clone URL.</Trans>
-        </p>
-      </Modal.Header>
-      <Modal.Body className="mt-4 flex flex-col gap-3">
+      <Modal.Header
+        title={<Trans>Clone a repository</Trans>}
+        description={<Trans>Browse your GitHub repositories or paste a clone URL.</Trans>}
+      />
+      <Modal.Body className="flex flex-col gap-3">
         <Tabs
           selectedKey={mode}
           onSelectionChange={(key) => selectMode(key as CloneMode)}
@@ -488,16 +480,10 @@ function CloneProjectForm() {
             {inlineError}
           </p>
         ) : null}
-        <Button slot="close" variant="ghost" className="text-muted">
-          <Trans>Cancel</Trans>
-        </Button>
-        <Button
-          variant="tertiary"
-          isDisabled={!!validationError}
-          onPress={() => void handleSubmit()}
-        >
+        <Modal.CancelButton />
+        <Modal.ActionButton isDisabled={!!validationError} onPress={() => void handleSubmit()}>
           <Trans>Clone</Trans>
-        </Button>
+        </Modal.ActionButton>
       </Modal.Footer>
       {machinePickerOpen && machineKey ? (
         <MachineFolderPicker

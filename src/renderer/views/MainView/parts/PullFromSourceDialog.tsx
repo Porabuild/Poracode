@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertDialog, toast } from "@heroui/react";
+import { toast } from "@heroui/react";
 import { Trans } from "@lingui/react/macro";
 import { buildWorktreeLocation } from "@/shared/worktree";
 import { msg } from "@/shared/messages";
@@ -9,7 +9,7 @@ import {
   runGitPullFromSource,
   showGitActionError,
 } from "@/renderer/actions/gitCommandRunner";
-import { Button } from "@/renderer/components/common/Button";
+import { AlertModal } from "@/renderer/components/common/ConfirmDialog";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
   gitReviewActionStoreKey,
@@ -83,39 +83,26 @@ export function PullFromSourceDialog() {
     }
   }
 
-  const dialogContent = (
-    <>
-      <AlertDialog.Header className="gap-1">
-        <AlertDialog.Heading>
-          <Trans>Pull from {activeDialog.sourceBranch}?</Trans>
-        </AlertDialog.Heading>
-        <p className="text-sm leading-5 text-muted">
+  return (
+    <AlertModal isOpen onClose={handleClose} isDismissLocked={isPulling}>
+      <AlertModal.Header
+        title={<Trans>Pull from {activeDialog.sourceBranch}?</Trans>}
+        description={
           <Trans>
             This worktree has local changes. Poracode can temporarily stash them, pull from{" "}
             {activeDialog.sourceBranch}, then re-apply your changes.
           </Trans>
-        </p>
-      </AlertDialog.Header>
-      <AlertDialog.Footer>
-        <Button slot="close" variant="ghost" className="text-muted" isDisabled={isPulling}>
-          <Trans>Cancel</Trans>
-        </Button>
-        <Button
-          variant="tertiary"
+        }
+      />
+      <AlertModal.Footer>
+        <AlertModal.CancelButton isDisabled={isPulling} />
+        <AlertModal.ActionButton
           onPress={() => void handleStashPullReapply()}
           isPending={isPulling}
         >
           <Trans>Stash & Pull</Trans>
-        </Button>
-      </AlertDialog.Footer>
-    </>
-  );
-
-  return (
-    <AlertDialog.Backdrop isOpen onOpenChange={(open) => !open && handleClose()}>
-      <AlertDialog.Container size="sm">
-        <AlertDialog.Dialog className="sm:max-w-[420px] !p-4">{dialogContent}</AlertDialog.Dialog>
-      </AlertDialog.Container>
-    </AlertDialog.Backdrop>
+        </AlertModal.ActionButton>
+      </AlertModal.Footer>
+    </AlertModal>
   );
 }
