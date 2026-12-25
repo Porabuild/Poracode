@@ -9,13 +9,15 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use crate::native_supervisor::detection::acp_probe::{AcpProbeOptions, probe_acp_capabilities};
 use crate::native_supervisor::detection::binary::{
     parse_semver_triplet, run_command_with_timeout, user_home_dir,
 };
 use crate::native_supervisor::detection::capabilities::{
-    ProbedCapabilities, ProviderStatusOverlay, base_cap_json, capitalize_word, make_model_option,
-    strip_ansi,
+    ProbedCapabilities, ProviderStatusOverlay, base_cap_json, canonical_effort_rank,
+    capitalize_word, make_model_option, strip_ansi,
 };
+use crate::native_supervisor::detection::probe_scope;
 
 /// The planner behind each Orchestrator row of the last model list, by row id.
 static PLANNERS: Mutex<BTreeMap<String, OrchestratorPlanner>> = Mutex::new(BTreeMap::new());
@@ -35,12 +37,14 @@ pub(crate) fn orchestrator_planner(model_id: &str) -> Option<OrchestratorPlanner
         .cloned()
 }
 
-const DEFAULT_EFFORT_SLUGS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-const EFFORT_ORDER: &[&str] = &["Low", "Medium", "High", "XHigh", "Max"];
+const DEFAULT_EFFORT_SLUGS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION: (u32, u32, u32) = (1, 5, 4);
 // Verified with 1.6.2. Older CLIs may treat an unknown command as a prompt.
 pub(crate) const LOGIN_STATUS_MIN_VERSION: (u32, u32, u32) = (1, 6, 2);
 const LOGIN_STATUS_TIMEOUT: Duration = Duration::from_secs(20);
+const CLI_HELP_TIMEOUT: Duration = Duration::from_secs(5);
+const CLI_MODELS_TIMEOUT: Duration = Duration::from_secs(15);
+const ACP_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const CLI_PROFILE_DIR: &str = ".gemini/antigravity-cli";
 
 // Verified against the noninteractive `agy models` output of 1.5.32.
@@ -349,8 +353,8 @@ fn sort_efforts(efforts: &[String]) -> Vec<String> {
         .cloned()
         .collect();
     unique.sort_by(|a, b| {
-        let ia = EFFORT_ORDER.iter().position(|e| e == a);
-        let ib = EFFORT_ORDER.iter().position(|e| e == b);
+        let ia = canonical_effort_rank(a);
+        let ib = canonical_effort_rank(b);
         match (ia, ib) {
             (Some(la), Some(lb)) => la.cmp(&lb),
             (Some(_), None) => std::cmp::Ordering::Less,
@@ -374,6 +378,13 @@ fn orchestrator_family(label: &str) -> Option<&str> {
 }
 
 pub fn build_antigravity_model_capabilities(variants: &[AntigravityVariant]) -> ProbedCapabilities {
+    build_antigravity_model_capabilities_with_options(variants, true)
+}
+
+fn build_antigravity_model_capabilities_with_options(
+    variants: &[AntigravityVariant],
+    propagate_orchestrator: bool,
+) -> ProbedCapabilities {
     let mut models: Vec<Value> = Vec::new();
     let mut model_efforts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut seen = HashSet::new();
@@ -398,41 +409,45 @@ pub fn build_antigravity_model_capabilities(variants: &[AntigravityVariant]) -> 
         *effs = sort_efforts(effs);
     }
 
-    // Orchestrator planner effort propagation: e.g. `Orchestrator (Neon)` -> `Gemini 4 Neon`
-    let snapshot = model_efforts.clone();
-    for m in &models {
-        let Some(id) = m["id"].as_str() else {
-            continue;
-        };
-        if model_efforts.get(id).is_some_and(|e| !e.is_empty()) {
-            continue;
-        }
-        let label = m["label"].as_str().unwrap_or("");
-        if let Some(family) = orchestrator_family(label) {
-            let suffix = format!(" {}", family.to_ascii_lowercase());
-            for cand in &models {
-                let Some(cand_id) = cand["id"].as_str() else {
-                    continue;
-                };
-                let cand_label = cand["label"].as_str().unwrap_or("").trim();
-                if orchestrator_family(cand_label).is_some()
-                    || !cand_label.to_ascii_lowercase().ends_with(&suffix)
-                {
-                    continue;
-                }
-                if let Some(effs) = snapshot.get(cand_id)
-                    && !effs.is_empty()
-                {
-                    let planner = OrchestratorPlanner {
-                        label: cand_label.to_owned(),
-                        efforts: effs.clone(),
+    // Orchestrator planner effort propagation: e.g. `Orchestrator (Neon)` -> `Gemini 4 Neon`.
+    // Only applies to the CLI surface (`agy --settings`); `agy acp` rejects every `thought_level`
+    // on Orchestrator models.
+    if propagate_orchestrator {
+        let snapshot = model_efforts.clone();
+        for m in &models {
+            let Some(id) = m["id"].as_str() else {
+                continue;
+            };
+            if model_efforts.get(id).is_some_and(|e| !e.is_empty()) {
+                continue;
+            }
+            let label = m["label"].as_str().unwrap_or("");
+            if let Some(family) = orchestrator_family(label) {
+                let suffix = format!(" {}", family.to_ascii_lowercase());
+                for cand in &models {
+                    let Some(cand_id) = cand["id"].as_str() else {
+                        continue;
                     };
-                    PLANNERS
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(id.to_owned(), planner);
-                    model_efforts.insert(id.to_owned(), effs.clone());
-                    break;
+                    let cand_label = cand["label"].as_str().unwrap_or("").trim();
+                    if orchestrator_family(cand_label).is_some()
+                        || !cand_label.to_ascii_lowercase().ends_with(&suffix)
+                    {
+                        continue;
+                    }
+                    if let Some(effs) = snapshot.get(cand_id)
+                        && !effs.is_empty()
+                    {
+                        let planner = OrchestratorPlanner {
+                            label: cand_label.to_owned(),
+                            efforts: effs.clone(),
+                        };
+                        PLANNERS
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(id.to_owned(), planner);
+                        model_efforts.insert(id.to_owned(), effs.clone());
+                        break;
+                    }
                 }
             }
         }
@@ -491,6 +506,10 @@ fn gemini_model_id_from_label(label: &str) -> Option<String> {
 }
 
 pub fn build_antigravity_acp_model_capabilities(models: &[Value]) -> ProbedCapabilities {
+    let default_effort_slugs: Vec<String> = DEFAULT_EFFORT_SLUGS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
     let variants: Vec<AntigravityVariant> = models
         .iter()
         .filter_map(|m| {
@@ -518,17 +537,21 @@ pub fn build_antigravity_acp_model_capabilities(models: &[Value]) -> ProbedCapab
                     cli_model: id.to_owned(),
                     provider: Some(desc.unwrap_or("Google DeepMind").to_owned()),
                 }),
-                _ => Some(AntigravityVariant {
-                    model: id.to_owned(),
-                    label: Some(raw_label.to_owned()),
-                    effort: None,
-                    cli_model: id.to_owned(),
-                    provider: desc.map(str::to_owned),
-                }),
+                _ => split_slug_model(id, desc, &default_effort_slugs, Some(raw_label))
+                    .filter(|v| v.effort.is_some())
+                    .or_else(|| {
+                        Some(AntigravityVariant {
+                            model: id.to_owned(),
+                            label: Some(raw_label.to_owned()),
+                            effort: None,
+                            cli_model: id.to_owned(),
+                            provider: desc.map(str::to_owned),
+                        })
+                    }),
             }
         })
         .collect();
-    build_antigravity_model_capabilities(&variants)
+    build_antigravity_model_capabilities_with_options(&variants, false)
 }
 
 pub fn parse_antigravity_efforts_help(raw: &str) -> Vec<String> {
@@ -760,6 +783,33 @@ fn login_state(status_code: Option<i32>, timed_out: bool, has_profile: bool) -> 
     }
 }
 
+fn lowercase_acp_model_capabilities(
+    gui_caps: &mut ProbedCapabilities,
+    models: ProbedCapabilities,
+    default_effort_override: Option<&str>,
+) {
+    gui_caps.models = models.models;
+    gui_caps.efforts = models.efforts.map(|efforts| {
+        efforts
+            .into_iter()
+            .map(|e| e.to_ascii_lowercase())
+            .collect()
+    });
+    gui_caps.default_effort = default_effort_override
+        .map(str::to_owned)
+        .or_else(|| models.default_effort.map(|e| e.to_ascii_lowercase()));
+    gui_caps.model_efforts = models.model_efforts.map(|mut efforts| {
+        for values in efforts.values_mut().filter_map(Value::as_array_mut) {
+            for value in values {
+                if let Value::String(level) = value {
+                    level.make_ascii_lowercase();
+                }
+            }
+        }
+        efforts
+    });
+}
+
 fn probe_with_auth_context(
     bin: Option<&Path>,
     version: Option<&str>,
@@ -767,26 +817,47 @@ fn probe_with_auth_context(
     home: Option<&Path>,
     instance_env: Option<&BTreeMap<String, String>>,
 ) -> ProviderStatusOverlay {
-    let supports_login = version
-        .and_then(parse_semver_triplet)
-        .is_some_and(|v| v >= LOGIN_STATUS_MIN_VERSION);
+    probe_with_auth_context_and_login_timeout(
+        bin,
+        version,
+        has_api_key,
+        home,
+        instance_env,
+        LOGIN_STATUS_TIMEOUT,
+    )
+}
+
+fn probe_with_auth_context_and_login_timeout(
+    bin: Option<&Path>,
+    version: Option<&str>,
+    has_api_key: bool,
+    home: Option<&Path>,
+    instance_env: Option<&BTreeMap<String, String>>,
+    login_status_timeout: Duration,
+) -> ProviderStatusOverlay {
+    let mut probe_env = instance_env.cloned().unwrap_or_default();
+    crate::native_supervisor::detection_usage::apply_base_spawn_env("antigravity", &mut probe_env);
+
+    let cli_version = version.and_then(parse_semver_triplet);
+    let supports_login = cli_version.is_some_and(|v| v >= LOGIN_STATUS_MIN_VERSION);
     let login_command = if supports_login { "agy login" } else { "agy" };
-    let auth_state_cli = if has_api_key {
-        Some("authenticated".to_owned())
+    let (auth_state_cli, live_auth_proven) = if has_api_key {
+        (Some("authenticated".to_owned()), true)
     } else if let Some(exe) = bin.filter(|_| supports_login) {
-        let mut env = instance_env.cloned().unwrap_or_default();
-        crate::native_supervisor::detection_usage::apply_base_spawn_env("antigravity", &mut env);
         let result = run_command_with_timeout(
             exe,
             &["login", "--status"],
-            &env,
+            &probe_env,
             home,
-            LOGIN_STATUS_TIMEOUT,
+            login_status_timeout,
         );
         let has_profile = home.is_some_and(|home| home.join(CLI_PROFILE_DIR).is_dir());
-        Some(login_state(result.status_code, result.timed_out, has_profile).to_owned())
+        (
+            Some(login_state(result.status_code, result.timed_out, has_profile).to_owned()),
+            result.status_code == Some(0),
+        )
     } else {
-        home.map(|home| {
+        let state = home.map(|home| {
             if [".gemini/antigravity/auth.json", ".agy/auth.json"]
                 .iter()
                 .any(|path| {
@@ -801,7 +872,67 @@ fn probe_with_auth_context(
             } else {
                 "missing".to_owned()
             }
+        });
+        let proven = state.as_deref() == Some("authenticated");
+        (state, proven)
+    };
+
+    // Only invoke live model/ACP probes once sign-in is proven (not merely
+    // preserved by a timed-out `login --status` heuristic): on signed-out or
+    // expired installs `agy` can launch an interactive browser login flow.
+    let can_probe_live = cli_version.is_some() && live_auth_proven;
+
+    let acp_installed =
+        bin.is_some() && cli_version.is_some_and(|v| v >= ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION);
+
+    let (live_help_out, live_models_out, live_acp_out) = if let Some(exe) =
+        bin.filter(|_| can_probe_live)
+    {
+        let distro = probe_scope::current();
+        std::thread::scope(|s| {
+            let env_ref = &probe_env;
+            let help_h = s.spawn({
+                let distro = distro.clone();
+                move || {
+                    probe_scope::run_in(distro, || {
+                        run_command_with_timeout(exe, &["--help"], env_ref, home, CLI_HELP_TIMEOUT)
+                    })
+                }
+            });
+            let models_h = s.spawn({
+                let distro = distro.clone();
+                move || {
+                    probe_scope::run_in(distro, || {
+                        run_command_with_timeout(
+                            exe,
+                            &["models"],
+                            env_ref,
+                            home,
+                            CLI_MODELS_TIMEOUT,
+                        )
+                    })
+                }
+            });
+            let acp_res = if acp_installed {
+                let opts = AcpProbeOptions {
+                    args: &["acp", "--app-data-dir", "antigravity-acp"],
+                    env: probe_env.clone(),
+                    timeout: ACP_PROBE_TIMEOUT,
+                    preserve_empty_model_efforts: true,
+                    ..AcpProbeOptions::default()
+                };
+                probe_acp_capabilities(exe, &opts)
+            } else {
+                None
+            };
+            (
+                Some(help_h.join().unwrap_or_default()),
+                Some(models_h.join().unwrap_or_default()),
+                acp_res,
+            )
         })
+    } else {
+        (None, None, None)
     };
 
     let mut cli_caps = ProbedCapabilities {
@@ -822,18 +953,19 @@ fn probe_with_auth_context(
         ..ProbedCapabilities::default()
     };
 
-    // Use known model selections without starting an interactive CLI or ACP session.
     let effort_slugs: Vec<String> = DEFAULT_EFFORT_SLUGS
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-    let cli_version = version.and_then(parse_semver_triplet);
     if bin.is_some() && cli_version.is_none() {
         // A cold version probe can time out. Let the CLI choose until refresh
         // rather than saving a retired model from the older catalog.
         cli_caps.models = vec![make_model_option("auto", "Auto", None, None)];
     } else if bin.is_some() {
-        let variants: Vec<_> = if cli_version.is_some_and(|v| v >= (1, 5, 32)) {
+        // Seed from verified static selections, then replace with live `agy models`
+        // discovery when authenticated so newly added models and effort ladders
+        // appear without code changes.
+        let fallback_variants: Vec<_> = if cli_version.is_some_and(|v| v >= (1, 5, 32)) {
             parse_antigravity_model_variants_output(ANTIGRAVITY_1532_CLI_MODELS, &effort_slugs)
         } else {
             [
@@ -853,17 +985,35 @@ fn probe_with_auth_context(
             .filter_map(|id| split_cli_model(id, None, &effort_slugs, None))
             .collect()
         };
-        let models = build_antigravity_model_capabilities(&variants);
+        let mut live_variants = Vec::new();
+        if let Some(models_out) = live_models_out.as_ref().filter(|out| out.ok) {
+            let live_effort_slugs = live_help_out
+                .as_ref()
+                .map(|help_out| {
+                    let help_raw = format!("{}\n{}", help_out.stdout, help_out.stderr);
+                    parse_antigravity_efforts_help(&help_raw)
+                })
+                .filter(|efforts| !efforts.is_empty())
+                .unwrap_or(effort_slugs);
+            let models_raw = if !models_out.stdout.trim().is_empty() {
+                &models_out.stdout
+            } else {
+                &models_out.stderr
+            };
+            live_variants = parse_antigravity_model_variants_output(models_raw, &live_effort_slugs);
+        }
+        let chosen_variants = if live_variants.is_empty() {
+            &fallback_variants
+        } else {
+            &live_variants
+        };
+        let models = build_antigravity_model_capabilities(chosen_variants);
         cli_caps.models = models.models;
         cli_caps.efforts = models.efforts;
         cli_caps.default_effort = models.default_effort;
         cli_caps.model_efforts = models.model_efforts;
     }
 
-    let acp_installed = bin.is_some()
-        && version
-            .and_then(parse_semver_triplet)
-            .is_some_and(|v| v >= ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION);
     let mut gui_caps = ProbedCapabilities {
         runtime_label: Some("ACP".to_owned()),
         show_runtime_label_in_picker: Some(false),
@@ -876,6 +1026,7 @@ fn probe_with_auth_context(
         ]),
         default_approval_policy: Some("never".to_owned()),
         bypass_permissions: Some(json!({ "approvalPolicy": "never" })),
+        auto_approval: Some(json!({ "approvalPolicy": "auto" })),
         supports_resume: Some(true),
         supports_one_shot: Some(false),
         supports_direct_input: Some(true),
@@ -887,11 +1038,12 @@ fn probe_with_auth_context(
         ..ProbedCapabilities::default()
     };
 
+    let mut acp_auth_state: Option<String> = None;
+    let mut acp_session_established: Option<bool> = None;
+    let mut acp_provider_metadata: Option<Value> = None;
+
     if acp_installed {
-        let models = if version
-            .and_then(parse_semver_triplet)
-            .is_some_and(|v| v >= (1, 5, 32))
-        {
+        let fallback_models = if cli_version.is_some_and(|v| v >= (1, 5, 32)) {
             let catalog: &[(&str, &str, &str, &[&str])] = &[
                 (
                     "gemini-4-neon",
@@ -909,7 +1061,7 @@ fn probe_with_auth_context(
                     "gemini-helium",
                     "Gemini Helium",
                     "Google DeepMind",
-                    &["Low"],
+                    &["Low", "Medium", "High", "XHigh"],
                 ),
                 (
                     "gemini-4-hydrogen",
@@ -921,13 +1073,13 @@ fn probe_with_auth_context(
                     "gemini-pro-orchestrator-neon",
                     "Orchestrator (Neon)",
                     "Google DeepMind",
-                    &["Low", "Medium", "High", "XHigh"],
+                    &[],
                 ),
                 (
                     "gemini-pro-orchestrator",
                     "Orchestrator (Carbon)",
                     "Google DeepMind",
-                    &["Low", "Medium", "High"],
+                    &[],
                 ),
                 (
                     "claude-opus-5-5",
@@ -945,16 +1097,29 @@ fn probe_with_auth_context(
             let variants: Vec<_> = catalog
                 .iter()
                 .flat_map(|(id, label, provider, efforts)| {
-                    efforts.iter().map(move |effort| AntigravityVariant {
-                        model: (*id).to_owned(),
-                        label: Some((*label).to_owned()),
-                        effort: Some((*effort).to_owned()),
-                        cli_model: (*id).to_owned(),
-                        provider: Some((*provider).to_owned()),
-                    })
+                    if efforts.is_empty() {
+                        vec![AntigravityVariant {
+                            model: (*id).to_owned(),
+                            label: Some((*label).to_owned()),
+                            effort: None,
+                            cli_model: (*id).to_owned(),
+                            provider: Some((*provider).to_owned()),
+                        }]
+                    } else {
+                        efforts
+                            .iter()
+                            .map(|effort| AntigravityVariant {
+                                model: (*id).to_owned(),
+                                label: Some((*label).to_owned()),
+                                effort: Some((*effort).to_owned()),
+                                cli_model: (*id).to_owned(),
+                                provider: Some((*provider).to_owned()),
+                            })
+                            .collect()
+                    }
                 })
                 .collect();
-            build_antigravity_model_capabilities(&variants)
+            build_antigravity_model_capabilities_with_options(&variants, false)
         } else {
             let models: Vec<Value> = [
                 "gemini-4-argon-high",
@@ -980,32 +1145,67 @@ fn probe_with_auth_context(
             .collect();
             build_antigravity_acp_model_capabilities(&models)
         };
+        lowercase_acp_model_capabilities(
+            &mut gui_caps,
+            fallback_models,
+            cli_version
+                .is_some_and(|v| v >= (1, 5, 32))
+                .then_some("high"),
+        );
 
-        gui_caps.models = models.models;
-        gui_caps.efforts = models.efforts.map(|efforts| {
-            efforts
-                .into_iter()
-                .map(|e| e.to_ascii_lowercase())
-                .collect()
-        });
-        gui_caps.default_effort = if version
-            .and_then(parse_semver_triplet)
-            .is_some_and(|v| v >= (1, 5, 32))
-        {
-            Some("high".into())
-        } else {
-            models.default_effort.map(|e| e.to_ascii_lowercase())
-        };
-        gui_caps.model_efforts = models.model_efforts.map(|mut efforts| {
-            for values in efforts.values_mut().filter_map(Value::as_array_mut) {
-                for value in values {
-                    if let Value::String(level) = value {
-                        level.make_ascii_lowercase();
-                    }
+        if let Some(acp) = live_acp_out {
+            acp_session_established = Some(acp.session_established);
+            if acp.session_established {
+                acp_auth_state = Some("authenticated".to_owned());
+            } else if acp.auth_state.as_deref() == Some("missing") {
+                acp_auth_state = Some("missing".to_owned());
+            }
+            if !acp.models.is_empty() {
+                if acp.efforts.as_ref().is_some_and(|e| !e.is_empty()) {
+                    gui_caps.models = acp.models;
+                    gui_caps.sub_providers = acp.sub_providers;
+                    gui_caps.model_sub_provider = acp.model_sub_provider;
+                    gui_caps.efforts = acp.efforts;
+                    gui_caps.default_effort = acp.default_effort;
+                    gui_caps.model_efforts = acp.model_efforts;
+                    gui_caps.model_default_efforts = acp.model_default_efforts;
+                    gui_caps.thinking_models = acp.thinking_models;
+                    gui_caps.fast_models = acp.fast_models;
+                    gui_caps.context_sizes = acp.context_sizes;
+                    gui_caps.model_context_sizes = acp.model_context_sizes;
+                } else {
+                    let collapsed = build_antigravity_acp_model_capabilities(&acp.models);
+                    lowercase_acp_model_capabilities(&mut gui_caps, collapsed, None);
                 }
             }
-            efforts
-        });
+            if !acp.modes.is_empty() {
+                gui_caps.modes = Some(acp.modes);
+            }
+            if !acp.approval_policies.is_empty() {
+                let mut pols = acp.approval_policies;
+                if !pols.iter().any(|p| p["id"].as_str() == Some("never")) {
+                    pols.push(json!({ "id": "never", "label": "Trusted" }));
+                }
+                gui_caps.auto_approval = pols
+                    .iter()
+                    .any(|p| p["id"].as_str() == Some("auto"))
+                    .then(|| json!({ "approvalPolicy": "auto" }));
+                gui_caps.approval_policies = Some(pols);
+            }
+            if !acp.slash_commands.is_empty() {
+                gui_caps.slash_commands = Some(acp.slash_commands);
+            }
+            gui_caps.supports_resume = Some(acp.supports_resume);
+            if let Some(tier_name) = acp
+                .acp_meta
+                .as_ref()
+                .and_then(|m| m["antigravity"]["tier"]["name"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                acp_provider_metadata = Some(json!({ "plan": tier_name }));
+            }
+        }
     }
 
     let mut cli_cap_obj = base_cap_json(&cli_caps);
@@ -1024,6 +1224,7 @@ fn probe_with_auth_context(
     let cli_auth = auth_state_cli
         .clone()
         .unwrap_or_else(|| "unknown".to_owned());
+    let acp_auth = acp_auth_state.unwrap_or_else(|| cli_auth.clone());
     let mut runtime_variants = Map::new();
     let with_version = |mut variant: Value| {
         if let Some(version) = version {
@@ -1043,25 +1244,29 @@ fn probe_with_auth_context(
         })),
     );
     if acp_installed {
-        let acp_var = json!({
+        let mut acp_var = json!({
             "presentationMode": "gui",
             "installed": true,
-            "authState": cli_auth,
+            "authState": acp_auth,
             "authUsesProviderLogin": true,
             "loginCommand": login_command,
             "capabilities": gui_cap_obj,
         });
+        if let Some(ref meta) = acp_provider_metadata {
+            acp_var["providerMetadata"] = meta.clone();
+        }
         runtime_variants.insert("acp".into(), with_version(acp_var));
     }
 
     let mut pres_auth_states = Map::new();
     pres_auth_states.insert("terminal".into(), json!(cli_auth));
     if acp_installed {
-        pres_auth_states.insert("gui".into(), json!(cli_auth));
+        pres_auth_states.insert("gui".into(), json!(acp_auth));
     }
 
     ProviderStatusOverlay {
         auth_state: auth_state_cli,
+        acp_session_established,
         login_command: Some(login_command.to_owned()),
         auth_methods: Some(vec![json!({
             "type": "terminal",
@@ -1069,6 +1274,7 @@ fn probe_with_auth_context(
             "name": "Antigravity login",
             "args": if supports_login { vec!["login"] } else { vec![] },
         })]),
+        provider_metadata: acp_provider_metadata,
         update: Some(json!({
             "builtIn": { "binary": "agy", "args": ["update"] },
             "latestVersionUrls": [
@@ -1249,10 +1455,7 @@ mod tests {
             gui["modelEfforts"]["gemini-4-neon"],
             json!(["low", "medium", "high", "xhigh"])
         );
-        assert_eq!(
-            gui["modelEfforts"]["gemini-pro-orchestrator"],
-            json!(["low", "medium", "high"])
-        );
+        assert_eq!(gui["modelEfforts"]["gemini-pro-orchestrator"], json!([]));
         assert_eq!(
             gui["approvalPolicies"].as_array().expect("policies").len(),
             4
@@ -1268,12 +1471,298 @@ mod tests {
         let models = gui["models"].as_array().expect("models");
         assert!(models.iter().any(|model| model["id"] == "gemini-helium"));
         assert!(models.iter().any(|model| model["id"] == "gemini-4-neon"));
-        assert_eq!(gui["modelEfforts"]["gemini-helium"], json!(["low"]));
+        assert_eq!(
+            gui["modelEfforts"]["gemini-helium"],
+            json!(["low", "medium", "high", "xhigh"])
+        );
         assert_eq!(
             gui["modelEfforts"]["gemini-4-carbon"],
             json!(["low", "medium", "high"])
         );
         assert!(!binary.exists());
+    }
+
+    fn write_node_agy_fixture(dir: &Path, js: &str) -> std::path::PathBuf {
+        let node = crate::native_supervisor::detection::binary::resolve_binary("node")
+            .expect("node binary for fixture");
+        let script = dir.join("fake-agy.js");
+        std::fs::write(&script, js).expect("write fake-agy.js");
+        let binary = dir.join(if cfg!(windows) { "agy.cmd" } else { "agy" });
+        #[cfg(windows)]
+        std::fs::write(
+            &binary,
+            format!(
+                "@echo off\r\n\"{}\" \"%~dp0\\fake-agy.js\" %*\r\n",
+                node.display()
+            ),
+        )
+        .expect("write agy.cmd");
+        #[cfg(unix)]
+        crate::test_script::write_executable(
+            &binary,
+            &format!(
+                "#!/bin/sh\nexec \"{}\" \"$(dirname \"$0\")/fake-agy.js\" \"$@\"\n",
+                node.display()
+            ),
+        );
+        binary
+    }
+
+    #[test]
+    fn live_probe_discovers_new_models_and_thinking_levels_without_code_changes() {
+        const FAKE_AGY: &str = r#"
+const args = process.argv.slice(2);
+if (args[0] === 'login' && args[1] === '--status') {
+  process.exit(0);
+}
+if (args[0] === '--help') {
+  process.stderr.write('  --effort  Reasoning effort (none|low|medium|high|xhigh|max)\n');
+  process.exit(0);
+}
+if (args[0] === 'models') {
+  process.stdout.write([
+    'gemini-9-nova-low\tGemini Nova (Low)',
+    'gemini-9-nova-medium\tGemini Nova (Medium)',
+    'gemini-9-nova-high\tGemini Nova (High)',
+    'gemini-9-nova-xhigh\tGemini Nova (XHigh)',
+    'gemini-9-lite-low\tGemini Lite (Low)',
+    'gemini-9-lite-high\tGemini Lite (High)',
+    'gemini-pro-orchestrator-nova\tOrchestrator (Nova)',
+  ].join('\n') + '\n');
+  process.exit(0);
+}
+if (args[0] === 'acp' && args[1] === '--app-data-dir' && args[2] === 'antigravity-acp') {
+  const levels = {
+    'gemini-9-nova': { currentValue: 'high', options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' }] },
+    'gemini-9-lite': { currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+    'gemini-pro-orchestrator-nova': null,
+  };
+  const modelOptions = [
+    { value: 'gemini-9-nova', name: 'Gemini Nova' },
+    { value: 'gemini-9-lite', name: 'Gemini Lite' },
+    { value: 'gemini-pro-orchestrator-nova', name: 'Orchestrator (Nova)' },
+  ];
+  const modes = [
+    { id: 'default', name: 'Default' },
+    { id: 'accept-edits', name: 'Accept edits' },
+    { id: 'auto', name: 'Auto' },
+    { id: 'plan', name: 'Plan' },
+  ];
+  const makeConfig = (modelId) => {
+    const out = [{ id: 'model', category: 'model', type: 'select', currentValue: modelId, options: modelOptions }];
+    const tl = levels[modelId];
+    if (tl) {
+      out.push({ id: 'thought_level', category: 'thought_level', type: 'select', currentValue: tl.currentValue, options: tl.options });
+    }
+    return out;
+  };
+  let currentModel = 'gemini-9-nova';
+  require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+    const { id, method, params } = JSON.parse(line);
+    const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+    if (method === 'initialize') {
+      reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } } });
+    } else if (method === 'session/new') {
+      reply({
+        sessionId: 'probe-1',
+        modes: { currentModeId: 'default', availableModes: modes },
+        configOptions: makeConfig(currentModel),
+        _meta: { antigravity: { tier: { name: 'Google AI Ultra' } } },
+      });
+    } else if (method === 'session/set_config_option') {
+      if (params.configId === 'model') currentModel = params.value;
+      reply({ configOptions: makeConfig(currentModel) });
+    } else if (method === 'session/close') {
+      reply({});
+      process.exit(0);
+    }
+  });
+} else {
+  process.exit(9);
+}
+"#;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = write_node_agy_fixture(dir.path(), FAKE_AGY);
+        let status =
+            probe_with_auth_context(Some(&binary), Some("1.6.4"), false, Some(dir.path()), None);
+
+        assert_eq!(status.auth_state.as_deref(), Some("authenticated"));
+        assert_eq!(status.acp_session_established, Some(true));
+        assert_eq!(
+            status.provider_metadata,
+            Some(json!({ "plan": "Google AI Ultra" }))
+        );
+
+        let cli_ids: Vec<_> = status
+            .capabilities
+            .models
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(
+            cli_ids,
+            [
+                "gemini-9-nova",
+                "gemini-9-lite",
+                "gemini-pro-orchestrator-nova",
+            ]
+        );
+        let cli_efforts = status
+            .capabilities
+            .model_efforts
+            .as_ref()
+            .expect("cli efforts");
+        assert_eq!(
+            cli_efforts.get("gemini-9-nova"),
+            Some(&json!(["Low", "Medium", "High", "XHigh"]))
+        );
+        assert_eq!(
+            cli_efforts.get("gemini-pro-orchestrator-nova"),
+            Some(&json!(["Low", "Medium", "High", "XHigh"]))
+        );
+
+        let gui = &status.runtime_variants.as_ref().expect("variants")["acp"]["capabilities"];
+        let gui_ids: Vec<_> = gui["models"]
+            .as_array()
+            .expect("gui models")
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(
+            gui_ids,
+            [
+                "gemini-9-nova",
+                "gemini-9-lite",
+                "gemini-pro-orchestrator-nova",
+            ]
+        );
+        assert_eq!(
+            gui["modelEfforts"]["gemini-9-nova"],
+            json!(["low", "medium", "high", "xhigh"])
+        );
+        assert_eq!(gui["modelDefaultEfforts"]["gemini-9-nova"], "high");
+        assert_eq!(gui["modelEfforts"]["gemini-9-lite"], json!(["low", "high"]));
+        assert_eq!(gui["modelDefaultEfforts"]["gemini-9-lite"], "low");
+        assert_eq!(
+            gui["modelEfforts"]["gemini-pro-orchestrator-nova"],
+            json!([])
+        );
+        assert_eq!(gui["autoApproval"], json!({ "approvalPolicy": "auto" }));
+        assert_eq!(gui["defaultApprovalPolicy"], "never");
+        assert!(
+            gui["approvalPolicies"]
+                .as_array()
+                .expect("policies")
+                .iter()
+                .any(|p| p["id"] == "never")
+        );
+    }
+
+    #[test]
+    fn signed_out_login_status_never_invokes_models_or_acp_probes() {
+        const FAKE_AGY: &str = r#"
+const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2);
+if (args[0] === 'login' && args[1] === '--status') {
+  process.exit(1);
+}
+fs.writeFileSync(path.join(__dirname, 'unexpected-invocation'), args.join(' '));
+process.exit(9);
+"#;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = write_node_agy_fixture(dir.path(), FAKE_AGY);
+        let status =
+            probe_with_auth_context(Some(&binary), Some("1.6.4"), false, Some(dir.path()), None);
+        assert_eq!(status.auth_state.as_deref(), Some("missing"));
+        assert!(!dir.path().join("unexpected-invocation").exists());
+    }
+
+    #[test]
+    fn timed_out_login_status_keeps_profile_authenticated_without_running_live_probes() {
+        const FAKE_AGY: &str = r#"
+const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2);
+if (args[0] === 'login' && args[1] === '--status') {
+  setTimeout(() => process.exit(0), 5000);
+} else {
+  fs.writeFileSync(path.join(__dirname, 'unexpected-invocation'), args.join(' '));
+  process.exit(9);
+}
+"#;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join(CLI_PROFILE_DIR)).expect("CLI profile");
+        let binary = write_node_agy_fixture(dir.path(), FAKE_AGY);
+        let status = probe_with_auth_context_and_login_timeout(
+            Some(&binary),
+            Some("1.6.4"),
+            false,
+            Some(dir.path()),
+            None,
+            Duration::from_millis(150),
+        );
+        assert_eq!(status.auth_state.as_deref(), Some("authenticated"));
+        assert!(status.acp_session_established.is_none());
+        assert!(!dir.path().join("unexpected-invocation").exists());
+    }
+
+    #[test]
+    fn acp_auth_rejection_marks_gui_missing_and_retains_fallback_models() {
+        const FAKE_AGY: &str = r#"
+const args = process.argv.slice(2);
+if (args[0] === 'login' && args[1] === '--status') {
+  process.exit(0);
+}
+if (args[0] === 'acp' && args[1] === '--app-data-dir' && args[2] === 'antigravity-acp') {
+  require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+    const { id, method } = JSON.parse(line);
+    if (method === 'initialize') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: 1 } }) + '\n');
+    } else if (method === 'session/new') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Authentication required' } }) + '\n');
+    }
+  });
+} else {
+  process.exit(1);
+}
+"#;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = write_node_agy_fixture(dir.path(), FAKE_AGY);
+        let status =
+            probe_with_auth_context(Some(&binary), Some("1.6.4"), false, Some(dir.path()), None);
+        assert_eq!(status.auth_state.as_deref(), Some("authenticated"));
+        assert_eq!(status.acp_session_established, Some(false));
+        let variants = status.runtime_variants.as_ref().expect("variants");
+        assert_eq!(variants["acp"]["authState"], "missing");
+        assert_eq!(
+            status.presentation_auth_states.as_ref().expect("pres")["gui"],
+            "missing"
+        );
+        let gui_models = variants["acp"]["capabilities"]["models"]
+            .as_array()
+            .expect("fallback gui models");
+        assert!(gui_models.iter().any(|m| m["id"] == "gemini-helium"));
+    }
+
+    #[test]
+    fn legacy_acp_catalog_splits_unknown_model_slugs_without_hardcoded_table() {
+        let models = vec![
+            json!({ "id": "gemini-9-nova-low", "label": "Gemini Nova (Low)" }),
+            json!({ "id": "gemini-9-nova-high", "label": "Gemini Nova (High)" }),
+            json!({ "id": "gemini-9-nova-xhigh", "label": "Gemini Nova (XHigh)" }),
+            json!({ "id": "gemini-pro-orchestrator-nova", "label": "Orchestrator (Nova)" }),
+        ];
+        let caps = build_antigravity_acp_model_capabilities(&models);
+        assert_eq!(caps.models.len(), 2);
+        assert_eq!(caps.models[0]["id"], "gemini-9-nova");
+        assert_eq!(caps.models[0]["label"], "Gemini Nova");
+        let me = caps.model_efforts.expect("model efforts");
+        assert_eq!(
+            me.get("gemini-9-nova"),
+            Some(&json!(["Low", "High", "XHigh"]))
+        );
+        assert_eq!(me.get("gemini-pro-orchestrator-nova"), Some(&json!([])));
     }
 
     #[test]
