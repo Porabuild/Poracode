@@ -951,7 +951,7 @@ pub fn run_command_with_timeout(
 }
 
 fn wait_child_output(cmd: Command, timeout: Duration) -> CommandOutput {
-    match super::super::binary_exec::run_command_with_timeout(cmd, timeout) {
+    match super::super::binary_exec::run_probe_command(cmd, timeout) {
         Ok(output) => CommandOutput {
             ok: output.status.success(),
             status_code: output.status.code(),

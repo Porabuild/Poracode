@@ -20,7 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::agent_cli::AgentTarget;
-use super::binary_exec::{command_for_binary, run_command_with_timeout};
+use super::binary_exec::{command_for_binary, run_command_with_timeout, run_probe_command};
 use super::detection::acp_probe::{AcpProbeOptions, probe_acp_capabilities};
 use super::detection::binary::{
     extract_semver_like, invalidate_binary_caches, read_binary_version_bounded, resolve_binary,
@@ -4181,7 +4181,7 @@ fn read_binary_version(
     for (k, v) in base_spawn_env {
         cmd.env(k, v);
     }
-    let out = run_command_with_timeout(cmd, VERSION_PROBE_TIMEOUT).ok()?;
+    let out = run_probe_command(cmd, VERSION_PROBE_TIMEOUT).ok()?;
     let text = format!(
         "{} {}",
         String::from_utf8_lossy(&out.stdout),

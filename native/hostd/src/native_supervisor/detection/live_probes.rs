@@ -1,8 +1,10 @@
-//! The agent processes capability probes are talking to right now.
+//! The processes detection is waiting for right now: agents that capability
+//! probes talk to, and one-shot questions such as `--version`.
 //!
-//! Dropping an [`InteractiveProbe`](super::binary::InteractiveProbe) stops its
-//! process group, but a host that exits while a probe thread is waiting never
-//! drops it. A probed server such as `opencode serve` does not exit on its own,
+//! Dropping an [`InteractiveProbe`](super::binary::InteractiveProbe) or a
+//! timeout stops the process group, but a host that exits while a probe thread
+//! is waiting gets to neither. A probed server such as `opencode serve`, or a
+//! CLI that hangs, does not exit on its own,
 //! so the host stops whatever is still listed here on its way out. Windows needs
 //! no list: closing the host's last job handle ends the probe's processes.
 
@@ -27,14 +29,14 @@ pub(in crate::native_supervisor) fn stop_live_probes() {
 
 /// Lists one probe's process group until dropped. Drop it before the group
 /// leader is reaped, while the ID still belongs to the probe.
-pub(super) struct ProbeLease {
+pub(in crate::native_supervisor) struct ProbeLease {
     probes: &'static LiveProbes,
     group: libc::pid_t,
 }
 
 /// List the process group led by `pid`, or `None` when the host is exiting and
 /// the caller has to stop the group itself.
-pub(super) fn lease(pid: u32) -> Option<ProbeLease> {
+pub(in crate::native_supervisor) fn lease(pid: u32) -> Option<ProbeLease> {
     LIVE.lease(pid)
 }
 

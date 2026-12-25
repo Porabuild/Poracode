@@ -952,8 +952,7 @@ fn http_v3_and_app_controls_route_natively_without_bridge() {
 }
 
 #[cfg(unix)]
-#[test]
-fn quitting_while_an_agent_is_probed_leaves_no_agent_process() {
+fn agent_outlives_the_host(script: impl Fn(&str) -> String) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -962,15 +961,11 @@ fn quitting_while_an_agent_is_probed_leaves_no_agent_process() {
     let pid_file = tmp.path().join("agent.pid");
     let bin = home.join(".opencode2/node_modules/@opencode/cli/bin/opencode.exe");
     std::fs::create_dir_all(bin.parent().expect("bin dir")).expect("mkdir bin");
-    // A server that never announces itself, like one still starting up.
-    std::fs::write(
-        &bin,
-        format!(
-            "#!/bin/sh\ncase \"$1\" in\n--version) echo 2.99.0 ;;\nserve) echo $$ > '{0}.new'; mv '{0}.new' '{0}'; exec sleep 60 ;;\nesac\n",
-            pid_file.display()
-        ),
-    )
-    .expect("write agent");
+    let note_pid = format!(
+        "echo $$ > '{0}.new'; mv '{0}.new' '{0}'",
+        pid_file.display()
+    );
+    std::fs::write(&bin, format!("#!/bin/sh\n{}\n", script(&note_pid))).expect("write agent");
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod agent");
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-hostd"))
@@ -1090,5 +1085,26 @@ fn quitting_while_an_agent_is_probed_leaves_no_agent_process() {
     if survived {
         let _ = Command::new("kill").args(["-9", &agent]).status();
     }
-    assert!(!survived, "the probed agent outlived the host");
+    survived
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_while_an_agent_is_probed_leaves_no_agent_process() {
+    // A server that never announces itself, like one still starting up.
+    assert!(
+        !agent_outlives_the_host(|note_pid| format!(
+            "case \"$1\" in\n--version) echo 2.99.0 ;;\nserve) {note_pid}; exec sleep 60 ;;\nesac"
+        )),
+        "the probed agent outlived the host"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_while_an_agent_is_asked_for_its_version_leaves_no_process() {
+    assert!(
+        !agent_outlives_the_host(|note_pid| format!("{note_pid}; sleep 60")),
+        "the version check outlived the host"
+    );
 }
