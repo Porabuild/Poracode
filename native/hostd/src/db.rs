@@ -26,6 +26,7 @@ use crate::settings_authority::{SettingsAuthority, read_compat_shared_object};
 mod attachments;
 mod fork;
 mod pr_watches;
+mod repositories;
 mod runtime_usage;
 mod worktree_links;
 pub(crate) use pr_watches::{
@@ -1030,7 +1031,9 @@ impl EmbeddedDb {
     }
 
     /// Keep both authorization reads under the same lock without materializing
-    /// the thread catalog or its configs for every project procedure.
+    /// the thread catalog or its configs for every project procedure. The
+    /// second list holds every checkout outside a project's own folder: thread
+    /// worktrees, their repositories, and repositories the user added.
     pub(crate) fn workspace_location_rows(&self) -> Result<(Vec<Value>, Vec<Value>), String> {
         let conn = self.lock();
         let projects = query_rows(
@@ -1039,12 +1042,20 @@ impl EmbeddedDb {
                     location_unc_path FROM projects ORDER BY sort_order, id",
             &[],
         )?;
-        let worktrees = query_rows(
+        let mut worktrees = query_rows(
             &conn,
             "SELECT project_id AS projectId, worktree_path AS worktreePath FROM threads \
              WHERE worktree_path <> '' ORDER BY sort_order, id",
             &[],
         )?;
+        worktrees.extend(query_rows(
+            &conn,
+            "SELECT project_id AS projectId, path AS worktreePath FROM project_repositories \
+             WHERE source='added' \
+             UNION SELECT project_id, checkout_path FROM worktree_repositories \
+             UNION SELECT project_id, worktree_path FROM worktree_repositories",
+            &[],
+        )?);
         drop(conn);
         Ok((
             projects.into_iter().map(with_camel_aliases).collect(),

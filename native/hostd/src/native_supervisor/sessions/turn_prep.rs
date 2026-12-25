@@ -119,7 +119,7 @@ pub(super) fn provider_handoff_note(thread_id: &str, from_agent_kind: &str) -> S
     )
 }
 
-fn leads_with_command(prompt: &str) -> bool {
+pub(super) fn leads_with_command(prompt: &str) -> bool {
     prompt
         .split_whitespace()
         .next()

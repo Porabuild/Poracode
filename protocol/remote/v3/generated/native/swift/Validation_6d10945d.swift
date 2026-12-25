@@ -57,6 +57,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_9a86c086ebd15591 = RemoteSchema(type: "object", required: Set(["hidden", "id", "location", "name", "source", "state", "submodule"]), properties: ["baseBranch": RemoteSchemas.schema_bf0b727f7b1c6d07, "copyPatterns": RemoteSchemas.schema_0f732b9fceb2c6ac, "currentBranch": RemoteSchemas.schema_bf0b727f7b1c6d07, "description": RemoteSchemas.schema_bf0b727f7b1c6d07, "hidden": RemoteSchemas.schema_feeb8bb50144d96d, "id": RemoteSchemas.schema_dfc3f3726c991dbe, "location": RemoteSchemas.schema_080f9cc154af9e27, "name": RemoteSchemas.schema_bf0b727f7b1c6d07, "setupScript": RemoteSchemas.schema_bf0b727f7b1c6d07, "source": RemoteSchemas.schema_fed3c7ad9286868c, "state": RemoteSchemas.schema_442cf661156db9dc, "submodule": RemoteSchemas.schema_feeb8bb50144d96d], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_9a8b3412f7d55317 = RemoteSchema(type: "string", literals: [.string("webrtc")], unknownPolicy: .strip)
 }
 

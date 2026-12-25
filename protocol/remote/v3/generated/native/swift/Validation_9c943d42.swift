@@ -121,11 +121,19 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_fd9d841cbbecf3c6 = RemoteSchema(type: "object", properties: ["baseBranch": RemoteSchemas.schema_e39cd049d72e1c4f, "copyPatterns": RemoteSchemas.schema_f26d9689fe341b94, "description": RemoteSchemas.schema_74b3a4e21747a253, "hidden": RemoteSchemas.schema_feeb8bb50144d96d, "setupScript": RemoteSchemas.schema_2d0b6ec9f2b2decf], additionalAllowed: false, unknownPolicy: .reject)
+}
+
+public extension RemoteSchemas {
   static let schema_fdad254a8bac8914 = RemoteSchema(type: "object", defaultValue: .object([:]), additionalSchema: RemoteSchemas.schema_515482d2104d1efa, propertyNames: RemoteSchemas.schema_13f43aaaf56911fa, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
   static let schema_fdb0af2172cf6fdc = RemoteSchema(type: "object", required: Set(["grantId", "responder", "sourceHostId", "sourceThreadId", "targetThreadId", "ttlMs"]), properties: ["grantId": RemoteSchemas.schema_18698f782071df61, "reference": RemoteSchemas.schema_4bd70f73299d251a, "responder": RemoteSchemas.schema_2beb1d8864ef54e7, "socketNonce": RemoteSchemas.schema_18698f782071df61, "sourceHostId": RemoteSchemas.schema_97d85a5eaee82b97, "sourceThreadId": RemoteSchemas.schema_85c1db78d5c7dc29, "targetThreadId": RemoteSchemas.schema_85c1db78d5c7dc29, "ttlMs": RemoteSchemas.schema_056d0e3360eda9ce], additionalAllowed: false, unknownPolicy: .reject)
+}
+
+public extension RemoteSchemas {
+  static let schema_fdd9978796a86328 = RemoteSchema(type: "object", required: Set(["branch", "repositories", "worktreePath"]), properties: ["branch": RemoteSchemas.schema_36fea325bf1aca70, "repositories": RemoteSchemas.schema_6cba388606c5c0d7, "worktreePath": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -150,6 +158,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_fece443c82df794e = RemoteSchema(type: "array", maxItems: 30, items: RemoteSchemas.schema_5894304151eb6a79, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_fed3c7ad9286868c = RemoteSchema(type: "string", literals: [.string("root"), .string("found"), .string("added")], unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -182,6 +194,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_ffc64b31e09ad873 = RemoteSchema(type: "string", literals: [.string("update-state")], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_ffdcba53f50c1c86 = RemoteSchema(type: "object", required: Set(["repositoryId"]), properties: ["baseBranch": RemoteSchemas.schema_00876431431924e0, "repositoryId": RemoteSchemas.schema_dfc3f3726c991dbe], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

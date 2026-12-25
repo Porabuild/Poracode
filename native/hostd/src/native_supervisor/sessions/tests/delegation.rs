@@ -68,6 +68,25 @@ fn a_child_opens_in_the_parents_folder_and_cannot_delegate_further() {
 }
 
 #[test]
+fn an_agent_in_a_worktree_knows_the_main_checkout() {
+    let h = Harness::new(Vec::new());
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join(".git"),
+        "gitdir: /src/acme-workspace/.git/worktrees/fix\n",
+    )
+    .unwrap();
+    let env = |path: &str| {
+        let location = json!({ "kind": "posix", "path": path });
+        let launch = child(&h, &parent("codex", full_codex(), location), "claude").unwrap();
+        launch.config.env.get("PORACODE_PROJECT_ROOT").cloned()
+    };
+    let worktree = dir.path().to_str().unwrap();
+    assert_eq!(env(worktree).as_deref(), Some("/src/acme-workspace"));
+    assert_eq!(env("/src/acme-workspace"), None);
+}
+
+#[test]
 fn a_plan_parent_only_gets_children_that_can_be_held_read_only() {
     let h = Harness::new(Vec::new());
     let lead = parent(

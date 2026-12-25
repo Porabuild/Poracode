@@ -7,11 +7,17 @@ import { readBridge } from "@/renderer/bridge";
 import { isCompactLayoutViewport } from "@/renderer/adaptiveLayout";
 import { activateFileEditorContext } from "@/renderer/actions/fileEditorContext";
 import { updateProjectScripts } from "@/renderer/actions/projectActions";
+import { readWorktreeRepositories } from "@/renderer/state/projectRepositories/worktreeRepositoriesStore";
 import { captureRendererException } from "@/renderer/diagnostics/sentry";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useFileEditorStore, resolvePathForFileOpen } from "@/renderer/state/fileEditorStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import type { FileEditorRootContext } from "@/renderer/state/fileEditorStore";
+import {
+  owningProject,
+  owningProjectPath,
+  repositoryScopeOf,
+} from "@/renderer/state/projectRepositories/repositoryScope";
 
 interface GitDiffEditorRequest {
   staged: boolean;
@@ -45,6 +51,15 @@ export function resolveWorktreeBranch(
   if (storeBranch) return storeBranch;
 
   return fallbackBranch;
+}
+
+/** A short name of a worktree for a question about it: its branch or else its folder. */
+export function worktreeLabel(projectId: string, worktreePath: string, branch?: string): string {
+  return (
+    resolveWorktreeBranch(projectId, worktreePath, branch) ??
+    readWorktreeRepositories(projectId, worktreePath)?.find((entry) => entry.branch)?.branch ??
+    (worktreePath.split(/[/\\]/).findLast(Boolean) || worktreePath)
+  );
 }
 
 export function buildFileEditorContext(
@@ -92,11 +107,20 @@ export async function openFileInEditor(
   project: Project,
   worktreePath: string | undefined,
   worktreeBranch: string | undefined,
-  path: string,
+  filePath: string,
   options?: OpenFileInEditorOptions,
 ): Promise<void> {
   const fileEditor = useFileEditorStore.getState();
-  const targetContext = buildFileEditorContext(project, worktreePath, worktreeBranch);
+  const owner = owningProject(project);
+  const checkout = repositoryScopeOf(project)?.checkout;
+  const targetContext = buildFileEditorContext(
+    owner,
+    checkout?.worktreePath ?? worktreePath,
+    checkout?.branch ?? worktreeBranch,
+  );
+  // The editor shows the project's files; Git reads the file in its own repository.
+  const path = owningProjectPath(project, filePath);
+  const gitLocation = owner === project ? targetContext.projectLocation : project.location;
   if (!activateFileEditorContext(targetContext)) return;
   const openOptions = typeof options === "number" ? { lineNumber: options } : options;
   const wantsDiff = openOptions?.gitDiff && shouldOpenGitDiffEditor(openOptions.gitDiff.status);
@@ -117,8 +141,8 @@ export async function openFileInEditor(
     const diff = wantsDiff
       ? readBridge()
           .getGitDiff({
-            projectLocation: targetContext.projectLocation,
-            filePath: path,
+            projectLocation: gitLocation,
+            filePath,
             staged: openOptions.gitDiff!.staged,
           })
           .catch((error: unknown) => {

@@ -1,6 +1,408 @@
 {
   "$comment": "GENERATED FILE. Do not edit by hand. Run `pnpm protocol:remote:v3:generate`.",
   "$defs": {
+    "procedure.addProjectRepository.request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "path"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.addProjectRepository.result": {
+      "$defs": {
+        "__schema0": {
+          "maxLength": 4096,
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "lastSelection": {
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "type": "array"
+        },
+        "layout": {
+          "enum": [
+            "single",
+            "superproject",
+            "folder",
+            "separate"
+          ],
+          "type": "string"
+        },
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "repositories": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "baseBranch": {
+                "type": "string"
+              },
+              "copyPatterns": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "currentBranch": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "hidden": {
+                "type": "boolean"
+              },
+              "id": {
+                "$ref": "#/$defs/__schema0"
+              },
+              "location": {
+                "oneOf": [
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "windows",
+                        "type": "string"
+                      },
+                      "path": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "distro": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "wsl",
+                        "type": "string"
+                      },
+                      "linuxPath": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "uncPath": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "distro",
+                      "linuxPath",
+                      "uncPath"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "posix",
+                        "type": "string"
+                      },
+                      "path": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  }
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "setupScript": {
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "root",
+                  "found",
+                  "added"
+                ],
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "ready",
+                  "missing",
+                  "not_downloaded"
+                ],
+                "type": "string"
+              },
+              "submodule": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "location",
+              "source",
+              "submodule",
+              "state",
+              "hidden"
+            ],
+            "type": "object",
+            "x-poracode-unknownFields": "strip"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "layout",
+        "repositories"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.addWorktreeRepositories.request": {
+      "$defs": {
+        "__schema0": {
+          "additionalProperties": true,
+          "properties": {
+            "baseBranch": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "repositoryId": {
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          "required": [
+            "repositoryId",
+            "baseBranch"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "operationKey": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "selections": {
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "worktreePath": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "worktreePath",
+        "selections",
+        "operationKey"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.addWorktreeRepositories.result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "items": {
+        "additionalProperties": true,
+        "properties": {
+          "baseCommit": {
+            "type": "string"
+          },
+          "baseRef": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "createdByUs": {
+            "type": "boolean"
+          },
+          "currentBranch": {
+            "type": "string"
+          },
+          "location": {
+            "oneOf": [
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "kind": {
+                    "const": "windows",
+                    "type": "string"
+                  },
+                  "path": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "remoteServerId": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "path"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "distro": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "wsl",
+                    "type": "string"
+                  },
+                  "linuxPath": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "remoteServerId": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "uncPath": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "distro",
+                  "linuxPath",
+                  "uncPath"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "kind": {
+                    "const": "posix",
+                    "type": "string"
+                  },
+                  "path": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "remoteServerId": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "path"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              }
+            ]
+          },
+          "missing": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "repositoryId": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "creating",
+              "ready",
+              "removing"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "repositoryId",
+          "name",
+          "location",
+          "branch",
+          "createdByUs",
+          "state"
+        ],
+        "type": "object",
+        "x-poracode-unknownFields": "strip"
+      },
+      "type": "array"
+    },
     "procedure.applyNativeMcpSetup.request": {
       "$defs": {
         "__schema0": {
@@ -1844,6 +2246,1146 @@
         "void-result.omit-field"
       ],
       "x-poracode-wire": "omitted"
+    },
+    "procedure.createProjectFromFolders.request": {
+      "$defs": {
+        "__schema0": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "workspaceId": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "paths"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.createProjectFromFolders.result": {
+      "$defs": {
+        "__schema0": {
+          "type": "boolean"
+        },
+        "__schema1": {
+          "type": "boolean"
+        },
+        "__schema10": {
+          "default": 30000,
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "__schema11": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "__schema12": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "args": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "command": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "cwd": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "env": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": {
+                  "const": "stdio",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "command",
+                "args",
+                "env"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "headers": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": {
+                  "const": "http",
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string",
+                  "x-poracode-semanticValidators": [
+                    "mcp.valid-url"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "url",
+                "headers"
+              ],
+              "type": "object",
+              "x-poracode-semanticValidators": [
+                "mcp.valid-url"
+              ],
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "headers": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": {
+                  "const": "sse",
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string",
+                  "x-poracode-semanticValidators": [
+                    "mcp.valid-url"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "url",
+                "headers"
+              ],
+              "type": "object",
+              "x-poracode-semanticValidators": [
+                "mcp.valid-url"
+              ],
+              "x-poracode-unknownFields": "strip"
+            }
+          ]
+        },
+        "__schema2": {
+          "type": "string"
+        },
+        "__schema3": {
+          "type": "string"
+        },
+        "__schema4": {
+          "additionalProperties": false,
+          "properties": {
+            "brief": {
+              "maxLength": 160,
+              "type": "string"
+            },
+            "fallbacks": {
+              "items": {
+                "$ref": "#/$defs/__schema5"
+              },
+              "maxItems": 3,
+              "type": "array"
+            },
+            "id": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+              "type": "string"
+            },
+            "label": {
+              "maxLength": 24,
+              "minLength": 1,
+              "type": "string"
+            },
+            "noEdits": {
+              "const": true,
+              "type": "boolean"
+            },
+            "parallel": {
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "selection": {
+              "$ref": "#/$defs/__schema5"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "selection"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        },
+        "__schema5": {
+          "additionalProperties": false,
+          "properties": {
+            "agentKind": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "contextSize": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "effort": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "fast": {
+              "type": "boolean"
+            },
+            "model": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "agentKind",
+            "model"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        },
+        "__schema6": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema7": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "type": "string"
+        },
+        "__schema8": {
+          "default": "",
+          "type": "string"
+        },
+        "__schema9": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "createdAt": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "ghAccount": {
+          "additionalProperties": true,
+          "properties": {
+            "host": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "login": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "host",
+            "login"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "icon": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "iconDataUrl": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "lastDraftConfig": {
+          "additionalProperties": true,
+          "properties": {
+            "agentKind": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "approvalPolicy": {
+              "type": "string"
+            },
+            "approvalsReviewer": {
+              "type": "string"
+            },
+            "browserMcp": {
+              "type": "boolean"
+            },
+            "chromeMcp": {
+              "type": "boolean"
+            },
+            "computerUse": {
+              "type": "boolean"
+            },
+            "contextSize": {
+              "type": "string"
+            },
+            "crew": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "crewId": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "name": {
+                          "maxLength": 40,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "policy": {
+                          "enum": [
+                            "crew-only",
+                            "crew-first"
+                          ],
+                          "type": "string"
+                        },
+                        "roles": {
+                          "items": {
+                            "$ref": "#/$defs/__schema4"
+                          },
+                          "maxItems": 64,
+                          "minItems": 1,
+                          "type": "array"
+                        },
+                        "version": {
+                          "enum": [
+                            1,
+                            2,
+                            3
+                          ],
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "policy",
+                        "roles"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    {
+                      "additionalProperties": {},
+                      "properties": {
+                        "version": {
+                          "maximum": 9007199254740991,
+                          "minimum": 4,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "version"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "passthrough"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "crossagentMcp": {
+              "type": "boolean"
+            },
+            "effort": {
+              "type": "string"
+            },
+            "executionEnvironment": {
+              "additionalProperties": true,
+              "properties": {
+                "distro": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "wsl",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "distro"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "fast": {
+              "type": "boolean"
+            },
+            "importedFrom": {
+              "additionalProperties": true,
+              "properties": {
+                "importedAt": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "path": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "importedAt"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "mcpServerOverrides": {
+              "additionalProperties": {
+                "type": "boolean"
+              },
+              "propertyNames": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "mode": {
+              "enum": [
+                "agent",
+                "plan",
+                "autopilot"
+              ],
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "pluginOverrides": {
+              "additionalProperties": {
+                "type": "boolean"
+              },
+              "propertyNames": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "sandboxMode": {
+              "type": "string"
+            },
+            "selectionBinding": {
+              "additionalProperties": false,
+              "properties": {
+                "inertValues": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "contextSize": {
+                          "$ref": "#/$defs/__schema2"
+                        },
+                        "effort": {
+                          "type": "string"
+                        },
+                        "fast": {
+                          "$ref": "#/$defs/__schema0"
+                        },
+                        "thinking": {
+                          "$ref": "#/$defs/__schema1"
+                        }
+                      },
+                      "required": [
+                        "effort"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "contextSize": {
+                          "$ref": "#/$defs/__schema2"
+                        },
+                        "effort": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "fast": {
+                          "type": "boolean"
+                        },
+                        "thinking": {
+                          "$ref": "#/$defs/__schema1"
+                        }
+                      },
+                      "required": [
+                        "fast"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "contextSize": {
+                          "$ref": "#/$defs/__schema2"
+                        },
+                        "effort": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "fast": {
+                          "$ref": "#/$defs/__schema0"
+                        },
+                        "thinking": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "thinking"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "contextSize": {
+                          "type": "string"
+                        },
+                        "effort": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "fast": {
+                          "$ref": "#/$defs/__schema0"
+                        },
+                        "thinking": {
+                          "$ref": "#/$defs/__schema1"
+                        }
+                      },
+                      "required": [
+                        "contextSize"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    }
+                  ]
+                },
+                "kind": {
+                  "const": "family-member",
+                  "type": "string"
+                },
+                "model": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "owner": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "agentInstanceId": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "agentKind": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "presentationMode": {
+                      "enum": [
+                        "terminal",
+                        "gui"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "agentKind",
+                    "presentationMode"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "reject"
+                },
+                "version": {
+                  "const": 1,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "version",
+                "kind",
+                "owner",
+                "model",
+                "inertValues"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "reject"
+            },
+            "thinking": {
+              "type": "boolean"
+            },
+            "workflows": {
+              "type": "boolean"
+            },
+            "worktreeMode": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "model",
+            "agentKind"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "location": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "windows",
+                  "type": "string"
+                },
+                "path": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "remoteServerId": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "distro": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "wsl",
+                  "type": "string"
+                },
+                "linuxPath": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "remoteServerId": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "uncPath": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "distro",
+                "linuxPath",
+                "uncPath"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "posix",
+                  "type": "string"
+                },
+                "path": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "remoteServerId": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            }
+          ]
+        },
+        "mcpServers": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "description": {
+                "$ref": "#/$defs/__schema8"
+              },
+              "disabledTools": {
+                "$ref": "#/$defs/__schema11"
+              },
+              "enabled": {
+                "$ref": "#/$defs/__schema9"
+              },
+              "id": {
+                "$ref": "#/$defs/__schema6"
+              },
+              "name": {
+                "$ref": "#/$defs/__schema7"
+              },
+              "timeoutMs": {
+                "$ref": "#/$defs/__schema10"
+              },
+              "transport": {
+                "$ref": "#/$defs/__schema12"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "description",
+              "enabled",
+              "timeoutMs",
+              "transport"
+            ],
+            "type": "object",
+            "x-poracode-semanticValidators": [
+              "mcp.reserved-name"
+            ],
+            "x-poracode-unknownFields": "strip"
+          },
+          "type": "array"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "pinnedBranches": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pluginOverrides": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "propertyNames": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "remoteId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "remoteServerId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "scripts": {
+          "additionalProperties": true,
+          "properties": {
+            "actions": {
+              "default": [],
+              "items": {
+                "additionalProperties": true,
+                "properties": {
+                  "command": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "icon": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "command"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              "type": "array"
+            },
+            "cleanupScript": {
+              "type": "string"
+            },
+            "setupScript": {
+              "type": "string"
+            },
+            "worktreeCopyPatterns": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "actions"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "searchSettings": {
+          "additionalProperties": true,
+          "properties": {
+            "exclude": {
+              "additionalProperties": {
+                "type": "boolean"
+              },
+              "propertyNames": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "useIgnoreFiles": {
+              "type": "boolean"
+            }
+          },
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "workspaceId": {
+          "type": "string"
+        },
+        "worktreeBaseBranch": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "worktreeLocation": {
+          "additionalProperties": true,
+          "properties": {
+            "basePath": {
+              "type": "string"
+            },
+            "mode": {
+              "enum": [
+                "global",
+                "project-relative"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "location",
+        "createdAt"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.createRepositoryWorktree.request": {
+      "$defs": {
+        "__schema0": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema1": {
+          "additionalProperties": true,
+          "properties": {
+            "baseBranch": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "repositoryId": {
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          "required": [
+            "repositoryId",
+            "baseBranch"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "branch": {
+          "$ref": "#/$defs/__schema0"
+        },
+        "keepChangesInSource": {
+          "type": "boolean"
+        },
+        "operationKey": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "selections": {
+          "items": {
+            "$ref": "#/$defs/__schema1"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "transferUncommitted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "selections",
+        "operationKey"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.createRepositoryWorktree.result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "branch": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "repositories": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "baseCommit": {
+                "type": "string"
+              },
+              "baseRef": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "createdByUs": {
+                "type": "boolean"
+              },
+              "currentBranch": {
+                "type": "string"
+              },
+              "location": {
+                "oneOf": [
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "windows",
+                        "type": "string"
+                      },
+                      "path": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "distro": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "wsl",
+                        "type": "string"
+                      },
+                      "linuxPath": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "uncPath": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "distro",
+                      "linuxPath",
+                      "uncPath"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "posix",
+                        "type": "string"
+                      },
+                      "path": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  }
+                ]
+              },
+              "missing": {
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              },
+              "repositoryId": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "creating",
+                  "ready",
+                  "removing"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "repositoryId",
+              "name",
+              "location",
+              "branch",
+              "createdByUs",
+              "state"
+            ],
+            "type": "object",
+            "x-poracode-unknownFields": "strip"
+          },
+          "type": "array"
+        },
+        "worktreePath": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "worktreePath",
+        "branch",
+        "repositories"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
     },
     "procedure.createRevertAnchor.request": {
       "$defs": {
@@ -5019,6 +6561,12 @@
               "minLength": 1,
               "type": "string"
             },
+            "baseRepositoryIds": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "capturedAt": {
               "minLength": 1,
               "type": "string"
@@ -5032,6 +6580,10 @@
                     "type": "string"
                   },
                   "path": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "repositoryId": {
                     "minLength": 1,
                     "type": "string"
                   },
@@ -28152,11 +29704,47 @@
           "maxLength": 128,
           "minLength": 1,
           "type": "string"
+        },
+        "__schema6": {
+          "items": {
+            "$ref": "#/$defs/__schema7"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "__schema7": {
+          "additionalProperties": true,
+          "properties": {
+            "repositoryId": {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            "uncommitted": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unpushed": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "repositoryId",
+            "uncommitted",
+            "unpushed"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
       "properties": {
+        "confirmedRepositoryWork": {
+          "$ref": "#/$defs/__schema6"
+        },
         "deleteBranch": {
           "$ref": "#/$defs/__schema3"
         },
@@ -30566,6 +32154,64 @@
       "type": "object",
       "x-poracode-unknownFields": "strip"
     },
+    "procedure.inspectWorktreeRemoval.request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "worktreePath": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "worktreePath"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.inspectWorktreeRemoval.result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "items": {
+        "additionalProperties": true,
+        "properties": {
+          "kept": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "repositoryId": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "uncommitted": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unpushed": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repositoryId",
+          "name",
+          "uncommitted",
+          "unpushed"
+        ],
+        "type": "object",
+        "x-poracode-unknownFields": "strip"
+      },
+      "type": "array"
+    },
     "procedure.installAcpRegistryAgent.request": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
@@ -31375,6 +33021,12 @@
                 "minLength": 1,
                 "type": "string"
               },
+              "baseRepositoryIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "capturedAt": {
                 "$ref": "#/$defs/__schema4"
               },
@@ -31387,6 +33039,10 @@
                       "type": "string"
                     },
                     "path": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "repositoryId": {
                       "minLength": 1,
                       "type": "string"
                     },
@@ -32112,6 +33768,213 @@
       "type": "object",
       "x-poracode-unknownFields": "reject"
     },
+    "procedure.listProjectRepositories.request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "refresh": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.listProjectRepositories.result": {
+      "$defs": {
+        "__schema0": {
+          "maxLength": 4096,
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "lastSelection": {
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "type": "array"
+        },
+        "layout": {
+          "enum": [
+            "single",
+            "superproject",
+            "folder",
+            "separate"
+          ],
+          "type": "string"
+        },
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "repositories": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "baseBranch": {
+                "type": "string"
+              },
+              "copyPatterns": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "currentBranch": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "hidden": {
+                "type": "boolean"
+              },
+              "id": {
+                "$ref": "#/$defs/__schema0"
+              },
+              "location": {
+                "oneOf": [
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "windows",
+                        "type": "string"
+                      },
+                      "path": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "distro": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "wsl",
+                        "type": "string"
+                      },
+                      "linuxPath": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "uncPath": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "distro",
+                      "linuxPath",
+                      "uncPath"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "posix",
+                        "type": "string"
+                      },
+                      "path": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  }
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "setupScript": {
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "root",
+                  "found",
+                  "added"
+                ],
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "ready",
+                  "missing",
+                  "not_downloaded"
+                ],
+                "type": "string"
+              },
+              "submodule": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "location",
+              "source",
+              "submodule",
+              "state",
+              "hidden"
+            ],
+            "type": "object",
+            "x-poracode-unknownFields": "strip"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "layout",
+        "repositories"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
     "procedure.listProjectTree.request": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
@@ -32473,6 +34336,162 @@
       ],
       "type": "object",
       "x-poracode-unknownFields": "strip"
+    },
+    "procedure.listWorktreeRepositories.request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "worktreePath": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "worktreePath"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.listWorktreeRepositories.result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "items": {
+        "additionalProperties": true,
+        "properties": {
+          "baseCommit": {
+            "type": "string"
+          },
+          "baseRef": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "createdByUs": {
+            "type": "boolean"
+          },
+          "currentBranch": {
+            "type": "string"
+          },
+          "location": {
+            "oneOf": [
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "kind": {
+                    "const": "windows",
+                    "type": "string"
+                  },
+                  "path": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "remoteServerId": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "path"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "distro": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "wsl",
+                    "type": "string"
+                  },
+                  "linuxPath": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "remoteServerId": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "uncPath": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "distro",
+                  "linuxPath",
+                  "uncPath"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "kind": {
+                    "const": "posix",
+                    "type": "string"
+                  },
+                  "path": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "remoteServerId": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "path"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              }
+            ]
+          },
+          "missing": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "repositoryId": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "creating",
+              "ready",
+              "removing"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "repositoryId",
+          "name",
+          "location",
+          "branch",
+          "createdByUs",
+          "state"
+        ],
+        "type": "object",
+        "x-poracode-unknownFields": "strip"
+      },
+      "type": "array"
     },
     "procedure.logoutAcpAgent.request": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -33391,6 +35410,95 @@
         "void-result.omit-field"
       ],
       "x-poracode-wire": "omitted"
+    },
+    "procedure.moveThreadToRepositoryWorktree.request": {
+      "$defs": {
+        "__schema0": {
+          "additionalProperties": true,
+          "properties": {
+            "baseBranch": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "repositoryId": {
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          "required": [
+            "repositoryId",
+            "baseBranch"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "operationKey": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "selections": {
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "threadId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "withChanges": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "threadId",
+        "selections",
+        "withChanges",
+        "operationKey"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.moveThreadToRepositoryWorktree.result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "branch": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "changesKeptIn": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "changesTransferred": {
+          "type": "boolean"
+        },
+        "threadId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "worktreePath": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "worktreePath",
+        "branch"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
     },
     "procedure.pauseThreadFollowUps.request": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -39441,6 +41549,215 @@
       "type": "object",
       "x-poracode-unknownFields": "strip"
     },
+    "procedure.removeProjectRepository.request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "repositoryId": {
+          "maxLength": 4096,
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "repositoryId"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.removeProjectRepository.result": {
+      "$defs": {
+        "__schema0": {
+          "maxLength": 4096,
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "lastSelection": {
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "type": "array"
+        },
+        "layout": {
+          "enum": [
+            "single",
+            "superproject",
+            "folder",
+            "separate"
+          ],
+          "type": "string"
+        },
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "repositories": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "baseBranch": {
+                "type": "string"
+              },
+              "copyPatterns": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "currentBranch": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "hidden": {
+                "type": "boolean"
+              },
+              "id": {
+                "$ref": "#/$defs/__schema0"
+              },
+              "location": {
+                "oneOf": [
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "windows",
+                        "type": "string"
+                      },
+                      "path": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "distro": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "wsl",
+                        "type": "string"
+                      },
+                      "linuxPath": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "uncPath": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "distro",
+                      "linuxPath",
+                      "uncPath"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "posix",
+                        "type": "string"
+                      },
+                      "path": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  }
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "setupScript": {
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "root",
+                  "found",
+                  "added"
+                ],
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "ready",
+                  "missing",
+                  "not_downloaded"
+                ],
+                "type": "string"
+              },
+              "submodule": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "location",
+              "source",
+              "submodule",
+              "state",
+              "hidden"
+            ],
+            "type": "object",
+            "x-poracode-unknownFields": "strip"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "layout",
+        "repositories"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
     "procedure.removeQueuedThreadFollowUp.request": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
@@ -39853,6 +42170,164 @@
         "void-result.omit-field"
       ],
       "x-poracode-wire": "omitted"
+    },
+    "procedure.restoreRepositoryBranch.request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "repositoryId": {
+          "maxLength": 4096,
+          "type": "string"
+        },
+        "worktreePath": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "worktreePath",
+        "repositoryId"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.restoreRepositoryBranch.result": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "baseCommit": {
+          "type": "string"
+        },
+        "baseRef": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "createdByUs": {
+          "type": "boolean"
+        },
+        "currentBranch": {
+          "type": "string"
+        },
+        "location": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "windows",
+                  "type": "string"
+                },
+                "path": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "remoteServerId": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "distro": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "wsl",
+                  "type": "string"
+                },
+                "linuxPath": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "remoteServerId": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "uncPath": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "distro",
+                "linuxPath",
+                "uncPath"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "posix",
+                  "type": "string"
+                },
+                "path": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "remoteServerId": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            }
+          ]
+        },
+        "missing": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "repositoryId": {
+          "maxLength": 4096,
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "creating",
+            "ready",
+            "removing"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "repositoryId",
+        "name",
+        "location",
+        "branch",
+        "createdByUs",
+        "state"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
     },
     "procedure.restoreToRevertAnchor.request": {
       "$defs": {
@@ -44476,6 +46951,273 @@
       "type": "object",
       "x-poracode-unknownFields": "strip"
     },
+    "procedure.updateProjectRepository.request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "patch": {
+          "additionalProperties": false,
+          "properties": {
+            "baseBranch": {
+              "anyOf": [
+                {
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "copyPatterns": {
+              "anyOf": [
+                {
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": {
+              "anyOf": [
+                {
+                  "maxLength": 2000,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "hidden": {
+              "type": "boolean"
+            },
+            "setupScript": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        },
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "repositoryId": {
+          "maxLength": 4096,
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "repositoryId",
+        "patch"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "procedure.updateProjectRepository.result": {
+      "$defs": {
+        "__schema0": {
+          "maxLength": 4096,
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "lastSelection": {
+          "items": {
+            "$ref": "#/$defs/__schema0"
+          },
+          "type": "array"
+        },
+        "layout": {
+          "enum": [
+            "single",
+            "superproject",
+            "folder",
+            "separate"
+          ],
+          "type": "string"
+        },
+        "projectId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "repositories": {
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "baseBranch": {
+                "type": "string"
+              },
+              "copyPatterns": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "currentBranch": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "hidden": {
+                "type": "boolean"
+              },
+              "id": {
+                "$ref": "#/$defs/__schema0"
+              },
+              "location": {
+                "oneOf": [
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "windows",
+                        "type": "string"
+                      },
+                      "path": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "distro": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "wsl",
+                        "type": "string"
+                      },
+                      "linuxPath": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "uncPath": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "distro",
+                      "linuxPath",
+                      "uncPath"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "posix",
+                        "type": "string"
+                      },
+                      "path": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "remoteServerId": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  }
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "setupScript": {
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "root",
+                  "found",
+                  "added"
+                ],
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "ready",
+                  "missing",
+                  "not_downloaded"
+                ],
+                "type": "string"
+              },
+              "submodule": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "location",
+              "source",
+              "submodule",
+              "state",
+              "hidden"
+            ],
+            "type": "object",
+            "x-poracode-unknownFields": "strip"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "layout",
+        "repositories"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
     "procedure.waitMcpServerOauth.request": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
@@ -49051,6 +51793,25 @@
           ]
         },
         "__schema15": {
+          "additionalProperties": true,
+          "properties": {
+            "baseBranch": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "repositoryId": {
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          "required": [
+            "repositoryId"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "__schema16": {
           "type": "string"
         },
         "__schema2": {
@@ -49236,7 +51997,7 @@
                       },
                       "changedFiles": {
                         "items": {
-                          "$ref": "#/$defs/__schema15"
+                          "$ref": "#/$defs/__schema16"
                         },
                         "maxItems": 100,
                         "type": "array"
@@ -49858,6 +52619,20 @@
                     ],
                     "type": "object",
                     "x-poracode-unknownFields": "strip"
+                  }
+                ]
+              },
+              "repositories": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/__schema15"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
                   }
                 ]
               },
@@ -72787,6 +75562,20 @@
                   "x-poracode-unknownFields": "strip"
                 }
               ]
+            },
+            "repositories": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/__schema15"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -72953,6 +75742,25 @@
           ]
         },
         "__schema15": {
+          "additionalProperties": true,
+          "properties": {
+            "baseBranch": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "repositoryId": {
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          "required": [
+            "repositoryId"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "__schema16": {
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
           "type": "string"
@@ -73078,7 +75886,7 @@
           "additionalProperties": true,
           "properties": {
             "id": {
-              "$ref": "#/$defs/__schema15"
+              "$ref": "#/$defs/__schema16"
             },
             "kind": {
               "const": "delete",
@@ -73096,7 +75904,7 @@
           "additionalProperties": true,
           "properties": {
             "id": {
-              "$ref": "#/$defs/__schema15"
+              "$ref": "#/$defs/__schema16"
             },
             "kind": {
               "const": "run",
@@ -73596,6 +76404,20 @@
                 }
               ]
             },
+            "repositories": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/__schema15"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "updatedAt": {
               "format": "date-time",
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
@@ -73773,6 +76595,25 @@
               "x-poracode-unknownFields": "strip"
             }
           ]
+        },
+        "__schema15": {
+          "additionalProperties": true,
+          "properties": {
+            "baseBranch": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "repositoryId": {
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          "required": [
+            "repositoryId"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
         },
         "__schema2": {
           "type": "boolean"
@@ -74350,6 +77191,20 @@
                 }
               ]
             },
+            "repositories": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/__schema15"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "updatedAt": {
               "format": "date-time",
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
@@ -74527,6 +77382,25 @@
               "x-poracode-unknownFields": "strip"
             }
           ]
+        },
+        "__schema15": {
+          "additionalProperties": true,
+          "properties": {
+            "baseBranch": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "repositoryId": {
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          "required": [
+            "repositoryId"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
         },
         "__schema2": {
           "type": "boolean"
@@ -81511,11 +84385,25 @@
           "type": "string"
         },
         "__schema10": {
-          "minLength": 1,
-          "type": "string"
+          "additionalProperties": true,
+          "properties": {
+            "baseBranch": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "repositoryId": {
+              "$ref": "#/$defs/__schema11"
+            }
+          },
+          "required": [
+            "repositoryId"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
         },
         "__schema11": {
-          "minLength": 1,
+          "maxLength": 4096,
           "type": "string"
         },
         "__schema12": {
@@ -81523,18 +84411,58 @@
           "type": "string"
         },
         "__schema13": {
+          "items": {
+            "$ref": "#/$defs/__schema14"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "__schema14": {
+          "additionalProperties": true,
+          "properties": {
+            "repositoryId": {
+              "$ref": "#/$defs/__schema11"
+            },
+            "uncommitted": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unpushed": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "repositoryId",
+            "uncommitted",
+            "unpushed"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "__schema15": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema16": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema17": {
           "enum": [
             "before",
             "after"
           ],
           "type": "string"
         },
-        "__schema14": {
+        "__schema18": {
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
         },
-        "__schema15": {
+        "__schema19": {
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
           "type": "integer"
@@ -82239,6 +85167,13 @@
               "type": "object",
               "x-poracode-unknownFields": "strip"
             },
+            "repositories": {
+              "items": {
+                "$ref": "#/$defs/__schema10"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
             "segments": {
               "items": {
                 "oneOf": [
@@ -82604,6 +85539,9 @@
         {
           "additionalProperties": true,
           "properties": {
+            "confirmedRepositoryWork": {
+              "$ref": "#/$defs/__schema13"
+            },
             "kind": {
               "const": "delete-worktree-group",
               "type": "string"
@@ -82614,7 +85552,7 @@
             },
             "threadIds": {
               "items": {
-                "$ref": "#/$defs/__schema10"
+                "$ref": "#/$defs/__schema12"
               },
               "minItems": 1,
               "type": "array"
@@ -82643,6 +85581,9 @@
               ],
               "type": "string"
             },
+            "confirmedRepositoryWork": {
+              "$ref": "#/$defs/__schema13"
+            },
             "kind": {
               "const": "remove-threads",
               "type": "string"
@@ -82652,7 +85593,7 @@
             },
             "threadIds": {
               "items": {
-                "$ref": "#/$defs/__schema11"
+                "$ref": "#/$defs/__schema15"
               },
               "minItems": 1,
               "type": "array"
@@ -82716,7 +85657,7 @@
               "type": "string"
             },
             "placement": {
-              "$ref": "#/$defs/__schema13"
+              "$ref": "#/$defs/__schema17"
             },
             "projectId": {
               "minLength": 1,
@@ -82728,7 +85669,7 @@
             },
             "threadIds": {
               "items": {
-                "$ref": "#/$defs/__schema12"
+                "$ref": "#/$defs/__schema16"
               },
               "minItems": 1,
               "type": "array"
@@ -82752,7 +85693,7 @@
               "type": "string"
             },
             "placement": {
-              "$ref": "#/$defs/__schema13"
+              "$ref": "#/$defs/__schema17"
             },
             "projectId": {
               "minLength": 1,
@@ -82907,10 +85848,10 @@
                   "additionalProperties": true,
                   "properties": {
                     "estimatedTimeToMerge": {
-                      "$ref": "#/$defs/__schema14"
+                      "$ref": "#/$defs/__schema18"
                     },
                     "position": {
-                      "$ref": "#/$defs/__schema14"
+                      "$ref": "#/$defs/__schema18"
                     },
                     "state": {
                       "maxLength": 64,
@@ -82984,13 +85925,13 @@
                       "type": "string"
                     },
                     "number": {
-                      "$ref": "#/$defs/__schema15"
+                      "$ref": "#/$defs/__schema19"
                     },
                     "position": {
-                      "$ref": "#/$defs/__schema15"
+                      "$ref": "#/$defs/__schema19"
                     },
                     "size": {
-                      "$ref": "#/$defs/__schema15"
+                      "$ref": "#/$defs/__schema19"
                     }
                   },
                   "required": [
@@ -91060,11 +94001,25 @@
           "type": "string"
         },
         "__schema10": {
-          "minLength": 1,
-          "type": "string"
+          "additionalProperties": true,
+          "properties": {
+            "baseBranch": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "repositoryId": {
+              "$ref": "#/$defs/__schema11"
+            }
+          },
+          "required": [
+            "repositoryId"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
         },
         "__schema11": {
-          "minLength": 1,
+          "maxLength": 4096,
           "type": "string"
         },
         "__schema12": {
@@ -91072,18 +94027,58 @@
           "type": "string"
         },
         "__schema13": {
+          "items": {
+            "$ref": "#/$defs/__schema14"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "__schema14": {
+          "additionalProperties": true,
+          "properties": {
+            "repositoryId": {
+              "$ref": "#/$defs/__schema11"
+            },
+            "uncommitted": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unpushed": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "repositoryId",
+            "uncommitted",
+            "unpushed"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "__schema15": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema16": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema17": {
           "enum": [
             "before",
             "after"
           ],
           "type": "string"
         },
-        "__schema14": {
+        "__schema18": {
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
         },
-        "__schema15": {
+        "__schema19": {
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
           "type": "integer"
@@ -91788,6 +94783,13 @@
               "type": "object",
               "x-poracode-unknownFields": "strip"
             },
+            "repositories": {
+              "items": {
+                "$ref": "#/$defs/__schema10"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
             "segments": {
               "items": {
                 "oneOf": [
@@ -92153,6 +95155,9 @@
         {
           "additionalProperties": true,
           "properties": {
+            "confirmedRepositoryWork": {
+              "$ref": "#/$defs/__schema13"
+            },
             "kind": {
               "const": "delete-worktree-group",
               "type": "string"
@@ -92163,7 +95168,7 @@
             },
             "threadIds": {
               "items": {
-                "$ref": "#/$defs/__schema10"
+                "$ref": "#/$defs/__schema12"
               },
               "minItems": 1,
               "type": "array"
@@ -92192,6 +95197,9 @@
               ],
               "type": "string"
             },
+            "confirmedRepositoryWork": {
+              "$ref": "#/$defs/__schema13"
+            },
             "kind": {
               "const": "remove-threads",
               "type": "string"
@@ -92201,7 +95209,7 @@
             },
             "threadIds": {
               "items": {
-                "$ref": "#/$defs/__schema11"
+                "$ref": "#/$defs/__schema15"
               },
               "minItems": 1,
               "type": "array"
@@ -92265,7 +95273,7 @@
               "type": "string"
             },
             "placement": {
-              "$ref": "#/$defs/__schema13"
+              "$ref": "#/$defs/__schema17"
             },
             "projectId": {
               "minLength": 1,
@@ -92277,7 +95285,7 @@
             },
             "threadIds": {
               "items": {
-                "$ref": "#/$defs/__schema12"
+                "$ref": "#/$defs/__schema16"
               },
               "minItems": 1,
               "type": "array"
@@ -92301,7 +95309,7 @@
               "type": "string"
             },
             "placement": {
-              "$ref": "#/$defs/__schema13"
+              "$ref": "#/$defs/__schema17"
             },
             "projectId": {
               "minLength": 1,
@@ -92456,10 +95464,10 @@
                   "additionalProperties": true,
                   "properties": {
                     "estimatedTimeToMerge": {
-                      "$ref": "#/$defs/__schema14"
+                      "$ref": "#/$defs/__schema18"
                     },
                     "position": {
-                      "$ref": "#/$defs/__schema14"
+                      "$ref": "#/$defs/__schema18"
                     },
                     "state": {
                       "maxLength": 64,
@@ -92533,13 +95541,13 @@
                       "type": "string"
                     },
                     "number": {
-                      "$ref": "#/$defs/__schema15"
+                      "$ref": "#/$defs/__schema19"
                     },
                     "position": {
-                      "$ref": "#/$defs/__schema15"
+                      "$ref": "#/$defs/__schema19"
                     },
                     "size": {
-                      "$ref": "#/$defs/__schema15"
+                      "$ref": "#/$defs/__schema19"
                     }
                   },
                   "required": [
@@ -99713,8 +102721,8 @@
   "generatorVersion": 9,
   "inventory": {
     "blockedProcedureResults": [],
-    "jsonProcedureResults": 132,
-    "procedures": 201,
+    "jsonProcedureResults": 143,
+    "procedures": 212,
     "replayableEventTypes": 19,
     "routes": 136,
     "runtimeEventTypes": 16,
@@ -99722,7 +102730,7 @@
     "webSocketClientMessages": 13,
     "webSocketServerMessages": 14
   },
-  "manifestHash": "sha256:8cce785316d9cedd13ecad3bec3be2fa2a861dc4f464ed9ec819f196a7462756",
+  "manifestHash": "sha256:dd68200087c0091049cee75e6de8d5637bbf0e940cafee8a541e1093dd84d100",
   "protocolVersion": 17,
-  "sourceHash": "sha256:8f8067d7d0aac76d8d85c4e604648f6193d85bab044b502fec338b3dc5d3c169"
+  "sourceHash": "sha256:f6db1babfa043982344a5ffd90a1b42924359359d715ad73bb3e3a21e570e035"
 }

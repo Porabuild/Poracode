@@ -1,6 +1,6 @@
 //! Host administration command executor (`hostAdminProtocol.ts` / `hostAdministration.ts`).
 //!
-//! Backs the `/control` `"admin"` operation for `adminVersion` 1..=24 across:
+//! Backs the `/control` `"admin"` operation for `adminVersion` 1..=25 across:
 //! - remote client sessions & pairing grants (`clients-*`, `pairings-*`)
 //! - persisted projects & sessions (`projects-*`, `sessions-*`, `sessions-export-*`)
 //! - provider discovery, profiles, and custom ACP agents (`providers-*`, `custom-providers`)
@@ -53,7 +53,7 @@ use projects::*;
 use runs::Runs;
 
 pub const HOST_ADMIN_MIN_VERSION: u64 = 1;
-pub const HOST_ADMIN_MAX_VERSION: u64 = 24;
+pub const HOST_ADMIN_MAX_VERSION: u64 = 25;
 pub const HOST_ADMIN_MAX_REQUEST_BYTES: usize = 65_536;
 pub const HOST_ADMIN_MAX_RESPONSE_BYTES: usize = 1_048_576;
 pub const HOST_ADMIN_INTEGRATION_ACCOUNT_FORMAT_VERSION: u64 = 1;
@@ -178,7 +178,7 @@ impl HostAdminService {
     }
 
     /// Returns true if the parsed admin request payload has a valid outer
-    /// envelope, `adminVersion` (1..=24), and known action for that version.
+    /// envelope, `adminVersion` (1..=25), and known action for that version.
     pub fn validate_request_envelope(payload: &Value) -> bool {
         parse_and_validate_admin_request(payload).is_ok()
     }
@@ -354,6 +354,8 @@ impl HostAdminService {
             }
             "run-interactive-prepare" => self.handle_run_interactive_prepare(command, is_active),
             "run-tool-events-prepare" => self.handle_run_tool_events_prepare(command, is_active),
+            "run-repositories" => self.handle_run_repositories(command, is_active),
+            "run-repositories-prepare" => self.handle_run_repositories_prepare(command, is_active),
             "run-start" => self.handle_run_start(command, is_active),
             "run-read" => self.handle_run_read(command),
             "run-cancel" => self.handle_run_cancel(command, is_active),
@@ -466,8 +468,12 @@ impl HostAdminService {
                 "Supervisor runtime is unavailable for '{method}' on this owner."
             ));
         }
+        let native = self.native_supervisor.as_deref();
+        // Tests script the providers behind the bridge.
+        #[cfg(test)]
+        let native = native.filter(|_| self.supervisor_bridge.is_none());
         crate::native_supervisor::dispatch_native_or_bridge(
-            self.native_supervisor.as_deref(),
+            native,
             self.supervisor_bridge.as_deref(),
             method,
             payload,

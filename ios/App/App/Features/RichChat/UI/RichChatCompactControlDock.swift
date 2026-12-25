@@ -226,7 +226,27 @@ struct RichChatCompactControlDock: View {
         )
       )
     }
-    if let projectLocation, let gitSummary, showsGitControl(gitSummary) {
+    if project != nil, session.canAddRepositories(to: thread) {
+      let count = repositoryScope.repositories.count
+      controls.append(
+        RichChatCompactInfoControl(
+          destination: .repositories,
+          systemImage: "square.stack.3d.up",
+          accessibilityLabel: RepositoriesStrings.repositories,
+          badge: count > 0 ? count.formatted() : nil
+        )
+      )
+    }
+    if let projectLocation, repositoryScope.isMulti {
+      // The project folder's own summary does not speak for its repositories.
+      controls.append(
+        RichChatCompactInfoControl(
+          destination: .git(projectLocation),
+          systemImage: "arrow.triangle.branch",
+          accessibilityLabel: ProjectWorkspaceStrings.git
+        )
+      )
+    } else if let projectLocation, let gitSummary, showsGitControl(gitSummary) {
       controls.append(
         RichChatCompactInfoControl(
           destination: .git(projectLocation),
@@ -256,6 +276,8 @@ struct RichChatCompactControlDock: View {
     }
     return controls
   }
+
+  private var repositoryScope: ThreadRepositoryScope { session.repositoryScope(of: thread) }
 
   private func selectControl(_ selected: RichChatCompactControlDestination) {
     if showsWideInspector, case .git = selected, let openWideGit {
@@ -381,6 +403,10 @@ struct RichChatCompactControlDock: View {
             destination: .git
           )
         }
+      }
+    case .repositories:
+      if let project, let worktreePath = thread?.worktreePath {
+        ThreadRepositoriesSheet(session: session, project: project, worktreePath: worktreePath)
       }
     case .checkpoints(let location):
       RichChatCheckpointSheet(

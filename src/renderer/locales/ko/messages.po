@@ -54,6 +54,13 @@ msgstr "(선택 사항)"
 msgid "{0, plural, one {# candidate} other {# candidates}}"
 msgstr "{0, plural, one {후보 #개} other {후보 #개}}"
 
+#. placeholder {0}: changedFileCount(entry.status)
+#. placeholder {0}: props.uncommitted
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "{0, plural, one {# changed file} other {# changed files}}"
+msgstr "{0, plural, other {변경된 파일 #개}}"
+
 #. placeholder {0}: entry.characters
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 msgid "{0, plural, one {# character} other {# characters}}"
@@ -68,6 +75,11 @@ msgstr "{0, plural, other {#회 검사}}"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "{0, plural, one {# comment} other {# comments}}"
 msgstr "{0, plural, other {댓글 #개}}"
+
+#. placeholder {0}: props.unpushed
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "{0, plural, one {# commit} other {# commits}}"
+msgstr "{0, plural, other {커밋 #개}}"
 
 #. placeholder {0}: drafts.length
 #: src/renderer/views/PullRequestsOverlay/changes/ReviewDraftSummary.tsx
@@ -87,6 +99,7 @@ msgstr "{0, plural, one {내용 없이 나열된 파일 #개} other {내용 없�
 #. placeholder {0}: changed.length
 #. placeholder {0}: details.changedFiles
 #. placeholder {0}: entry.files
+#: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ChatPullRequestCard.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
@@ -498,6 +511,12 @@ msgstr "{0}, 실행 중"
 msgid "{0}: {stateLabel}"
 msgstr "{0}: {stateLabel}"
 
+#. One or more repository names, for example: web-app: couldn't read changes
+#. placeholder {0}: unreadable.map((entry) => entry.repository.name).join(", ")
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "{0}: couldn't read changes"
+msgstr "{0}: 변경 사항을 읽을 수 없음"
+
 #. placeholder {0}: currentPeriod.activeDays
 #. placeholder {1}: currentPeriod.days
 #: src/renderer/views/ProfileOverlay/parts/ActivityInsights.tsx
@@ -595,6 +614,17 @@ msgstr "{ahead}개 앞섬"
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 msgid "{behind} behind"
 msgstr "{behind}개 뒤처짐"
+
+#. One or more repository names, for example: web-app needs a branch
+#. One or more repository names, for example: web-app needs a branch
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "{blockedNames} needs a branch"
+msgstr "{blockedNames}: 브랜치 필요"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "{branchName} not found"
+msgstr "{branchName}을(를) 찾을 수 없음"
 
 #: src/renderer/views/PullRequestsOverlay/summary/RailChanges.tsx
 msgid "{commentCount, plural, one {# comment} other {# comments}}"
@@ -782,6 +812,35 @@ msgstr "{movedCount, plural, other {프로젝트 #개를 {target}(으)로 옮겼
 msgid "{name}: {0}"
 msgstr "{name}: {0}"
 
+#: src/renderer/actions/repositoryWorktreeActions.ts
+msgid "{name}: {branch} not found"
+msgstr "{name}: {branch}을(를) 찾을 수 없음"
+
+#: src/renderer/actions/repositoryWorktreeActions.ts
+msgid "{name}: choose a branch"
+msgstr "{name}: 브랜치를 선택하세요"
+
+#: src/renderer/actions/repositoryWorktreeActions.ts
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
+msgid "{name}: couldn't read the branches"
+msgstr "{name}: 브랜치를 읽을 수 없음"
+
+#. Repository names and the branch their worktrees start from
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "{names} from {branch}"
+msgstr "{names} ({branch}에서)"
+
+#. Repository names; count is always 2 or more
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "{names} from {count} branches"
+msgstr "{names} (브랜치 {count}개에서)"
+
+#. Repository names and the branch the thread works on
+#: src/renderer/components/repositories/WorktreeRepositoryControl.tsx
+msgid "{names} on {branch}"
+msgstr "{names} ({branch})"
+
 #: src/renderer/components/thread/ThreadToolNotesPreview.tsx
 msgid "{openCount, plural, one {# open} other {# open}}"
 msgstr "{openCount, plural, other {미완료 #개}}"
@@ -870,6 +929,15 @@ msgstr "PR {prs}개"
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoList.tsx
 msgid "{remaining, plural, one {# open} other {# open}}"
 msgstr "{remaining, plural, one {# 열림} other {# 열림}}"
+
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "{repositoryCount, plural, one {# repo on {branch}} other {# repos on {branch}}}"
+msgstr "{repositoryCount, plural, one {{branch}의 저장소 #개} other {{branch}의 저장소 #개}}"
+
+#. Both counts are always 2 or more
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "{repositoryCount} repos on {branchCount} branches"
+msgstr "저장소 {repositoryCount}개, 브랜치 {branchCount}개"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WebSearchItem.tsx
@@ -1500,6 +1568,18 @@ msgstr "추가"
 msgid "Add {0}"
 msgstr "{0} 추가"
 
+#: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/AddRepositoryRequest.tsx
+msgid "Add {name}"
+msgstr "{name} 추가"
+
+#: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/AddRepositoryRequest.tsx
+msgid "Add {name} to this thread?"
+msgstr "이 스레드에 {name}을(를) 추가할까요?"
+
+#: src/renderer/components/repositories/WorktreeRepositoryControl.tsx
+msgid "Add {names}"
+msgstr "{names} 추가"
+
 #: src/renderer/commands/registry.ts
 msgid "Add a local project"
 msgstr "로컬 프로젝트 추가"
@@ -1625,6 +1705,7 @@ msgid "Add files, drop here, or paste an image"
 msgstr "파일을 추가하거나 여기에 놓거나 이미지를 붙여넣으세요"
 
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
+#: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Add folder"
 msgstr "폴더 추가"
@@ -1692,6 +1773,12 @@ msgstr "리모트 추가"
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
 msgid "Add remote connection"
 msgstr "원격 연결 추가"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/AddRepositoryRow.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/useAddRepository.tsx
+msgid "Add repository"
+msgstr "저장소 추가"
 
 #: src/renderer/components/crew/AddCrewRoleMenu.tsx
 msgid "Add role"
@@ -1775,6 +1862,10 @@ msgstr "작업 영역 추가"
 #: src/renderer/views/PullRequestsOverlay/changes/FileKindIcon.tsx
 msgid "Added"
 msgstr "추가됨"
+
+#: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
+msgid "Added later and left as they are: {names}"
+msgstr "나중에 추가되어 그대로 유지됨: {names}"
 
 #. placeholder {0}: prData.number
 #: src/renderer/hooks/usePrWriteActions.ts
@@ -2062,7 +2153,7 @@ msgstr "모든 기기"
 msgid "All efforts"
 msgstr "모든 추론 강도"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 msgid "All files"
 msgstr "모든 파일"
 
@@ -2093,6 +2184,10 @@ msgstr "모든 풀 리퀘스트"
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 msgid "All release notes"
 msgstr "전체 릴리스 노트"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryFilter.tsx
+msgid "All repos"
+msgstr "모든 저장소"
 
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
@@ -2362,7 +2457,7 @@ msgstr "승인됨"
 msgid "Approved"
 msgstr "승인됨"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarThreadRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsOptions.ts
 msgid "Archive"
@@ -2426,8 +2521,11 @@ msgstr "<0>{0}</0>을(를) 되돌리시겠습니까? 이 작업은 취소할 수
 msgid "Are you sure you want to revert <0>{path}</0>? This cannot be undone."
 msgstr "<0>{path}</0>을(를) 되돌리시겠습니까? 이 작업은 취소할 수 없습니다."
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/RevertAllBody.tsx
+msgid "Are you sure you want to revert all unstaged changes in <0>{repositoryName}</0>? This cannot be undone."
+msgstr "<0>{repositoryName}</0>의 스테이징되지 않은 모든 변경 사항을 되돌리시겠습니까? 이 작업은 취소할 수 없습니다."
+
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/RevertAllBody.tsx
 msgid "Are you sure you want to revert all unstaged changes? This cannot be undone."
 msgstr "스테이징되지 않은 모든 변경 사항을 되돌리시겠습니까? 이 작업은 취소할 수 없습니다."
 
@@ -2780,6 +2878,10 @@ msgstr "검토 대기 중"
 msgid "Back"
 msgstr "뒤로"
 
+#: src/renderer/components/repositories/PickerBackButton.tsx
+msgid "Back from {title}"
+msgstr "{title}에서 뒤로"
+
 #: src/renderer/components/thread/ChatPane/parts/items/WindowedPlainText.tsx
 msgid "Back to latest"
 msgstr "최신 텍스트로 돌아가기"
@@ -2839,6 +2941,10 @@ msgstr "백스페이스"
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 msgid "Base"
 msgstr "기준"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Base branch"
+msgstr "기준 브랜치"
 
 #: src/renderer/hooks/usePrMergeReadiness.ts
 msgid "Base branch is ahead — branch must be updated first."
@@ -2998,6 +3104,10 @@ msgstr "새 작업 트리가 분기하는 브랜치입니다. 컴포저의 브�
 #: src/renderer/views/MainView/parts/Sidebar/parts/ForceDeleteBranchDialog.tsx
 msgid "Branch not fully merged"
 msgstr "완전히 병합되지 않은 분기"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Branch of {name}: {branch}"
+msgstr "{name}의 브랜치: {branch}"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 msgid "Branch or tag"
@@ -3290,6 +3400,7 @@ msgstr "이 화면에서는 이 모델 설정을 사용할 수 없습니다"
 #: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
 #: src/renderer/components/skills/SkillViewModal.tsx
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
@@ -3310,7 +3421,7 @@ msgstr "이 화면에서는 이 모델 설정을 사용할 수 없습니다"
 #: src/renderer/views/GitReviewOverlay/parts/DiffAnnotationView.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CreatePrModal.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/LinkPrModal.tsx
 #: src/renderer/views/MainView/parts/AppOverlays.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
@@ -3495,6 +3606,10 @@ msgstr "프로젝트 폴더 변경"
 msgid "Change project icon"
 msgstr "프로젝트 아이콘 변경"
 
+#: src/renderer/components/repositories/RepositoryLaunchFailure.tsx
+msgid "Change repos"
+msgstr "저장소 변경"
+
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 #: src/renderer/components/thread/DraftHookInstallProposal.tsx
 msgid "Change servers in provider settings"
@@ -3536,8 +3651,11 @@ msgstr "변경 내역"
 #: src/renderer/components/thread/ThreadChangesDock.tsx
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeDialog.tsx
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/GitReviewSidebarNav.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/usePrDetailTabs.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/RailChanges.tsx
@@ -3545,13 +3663,17 @@ msgid "Changes"
 msgstr "변경 사항"
 
 #. placeholder {0}: gitStatus.unstaged.length
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 msgid "Changes ({0})"
 msgstr "변경사항({0})"
 
 #: src/renderer/components/devices/DeviceTools.tsx
 msgid "Changes affect the selected emulator. App permissions depend on its Android version and the permissions requested by the app."
 msgstr "변경 사항은 선택한 에뮬레이터에 적용됩니다. 앱 권한은 Android 버전과 앱에서 요청한 권한에 따라 다릅니다."
+
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
+msgid "Changes also remain in the original folder of {names}."
+msgstr "변경 사항이 {names}의 원래 폴더에도 남아 있습니다."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Changes apply globally to this environment."
@@ -3786,6 +3908,14 @@ msgstr "검사: {0}개 건너뜀"
 msgid "Checks: none reported"
 msgstr "검사: 보고된 항목 없음"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Choose a branch"
+msgstr "브랜치 선택"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Choose a branch of {name}"
+msgstr "{name}의 브랜치 선택"
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Choose a completed turn to fork from."
 msgstr "분기할 완료된 턴을 선택하세요."
@@ -3830,6 +3960,14 @@ msgstr "폴더가 더 이상 존재하지 않는 세션을 가져올 프로젝�
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "Choose a project icon image"
 msgstr "프로젝트 아이콘 이미지 선택"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "Choose a repository to commit"
+msgstr "커밋할 저장소 선택"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "Choose a repository to push"
+msgstr "푸시할 저장소 선택"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Choose a saved credential to sign out."
@@ -3891,6 +4029,11 @@ msgstr "모델 ID를 선택하거나 입력하세요"
 #: src/renderer/components/mcp/McpProjectSettingsPicker.tsx
 msgid "Choose project"
 msgstr "프로젝트 선택"
+
+#: src/renderer/actions/repositoryWorktreeActions.ts
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+msgid "Choose repositories"
+msgstr "저장소 선택"
 
 #: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 msgid "Choose shells for the Terminal panel and Poracode's internal commands."
@@ -4654,6 +4797,7 @@ msgstr "이 diff에 표시되지 않는 줄에 대한 댓글"
 #: src/renderer/components/plugins/pluginCopy.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunDetail.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/commitActions.ts
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 msgid "Commit"
 msgstr "커밋"
 
@@ -5278,6 +5422,7 @@ msgstr "진단 복사"
 msgid "Copy failed"
 msgstr "복사 실패"
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Copy ignored files"
 msgstr "무시된 파일 복사"
@@ -5515,6 +5660,14 @@ msgstr "가이드를 작성하지 못했습니다. 다시 작성해 보세요."
 msgid "Couldn't access the GitHub account \"{login}\". Run \"gh auth login\" and try again."
 msgstr "GitHub 계정 \"{login}\"에 액세스할 수 없습니다. \"gh auth login\"을 실행한 후 다시 시도하세요."
 
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "Couldn't check {name} for work that has not been pushed."
+msgstr "{name}에 푸시하지 않은 작업이 있는지 확인할 수 없습니다."
+
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "Couldn't check for work that has not been pushed."
+msgstr "푸시하지 않은 작업을 확인할 수 없습니다."
+
 #: src/renderer/views/MainView/parts/CreateProject/CloneProjectModal.tsx
 msgid "Couldn't clone the repository."
 msgstr "저장소를 복제할 수 없습니다."
@@ -5591,9 +5744,31 @@ msgstr "이 프로젝트의 MCP 서버 설정을 불러오지 못해 변경 사�
 msgid "Couldn't load your profile stats."
 msgstr "프로필 통계를 불러오지 못했습니다."
 
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
+#: src/renderer/actions/repositoryWorktreeActions.ts
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/AddRepositoryRow.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+msgid "Couldn't look for repositories in this folder."
+msgstr "이 폴더에서 저장소를 검색할 수 없습니다."
+
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 msgid "Couldn't manage plugins. Check the package name, OpenCode version, and network connection, then retry."
 msgstr "플러그인을 관리하지 못했습니다. 패키지 이름, OpenCode 버전 및 네트워크 연결을 확인한 후 다시 시도하세요."
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Couldn't read branches"
+msgstr "브랜치를 읽을 수 없음"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "Couldn't read changes in {name}."
+msgstr "{name}의 변경 사항을 읽을 수 없습니다."
+
+#: src/renderer/components/repositories/RepositoryBranchList.tsx
+msgid "Couldn't read the branches."
+msgstr "브랜치를 읽을 수 없습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Couldn't save memory."
@@ -5772,6 +5947,7 @@ msgstr "작업 만들기"
 msgid "Create with Agent"
 msgstr "에이전트로 만들기"
 
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
 #: src/renderer/actions/moveThreadToWorktreeActions.ts
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 msgid "Created a worktree on \"{newBranch}\", but the changes conflicted and remain in a git stash — resolve them in the worktree."
@@ -6261,11 +6437,12 @@ msgstr "다른 AI 에이전트에게 작업을 위임합니다."
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/common/EditContextMenuHost.tsx
+#: src/renderer/components/repositories/RemoveThreadsDialog.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordsPage.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
@@ -6383,6 +6560,10 @@ msgstr "보조 채팅 삭제"
 msgid "Delete skill"
 msgstr "스킬 삭제"
 
+#: src/renderer/components/repositories/RemoveWorktreeDialog.tsx
+msgid "Delete the {branch} worktree?"
+msgstr "{branch} 작업 트리를 삭제할까요?"
+
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 msgid "Delete theme"
 msgstr "테마 삭제"
@@ -6402,6 +6583,14 @@ msgstr "스레드 삭제"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/DeleteThreadPopover.tsx
 msgid "Delete thread?"
+msgstr "스레드를 삭제하시겠습니까?"
+
+#: src/renderer/components/repositories/RemoveThreadsDialog.tsx
+msgid "Delete threads and their worktrees?"
+msgstr "스레드와 해당 작업 트리를 삭제할까요?"
+
+#: src/renderer/components/repositories/RemoveThreadsDialog.tsx
+msgid "Delete threads?"
 msgstr "스레드를 삭제하시겠습니까?"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
@@ -6424,6 +6613,10 @@ msgstr "작업 영역 삭제"
 #: src/renderer/views/SettingsOverlay/parts/WorkspacesSettings.tsx
 msgid "Delete workspace?"
 msgstr "작업 영역을 삭제할까요?"
+
+#: src/renderer/components/repositories/RemoveWorktreeDialog.tsx
+msgid "Delete worktree"
+msgstr "작업 트리 삭제"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
 msgid "Delete Worktree"
@@ -6472,6 +6665,7 @@ msgstr "여기서 할 일을 설명하세요"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 #: src/renderer/views/PullRequestsOverlay/summary/DescriptionCard.tsx
 msgid "Description"
 msgstr "설명"
@@ -6526,6 +6720,7 @@ msgstr "사이드 채팅 분리"
 msgid "Detached commit"
 msgstr "분리된 커밋"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/i18n/sharedMessages.ts
 msgid "detached HEAD"
 msgstr "분리된 HEAD"
@@ -7007,6 +7202,7 @@ msgstr "완료"
 #: src/renderer/components/composer/ImageCanvasAreas.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
+#: src/renderer/components/repositories/RepositoryPicker.tsx
 #: src/renderer/components/thread/AgentDiscoveryDoneButton.tsx
 #: src/renderer/notifications.ts
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarProjectFilter.tsx
@@ -8341,6 +8537,10 @@ msgstr "{0}에 대한 파일"
 msgid "Files for {projectName}"
 msgstr "{projectName}에 대한 파일"
 
+#: src/renderer/components/thread/ChatPane/parts/CheckpointRevertControls.tsx
+msgid "Files go back in these repositories. Commits stay."
+msgstr "다음 저장소의 파일이 되돌아갑니다. 커밋은 유지됩니다."
+
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndexAgentEntries.ts
 msgid "Files matching these globs are hidden from the @file mention search."
@@ -8621,10 +8821,19 @@ msgstr "폴더 이름"
 msgid "Folder no longer exists — imports into the project chosen above."
 msgstr "폴더가 더 이상 존재하지 않습니다 — 위에서 선택한 프로젝트로 가져옵니다."
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Folder not found"
+msgstr "폴더를 찾을 수 없음"
+
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteProjectsSheet.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Folder path on the server"
 msgstr "서버의 폴더 경로"
+
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "Folder stays"
+msgstr "폴더 유지됨"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
@@ -8634,6 +8843,10 @@ msgstr "모든 작업 트리를 보관하는 폴더입니다. 팁: 여기에 Dev
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeLocation.tsx
 msgid "Folder that holds this project's worktrees. Reset to use the global setting."
 msgstr "이 프로젝트의 작업 트리를 보관하는 폴더입니다. 전역 설정을 사용하려면 재설정하세요."
+
+#: src/renderer/views/MainView/parts/CreateProject/ProjectFolderList.tsx
+msgid "Folders"
+msgstr "폴더"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Folding is unavailable on this host."
@@ -8953,7 +9166,7 @@ msgid "Git {command} failed: {detail}"
 msgstr "Git {command} 실패: {detail}"
 
 #: src/renderer/views/GitReviewOverlay/CompactGitReviewOverlay.tsx
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 msgid "Git Review"
 msgstr "Git 리뷰"
 
@@ -9362,13 +9575,18 @@ msgstr "Hex 요청 시간이 초과되었습니다. 다시 시도하세요."
 msgid "Hex voice model"
 msgstr "Hex 음성 모델"
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Hidden"
+msgstr "숨김"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Hidden resumable threads are swept every 5 minutes and unloaded after this idle age."
 msgstr "숨겨진 재개 가능 스레드는 5분마다 청소되고 이 유휴 기간이 지나면 언로드됩니다."
 
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/WhatsNewButton.tsx
 msgid "Hide"
 msgstr "숨기기"
@@ -9376,6 +9594,10 @@ msgstr "숨기기"
 #: src/renderer/components/thread/ThreadDockUI.tsx
 msgid "Hide {label}"
 msgstr "{label} 숨기기"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Hide {name}"
+msgstr "{name} 숨기기"
 
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilityPopover.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProviderModelVisibilityPopover.tsx
@@ -9400,6 +9622,10 @@ msgstr "초안 숨기기"
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 msgid "Hide file tree"
 msgstr "파일 트리 숨기기"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Hide from Git"
+msgstr "Git에서 숨기기"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalAccessory.tsx
 msgid "Hide keyboard"
@@ -9434,7 +9660,7 @@ msgid "Hide side chat"
 msgstr "보조 채팅 숨기기"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/GitReviewSidebarNav.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarFooterNav.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
@@ -9853,6 +10079,10 @@ msgstr "개선됨"
 msgid "Improved in {version}"
 msgstr "{version}에서 개선됨"
 
+#: src/renderer/components/repositories/SharedBranchList.tsx
+msgid "in {count} of {total, plural, one {# repo} other {# repos}}"
+msgstr "저장소 {total, plural, other {#개}} 중 {count}개"
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsRunList.tsx
 msgid "In progress"
 msgstr "진행 중"
@@ -9861,6 +10091,10 @@ msgstr "진행 중"
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 msgid "In Safari, tap Share, then Add to Home Screen."
 msgstr "Safari에서 공유를 누른 다음 홈 화면에 추가를 선택하세요."
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "In use"
+msgstr "사용 중"
 
 #: src/renderer/components/common/QrScanner.tsx
 msgid "In-app camera scanning only works over HTTPS or on localhost. Scan the desktop code with your phone's camera app instead, or paste the pairing link."
@@ -11007,11 +11241,14 @@ msgstr "로드 중:"
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
+#: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/useHistoryItemDetails.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrReadOnlyNotice.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileHostFolderPicker.tsx
@@ -12074,14 +12311,18 @@ msgstr "후보 {0}({label})의 추가 작업"
 msgid "More approval options"
 msgstr "추가 승인 옵션"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "More branch options"
 msgstr "더 많은 브랜치 옵션"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitPanel.tsx
 msgid "More commit options"
 msgstr "더 많은 커밋 옵션"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+msgid "More options"
+msgstr "추가 옵션"
 
 #: src/renderer/views/PullRequestsOverlay/summary/ReviewerPicker.tsx
 msgid "More people match. Refine your search."
@@ -12214,10 +12455,18 @@ msgstr "창 이동"
 msgid "Move panel"
 msgstr "패널 이동"
 
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "Move thread"
+msgstr "스레드 이동"
+
 #. placeholder {0}: props.thread.title
 #: src/renderer/commands/EverythingSearchResultRow.tsx
 msgid "Move thread {0}"
 msgstr "스레드 {0} 이동"
+
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "Move to a worktree?"
+msgstr "작업 트리로 이동할까요?"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/MoveThreadDialog.tsx
@@ -12265,6 +12514,7 @@ msgstr "스레드와 변경 사항을 \"{newBranch}\"의 새 작업 트리로 �
 msgid "Moved the thread and your changes to a new worktree on \"{newBranch}\". \"{currentBranch}\" is now clean."
 msgstr "스레드와 변경 사항을 \"{newBranch}\"의 새 작업 트리로 옮겼습니다. \"{currentBranch}\"은 이제 깨끗합니다."
 
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
 #: src/renderer/actions/moveThreadToWorktreeActions.ts
 msgid "Moved the thread to a new worktree on \"{branch}\"."
 msgstr "스레드를 \"{branch}\"의 새 작업 트리로 옮겼습니다."
@@ -12734,6 +12984,7 @@ msgid "No bookmarks yet — add the current page with the star."
 msgstr "아직 북마크가 없습니다 — 별표로 현재 페이지를 추가하세요."
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
 msgid "No branches found"
 msgstr "브랜치를 찾을 수 없습니다."
 
@@ -12749,6 +13000,10 @@ msgstr "카메라를 찾을 수 없음"
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesTab.tsx
 msgid "No changes"
 msgstr "변경사항 없음"
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "No changes in any repository"
+msgstr "변경 사항이 있는 저장소가 없습니다"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitDiffContent/GitDiffContent.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitDiffContent/parts/SingleFileDiff.tsx
@@ -13146,9 +13401,19 @@ msgstr "아직 연결된 원격 환경이 없습니다."
 msgid "No repositories"
 msgstr "저장소 없음"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+msgid "No repositories found"
+msgstr "저장소를 찾을 수 없습니다"
+
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "No repositories found."
 msgstr "저장소를 찾을 수 없습니다."
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+msgid "No repositories to show"
+msgstr "표시할 저장소가 없습니다"
 
 #: src/renderer/commands/EverythingSearchResults.tsx
 #: src/renderer/components/find/FindBar.tsx
@@ -13283,7 +13548,8 @@ msgid "No workflow runs found."
 msgstr "워크플로 실행을 찾을 수 없습니다."
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "No wrap"
 msgstr "줄바꿈 없음"
 
@@ -13319,6 +13585,14 @@ msgstr "Git 저장소가 아님"
 msgid "Not detected on this machine yet."
 msgstr "이 기기에서 아직 감지되지 않았습니다."
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Not downloaded"
+msgstr "다운로드되지 않음"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Not downloaded. Run git submodule update in the project folder."
+msgstr "다운로드되지 않았습니다. 프로젝트 폴더에서 git submodule update를 실행하세요."
+
 #: src/renderer/views/SettingsOverlay/parts/nativeAgentRuntimes.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentSection.tsx
 msgid "not installed"
@@ -13339,6 +13613,10 @@ msgstr "설치되지 않음"
 #: src/renderer/components/plugins/PluginCatalogBrowser.tsx
 msgid "Not loaded"
 msgstr "불러오지 않음"
+
+#: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/AddRepositoryRequest.tsx
+msgid "Not now"
+msgstr "나중에"
 
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 msgid "Not reported by service"
@@ -13567,6 +13845,14 @@ msgstr "요일"
 msgid "On {0}"
 msgstr "{0}에서"
 
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
+msgid "On {currentBranch} instead of {branch}."
+msgstr "{branch} 대신 {currentBranch}에 있습니다."
+
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
+msgid "On a detached HEAD instead of {branch}."
+msgstr "{branch} 대신 분리된 HEAD에 있습니다."
+
 #: src/renderer/views/SchedulesView/ScheduleEditor.tsx
 msgid "On the hour"
 msgstr "정각"
@@ -13712,7 +13998,8 @@ msgstr "그룹에서 모두 열기"
 msgid "Open app"
 msgstr "앱 열기"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "Open as page"
 msgstr "페이지로 열기"
 
@@ -15658,6 +15945,7 @@ msgstr "풀 중…"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Push"
 msgstr "푸시"
@@ -16049,13 +16337,15 @@ msgstr "참조"
 #: src/renderer/components/providers/settings/UsageProviderRow.tsx
 #: src/renderer/components/providers/UsageProviderCardView.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/parts/PortsPanelHeaderActions.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/parts/UsagePanelHeaderActions.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
 #: src/renderer/views/PullRequestsOverlay/compact/PrCompactMenu.tsx
 #: src/renderer/views/PullRequestsOverlay/detail/PrDetailHeader.tsx
 #: src/renderer/views/PullRequestsOverlay/list/PrListHeaderControls.tsx
@@ -16245,12 +16535,12 @@ msgstr "원격 세션이 해지되었습니다."
 msgid "Remote URL"
 msgstr "원격 URL"
 
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 #: src/renderer/components/composer/mentionInputHelpers.ts
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
+#: src/renderer/components/repositories/RemoveWorktreeDialog.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
@@ -16276,6 +16566,14 @@ msgstr "{0} 제거"
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove {label} from panel"
 msgstr "패널에서 {label} 제거"
+
+#: src/renderer/views/MainView/parts/CreateProject/ProjectFolderList.tsx
+msgid "Remove {name}"
+msgstr "{name} 제거"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Remove {name}?"
+msgstr "{name}을(를) 제거할까요?"
 
 #: src/renderer/views/SettingsOverlay/parts/SearchExcludeBody.tsx
 msgid "Remove {pattern}"
@@ -16364,6 +16662,10 @@ msgstr "병합 대기열에서 제거"
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
 msgid "Remove from panel"
 msgstr "패널에서 제거"
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "Remove from project"
+msgstr "프로젝트에서 제거"
 
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
@@ -16464,8 +16766,7 @@ msgstr "이 모델 경로를 제거할까요? 저장된 자격 증명은 유지�
 msgid "Remove this plugin and its service accounts from Poracode?"
 msgstr "이 플러그인와 서비스 계정을 Poracode에서 제거할까요?"
 
-#: src/renderer/components/common/BranchSelector/BranchSelector.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
+#: src/renderer/components/repositories/RemoveWorktreeDialog.tsx
 msgid "Remove worktree?"
 msgstr "작업 트리를 삭제하시겠습니까?"
 
@@ -16655,6 +16956,19 @@ msgstr "버그를 신고하거나 아이디어를 제안하세요."
 msgid "Report an Issue"
 msgstr "문제 신고"
 
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+#: src/renderer/components/repositories/WorktreeRepositoryControl.tsx
+#: src/renderer/components/thread/ThreadChangesDock.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/AddRepositoryRow.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/MobileProjectSettingsIndex.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
+#: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+msgid "Repositories"
+msgstr "저장소"
+
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "Repositories (optional)"
 msgstr "저장소(선택 사항)"
@@ -16665,12 +16979,14 @@ msgstr "저장소"
 
 #: src/renderer/components/plugins/PluginCatalogDetail.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryFilter.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistryAgentCard.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileAddModelDialog.tsx
 msgid "Repository"
 msgstr "저장소"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectWorktreeBaseBranch.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 msgid "Repository default branch"
 msgstr "저장소 기본 브랜치"
 
@@ -16919,6 +17235,10 @@ msgstr "복원"
 msgid "Restore a copy"
 msgstr "사본 복원"
 
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
+msgid "Restore branch"
+msgstr "브랜치 복원"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 msgid "Restore browser"
 msgstr "브라우저 복원"
@@ -16996,6 +17316,7 @@ msgstr "이 호스트에 보관된 사용량만 포함합니다."
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
+#: src/renderer/components/repositories/RepositoryBranchList.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
@@ -17010,10 +17331,13 @@ msgstr "이 호스트에 보관된 사용량만 포함합니다."
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/ConflictFileCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/useSourceBranchData.ts
 #: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
 #: src/renderer/views/MainView/parts/MobileUtilityPage.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/RemoteBrowserMirror.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/LocalPortsPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/PortsPanel/PortsPanel.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/AddRepositoryRow.tsx
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
 #: src/renderer/views/PullRequestsOverlay/chat/PrAskChatPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/guide/PrReviewGuideTab.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/PrLoadError.tsx
@@ -17094,7 +17418,7 @@ msgstr "관리자 권한으로 다시 시도"
 #: src/renderer/views/FileEditorOverlay/FileEditorOverlay.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/GitReviewSidebarNav.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
@@ -17132,12 +17456,12 @@ msgstr "암호 표시"
 msgid "Revert"
 msgstr "되돌리기"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
 msgid "Revert all"
 msgstr "모두 되돌리기"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
 msgid "Revert all changes"
 msgstr "모든 변경사항 되돌리기"
@@ -17938,6 +18262,10 @@ msgstr "SDK 설치되지 않음"
 msgid "Search"
 msgstr "검색"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Search {count} repos"
+msgstr "저장소 {count}개 검색"
+
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Search agents"
 msgstr "에이전트 검색"
@@ -17945,6 +18273,11 @@ msgstr "에이전트 검색"
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Search agents..."
 msgstr "에이전트 검색..."
+
+#: src/renderer/components/repositories/RepositoryBranchList.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
+msgid "Search branches"
+msgstr "브랜치 검색"
 
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
 msgid "Search branches..."
@@ -18053,6 +18386,10 @@ msgstr "풀 리퀘스트 검색"
 #: src/renderer/sidebar/ChatSidebarHeader.tsx
 msgid "Search recent chats"
 msgstr "최근 채팅 검색"
+
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+msgid "Search repos"
+msgstr "저장소 검색"
 
 #: src/renderer/views/MainView/parts/CreateProject/GitHubRepoBrowser.tsx
 msgid "Search repositories"
@@ -18538,6 +18875,7 @@ msgstr "설정"
 msgid "Setup required"
 msgstr "설정 필요"
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/ScriptsSection.tsx
 msgid "Setup script"
 msgstr "설정 스크립트"
@@ -18810,7 +19148,7 @@ msgid "Show runtime debug panel"
 msgstr "런타임 디버그 패널 표시"
 
 #: src/renderer/views/GitHubActionsView/GitHubActionsSidebar.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/GitReviewSidebarNav.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedSidebarRail.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/PullRequestsOverlay/PrOverlaySidebar.tsx
@@ -19358,7 +19696,7 @@ msgstr "지출"
 msgid "Split Terminal"
 msgstr "터미널 분할"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Split view"
@@ -19453,7 +19791,7 @@ msgstr "스택 풀 리퀘스트"
 msgid "Stage"
 msgstr "스테이지"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
 msgid "Stage all"
 msgstr "모두 스테이지"
@@ -19462,13 +19800,15 @@ msgstr "모두 스테이지"
 msgid "staged"
 msgstr "스테이지됨"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryHeader.tsx
 msgid "Staged"
 msgstr "스테이지됨"
 
 #. placeholder {0}: gitStatus.staged.length
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 msgid "Staged ({0})"
 msgstr "스테이지됨 ({0})"
 
@@ -19968,8 +20308,8 @@ msgstr "에이전트 전환"
 msgid "Switch agent…"
 msgstr "에이전트 전환…"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 msgid "Switch branch"
 msgstr "브랜치 전환"
 
@@ -20052,6 +20392,7 @@ msgstr "채팅은 두 채팅 제공업체 사이에서만 그 자리에서 이�
 #: src/renderer/components/thread/ThreadToolGitPreview.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/GitReviewSidebar.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/SyncControl.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/RepositoryGroupsPane.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
@@ -20635,6 +20976,14 @@ msgstr "파일 경로가 프로젝트 외부에 있습니다."
 msgid "The finding is no longer available."
 msgstr "발견 항목을 더 이상 사용할 수 없습니다."
 
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoryRow.tsx
+msgid "The folder stays on disk."
+msgstr "폴더는 디스크에 남아 있습니다."
+
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
+msgid "The folders and branches stay."
+msgstr "폴더와 분기는 유지됩니다."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "The fork's saved conversation is unavailable."
 msgstr "분기에 저장된 대화를 사용할 수 없습니다."
@@ -21176,6 +21525,10 @@ msgstr "테마 이름"
 msgid "These AI helpers run on this host for its projects. Changes apply to the host, not this desktop."
 msgstr "이 AI 헬퍼는 이 호스트의 프로젝트를 위해 호스트에서 실행됩니다. 변경 사항은 이 데스크톱이 아닌 호스트에 적용됩니다."
 
+#: src/renderer/components/repositories/MoveThreadDialog.tsx
+msgid "These changes move with the thread."
+msgstr "이 변경 사항은 스레드와 함께 이동합니다."
+
 #: src/renderer/components/providers/devin/cloudProfileSettings.tsx
 msgid "These choices apply to Chat. In CLI mode, configure the workspace from the terminal."
 msgstr "이 선택은 채팅에 적용됩니다. CLI 모드에서는 터미널에서 작업 영역을 설정하세요."
@@ -21243,6 +21596,11 @@ msgstr "이 후보의 응답이 너무 길어 비교할 수 없습니다. 실험
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "This cannot be undone."
 msgstr "이 작업은 취소할 수 없습니다."
+
+#. placeholder {0}: props.threadCount
+#: src/renderer/components/common/RemoveWorktreeSummary.tsx
+msgid "This closes {0, plural, one {# linked thread} other {# linked threads}}. The folders and branches stay."
+msgstr "이렇게 하면 연결된 스레드 {0, plural, other {#개}}가 닫힙니다. 폴더와 분기는 유지됩니다."
 
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessPairingCard.tsx
 msgid "This code expires in {countdown}"
@@ -21344,6 +21702,10 @@ msgstr "이 폴더는 이미 프로젝트로 등록되어 있습니다."
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostFolderPicker.tsx
 msgid "This folder is empty."
 msgstr "이 폴더는 비어 있습니다."
+
+#: src/renderer/views/ProjectSettingsOverlay/parts/RepositoriesSection.tsx
+msgid "This folder is too large to search completely. Add missing repositories yourself."
+msgstr "이 폴더가 너무 커서 전체를 검색할 수 없습니다. 누락된 저장소를 직접 추가하세요."
 
 #: src/renderer/views/PullRequestsOverlay/guide/PrReviewGuideTab.tsx
 msgid "This guide is out of date. Rewrite it to see excerpts for the current change."
@@ -21720,6 +22082,10 @@ msgstr "스레드를 영구적으로 삭제하고 워크트리 <0>{0}</0>을(를
 msgid "This will permanently delete the thread."
 msgstr "스레드가 영구적으로 삭제됩니다."
 
+#: src/renderer/components/repositories/worktreeRemoval.tsx
+msgid "This work has not been pushed."
+msgstr "이 작업은 푸시되지 않았습니다."
+
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 msgid "This workflow cannot be started manually."
@@ -21826,6 +22192,10 @@ msgstr "스레드 할 일 도크"
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Threads"
 msgstr "스레드"
+
+#: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
+msgid "Threads can work in every folder you add."
+msgstr "추가한 모든 폴더에서 스레드가 작업할 수 있습니다."
 
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/i18n/sharedMessages.ts
@@ -22127,6 +22497,10 @@ msgstr "완전 신뢰"
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Try a crew"
 msgstr "크루 사용해 보기"
+
+#: src/renderer/components/repositories/RepositoryLaunchFailure.tsx
+msgid "Try again"
+msgstr "다시 시도"
 
 #: src/renderer/commands/EverythingSearchResults.tsx
 msgid "Try different keywords or choose a category."
@@ -22649,7 +23023,7 @@ msgstr "그룹 해제"
 msgid "Ungroup All"
 msgstr "모두 그룹 해제"
 
-#: src/renderer/views/GitReviewOverlay/GitReviewOverlay.tsx
+#: src/renderer/views/GitReviewOverlay/DesktopGitReview.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Unified view"
@@ -22772,7 +23146,7 @@ msgstr "저장되지 않은 변경 사항"
 msgid "Unstage"
 msgstr "언스테이지"
 
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroup.tsx
+#: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/FileGroupActions.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewTouchMenus.tsx
 msgid "Unstage all"
 msgstr "모두 언스테이징"
@@ -23265,6 +23639,11 @@ msgstr "메모리 사용"
 msgid "Use model"
 msgstr "모델 사용"
 
+#: src/renderer/components/repositories/RepositoryPicker.tsx
+#: src/renderer/components/repositories/SharedBranchList.tsx
+msgid "Use one branch"
+msgstr "하나의 브랜치 사용"
+
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
 msgid "Use one global folder, or nest worktrees inside each project at .poracode/worktrees."
@@ -23586,6 +23965,7 @@ msgstr "이 스레드를 이동하기 전에 에이전트가 완료될 때까지
 msgid "Wait for the source conversation to finish before forking."
 msgstr "원본 대화가 끝난 후 분기하세요."
 
+#: src/renderer/actions/moveThreadRepositoriesActions.ts
 #: src/renderer/actions/moveThreadToWorktreeActions.ts
 msgid "Wait for the thread to finish starting before moving it to a worktree."
 msgstr "작업 트리로 이동하기 전에 스레드 시작이 완료될 때까지 기다리세요."
@@ -24023,6 +24403,7 @@ msgstr "작업 영역 보기"
 msgid "Workspaces"
 msgstr "작업 영역"
 
+#: src/renderer/components/repositories/DraftRepositoryControl.tsx
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
 #: src/renderer/components/thread/WorktreeModeSelect.tsx
@@ -24097,7 +24478,8 @@ msgid "Worktrees"
 msgstr "작업 트리"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
-#: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/repositories/MultiRepositoryGitPanel.tsx
+#: src/renderer/views/GitReviewOverlay/parts/RepositoryGitPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
 msgid "Wrap lines"

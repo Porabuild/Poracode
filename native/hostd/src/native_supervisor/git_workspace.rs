@@ -64,7 +64,10 @@ const TRANSFER_REF_ROOT: &str = "refs/poracode/transfers";
 
 const CHECKPOINT_REF_ROOT: &str = "refs/poracode/checkpoints";
 const LEGACY_CHECKPOINT_REF_ROOT: &str = "refs/lightcode/checkpoints";
-const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+pub(crate) const REWIND_REF_ROOT: &str = "refs/poracode/rewind";
+/// Files that a late rollback replaced. Nothing deletes these refs.
+pub(crate) const KEPT_REF_ROOT: &str = "refs/poracode/kept";
+pub(crate) const EMPTY_TREE_OID: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const GIT_HELPER_BINARY_NAME: &str = "poracode-git-helper";
 const GIT_HELPER_PROTOCOL_VERSION: u32 = 6;
@@ -174,7 +177,7 @@ const HANDLED_METHODS: &[&str] = &[
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-enum ProjectLocation {
+pub(crate) enum ProjectLocation {
     Posix {
         path: String,
         #[serde(rename = "remoteServerId", skip_serializing_if = "Option::is_none")]
@@ -201,15 +204,15 @@ enum ProjectLocation {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-struct GitExecOptions<'a> {
-    timeout: Duration,
+pub(crate) struct GitExecOptions<'a> {
+    pub(crate) timeout: Duration,
     /// Ends the command soon after this is set.
-    stop: Option<&'a AtomicBool>,
-    max_buffer: usize,
-    accepted_exit_codes: &'a [i32],
-    allow_non_zero_with_stdout: bool,
-    env: &'a [(&'a str, &'a str)],
-    stdin_input: Option<&'a str>,
+    pub(crate) stop: Option<&'a AtomicBool>,
+    pub(crate) max_buffer: usize,
+    pub(crate) accepted_exit_codes: &'a [i32],
+    pub(crate) allow_non_zero_with_stdout: bool,
+    pub(crate) env: &'a [(&'a str, &'a str)],
+    pub(crate) stdin_input: Option<&'a str>,
 }
 
 impl Default for GitExecOptions<'_> {
@@ -461,6 +464,7 @@ type BeforeWorktreeRemove = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 mod live;
 
 mod checkpoints;
+pub(crate) use checkpoints::{checkpoint_ref_name, exclude_pathspec};
 mod dirty_set;
 pub(super) use dirty_set::read_dirty_set;
 mod exec;
@@ -471,6 +475,12 @@ mod parse;
 mod reconcile;
 mod redaction;
 mod remote_identity;
+mod repository_set;
+pub(crate) use repository_set::{
+    NewCheckout, SavedChanges, StepError, WorkAtRisk, submodule_checkout_paths,
+    unfinished_operation,
+};
+mod root_excludes;
 mod search;
 mod shell_env;
 pub(crate) use shell_env::wsl_full_login_env;
@@ -487,7 +497,9 @@ mod wsl_commands;
 use super::wsl::{location_unc_path, wsl_drvf_to_windows_path};
 pub(super) use exec::exec_git_untrusted;
 use exec::*;
+pub(crate) use exec::{exec_git_accepted, exec_git_opts, exec_shell_script};
 pub(crate) use files::*;
+pub(crate) use location::normalize_project_relative_path;
 use location::*;
 use parse::*;
 use redaction::redact_fetch_problem_message;
@@ -518,6 +530,7 @@ pub struct GitWorkspaceService {
     worktree_home: OnceLock<PathBuf>,
     live: OnceLock<Arc<live::LiveGit>>,
     watches: Mutex<live::Watches>,
+    repositories: OnceLock<Arc<crate::repositories::Repositories>>,
     base_dir: PathBuf,
     before_worktree_remove: Box<BeforeWorktreeRemove>,
     #[cfg(windows)]
@@ -549,6 +562,7 @@ impl GitWorkspaceService {
             removal_worker: Mutex::new(None),
             live: OnceLock::new(),
             watches: Mutex::default(),
+            repositories: OnceLock::new(),
             helper: HelperManager::new(),
             config_locks: Mutex::new(HashMap::new()),
             repo_locks: Mutex::new(HashMap::new()),

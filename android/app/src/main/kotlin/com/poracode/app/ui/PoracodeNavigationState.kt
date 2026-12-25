@@ -40,6 +40,9 @@ internal class PoracodeNavigationState {
     var projectUtilityInitialCommand by mutableStateOf<String?>(null)
     var projectUtilityPullRequestNumber by mutableStateOf<Long?>(null)
 
+    /** Set when the workspace was opened from a thread in a worktree. */
+    var projectUtilityWorktreePath by mutableStateOf<String?>(null)
+
     fun closeHostSwitcher() {
         showHosts = false
         pendingHostConnectionId = null
@@ -52,6 +55,7 @@ internal class PoracodeNavigationState {
         projectUtilityName = null
         projectUtilityInitialCommand = null
         projectUtilityPullRequestNumber = null
+        projectUtilityWorktreePath = null
     }
 
     fun openProjectUtility(
@@ -60,12 +64,14 @@ internal class PoracodeNavigationState {
         utility: HomeProjectUtility,
         initialCommand: String?,
         initialPullRequestNumber: Long? = null,
+        worktreePath: String? = null,
     ) {
         projectUtilityProjectId = projectId
         projectUtilityConnectionId = connectionId
         projectUtilityName = utility.name
         projectUtilityInitialCommand = initialCommand
         projectUtilityPullRequestNumber = initialPullRequestNumber
+        projectUtilityWorktreePath = worktreePath
     }
 
     fun openSettingsIntegrations(
@@ -128,6 +134,7 @@ internal class PoracodeNavigationState {
                     state.settingsIntegrationsPage.orEmpty(),
                     state.showWorkspaces,
                     state.projectUtilityPullRequestNumber ?: 0L,
+                    state.projectUtilityWorktreePath.orEmpty(),
                 )
             },
             restore = { values ->
@@ -156,6 +163,8 @@ internal class PoracodeNavigationState {
                     showWorkspaces = (values.getOrNull(20) as? Boolean) ?: false
                     projectUtilityPullRequestNumber = (values.getOrNull(21) as? Long)
                         ?.takeIf { it > 0L }
+                    projectUtilityWorktreePath = (values.getOrNull(22) as? String)
+                        ?.ifEmpty { null }
                 }
             },
         )

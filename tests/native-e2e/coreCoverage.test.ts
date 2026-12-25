@@ -11,7 +11,7 @@ describe("native real-socket core coverage profile", () => {
     harness = undefined;
   });
 
-  it("positively exercises the complete 399-operation remote-v3 inventory", async () => {
+  it("positively exercises the complete 410-operation remote-v3 inventory", async () => {
     harness = await startLab({ replayLimit: 64 });
     const { accessToken } = await pairAndAuth(harness, [
       "session:read",
@@ -35,7 +35,7 @@ describe("native real-socket core coverage profile", () => {
     expect(snapshot.fullParityComplete).toBe(true);
     expect(snapshot.counts).toEqual({
       route: { expected: 136, positive: 136, unsupported: 0, missing: 0 },
-      procedure: { expected: 201, positive: 201, unsupported: 0, missing: 0 },
+      procedure: { expected: 212, positive: 212, unsupported: 0, missing: 0 },
       "ws-client": { expected: 13, positive: 13, unsupported: 0, missing: 0 },
       "ws-server": { expected: 14, positive: 14, unsupported: 0, missing: 0 },
       replay: { expected: 19, positive: 19, unsupported: 0, missing: 0 },

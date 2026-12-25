@@ -39,6 +39,15 @@ struct ProjectEditView: View {
         }
         .accessibilityIdentifier("native-e2e.settings.project-worktrees")
 
+        if hasRepositories {
+          NavigationLink {
+            ProjectRepositoriesSettingsView(session: session, project: currentProject)
+          } label: {
+            Label(RepositoriesStrings.repositories, systemImage: "square.stack.3d.up")
+          }
+          .accessibilityIdentifier("repositories.settings")
+        }
+
         if let lease = commandController.state.session?.lease {
           NavigationLink {
             ProjectActionsSettingsView(
@@ -150,6 +159,9 @@ struct ProjectEditView: View {
     .poracodeGroupedListTheme()
     .poracodeReadableListMargins(760)
     .navigationTitle(currentProject.name)
+    .task(id: session.repositoryReadID(projectID: project.id)) {
+      await session.repositories.loadProject(project.id)
+    }
     .navigationBarTitleDisplayMode(.inline)
     .overlay(alignment: .bottom) {
       if let failure = commandController.state.failure {
@@ -157,6 +169,12 @@ struct ProjectEditView: View {
           .padding()
       }
     }
+  }
+
+  /// A project with one repository has nothing to set here.
+  private var hasRepositories: Bool {
+    let entry = session.repositories.entry(project.id)
+    return entry?.value.map { $0.layout != .single } ?? (entry?.failure != nil)
   }
 
   private var currentProject: RemoteProject {

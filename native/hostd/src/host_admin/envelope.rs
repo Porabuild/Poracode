@@ -183,6 +183,7 @@ pub(super) fn is_action_valid_for_version(version: u64, action: &str) -> bool {
             "run-interactive-prepare" | "run-request-read" | "run-request-respond"
         ),
         24 => action == "run-tool-events-prepare",
+        25 => matches!(action, "run-repositories" | "run-repositories-prepare"),
         _ => false,
     }
 }

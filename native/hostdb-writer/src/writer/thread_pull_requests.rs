@@ -555,7 +555,7 @@ mod tests {
         .map_err(|e| e.to_string())?;
         seed_thread(&conn)?;
         run_database_migrations(&conn, 84)?;
-        assert_eq!(read_stored_schema_version(&conn), 85);
+        assert_eq!(read_stored_schema_version(&conn), 86);
 
         let existing =
             crate::reader::lookup::thread(&conn, &json!({ "id": "t1" })).map_err(|e| e.message)?;

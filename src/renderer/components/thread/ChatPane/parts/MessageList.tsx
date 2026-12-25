@@ -34,6 +34,7 @@ import {
   RevertCheckpointDialog,
   type CheckpointGuard,
 } from "./CheckpointRevertControls";
+import { useRewindRepositories } from "./useRewindRepositories";
 import { readCompactOverlayHeaderOffsetPx } from "../chatScrollGeometry";
 import { useChatPaneActions } from "../chatPaneActionsContext";
 import {
@@ -530,6 +531,12 @@ export function MessageList({
   const pendingCheckpoint = useAppStore((state) =>
     pendingRevert ? state.fileCheckpointsByThread[threadId]?.[pendingRevert.itemId] : undefined,
   );
+  const rewindRepositories = useRewindRepositories({
+    threadId,
+    checkpointItemId: pendingRevert?.itemId,
+    projectId: checkpointProjectId,
+    worktreePath: checkpointWorktreePath,
+  });
   const checkpointThreads = useAppStore((state) =>
     pendingRevert && checkpointProjectId !== undefined ? state.threads : undefined,
   );
@@ -697,6 +704,8 @@ export function MessageList({
         checkpointGuard={checkpointGuard}
         canRestoreFiles={projectLocation !== undefined && pendingCheckpoint !== undefined}
         errorMessage={revertError ?? undefined}
+        repositories={rewindRepositories.restored}
+        repositoriesLeftAsIs={rewindRepositories.leftAsIs}
         onDontAskAgainChange={setDontAskAgain}
         onClose={closeRevertDialog}
         onConfirm={confirmRevert}

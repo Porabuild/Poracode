@@ -1,16 +1,12 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowLeft,
   ArrowUp,
   ArrowUpDown,
-  FileDiff,
   GitBranch,
   GitBranchPlus,
   GitMerge,
   GitPullRequest,
   Link2,
-  PanelLeft,
-  PanelLeftClose,
 } from "lucide-react";
 import { Button, Modal } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -26,6 +22,7 @@ import { branchNameFromRemoteRef } from "@/shared/gitUtils";
 import { useAppStore } from "@/renderer/state/appStore";
 import { findExperimentByWorktree } from "@/renderer/state/experimentStore";
 import { gitReviewActionStoreKey } from "@/renderer/state/gitReviewActionStore";
+import { repositoryScopeOf } from "@/renderer/state/projectRepositories/repositoryScope";
 import { useGitStore } from "@/renderer/state/gitStore";
 import {
   buildBranchPrKey,
@@ -42,7 +39,7 @@ import {
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { linkThreadPullRequest, unlinkThreadPullRequest } from "@/renderer/actions/threadPrActions";
 import { reviewClient } from "@/renderer/utils/forgeReviews";
-import { PixelLoader, SidebarButton } from "@/renderer/components/common";
+import { PixelLoader } from "@/renderer/components/common";
 import { useLinkablePullRequests } from "@/renderer/hooks/useLinkablePullRequests";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
 import { isPrActive } from "@/renderer/utils/prStatus";
@@ -50,8 +47,6 @@ import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
 import {
   gitReviewColumnClass,
   gitReviewSidebarListScrollClass,
-  sidebarFooterNavClass,
-  sidebarIconRailFooterClass,
 } from "@/renderer/components/layout/sidebarChrome";
 import { useDiffTheme } from "../diffBuildClient";
 
@@ -77,6 +72,8 @@ import { GithubPollingNotice } from "@/renderer/components/common/GithubPollingN
 import { CreatePrModal } from "./parts/CreatePrModal";
 import { ActionPhaseLabel } from "./parts/ActionPhaseLabel";
 import { GitReviewSection } from "./parts/GitReviewSection";
+import { GitReviewFooterNav, GitReviewIconRail } from "./parts/GitReviewSidebarNav";
+import { withRepositoryName } from "./parts/repositoryActionLabel";
 import { GitReviewPadXProvider } from "./gitReviewPadXContext";
 import { MergeStackConfirmDialog } from "@/renderer/views/PullRequestsOverlay/detail/MergeStackConfirmDialog";
 
@@ -104,6 +101,8 @@ export function GitReviewSidebar(props: {
   onAddRemote?: ((remote: string, url: string) => boolean | Promise<boolean>) | undefined;
   /** Store key for optimistic updates — worktree statusKey or project.id */
   statusKey?: string | undefined;
+  /** The repository's name stands beside the sync button. */
+  hideSyncName?: boolean;
   mode?: "overlay" | "panel";
   wrapLines?: boolean;
   /** Hide the desktop "Return to app / Hide sidebar" footer (mobile shells
@@ -116,6 +115,14 @@ export function GitReviewSidebar(props: {
   threadId?: string | undefined;
   /** Renders the branch row. Without it the sidebar shows a compact row of its own. */
   renderBranchRow?: ((controls: GitBranchRowControls) => ReactNode) | undefined;
+  /** Names the repository on the actions when the project has several. */
+  repositoryName?: string | undefined;
+  /** Runs after a commit, with everything that was asked to follow it. */
+  onCommitted?: () => void;
+  /** Shown above the changed files. */
+  filesHeader?: ReactNode;
+  /** `filesHeader` names and counts the files, so a single group needs no label. */
+  hideOnlyGroupHeader?: boolean;
 }) {
   const {
     project,
@@ -138,11 +145,14 @@ export function GitReviewSidebar(props: {
     onLaunchConflictResolverThread,
     threadId,
     renderBranchRow,
+    repositoryName,
+    onCommitted,
+    filesHeader,
   } = props;
   const { t } = useLingui();
   const storeKey = gitReviewActionStoreKey(project.id, statusKey);
   const isWorktreeStatus = Boolean(statusKey);
-  const { isCollapsed, collapse, expand } = useSidebar();
+  const { isCollapsed } = useSidebar();
   const diffTheme = useDiffTheme();
   const scrollContentRef = useRef<HTMLDivElement>(null);
   const [scrollContentElement, setScrollContentElement] = useState<HTMLDivElement | null>(null);
@@ -294,6 +304,11 @@ export function GitReviewSidebar(props: {
     defaultPrTargetBranch,
     ...(activeThread ? { threadId: activeThread.id } : {}),
   });
+
+  const hidesGroupHeaders =
+    props.hideOnlyGroupHeader === true &&
+    mergeConflictFiles.length === 0 &&
+    ((gitStatus?.staged.length ?? 0) === 0 || (gitStatus?.unstaged.length ?? 0) === 0);
 
   const { canResolveWithAgent, handleResolveWithAgent } = useConflictResolver({
     project,
@@ -479,6 +494,8 @@ export function GitReviewSidebar(props: {
   const branchRowControls: GitBranchRowControls = {
     sync: (
       <SyncControl
+        repositoryName={repositoryName}
+        hideName={props.hideSyncName ?? false}
         hasRemote={hasRemote}
         hasTracking={hasTracking}
         ahead={ahead}
@@ -519,14 +536,14 @@ export function GitReviewSidebar(props: {
 
   const pushAction: PanelAction = {
     id: "push",
-    label: ahead > 0 ? t`Push (${ahead})` : t`Push`,
+    label: withRepositoryName(ahead > 0 ? t`Push (${ahead})` : t`Push`, repositoryName),
     icon: <ArrowUp className="size-3.5" />,
     isDisabled: isBusy,
     onAction: () => void handleSyncAction("push"),
   };
   const createPrAction: PanelAction = {
     id: "create-pr",
-    label: isAutoPrMode ? t`Create PR (Auto)` : t`Create PR`,
+    label: withRepositoryName(isAutoPrMode ? t`Create PR (Auto)` : t`Create PR`, repositoryName),
     icon: <GitPullRequest className="size-3.5" />,
     isDisabled: isBusy,
     isPending: createPrPending,
@@ -534,7 +551,7 @@ export function GitReviewSidebar(props: {
   };
   const altCreatePrAction: PanelAction = {
     id: "pr-mode",
-    label: isAutoPrMode ? t`Create PR…` : t`Create PR (Auto)`,
+    label: withRepositoryName(isAutoPrMode ? t`Create PR…` : t`Create PR (Auto)`, repositoryName),
     icon: <GitPullRequest className="size-3.5" />,
     isDisabled: createPrAction.isDisabled,
     onAction: () => selectPrMode(isAutoPrMode ? "dialog" : "auto"),
@@ -559,11 +576,18 @@ export function GitReviewSidebar(props: {
           prLoading={prLoading}
           actionPhase={actionPhase}
           isBusy={isBusy}
+          repositoryName={repositoryName}
           otherSteps={
             prEligible && hasTracking && ahead === 0 ? [createPrAction, altCreatePrAction] : []
           }
-          handleCommit={handleCommit}
-          handleCommitAndCreatePr={handleCommitAndCreatePr}
+          handleCommit={async (addAll, pushAfter) => {
+            const committed = await handleCommit(addAll, pushAfter);
+            if (committed) onCommitted?.();
+            return committed;
+          }}
+          handleCommitAndCreatePr={async (addAll) => {
+            if (await handleCommitAndCreatePr(addAll)) onCommitted?.();
+          }}
           handleGenerateMessage={handleGenerateMessage}
         />
       );
@@ -590,7 +614,7 @@ export function GitReviewSidebar(props: {
       "push-pr": {
         ...pushAction,
         id: "push-pr",
-        label: t`Push & Create PR`,
+        label: withRepositoryName(t`Push & Create PR`, repositoryName),
         icon: <GitPullRequest className="size-3.5" />,
         onAction: () => void (isAutoPrMode ? handlePushAndCreatePr() : pushThenOpenPrDialog()),
       },
@@ -598,7 +622,7 @@ export function GitReviewSidebar(props: {
       sync: {
         ...pushAction,
         id: "sync",
-        label: `${t`Sync`} ${formatSyncCounts(ahead, behind)}`,
+        label: withRepositoryName(`${t`Sync`} ${formatSyncCounts(ahead, behind)}`, repositoryName),
         icon: <ArrowUpDown className="size-3.5" />,
         onAction: () => void handleSyncAction("sync"),
       },
@@ -621,36 +645,7 @@ export function GitReviewSidebar(props: {
     <GitReviewPadXProvider rowPadX="px-2" sectionPadX={mode === "panel" ? "px-2" : "px-0"}>
       <div className="relative h-full">
         {/* Collapsed icon rail */}
-        {isCollapsed && (
-          <div className="absolute inset-0 z-10 flex h-full min-h-0 flex-col items-start gap-3 pl-2 pb-1 pt-0">
-            <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
-              <SidebarButton
-                iconOnly
-                icon={<FileDiff className="size-4" />}
-                label={t`Changes`}
-                isActive
-              />
-            </div>
-            <div className={sidebarIconRailFooterClass}>
-              {mode !== "panel" && (
-                <>
-                  <SidebarButton
-                    iconOnly
-                    icon={<ArrowLeft className="size-4" />}
-                    label={t`Return to app`}
-                    onPress={onClose}
-                  />
-                  <SidebarButton
-                    iconOnly
-                    icon={<PanelLeft className="size-4" />}
-                    label={t`Show sidebar`}
-                    onPress={expand}
-                  />
-                </>
-              )}
-            </div>
-          </div>
-        )}
+        {isCollapsed && <GitReviewIconRail showNav={mode !== "panel"} onClose={onClose} />}
 
         {/* Expanded: shared git-review column + list scroll (see sidebarChrome) */}
         <div
@@ -677,6 +672,7 @@ export function GitReviewSidebar(props: {
             <PrSection
               prKey={effectivePrKey}
               worktreePath={worktreePath}
+              opensInApp={repositoryScopeOf(project) === undefined}
               {...prActionProps}
               footerOwnsNextStep={step === "pull-request"}
               onBypassChange={(bypass) => setBypassPrKey(bypass ? (prCacheKey ?? null) : null)}
@@ -753,6 +749,7 @@ export function GitReviewSidebar(props: {
             style={scrollFadeStyle}
           >
             <div ref={setScrollContent} className="relative min-h-full space-y-2">
+              {filesHeader}
               {mergeConflicting && mergeConflictFiles.length > 0 && (
                 <ConflictGroup
                   files={mergeConflictFiles}
@@ -774,6 +771,8 @@ export function GitReviewSidebar(props: {
               {gitStatus && gitStatus.staged.length > 0 && (
                 <FileGroup
                   title={t`Staged`}
+                  repositoryName={repositoryName}
+                  hideHeader={hidesGroupHeaders}
                   count={gitStatus.staged.length}
                   staged
                   files={gitStatus.staged}
@@ -795,6 +794,8 @@ export function GitReviewSidebar(props: {
               {gitStatus && gitStatus.unstaged.length > 0 && (
                 <FileGroup
                   title={t`Changes`}
+                  repositoryName={repositoryName}
+                  hideHeader={hidesGroupHeaders}
                   count={gitStatus.unstaged.length}
                   staged={false}
                   files={gitStatus.unstaged}
@@ -1020,20 +1021,7 @@ export function GitReviewSidebar(props: {
             </Modal.Backdrop>
           )}
 
-          {mode !== "panel" && !hideFooterNav && (
-            <div className={sidebarFooterNavClass}>
-              <SidebarButton
-                icon={<ArrowLeft className="size-4" />}
-                label={t`Return to app`}
-                onPress={onClose}
-              />
-              <SidebarButton
-                icon={<PanelLeftClose className="size-4" />}
-                label={t`Hide sidebar`}
-                onPress={collapse}
-              />
-            </div>
-          )}
+          {mode !== "panel" && !hideFooterNav && <GitReviewFooterNav onClose={onClose} />}
         </div>
       </div>
     </GitReviewPadXProvider>

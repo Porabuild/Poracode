@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import type { GitStatusResult, Project, Thread } from "@/shared/contracts";
 import { useAppStore } from "@/renderer/state/appStore";
+import {
+  __resetProjectRepositoriesForTest,
+  useProjectRepositoriesStore,
+} from "@/renderer/state/projectRepositories/projectRepositoriesStore";
+import { testRepositories, testRepository } from "@/renderer/testUtils/repositories";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { resetGitReviewActionStore } from "@/renderer/state/gitReviewActionStore";
 import { SyncBadge } from "./SyncBadge";
@@ -93,6 +98,20 @@ describe("SyncBadge", () => {
     await waitFor(() => {
       expect(toastMock.danger).toHaveBeenCalledWith("remote rejected");
     });
+  });
+
+  it("offers no push that would reach one of several repositories without its name", () => {
+    useProjectRepositoriesStore.setState({
+      entries: {
+        [project.id]: {
+          loading: false,
+          data: testRepositories("superproject", [testRepository(""), testRepository("api")]),
+        },
+      },
+    });
+    const { container } = render(<SyncBadge projectId={project.id} />);
+    expect(container).toBeEmptyDOMElement();
+    __resetProjectRepositoriesForTest();
   });
 
   it("pushes the branch the worktree is on now, not the one its thread started with", async () => {

@@ -161,6 +161,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_9fd3354d8e1456e1 = RemoteSchema(type: "array", items: RemoteSchemas.schema_49643da78eecb683, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_9fe1fe9bbcff3ecd = RemoteSchema(type: "object", required: Set(["count", "key", "label", "percent"]), properties: ["count": RemoteSchemas.schema_80c415b6e27c6ebd, "key": RemoteSchemas.schema_bf0b727f7b1c6d07, "label": RemoteSchemas.schema_bf0b727f7b1c6d07, "percent": RemoteSchemas.schema_80c415b6e27c6ebd], additionalAllowed: true, unknownPolicy: .strip)
 }
 
@@ -193,11 +197,23 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_a06963c2bf6df60e = RemoteSchema(type: "string", literals: [.string("single"), .string("superproject"), .string("folder"), .string("separate")], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_a0729c8f3ac3061e = RemoteSchema(type: "object", required: Set(["checkpoints", "turns"]), properties: ["checkpoints": RemoteSchemas.schema_12344c6d82d54c6d, "turns": RemoteSchemas.schema_055c893d5071b7a8], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_a087b069daed224f = RemoteSchema(type: "object", required: Set(["destination", "kind", "serverId", "source"]), properties: ["destination": RemoteSchemas.schema_dc99757951407418, "kind": RemoteSchemas.schema_a77c8545896b4c52, "serverId": RemoteSchemas.schema_36fea325bf1aca70, "source": RemoteSchemas.schema_dc99757951407418], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
   static let schema_a0a701104eab3fdf = RemoteSchema(type: "array", items: RemoteSchemas.schema_8a3bbd41df0383c0, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_a1015ce7186f247d = RemoteSchema(type: "object", required: Set(["action", "kind", "threadIds"]), properties: ["action": RemoteSchemas.schema_e9d06fff5d247f24, "confirmedRepositoryWork": RemoteSchemas.schema_50216c5a5c13886e, "kind": RemoteSchemas.schema_70ab564010eb05b0, "removeOwnedWorktrees": RemoteSchemas.schema_feeb8bb50144d96d, "threadIds": RemoteSchemas.schema_0c6254245418ba4c], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

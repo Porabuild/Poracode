@@ -101,6 +101,13 @@ extension RichChatTimelineView {
     if !plan.hasFileCheckpoint || projectLocation == nil {
       parts.append(RichChatMessageActionStrings.noFileCheckpoint)
     }
+    if plan.hasFileCheckpoint, projectLocation != nil,
+      let repositories = rewindRepositories?.message(
+        from: plan.checkpointItemID, items: controller.timeline?.rawItems ?? [],
+        turns: checkpointController.state.collection.turns)
+    {
+      parts.append(repositories)
+    }
     if sharedTreeThreadCount > 0 {
       parts.append(RichChatMessageActionStrings.sharedTreeWarning(sharedTreeThreadCount))
     }

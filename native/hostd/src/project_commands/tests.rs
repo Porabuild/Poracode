@@ -384,14 +384,18 @@ fn remove_stops_agents_before_the_rows_go_away() {
     host.seed(json!({}), 0);
     host.thread("a", "working");
     host.thread("b", "inactive");
-    let stubborn = |_: &str, payload: &Value| {
-        assert!(!host.row("p").is_null(), "closed after the row was removed");
+    let stubborn = |method: &str, payload: &Value| {
+        // The project's own small folder goes last, once nothing needs it.
+        let gone = method == crate::native_supervisor::REMOVE_PROJECT_FOLDER;
+        assert_eq!(host.row("p").is_null(), gone, "{method}");
         Ok(json!({ "confirmed": payload["threadId"] == "b" }))
     };
     let (removed, _) = host.run_with(json!({ "kind": "remove", "projectId": "p" }), stubborn);
     removed.unwrap();
     // An unconfirmed close gets one retry, then removal goes on.
-    assert_eq!(host.methods(), ["closeThreadConfirmed"; 3]);
+    let mut methods = host.methods();
+    assert_eq!(methods.pop().unwrap(), "removeProjectFolder");
+    assert_eq!(methods, ["closeThreadConfirmed"; 3]);
     assert!(host.row("p").is_null());
     let missing = json!({ "kind": "remove", "projectId": "p" });
     assert_eq!(host.refusal(missing), "project_not_found");
@@ -436,7 +440,11 @@ fn remove_discards_the_projects_experiments_and_keeps_others() {
     assert!(!host.row("p").is_null());
 
     host.run(command).unwrap();
-    let (_, payload) = host.calls.borrow().last().cloned().unwrap();
+    let calls = host.calls.borrow();
+    let (_, payload) = calls
+        .iter()
+        .rfind(|(method, _)| method == "removeExperimentWorktrees")
+        .unwrap();
     assert_eq!(
         payload["candidates"],
         json!([{ "threadId": "a", "branch": "a", "ownerToken": "token-a" }])

@@ -21,13 +21,23 @@ import {
 } from "@/renderer/state/threadLaunchIntents";
 import { forgetPendingCatalogEdit } from "@/renderer/state/pendingCatalogEdits";
 import { remoteProjectId, remoteThreadId } from "@/renderer/state/remoteProjection";
-import { archiveThreads, deleteThreads, deleteThreadsAndOwnedWorktrees } from "./threadActions";
+import { RemoteClientError } from "@/shared/remote/clientErrors";
+import { useWorktreeDeleteStore } from "@/renderer/state/worktreeDeleteStore";
+import {
+  archiveThreads,
+  deleteThreads,
+  deleteThreadsAndOwnedWorktrees,
+  removeConfirmedThreadsAndWorktrees,
+} from "./threadActions";
 import { applyForwardedRemoteThreadCommand } from "./remoteThreadCommandApplication";
 
 const bridge = vi.hoisted(() => ({
   windowKind: "main" as const,
   closeSideChatPanel: vi.fn<() => Promise<void>>(async () => undefined),
   closeThread: vi.fn<() => Promise<void>>(async () => undefined),
+  inspectWorktreeRemoval: vi.fn<(payload: { worktreePath: string }) => Promise<unknown>>(
+    async () => [],
+  ),
 }));
 vi.mock("@/renderer/bridge", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/renderer/bridge")>();
@@ -193,6 +203,53 @@ describe("bulk thread removal over remote hosts", () => {
       action: "delete",
       removeOwnedWorktrees: true,
     });
+  });
+
+  it("asks about the whole removal when the host refuses it for work at risk", async () => {
+    noteBulkThreadRemovalCapability("srv-1", true);
+    const project = makeRemoteProject("srv-1", "p1");
+    const t1 = makeRemoteThread("srv-1", "t1", "p1", { worktreePath: "/repo/p1/w1" });
+    const t2 = makeRemoteThread("srv-1", "t2", "p1", { worktreePath: "/repo/p1/w2" });
+    useAppStore.setState({ projects: [project], threads: [t1, t2] });
+    useWorktreeDeleteStore.setState({ dialog: null });
+    const atRisk = [{ repositoryId: "api", name: "api", uncommitted: 2, unpushed: 0 }];
+    bridge.inspectWorktreeRemoval.mockImplementation(async ({ worktreePath }) =>
+      worktreePath === "/repo/p1/w2" ? atRisk : [],
+    );
+    sendThreadCommand.mockRejectedValueOnce(
+      new RemoteClientError("This would delete unsaved work", 409, "repository_work_at_risk"),
+    );
+
+    deleteThreadsAndOwnedWorktrees([t1, t2]);
+
+    await vi.waitFor(() =>
+      expect(useWorktreeDeleteStore.getState().dialog).toEqual({
+        kind: "threads",
+        threadIds: [t1.id, t2.id],
+        worktrees: [{ projectId: project.id, worktreePath: "/repo/p1/w2", atRisk }],
+      }),
+    );
+    expect(useAppStore.getState().threads.map((thread) => thread.archived)).toEqual([false, false]);
+    expect(toastDanger).not.toHaveBeenCalled();
+    expect(sendThreadCommand).toHaveBeenCalledOnce();
+    expect(sendThreadCommand.mock.calls[0]?.[1]).not.toHaveProperty("confirmedRepositoryWork");
+
+    removeConfirmedThreadsAndWorktrees(
+      [t1.id, t2.id],
+      [{ projectId: project.id, worktreePath: "/repo/p1/w2", atRisk }],
+    );
+    await vi.waitFor(() => expect(sendThreadCommand).toHaveBeenCalledTimes(3));
+    const rest = sendThreadCommand.mock.calls.find(
+      ([, sent]) => sent.threadId === "t1" && sent.kind === "delete-worktree-group",
+    );
+    expect(rest?.[1]).not.toHaveProperty("confirmedRepositoryWork");
+    const listed = sendThreadCommand.mock.calls.find(([, sent]) => sent.threadId === "t2");
+    expect(listed?.[1]).toMatchObject({
+      kind: "delete-worktree-group",
+      threadIds: ["t2"],
+      confirmedRepositoryWork: [{ repositoryId: "api", uncommitted: 2, unpushed: 0 }],
+    });
+    useWorktreeDeleteStore.setState({ dialog: null });
   });
 
   it("falls back to per-thread commands for an older remote host without bulkThreadRemoval", async () => {

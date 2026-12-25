@@ -84,6 +84,8 @@ type Desired = Pick<Registration, "plugin" | "source" | "target" | "version" | "
 type Trace = <T>(stage: string, tags: LogTags, task: () => Promise<T>) => Promise<T>
 
 const PluginContext = createContext<Value>()
+// poracode: dialogs render above PluginProvider, so one with a slot is given the value.
+export const PluginValueProvider = PluginContext.Provider
 
 // poracode: `internal` injects bundled plugins shipped by the embedding
 // client (e.g. Poracode) alongside the upstream builtins.

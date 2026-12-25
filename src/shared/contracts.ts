@@ -2,6 +2,7 @@ export * from "./contracts/common";
 export * from "./contracts/config";
 export * from "./contracts/agent";
 export * from "./contracts/project";
+export * from "./contracts/repositories";
 export * from "./contracts/thread";
 export * from "./contracts/turnClientContext";
 export * from "./contracts/git";

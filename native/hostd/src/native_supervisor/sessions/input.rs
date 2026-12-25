@@ -302,6 +302,9 @@ impl ThreadSessionService {
         if let Some(note) = handoff {
             input.append_unless_command(&note);
         }
+        if let Some(note) = self.inner.take_repository_note(thread_id, &input.prompt) {
+            input.append_unless_command(&note);
+        }
         if let Err(err) = self.inner.start_structured_turn(
             &handle,
             thread_id,

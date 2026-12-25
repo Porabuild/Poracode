@@ -330,6 +330,57 @@ pub(super) fn exec_git_detailed(
     })
 }
 
+/// Runs a POSIX shell script in the folder of `location`: inside the
+/// distribution for a WSL project, where only Linux can judge links. The script
+/// goes through standard input, which spares it a round of Windows quoting.
+pub(crate) fn exec_shell_script(
+    location: &ProjectLocation,
+    script: &str,
+    args: &[&str],
+) -> Result<String, String> {
+    let mut command = vec!["-s".to_owned(), "--".to_owned()];
+    command.extend(args.iter().map(|arg| (*arg).to_owned()));
+    let (program, args, cwd) = match location {
+        #[cfg(windows)]
+        ProjectLocation::Wsl {
+            distro, linux_path, ..
+        } => (
+            super::super::binary_exec::hidden_command("wsl.exe"),
+            super::super::wsl::exec_args(
+                distro,
+                Some(linux_path),
+                std::iter::once("sh".to_owned()).chain(command),
+            ),
+            ".",
+        ),
+        #[cfg(not(windows))]
+        ProjectLocation::Wsl { distro, .. } => {
+            return Err(format!(
+                "WSL execution is only supported on Windows (distro: {distro})"
+            ));
+        }
+        ProjectLocation::Posix { path, .. } | ProjectLocation::Windows { path, .. } => {
+            (Command::new("sh"), command, path.as_str())
+        }
+    };
+    let (status, stdout, stderr) = run_command_bounded(
+        program,
+        &args,
+        Path::new(cwd),
+        &[],
+        Some(script),
+        GIT_DEFAULT_TIMEOUT,
+        MAX_SHELL_SCRIPT_STDOUT_BYTES,
+    )
+    .map_err(|error| error.message)?;
+    if status.success() {
+        Ok(stdout)
+    } else {
+        Err(redact_git_error(stderr.trim()))
+    }
+}
+
+const MAX_SHELL_SCRIPT_STDOUT_BYTES: usize = 4 * 1024 * 1024;
 const UNTRUSTED_GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const UNTRUSTED_GIT_MAX_OUTPUT: usize = 1024 * 1024;
 
@@ -390,7 +441,7 @@ pub(super) fn exec_git(location: &ProjectLocation, args: &[&str]) -> Result<Stri
     exec_git_detailed(location, args, &GitExecOptions::default()).map_err(|e| e.message)
 }
 
-pub(super) fn exec_git_opts(
+pub(crate) fn exec_git_opts(
     location: &ProjectLocation,
     args: &[&str],
     opts: &GitExecOptions<'_>,
@@ -398,7 +449,7 @@ pub(super) fn exec_git_opts(
     exec_git_detailed(location, args, opts).map_err(|e| e.message)
 }
 
-pub(super) fn exec_git_accepted(
+pub(crate) fn exec_git_accepted(
     location: &ProjectLocation,
     args: &[&str],
     accepted: &[i32],

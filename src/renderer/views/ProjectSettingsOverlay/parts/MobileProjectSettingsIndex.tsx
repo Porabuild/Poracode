@@ -5,6 +5,7 @@ import {
   Brain,
   Cable,
   ChevronRight,
+  FolderGit2,
   GitFork,
   Play,
   Puzzle,
@@ -35,6 +36,8 @@ function MobileProjectSettingsRow(props: {
 }
 
 export function MobileProjectSettingsIndex(props: {
+  /** The project has repositories besides its own. */
+  readonly hasRepositories: boolean;
   readonly onOpenSection: (section: ProjectSettingsSection) => void;
 }) {
   const { t } = useLingui();
@@ -44,6 +47,9 @@ export function MobileProjectSettingsIndex(props: {
     label: string;
   }> = [
     { id: "general", icon: Settings2, label: t`General` },
+    ...(props.hasRepositories
+      ? [{ id: "repositories" as const, icon: FolderGit2, label: t`Repositories` }]
+      : []),
     { id: "worktrees", icon: GitFork, label: t`Worktrees` },
     { id: "actions", icon: Play, label: t`Actions` },
     { id: "skills", icon: Box, label: t`Skills` },

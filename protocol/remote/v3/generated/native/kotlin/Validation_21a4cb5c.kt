@@ -133,6 +133,10 @@ internal val schema_5f2c2d7fde6a3eb1: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("currentVersion", "status"), properties = mapOf("currentVersion" to schema_36fea325bf1aca70, "status" to schema_ffdf9008e6986c48), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_5f45dcab91cdaa88: RemoteSchema by lazy {
+    RemoteSchema(type = "array", minItems = 1, items = schema_f3dfee75e31f5900, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_5f5ea22d1d79751d: RemoteSchema by lazy {
     RemoteSchema(type = "array", minItems = 1, items = schema_23e05d248383ea40, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -327,10 +331,6 @@ internal val schema_65899fb957cb9421: RemoteSchema by lazy {
 
 internal val schema_65955df8384777ba: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("agentKind", "projectLocation", "prompt"), properties = mapOf("agentKind" to schema_36fea325bf1aca70, "language" to schema_36fea325bf1aca70, "projectLocation" to schema_080f9cc154af9e27, "prompt" to schema_36fea325bf1aca70, "selection" to schema_32c3720f649f40a1), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_65b6b00dc35d2b27: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("action", "kind", "threadIds"), properties = mapOf("action" to schema_e9d06fff5d247f24, "kind" to schema_70ab564010eb05b0, "removeOwnedWorktrees" to schema_feeb8bb50144d96d, "threadIds" to schema_0c6254245418ba4c), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_65e6698fa7640db4: RemoteSchema by lazy {

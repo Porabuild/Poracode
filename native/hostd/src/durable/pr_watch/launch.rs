@@ -163,10 +163,42 @@ impl DurableServices {
         match self.source_call("gitAddWorktree", add) {
             Ok(created) => Ok(created["path"]
                 .as_str()
+                .filter(|path| self.complete_pr_worktree(project, path))
                 .map(|path| Checkout::Worktree(path.to_owned()))),
             Err(error) => {
                 eprintln!("poracode-hostd: could not add a worktree for a PR watch: {error}");
                 Ok(None)
+            }
+        }
+    }
+
+    /// A project with several repositories gets the last chosen ones next to
+    /// the pull request's. Without them the fix does not start.
+    fn complete_pr_worktree(&self, project: &Value, path: &str) -> bool {
+        let Some(native) = self.native_supervisor.as_deref() else {
+            return true;
+        };
+        let id = project["id"].as_str().unwrap_or_default();
+        match native.complete_worktree(id, path) {
+            Ok(false) => true,
+            Ok(true) => {
+                if let Err(error) = native.start_repository_setups(project, path) {
+                    eprintln!("poracode-hostd: a setup script of a PR fix did not start: {error}");
+                }
+                true
+            }
+            Err(error) => {
+                eprintln!(
+                    "poracode-hostd: could not add the repositories for a PR watch: {}",
+                    error.message
+                );
+                if let Err(error) = self.source_call(
+                    "gitRemoveWorktree",
+                    json!({ "projectLocation": project["location"], "path": path, "force": true }),
+                ) {
+                    eprintln!("poracode-hostd: the worktree of a PR watch remains: {error}");
+                }
+                false
             }
         }
     }

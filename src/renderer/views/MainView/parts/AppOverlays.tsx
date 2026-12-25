@@ -32,7 +32,7 @@ import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { selectPullRequestsOverlayVisible, usePanelStore } from "@/renderer/state/panelStore";
 
 import { resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
-import { deleteWorktreeGroup } from "@/renderer/actions/worktreeActions";
+import { requestWorktreeGroupRemoval } from "@/renderer/actions/worktreeRemovalActions";
 
 import { readBridge } from "@/renderer/bridge";
 import { Button } from "@/renderer/components/common/Button";
@@ -206,7 +206,7 @@ export function AppOverlays() {
                             usePanelStore.getState().setGitReviewContext(null);
                             if (wtPath) {
                               const siblings = allThreads.filter((t) => t.worktreePath === wtPath);
-                              deleteWorktreeGroup(
+                              void requestWorktreeGroupRemoval(
                                 gitReviewProject.id,
                                 wtPath,
                                 siblings.map((sibling) => sibling.id),

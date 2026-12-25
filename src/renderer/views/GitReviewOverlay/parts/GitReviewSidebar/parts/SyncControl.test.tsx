@@ -48,6 +48,21 @@ describe("SyncControl", () => {
     expect(props.handleSyncAction).toHaveBeenCalledWith("pullRebase");
   });
 
+  it("names the repository on the button and in its menu", async () => {
+    setup({
+      repositoryName: "api",
+      ahead: 1,
+      behind: 3,
+      pullSource: { branch: "main", ahead: 4 },
+    });
+    expect(screen.getByRole("button", { name: "Sync ↓3 ↑1 · api" })).toHaveTextContent(
+      "↓3 ↑1· api",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "More sync options" }));
+    await screen.findByRole("menu");
+    for (const item of screen.getAllByRole("menuitem")) expect(item).toHaveTextContent(/ · api$/);
+  });
+
   it("names the step in flight", () => {
     setup({ isSyncing: true, actionPhase: "pulling" });
     expect(screen.getByRole("status")).toHaveTextContent("Pulling…");

@@ -502,6 +502,7 @@ enum RichChatStrings {
     case .rejected(_, let code) where code == threadRuntimeSelectionUnsupportedCode:
       ThreadLifecycleStrings.runtimeSelectionUnsupported
     case .rejected, .transport: requestFailed
+    case .repositoryBlocked(let message): message
     }
   }
 }

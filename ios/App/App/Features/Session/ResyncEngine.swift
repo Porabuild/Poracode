@@ -215,6 +215,8 @@ struct ResyncEngine {
                 } else {
                     host.catalog.noteLegacyHost()
                 }
+                // A change notice may be among the lost events.
+                host.repositories.projectsChanged()
                 if snap.projects.isEmpty && snap.threads.isEmpty {
                     host.state.projectsLoadState = .empty
                 } else {

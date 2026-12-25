@@ -137,6 +137,15 @@ pub(super) fn collect_worktree_status_batch(
     Ok(statuses)
 }
 
+/// Git options go before the command.
+fn with_options<'a>(options: &'a [String], command: &[&'a str]) -> Vec<&'a str> {
+    options
+        .iter()
+        .map(String::as_str)
+        .chain(command.iter().copied())
+        .collect()
+}
+
 pub(super) fn non_repo_status() -> GitStatusResult {
     GitStatusResult {
         detail: None,
@@ -171,8 +180,10 @@ impl GitWorkspaceService {
         location: &ProjectLocation,
         detail: &str,
     ) -> Result<GitStatusResult, String> {
-        // Try native helper for single local checkout if available
-        if !location.is_wsl() {
+        let submodules = self.own_submodule_options(location);
+        // Try native helper for single local checkout if available. It does not
+        // know which submodules are repositories of the project.
+        if !location.is_wsl() && submodules.is_empty() {
             let helper_resp = {
                 let _admission_guard = global_git_admission().admit(
                     GitProcessClass::Short,
@@ -201,7 +212,7 @@ impl GitWorkspaceService {
                 return Ok(status);
             }
         }
-        self.get_status_without_helper(location, detail)
+        self.get_status_without_helper(location, detail, &submodules)
     }
 
     pub(super) fn decode_helper_status(
@@ -251,10 +262,12 @@ impl GitWorkspaceService {
         Some(status)
     }
 
+    /// `submodules` comes from [`Self::own_submodule_options`].
     pub(super) fn get_status_without_helper(
         &self,
         location: &ProjectLocation,
         detail: &str,
+        submodules: &[String],
     ) -> Result<GitStatusResult, String> {
         if detail == "summary" {
             let status_opts = GitExecOptions {
@@ -263,7 +276,7 @@ impl GitWorkspaceService {
             };
             let status_out = match exec_git_detailed(
                 location,
-                &["status", "--porcelain=v2", "-b"],
+                &with_options(submodules, &["status", "--porcelain=v2", "-b"]),
                 &status_opts,
             ) {
                 Ok(out) => out,
@@ -347,8 +360,11 @@ impl GitWorkspaceService {
             Err(err) => return Err(err.message),
         }
 
-        let status_out =
-            exec_git_opts(location, &["status", "--porcelain=v2", "-b"], &status_opts)?;
+        let status_out = exec_git_opts(
+            location,
+            &with_options(submodules, &["status", "--porcelain=v2", "-b"]),
+            &status_opts,
+        )?;
         let remote_out = match exec_git_opts(location, &["remote", "-v"], &status_opts) {
             Ok(out) => out,
             Err(err) if is_git_admission_error(&err) => return Err(err),
@@ -360,7 +376,11 @@ impl GitWorkspaceService {
                 Err(err) if is_git_admission_error(&err) => return Err(err),
                 Err(_) => None,
             };
-        let unstaged_numstat = match exec_git_opts(location, &["diff", "--numstat"], &status_opts) {
+        let unstaged_numstat = match exec_git_opts(
+            location,
+            &with_options(submodules, &["diff", "--numstat"]),
+            &status_opts,
+        ) {
             Ok(out) => Some(out),
             Err(err) if is_git_admission_error(&err) => return Err(err),
             Err(_) => None,
@@ -549,6 +569,8 @@ impl GitWorkspaceService {
             args.push("--");
             args.push(fp.as_str());
         }
+        let submodules = self.own_submodule_options(location);
+        let args = with_options(&submodules, &args);
         let opts = GitExecOptions {
             timeout: GIT_DIFF_TIMEOUT,
             max_buffer: max_buffer.unwrap_or(MAX_GIT_STDOUT_BYTES),
@@ -638,7 +660,9 @@ impl GitWorkspaceService {
             split_combined_diff(&raw)
         };
         let mut unstaged = {
-            let raw = exec_git_opts(&location, &["diff"], &opts).unwrap_or_default();
+            let submodules = self.own_submodule_options(&location);
+            let args = with_options(&submodules, &["diff"]);
+            let raw = exec_git_opts(&location, &args, &opts).unwrap_or_default();
             split_combined_diff(&raw)
         };
         for file_path in untracked_paths {

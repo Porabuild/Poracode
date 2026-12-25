@@ -190,6 +190,31 @@ fn config(value: &Value) -> Result<Value, String> {
     serde_json::to_value(config).map_err(|_| invalid())
 }
 
+/// The repositories a run's own thread folder gets.
+fn repositories(value: &Value) -> Result<Value, String> {
+    let invalid = || "Invalid schedule repositories.".to_owned();
+    let list = value
+        .as_array()
+        .filter(|list| !list.is_empty())
+        .ok_or_else(invalid)?;
+    let mut seen = std::collections::HashSet::new();
+    list.iter()
+        .map(|entry| {
+            let id = entry["repositoryId"].as_str().ok_or_else(invalid)?;
+            if id.len() > 4_096 || !seen.insert(id) {
+                return Err(invalid());
+            }
+            let mut kept = json!({ "repositoryId": id });
+            match &entry["baseBranch"] {
+                Value::Null => {}
+                Value::String(base) if within(base, 1_024) => kept["baseBranch"] = json!(base),
+                _ => return Err(invalid()),
+            }
+            Ok(kept)
+        })
+        .collect()
+}
+
 /// The canonical form of a recurrence the host can compute.
 fn recurrence(value: &Value) -> Result<Value, String> {
     let mut value = value.clone();
@@ -245,7 +270,8 @@ fn recurrence(value: &Value) -> Result<Value, String> {
 
 pub(crate) struct ScheduleInput {
     /// `name`, `prompt`, `agentKind`, `config`, `recurrence`, `enabled`, and
-    /// `projectId` when the client sent it.
+    /// `projectId` and `repositories` when the client sent them. An older client
+    /// never sends `repositories`, so its edits keep the stored choice.
     pub fields: Map<String, Value>,
     pub automation: Option<Automation>,
 }
@@ -275,6 +301,15 @@ impl ScheduleInput {
                 fields.insert("projectId".into(), id.clone());
             }
             Some(_) => return Err("Schedule projectId must be a string or null.".to_owned()),
+        }
+        match input.get("repositories") {
+            None => {}
+            Some(Value::Null) => {
+                fields.insert("repositories".into(), Value::Null);
+            }
+            Some(chosen) => {
+                fields.insert("repositories".into(), repositories(chosen)?);
+            }
         }
         let automation = input.get("automation").map(Automation::parse).transpose()?;
         Ok(Self { fields, automation })

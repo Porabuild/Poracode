@@ -5,11 +5,71 @@ import kotlinx.serialization.*
 import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
+val RemoteRootCodecs.procedureU2ERefreshAgentStatusesU2EResult: RemoteRootCodec<ProcedurerefreshAgentStatusesResult_aba1398577>
+    get() = RemoteRootCodec("procedure.refreshAgentStatuses.result", serializer<ProcedurerefreshAgentStatusesResult_aba1398577>(), schema_aba13985770d147a)
+
+val RemoteRootCodecs.procedureU2ERefreshPluginsU2ERequest: RemoteRootCodec<ProcedurelistPluginsRequest_16b775effb>
+    get() = RemoteRootCodec("procedure.refreshPlugins.request", serializer<ProcedurelistPluginsRequest_16b775effb>(), schema_16b775effb3d19e7)
+
+val RemoteRootCodecs.procedureU2ERefreshPluginsU2EResult: RemoteRootCodec<ProcedurelistPluginsResult_c8fcec3264>
+    get() = RemoteRootCodec("procedure.refreshPlugins.result", serializer<ProcedurelistPluginsResult_c8fcec3264>(), schema_c8fcec3264ef36ec)
+
+val RemoteRootCodecs.procedureU2ERefreshProviderUsageU2ERequest: RemoteRootCodec<ProceduregetProviderUsageRequest_f2b9759b60>
+    get() = RemoteRootCodec("procedure.refreshProviderUsage.request", serializer<ProceduregetProviderUsageRequest_f2b9759b60>(), schema_f2b9759b60404656)
+
+val RemoteRootCodecs.procedureU2ERefreshProviderUsageU2EResult: RemoteRootCodec<ProceduregetProviderUsageResult_0ea85470ec>
+    get() = RemoteRootCodec("procedure.refreshProviderUsage.result", serializer<ProceduregetProviderUsageResult_0ea85470ec>(), schema_0ea85470ecde7418)
+
+val RemoteRootCodecs.procedureU2EReloadAgentMcpServersU2ERequest: RemoteRootCodec<ProceduregetAgentConfigDefaultsRequest_d8b98c8024>
+    get() = RemoteRootCodec("procedure.reloadAgentMcpServers.request", serializer<ProceduregetAgentConfigDefaultsRequest_d8b98c8024>(), schema_d8b98c802420b030)
+
+val RemoteRootCodecs.procedureU2ERelocateProjectU2ERequest: RemoteRootCodec<ProcedurerelocateProjectRequest_51fc061b3e>
+    get() = RemoteRootCodec("procedure.relocateProject.request", serializer<ProcedurerelocateProjectRequest_51fc061b3e>(), schema_51fc061b3ecc735c)
+
+val RemoteRootCodecs.procedureU2ERelocateProjectU2EResult: RemoteRootCodec<ProcedurerelocateProjectResult_c6ca4f58c0>
+    get() = RemoteRootCodec("procedure.relocateProject.result", serializer<ProcedurerelocateProjectResult_c6ca4f58c0>(), schema_c6ca4f58c0a3ffa4)
+
+val RemoteRootCodecs.procedureU2ERemoveAcpRegistryAgentU2ERequest: RemoteRootCodec<ProcedureremoveAcpRegistryAgentRequest_4f4b6a906e>
+    get() = RemoteRootCodec("procedure.removeAcpRegistryAgent.request", serializer<ProcedureremoveAcpRegistryAgentRequest_4f4b6a906e>(), schema_4f4b6a906ef42788)
+
+val RemoteRootCodecs.procedureU2ERemoveAcpRegistryAgentU2EResult: RemoteRootCodec<ProcedureinstallAcpRegistryAgentResult_4e9b40f602>
+    get() = RemoteRootCodec("procedure.removeAcpRegistryAgent.result", serializer<ProcedureinstallAcpRegistryAgentResult_4e9b40f602>(), schema_4e9b40f6024250fb)
+
+val RemoteRootCodecs.procedureU2ERemoveProjectRepositoryU2ERequest: RemoteRootCodec<ProcedureremoveProjectRepositoryRequest_f26e707a80>
+    get() = RemoteRootCodec("procedure.removeProjectRepository.request", serializer<ProcedureremoveProjectRepositoryRequest_f26e707a80>(), schema_f26e707a80b151af)
+
+val RemoteRootCodecs.procedureU2ERemoveProjectRepositoryU2EResult: RemoteRootCodec<ProcedureaddProjectRepositoryResult_0a2ac0758f>
+    get() = RemoteRootCodec("procedure.removeProjectRepository.result", serializer<ProcedureaddProjectRepositoryResult_0a2ac0758f>(), schema_0a2ac0758f0aaa33)
+
+val RemoteRootCodecs.procedureU2ERemoveQueuedThreadFollowUpU2ERequest: RemoteRootCodec<ProcedurepauseThreadFollowUpsRequest_d42717fff2>
+    get() = RemoteRootCodec("procedure.removeQueuedThreadFollowUp.request", serializer<ProcedurepauseThreadFollowUpsRequest_d42717fff2>(), schema_d42717fff211bd92)
+
+val RemoteRootCodecs.procedureU2ERenameProjectEntryU2ERequest: RemoteRootCodec<ProcedurerenameProjectEntryRequest_4a22ffc9b4>
+    get() = RemoteRootCodec("procedure.renameProjectEntry.request", serializer<ProcedurerenameProjectEntryRequest_4a22ffc9b4>(), schema_4a22ffc9b41926c0)
+
+val RemoteRootCodecs.procedureU2EReorderQueuedThreadFollowUpU2ERequest: RemoteRootCodec<ProcedurereorderQueuedThreadFollowUpRequest_59599d21a2>
+    get() = RemoteRootCodec("procedure.reorderQueuedThreadFollowUp.request", serializer<ProcedurereorderQueuedThreadFollowUpRequest_59599d21a2>(), schema_59599d21a24ed95c)
+
+val RemoteRootCodecs.procedureU2EResolveAgentAccountU2ERequest: RemoteRootCodec<ProcedureresolveAgentAccountRequest_770f1d9c53>
+    get() = RemoteRootCodec("procedure.resolveAgentAccount.request", serializer<ProcedureresolveAgentAccountRequest_770f1d9c53>(), schema_770f1d9c539094c0)
+
+val RemoteRootCodecs.procedureU2EResolveAgentAccountU2EResult: RemoteRootCodec<ProcedureresolveAgentAccountResult_501fb90179>
+    get() = RemoteRootCodec("procedure.resolveAgentAccount.result", serializer<ProcedureresolveAgentAccountResult_501fb90179>(), schema_501fb9017953ee89)
+
+val RemoteRootCodecs.procedureU2EResolveLinkMetadataU2ERequest: RemoteRootCodec<ProcedureresolveLinkMetadataRequest_3732eed893>
+    get() = RemoteRootCodec("procedure.resolveLinkMetadata.request", serializer<ProcedureresolveLinkMetadataRequest_3732eed893>(), schema_3732eed893106b96)
+
 val RemoteRootCodecs.procedureU2EResolveLinkMetadataU2EResult: RemoteRootCodec<ProcedureresolveLinkMetadataResult_4563be6a1e>
     get() = RemoteRootCodec("procedure.resolveLinkMetadata.result", serializer<ProcedureresolveLinkMetadataResult_4563be6a1e>(), schema_4563be6a1eff8ba8)
 
 val RemoteRootCodecs.procedureU2ERestoreFileCheckpointU2ERequest: RemoteRootCodec<ProcedurecreateFileCheckpointRequest_412fb1bbf4>
     get() = RemoteRootCodec("procedure.restoreFileCheckpoint.request", serializer<ProcedurecreateFileCheckpointRequest_412fb1bbf4>(), schema_412fb1bbf466cf98)
+
+val RemoteRootCodecs.procedureU2ERestoreRepositoryBranchU2ERequest: RemoteRootCodec<ProcedurerestoreRepositoryBranchRequest_8d075f2a84>
+    get() = RemoteRootCodec("procedure.restoreRepositoryBranch.request", serializer<ProcedurerestoreRepositoryBranchRequest_8d075f2a84>(), schema_8d075f2a84ea672d)
+
+val RemoteRootCodecs.procedureU2ERestoreRepositoryBranchU2EResult: RemoteRootCodec<ProcedureaddWorktreeRepositoriesResultU2DItem_4f00dedf9f>
+    get() = RemoteRootCodec("procedure.restoreRepositoryBranch.result", serializer<ProcedureaddWorktreeRepositoriesResultU2DItem_4f00dedf9f>(), schema_4f00dedf9f0128d3)
 
 val RemoteRootCodecs.procedureU2ERestoreToRevertAnchorU2ERequest: RemoteRootCodec<ProcedurerestoreToRevertAnchorRequest_af3355d668>
     get() = RemoteRootCodec("procedure.restoreToRevertAnchor.request", serializer<ProcedurerestoreToRevertAnchorRequest_af3355d668>(), schema_af3355d6682db81d)
@@ -85,6 +145,12 @@ val RemoteRootCodecs.procedureU2EUpdateAgentBinaryU2ERequest: RemoteRootCodec<Pr
 
 val RemoteRootCodecs.procedureU2EUpdateAgentBinaryU2EResult: RemoteRootCodec<ProcedureupdateAgentBinaryResult_0d863fe350>
     get() = RemoteRootCodec("procedure.updateAgentBinary.result", serializer<ProcedureupdateAgentBinaryResult_0d863fe350>(), schema_0d863fe3501fe68f)
+
+val RemoteRootCodecs.procedureU2EUpdateProjectRepositoryU2ERequest: RemoteRootCodec<ProcedureupdateProjectRepositoryRequest_a2e4f0ad15>
+    get() = RemoteRootCodec("procedure.updateProjectRepository.request", serializer<ProcedureupdateProjectRepositoryRequest_a2e4f0ad15>(), schema_a2e4f0ad15abe0dd)
+
+val RemoteRootCodecs.procedureU2EUpdateProjectRepositoryU2EResult: RemoteRootCodec<ProcedureaddProjectRepositoryResult_0a2ac0758f>
+    get() = RemoteRootCodec("procedure.updateProjectRepository.result", serializer<ProcedureaddProjectRepositoryResult_0a2ac0758f>(), schema_0a2ac0758f0aaa33)
 
 val RemoteRootCodecs.procedureU2EWaitMcpServerOauthU2ERequest: RemoteRootCodec<ProcedurewaitMcpServerOauthRequest_58cefff26a>
     get() = RemoteRootCodec("procedure.waitMcpServerOauth.request", serializer<ProcedurewaitMcpServerOauthRequest_58cefff26a>(), schema_58cefff26ad3774a)
@@ -167,8 +233,8 @@ val RemoteRootCodecs.routeU2EAttachmentU2DUploadU2EResponse: RemoteRootCodec<Pro
 val RemoteRootCodecs.routeU2EAutomationsU2DSnapshotU2EQuery: RemoteRootCodec<RouteautomationsU2DSnapshotQuery_8cdebfa85e>
     get() = RemoteRootCodec("route.automations-snapshot.query", serializer<RouteautomationsU2DSnapshotQuery_8cdebfa85e>(), schema_8cdebfa85eb53602)
 
-val RemoteRootCodecs.routeU2EAutomationsU2DSnapshotU2EResponse: RemoteRootCodec<RouteautomationsU2DSnapshotResponse_6bb8833850>
-    get() = RemoteRootCodec("route.automations-snapshot.response", serializer<RouteautomationsU2DSnapshotResponse_6bb8833850>(), schema_6bb8833850792a45)
+val RemoteRootCodecs.routeU2EAutomationsU2DSnapshotU2EResponse: RemoteRootCodec<RouteautomationsU2DSnapshotResponse_a2267a886b>
+    get() = RemoteRootCodec("route.automations-snapshot.response", serializer<RouteautomationsU2DSnapshotResponse_a2267a886b>(), schema_a2267a886b2b80cb)
 
 val RemoteRootCodecs.routeU2EBrowserU2DCommandU2ERequest: RemoteRootCodec<RoutebrowserU2DCommandRequest_80a9ff940d>
     get() = RemoteRootCodec("route.browser-command.request", serializer<RoutebrowserU2DCommandRequest_80a9ff940d>(), schema_80a9ff940d24dba8)
@@ -382,69 +448,3 @@ val RemoteRootCodecs.routeU2EEnvironmentU2DMediaU2DReleaseU2EResponse: RemoteRoo
 
 val RemoteRootCodecs.routeU2EEnvironmentU2DMediaU2DRenewU2EPath: RemoteRootCodec<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>
     get() = RemoteRootCodec("route.environment-media-renew.path", serializer<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>(), schema_149c9d9dd2191aa3)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DMediaU2DRenewU2ERequest: RemoteRootCodec<RouteenvironmentU2DMediaU2DReleaseRequest_0e0641a133>
-    get() = RemoteRootCodec("route.environment-media-renew.request", serializer<RouteenvironmentU2DMediaU2DReleaseRequest_0e0641a133>(), schema_0e0641a1330fd7db)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DMediaU2DRenewU2EResponse: RemoteRootCodec<RouteenvironmentU2DMediaU2DRenewResponse_eaa8e54151>
-    get() = RemoteRootCodec("route.environment-media-renew.response", serializer<RouteenvironmentU2DMediaU2DRenewResponse_eaa8e54151>(), schema_eaa8e54151cd7fc2)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DMediaU2DTicketU2EPath: RemoteRootCodec<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>
-    get() = RemoteRootCodec("route.environment-media-ticket.path", serializer<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>(), schema_149c9d9dd2191aa3)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DMediaU2DTicketU2ERequest: RemoteRootCodec<RouteenvironmentU2DMediaU2DTicketRequest_aa35b4044d>
-    get() = RemoteRootCodec("route.environment-media-ticket.request", serializer<RouteenvironmentU2DMediaU2DTicketRequest_aa35b4044d>(), schema_aa35b4044d2b1d2c)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DMediaU2DTicketU2EResponse: RemoteRootCodec<RouteenvironmentU2DMediaU2DRenewResponse_eaa8e54151>
-    get() = RemoteRootCodec("route.environment-media-ticket.response", serializer<RouteenvironmentU2DMediaU2DRenewResponse_eaa8e54151>(), schema_eaa8e54151cd7fc2)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DPairingU2EPath: RemoteRootCodec<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>
-    get() = RemoteRootCodec("route.environment-pairing.path", serializer<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>(), schema_149c9d9dd2191aa3)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DPairingU2EResponse: RemoteRootCodec<RouteenvironmentU2DPairingResponse_4a927b60e4>
-    get() = RemoteRootCodec("route.environment-pairing.response", serializer<RouteenvironmentU2DPairingResponse_4a927b60e4>(), schema_4a927b60e49ddae0)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DTrustU2DAcceptU2EPath: RemoteRootCodec<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>
-    get() = RemoteRootCodec("route.environment-trust-accept.path", serializer<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>(), schema_149c9d9dd2191aa3)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DTrustU2DAcceptU2ERequest: RemoteRootCodec<RouteenvironmentU2DTrustU2DAcceptRequest_67373e1601>
-    get() = RemoteRootCodec("route.environment-trust-accept.request", serializer<RouteenvironmentU2DTrustU2DAcceptRequest_67373e1601>(), schema_67373e16013c20e7)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DTrustU2DAcceptU2EResponse: RemoteRootCodec<RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec>
-    get() = RemoteRootCodec("route.environment-trust-accept.response", serializer<RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec>(), schema_8428abfcec0a8b32)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DTrustU2DProbeU2EPath: RemoteRootCodec<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>
-    get() = RemoteRootCodec("route.environment-trust-probe.path", serializer<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>(), schema_149c9d9dd2191aa3)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DTrustU2DProbeU2EResponse: RemoteRootCodec<RouteenvironmentU2DTrustU2DProbeResponse_45d8e163d2>
-    get() = RemoteRootCodec("route.environment-trust-probe.response", serializer<RouteenvironmentU2DTrustU2DProbeResponse_45d8e163d2>(), schema_45d8e163d2ea2910)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DUpdateU2EPath: RemoteRootCodec<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>
-    get() = RemoteRootCodec("route.environment-update.path", serializer<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>(), schema_149c9d9dd2191aa3)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DUpdateU2ERequest: RemoteRootCodec<RouteenvironmentU2DUpdateRequest_5760038b3a>
-    get() = RemoteRootCodec("route.environment-update.request", serializer<RouteenvironmentU2DUpdateRequest_5760038b3a>(), schema_5760038b3ac1009b)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DUpdateU2EResponse: RemoteRootCodec<RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec>
-    get() = RemoteRootCodec("route.environment-update.response", serializer<RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec>(), schema_8428abfcec0a8b32)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DUpgradeU2EPath: RemoteRootCodec<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>
-    get() = RemoteRootCodec("route.environment-upgrade.path", serializer<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>(), schema_149c9d9dd2191aa3)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DUpgradeU2ERequest: RemoteRootCodec<RouteenvironmentU2DDeleteRequest_939b432562>
-    get() = RemoteRootCodec("route.environment-upgrade.request", serializer<RouteenvironmentU2DDeleteRequest_939b432562>(), schema_939b432562853e88)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DUpgradeU2EResponse: RemoteRootCodec<RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec>
-    get() = RemoteRootCodec("route.environment-upgrade.response", serializer<RouteenvironmentU2DAdoptU2DLegacyResponse_8428abfcec>(), schema_8428abfcec0a8b32)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DWebsocketU2DTicketU2EPath: RemoteRootCodec<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>
-    get() = RemoteRootCodec("route.environment-websocket-ticket.path", serializer<RouteenvironmentU2DAdoptU2DLegacyPath_149c9d9dd2>(), schema_149c9d9dd2191aa3)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2DWebsocketU2DTicketU2EResponse: RemoteRootCodec<RouteenvironmentU2DWebsocketU2DTicketResponse_b9dfb5a053>
-    get() = RemoteRootCodec("route.environment-websocket-ticket.response", serializer<RouteenvironmentU2DWebsocketU2DTicketResponse_b9dfb5a053>(), schema_b9dfb5a053707da9)
-
-val RemoteRootCodecs.routeU2EEnvironmentU2EResponse: RemoteRootCodec<RouteenvironmentU2DLegacyResponse_f981d140c4>
-    get() = RemoteRootCodec("route.environment.response", serializer<RouteenvironmentU2DLegacyResponse_f981d140c4>(), schema_f981d140c44aec62)
-
-val RemoteRootCodecs.routeU2EExperimentU2DCommandU2EPath: RemoteRootCodec<RouteexperimentU2DCommandPath_84af3e9751>
-    get() = RemoteRootCodec("route.experiment-command.path", serializer<RouteexperimentU2DCommandPath_84af3e9751>(), schema_84af3e97516dc824)

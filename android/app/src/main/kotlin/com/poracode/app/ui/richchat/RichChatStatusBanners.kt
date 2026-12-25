@@ -107,7 +107,7 @@ internal fun richChatFailureText(failure: RichChatOperationFailure?): String? = 
     is RichChatOperationFailure.AuthorizationDenied -> stringResource(R.string.rich_chat_permission_denied)
     RichChatOperationFailure.InvalidRequest -> stringResource(R.string.rich_chat_invalid_request)
     RichChatOperationFailure.InvalidResponse -> stringResource(R.string.rich_chat_invalid_response)
-    is RichChatOperationFailure.Remote -> stringResource(
+    is RichChatOperationFailure.Remote -> failure.hostMessage ?: stringResource(
         when {
             failure.code == THREAD_RUNTIME_SELECTION_UNSUPPORTED -> R.string.thread_lifecycle_runtime_unsupported
             failure.requestMayHaveCommitted -> R.string.rich_chat_request_uncertain

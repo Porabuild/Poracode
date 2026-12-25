@@ -4,8 +4,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
 import com.poracode.app.chat.RichHandoffSummary
 import com.poracode.app.chat.RichRuntimeItem
@@ -14,6 +17,8 @@ import com.poracode.app.model.RemoteThread
 import com.poracode.app.session.richchat.RichChatOperationResult
 import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.session.threads.ThreadLifecycleController
+import com.poracode.app.ui.repositories.LocalRewindRepositories
+import com.poracode.app.ui.repositories.RepositoryText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -48,8 +53,15 @@ internal fun RichChatThreadConfirmDialogs(
         )
     }
     pendingRevertItemId?.let { userItemId ->
+        val checkpoints by runtime.checkpoints.state.collectAsStateWithLifecycle()
+        val rewind = LocalRewindRepositories.current?.let { repositories ->
+            RichChatUiLogic.revertCheckpointItemId(transcriptItems, userItemId)?.let { checkpointItemId ->
+                repositories.since(checkpointItemId, transcriptItems.map { it.id }, checkpoints.turns)
+            }
+        }
         RichChatRevertConfirmDialog(
             enabled = !mutating,
+            repositories = rewind?.let { RepositoryText.rewind(LocalResources.current, it) },
             onDismiss = onDismissRevert,
             onConfirm = {
                 val checkpointItemId =

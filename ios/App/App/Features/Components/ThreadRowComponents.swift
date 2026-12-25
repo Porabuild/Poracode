@@ -16,8 +16,15 @@ struct PoracodeThreadRow: View {
   var isOpening = false
   var showsGitBranch = false
   var hasBackgroundActivity = false
+  /// The host of `thread`, so the row can name the repositories it works in.
+  var connectionID: ClientConnectionID?
 
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.repositorySession) private var repositorySession
+
+  private var repositoryNames: ThreadRepositoryNames {
+    ThreadRepositoryNames(session: repositorySession, connectionID: connectionID, thread: thread)
+  }
 
   var body: some View {
     HStack(alignment: .center, spacing: 10) {
@@ -46,6 +53,7 @@ struct PoracodeThreadRow: View {
     .accessibilityValue(ThreadLifecycleStrings.status(ThreadStatusPresentation.resolvedStatus(
       status: thread.status, attention: thread.attention, hasBackgroundActivity: hasBackgroundActivity),
       hasSessionRef: thread.sessionRef != nil))
+    .task(id: repositoryNames.readID) { await repositoryNames.load() }
   }
 
   private var titleLine: some View {
@@ -104,8 +112,10 @@ struct PoracodeThreadRow: View {
 
   private func metadataContents(compactGit: Bool, showsGit: Bool) -> some View {
     HStack(alignment: .center, spacing: 6) {
+      let names = repositoryNames.label
+      if projectName == nil, let names { Text(names).lineLimit(1) }
       if let projectName {
-        Text(projectName)
+        Text(names.map { "\(projectName) · \($0)" } ?? projectName)
           .lineLimit(1)
           .layoutPriority(1)
         if let hostName {
@@ -125,7 +135,7 @@ struct PoracodeThreadRow: View {
   }
 
   private var showsMetadataLine: Bool {
-    projectName != nil || gitSummary != nil
+    projectName != nil || gitSummary != nil || repositoryNames.label != nil
   }
 
   private var relativeTime: String? {

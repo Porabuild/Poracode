@@ -14,7 +14,8 @@ import { deleteWorktreeGroup } from "@/renderer/actions/worktreeActions";
 import { toggleProjectPinnedBranch } from "@/renderer/actions/projectActions";
 import { Button } from "../Button";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { RemoveWorktreeSummary } from "../RemoveWorktreeSummary";
+import type { RepositoryWorkConsent } from "@/renderer/state/projectRepositories/worktreeRemoval";
+import { RemoveWorktreeDialog } from "@/renderer/components/repositories/RemoveWorktreeDialog";
 import { ResponsiveMenuSurface } from "../ResponsiveMenuSurface";
 import { useBranchList } from "./parts/useBranchList";
 import {
@@ -230,7 +231,7 @@ export function BranchSelector(props: BranchSelectorProps) {
     });
   }
 
-  async function confirmDelete() {
+  async function confirmDelete(consent: RepositoryWorkConsent = {}) {
     const target = pendingDelete;
     setPendingDelete(null);
     if (!target || !projectLocation) return;
@@ -238,7 +239,7 @@ export function BranchSelector(props: BranchSelectorProps) {
     // Worktree branches reuse the sidebar's removal path (closes linked threads,
     // runs the cleanup script, removes the worktree, then deletes the branch).
     if (worktreePath) {
-      deleteWorktreeGroup(projectId, worktreePath, threadIds);
+      deleteWorktreeGroup(projectId, worktreePath, threadIds, consent);
       return;
     }
     // Plain local or remote branch with no worktree — delete the ref directly.
@@ -540,15 +541,10 @@ export function BranchSelector(props: BranchSelectorProps) {
         {menuBody}
       </ResponsiveMenuSurface>
       <ConfirmDialog
-        isOpen={pendingDelete !== null}
-        title={pendingDelete?.worktreePath ? t`Remove worktree?` : t`Delete branch?`}
+        isOpen={pendingDelete !== null && !pendingDelete.worktreePath}
+        title={t`Delete branch?`}
         body={
-          pendingDelete?.worktreePath ? (
-            <RemoveWorktreeSummary
-              branchName={pendingDelete.branch.name}
-              threadCount={pendingDelete.threadCount}
-            />
-          ) : pendingDelete?.branch.isRemote ? (
+          pendingDelete?.branch.isRemote ? (
             <Trans>
               This permanently deletes the branch "{pendingDelete.branch.name}" from its remote.
             </Trans>
@@ -556,10 +552,21 @@ export function BranchSelector(props: BranchSelectorProps) {
             <Trans>This permanently deletes the branch "{pendingDelete?.branch.name ?? ""}".</Trans>
           )
         }
-        confirmLabel={pendingDelete?.worktreePath ? t`Remove` : t`Delete`}
+        confirmLabel={t`Delete`}
         onConfirm={() => void confirmDelete()}
         onClose={() => setPendingDelete(null)}
       />
+      {pendingDelete?.worktreePath ? (
+        <RemoveWorktreeDialog
+          isOpen
+          projectId={projectId}
+          worktreePath={pendingDelete.worktreePath}
+          branch={pendingDelete.branch.name}
+          threadCount={pendingDelete.threadCount}
+          onClose={() => setPendingDelete(null)}
+          onConfirm={(consent) => void confirmDelete(consent)}
+        />
+      ) : null}
     </div>
   );
 }

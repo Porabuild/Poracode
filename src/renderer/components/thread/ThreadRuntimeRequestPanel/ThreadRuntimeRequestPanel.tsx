@@ -21,6 +21,7 @@ import type { OpenRuntimeRequest } from "@/renderer/state/slices/runtimeEventSli
 import { useComposerInputInbox } from "@/renderer/state/composerInputInbox";
 import {
   buildUserInputFormDismissResponse,
+  findApprovalDenyOption,
   findPlanRevisionOption,
 } from "@/shared/runtimeRequestForms";
 import { ItemMarkdown } from "../ChatPane/parts/items/ItemMarkdown";
@@ -38,6 +39,7 @@ import {
 } from "./helpers";
 import { asStructuredElicitationDetails, StructuredElicitationForm } from "./structuredElicitation";
 import { asUserInputFormDetails, UserInputForm, useUserInputFormController } from "./userInputForm";
+import { AddRepositoryRequest, asAddRepositoryRequest } from "./parts/AddRepositoryRequest";
 import { ApprovalActions } from "./parts/ApprovalActions";
 import {
   OpenCodePermissionDetailsLine,
@@ -295,6 +297,21 @@ export function ThreadRuntimeRequestPanel(props: ThreadRuntimeRequestPanelProps)
     planText ||
     approvalSummaryScrolls
   );
+
+  const addRepository = asAddRepositoryRequest(request.payload.details);
+  if (addRepository) {
+    const denyId = findApprovalDenyOption(request, options)?.optionId;
+    const allowId = options.find((option) => option.optionId !== denyId)?.optionId;
+    return (
+      <AddRepositoryRequest
+        request={addRepository}
+        {...(denyId ? { denyId } : {})}
+        {...(allowId ? { allowId } : {})}
+        isPending={resolving}
+        onDecide={(optionId) => decide([optionId])}
+      />
+    );
+  }
 
   return (
     <ThreadDockSection className="!text-xs" placement="composer" collapsed={false}>

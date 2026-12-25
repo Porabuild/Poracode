@@ -118,6 +118,7 @@ final class AppSession {
     var auxiliaryRichChatSuites: [ObjectIdentifier: RichChatControllerSuite] = [:]
     var richChatPresentationOwners: [ObjectIdentifier: Set<UUID>] = [:]
     let sideChats = SideChatStore()
+    let repositories = RepositoriesStore()
     let checkpointRevertAttempts = RichChatCheckpointRevertAttempts()
 
     // Tracked foreground tasks — cancelled on background / unpair / host swap.
@@ -173,6 +174,8 @@ final class AppSession {
         self.events = SessionEventRouter(host: self)
         self.resync = ResyncEngine(host: self)
         self.sessionPool = SessionPool(host: self)
+        repositories.connectionProvider = { [weak self] in self?.selectedConnectionId }
+        repositories.accessProvider = { [weak self] in self?.repositoryAccess }
     }
 
     // MARK: - Public API

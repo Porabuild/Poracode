@@ -116,6 +116,16 @@ exact checkout and complete set of thread IDs with the user. Include archived
 threads. If the host reports a membership change, refresh the list and get
 authorization for the updated set before retrying.
 
+Removing a folder with several repositories is refused while one of them holds
+uncommitted files or commits that exist nowhere else. The refusal names each
+repository with its counts. Show the user that list. Only after they agree to
+lose exactly that work, repeat the call with `confirmedRepositoryWork`: one
+`{ repositoryId, uncommitted, unpushed }` per repository, with the counts from
+the refusal and the id from `list_repositories` (empty for the project's own
+repository and for loose files). If the host refuses again, there is new work:
+ask again. This applies to `delete_thread`, `delete_worktree_group` and
+`remove_worktree`.
+
 Use `move_thread_to_worktree` for a saved thread in its project's main
 checkout. Confirm the move with the user and set `withChanges: true` only if
 they want its uncommitted changes moved out of the source checkout. Use a
@@ -123,7 +133,9 @@ unique `operationKey` and reuse it to reconcile a missing response. A
 `checkout_created` result gives the path of a checkout kept for recovery.
 If `changesTransferred` is false, inspect the checkout and git stash before
 working there. If reopening is unconfirmed, inspect `get_thread` before
-reopening again.
+reopening again. In a project with several repositories, a failed move is
+undone as a whole. `changesKeptIn` names repositories edited during the move,
+whose main checkout kept its changes too.
 
 Use `handoff_thread` for Continue in another provider. Pass the target
 provider, presentation and composer `config`. Choose `intent: "fork"` to
@@ -262,6 +274,22 @@ Use `commit` for a commit, `create-pr` for publishing a PR with verification and
 Poracode's Git/GitHub tools so their observed state reaches the UI. Omit `projectId` for the calling thread's checkout
 on Git and PR tools. An explicit project without a path selects its root. After CLI-only operations, call `gh_get_pr` and `git_status` for that same target. A `syncWarning` means the operation
 completed but the UI refresh needs retrying; do not repeat the mutation.
+
+A project can hold several Git repositories. When `git_status` reports `otherRepositories`, or a folder is not a
+repository itself, discover `list_repositories`. It returns each repository's id, name, folder, branch and number of
+changed files; the id `""` is the project folder's own repository. Pass an id, or a name that only one repository has,
+as `repository` to `git_status` and `git_diff`. The other Git tools take no `repository`: they work on the checkout's
+own repository, so use Git in the repository's folder for the rest. An `error` on an entry means that repository could
+not be read, not that it has no changes. Older hosts have neither.
+
+In such a project a thread's own folder holds a checkout of each selected repository, all on one branch. `notInThread`
+in `list_repositories` names the project's other repositories. When the task needs one, discover `add_repository` and
+call it with its `repositoryId` and a one-sentence `reason`. The user is asked first unless the thread has full access,
+so the call can take minutes; after a refusal, continue without it. The answer gives the new folder. Do not work in the
+repository's main checkout instead. `create_thread`, `move_thread_to_worktree` and schedules take
+`repositories: [{ repositoryId, baseBranch? }]`. Omitted, a child's new worktree has the caller's repositories, and
+anything else has the project's last choice. A repository that is missing makes the call fail. `list_worktrees` shows
+which repositories each thread folder holds. Experiments work only in projects with one repository.
 
 Stay on these tools for the whole publish flow when the host offers the inputs below. Inspect the live schema on
 an older host.

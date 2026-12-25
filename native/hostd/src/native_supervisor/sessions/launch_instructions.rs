@@ -71,6 +71,7 @@ impl LaunchInstructions {
         settings: &Value,
         thread_id: &str,
         payload: &Value,
+        repositories: Option<String>,
     ) -> Result<Option<Self>, String> {
         // A launch that cannot tell the agent what the chat shows must not run.
         let history = super::inherited_history::owed_history(db, thread_id)?;
@@ -84,6 +85,7 @@ impl LaunchInstructions {
         let text = [
             history,
             payload["initialInstructions"].as_str().map(str::to_owned),
+            repositories,
             memory_text,
         ]
         .into_iter()

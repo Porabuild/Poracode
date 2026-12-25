@@ -510,3 +510,114 @@ fn a_saved_session_is_continued_with_its_own_configuration() {
     );
     assert_eq!(launch.1["launch"]["config"], json!({ "model": "m1" }));
 }
+
+/// The project folder holds two repositories and the owner can work with them.
+fn with_repositories(mut fix: Fixture) -> Fixture {
+    let project = fix._dir.path().join("project");
+    for name in ["api", "web-app"] {
+        let path = project.join(name);
+        std::fs::create_dir(&path).expect("repository");
+        crate::repositories::tests::git(&path, &["init", "--quiet", "-b", "main"]);
+        std::fs::write(path.join("file"), "committed").expect("file");
+        crate::repositories::tests::git(&path, &["add", "-A"]);
+        crate::repositories::tests::git(&path, &["commit", "--quiet", "-m", "work"]);
+    }
+    let db = Arc::clone(&fix.service.db);
+    let native = crate::native_supervisor::NativeSupervisor::new_direct(
+        fix._dir.path().join("home"),
+        Arc::clone(&db),
+        Arc::clone(&fix.service.events),
+        Arc::new(crate::scrollback::TerminalScrollbackPersistence::with_defaults(db)),
+        Arc::new(poracode_supervisor::SupervisorSessionRegistry::new()),
+    );
+    fix.service = fix.service.with_native_supervisor(Arc::new(native));
+    fix
+}
+
+#[test]
+fn a_run_with_repositories_works_in_its_own_folder() {
+    let fix = with_repositories(fixture(Script::Ask));
+    let listed = run(
+        &fix.service,
+        25,
+        json!({ "action": "run-repositories", "projectId": fix.project_id }),
+    );
+    assert_eq!(listed["repositories"]["layout"], "folder", "{listed}");
+    let by_directory = run(
+        &fix.service,
+        25,
+        json!({ "action": "run-repositories",
+            "directory": fix._dir.path().join("project").to_str().expect("utf8") }),
+    );
+    assert_eq!(by_directory, listed);
+
+    let tools = json!({ "action": "run-tool-events-prepare", "command": prepare(&fix) });
+    let command = json!({ "action": "run-repositories-prepare", "command": tools,
+        "repositories": [{ "repositoryId": "api", "baseBranch": "main" }] });
+    assert!(
+        fix.service
+            .execute_request(&json!({ "adminVersion": 24, "command": command }), &|| Ok(
+                ()
+            ))
+            .is_err()
+    );
+    let prepared = run(&fix.service, 25, command);
+    assert_eq!(
+        prepared["formatVersion"],
+        HOST_RUN_TOOL_EVENT_FORMAT_VERSION
+    );
+    let (result, _) = start_and_read(&fix, prepared["runId"].as_str().expect("run"), |_| {});
+    assert_eq!(result["result"]["state"], "blocked", "{result}");
+
+    let thread = fix
+        .service
+        .read_run_thread(prepared["threadId"].as_str().expect("thread"))
+        .expect("thread");
+    let folder = Path::new(thread["worktreePath"].as_str().expect("folder"));
+    assert!(folder.join("api/file").is_file());
+    assert!(!folder.join("web-app").exists());
+    assert!(thread["worktreeBranch"].is_string());
+    let calls = lock_mutex(&fix.calls);
+    let launch = calls
+        .iter()
+        .find(|(_, payload)| payload["action"] == "start")
+        .expect("launch");
+    assert_eq!(
+        launch.1["launch"]["projectLocation"]["path"],
+        thread["worktreePath"]
+    );
+}
+
+#[test]
+fn a_run_whose_repositories_cannot_be_used_starts_nothing() {
+    let fix = with_repositories(fixture(Script::Ask));
+    let prepared = run(
+        &fix.service,
+        25,
+        json!({ "action": "run-repositories-prepare", "command": prepare(&fix),
+            "repositories": [{ "repositoryId": "gone" }] }),
+    );
+    let started = run(
+        &fix.service,
+        15,
+        json!({ "action": "run-start", "runId": prepared["runId"] }),
+    );
+    assert_eq!(started["result"]["state"], "failed", "{started}");
+    assert!(
+        !fix.service
+            .db
+            .thread_exists(prepared["threadId"].as_str().expect("thread"))
+    );
+    assert!(
+        fix.service
+            .db
+            .worktree_repositories(None, Some(&fix.project_id))
+            .expect("rows")
+            .is_empty()
+    );
+    assert!(
+        !lock_mutex(&fix.calls)
+            .iter()
+            .any(|(_, payload)| payload["action"] == "start")
+    );
+}

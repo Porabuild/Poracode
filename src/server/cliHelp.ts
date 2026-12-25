@@ -1,5 +1,9 @@
 import { CLI_LOGS_HELP } from "./cliLogs";
 
+const REPO_HELP =
+  "    --repo NAME_OR_ID[@BASE_BRANCH] starts in a new thread folder with these repositories of a multi-repo project; repeat it for more.\n" +
+  "    The branch starts after the longest known name or id followed by @, so names, ids and branches may contain @. Without a branch the saved base branch is used.\n" +
+  "    ./FOLDER always means the id of a repository inside the project; . is the repository at the project folder, which is always included.\n";
 const RUN_HELP =
   "  run --options (--project PROJECT_ID | --directory PATH) --provider PROVIDER [--format text|json]\n" +
   "    Inspect the exact structured runtime's model, effort, approval and sandbox choices before running.\n" +
@@ -16,6 +20,8 @@ const RUN_HELP =
   "    The owner checks files during preparation and copies them at start; changed files refuse. Copies stay with retained history.\n" +
   "    Existing provider/model attachment support applies; some formats use file references rather than inline content.\n" +
   "    Supply a plain prompt; slash commands require an interactive client.\n" +
+  REPO_HELP +
+  "    --repo requires local-admin v25; it cannot be combined with --session or --options.\n" +
   "  run --session SESSION_ID [--prompt-stdin] [--format text|json] [PROMPT]\n" +
   "    Continue an exact saved structured session using its provider/profile, worktree and configuration. Requires local-admin v19.\n" +
   "    No project/provider/model/environment overrides or --options are accepted with --session. Reopen/unarchive explicitly first.\n" +
@@ -37,11 +43,13 @@ const RUN_HELP =
   "    Ctrl+C, caller/pipe loss, the existing 10-minute local-control deadline or a 1 MiB unread-output overflow cancels this exact run.\n" +
   "    History remains under sessions list/inspect/export. Up to four runs may be reserved; unused preparations/results expire after 2 minutes idle.\n";
 const TUI_HELP =
-  "  tui [--continue|-c] [--session SESSION_ID] [--prompt TEXT] [--auto] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY]\n" +
+  "  tui [--continue|-c] [--session SESSION_ID] [--prompt TEXT] [--auto] [--repo NAME_OR_ID[@BASE_BRANCH] ...] [--pair LINK [--name NAME] | --server NAME] [DIRECTORY]\n" +
   "    Open the terminal UI on the project for the current directory (or a worktree of one); any other folder opens Home and lists every project's threads.\n" +
   "    Without --pair/--server it uses the local host and starts a background server if no owner is running.\n" +
   "    --pair LINK pairs with another host (for example a Mac running Poracode) from its one-time pairing link and saves it; --name labels it.\n" +
   '    --server NAME reopens a saved host. Switch hosts inside the TUI with the "Switch server" command.\n' +
+  "    --repo applies to every new thread of the launch project in this TUI, not to saved ones.\n" +
+  REPO_HELP +
   "    A checkout requires bun run tui:install; packaged builds use their staged binary or PORACODE_TUI_BIN.\n" +
   "    The server remains running after the TUI exits; stop it with poracode stop and the same --base-dir.\n" +
   "    Each launch pairs a Poracode TUI client. Use clients list/revoke to inspect or remove client entries.\n" +
@@ -53,6 +61,8 @@ const PRINT_HELP =
   "    Without a saved provider, start Poracode and run providers list, or specify --provider and --model.\n" +
   "    Approval and sandbox use saved values only for the same TUI provider/model; otherwise the command lists advertised choices and requires explicit flags.\n" +
   "    Add --directory PATH (defaults to the current directory) or --project PROJECT_ID, and repeat --file PATH for attachments.\n" +
+  "    Add --repo to work in several repositories of the project:\n" +
+  REPO_HELP +
   "    Starts a background server if no owner is running. Noninteractive permission/questions stop with a nonzero status; no permission is auto-approved.\n" +
   "    --interactive requires terminal stdin/stderr and reviews pending requests there. Output and exit semantics match run.\n";
 const CONFIGURE_HELP =

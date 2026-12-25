@@ -46,6 +46,7 @@ import com.poracode.app.ui.GitSummaryResolver
 import com.poracode.app.ui.GitSummaryText
 import com.poracode.app.ui.components.PoracodeListRow
 import com.poracode.app.ui.components.PoracodeProjectHostLine
+import com.poracode.app.ui.repositories.rememberThreadRepositoryNames
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
@@ -259,8 +260,9 @@ internal fun HomeThreadRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     HomeProjectBadgeDot(item.project.name)
+                    val repositoryNames = rememberThreadRepositoryNames(item.connectionId, item.thread)
                     PoracodeProjectHostLine(
-                        item.project.name,
+                        listOfNotNull(item.project.name, repositoryNames).joinToString(" · "),
                         item.hostName,
                         modifier = Modifier.weight(1f),
                         online = online,

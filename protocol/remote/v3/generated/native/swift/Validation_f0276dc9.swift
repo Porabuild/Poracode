@@ -117,6 +117,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_53dba8a28f7180c6 = RemoteSchema(type: "object", required: Set(["projectId", "worktreePath"]), properties: ["projectId": RemoteSchemas.schema_36fea325bf1aca70, "worktreePath": RemoteSchemas.schema_bd85a52dd25effae], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_53dc1dce3c536b94 = RemoteSchema(type: "string", literals: [.string("listTools")], unknownPolicy: .strip)
 }
 
@@ -182,6 +186,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_553c5c509350e4e7 = RemoteSchema(type: "array", items: RemoteSchemas.schema_6508684ba659826b, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_558f9b04f8e6734a = RemoteSchema(type: "object", required: Set(["name", "repositoryId", "uncommitted", "unpushed"]), properties: ["kept": RemoteSchemas.schema_feeb8bb50144d96d, "name": RemoteSchemas.schema_bf0b727f7b1c6d07, "repositoryId": RemoteSchemas.schema_dfc3f3726c991dbe, "uncommitted": RemoteSchemas.schema_56aa0e45cbdce0d0, "unpushed": RemoteSchemas.schema_56aa0e45cbdce0d0], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

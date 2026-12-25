@@ -42,6 +42,11 @@ extension AppSession {
       }, selectionProvider: { @MainActor [weak self] in
         self?.currentThreadLifecycleSelection
       }),
+      inspectRemoval: { [weak self] target, projectID, path in
+        guard let self, currentThreadHostLease == target.lease else { return nil }
+        let findings = await repositories.removalRisk(projectID, path: path)
+        return currentThreadHostLease == target.lease ? findings : nil
+      },
       authoritativeRefresh: { @MainActor [weak self] lease in
         guard self?.currentThreadHostLease == lease else { return }
         await self?.refreshSnapshot()

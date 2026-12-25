@@ -8,7 +8,7 @@ import { z } from "zod";
 // digest or schema version differs is refused, never migrated or re-adopted.
 export const HOSTDB_WRITER_MANIFEST_VERSION = 1;
 export const HOSTDB_WRITER_PROTOCOL_VERSION = 1;
-export const HOSTDB_WRITER_LATEST_SCHEMA_VERSION = 85;
+export const HOSTDB_WRITER_LATEST_SCHEMA_VERSION = 86;
 export const HOSTDB_WRITER_MAX_BYTES = 64 * 1024 * 1024;
 export const HOSTDB_WRITER_FILENAME = "poracode-hostdb-writer";
 export const HOSTDB_WRITER_WINDOWS_FILENAME = "poracode-hostdb-writer.exe";

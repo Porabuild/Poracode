@@ -83,7 +83,34 @@ impl DurableServices {
         project: &Value,
         thread_id: &str,
     ) -> Result<(), LaunchError> {
-        self.start_unattended_thread(task, project, thread_id, &json!({}))
+        let id = project["id"].as_str().unwrap_or_default();
+        let stored = task.get("repositories").filter(|chosen| chosen.is_array());
+        let native = self.native_supervisor.as_deref();
+        let folder = native
+            .map(|native| native.make_scheduled_folder(id, stored, thread_id))
+            .transpose()
+            .map_err(|error| LaunchError::configuration(error.message))?
+            .flatten();
+        let (Some(native), Some(folder)) = (native, folder) else {
+            return self.start_unattended_thread(task, project, thread_id, &json!({}));
+        };
+        if let Err(error) = native.start_repository_setups(project, &folder.path) {
+            eprintln!("poracode-hostd: a setup script of a scheduled run did not start: {error}");
+        }
+        let link = json!({ "worktreePath": folder.path, "worktreeBranch": folder.branch });
+        self.start_unattended_thread(task, project, thread_id, &link)
+            .map_err(|mut error| {
+                // The agent may be running there, so nothing is removed.
+                error.message = if error.unanswered {
+                    format!(
+                        "{} The run's folder {} was kept.",
+                        error.message, folder.path
+                    )
+                } else {
+                    native.remove_thread_folder_of(&folder, error.message)
+                };
+                error
+            })
     }
 
     /// Creates a native chat thread and starts its agent with `task`'s prompt,

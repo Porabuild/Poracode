@@ -507,6 +507,10 @@ impl<'a> V3DispatchContext<'a> {
                     },
                 );
             }
+            if let Some(outcome) = native.run_repository_procedure(method, &payload) {
+                return outcome
+                    .map_err(|error| V3Response::error(error.status, &error.code, &error.message));
+            }
             if let Some(outcome) = native.try_dispatch(method, &payload) {
                 return outcome.map_err(|msg| map_supervisor_reply_error(method, &msg));
             }
@@ -551,6 +555,14 @@ impl<'a> V3DispatchContext<'a> {
                 "invalid_request",
                 "Process launch overrides are not allowed.",
             )));
+        }
+        if let Some(native) = self.native_supervisor
+            && let Some(outcome) = native.run_repository_procedure(method, &payload)
+        {
+            return Some(
+                outcome
+                    .map_err(|error| V3Response::error(error.status, &error.code, &error.message)),
+            );
         }
         if let Some(native) = self.native_supervisor
             && let Some(outcome) = native.try_dispatch(method, &payload)

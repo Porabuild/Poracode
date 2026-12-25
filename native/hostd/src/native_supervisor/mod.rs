@@ -62,6 +62,9 @@ mod subagent_tile;
 pub mod terminal;
 mod terminal_buffer;
 mod terminal_mcp;
+pub(crate) mod thread_folders;
+mod thread_moves;
+mod thread_repositories;
 pub mod usage;
 pub(crate) mod user_mcp;
 pub mod wsl;
@@ -126,6 +129,18 @@ fn remove_host_only_env(
     }
 }
 
+/// Internal: some checkpoints were deleted, so their snapshot refs can go.
+pub(crate) const CLEAN_UP_CHECKPOINTS: &str = "cleanUpCheckpoints";
+/// Internal: the repositories of a checkout, with their uncommitted changes.
+pub(crate) const DESCRIBE_REPOSITORIES: &str = "describeRepositories";
+/// Internal: removes a thread folder that the host recorded. Answers `null` for
+/// an ordinary worktree, else the removed checkouts with their branches.
+pub(crate) const REMOVE_THREAD_FOLDER: &str = "removeThreadFolder";
+/// Internal: refuses if removing that folder would lose work.
+pub(crate) const CHECK_THREAD_FOLDER: &str = "checkThreadFolder";
+/// Internal: a project was deleted, so the folder Poracode made for it can go.
+pub(crate) const REMOVE_PROJECT_FOLDER: &str = "removeProjectFolder";
+
 /// Embedded native Rust supervisor runtime hosted inside `poracode-hostd`.
 pub struct NativeSupervisor {
     db: Arc<EmbeddedDb>,
@@ -139,6 +154,9 @@ pub struct NativeSupervisor {
     events: Arc<EventBus>,
     settings: Option<Arc<crate::settings_authority::SettingsAuthority>>,
     git_workspace: Arc<GitWorkspaceService>,
+    repositories: Arc<crate::repositories::Repositories>,
+    checkpoints: crate::repositories::checkpoint_set::CheckpointSet,
+    worktree_set: Arc<crate::repositories::worktree_set::WorktreeSet>,
     forges: Arc<ForgeService>,
     mcp: Arc<McpService>,
     app_controls: Mutex<Option<Arc<crate::app_controls::AppControlsMcpServer>>>,
@@ -390,6 +408,7 @@ impl NativeSupervisor {
         let generation_db = Arc::clone(&db);
         let generation_settings = settings.clone();
         let generation_events = Arc::clone(&events);
+        let repository_events = Arc::clone(&events);
         let attachments_dir = base_dir.join("attachments");
         let sessions_service = Arc::new(ThreadSessionService::with_settings(
             base_dir.clone(),
@@ -432,6 +451,27 @@ impl NativeSupervisor {
             .with_experiments(Arc::clone(&git_workspace));
         let generation_service = Arc::new(generation_service);
         forges.set_review_guide_writer(Arc::clone(&generation_service) as _);
+        let repositories = Arc::new(crate::repositories::Repositories::new(
+            Arc::clone(&generation_db),
+            repository_events,
+        ));
+        git_workspace.use_repositories(Arc::clone(&repositories));
+        let checkpoints = crate::repositories::checkpoint_set::CheckpointSet::new(
+            Arc::clone(&generation_db),
+            Arc::clone(&repositories),
+            Arc::clone(&git_workspace),
+        );
+        checkpoints.recover();
+        let worktree_set = crate::repositories::worktree_set::WorktreeSet::new(
+            Arc::clone(&generation_db),
+            Arc::clone(&repositories),
+            Arc::clone(&git_workspace),
+            host_settings.clone(),
+            Arc::clone(&host_events),
+        );
+        worktree_set.recover();
+        let worktree_set = Arc::new(worktree_set);
+        sessions_service.set_repositories(Arc::clone(&worktree_set));
 
         Self {
             db: Arc::clone(&generation_db),
@@ -445,6 +485,9 @@ impl NativeSupervisor {
             settings: host_settings,
             terminal,
             git_workspace,
+            repositories,
+            checkpoints,
+            worktree_set,
             forges,
             mcp,
             app_controls: Mutex::new(None),
@@ -479,6 +522,17 @@ impl NativeSupervisor {
             || self.generation_service.handles_method(method)
             || self.terminal.handles_method(method)
             || self.git_workspace.handles_method(method)
+            || self.repositories.handles_method(method)
+            || crate::repositories::worktree_set::WorktreeSet::handles_method(method)
+            || method == thread_moves::MOVE_THREAD
+            || matches!(
+                method,
+                CLEAN_UP_CHECKPOINTS
+                    | DESCRIBE_REPOSITORIES
+                    | REMOVE_THREAD_FOLDER
+                    | CHECK_THREAD_FOLDER
+                    | REMOVE_PROJECT_FOLDER
+            )
             || self.forges.handles_method(method)
             || self.mcp.handles_method(method)
             || self.skills_plugins.handles_method(method)
@@ -591,6 +645,11 @@ impl NativeSupervisor {
         if method == "resolveLinkMetadata" {
             return Some(self.resolve_link_metadata(payload));
         }
+        if method == "createExperimentWorktrees"
+            && let Err(error) = self.refuse_experiment_of_several(payload)
+        {
+            return Some(Err(error.message));
+        }
         // Held until the worktrees exist, so a project removal takes them too.
         let _preparing = if method == "createExperimentWorktrees" {
             match crate::experiment_guard::check_preparation(&self.db, payload) {
@@ -616,6 +675,27 @@ impl NativeSupervisor {
                 self.git_workspace
                     .handle_git_reconcile_tracking_ref(payload, forges),
             );
+        }
+        if method == REMOVE_PROJECT_FOLDER {
+            self.worktree_set
+                .remove_project_folder(&payload["location"]);
+            return Some(Ok(Value::Null));
+        }
+        if method == CLEAN_UP_CHECKPOINTS {
+            self.checkpoints.clean_up_soon();
+            return Some(Ok(Value::Null));
+        }
+        if method == DESCRIBE_REPOSITORIES {
+            let project = payload["projectId"].as_str().unwrap_or_default();
+            let described = self.checkpoints.describe(
+                project,
+                &payload["projectLocation"],
+                payload["changes"] == true,
+            );
+            return Some(described.map_err(|error| error.message));
+        }
+        if let Some(outcome) = self.run_repository_procedure(method, payload) {
+            return Some(outcome.map_err(|error| error.message));
         }
         if self.git_workspace.handles_method(method) {
             return Some(self.git_workspace.dispatch(method, payload));
@@ -906,6 +986,110 @@ impl NativeSupervisor {
         self.sessions_service.reset_computer_use_turns();
     }
 
+    pub(crate) fn repositories(&self) -> &crate::repositories::Repositories {
+        &self.repositories
+    }
+
+    /// Procedures that concern the repositories of a project or thread, with
+    /// their typed errors. `None` for any other, and for a checkpoint of a
+    /// thread with one repository.
+    pub(crate) fn run_repository_procedure(
+        &self,
+        method: &str,
+        payload: &Value,
+    ) -> Option<crate::command::Outcome<Value>> {
+        if let Some(outcome) = self.checkpoints.run(method, payload) {
+            return Some(outcome);
+        }
+        if method == thread_moves::MOVE_THREAD {
+            return Some(self.move_thread_to_repository_worktree(payload, false));
+        }
+        if method == "addWorktreeRepositories" {
+            return Some(self.add_worktree_repositories(payload, None));
+        }
+        if method == "relocateProject" {
+            let outcome = self.worktree_set.relocate(payload)?;
+            if outcome.is_ok() {
+                // Watching fails for a plain folder; its repositories follow
+                // with the next list.
+                let _ = self.git_workspace.dispatch(
+                    "gitWatchProject",
+                    &json!({ "projectId": payload["projectId"],
+                        "projectLocation": payload["newLocation"] }),
+                );
+            }
+            return Some(outcome);
+        }
+        if method == "gitRemoveWorktree" {
+            return self.worktree_set.remove_requested(payload);
+        }
+        if matches!(method, REMOVE_THREAD_FOLDER | CHECK_THREAD_FOLDER) {
+            return Some(self.remove_thread_folder(method, payload));
+        }
+        let outcome = self
+            .worktree_set
+            .run(method, payload)
+            .or_else(|| self.repositories.run(method, payload))?;
+        if outcome.is_ok()
+            && let Some(project) = payload["projectId"].as_str()
+        {
+            self.git_workspace.watch_repositories(project);
+        }
+        Some(outcome)
+    }
+
+    /// A candidate checkout holds the project's own repository only. Comparing
+    /// candidates without the others would mislead, so it is refused.
+    fn refuse_experiment_of_several(&self, payload: &Value) -> crate::command::Outcome<()> {
+        let project = self
+            .db
+            .execute_op(
+                "read_project_by_location",
+                &json!({ "location": payload["projectLocation"] }),
+            )
+            .map_err(|error| {
+                crate::command::CommandError::new(500, "database_error", error.message)
+            })?;
+        match project["id"].as_str() {
+            Some(id) if self.worktree_set.has_several(id)? => {
+                Err(crate::command::CommandError::new(
+                    409,
+                    "repository_experiment_unsupported",
+                    "Experiments work only in projects with one repository.",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn remove_thread_folder(
+        &self,
+        method: &str,
+        payload: &Value,
+    ) -> crate::command::Outcome<Value> {
+        let location = crate::repositories::parse_location(&payload["projectLocation"]);
+        let (Some(location), Some(path)) = (location, payload["path"].as_str()) else {
+            return Err(crate::command::CommandError::new(
+                400,
+                "invalid_request",
+                "A project and a folder are required.",
+            ));
+        };
+        let confirmed = crate::repositories::worktree_set::ConfirmedWork::read(payload)?;
+        if method == CHECK_THREAD_FOLDER {
+            let at_risk = self
+                .worktree_set
+                .check_removal(&location, path, &confirmed)?;
+            return Ok(json!({ "workAtRisk": at_risk }));
+        }
+        let removed = self.worktree_set.remove(&location, path, &confirmed)?;
+        Ok(json!(removed))
+    }
+
+    pub(crate) fn checkpoints(&self) -> &crate::repositories::checkpoint_set::CheckpointSet {
+        &self.checkpoints
+    }
+
     pub(crate) fn git_workspace(&self) -> &GitWorkspaceService {
         &self.git_workspace
     }
@@ -979,6 +1163,7 @@ impl NativeSupervisor {
         }
         self.executor.clean_shutdown();
         self.terminal.clean_shutdown();
+        self.checkpoints.stop();
         self.git_workspace.clean_shutdown();
         self.forges.clean_shutdown();
         self.mcp.clean_shutdown();

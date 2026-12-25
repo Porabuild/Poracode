@@ -18,6 +18,8 @@ export function DiffSection(props: {
   theme: "light" | "dark";
   projectLocation: Project["location"];
   projectId: Project["id"];
+  /** The file as the project's threads address it. */
+  annotationPath: string;
   worktreePath: string | undefined;
   scrollRef: RefObject<HTMLDivElement | null>;
   visible: boolean;
@@ -29,6 +31,7 @@ export function DiffSection(props: {
     theme,
     projectLocation,
     projectId,
+    annotationPath,
     worktreePath,
     scrollRef,
     visible,
@@ -172,7 +175,7 @@ export function DiffSection(props: {
             <div className="poracode-git-diff-body">
               <DiffAnnotationView
                 diffFile={contentDiffFile}
-                filePath={entry.filePath}
+                filePath={annotationPath}
                 projectId={projectId}
                 staged={entry.staged}
                 worktreePath={worktreePath}

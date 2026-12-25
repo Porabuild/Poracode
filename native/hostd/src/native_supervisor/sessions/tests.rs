@@ -784,6 +784,7 @@ mod launch_states;
 mod one_shot_launch;
 mod opencode_terminal;
 mod profile_launch;
+mod repositories;
 mod sidecar_events;
 mod terminal_launch;
 mod terminal_status;

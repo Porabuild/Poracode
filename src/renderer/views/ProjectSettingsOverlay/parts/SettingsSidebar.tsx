@@ -3,6 +3,7 @@ import {
   Brain,
   Cable,
   Box,
+  FolderGit2,
   GitFork,
   PanelLeft,
   PanelLeftClose,
@@ -26,6 +27,8 @@ import type { ProjectSettingsSection } from "./types";
 export function SettingsSidebar(props: {
   activeSection: ProjectSettingsSection;
   onSectionChange: (section: ProjectSettingsSection) => void;
+  /** The project has repositories besides its own. */
+  hasRepositories: boolean;
   onClose: () => void;
 }) {
   const { activeSection, onSectionChange, onClose } = props;
@@ -34,6 +37,15 @@ export function SettingsSidebar(props: {
 
   const sections: { id: ProjectSettingsSection; icon: React.ReactNode; label: string }[] = [
     { id: "general", icon: <Settings2 className="size-4" />, label: t`General` },
+    ...(props.hasRepositories
+      ? [
+          {
+            id: "repositories" as const,
+            icon: <FolderGit2 className="size-4" />,
+            label: t`Repositories`,
+          },
+        ]
+      : []),
     { id: "worktrees", icon: <GitFork className="size-4" />, label: t`Worktrees` },
     { id: "actions", icon: <Play className="size-4" />, label: t`Actions` },
     { id: "skills", icon: <Box className="size-4" />, label: t`Skills` },

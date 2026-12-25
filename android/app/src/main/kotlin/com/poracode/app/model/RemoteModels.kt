@@ -217,6 +217,7 @@ data class RemoteProject(
     val scripts: ProjectScripts? = null,
     val searchSettings: ProjectSearchSettings? = null,
     val worktreeLocation: ProjectWorktreeLocation? = null,
+    val worktreeBaseBranch: String? = null,
     val workspaceId: String? = null,
     val disabled: Boolean? = null,
     val createdAt: String,

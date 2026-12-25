@@ -11,11 +11,11 @@ impl ProjectLocation {
         }
     }
 
-    pub(super) fn is_wsl(&self) -> bool {
+    pub(crate) fn is_wsl(&self) -> bool {
         matches!(self, Self::Wsl { .. })
     }
 
-    pub(super) fn fs_path(&self) -> String {
+    pub(crate) fn fs_path(&self) -> String {
         match self {
             Self::Posix { path, .. } | Self::Windows { path, .. } => path.clone(),
             Self::Wsl {
@@ -28,7 +28,7 @@ impl ProjectLocation {
 
     /// The path this host opens for an absolute path of the project's system.
     /// For WSL a Linux path such as one printed by Git becomes a Windows path.
-    pub(super) fn host_path(&self, absolute: &str) -> PathBuf {
+    pub(crate) fn host_path(&self, absolute: &str) -> PathBuf {
         match self {
             Self::Wsl { distro, .. } if absolute.starts_with('/') => PathBuf::from(
                 wsl_drvf_to_windows_path(absolute)
@@ -38,14 +38,14 @@ impl ProjectLocation {
         }
     }
 
-    pub(super) fn posix_path(&self) -> &str {
+    pub(crate) fn posix_path(&self) -> &str {
         match self {
             Self::Posix { path, .. } | Self::Windows { path, .. } => path,
             Self::Wsl { linux_path, .. } => linux_path,
         }
     }
 
-    pub(super) fn identity(&self) -> String {
+    pub(crate) fn identity(&self) -> String {
         match self {
             Self::Wsl {
                 distro, linux_path, ..
@@ -57,7 +57,7 @@ impl ProjectLocation {
         }
     }
 
-    pub(super) fn with_worktree_path(&self, worktree_path: &str) -> Self {
+    pub(crate) fn with_worktree_path(&self, worktree_path: &str) -> Self {
         match self {
             Self::Posix {
                 remote_server_id, ..
@@ -84,7 +84,7 @@ impl ProjectLocation {
         }
     }
 
-    pub(super) fn project_name(&self) -> String {
+    pub(crate) fn project_name(&self) -> String {
         let raw = self.posix_path();
         raw.split(['/', '\\'])
             .rfind(|s| !s.is_empty())
@@ -101,7 +101,7 @@ pub(super) fn to_forward_slash(path: &str) -> String {
     }
 }
 
-pub(super) fn normalize_project_relative_path(input: &str) -> Result<String, String> {
+pub(crate) fn normalize_project_relative_path(input: &str) -> Result<String, String> {
     if input.contains('\0') {
         return Err("Invalid null byte in path.".to_owned());
     }

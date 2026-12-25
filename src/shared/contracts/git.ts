@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { agentKindSchema, projectLocationSchema, sessionRefSchema } from "./common";
+import { confirmedRepositoryWorkSchema } from "./repositories";
 import { modelSelectionSchema } from "../selectionBinding.schemas.ts";
 
 export type RemoteHostPlatform = "github" | "gitlab" | "bitbucket" | "unknown";
@@ -73,6 +74,11 @@ export const fileCheckpointChangedFileSchema = z.object({
   path: z.string().min(1),
   oldPath: z.string().min(1).optional(),
   status: z.string().min(1),
+  /**
+   * The project repository the file belongs to, and that `path` is relative to.
+   * Absent for the repository at the project folder.
+   */
+  repositoryId: z.string().min(1).optional(),
 });
 export type FileCheckpointChangedFile = z.infer<typeof fileCheckpointChangedFileSchema>;
 
@@ -89,6 +95,12 @@ export const fileCheckpointTurnSchema = fileCheckpointRecordSchema.extend({
   baseCheckpointItemId: z.string().min(1),
   baseRef: z.string().min(1),
   changedFiles: z.array(fileCheckpointChangedFileSchema),
+  /**
+   * The repositories saved when the turn began, the root as "". A rewind to
+   * `baseCheckpointItemId` leaves all others as they are. Absent for a project
+   * with one repository and from hosts that do not know several.
+   */
+  baseRepositoryIds: z.array(z.string()).optional(),
 });
 export type FileCheckpointTurn = z.infer<typeof fileCheckpointTurnSchema>;
 
@@ -607,6 +619,7 @@ export const gitRemoveWorktreePayloadSchema = z
     deleteBranch: z.boolean().default(false),
     expectedBranch: z.string().min(1).optional(),
     expectedOwnerToken: z.string().min(1).max(128).optional(),
+    confirmedRepositoryWork: confirmedRepositoryWorkSchema.optional(),
   })
   .superRefine((payload, ctx) => {
     if (payload.expectedOwnerToken && !payload.expectedBranch) {

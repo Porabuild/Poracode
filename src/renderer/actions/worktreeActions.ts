@@ -2,7 +2,7 @@ import { toast } from "@heroui/react";
 import { msg } from "@lingui/core/macro";
 import { buildWorktreeLocation } from "@/shared/worktree";
 import { errorDetail } from "@/shared/messages";
-import type { Project, Thread } from "@/shared/contracts";
+import { ROOT_REPOSITORY_ID, type Project, type Thread } from "@/shared/contracts";
 import { RemoteClientError } from "@/shared/remote/client";
 import { readBridge } from "@/renderer/bridge";
 import { i18n } from "@/renderer/i18n/i18n";
@@ -16,12 +16,26 @@ import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { entityHost, intentHost, isSameHost } from "@/renderer/state/entityHost";
 import { useWorktreeDeleteStore } from "@/renderer/state/worktreeDeleteStore";
-import { resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
+import { resolveWorktreeBranch, worktreeLabel } from "@/renderer/utils/gitHelpers";
 import { closeThreads, runShellScriptToCompletion } from "@/renderer/utils/shellUtils";
 import { showGitActionError } from "./gitCommandRunner";
+import { hasNoRepositoryAtRoot } from "@/renderer/state/projectRepositories/projectRepositoriesStore";
+import {
+  askAfterRefusal,
+  isWorkAtRiskRefusal,
+} from "@/renderer/state/projectRepositories/workAtRiskRefusal";
+import {
+  mayHoldRepositories,
+  type RepositoryWorkConsent,
+} from "@/renderer/state/projectRepositories/worktreeRemoval";
+import {
+  loadWorktreeRepositories,
+  readWorktreeRepositories,
+} from "@/renderer/state/projectRepositories/worktreeRepositoriesStore";
 import { cancelQueuedWorktreeSetup } from "./worktreeLaunchActions";
 
 function refreshProjectBranches(project: Project): void {
+  if (hasNoRepositoryAtRoot(project.id)) return;
   void readBridge()
     .gitListBranches({ projectLocation: project.location, includeRemote: true })
     .then((branches) => useGitStore.getState().setBranches(project.id, branches))
@@ -33,8 +47,21 @@ export async function performWorktreeRemoval(
   worktreePath: string,
   worktreeBranch?: string,
   expectedOwnerToken?: string,
+  consent: RepositoryWorkConsent = {},
 ): Promise<boolean> {
   const resolvedWorktreeBranch = resolveWorktreeBranch(project.id, worktreePath, worktreeBranch);
+
+  if (
+    mayHoldRepositories(project.id, worktreePath) &&
+    !readWorktreeRepositories(project.id, worktreePath)
+  ) {
+    await loadWorktreeRepositories(project.id, worktreePath);
+  }
+  // Its branches are in several repositories, which only the host knows.
+  const isRepositorySet =
+    readWorktreeRepositories(project.id, worktreePath)?.some(
+      (repository) => repository.repositoryId !== ROOT_REPOSITORY_ID,
+    ) ?? false;
 
   await prepareWorktreeRemoval(project, worktreePath);
 
@@ -43,11 +70,22 @@ export async function performWorktreeRemoval(
       projectLocation: project.location,
       path: worktreePath,
       force: true,
-      deleteBranch: false,
+      deleteBranch: isRepositorySet,
+      ...consent,
       ...(resolvedWorktreeBranch ? { expectedBranch: resolvedWorktreeBranch } : {}),
       ...(expectedOwnerToken ? { expectedOwnerToken } : {}),
     });
   } catch (err: unknown) {
+    if (isWorkAtRiskRefusal(err)) {
+      const threadIds = useAppStore
+        .getState()
+        .threads.filter(
+          (thread) => thread.projectId === project.id && thread.worktreePath === worktreePath,
+        )
+        .map((thread) => thread.id);
+      askAboutWorktree(project.id, worktreePath, threadIds, resolvedWorktreeBranch, err);
+      return false;
+    }
     const detail = errorDetail(err);
     if (!detail.toLowerCase().includes("not found")) {
       console.warn(`[renderer] failed to remove worktree ${worktreePath}:`, detail);
@@ -56,7 +94,7 @@ export async function performWorktreeRemoval(
     }
   }
 
-  if (resolvedWorktreeBranch) {
+  if (resolvedWorktreeBranch && !isRepositorySet) {
     // Force-delete unless an unmerged PR exists. A merged PR (the purple badge)
     // is safe to drop even when git's local history doesn't show it as merged
     // (squash/rebase merges), and a branch with no PR at all shouldn't nag the
@@ -92,6 +130,27 @@ export async function performWorktreeRemoval(
     refreshProjectBranches(project);
   }
   return true;
+}
+
+/** The host refused to lose work, so the user decides with the current list. */
+function askAboutWorktree(
+  projectId: string,
+  worktreePath: string,
+  threadIds: string[],
+  worktreeBranch: string | undefined,
+  error: unknown,
+): void {
+  askAfterRefusal(
+    {
+      kind: "worktree",
+      projectId,
+      worktreePath,
+      worktreeBranch: worktreeLabel(projectId, worktreePath, worktreeBranch),
+      threadIds,
+      hasWorkAtRisk: true,
+    },
+    error,
+  );
 }
 
 export async function forceDeleteBranch(projectId: string, branch: string): Promise<boolean> {
@@ -223,12 +282,18 @@ export function forgetRemovedWorktreeGroup(
   dismissWorktreeUi(worktreePath);
 }
 
+export interface WorktreeGroupRemovalOptions extends RepositoryWorkConsent {
+  /** Runs instead of an error when the host knows other threads in the worktree. */
+  readonly onThreadsChanged?: () => void;
+}
+
 export function deleteWorktreeGroup(
   projectId: string,
   worktreePath: string,
   threadIds: string[],
-  onThreadsChanged?: () => void,
+  options: WorktreeGroupRemovalOptions = {},
 ): void {
+  const { onThreadsChanged, ...consent } = options;
   if (threadIds.some((threadId) => findExperimentByThreadId(threadId))) return;
   const app = useAppStore.getState();
   const project = app.projects.find((p) => p.id === projectId);
@@ -247,6 +312,10 @@ export function deleteWorktreeGroup(
       onThreadsChanged();
       return;
     }
+    if (isWorkAtRiskRefusal(error)) {
+      askAboutWorktree(projectId, worktreePath, threadIds, sampleThread?.worktreeBranch, error);
+      return;
+    }
     toast.danger(errorDetail(error) || i18n._(msg`Unable to remove worktree.`));
   };
 
@@ -255,7 +324,11 @@ export function deleteWorktreeGroup(
   // dismisses its own surfaces on the host's confirmation; a client-only
   // delete would leave durable rows pointing at a deleted worktree.
   const host = intentHost(project);
-  if (host) {
+  // The group command needs a thread. A folder of several repositories without
+  // one is removed as a worktree, which the host checks the same way.
+  const isEmptyFolder =
+    threadIds.length === 0 && mayHoldRepositories(projectId, worktreePath) === true;
+  if (host && !isEmptyFolder) {
     const hostThreadIds = groupThreads.flatMap((thread) => {
       const threadHost = entityHost(thread);
       return threadHost && isSameHost(threadHost, host) ? [threadHost.hostId] : [];
@@ -269,6 +342,7 @@ export function deleteWorktreeGroup(
         projectId: host.hostId,
         worktreePath,
         threadIds: hostThreadIds,
+        ...consent,
       }),
     )
       .then(() => forgetRemovedWorktreeGroup(projectId, worktreePath, threadIds))
@@ -284,6 +358,12 @@ export function deleteWorktreeGroup(
 
   void (async () => {
     await closeThreads(threadIds);
-    await performWorktreeRemoval(project, worktreePath, sampleThread?.worktreeBranch);
+    await performWorktreeRemoval(
+      project,
+      worktreePath,
+      sampleThread?.worktreeBranch,
+      undefined,
+      consent,
+    );
   })();
 }

@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="repositories_add_names">Ajouter %s</string>
+    <string name="repositories_add_to_thread">Ajouter %s à ce fil de discussion ?</string>
+    <string name="repositories_all_repos">Tous les dépôts</string>
+    <string name="repositories_base_branch">Branche de base</string>
+    <string name="repositories_branch_not_found">%s introuvable</string>
+    <string name="repositories_branch_of_named">Branche de %1$s : %2$s</string>
+    <string name="repositories_change_repos">Changer les dépôts</string>
+    <plurals name="repositories_changed_files">
+        <item quantity="one">%d fichier modifié</item>
+        <item quantity="other">%d fichiers modifiés</item>
+    </plurals>
+    <string name="repositories_changes_move">Ces modifications sont déplacées avec le fil de discussion.</string>
+    <string name="repositories_changes_unreadable">%s : impossible de lire les modifications</string>
+    <string name="repositories_choose_branch">Choisir une branche</string>
+    <string name="repositories_choose_repositories">Choisir les dépôts</string>
+    <string name="repositories_choose_to_commit">Choisir un dépôt à valider</string>
+    <string name="repositories_commit">Commit</string>
+    <plurals name="repositories_commits">
+        <item quantity="one">%d commit</item>
+        <item quantity="other">%d commits</item>
+    </plurals>
+    <string name="repositories_could_not_read_branches">Branches illisibles</string>
+    <string name="repositories_could_not_read_changes">Impossible de lire les modifications de %s.</string>
+    <string name="repositories_default_branch">Branche par défaut du dépôt</string>
+    <string name="repositories_delete_worktree">Supprimer l\'arbre de travail</string>
+    <string name="repositories_detached_instead">Sur une HEAD détachée au lieu de %s.</string>
+    <string name="repositories_folder_not_found">Dossier introuvable</string>
+    <string name="repositories_folder_stays">Le dossier est conservé</string>
+    <string name="repositories_hidden">Masqué</string>
+    <string name="repositories_hide_from_git">Masquer dans Git</string>
+    <plurals name="repositories_in_repositories">
+        <item quantity="one">dans %1$d sur %2$d dépôt</item>
+        <item quantity="other">dans %1$d sur %2$d dépôts</item>
+    </plurals>
+    <string name="repositories_in_use">Utilisé</string>
+    <string name="repositories_local">Local</string>
+    <string name="repositories_move_thread">Déplacer le fil</string>
+    <string name="repositories_move_title">Déplacer vers un arbre de travail ?</string>
+    <string name="repositories_names_from">%1$s depuis %2$s</string>
+    <string name="repositories_names_from_count">%1$s depuis %2$s branches</string>
+    <string name="repositories_needs_branch">%s : branche manquante</string>
+    <string name="repositories_no_changes">Aucune modification dans les dépôts</string>
+    <string name="repositories_none_found">Aucun dépôt trouvé</string>
+    <string name="repositories_none_to_show">Aucun dépôt à afficher</string>
+    <string name="repositories_not_downloaded">Non téléchargé</string>
+    <string name="repositories_not_downloaded_hint">Non téléchargé. Exécutez git submodule update dans le dossier du projet.</string>
+    <string name="repositories_not_now">Pas maintenant</string>
+    <string name="repositories_not_pushed">Ce travail n\'a pas été poussé.</string>
+    <string name="repositories_on_instead">Sur %1$s au lieu de %2$s.</string>
+    <string name="repositories_problem_choose">%s : choisissez une branche</string>
+    <string name="repositories_problem_not_found">%1$s : %2$s introuvable</string>
+    <string name="repositories_problem_unreadable">%s : impossible de lire les branches</string>
+    <string name="repositories_remote">À distance</string>
+    <string name="repositories_removal_refused">Rien n’a été supprimé. Certaines modifications n’ont pas été poussées.</string>
+    <plurals name="repositories_repos_on_branch">
+        <item quantity="one">%1$d dépôt sur %2$s</item>
+        <item quantity="other">%1$d dépôts sur %2$s</item>
+    </plurals>
+    <string name="repositories_repos_on_branches">%1$s dépôts sur %2$s branches</string>
+    <string name="repositories_repositories">Dépôts</string>
+    <string name="repositories_repository_description">Descriptif</string>
+    <string name="repositories_restore_branch">Restaurer la branche</string>
+    <string name="repositories_rewind_summary">Les fichiers sont restaurés dans ces dépôts. Les commits sont conservés.</string>
+    <string name="repositories_rewind_untouched">Ajoutés plus tard et laissés tels quels : %1$s</string>
+    <string name="repositories_search_branches">Rechercher des branches</string>
+    <string name="repositories_search_count">Rechercher parmi %s dépôts</string>
+    <string name="repositories_search_failed">Impossible de rechercher des dépôts dans ce dossier.</string>
+    <string name="repositories_search_repos">Rechercher des dépôts</string>
+    <string name="repositories_truncated">Ce dossier est trop volumineux pour une recherche complète. Ajoutez vous-même les dépôts manquants.</string>
+    <string name="repositories_try_again">Réessayer</string>
+    <string name="repositories_uncertain">L’hôte n’a pas confirmé l’opération. Réessayez pour la terminer.</string>
+    <string name="repositories_unchecked">Impossible de vérifier s\'il reste du travail non poussé.</string>
+    <string name="repositories_unchecked_named">Impossible de vérifier s\'il reste du travail non poussé dans %s.</string>
+    <string name="repositories_use_one_branch">Utiliser une seule branche</string>
+    <string name="repositories_changes_kept">Les modifications restent aussi dans les dossiers principaux de %s.</string>
+    <string name="repositories_setup_failed">Le fil a été déplacé, mais ses scripts de configuration n\'ont pas démarré.</string>
+    <string name="repositories_mode_branch">Branche</string>
+    <string name="repositories_mode_worktree">Worktree</string>
+    <string name="repositories_mode_worktree_with_changes">Worktree + modifications</string>
+</resources>

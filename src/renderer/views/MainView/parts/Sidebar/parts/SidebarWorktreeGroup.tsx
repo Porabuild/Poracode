@@ -45,8 +45,7 @@ import { gitMenuIcons } from "./gitMenuIcons";
 import type { WorktreeThreadGroup } from "./groupThreads";
 import { useWorktreeGitItems } from "./useWorktreeActions";
 import { getWorktreeGroupStatusTone, WorktreeGroupHeader } from "./WorktreeGroupHeader";
-import { ConfirmDialog } from "@/renderer/components/common";
-import { RemoveWorktreeSummary } from "@/renderer/components/common/RemoveWorktreeSummary";
+import { RemoveWorktreeDialog } from "@/renderer/components/repositories/RemoveWorktreeDialog";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
 
 export function SidebarWorktreeGroup(props: {
@@ -241,23 +240,19 @@ export function SidebarWorktreeGroup(props: {
           {...(props.projectTag !== undefined ? { projectTag: props.projectTag } : {})}
         />
       </ResponsiveContextMenu>
-      <ConfirmDialog
+      <RemoveWorktreeDialog
         isOpen={confirmingDelete}
-        title={t`Remove worktree?`}
-        body={
-          <RemoveWorktreeSummary
-            branchName={
-              resolveWorktreeBranch(project.id, group.worktreePath, group.worktreeBranch) ??
-              group.worktreeBranch
-            }
-            threadCount={groupThreadIds.length}
-          />
+        projectId={project.id}
+        worktreePath={group.worktreePath}
+        branch={
+          resolveWorktreeBranch(project.id, group.worktreePath, group.worktreeBranch) ??
+          group.worktreeBranch
         }
-        confirmLabel={t`Remove`}
+        threadCount={groupThreadIds.length}
         onClose={() => setConfirmingDelete(false)}
-        onConfirm={() => {
+        onConfirm={(consent) => {
           setConfirmingDelete(false);
-          deleteWorktreeGroup(project.id, group.worktreePath, groupThreadIds);
+          deleteWorktreeGroup(project.id, group.worktreePath, groupThreadIds, consent);
         }}
       />
     </div>

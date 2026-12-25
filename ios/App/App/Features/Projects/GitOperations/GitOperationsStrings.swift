@@ -49,6 +49,7 @@ enum GitOperationsStrings {
     switch failure {
     case .busy: busy
     case .ambiguousOutcome: uncertain
+    case .rejected(_, WorktreeRemovalFindings.refusalCode): RepositoriesStrings.removalRefused
     default: unavailable
     }
   }

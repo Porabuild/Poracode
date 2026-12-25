@@ -6,7 +6,7 @@ import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
 import { archiveThreads } from "@/renderer/actions/threadActions";
-import { deleteWorktreeGroup } from "@/renderer/actions/worktreeActions";
+import { requestWorktreeGroupRemoval } from "@/renderer/actions/worktreeRemovalActions";
 import { DeferredGitReviewPanel } from "@/renderer/deferredFeatures";
 
 export function GitReviewPanelContent(props: {
@@ -80,7 +80,7 @@ export function GitReviewPanelContent(props: {
                 onClose();
                 if (project && wtPath) {
                   const siblings = allThreads.filter((t) => t.worktreePath === wtPath);
-                  deleteWorktreeGroup(
+                  void requestWorktreeGroupRemoval(
                     project.id,
                     wtPath,
                     siblings.map((sibling) => sibling.id),
@@ -99,7 +99,7 @@ export function GitReviewPanelContent(props: {
                 if (action === "archive") {
                   archiveThreads(siblings);
                 } else {
-                  deleteWorktreeGroup(
+                  void requestWorktreeGroupRemoval(
                     projectId,
                     wtPath,
                     siblings.map((s) => s.id),

@@ -31,6 +31,7 @@ import type {
   TerminalSize,
   Thread,
   TurnClientContext,
+  WorktreeRepository,
 } from "@/shared/contracts";
 import { DEFAULT_TERMINAL_SIZE, resolveMcpLaunchSnapshot } from "@/shared/contracts";
 import { isHomeProject, isHomeProjectId } from "@/shared/homeScope";
@@ -85,6 +86,10 @@ import {
   reconcileThreadCommandOutcome,
 } from "./threadCommandOutcomeActions";
 import { createWorktree, primeWorktreeGitState } from "./worktreeLaunchActions";
+import {
+  createThreadRepositoryWorktree,
+  initializeRepositoryWorktree,
+} from "./repositoryWorktreeActions";
 import { initializeCreatedWorktree } from "./worktreeInitialization";
 import { performWorktreeRemoval } from "./worktreeActions";
 import { setThreadWorktree } from "./threadActions";
@@ -676,13 +681,15 @@ async function startThreadFromDraftPending(
     prompt,
     segments,
     existingWorktreePath,
-    worktreeBranch,
+    worktreeBranch: requestedBranch,
     worktreeBaseBranch,
     worktreeIsNewBranch,
     worktreeTransferUncommitted,
     presentationMode,
     clientContext,
+    repositoryLaunch,
   } = input;
+  let worktreeBranch = requestedBranch;
   // Everything below runs on the project's host, so a mirrored remote project
   // can't launch while its server is unreachable. Bail before creating a
   // worktree we would then have to unwind.
@@ -720,7 +727,8 @@ async function startThreadFromDraftPending(
 
   let worktreePath = isHomeScope ? undefined : existingWorktreePath;
   let isNewWorktree = false;
-  const createsWorktree = !isHomeScope && !worktreePath && !!worktreeBranch;
+  let worktreeRepositories: readonly WorktreeRepository[] | undefined;
+  const createsWorktree = !isHomeScope && !worktreePath && !!requestedBranch;
   const pendingThread = createsWorktree
     ? createDraftThread({
         ...rowIdentity,
@@ -730,7 +738,7 @@ async function startThreadFromDraftPending(
         prompt,
         ...(segments ? { segments } : {}),
         ...(presentationMode ? { presentationMode } : {}),
-        worktreeBranch,
+        worktreeBranch: requestedBranch,
         worktreeProvisioning: true,
         isNewWorktree: true,
         options,
@@ -752,23 +760,34 @@ async function startThreadFromDraftPending(
   }
   if (!isHomeScope && !worktreePath && worktreeBranch) {
     try {
-      const result = await createWorktree(project, {
-        ...threadWorktreeCreationOptions({
-          ...(worktreeBaseBranch ? { startPoint: worktreeBaseBranch } : {}),
-          createBranch: worktreeIsNewBranch ?? false,
-          transferUncommitted: worktreeTransferUncommitted ?? false,
-        }),
-        branch: worktreeBranch,
-      });
-      worktreePath = result.path;
-      isNewWorktree = true;
-      if (worktreeTransferUncommitted && result.changesTransferred === false) {
-        toast.danger(
-          i18n._(
-            msg`Couldn't copy your uncommitted changes into the new worktree — they remain on the current branch.`,
-          ),
+      if (repositoryLaunch && pendingThread) {
+        const result = await createThreadRepositoryWorktree(
+          project,
+          pendingThread.id,
+          repositoryLaunch,
         );
+        worktreePath = result.worktreePath;
+        worktreeBranch = result.branch;
+        worktreeRepositories = result.repositories;
+      } else {
+        const result = await createWorktree(project, {
+          ...threadWorktreeCreationOptions({
+            ...(worktreeBaseBranch ? { startPoint: worktreeBaseBranch } : {}),
+            createBranch: worktreeIsNewBranch ?? false,
+            transferUncommitted: worktreeTransferUncommitted ?? false,
+          }),
+          branch: worktreeBranch,
+        });
+        worktreePath = result.path;
+        if (worktreeTransferUncommitted && result.changesTransferred === false) {
+          toast.danger(
+            i18n._(
+              msg`Couldn't copy your uncommitted changes into the new worktree — they remain on the current branch.`,
+            ),
+          );
+        }
       }
+      isNewWorktree = true;
     } catch (error) {
       console.error("[renderer] failed to create worktree:", error);
       const message = friendlyError(error);
@@ -891,7 +910,11 @@ async function startThreadFromDraftPending(
 
   if (worktreePath) {
     if (isNewWorktree) {
-      initializeCreatedWorktree(project, worktreePath);
+      if (worktreeRepositories) {
+        initializeRepositoryWorktree(project, worktreePath, worktreeRepositories);
+      } else {
+        initializeCreatedWorktree(project, worktreePath);
+      }
       // Let the new file panel submit its reads before the full refresh's
       // worktree and PR fan-out fills the host's HTTP connection slots.
       setTimeout(() => {

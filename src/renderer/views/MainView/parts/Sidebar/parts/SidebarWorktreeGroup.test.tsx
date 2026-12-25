@@ -170,7 +170,7 @@ describe("SidebarWorktreeGroup delete", () => {
     await askToDelete();
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
 
-    expect(deleteWorktreeGroup).toHaveBeenCalledWith(project.id, worktreePath, ["t1", "t2"]);
+    expect(deleteWorktreeGroup).toHaveBeenCalledWith(project.id, worktreePath, ["t1", "t2"], {});
   });
 
   it("keeps the worktree when the dialog is cancelled", async () => {

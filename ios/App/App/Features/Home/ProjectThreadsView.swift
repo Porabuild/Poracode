@@ -169,7 +169,8 @@ struct ProjectThreadsView: View {
             hasDraft: hasDraft(thread),
             showsRelativeTime: true,
             showsGitBranch: thread.worktreePath?.isEmpty == false,
-            hasBackgroundActivity: session.workflowActivity.isLive(connectionID: session.selectedConnectionId, threadID: thread.id)
+            hasBackgroundActivity: session.workflowActivity.isLive(connectionID: session.selectedConnectionId, threadID: thread.id),
+            connectionID: connectionID
           )
         }
         .accessibilityLabel(threadAccessibilityLabel(thread))
@@ -330,11 +331,18 @@ struct ProjectThreadsView: View {
     guard canOperate(threads), let first = threads.first,
       activate(first) != nil
     else { return }
-    lifecycle.deleteWorktreeGroup(
-      projectID: project.id,
-      worktreePath: group.worktreePath,
-      threadIDs: threads.map(\.id)
-    )
+    let target = lifecycle.target
+    Task {
+      // A worktree of several repositories may hold work that exists nowhere else.
+      let findings = await session.repositories.removalRisk(project.id, path: group.worktreePath)
+      guard lifecycle.target == target else { return }
+      lifecycle.deleteWorktreeGroup(
+        projectID: project.id,
+        worktreePath: group.worktreePath,
+        threadIDs: threads.map(\.id),
+        findings: findings
+      )
+    }
   }
 
   /// Relaunching a thread the user can already see is `thread-start-existing`

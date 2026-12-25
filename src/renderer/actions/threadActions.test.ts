@@ -73,7 +73,7 @@ const { deleteWorktreeGroup } = vi.hoisted(() => ({
         projectId: string,
         worktreePath: string,
         threadIds: string[],
-        onThreadsChanged?: () => void,
+        options?: { onThreadsChanged?: () => void },
       ) => void
     >(),
 }));
@@ -1542,7 +1542,7 @@ describe("threadActions", () => {
     expect(useWorktreeDeleteStore.getState().dialog).toBeNull();
   });
 
-  it("removes a worktree once when every linked thread is selected", () => {
+  it("removes a worktree once when every linked thread is selected", async () => {
     const worktreePath = "/repo/.worktrees/feature";
     const firstThread = makeThread({ id: "thread-a", worktreePath });
     const secondThread = makeThread({ id: "thread-b", worktreePath });
@@ -1551,11 +1551,14 @@ describe("threadActions", () => {
 
     deleteThreadsAndOwnedWorktrees([firstThread, secondThread, standalone]);
 
-    expect(deleteWorktreeGroup).toHaveBeenCalledExactlyOnceWith(
-      firstThread.projectId,
-      worktreePath,
-      [firstThread.id, secondThread.id],
-      expect.any(Function),
+    // The project is searched for repositories first.
+    await vi.waitFor(() =>
+      expect(deleteWorktreeGroup).toHaveBeenCalledExactlyOnceWith(
+        firstThread.projectId,
+        worktreePath,
+        [firstThread.id, secondThread.id],
+        { onThreadsChanged: expect.any(Function) },
+      ),
     );
     expect(useAppStore.getState().threads.map((thread) => thread.id)).toEqual([
       firstThread.id,
@@ -1685,12 +1688,9 @@ describe("threadActions", () => {
 
     deleteThread(thread.id, worktreePath, project.id);
 
-    expect(deleteWorktreeGroup).toHaveBeenCalledWith(
-      project.id,
-      worktreePath,
-      [thread.id],
-      expect.any(Function),
-    );
+    expect(deleteWorktreeGroup).toHaveBeenCalledWith(project.id, worktreePath, [thread.id], {
+      onThreadsChanged: expect.any(Function),
+    });
     expect(bridge.closeThread).not.toHaveBeenCalled();
   });
 
@@ -1716,12 +1716,9 @@ describe("threadActions", () => {
 
     deleteThread(thread.id, worktreePath, project.id);
 
-    expect(deleteWorktreeGroup).toHaveBeenCalledWith(
-      project.id,
-      worktreePath,
-      [thread.id],
-      expect.any(Function),
-    );
+    expect(deleteWorktreeGroup).toHaveBeenCalledWith(project.id, worktreePath, [thread.id], {
+      onThreadsChanged: expect.any(Function),
+    });
     expect(bridge.closeThread).not.toHaveBeenCalled();
   });
 

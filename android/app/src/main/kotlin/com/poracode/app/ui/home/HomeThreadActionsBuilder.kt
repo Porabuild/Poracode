@@ -7,9 +7,6 @@ import com.poracode.app.model.ProjectWorkspaceTarget
 import com.poracode.app.model.RemoteJson
 import com.poracode.app.session.AppSession
 import com.poracode.app.session.HostPresentation
-import com.poracode.app.session.projects.ProjectSessionRuntime
-import com.poracode.app.session.richchat.RichChatSessionRuntime
-import com.poracode.app.session.threads.ThreadSessionRuntime
 import com.poracode.app.storage.HomeWorkspacePreferences
 import com.poracode.app.storage.HomeWorkspaceState
 import com.poracode.app.transport.threads.ThreadTransferWire
@@ -54,9 +51,6 @@ internal fun buildHomeThreadActionCallbacks(
     workspaces: HomeWorkspacePreferences,
     excludedProjectIds: Map<String, Set<String>>,
     scope: CoroutineScope,
-    richChat: RichChatSessionRuntime,
-    threadRuntime: ThreadSessionRuntime,
-    projectRuntime: ProjectSessionRuntime,
     settingsComposition: SettingsUiComposition,
     onSelectHost: (ClientConnectionId) -> Unit,
     onRefresh: () -> Unit,
@@ -65,6 +59,7 @@ internal fun buildHomeThreadActionCallbacks(
     onOpenProjectUtility: (ClientConnectionId, String, HomeProjectUtility) -> Unit,
     onNewThreadInWorktree: (projectId: String, worktreePath: String) -> Unit,
     onMoveFailed: () -> Unit,
+    onMoveThread: (HostPresentation.UnifiedThreadItem, ProjectWorkspaceTarget, Boolean) -> Unit,
 ): HomeThreadActionCallbacks {
     val destinations = buildThreadTransferDestinations(state, excludedProjectIds)
     return HomeThreadActionCallbacks(
@@ -94,23 +89,11 @@ internal fun buildHomeThreadActionCallbacks(
             onOpenProjectUtility(item.connectionId, item.project.id, HomeProjectUtility.Workspace)
         },
         onMoveToWorktree = { item, bringChanges ->
-            scope.launch {
-                val target = ProjectWorkspaceTarget(
-                    ProjectIdentity(item.connectionId, item.project.id),
-                    item.project.location,
-                )
-                val moved = moveHomeThreadToWorktree(
-                    thread = item.thread,
-                    project = item.project,
-                    target = target,
-                    bringChanges = bringChanges,
-                    richChat = richChat,
-                    threadRuntime = threadRuntime,
-                    projectRuntime = projectRuntime,
-                    onOpenThread = onOpenThread,
-                )
-                if (!moved) onMoveFailed()
-            }
+            val target = ProjectWorkspaceTarget(
+                ProjectIdentity(item.connectionId, item.project.id),
+                item.project.location,
+            )
+            onMoveThread(item, target, bringChanges)
         },
         onNewThreadInWorktree = { item ->
             item.thread.worktreePath?.takeIf(String::isNotBlank)?.let { wtPath ->

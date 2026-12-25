@@ -27,6 +27,7 @@ import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { useProjectRepositoriesStore } from "@/renderer/state/projectRepositories/projectRepositoriesStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { composerDraftStorage } from "@/renderer/state/composerDraftStorage";
 import { resetAdaptiveLayoutForTest } from "@/renderer/adaptiveLayout";
@@ -602,6 +603,14 @@ describe("ThreadDraftView", () => {
       draftVisit: 0,
       draftContents: {},
       draftContentDiscardRequests: {},
+    });
+    useProjectRepositoriesStore.setState({
+      entries: {
+        [project.id]: {
+          data: { projectId: project.id, layout: "single", repositories: [] },
+          loading: false,
+        },
+      },
     });
     useRemoteServersStore.setState({
       servers: [],

@@ -6,6 +6,8 @@ struct GitOperationsPanel: View {
 
   @State private var commitMessage = ""
   @State private var presentedForm: GitOperationsFormDraft?
+  @State private var removalPrompt = WorktreeRemovalPrompt()
+  @Environment(\.repositoryGitPolicy) private var repositoryPolicy
 
   var body: some View {
     List {
@@ -41,13 +43,31 @@ struct GitOperationsPanel: View {
       titleVisibility: .visible
     ) {
       Button(GitOperationsStrings.confirm, role: .destructive) {
-        Task { await controller.confirmPendingMutation() }
+        let pending = controller.state.pendingConfirmation
+        Task {
+          await controller.confirmPendingMutation()
+          if let pending, let inspect = repositoryPolicy.inspectRemoval {
+            await removalPrompt.askAgainIfRefused(pending, controller: controller, inspect: inspect)
+          }
+        }
       }
       Button(GitOperationsStrings.cancel, role: .cancel) {
         controller.cancelPendingMutation()
       }
     } message: {
       Text(GitOperationsStrings.destructiveMessage)
+    }
+    .confirmationDialog(
+      GitOperationsStrings.action(.gitRemoveWorktree),
+      isPresented: Binding(
+        get: { removalPrompt.question != nil }, set: { if !$0 { removalPrompt.cancel() } }),
+      titleVisibility: .visible,
+      presenting: removalPrompt.question
+    ) { question in
+      Button(RepositoriesStrings.deleteWorktree, role: .destructive) { confirmRemoval(question) }
+      Button(GitOperationsStrings.cancel, role: .cancel) { removalPrompt.cancel() }
+    } message: { question in
+      Text(question.message)
     }
   }
 
@@ -182,7 +202,7 @@ struct GitOperationsPanel: View {
       Menu {
         ForEach(
           GitOperationsPresentation.actions(on: .repository).filter {
-            $0.procedure != .gitCommit
+            $0.procedure != .gitCommit && repositoryPolicy.offers($0.procedure)
           }
         ) { descriptor in
           actionButton(descriptor, enabled: canWrite) {
@@ -245,6 +265,7 @@ struct GitOperationsPanel: View {
     _ descriptor: GitOperationsActionDescriptor,
     worktree: ProjectGitWorktreeInfo
   ) -> Bool {
+    guard repositoryPolicy.offers(descriptor.procedure) else { return false }
     let isCurrentLocation = worktree.path == location.displayPath
     switch descriptor.procedure {
     case .gitAbortMerge, .gitFinishMerge:
@@ -315,16 +336,26 @@ struct GitOperationsPanel: View {
         )
       )
     case .gitRemoveWorktree:
-      request = .gitRemoveWorktree(
-        .init(
-          projectLocation: location,
-          path: worktree.path,
-          expectedBranch: worktree.branch.isEmpty ? nil : worktree.branch
-        )
+      let removal = GitRemoveWorktreeRequest(
+        projectLocation: location,
+        path: worktree.path,
+        expectedBranch: worktree.branch.isEmpty ? nil : worktree.branch
       )
+      if let inspect = repositoryPolicy.inspectRemoval {
+        Task {
+          await removalPrompt.start(removal, lease: lease, controller: controller, inspect: inspect)
+        }
+        return
+      }
+      request = .gitRemoveWorktree(removal)
     default: return
     }
     perform(request, expectedLease: lease)
+  }
+
+  private func confirmRemoval(_ question: WorktreeRemovalPrompt.Question) {
+    guard let inspect = repositoryPolicy.inspectRemoval else { return }
+    Task { await removalPrompt.confirm(question, controller: controller, inspect: inspect) }
   }
 
   private func performRepositoryAction(_ procedure: GitOperationProcedure, lease: ProjectWorkspaceLease?) {
