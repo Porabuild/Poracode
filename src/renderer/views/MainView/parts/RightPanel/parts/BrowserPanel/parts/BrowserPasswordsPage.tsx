@@ -1,10 +1,11 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useEffect, useRef, useState } from "react";
-import { Button, Modal, Tooltip, toast } from "@heroui/react";
+import { Button, Tooltip, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Import as ImportIcon, KeyRound, Plus, Search, ShieldCheck } from "lucide-react";
 import { readBridge } from "@/renderer/bridge";
 import { ConfirmDialog, Input, LightballTabs } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { useShallow } from "zustand/shallow";
 import {
   browserCredentialById,
@@ -294,82 +295,66 @@ function CredentialEditorModal(props: {
   }
 
   return (
-    <Modal.Backdrop
+    <Modal
       isOpen
-      className="z-[1100]"
-      onOpenChange={(open) => !open && !saving && props.onClose()}
+      onClose={props.onClose}
+      isDismissLocked={saving}
+      size="sm"
+      title={props.initial.id ? <Trans>Edit password</Trans> : <Trans>Add password</Trans>}
+      footer={
+        <>
+          <Modal.CancelButton isDisabled={saving} onPress={props.onClose} />
+          <Modal.ActionButton
+            isPending={saving}
+            isDisabled={!origin.trim() || !password}
+            onPress={() => void save()}
+          >
+            <Trans>Save</Trans>
+          </Modal.ActionButton>
+        </>
+      }
     >
-      <Modal.Container placement="center" size="sm">
-        <Modal.Dialog className="sm:max-w-[440px]">
-          <Modal.CloseTrigger isDisabled={saving} />
-          <Modal.Header>
-            <Modal.Heading>
-              {props.initial.id ? <Trans>Edit password</Trans> : <Trans>Add password</Trans>}
-            </Modal.Heading>
-          </Modal.Header>
-          <Modal.Body className="gap-3 p-4">
-            <label
-              htmlFor="browser-credential-origin"
-              className="flex flex-col gap-1.5 text-xs font-medium"
-            >
-              <Trans>Website</Trans>
-              <Input
-                id="browser-credential-origin"
-                aria-label={t`Website origin`}
-                inputMode="url"
-                placeholder={t`https://example.com`}
-                value={origin}
-                onChange={(event) => setOrigin(event.currentTarget.value)}
-              />
-            </label>
-            <label
-              htmlFor="browser-credential-username"
-              className="flex flex-col gap-1.5 text-xs font-medium"
-            >
-              <Trans>Username</Trans>
-              <Input
-                id="browser-credential-username"
-                aria-label={t`Username`}
-                autoComplete="username"
-                value={username}
-                onChange={(event) => setUsername(event.currentTarget.value)}
-              />
-            </label>
-            <label
-              htmlFor="browser-credential-password"
-              className="flex flex-col gap-1.5 text-xs font-medium"
-            >
-              <Trans>Password</Trans>
-              <Input
-                id="browser-credential-password"
-                aria-label={t`Password`}
-                autoComplete="new-password"
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.currentTarget.value)}
-              />
-            </label>
-          </Modal.Body>
-          <Modal.Footer>
-            <Button
-              variant="ghost"
-              className="text-muted"
-              isDisabled={saving}
-              onPress={props.onClose}
-            >
-              <Trans>Cancel</Trans>
-            </Button>
-            <Button
-              variant="tertiary"
-              isPending={saving}
-              isDisabled={!origin.trim() || !password}
-              onPress={() => void save()}
-            >
-              <Trans>Save</Trans>
-            </Button>
-          </Modal.Footer>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+      <label
+        htmlFor="browser-credential-origin"
+        className="flex flex-col gap-1.5 text-xs font-medium"
+      >
+        <Trans>Website</Trans>
+        <Input
+          id="browser-credential-origin"
+          aria-label={t`Website origin`}
+          inputMode="url"
+          placeholder={t`https://example.com`}
+          value={origin}
+          onChange={(event) => setOrigin(event.currentTarget.value)}
+        />
+      </label>
+      <label
+        htmlFor="browser-credential-username"
+        className="flex flex-col gap-1.5 text-xs font-medium"
+      >
+        <Trans>Username</Trans>
+        <Input
+          id="browser-credential-username"
+          aria-label={t`Username`}
+          autoComplete="username"
+          value={username}
+          onChange={(event) => setUsername(event.currentTarget.value)}
+        />
+      </label>
+      <label
+        htmlFor="browser-credential-password"
+        className="flex flex-col gap-1.5 text-xs font-medium"
+      >
+        <Trans>Password</Trans>
+        <Input
+          id="browser-credential-password"
+          aria-label={t`Password`}
+          autoComplete="new-password"
+          type="password"
+          value={password}
+          onChange={(event) => setPassword(event.currentTarget.value)}
+        />
+      </label>
+    </Modal>
   );
 }

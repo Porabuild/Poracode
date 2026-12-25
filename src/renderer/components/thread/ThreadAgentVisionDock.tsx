@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Globe, Monitor, PictureInPicture2 } from "lucide-react";
-import { Modal, toast } from "@heroui/react";
+import { toast } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import type { AgentVision } from "@/shared/agentVision";
 import { useThread } from "@/renderer/state/useThread";
@@ -13,6 +13,7 @@ import {
   ThreadDockIconButton,
 } from "./ThreadDockUI";
 import { Button } from "@/renderer/components/common/Button";
+import { Modal } from "@/renderer/components/common/Modal";
 import {
   AGENT_VISION_GRACE_MS,
   hasAgentVisionStream,
@@ -146,6 +147,7 @@ export function ThreadAgentVisionDock({
     () => false,
   );
   const [openingWindow, setOpeningWindow] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const pictureInPicture =
     document.pictureInPictureEnabled && vision.streamVersion === 1 ? (
       <ThreadDockIconButton
@@ -228,45 +230,44 @@ export function ThreadAgentVisionDock({
       {!collapsed ? (
         <ThreadDockBody padding="media" className="space-y-2">
           <div className="flex aspect-video items-center justify-center overflow-hidden rounded-3xl border border-[var(--hairline-soft)] bg-background">
-            <Modal>
-              <Button
-                variant="ghost"
-                aria-label={t`Open preview`}
-                isDisabled={!vision.image}
-                className="size-full min-w-0 cursor-zoom-in rounded-none p-0"
-              >
+            <Button
+              variant="ghost"
+              aria-label={t`Open preview`}
+              isDisabled={!vision.image}
+              className="size-full min-w-0 cursor-zoom-in rounded-none p-0"
+              onPress={() => setPreviewOpen(true)}
+            >
+              {vision.image ? (
+                <img
+                  src={vision.image}
+                  alt={t`Agent's view`}
+                  className="size-full object-contain"
+                />
+              ) : (
+                <span className="px-3 text-center text-xs text-muted">{t`Waiting for a preview`}</span>
+              )}
+            </Button>
+            <Modal
+              isOpen={previewOpen}
+              onOpenChange={setPreviewOpen}
+              size="cover"
+              closeButtonLabel={t`Close preview`}
+            >
+              <Modal.Header className="flex-row items-center justify-between">
+                <Modal.Heading>{source}</Modal.Heading>
+                <div>{pictureInPicture}</div>
+              </Modal.Header>
+              <Modal.Body className="flex min-h-0 items-center justify-center p-3">
                 {vision.image ? (
                   <img
                     src={vision.image}
                     alt={t`Agent's view`}
-                    className="size-full object-contain"
+                    className="max-h-[75dvh] max-w-full object-contain"
                   />
                 ) : (
-                  <span className="px-3 text-center text-xs text-muted">{t`Waiting for a preview`}</span>
+                  <span className="text-xs text-muted">{t`Waiting for a preview`}</span>
                 )}
-              </Button>
-              <Modal.Backdrop>
-                <Modal.Container placement="center" size="cover">
-                  <Modal.Dialog>
-                    <Modal.CloseTrigger aria-label={t`Close preview`} />
-                    <Modal.Header className="flex-row items-center justify-between pr-12">
-                      <Modal.Heading>{source}</Modal.Heading>
-                      <div>{pictureInPicture}</div>
-                    </Modal.Header>
-                    <Modal.Body className="flex min-h-0 items-center justify-center p-3">
-                      {vision.image ? (
-                        <img
-                          src={vision.image}
-                          alt={t`Agent's view`}
-                          className="max-h-[75dvh] max-w-full object-contain"
-                        />
-                      ) : (
-                        <span className="text-xs text-muted">{t`Waiting for a preview`}</span>
-                      )}
-                    </Modal.Body>
-                  </Modal.Dialog>
-                </Modal.Container>
-              </Modal.Backdrop>
+              </Modal.Body>
             </Modal>
           </div>
         </ThreadDockBody>

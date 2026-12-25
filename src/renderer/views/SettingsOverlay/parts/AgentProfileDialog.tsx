@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Button, ComboBox, ListBox, Modal, Tabs, toast } from "@heroui/react";
+import { Button, ComboBox, ListBox, Tabs, toast } from "@heroui/react";
 import type { MessageDescriptor } from "@lingui/core";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Info } from "lucide-react";
@@ -8,6 +8,7 @@ import { MIN_CONTEXT_WINDOW_TOKENS, MAX_CONTEXT_WINDOW_TOKENS } from "@/shared/c
 import { parseOllamaContextInput } from "@/shared/agents/ollamaContext";
 import { friendlyError } from "@/shared/messages";
 import { Input, Select } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import type { AgentSettingsHost } from "@/renderer/components/providers/settings/AgentSettingsHostContext";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import type { NativeAgentProfileSupport } from "./agentRegistryNative";
@@ -248,356 +249,347 @@ export function AgentProfileDialog(props: {
   if (!selected || !support) return null;
 
   return (
-    <Modal.Backdrop
+    <Modal
       isOpen
-      onOpenChange={(open) => (open ? undefined : dismiss())}
+      onClose={dismiss}
       isDismissable={false}
+      isKeyboardDismissDisabled={saving}
+      closeButtonDisabled={saving}
+      size="lg"
+      title={t`Add profile`}
+      footer={
+        <>
+          <Modal.CancelButton
+            className="flex-1 sm:flex-none"
+            isDisabled={saving}
+            onPress={dismiss}
+          />
+          <Modal.ActionButton
+            className="flex-1 sm:flex-none"
+            isDisabled={!canCreate}
+            isPending={saving}
+            onPress={submit}
+          >
+            <Trans>Create</Trans>
+          </Modal.ActionButton>
+        </>
+      }
     >
-      <Modal.Container size="lg" scroll="inside">
-        <Modal.Dialog className="sm:max-w-[680px]">
-          <Modal.Header>
-            <Modal.Heading>{t`Add profile`}</Modal.Heading>
-          </Modal.Header>
-          <Modal.Body className="flex flex-col gap-3 p-4">
-            <div className="flex flex-col gap-1">
-              <label htmlFor={nameId} className="text-[11px] font-medium text-muted">
-                <Trans>Profile name</Trans>
-              </label>
-              <Input
-                ref={nameRef}
-                id={nameId}
-                aria-label={t`New profile name`}
-                placeholder={t`e.g. Work`}
-                value={name}
+      <div className="flex flex-col gap-1">
+        <label htmlFor={nameId} className="text-[11px] font-medium text-muted">
+          <Trans>Profile name</Trans>
+        </label>
+        <Input
+          ref={nameRef}
+          id={nameId}
+          aria-label={t`New profile name`}
+          placeholder={t`e.g. Work`}
+          value={name}
+          disabled={saving}
+          onChange={(event) => setName(event.target.value)}
+          onKeyDown={submitOnEnter}
+        />
+      </div>
+      {duplicateName ? (
+        <p role="alert" className="-mt-2 text-[11px] text-danger">
+          <Trans>A profile with this name already exists for this harness.</Trans>
+        </p>
+      ) : null}
+
+      {props.harnesses.length >= 3 ? (
+        <div className="flex flex-col gap-1">
+          <span className="text-[11px] font-medium text-muted">
+            <Trans>Harness</Trans>
+          </span>
+          <Select
+            aria-label={t`Harness`}
+            options={props.harnesses.map((harness) => ({
+              id: harness.driver,
+              label: t(harness.label),
+              icon: (
+                <ProviderIcon
+                  kind={harness.driver}
+                  tone="inactive"
+                  fallbackLabel={t(harness.label)}
+                  className="size-3.5"
+                />
+              ),
+            }))}
+            value={driver}
+            isDisabled={saving}
+            onChange={changeDriver}
+          />
+        </div>
+      ) : props.harnesses.length === 2 ? (
+        <fieldset className="flex flex-col gap-2">
+          <legend className="mb-1 text-[11px] font-medium text-muted">
+            <Trans>Harness</Trans>
+          </legend>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {props.harnesses.map((harness) => (
+              <ConnectionCard
+                key={harness.driver}
+                name="agent-profile-harness"
+                value={harness.driver}
+                checked={driver === harness.driver}
                 disabled={saving}
-                onChange={(event) => setName(event.target.value)}
+                title={
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <ProviderIcon
+                      kind={harness.driver}
+                      tone="inactive"
+                      fallbackLabel={t(harness.label)}
+                      className="size-3.5 shrink-0"
+                    />
+                    <span className="truncate">{t(harness.label)}</span>
+                  </span>
+                }
+                ariaLabel={t(harness.label)}
+                onChange={() => changeDriver(harness.driver)}
+              />
+            ))}
+          </div>
+        </fieldset>
+      ) : (
+        <p className="flex items-center gap-1.5 text-[11px] text-muted">
+          {addSupport ? (
+            <ProviderIcon
+              kind={selected.driver}
+              tone="inactive"
+              fallbackLabel={t(addSupport.label)}
+              className="size-3.5"
+            />
+          ) : null}
+          <Trans>Harness</Trans> · {addSupport ? t(addSupport.label) : null}
+        </p>
+      )}
+
+      <Tabs
+        selectedKey={connection}
+        onSelectionChange={(key) => changeConnection(key as ConnectionChoice)}
+      >
+        <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
+          <Tabs.List aria-label={t`Connection`}>
+            {connectionOptions.map((option) => (
+              <Tabs.Tab
+                key={option.id}
+                id={option.id}
+                className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+              >
+                {option.label}
+                <Tabs.Indicator />
+              </Tabs.Tab>
+            ))}
+          </Tabs.List>
+        </Tabs.ListContainer>
+        <Tabs.Panel id={connection} className="flex flex-col gap-3 pt-3 outline-none">
+          {connection === "default" && support.field ? (
+            <div className="flex flex-col gap-1">
+              <Input
+                aria-label={t(support.field.ariaLabel)}
+                className="font-mono text-xs"
+                placeholder={fieldPlaceholder}
+                value={field}
+                disabled={saving}
+                onKeyDown={submitOnEnter}
+                onChange={(event) => setField(event.target.value)}
+                {...(support.field.secret
+                  ? {
+                      type: "password" as const,
+                      spellCheck: false,
+                      autoCapitalize: "off" as const,
+                      autoCorrect: "off" as const,
+                    }
+                  : {})}
+              />
+              {attempted && defaultFieldMissing ? (
+                <p role="alert" className="text-[11px] text-danger">
+                  <Trans>This field is required.</Trans>
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {connection === "other" ? (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-1">
+                <span className="text-[11px] font-medium text-muted">
+                  <Trans>Server address</Trans>
+                </span>
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="ghost"
+                  className="size-6 min-h-6 min-w-6 text-muted"
+                  aria-label={t`About the server address`}
+                  aria-expanded={showServerHelp}
+                  aria-controls={`${nameId}-address-help`}
+                  onPress={() => setShowServerHelp((open) => !open)}
+                >
+                  <Info className="size-3.5" aria-hidden />
+                </Button>
+              </div>
+              <Input
+                aria-label={t`Server address`}
+                className="font-mono text-xs"
+                placeholder="http://192.168.1.20:8000/v1"
+                value={endpoint}
+                disabled={saving}
+                onKeyDown={submitOnEnter}
+                onChange={(event) => setEndpoint(event.target.value)}
+              />
+              <div
+                id={`${nameId}-address-help`}
+                hidden={!showServerHelp}
+                className="text-xs text-muted"
+              >
+                {local?.modelHint ?? t`Use the address the server expects.`}
+              </div>
+              {endpointMissing && attempted ? (
+                <p role="alert" className="text-[11px] text-danger">
+                  <Trans>Enter the server address.</Trans>
+                </p>
+              ) : endpointInvalid ? (
+                <p role="alert" className="text-[11px] text-danger">
+                  <Trans>Use a valid HTTP(S) URL.</Trans>
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {connection !== "default" ? (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-1">
+                <span className="text-[11px] font-medium text-muted">
+                  <Trans>Model</Trans>
+                </span>
+                {connection === "ollama" ? (
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="ghost"
+                    className="size-6 min-h-6 min-w-6 text-muted"
+                    aria-label={t`About the server address`}
+                    aria-expanded={showServerHelp}
+                    aria-controls={`${nameId}-model-help`}
+                    onPress={() => setShowServerHelp((open) => !open)}
+                  >
+                    <Info className="size-3.5" aria-hidden />
+                  </Button>
+                ) : null}
+                <Button
+                  ref={addModelButtonRef}
+                  size="sm"
+                  variant="ghost"
+                  className="ml-auto h-6 min-h-6 px-2 text-[11px]"
+                  aria-label={t`Add model…`}
+                  onPress={() => setModelImportOpen(true)}
+                >
+                  <Trans>Add model…</Trans>
+                </Button>
+              </div>
+              {connection === "ollama" ? (
+                <div id={`${nameId}-model-help`} hidden={!showServerHelp}>
+                  <p className="text-xs text-muted">{t`Ollama on this host: ${ollamaEndpoint}`}</p>
+                </div>
+              ) : null}
+              <ModelComboBox
+                value={model}
+                options={suggestions}
+                disabled={saving}
+                onChange={setModel}
+              />
+              {modelMissing && attempted ? (
+                <p role="alert" className="text-[11px] text-danger">
+                  <Trans>Enter or choose a model ID.</Trans>
+                </p>
+              ) : modelTooLong ? (
+                <p role="alert" className="text-[11px] text-danger">
+                  <Trans>Model IDs are limited to 200 characters.</Trans>
+                </p>
+              ) : null}
+              {modelImportOpen ? (
+                <AgentProfileAddModelDialog
+                  key={`${props.settingsHost.key}:${driver}:${connection === "ollama" ? ollamaEndpoint : trimmedEndpoint}`}
+                  isOpen={modelImportOpen}
+                  serverLabel={
+                    connection === "ollama"
+                      ? machineHostLabel
+                        ? t`Ollama on ${machineHostLabel}`
+                        : t`Ollama on the selected host`
+                      : trimmedEndpoint
+                  }
+                  sameAsWorkspaceHost={
+                    connection === "ollama" && props.workspaceIsClientDevice === true
+                  }
+                  settingsHost={props.settingsHost}
+                  ollamaDownload={connection === "ollama"}
+                  returnFocusRef={addModelButtonRef}
+                  onClose={() => setModelImportOpen(false)}
+                  onUseModel={chooseModel}
+                />
+              ) : null}
+            </div>
+          ) : null}
+
+          {connection === "ollama" ? (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-1">
+                <span className="text-[11px] font-medium text-muted">
+                  <Trans>Context length</Trans>
+                </span>
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="ghost"
+                  className="size-6 min-h-6 min-w-6 text-muted"
+                  aria-label={t`About context length`}
+                  aria-expanded={showContextInfo}
+                  aria-controls={`${nameId}-context-help`}
+                  onPress={() => setShowContextInfo((open) => !open)}
+                >
+                  <Info className="size-3.5" aria-hidden />
+                </Button>
+              </div>
+              <Input
+                aria-label={t`Context length`}
+                aria-invalid={contextInvalid}
+                className="font-mono text-xs"
+                type="number"
+                inputMode="numeric"
+                min={min}
+                max={max}
+                step={1}
+                placeholder={t`Server default`}
+                value={contextInput}
+                disabled={saving || !contextAvailable}
+                onChange={(event) => captureContextInput(event.currentTarget)}
+                onInput={(event) => captureContextInput(event.currentTarget)}
                 onKeyDown={submitOnEnter}
               />
-            </div>
-            {duplicateName ? (
-              <p role="alert" className="-mt-2 text-[11px] text-danger">
-                <Trans>A profile with this name already exists for this harness.</Trans>
-              </p>
-            ) : null}
-
-            {props.harnesses.length >= 3 ? (
-              <div className="flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-muted">
-                  <Trans>Harness</Trans>
-                </span>
-                <Select
-                  aria-label={t`Harness`}
-                  options={props.harnesses.map((harness) => ({
-                    id: harness.driver,
-                    label: t(harness.label),
-                    icon: (
-                      <ProviderIcon
-                        kind={harness.driver}
-                        tone="inactive"
-                        fallbackLabel={t(harness.label)}
-                        className="size-3.5"
-                      />
-                    ),
-                  }))}
-                  value={driver}
-                  isDisabled={saving}
-                  onChange={changeDriver}
-                />
+              {contextInvalid ? (
+                <p role="alert" className="text-[11px] text-danger">
+                  {t`Enter a whole number from ${min} to ${max}.`}
+                </p>
+              ) : null}
+              {contextUnavailableReason ? (
+                <p role="status" className="text-[11px] text-muted">
+                  {contextUnavailableReason}
+                </p>
+              ) : null}
+              <div id={`${nameId}-context-help`} hidden={!showContextInfo}>
+                <p className="text-[11px] text-muted">
+                  <Trans>
+                    Larger windows reserve more memory. A size that does not fit this machine can
+                    fail to load.
+                  </Trans>
+                </p>
               </div>
-            ) : props.harnesses.length === 2 ? (
-              <fieldset className="flex flex-col gap-2">
-                <legend className="mb-1 text-[11px] font-medium text-muted">
-                  <Trans>Harness</Trans>
-                </legend>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {props.harnesses.map((harness) => (
-                    <ConnectionCard
-                      key={harness.driver}
-                      name="agent-profile-harness"
-                      value={harness.driver}
-                      checked={driver === harness.driver}
-                      disabled={saving}
-                      title={
-                        <span className="inline-flex min-w-0 items-center gap-1.5">
-                          <ProviderIcon
-                            kind={harness.driver}
-                            tone="inactive"
-                            fallbackLabel={t(harness.label)}
-                            className="size-3.5 shrink-0"
-                          />
-                          <span className="truncate">{t(harness.label)}</span>
-                        </span>
-                      }
-                      ariaLabel={t(harness.label)}
-                      onChange={() => changeDriver(harness.driver)}
-                    />
-                  ))}
-                </div>
-              </fieldset>
-            ) : (
-              <p className="flex items-center gap-1.5 text-[11px] text-muted">
-                {addSupport ? (
-                  <ProviderIcon
-                    kind={selected.driver}
-                    tone="inactive"
-                    fallbackLabel={t(addSupport.label)}
-                    className="size-3.5"
-                  />
-                ) : null}
-                <Trans>Harness</Trans> · {addSupport ? t(addSupport.label) : null}
-              </p>
-            )}
-
-            <Tabs
-              selectedKey={connection}
-              onSelectionChange={(key) => changeConnection(key as ConnectionChoice)}
-            >
-              <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
-                <Tabs.List aria-label={t`Connection`}>
-                  {connectionOptions.map((option) => (
-                    <Tabs.Tab
-                      key={option.id}
-                      id={option.id}
-                      className="whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
-                    >
-                      {option.label}
-                      <Tabs.Indicator />
-                    </Tabs.Tab>
-                  ))}
-                </Tabs.List>
-              </Tabs.ListContainer>
-              <Tabs.Panel id={connection} className="flex flex-col gap-3 pt-3 outline-none">
-                {connection === "default" && support.field ? (
-                  <div className="flex flex-col gap-1">
-                    <Input
-                      aria-label={t(support.field.ariaLabel)}
-                      className="font-mono text-xs"
-                      placeholder={fieldPlaceholder}
-                      value={field}
-                      disabled={saving}
-                      onKeyDown={submitOnEnter}
-                      onChange={(event) => setField(event.target.value)}
-                      {...(support.field.secret
-                        ? {
-                            type: "password" as const,
-                            spellCheck: false,
-                            autoCapitalize: "off" as const,
-                            autoCorrect: "off" as const,
-                          }
-                        : {})}
-                    />
-                    {attempted && defaultFieldMissing ? (
-                      <p role="alert" className="text-[11px] text-danger">
-                        <Trans>This field is required.</Trans>
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {connection === "other" ? (
-                  <div className="flex flex-col gap-1">
-                    <div className="flex items-center gap-1">
-                      <span className="text-[11px] font-medium text-muted">
-                        <Trans>Server address</Trans>
-                      </span>
-                      <Button
-                        isIconOnly
-                        size="sm"
-                        variant="ghost"
-                        className="size-6 min-h-6 min-w-6 text-muted"
-                        aria-label={t`About the server address`}
-                        aria-expanded={showServerHelp}
-                        aria-controls={`${nameId}-address-help`}
-                        onPress={() => setShowServerHelp((open) => !open)}
-                      >
-                        <Info className="size-3.5" aria-hidden />
-                      </Button>
-                    </div>
-                    <Input
-                      aria-label={t`Server address`}
-                      className="font-mono text-xs"
-                      placeholder="http://192.168.1.20:8000/v1"
-                      value={endpoint}
-                      disabled={saving}
-                      onKeyDown={submitOnEnter}
-                      onChange={(event) => setEndpoint(event.target.value)}
-                    />
-                    <div
-                      id={`${nameId}-address-help`}
-                      hidden={!showServerHelp}
-                      className="text-xs text-muted"
-                    >
-                      {local?.modelHint ?? t`Use the address the server expects.`}
-                    </div>
-                    {endpointMissing && attempted ? (
-                      <p role="alert" className="text-[11px] text-danger">
-                        <Trans>Enter the server address.</Trans>
-                      </p>
-                    ) : endpointInvalid ? (
-                      <p role="alert" className="text-[11px] text-danger">
-                        <Trans>Use a valid HTTP(S) URL.</Trans>
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {connection !== "default" ? (
-                  <div className="flex flex-col gap-1">
-                    <div className="flex items-center gap-1">
-                      <span className="text-[11px] font-medium text-muted">
-                        <Trans>Model</Trans>
-                      </span>
-                      {connection === "ollama" ? (
-                        <Button
-                          isIconOnly
-                          size="sm"
-                          variant="ghost"
-                          className="size-6 min-h-6 min-w-6 text-muted"
-                          aria-label={t`About the server address`}
-                          aria-expanded={showServerHelp}
-                          aria-controls={`${nameId}-model-help`}
-                          onPress={() => setShowServerHelp((open) => !open)}
-                        >
-                          <Info className="size-3.5" aria-hidden />
-                        </Button>
-                      ) : null}
-                      <Button
-                        ref={addModelButtonRef}
-                        size="sm"
-                        variant="ghost"
-                        className="ml-auto h-6 min-h-6 px-2 text-[11px]"
-                        aria-label={t`Add model…`}
-                        onPress={() => setModelImportOpen(true)}
-                      >
-                        <Trans>Add model…</Trans>
-                      </Button>
-                    </div>
-                    {connection === "ollama" ? (
-                      <div id={`${nameId}-model-help`} hidden={!showServerHelp}>
-                        <p className="text-xs text-muted">
-                          {t`Ollama on this host: ${ollamaEndpoint}`}
-                        </p>
-                      </div>
-                    ) : null}
-                    <ModelComboBox
-                      value={model}
-                      options={suggestions}
-                      disabled={saving}
-                      onChange={setModel}
-                    />
-                    {modelMissing && attempted ? (
-                      <p role="alert" className="text-[11px] text-danger">
-                        <Trans>Enter or choose a model ID.</Trans>
-                      </p>
-                    ) : modelTooLong ? (
-                      <p role="alert" className="text-[11px] text-danger">
-                        <Trans>Model IDs are limited to 200 characters.</Trans>
-                      </p>
-                    ) : null}
-                    {modelImportOpen ? (
-                      <AgentProfileAddModelDialog
-                        key={`${props.settingsHost.key}:${driver}:${connection === "ollama" ? ollamaEndpoint : trimmedEndpoint}`}
-                        isOpen={modelImportOpen}
-                        serverLabel={
-                          connection === "ollama"
-                            ? machineHostLabel
-                              ? t`Ollama on ${machineHostLabel}`
-                              : t`Ollama on the selected host`
-                            : trimmedEndpoint
-                        }
-                        sameAsWorkspaceHost={
-                          connection === "ollama" && props.workspaceIsClientDevice === true
-                        }
-                        settingsHost={props.settingsHost}
-                        ollamaDownload={connection === "ollama"}
-                        returnFocusRef={addModelButtonRef}
-                        onClose={() => setModelImportOpen(false)}
-                        onUseModel={chooseModel}
-                      />
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {connection === "ollama" ? (
-                  <div className="flex flex-col gap-1">
-                    <div className="flex items-center gap-1">
-                      <span className="text-[11px] font-medium text-muted">
-                        <Trans>Context length</Trans>
-                      </span>
-                      <Button
-                        isIconOnly
-                        size="sm"
-                        variant="ghost"
-                        className="size-6 min-h-6 min-w-6 text-muted"
-                        aria-label={t`About context length`}
-                        aria-expanded={showContextInfo}
-                        aria-controls={`${nameId}-context-help`}
-                        onPress={() => setShowContextInfo((open) => !open)}
-                      >
-                        <Info className="size-3.5" aria-hidden />
-                      </Button>
-                    </div>
-                    <Input
-                      aria-label={t`Context length`}
-                      aria-invalid={contextInvalid}
-                      className="font-mono text-xs"
-                      type="number"
-                      inputMode="numeric"
-                      min={min}
-                      max={max}
-                      step={1}
-                      placeholder={t`Server default`}
-                      value={contextInput}
-                      disabled={saving || !contextAvailable}
-                      onChange={(event) => captureContextInput(event.currentTarget)}
-                      onInput={(event) => captureContextInput(event.currentTarget)}
-                      onKeyDown={submitOnEnter}
-                    />
-                    {contextInvalid ? (
-                      <p role="alert" className="text-[11px] text-danger">
-                        {t`Enter a whole number from ${min} to ${max}.`}
-                      </p>
-                    ) : null}
-                    {contextUnavailableReason ? (
-                      <p role="status" className="text-[11px] text-muted">
-                        {contextUnavailableReason}
-                      </p>
-                    ) : null}
-                    <div id={`${nameId}-context-help`} hidden={!showContextInfo}>
-                      <p className="text-[11px] text-muted">
-                        <Trans>
-                          Larger windows reserve more memory. A size that does not fit this machine
-                          can fail to load.
-                        </Trans>
-                      </p>
-                    </div>
-                  </div>
-                ) : null}
-              </Tabs.Panel>
-            </Tabs>
-          </Modal.Body>
-          <Modal.Footer>
-            <Button
-              className="flex-1 sm:flex-none"
-              variant="ghost"
-              isDisabled={saving}
-              onPress={dismiss}
-            >
-              <Trans>Cancel</Trans>
-            </Button>
-            <Button
-              className="flex-1 sm:flex-none"
-              variant="primary"
-              isDisabled={!canCreate}
-              isPending={saving}
-              onPress={submit}
-            >
-              <Trans>Create</Trans>
-            </Button>
-          </Modal.Footer>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+            </div>
+          ) : null}
+        </Tabs.Panel>
+      </Tabs>
+    </Modal>
   );
 }
 

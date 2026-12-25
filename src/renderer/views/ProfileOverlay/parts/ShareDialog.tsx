@@ -1,8 +1,7 @@
 import { useRef, useState } from "react";
-import { Modal } from "@heroui/react";
 import { Check, Copy } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Button } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { readBridge } from "@/renderer/bridge";
 import type { ProfileCoreStats, ProfileStatsWindow, ProfileTokenStats } from "@/shared/contracts";
 import { ShareCard } from "./ShareCard";
@@ -36,33 +35,22 @@ export function ShareDialog(props: {
   }
 
   return (
-    <Modal.Backdrop isOpen={open} onOpenChange={(next) => !next && onClose()}>
-      <Modal.Container>
-        <Modal.Dialog className="sm:max-w-[680px]">
-          <div className="flex flex-col gap-6 p-6">
-            <h2 className="text-center text-lg font-semibold text-foreground">
-              <Trans>Share your activity</Trans>
-            </h2>
-
-            <div className="flex justify-center">
-              <ShareCard
-                ref={cardRef}
-                core={core}
-                tokens={tokens}
-                metric={metric}
-                window={window}
-              />
-            </div>
-
-            <div className="flex justify-center">
-              <Button variant="tertiary" onPress={() => void copyImage()} className="gap-1.5">
-                {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
-                {copied ? t`Copied to clipboard` : t`Copy image`}
-              </Button>
-            </div>
-          </div>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+    <Modal
+      isOpen={open}
+      onClose={onClose}
+      size="lg"
+      title={<Trans>Share your activity</Trans>}
+      footerClassName="justify-center"
+      footer={
+        <Modal.ActionButton onPress={() => void copyImage()} className="gap-1.5">
+          {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+          {copied ? t`Copied to clipboard` : t`Copy image`}
+        </Modal.ActionButton>
+      }
+    >
+      <div className="flex justify-center">
+        <ShareCard ref={cardRef} core={core} tokens={tokens} metric={metric} window={window} />
+      </div>
+    </Modal>
   );
 }

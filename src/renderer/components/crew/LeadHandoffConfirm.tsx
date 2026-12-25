@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertDialog, toast } from "@heroui/react";
+import { toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
+import { AlertModal } from "@/renderer/components/common/ConfirmDialog";
 import type { AgentStatus, Thread, ThreadConfig } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import type { CrewMemberSelection, ThreadCrewBinding } from "@/shared/crew";
 import type { ProviderHandoffContext } from "@/renderer/actions/providerHandoff";
 import { switchThreadProviderInPlace } from "@/renderer/actions/providerSwitchActions";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
-import { Button } from "@/renderer/components/common/Button";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import type { ProviderModelMenuProvider } from "@/renderer/components/common/ProviderModelMenu/parts/buildItems";
@@ -256,71 +256,61 @@ export function useLeadHandoffConfirm(thread: Thread) {
   const targetLabel = targetAgent ? `${targetAgent.label} · ${targetModelLabel}` : targetModelLabel;
   const crewName = pending?.binding.name ?? t`Crew`;
   const confirmDialog = pending ? (
-    <AlertDialog.Backdrop isOpen onOpenChange={(open) => !open && cancelHandoff()}>
-      <AlertDialog.Container size="sm">
-        <AlertDialog.Dialog>
-          <AlertDialog.Header>
-            <AlertDialog.Heading>{t`Hand off the lead?`}</AlertDialog.Heading>
-          </AlertDialog.Header>
-          {pending.phase === "confirm" ? (
-            <AlertDialog.Body>
-              {/* The new lead's provider and model are named only here, with its icon. */}
-              <div className="flex items-start gap-2">
-                {targetAgent ? (
-                  <span aria-hidden="true" className="flex h-5 shrink-0 items-center">
-                    <ProviderIcon
-                      kind={targetAgent.kind}
-                      {...(targetAgent.icon ? { icon: targetAgent.icon } : {})}
-                      fallbackLabel={targetAgent.label}
-                      tone="inactive"
-                      className="size-4 shrink-0"
-                    />
-                  </span>
-                ) : null}
-                <p className="text-sm leading-5 text-muted">
-                  {t`${crewName} stays, with ${targetLabel} as lead.`}
-                </p>
-              </div>
-            </AlertDialog.Body>
-          ) : null}
-          {pending.phase === "extracting" ? (
-            <AlertDialog.Body>
-              <div className="flex items-center gap-3 py-2">
-                <PixelLoader size="sm" />
-                <p className="text-sm text-muted">
-                  <Trans>Extracting context from {sourceAgent?.label ?? thread.agentKind}...</Trans>
-                </p>
-              </div>
-            </AlertDialog.Body>
-          ) : null}
-          {pending.phase === "error" ? (
-            <AlertDialog.Body>
-              <div className="flex flex-col gap-2">
-                <p className="text-sm">{t`Could not extract context.`}</p>
-                {pending.message ? (
-                  <p className="max-h-20 overflow-y-auto text-xs text-muted">{pending.message}</p>
-                ) : null}
-              </div>
-            </AlertDialog.Body>
-          ) : null}
-          <AlertDialog.Footer>
-            <Button slot="close" variant="ghost" className="text-muted">
-              {t`Cancel`}
-            </Button>
-            {pending.phase === "confirm" ? (
-              <Button variant="tertiary" onPress={confirmHandoff}>
-                {t`Hand off`}
-              </Button>
+    <AlertModal isOpen onClose={cancelHandoff}>
+      <AlertModal.Header title={t`Hand off the lead?`} />
+      {pending.phase === "confirm" ? (
+        <AlertModal.Body>
+          {/* The new lead's provider and model are named only here, with its icon. */}
+          <div className="flex items-start gap-2">
+            {targetAgent ? (
+              <span aria-hidden="true" className="flex h-5 shrink-0 items-center">
+                <ProviderIcon
+                  kind={targetAgent.kind}
+                  {...(targetAgent.icon ? { icon: targetAgent.icon } : {})}
+                  fallbackLabel={targetAgent.label}
+                  tone="inactive"
+                  className="size-4 shrink-0"
+                />
+              </span>
             ) : null}
-            {pending.phase === "error" ? (
-              <Button variant="secondary" onPress={startWithoutContext}>
-                {t`Start Without Context`}
-              </Button>
+            <p className="text-sm leading-5 text-muted">
+              {t`${crewName} stays, with ${targetLabel} as lead.`}
+            </p>
+          </div>
+        </AlertModal.Body>
+      ) : null}
+      {pending.phase === "extracting" ? (
+        <AlertModal.Body>
+          <div className="flex items-center gap-3 py-2">
+            <PixelLoader size="sm" />
+            <p className="text-sm text-muted">
+              <Trans>Extracting context from {sourceAgent?.label ?? thread.agentKind}...</Trans>
+            </p>
+          </div>
+        </AlertModal.Body>
+      ) : null}
+      {pending.phase === "error" ? (
+        <AlertModal.Body>
+          <div className="flex flex-col gap-2">
+            <p className="text-sm">{t`Could not extract context.`}</p>
+            {pending.message ? (
+              <p className="max-h-20 overflow-y-auto text-xs text-muted">{pending.message}</p>
             ) : null}
-          </AlertDialog.Footer>
-        </AlertDialog.Dialog>
-      </AlertDialog.Container>
-    </AlertDialog.Backdrop>
+          </div>
+        </AlertModal.Body>
+      ) : null}
+      <AlertModal.Footer>
+        <AlertModal.CancelButton />
+        {pending.phase === "confirm" ? (
+          <AlertModal.ActionButton onPress={confirmHandoff}>{t`Hand off`}</AlertModal.ActionButton>
+        ) : null}
+        {pending.phase === "error" ? (
+          <AlertModal.ActionButton variant="secondary" onPress={startWithoutContext}>
+            {t`Start Without Context`}
+          </AlertModal.ActionButton>
+        ) : null}
+      </AlertModal.Footer>
+    </AlertModal>
   ) : null;
 
   return { requestLeadHandoff, confirmDialog, buildLeadProviders };

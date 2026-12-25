@@ -1,5 +1,5 @@
 import { useState, type CSSProperties } from "react";
-import { Label, Modal, TextField } from "@heroui/react";
+import { Label, TextField } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import {
   themeDocumentSchema,
@@ -12,6 +12,7 @@ import { useResolvedAppearance } from "@/renderer/components/ui/provider";
 import { buildThemePreset } from "@/renderer/theme/themePresets";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { Button, Input, Select } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { ThemeSwatch } from "./ThemeSwatch";
 import { CustomThemeContrast } from "./CustomThemeContrast";
 import { CustomThemePalette } from "./CustomThemePalette";
@@ -39,111 +40,88 @@ export function CustomThemeEditor(props: { initial: CustomTheme; onClose: () => 
   };
 
   return (
-    <Modal.Backdrop
+    <Modal
       isOpen
-      onOpenChange={(open) => {
-        if (!open) props.onClose();
-      }}
+      onClose={props.onClose}
+      size="lg"
+      closeButtonLabel={t`Close`}
+      title={<Trans>Custom theme</Trans>}
+      footerClassName="flex-wrap"
+      footer={
+        <>
+          <Modal.CancelButton size="sm" />
+          <Button size="sm" variant="secondary" isDisabled={!parsed.success} onPress={exportTheme}>
+            <Trans>Export theme</Trans>
+          </Button>
+          <Modal.ActionButton
+            size="sm"
+            isDisabled={!parsed.success}
+            onPress={() => {
+              if (!parsed.success) return;
+              if (saveCustomTheme({ ...parsed.data, id: draft.id })) props.onClose();
+              else setSaveError(true);
+            }}
+          >
+            <Trans>Save and apply</Trans>
+          </Modal.ActionButton>
+        </>
+      }
     >
-      <Modal.Container>
-        <Modal.Dialog className="sm:max-w-[640px]">
-          <Modal.CloseTrigger aria-label={t`Close`} />
-          <Modal.Header>
-            <Modal.Heading>
-              <Trans>Custom theme</Trans>
-            </Modal.Heading>
-          </Modal.Header>
-          <Modal.Body className="p-4">
-            <div className="flex flex-col gap-3">
-              <TextField
-                isRequired
-                value={draft.label}
-                onChange={(label) => setDraft({ ...draft, label })}
-              >
-                <Label>
-                  <Trans>Theme name</Trans>
-                </Label>
-                <Input maxLength={80} />
-              </TextField>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <Select
-                  aria-label={t`Palette mode`}
-                  isInvalid={hiddenPaletteInvalid}
-                  className="w-[160px]"
-                  options={[
-                    { id: "light", label: t`Light` },
-                    { id: "dark", label: t`Dark` },
-                  ]}
-                  value={mode}
-                  onChange={(value) => setMode(value === "light" ? "light" : "dark")}
-                />
-                <div className={`flex gap-3 ${preview ? "" : "invisible"}`}>
-                  <div className="space-y-1 text-xs text-muted">
-                    <Trans>Light</Trans>
-                    <ThemeSwatch vars={(preview?.light ?? {}) as CSSProperties} />
-                  </div>
-                  <div className="space-y-1 text-xs text-muted">
-                    <Trans>Dark</Trans>
-                    <ThemeSwatch vars={(preview?.dark ?? {}) as CSSProperties} />
-                  </div>
-                </div>
-              </div>
-              <p className="text-xs text-muted">
-                <Trans>
-                  Use #rgb or #rrggbb colors. Leave optional colors blank to derive them
-                  automatically.
-                </Trans>
-              </p>
-              <CustomThemePalette
-                palette={draft[mode]}
-                onChange={(palette) => setDraft({ ...draft, [mode]: palette })}
-              />
-              <CustomThemeContrast theme={draft} />
-              {!parsed.success ? (
-                <p className="text-xs text-danger">
-                  {hiddenPaletteInvalid ? (
-                    <Trans>Check the {invalidPaletteName} palette for invalid colors.</Trans>
-                  ) : (
-                    <Trans>Enter a theme name and valid hex colors in both palettes.</Trans>
-                  )}
-                </p>
-              ) : null}
-              {saveError ? (
-                <p role="alert" className="text-xs text-danger">
-                  <Trans>
-                    The custom theme limit has been reached. Delete a theme before adding another.
-                  </Trans>
-                </p>
-              ) : null}
-            </div>
-          </Modal.Body>
-          <Modal.Footer className="flex-wrap">
-            <Button slot="close" size="sm" variant="ghost" className="text-muted">
-              <Trans>Cancel</Trans>
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              isDisabled={!parsed.success}
-              onPress={exportTheme}
-            >
-              <Trans>Export theme</Trans>
-            </Button>
-            <Button
-              size="sm"
-              variant="tertiary"
-              isDisabled={!parsed.success}
-              onPress={() => {
-                if (!parsed.success) return;
-                if (saveCustomTheme({ ...parsed.data, id: draft.id })) props.onClose();
-                else setSaveError(true);
-              }}
-            >
-              <Trans>Save and apply</Trans>
-            </Button>
-          </Modal.Footer>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+      <TextField isRequired value={draft.label} onChange={(label) => setDraft({ ...draft, label })}>
+        <Label>
+          <Trans>Theme name</Trans>
+        </Label>
+        <Input maxLength={80} />
+      </TextField>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Select
+          aria-label={t`Palette mode`}
+          isInvalid={hiddenPaletteInvalid}
+          className="w-[160px]"
+          options={[
+            { id: "light", label: t`Light` },
+            { id: "dark", label: t`Dark` },
+          ]}
+          value={mode}
+          onChange={(value) => setMode(value === "light" ? "light" : "dark")}
+        />
+        <div className={`flex gap-3 ${preview ? "" : "invisible"}`}>
+          <div className="space-y-1 text-xs text-muted">
+            <Trans>Light</Trans>
+            <ThemeSwatch vars={(preview?.light ?? {}) as CSSProperties} />
+          </div>
+          <div className="space-y-1 text-xs text-muted">
+            <Trans>Dark</Trans>
+            <ThemeSwatch vars={(preview?.dark ?? {}) as CSSProperties} />
+          </div>
+        </div>
+      </div>
+      <p className="text-xs text-muted">
+        <Trans>
+          Use #rgb or #rrggbb colors. Leave optional colors blank to derive them automatically.
+        </Trans>
+      </p>
+      <CustomThemePalette
+        palette={draft[mode]}
+        onChange={(palette) => setDraft({ ...draft, [mode]: palette })}
+      />
+      <CustomThemeContrast theme={draft} />
+      {!parsed.success ? (
+        <p className="text-xs text-danger">
+          {hiddenPaletteInvalid ? (
+            <Trans>Check the {invalidPaletteName} palette for invalid colors.</Trans>
+          ) : (
+            <Trans>Enter a theme name and valid hex colors in both palettes.</Trans>
+          )}
+        </p>
+      ) : null}
+      {saveError ? (
+        <p role="alert" className="text-xs text-danger">
+          <Trans>
+            The custom theme limit has been reached. Delete a theme before adding another.
+          </Trans>
+        </p>
+      ) : null}
+    </Modal>
   );
 }

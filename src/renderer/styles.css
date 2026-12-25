@@ -40,6 +40,28 @@
   border-radius: var(--poracode-modal-radius);
 }
 
+/* Standardize dialog header/body rhythm across all Modal and AlertDialog surfaces:
+   tight 4px gap between heading and subtitle, 16px separation before the body,
+   and automatic right clearance for the top-right close button so headers never
+   collide with it on desktop or compact layouts. Layered in `components` so
+   per-instance Tailwind utilities (e.g. `mt-0`, `gap-2`) still override them. */
+@layer components {
+  .modal__header,
+  .alert-dialog__header {
+    gap: 0.25rem;
+  }
+
+  .modal__header + .modal__body,
+  .alert-dialog__header + .alert-dialog__body {
+    margin-top: 1rem;
+  }
+
+  .modal__dialog:has(> .modal__close-trigger:not(.sr-only)) > .modal__header,
+  .alert-dialog__dialog:has(> .alert-dialog__close-trigger:not(.sr-only)) > .alert-dialog__header {
+    padding-inline-end: 2.25rem;
+  }
+}
+
 /* Dialog close buttons read as the app's other ghost icon buttons rather than
    HeroUI's filled circle. mobileModals.css sizes them for touch. */
 :is(.modal__close-trigger, .alert-dialog__close-trigger):not(.sr-only) {

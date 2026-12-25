@@ -1,7 +1,7 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { InfoTooltip } from "@/renderer/components/common/InfoTooltip";
-import { useEffect, useState, type ReactNode } from "react";
-import { Button, Input, Modal, toast } from "@heroui/react";
+import { useEffect, useState } from "react";
+import { Button, Input, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import {
   Check,
@@ -28,6 +28,8 @@ import type { RemoteAccessScope } from "@/shared/remote";
 import type { RemoteEnvironmentCreateBody } from "@/shared/remote/contract/environmentSchemas";
 import { useAsyncOperation } from "@/renderer/hooks/useAsyncOperation";
 import { BottomSheet } from "@/renderer/components/common/BottomSheet";
+import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
+import { Modal } from "@/renderer/components/common/Modal";
 import { SidebarButton } from "@/renderer/components/common/SidebarButton";
 import {
   EMPTY_ENVIRONMENT_PARENT_STATE,
@@ -657,35 +659,29 @@ export function EnvironmentSettingsSection(props: {
         </BottomSheet>
       ) : null}
 
-      <Modal.Backdrop isOpen={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
-        <Modal.Container size="md" scroll="inside">
-          <Modal.Dialog className="overflow-hidden p-0">
-            <Modal.CloseTrigger />
-            <Modal.Header className="border-b border-[var(--hairline)] px-5 py-4">
-              <Modal.Heading className="text-sm">
-                <Trans>Edit environment</Trans>
-              </Modal.Heading>
-            </Modal.Header>
-            <Modal.Body className="!m-0 !px-5 !py-4">
-              {editing ? (
-                <div className="flex flex-col gap-2">
-                  <p className="text-xs text-muted">{editing.environmentId}</p>
-                  <p className="text-xs text-muted">
-                    <Trans>Leave the credential reference empty to keep the current one.</Trans>
-                  </p>
-                  <EnvironmentForm
-                    initial={draftFrom(editing)}
-                    submitLabel={t`Save`}
-                    busy={busy}
-                    onSubmit={saveEdit}
-                    onCancel={() => setEditing(null)}
-                  />
-                </div>
-              ) : null}
-            </Modal.Body>
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
+      <Modal
+        isOpen={editing !== null}
+        onClose={() => setEditing(null)}
+        isDismissLocked={busy}
+        size="md"
+        title={<Trans>Edit environment</Trans>}
+      >
+        {editing ? (
+          <div className="flex flex-col gap-2">
+            <p className="text-xs text-muted">{editing.environmentId}</p>
+            <p className="text-xs text-muted">
+              <Trans>Leave the credential reference empty to keep the current one.</Trans>
+            </p>
+            <EnvironmentForm
+              initial={draftFrom(editing)}
+              submitLabel={t`Save`}
+              busy={busy}
+              onSubmit={saveEdit}
+              onCancel={() => setEditing(null)}
+            />
+          </div>
+        ) : null}
+      </Modal>
 
       <ConfirmDialog
         isOpen={deleting !== null}
@@ -696,14 +692,14 @@ export function EnvironmentSettingsSection(props: {
           </Trans>
         }
         confirmLabel={t`Delete`}
-        busy={busy}
+        isPending={busy}
         onConfirm={() =>
           run(async () => {
             if (deleting) await controller.remove(deleting.environmentId);
             setDeleting(null);
           })
         }
-        onCancel={() => setDeleting(null)}
+        onClose={() => setDeleting(null)}
       />
 
       <ConfirmDialog
@@ -716,110 +712,59 @@ export function EnvironmentSettingsSection(props: {
           </Trans>
         }
         confirmLabel={t`Upgrade`}
-        busy={busy}
+        confirmVariant="tertiary"
+        status="warning"
+        isPending={busy}
         onConfirm={() =>
           run(async () => {
             if (upgrading) await controller.upgrade(upgrading.environmentId);
             setUpgrading(null);
           })
         }
-        onCancel={() => setUpgrading(null)}
+        onClose={() => setUpgrading(null)}
       />
 
-      <Modal.Backdrop
+      <Modal
         isOpen={adopting !== null}
-        onOpenChange={(open) => !open && setAdopting(null)}
+        onClose={() => setAdopting(null)}
+        isDismissLocked={busy}
+        size="sm"
+        title={<Trans>Adopt legacy connection</Trans>}
+        footer={
+          <>
+            <Modal.CancelButton size="sm" isDisabled={busy} />
+            <Modal.ActionButton
+              size="sm"
+              isDisabled={busy || legacyConnectionId.trim().length === 0}
+              onPress={() =>
+                run(async () => {
+                  if (!adopting) return;
+                  await controller.adoptLegacy(adopting.environmentId, legacyConnectionId.trim());
+                  setAdopting(null);
+                })
+              }
+            >
+              <Check className="size-4" />
+              <Trans>Adopt</Trans>
+            </Modal.ActionButton>
+          </>
+        }
       >
-        <Modal.Container size="sm" scroll="inside">
-          <Modal.Dialog className="overflow-hidden p-0">
-            <Modal.CloseTrigger />
-            <Modal.Header className="border-b border-[var(--hairline)] px-5 py-4">
-              <Modal.Heading className="text-sm">
-                <Trans>Adopt legacy connection</Trans>
-              </Modal.Heading>
-            </Modal.Header>
-            <Modal.Body className="!m-0 flex flex-col gap-2 !px-5 !py-4">
-              <p className="text-xs text-muted">
-                <Trans>
-                  Move an existing device-local SSH connection onto this environment by its
-                  connection id. Keys are never uploaded.
-                </Trans>
-              </p>
-              <Input
-                className={COMPACT_INPUT_CLASS}
-                aria-label={t`Legacy connection id`}
-                placeholder={t`Legacy connection id`}
-                spellCheck={false}
-                value={legacyConnectionId}
-                onChange={(event) => setLegacyConnectionId(event.currentTarget.value)}
-              />
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="tertiary"
-                  size="sm"
-                  isDisabled={busy || legacyConnectionId.trim().length === 0}
-                  onPress={() =>
-                    run(async () => {
-                      if (!adopting) return;
-                      await controller.adoptLegacy(
-                        adopting.environmentId,
-                        legacyConnectionId.trim(),
-                      );
-                      setAdopting(null);
-                    })
-                  }
-                >
-                  <Check className="size-4" />
-                  <Trans>Adopt</Trans>
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  isDisabled={busy}
-                  onPress={() => setAdopting(null)}
-                >
-                  <Trans>Cancel</Trans>
-                </Button>
-              </div>
-            </Modal.Body>
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
+        <p className="text-xs text-muted">
+          <Trans>
+            Move an existing device-local SSH connection onto this environment by its connection id.
+            Keys are never uploaded.
+          </Trans>
+        </p>
+        <Input
+          className={COMPACT_INPUT_CLASS}
+          aria-label={t`Legacy connection id`}
+          placeholder={t`Legacy connection id`}
+          spellCheck={false}
+          value={legacyConnectionId}
+          onChange={(event) => setLegacyConnectionId(event.currentTarget.value)}
+        />
+      </Modal>
     </section>
-  );
-}
-
-function ConfirmDialog(props: {
-  readonly isOpen: boolean;
-  readonly title: string;
-  readonly body: ReactNode;
-  readonly confirmLabel: string;
-  readonly busy: boolean;
-  readonly onConfirm: () => void;
-  readonly onCancel: () => void;
-}) {
-  return (
-    <Modal.Backdrop isOpen={props.isOpen} onOpenChange={(open) => !open && props.onCancel()}>
-      <Modal.Container size="sm" scroll="inside">
-        <Modal.Dialog className="overflow-hidden p-0">
-          <Modal.CloseTrigger />
-          <Modal.Header className="border-b border-[var(--hairline)] px-5 py-4">
-            <Modal.Heading className="text-sm">{props.title}</Modal.Heading>
-          </Modal.Header>
-          <Modal.Body className="!m-0 flex flex-col gap-3 !px-5 !py-4">
-            <div className="text-xs text-muted">{props.body}</div>
-            <div className="flex items-center gap-2">
-              <Button variant="danger" size="sm" isDisabled={props.busy} onPress={props.onConfirm}>
-                {props.busy ? <Loader2 className="size-4 animate-spin" /> : null}
-                {props.confirmLabel}
-              </Button>
-              <Button variant="ghost" size="sm" isDisabled={props.busy} onPress={props.onCancel}>
-                <Trans>Cancel</Trans>
-              </Button>
-            </div>
-          </Modal.Body>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
   );
 }

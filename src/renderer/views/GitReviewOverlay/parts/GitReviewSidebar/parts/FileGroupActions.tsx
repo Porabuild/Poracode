@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { AlertDialog, Button, toast } from "@heroui/react";
+import { toast } from "@heroui/react";
 import { Minus, Plus, Undo2 } from "lucide-react";
-import { Trans, useLingui } from "@lingui/react/macro";
+import { useLingui } from "@lingui/react/macro";
 import type { Project } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { readBridge } from "@/renderer/bridge";
+import { ConfirmDialog } from "@/renderer/components/common/ConfirmDialog";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { reconcileStagingStatus } from "./reconcileStagingStatus";
 import { RevertAllBody } from "./RevertAllBody";
@@ -89,29 +90,16 @@ export function FileGroupActions(props: {
         )}
       </span>
       {!staged && (
-        <AlertDialog.Backdrop isOpen={revertAllOpen} onOpenChange={setRevertAllOpen}>
-          <AlertDialog.Container>
-            <AlertDialog.Dialog>
-              <AlertDialog.Header data-direct-alert-icon="">
-                <AlertDialog.Icon status="danger" />
-                <AlertDialog.Heading>
-                  <Trans>Revert all changes</Trans>
-                </AlertDialog.Heading>
-              </AlertDialog.Header>
-              <AlertDialog.Body>
-                <RevertAllBody repositoryName={props.repositoryName} />
-              </AlertDialog.Body>
-              <AlertDialog.Footer>
-                <Button slot="close" variant="tertiary">
-                  <Trans>Cancel</Trans>
-                </Button>
-                <Button variant="danger" onPress={handleRevertAll}>
-                  <Trans>Revert all</Trans>
-                </Button>
-              </AlertDialog.Footer>
-            </AlertDialog.Dialog>
-          </AlertDialog.Container>
-        </AlertDialog.Backdrop>
+        <ConfirmDialog
+          isOpen={revertAllOpen}
+          title={t`Revert all changes`}
+          body={<RevertAllBody repositoryName={props.repositoryName} />}
+          confirmLabel={t`Revert all`}
+          confirmVariant="danger"
+          status="danger"
+          onConfirm={handleRevertAll}
+          onClose={() => setRevertAllOpen(false)}
+        />
       )}
     </>
   );

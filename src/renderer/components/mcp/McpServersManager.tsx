@@ -1,6 +1,6 @@
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { useRef, useState, type ReactNode } from "react";
-import { Input, Modal, Tooltip, toast } from "@heroui/react";
+import { Input, Tooltip, toast } from "@heroui/react";
 import {
   AppWindow,
   Download,
@@ -29,6 +29,7 @@ import {
   type ProjectLocation,
 } from "@/shared/contracts";
 import { Button, ToggleSwitch } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { McpExternalImportModal, type McpImportDestination } from "./McpExternalImportModal";
 import {
   GLOBAL_MCP_DESTINATION_ID,
@@ -564,62 +565,57 @@ export function McpServersManager(props: {
         />
       ) : null}
       {activeBuiltInSettings ? (
-        <Modal.Backdrop isOpen onOpenChange={(open) => !open && setBuiltInSettingsId(undefined)}>
-          <Modal.Container placement="center" size="md">
-            <Modal.Dialog className={activeBuiltInSettings.dialogClassName ?? "sm:max-w-lg"}>
-              <Modal.CloseTrigger />
-              <Modal.Header>
-                <Modal.Heading>{activeBuiltInSettings.title}</Modal.Heading>
-              </Modal.Header>
-              <Modal.Body className="p-4">{activeBuiltInSettings.content}</Modal.Body>
-              <Modal.Footer>
-                <Button slot="close" variant="ghost" aria-label={t`Close`}>
-                  <Trans>Close</Trans>
-                </Button>
-              </Modal.Footer>
-            </Modal.Dialog>
-          </Modal.Container>
-        </Modal.Backdrop>
+        <Modal
+          isOpen
+          onClose={() => setBuiltInSettingsId(undefined)}
+          size="md"
+          {...(activeBuiltInSettings.dialogClassName
+            ? { dialogClassName: activeBuiltInSettings.dialogClassName }
+            : {})}
+          title={activeBuiltInSettings.title}
+          footer={
+            <Modal.CancelButton aria-label={t`Close`}>
+              <Trans>Close</Trans>
+            </Modal.CancelButton>
+          }
+        >
+          {activeBuiltInSettings.content}
+        </Modal>
       ) : null}
       {toolList ? (
-        <Modal.Backdrop isOpen onOpenChange={(open) => !open && setToolList(undefined)}>
-          <Modal.Container placement="center" scroll="inside" size="md">
-            <Modal.Dialog className="sm:max-w-lg">
-              <Modal.CloseTrigger />
-              <Modal.Header>
-                <Modal.Heading>{toolList.label}</Modal.Heading>
-                <p className="text-xs text-muted">
-                  <Plural value={toolList.tools.length} one="# tool" other="# tools" />
-                </p>
-              </Modal.Header>
-              <Modal.Body className="max-h-[min(32rem,65vh)] p-0">
-                <ul className="divide-y divide-[var(--hairline-soft)]">
-                  {toolList.tools.map((tool, index) => {
-                    const enabled = !toolList.disabledTools.includes(tool);
-                    return (
-                      <li key={`${tool}:${index}`} className="flex items-center gap-3 px-4 py-2">
-                        <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-                          {tool}
-                        </span>
-                        <ToggleSwitch
-                          size="sm"
-                          aria-label={enabled ? t`Disable ${tool}` : t`Enable ${tool}`}
-                          isSelected={enabled}
-                          onChange={(selected) => toolList.onToolEnabledChange(tool, selected)}
-                        />
-                      </li>
-                    );
-                  })}
-                </ul>
-              </Modal.Body>
-              <Modal.Footer>
-                <Button slot="close" variant="ghost" aria-label={t`Close`}>
-                  <Trans>Close</Trans>
-                </Button>
-              </Modal.Footer>
-            </Modal.Dialog>
-          </Modal.Container>
-        </Modal.Backdrop>
+        <Modal
+          isOpen
+          onClose={() => setToolList(undefined)}
+          size="md"
+          title={toolList.label}
+          description={<Plural value={toolList.tools.length} one="# tool" other="# tools" />}
+          bodyFlush
+          bodyClassName="max-h-[min(32rem,65vh)]"
+          footer={
+            <Modal.CancelButton aria-label={t`Close`}>
+              <Trans>Close</Trans>
+            </Modal.CancelButton>
+          }
+        >
+          <ul className="divide-y divide-[var(--hairline-soft)]">
+            {toolList.tools.map((tool, index) => {
+              const enabled = !toolList.disabledTools.includes(tool);
+              return (
+                <li key={`${tool}:${index}`} className="flex items-center gap-3 px-4 py-2">
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                    {tool}
+                  </span>
+                  <ToggleSwitch
+                    size="sm"
+                    aria-label={enabled ? t`Disable ${tool}` : t`Enable ${tool}`}
+                    isSelected={enabled}
+                    onChange={(selected) => toolList.onToolEnabledChange(tool, selected)}
+                  />
+                </li>
+              );
+            })}
+          </ul>
+        </Modal>
       ) : null}
       {!remote ? (
         <McpExternalImportModal
