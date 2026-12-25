@@ -15,6 +15,8 @@ import {
 const IDLE_GRACE_MS = 200;
 const FRAME_TIME_TOLERANCE_MS = 0.5;
 const STALLED_FRAME_THRESHOLD_MS = 120;
+const WAKE_LEAD_MS = 3;
+const TIMER_SLEEP_THRESHOLD_MS = 6;
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 let reducedMotionMedia: MediaQueryList | null = null;
@@ -94,7 +96,7 @@ export function useSmoothStreamedText(
   const lastChunkTimeRef = useRef(0);
   const idleSinceRef = useRef<number | null>(null);
   const frameRef = useRef<number | null>(null);
-  const wakeRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skippedFrameMsRef = useRef(0);
   const lastFrameRef = useRef<number | null>(null);
   const lastClockRef = useRef<number>(nowMs());
@@ -109,10 +111,19 @@ export function useSmoothStreamedText(
   useEffect(() => {
     minEmitIntervalRef.current = minEmitIntervalMs;
     nextEmitAtRef.current = null;
-    if (wakeRef.current !== null) {
-      clearTimeout(wakeRef.current);
-      wakeRef.current = null;
-      frameRef.current = requestAnimationFrame((now) => tickRef.current(now));
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+      skippedFrameMsRef.current = 0;
+      if (
+        isVisibleRef.current &&
+        frameRef.current === null &&
+        (targetRef.current.length > shownRef.current ||
+          Math.floor(shownRef.current) !== emittedRef.current)
+      ) {
+        pendingFrameQueuedAtRef.current = nowMs();
+        frameRef.current = requestAnimationFrame((frameNow) => tickRef.current(frameNow));
+      }
     }
   }, [minEmitIntervalMs]);
 
@@ -149,10 +160,11 @@ export function useSmoothStreamedText(
       const target = targetRef.current;
       if (shownRef.current > target.length) shownRef.current = target.length;
       const backlog = target.length - shownRef.current;
+      const displayStepMs = elapsed > 0 && elapsed < 0.008 ? elapsed * 1_000 : skippedFrameMs;
       // Velocity eases per frame. Integrate the skipped steps without asking
       // Chromium to prepare a frame for each one. Stalls use normal catch-up.
       const steps =
-        skippedFrameMs && elapsed <= 0.05
+        skippedFrameMs && elapsed <= 0.06
           ? Math.max(1, Math.min(24, Math.round((elapsed * 1_000) / skippedFrameMs)))
           : 1;
       let advanced = {
@@ -208,52 +220,66 @@ export function useSmoothStreamedText(
         );
       }
 
-      if (target.length > shownRef.current) {
-        // On high-refresh displays, sleep only inside an existing emission
-        // interval. Leave a full 60 Hz frame of lead time for the next paint.
-        const remaining = (nextEmitAtRef.current ?? 0) - Math.max(now, wallNow);
-        if (elapsed > 0 && elapsed < 0.008 && remaining > 32) {
-          skippedFrameMsRef.current = elapsed * 1_000;
-          wakeRef.current = setTimeout(
+      if (target.length > shownRef.current || nextCount !== emittedRef.current) {
+        const scheduledEmitAt = nextEmitAtRef.current;
+        const remainingMs =
+          interval > 0 && scheduledEmitAt !== null
+            ? scheduledEmitAt - now
+            : Number.NEGATIVE_INFINITY;
+        // On the first frame of a short cadence (<= 60 ms), wait one frame to
+        // measure the display refresh interval so skippedFrameMs stays exact.
+        const needsDisplayStep =
+          previous === null && displayStepMs === 0 && interval > 0 && remainingMs <= 60;
+        if (remainingMs > TIMER_SLEEP_THRESHOLD_MS && !needsDisplayStep) {
+          if (displayStepMs > 0 && remainingMs <= 60) {
+            skippedFrameMsRef.current = displayStepMs;
+          }
+          timerRef.current = setTimeout(
             () => {
-              wakeRef.current = null;
+              timerRef.current = null;
+              if (!isVisibleRef.current) return;
+              pendingFrameQueuedAtRef.current = nowMs();
               frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
             },
-            Math.min(32, remaining - 17),
+            Math.max(0, Math.floor(remainingMs - WAKE_LEAD_MS)),
           );
         } else {
           frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
         }
-      } else if (idleSinceRef.current !== null && now - idleSinceRef.current < IDLE_GRACE_MS) {
-        // Keep tick loop warm for a short window so next chunk arrival doesn't stutter
-        frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
-      } else if (nextCount !== emittedRef.current) {
-        // A cadence-limited stream still has unseen text even when its reveal
-        // position has caught up; keep the frame loop alive until it is emitted.
-        frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
       } else {
+        // Caught up and emitted — stop immediately instead of spinning empty rAF frames.
         lastFrameRef.current = null;
-        idleSinceRef.current = null;
+        idleSinceRef.current = wallNow;
       }
     };
   }, []);
 
   useEffect(() => {
+    const cancelPendingTick = () => {
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current);
+        frameRef.current = null;
+      }
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+
     const now = nowMs();
     const previousTarget = targetRef.current;
     const isAppendOnly = text.startsWith(previousTarget);
 
     if (!animate || !isAppendOnly || !isVisible) {
       skippedFrameMsRef.current = 0;
-      if (wakeRef.current !== null) clearTimeout(wakeRef.current);
-      wakeRef.current = null;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
     }
 
     if (!animate || !isAppendOnly) {
-      if (frameRef.current !== null) {
-        cancelAnimationFrame(frameRef.current);
-        frameRef.current = null;
-      }
+      cancelPendingTick();
       shownRef.current = text.length;
       emittedRef.current = text.length;
       velocityRef.current = 0;
@@ -299,10 +325,7 @@ export function useSmoothStreamedText(
     };
 
     if (!isVisible) {
-      if (frameRef.current !== null) {
-        cancelAnimationFrame(frameRef.current);
-        frameRef.current = null;
-      }
+      cancelPendingTick();
       lastFrameRef.current = null;
       pendingFrameQueuedAtRef.current = null;
       const justHid = hiddenAtRef.current === null;
@@ -377,7 +400,11 @@ export function useSmoothStreamedText(
         emittedRef.current = nextCount;
         setRevealed(nextCount >= text.length ? text : text.slice(0, nextCount));
       }
-      if (text.length > shownRef.current && frameRef.current === null) {
+      if (
+        text.length > shownRef.current &&
+        frameRef.current === null &&
+        timerRef.current === null
+      ) {
         pendingFrameQueuedAtRef.current = now;
         frameRef.current = requestAnimationFrame((frameNow) => tickRef.current(frameNow));
       }
@@ -410,6 +437,7 @@ export function useSmoothStreamedText(
         }
       }
       if (
+        timerRef.current === null &&
         now - lastClockRef.current > STALLED_FRAME_THRESHOLD_MS &&
         shownRef.current < previousTarget.length
       ) {
@@ -431,7 +459,11 @@ export function useSmoothStreamedText(
 
     targetRef.current = text;
 
-    if (text.length > shownRef.current && frameRef.current === null && wakeRef.current === null) {
+    if (text.length > shownRef.current && frameRef.current === null && timerRef.current === null) {
+      if (idleSinceRef.current !== null && now - idleSinceRef.current >= IDLE_GRACE_MS) {
+        velocityRef.current = 0;
+      }
+      idleSinceRef.current = null;
       lastClockRef.current = now;
       pendingFrameQueuedAtRef.current = now;
       frameRef.current = requestAnimationFrame((frameNow) => tickRef.current(frameNow));
@@ -441,10 +473,10 @@ export function useSmoothStreamedText(
   useEffect(
     () => () => {
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
-      if (wakeRef.current !== null) clearTimeout(wakeRef.current);
-      wakeRef.current = null;
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
       skippedFrameMsRef.current = 0;
       frameRef.current = null;
+      timerRef.current = null;
       lastFrameRef.current = null;
       pendingFrameQueuedAtRef.current = null;
       const now = nowMs();

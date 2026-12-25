@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { useLingui } from "@lingui/react/macro";
 
 // 3×3 pixel grid:
@@ -81,7 +81,7 @@ export interface PixelLoaderProps {
 }
 
 const MIN_FRAME_MS = 80;
-const PIXEL_LOADER_STYLE_VERSION = "pure-css-v4";
+const PIXEL_LOADER_STYLE_VERSION = "pure-css-v5";
 
 function buildPatternStyles(name: PatternKey, frames: Frames): string {
   const rules: string[] = [];
@@ -182,10 +182,15 @@ function injectPatternStyles(): void {
         animation: none;
         opacity: 0.45;
         transition: none;
+        will-change: auto;
       }
       .poracode-pixel-loader[data-pattern].poracode-pixel-loader--animated .poracode-pixel-loader__cell--4 {
         opacity: 1;
       }
+    }
+    html[data-app-hidden] .poracode-pixel-loader[data-pattern].poracode-pixel-loader--animated .poracode-pixel-loader__cell,
+    html[data-app-unfocused] .poracode-pixel-loader[data-pattern].poracode-pixel-loader--animated .poracode-pixel-loader__cell {
+      animation-play-state: paused;
     }`;
   if (!style.isConnected) {
     document.head.appendChild(style);
@@ -203,7 +208,6 @@ export function PixelLoader({
 }: PixelLoaderProps) {
   const { t } = useLingui();
   const [chosen] = useState(pattern ?? SESSION_PATTERN);
-  const filterId = useId();
   const speedMultiplier = PATTERN_SPEED_MULTIPLIERS[chosen] ?? 1;
   const frameMs = Math.max(MIN_FRAME_MS, Math.round(speed * speedMultiplier));
   const [offsetMs] = useState(() => Math.floor(Math.random() * 10_000));
@@ -233,50 +237,17 @@ export function PixelLoader({
     "--pixel-loader-color": fill,
   } as React.CSSProperties;
 
-  const s = 100;
-  const gap = 10;
-  const cell = 26.666;
-  const rx = cell * 0.12; // 12% rounded corners
-
   return (
-    <svg
-      viewBox={`0 0 ${s} ${s}`}
-      overflow="visible"
+    <span
       className={mergedClass}
       style={customStyle}
       data-pattern={chosen}
       aria-label={t`Loading`}
       role="img"
     >
-      <defs>
-        <filter id={filterId} x="-100%" y="-100%" width="300%" height="300%">
-          <feGaussianBlur in="SourceGraphic" stdDeviation={13.333} result="innerBlur" />
-          <feGaussianBlur in="SourceGraphic" stdDeviation={32} result="outerBlur" />
-          <feMerge>
-            <feMergeNode in="outerBlur" />
-            <feMergeNode in="innerBlur" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
-      </defs>
-      <g filter={`url(#${filterId})`}>
-        {Array.from({ length: 9 }, (_, i) => {
-          const col = i % 3;
-          const row = Math.floor(i / 3);
-          return (
-            <rect
-              key={i}
-              x={col * (cell + gap)}
-              y={row * (cell + gap)}
-              width={cell}
-              height={cell}
-              rx={rx}
-              ry={rx}
-              className={`poracode-pixel-loader__cell poracode-pixel-loader__cell--${i}`}
-            />
-          );
-        })}
-      </g>
-    </svg>
+      {Array.from({ length: 9 }, (_, i) => (
+        <span key={i} className={`poracode-pixel-loader__cell poracode-pixel-loader__cell--${i}`} />
+      ))}
+    </span>
   );
 }

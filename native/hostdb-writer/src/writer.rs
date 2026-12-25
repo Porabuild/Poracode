@@ -28,6 +28,7 @@ mod history_gap;
 mod housekeeping;
 mod imports;
 mod maintenance;
+pub use maintenance::compact_database;
 mod mirror;
 pub(crate) mod notes;
 mod profile;
