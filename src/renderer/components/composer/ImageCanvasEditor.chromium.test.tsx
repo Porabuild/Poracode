@@ -221,9 +221,12 @@ describe("image canvas layout", () => {
       if (!element) throw new Error("The picker has not opened");
       return element;
     });
-    // Above the lightbox, and Tab stays inside it.
-    const { left, top } = popover.getBoundingClientRect();
-    expect(popover.contains(document.elementFromPoint(left + 20, top + 20))).toBe(true);
+    // Above the lightbox, and Tab stays inside it. The picker is clipped to nothing for a moment
+    // after it mounts, while its position is measured.
+    await waitFor(() => {
+      const { left, top } = popover.getBoundingClientRect();
+      expect(popover.contains(document.elementFromPoint(left + 20, top + 20))).toBe(true);
+    });
     await userEvent.keyboard("{Tab}");
     expect(popover.contains(document.activeElement)).toBe(true);
 
