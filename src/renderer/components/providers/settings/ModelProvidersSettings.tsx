@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from "react";
-import { Button, Modal } from "@heroui/react";
+import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { AgentStatus } from "@/shared/contracts";
 import { agentEnvForStatus, agentEnvKey } from "@/shared/machines";
+import { Modal } from "@/renderer/components/common/Modal";
 import { Select } from "@/renderer/components/common/Select";
 import { localEnvLabel } from "@/renderer/utils/machineLabels";
 import { SettingRow } from "@/renderer/views/SettingsOverlay/parts/SettingsForm";
@@ -47,47 +48,42 @@ export function ModelProvidersSettings({
           <Trans>Manage providers</Trans>
         </Button>
       </SettingRow>
-      <Modal.Backdrop isOpen={open} onOpenChange={setOpen}>
-        <Modal.Container size="lg" scroll="inside">
-          <Modal.Dialog className="sm:max-w-[680px]">
-            <Modal.CloseTrigger aria-label={t`Close`} />
-            <Modal.Header>
-              <Modal.Heading>
-                <Trans>AI providers</Trans>
-              </Modal.Heading>
-            </Modal.Header>
-            <Modal.Body className="space-y-4 p-4">
-              {description}
-              {environments.size > 1 ? (
-                <Select
-                  aria-label={t`Environment`}
-                  value={activeKey ?? null}
-                  onChange={setSelected}
-                  options={[...environments].map(([id, environment]) => ({
-                    id,
-                    label: localEnvLabel(environment),
-                  }))}
-                />
-              ) : env ? (
-                <p className="text-xs text-muted">{localEnvLabel(env)}</p>
-              ) : null}
-              {open && env ? (
-                <ModelProviderManager
-                  key={`${settingsHost.key}:${agentKind}:${activeKey}`}
-                  agentKind={agentKind}
-                  env={env}
-                  onChanged={onChanged}
-                />
-              ) : null}
-            </Modal.Body>
-            <Modal.Footer>
-              <Button size="sm" variant="tertiary" onPress={() => setOpen(false)}>
-                <Trans>Done</Trans>
-              </Button>
-            </Modal.Footer>
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
+      <Modal
+        isOpen={open}
+        onOpenChange={setOpen}
+        size="lg"
+        closeButtonLabel={t`Close`}
+        title={<Trans>AI providers</Trans>}
+        bodyClassName="gap-4"
+        footer={
+          <Modal.ActionButton size="sm" onPress={() => setOpen(false)}>
+            <Trans>Done</Trans>
+          </Modal.ActionButton>
+        }
+      >
+        {description}
+        {environments.size > 1 ? (
+          <Select
+            aria-label={t`Environment`}
+            value={activeKey ?? null}
+            onChange={setSelected}
+            options={[...environments].map(([id, environment]) => ({
+              id,
+              label: localEnvLabel(environment),
+            }))}
+          />
+        ) : env ? (
+          <p className="text-xs text-muted">{localEnvLabel(env)}</p>
+        ) : null}
+        {open && env ? (
+          <ModelProviderManager
+            key={`${settingsHost.key}:${agentKind}:${activeKey}`}
+            agentKind={agentKind}
+            env={env}
+            onChanged={onChanged}
+          />
+        ) : null}
+      </Modal>
     </div>
   );
 }

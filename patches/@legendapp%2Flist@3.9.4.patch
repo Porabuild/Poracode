@@ -1,8 +1,36 @@
 diff --git a/react.js b/react.js
-index 4089a9c08b4acffb1093837fcecfa68e37b5e129..4a4f2a8146bd91005cd72a31f47e5663a468f891 100644
+index 4089a9c08b4acffb1093837fcecfa68e37b5e129..c329f805673a6e230182f5d4e897242c3efbc87d 100644
 --- a/react.js
 +++ b/react.js
-@@ -2042,6 +2042,8 @@ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
+@@ -1661,6 +1661,7 @@ function finishInitialScroll(ctx, options) {
+   var _a4;
+   const state = ctx.state;
+   const freshDataTransitionEpoch = state.freshDataTransitionEpoch;
++  state.scheduledWork.cancel("finishInitialScroll");
+   if ((options == null ? void 0 : options.resolvedOffset) !== void 0) {
+     syncInitialScrollOffset(state, options.resolvedOffset);
+   } else if ((options == null ? void 0 : options.syncObservedOffset) && ((_a4 = state.initialScrollSession) == null ? void 0 : _a4.kind) === "offset") {
+@@ -1678,6 +1679,10 @@ function finishInitialScroll(ctx, options) {
+       (_a5 = options == null ? void 0 : options.onFinished) == null ? void 0 : _a5.call(options);
+       return;
+     }
++    if (isEndOfContentTarget(state.initialScroll, state.props.data.length) && interruptIfReaderLeftEnd(ctx)) {
++      (_d = options == null ? void 0 : options.onFinished) == null ? void 0 : _d.call(options);
++      return;
++    }
+     const shouldReleaseDeferredPublicOnScroll = ((_b = state.initialScrollSession) == null ? void 0 : _b.kind) === "bootstrap";
+     if (isEndOfContentTarget(state.initialScroll, state.props.data.length) && state.props.maintainScrollAtEnd && !state.endFollowInterrupted) {
+       set$(ctx, "isFollowingEnd", true);
+@@ -1714,7 +1719,7 @@ function finishInitialScroll(ctx, options) {
+     (_d = options == null ? void 0 : options.onFinished) == null ? void 0 : _d.call(options);
+   };
+   if (options == null ? void 0 : options.waitForCompletionFrame) {
+-    requestAnimationFrame(complete);
++    state.scheduledWork.frame(complete, "finishInitialScroll");
+     return;
+   }
+   complete();
+@@ -2042,6 +2047,8 @@ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
          positionDiff
        });
        const follow = state.props.maintainScrollAtEnd;
@@ -11,7 +39,34 @@ index 4089a9c08b4acffb1093837fcecfa68e37b5e129..4a4f2a8146bd91005cd72a31f47e5663
        const shouldMaintainEnd = follow && !follow.animated && (dataChanged ? shouldMaintainScrollAtEndOnDataChange(state) : adjustmentSource === "item-size" ? follow.onItemLayout : adjustmentSource === "layout" && follow.onLayout) && state.didFinishInitialScroll && !state.isDragging && state.userScrollContentSize === void 0 && !state.visibleContentAnchor && !state.scrollingTo && !((_a5 = ctx.scrollRequestTracker) == null ? void 0 : _a5.isWaitingToRun()) && peek$(ctx, "isFollowingEnd");
        if (shouldMaintainEnd) {
          const endOffset = getScrollRangeEnd(ctx);
-@@ -2208,7 +2210,11 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
+@@ -2149,7 +2156,9 @@ function isWebScrollAwayFromEnd(ctx, newScroll, previousComparableScroll, previo
+   var _a4;
+   const { state } = ctx;
+   const { scrollingTo } = state;
+-  return newScroll < previousComparableScroll - 1 && !state.pendingNativeMVCPAdjust && (!scrollingTo || (scrollingTo.isInitialScroll || scrollingTo.isScrollToEnd) && newScroll < ((_a4 = scrollingTo.targetOffset) != null ? _a4 : scrollingTo.offset) - 1) && (!hasActiveInitialScroll(state) && !scrollingTo || newScroll < (previousNativeScroll != null ? previousNativeScroll : newScroll) - 1);
++  const landedInitialOffset = !scrollingTo && !getBootstrapInitialScrollSession(state) ? previousComparableScroll : scrollingTo && !scrollingTo.animated && scrollingTo.landedOffset !== void 0 ? scrollingTo.landedOffset : void 0;
++  const priorOffset = previousNativeScroll != null && landedInitialOffset !== void 0 ? Math.max(previousNativeScroll, landedInitialOffset) : previousNativeScroll != null ? previousNativeScroll : landedInitialOffset !== void 0 ? landedInitialOffset : newScroll;
++  return newScroll < previousComparableScroll - 1 && !state.pendingNativeMVCPAdjust && (!scrollingTo || (scrollingTo.isInitialScroll || scrollingTo.isScrollToEnd) && newScroll < ((_a4 = scrollingTo.targetOffset) != null ? _a4 : scrollingTo.offset) - 1) && (!hasActiveInitialScroll(state) && !scrollingTo || newScroll < priorOffset - 1);
+ }
+ function updateScroll(ctx, newScroll, forceUpdate, options) {
+   var _a4, _b, _c, _e;
+@@ -2195,12 +2204,14 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
+   if (isUserScrollEvent && !(options == null ? void 0 : options.nativeGeometryChanged)) {
+     state.scrollBufferDirection = newScroll > prevScroll ? 1 : -1;
+   }
+-  const didCancelMaintainScrollAtEnd = !!(state.maintainingScrollAtEnd || state.pendingMaintainScrollAtEnd || peek$(ctx, "isFollowingEnd")) && (!!(options == null ? void 0 : options.fromNativeScrollEvent) && isWebScrollAwayFromEnd(ctx, newScroll, previousComparableScroll, options.previousNativeScroll) );
++  const isFollowingOrTargetingEnd = !!(state.maintainingScrollAtEnd || state.pendingMaintainScrollAtEnd || peek$(ctx, "isFollowingEnd") || hasActiveInitialScroll(state) && isEndOfContentTarget(state.initialScroll, state.props.data.length));
++  const didCancelMaintainScrollAtEnd = isFollowingOrTargetingEnd && (!!(options == null ? void 0 : options.fromNativeScrollEvent) && isWebScrollAwayFromEnd(ctx, newScroll, previousComparableScroll, options.previousNativeScroll) );
+   if (didCancelMaintainScrollAtEnd) {
+     {
+       ctx.interruptUserScroll();
+     }
+   }
++  const activeScrollingTo = state.scrollingTo;
+   if (isUserScrollEvent) {
+     state.visibleContentAnchor = void 0;
+     if (!state.isDragging && !state.isMomentumScrolling && state.userScrollContentSize === void 0 && newScroll > prevScroll && getContentSize(ctx) - newScroll - state.scrollLength <= 1) {
+@@ -2208,10 +2219,14 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
        if (state.props.maintainScrollAtEnd) set$(ctx, "isFollowingEnd", true);
      }
    }
@@ -23,8 +78,21 @@ index 4089a9c08b4acffb1093837fcecfa68e37b5e129..4a4f2a8146bd91005cd72a31f47e5663
 +  const allowedEdge = isUserScrollEvent ? beginReachedEdgeUserScroll(ctx, newScroll - prevScroll) : isCoalescedUserScroll ? beginReachedEdgeUserScroll(ctx, readerScrollDelta) : void 0;
    const didResolvePendingNativeMVCPAdjust = resolvePendingNativeMVCPAdjust(ctx, newScroll);
    const scrollLength = state.scrollLength;
-   const isLargeUserScrollJump = scrollLength > 0 && scrollingTo === void 0 && scrollDelta > scrollLength && !state.pendingNativeMVCPAdjust;
-@@ -2399,23 +2405,26 @@ function reissueClampedNativeEndScroll(ctx) {
+-  const isLargeUserScrollJump = scrollLength > 0 && scrollingTo === void 0 && scrollDelta > scrollLength && !state.pendingNativeMVCPAdjust;
++  const isLargeUserScrollJump = scrollLength > 0 && activeScrollingTo === void 0 && scrollDelta > scrollLength && !state.pendingNativeMVCPAdjust;
+   const lastCalculated = state.scrollLastCalculate;
+   const useAggressiveItemRecalculation = isInMVCPActiveMode(state);
+   const shouldUpdate = useAggressiveItemRecalculation || didResolvePendingNativeMVCPAdjust || didCancelMaintainScrollAtEnd || allowedEdge !== void 0 || (options == null ? void 0 : options.nativeGeometryChanged) || forceUpdate || lastCalculated === void 0 || Math.abs(state.scroll - lastCalculated) > 2;
+@@ -2224,7 +2239,7 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
+     const runCalculateItems = () => {
+       var _a5;
+       const calculateItemsParams = {
+-        doMVCP: scrollingTo !== void 0,
++        doMVCP: activeScrollingTo !== void 0,
+         scrollVelocity
+       };
+       if (isLargeUserScrollJump) {
+@@ -2399,23 +2414,26 @@ function reissueClampedNativeEndScroll(ctx) {
      }
    }
  }
@@ -63,7 +131,26 @@ index 4089a9c08b4acffb1093837fcecfa68e37b5e129..4a4f2a8146bd91005cd72a31f47e5663
    if (state.isDragging || state.userScrollContentSize !== void 0 || ((_f = (_e = state.refScroller.current) == null ? void 0 : _e.isScrollInRange) == null ? void 0 : _f.call(_e)) === false) {
      finishMaintainScrollAtEnd(ctx);
      return false;
-@@ -5320,7 +5329,7 @@ function calculateItemsInView(ctx, params = {}) {
+@@ -2755,13 +2773,17 @@ function doScrollTo(ctx, params) {
+   }
+   const offsetAfterInstantScroll = isAnimated ? void 0 : readOffset();
+   const targetToken = state.scrollingTo;
++  if (targetToken && offsetAfterInstantScroll !== void 0 && Number.isFinite(offsetAfterInstantScroll)) {
++    targetToken.landedOffset = offsetAfterInstantScroll;
++  }
+   state.scheduledWork.frame(() => {
+     var _a5, _b2, _c, _d, _e, _f, _g;
+     if (targetToken === state.scrollingTo) {
+       const currentOffset = readOffset();
++      const observedBefore = offsetAfterInstantScroll !== void 0 && Number.isFinite(offsetAfterInstantScroll) ? state.lastNativeScroll != null ? Math.max(state.lastNativeScroll, offsetAfterInstantScroll) : offsetAfterInstantScroll : (_a5 = state.lastNativeScroll) != null ? _a5 : currentOffset;
+       const comparable = Math.min(
+         state.scroll,
+-        (_a5 = state.lastNativeScroll) != null ? _a5 : currentOffset,
++        observedBefore,
+         (_c = (_b2 = scroller.getMaxScrollOffset) == null ? void 0 : _b2.call(scroller)) != null ? _c : state.scroll
+       );
+       if (isWebScrollAwayFromEnd(ctx, currentOffset, comparable, state.lastNativeScroll)) {
+@@ -5320,7 +5342,7 @@ function calculateItemsInView(ctx, params = {}) {
      let startBufferedId = null;
      let endBuffered = null;
      let loopStart = (_h = suppressInitialScrollSideEffects ? bootstrapInitialScrollState == null ? void 0 : bootstrapInitialScrollState.targetIndexSeed : void 0) != null ? _h : !dataChanged && startBufferedIdOrig ? indexByKey.get(startBufferedIdOrig) || 0 : 0;
@@ -72,7 +159,7 @@ index 4089a9c08b4acffb1093837fcecfa68e37b5e129..4a4f2a8146bd91005cd72a31f47e5663
        const id = (_i = idCache[i]) != null ? _i : getId(state, i);
        const top = positions[i];
        const size = (_j = sizes.get(id)) != null ? _j : getItemSize(ctx, id, i, data[i]);
-@@ -5779,6 +5788,10 @@ function flushItemSizeUpdates(ctx, result) {
+@@ -5779,6 +5801,10 @@ function flushItemSizeUpdates(ctx, result) {
    if (result.didChange) {
      maybeUpdateAnchoredEndSpace(ctx);
      checkThresholds(ctx);
@@ -83,7 +170,7 @@ index 4089a9c08b4acffb1093837fcecfa68e37b5e129..4a4f2a8146bd91005cd72a31f47e5663
    }
  }
  function updateItemSizes(ctx, measurement) {
-@@ -8253,6 +8266,14 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false, prepare
+@@ -8253,6 +8279,14 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false, prepare
      doMVCP: true,
      ...reusePositions ? { preparedRange, reusePositions } : void 0
    });
@@ -99,10 +186,38 @@ index 4089a9c08b4acffb1093837fcecfa68e37b5e129..4a4f2a8146bd91005cd72a31f47e5663
      const removedMeasurements = new Set(state.pendingEndMeasurements);
      for (let index = 0; index < dataProp.length && removedMeasurements.size; index++) {
 diff --git a/react.mjs b/react.mjs
-index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..1edf4c7a3be8d5fba48161353298e6b8624928db 100644
+index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..aab900ee10cfac58db1838d3f22d7856c5339b72 100644
 --- a/react.mjs
 +++ b/react.mjs
-@@ -2021,6 +2021,8 @@ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
+@@ -1640,6 +1640,7 @@ function finishInitialScroll(ctx, options) {
+   var _a4;
+   const state = ctx.state;
+   const freshDataTransitionEpoch = state.freshDataTransitionEpoch;
++  state.scheduledWork.cancel("finishInitialScroll");
+   if ((options == null ? void 0 : options.resolvedOffset) !== void 0) {
+     syncInitialScrollOffset(state, options.resolvedOffset);
+   } else if ((options == null ? void 0 : options.syncObservedOffset) && ((_a4 = state.initialScrollSession) == null ? void 0 : _a4.kind) === "offset") {
+@@ -1657,6 +1658,10 @@ function finishInitialScroll(ctx, options) {
+       (_a5 = options == null ? void 0 : options.onFinished) == null ? void 0 : _a5.call(options);
+       return;
+     }
++    if (isEndOfContentTarget(state.initialScroll, state.props.data.length) && interruptIfReaderLeftEnd(ctx)) {
++      (_d = options == null ? void 0 : options.onFinished) == null ? void 0 : _d.call(options);
++      return;
++    }
+     const shouldReleaseDeferredPublicOnScroll = ((_b = state.initialScrollSession) == null ? void 0 : _b.kind) === "bootstrap";
+     if (isEndOfContentTarget(state.initialScroll, state.props.data.length) && state.props.maintainScrollAtEnd && !state.endFollowInterrupted) {
+       set$(ctx, "isFollowingEnd", true);
+@@ -1693,7 +1698,7 @@ function finishInitialScroll(ctx, options) {
+     (_d = options == null ? void 0 : options.onFinished) == null ? void 0 : _d.call(options);
+   };
+   if (options == null ? void 0 : options.waitForCompletionFrame) {
+-    requestAnimationFrame(complete);
++    state.scheduledWork.frame(complete, "finishInitialScroll");
+     return;
+   }
+   complete();
+@@ -2021,6 +2026,8 @@ function prepareMVCP(ctx, dataChanged, adjustmentSource) {
          positionDiff
        });
        const follow = state.props.maintainScrollAtEnd;
@@ -111,7 +226,34 @@ index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..1edf4c7a3be8d5fba48161353298e6b8
        const shouldMaintainEnd = follow && !follow.animated && (dataChanged ? shouldMaintainScrollAtEndOnDataChange(state) : adjustmentSource === "item-size" ? follow.onItemLayout : adjustmentSource === "layout" && follow.onLayout) && state.didFinishInitialScroll && !state.isDragging && state.userScrollContentSize === void 0 && !state.visibleContentAnchor && !state.scrollingTo && !((_a5 = ctx.scrollRequestTracker) == null ? void 0 : _a5.isWaitingToRun()) && peek$(ctx, "isFollowingEnd");
        if (shouldMaintainEnd) {
          const endOffset = getScrollRangeEnd(ctx);
-@@ -2187,7 +2189,11 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
+@@ -2128,7 +2135,9 @@ function isWebScrollAwayFromEnd(ctx, newScroll, previousComparableScroll, previo
+   var _a4;
+   const { state } = ctx;
+   const { scrollingTo } = state;
+-  return newScroll < previousComparableScroll - 1 && !state.pendingNativeMVCPAdjust && (!scrollingTo || (scrollingTo.isInitialScroll || scrollingTo.isScrollToEnd) && newScroll < ((_a4 = scrollingTo.targetOffset) != null ? _a4 : scrollingTo.offset) - 1) && (!hasActiveInitialScroll(state) && !scrollingTo || newScroll < (previousNativeScroll != null ? previousNativeScroll : newScroll) - 1);
++  const landedInitialOffset = !scrollingTo && !getBootstrapInitialScrollSession(state) ? previousComparableScroll : scrollingTo && !scrollingTo.animated && scrollingTo.landedOffset !== void 0 ? scrollingTo.landedOffset : void 0;
++  const priorOffset = previousNativeScroll != null && landedInitialOffset !== void 0 ? Math.max(previousNativeScroll, landedInitialOffset) : previousNativeScroll != null ? previousNativeScroll : landedInitialOffset !== void 0 ? landedInitialOffset : newScroll;
++  return newScroll < previousComparableScroll - 1 && !state.pendingNativeMVCPAdjust && (!scrollingTo || (scrollingTo.isInitialScroll || scrollingTo.isScrollToEnd) && newScroll < ((_a4 = scrollingTo.targetOffset) != null ? _a4 : scrollingTo.offset) - 1) && (!hasActiveInitialScroll(state) && !scrollingTo || newScroll < priorOffset - 1);
+ }
+ function updateScroll(ctx, newScroll, forceUpdate, options) {
+   var _a4, _b, _c, _e;
+@@ -2174,12 +2183,14 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
+   if (isUserScrollEvent && !(options == null ? void 0 : options.nativeGeometryChanged)) {
+     state.scrollBufferDirection = newScroll > prevScroll ? 1 : -1;
+   }
+-  const didCancelMaintainScrollAtEnd = !!(state.maintainingScrollAtEnd || state.pendingMaintainScrollAtEnd || peek$(ctx, "isFollowingEnd")) && (!!(options == null ? void 0 : options.fromNativeScrollEvent) && isWebScrollAwayFromEnd(ctx, newScroll, previousComparableScroll, options.previousNativeScroll) );
++  const isFollowingOrTargetingEnd = !!(state.maintainingScrollAtEnd || state.pendingMaintainScrollAtEnd || peek$(ctx, "isFollowingEnd") || hasActiveInitialScroll(state) && isEndOfContentTarget(state.initialScroll, state.props.data.length));
++  const didCancelMaintainScrollAtEnd = isFollowingOrTargetingEnd && (!!(options == null ? void 0 : options.fromNativeScrollEvent) && isWebScrollAwayFromEnd(ctx, newScroll, previousComparableScroll, options.previousNativeScroll) );
+   if (didCancelMaintainScrollAtEnd) {
+     {
+       ctx.interruptUserScroll();
+     }
+   }
++  const activeScrollingTo = state.scrollingTo;
+   if (isUserScrollEvent) {
+     state.visibleContentAnchor = void 0;
+     if (!state.isDragging && !state.isMomentumScrolling && state.userScrollContentSize === void 0 && newScroll > prevScroll && getContentSize(ctx) - newScroll - state.scrollLength <= 1) {
+@@ -2187,10 +2198,14 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
        if (state.props.maintainScrollAtEnd) set$(ctx, "isFollowingEnd", true);
      }
    }
@@ -123,8 +265,21 @@ index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..1edf4c7a3be8d5fba48161353298e6b8
 +  const allowedEdge = isUserScrollEvent ? beginReachedEdgeUserScroll(ctx, newScroll - prevScroll) : isCoalescedUserScroll ? beginReachedEdgeUserScroll(ctx, readerScrollDelta) : void 0;
    const didResolvePendingNativeMVCPAdjust = resolvePendingNativeMVCPAdjust(ctx, newScroll);
    const scrollLength = state.scrollLength;
-   const isLargeUserScrollJump = scrollLength > 0 && scrollingTo === void 0 && scrollDelta > scrollLength && !state.pendingNativeMVCPAdjust;
-@@ -2378,23 +2384,26 @@ function reissueClampedNativeEndScroll(ctx) {
+-  const isLargeUserScrollJump = scrollLength > 0 && scrollingTo === void 0 && scrollDelta > scrollLength && !state.pendingNativeMVCPAdjust;
++  const isLargeUserScrollJump = scrollLength > 0 && activeScrollingTo === void 0 && scrollDelta > scrollLength && !state.pendingNativeMVCPAdjust;
+   const lastCalculated = state.scrollLastCalculate;
+   const useAggressiveItemRecalculation = isInMVCPActiveMode(state);
+   const shouldUpdate = useAggressiveItemRecalculation || didResolvePendingNativeMVCPAdjust || didCancelMaintainScrollAtEnd || allowedEdge !== void 0 || (options == null ? void 0 : options.nativeGeometryChanged) || forceUpdate || lastCalculated === void 0 || Math.abs(state.scroll - lastCalculated) > 2;
+@@ -2203,7 +2218,7 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
+     const runCalculateItems = () => {
+       var _a5;
+       const calculateItemsParams = {
+-        doMVCP: scrollingTo !== void 0,
++        doMVCP: activeScrollingTo !== void 0,
+         scrollVelocity
+       };
+       if (isLargeUserScrollJump) {
+@@ -2378,23 +2393,26 @@ function reissueClampedNativeEndScroll(ctx) {
      }
    }
  }
@@ -163,7 +318,26 @@ index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..1edf4c7a3be8d5fba48161353298e6b8
    if (state.isDragging || state.userScrollContentSize !== void 0 || ((_f = (_e = state.refScroller.current) == null ? void 0 : _e.isScrollInRange) == null ? void 0 : _f.call(_e)) === false) {
      finishMaintainScrollAtEnd(ctx);
      return false;
-@@ -5299,7 +5308,7 @@ function calculateItemsInView(ctx, params = {}) {
+@@ -2734,13 +2752,17 @@ function doScrollTo(ctx, params) {
+   }
+   const offsetAfterInstantScroll = isAnimated ? void 0 : readOffset();
+   const targetToken = state.scrollingTo;
++  if (targetToken && offsetAfterInstantScroll !== void 0 && Number.isFinite(offsetAfterInstantScroll)) {
++    targetToken.landedOffset = offsetAfterInstantScroll;
++  }
+   state.scheduledWork.frame(() => {
+     var _a5, _b2, _c, _d, _e, _f, _g;
+     if (targetToken === state.scrollingTo) {
+       const currentOffset = readOffset();
++      const observedBefore = offsetAfterInstantScroll !== void 0 && Number.isFinite(offsetAfterInstantScroll) ? state.lastNativeScroll != null ? Math.max(state.lastNativeScroll, offsetAfterInstantScroll) : offsetAfterInstantScroll : (_a5 = state.lastNativeScroll) != null ? _a5 : currentOffset;
+       const comparable = Math.min(
+         state.scroll,
+-        (_a5 = state.lastNativeScroll) != null ? _a5 : currentOffset,
++        observedBefore,
+         (_c = (_b2 = scroller.getMaxScrollOffset) == null ? void 0 : _b2.call(scroller)) != null ? _c : state.scroll
+       );
+       if (isWebScrollAwayFromEnd(ctx, currentOffset, comparable, state.lastNativeScroll)) {
+@@ -5299,7 +5321,7 @@ function calculateItemsInView(ctx, params = {}) {
      let startBufferedId = null;
      let endBuffered = null;
      let loopStart = (_h = suppressInitialScrollSideEffects ? bootstrapInitialScrollState == null ? void 0 : bootstrapInitialScrollState.targetIndexSeed : void 0) != null ? _h : !dataChanged && startBufferedIdOrig ? indexByKey.get(startBufferedIdOrig) || 0 : 0;
@@ -172,7 +346,7 @@ index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..1edf4c7a3be8d5fba48161353298e6b8
        const id = (_i = idCache[i]) != null ? _i : getId(state, i);
        const top = positions[i];
        const size = (_j = sizes.get(id)) != null ? _j : getItemSize(ctx, id, i, data[i]);
-@@ -5758,6 +5767,10 @@ function flushItemSizeUpdates(ctx, result) {
+@@ -5758,6 +5780,10 @@ function flushItemSizeUpdates(ctx, result) {
    if (result.didChange) {
      maybeUpdateAnchoredEndSpace(ctx);
      checkThresholds(ctx);
@@ -183,7 +357,7 @@ index ec2bd5d89ead3dd78fecd2d228a163bdb952f248..1edf4c7a3be8d5fba48161353298e6b8
    }
  }
  function updateItemSizes(ctx, measurement) {
-@@ -8232,6 +8245,14 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false, prepare
+@@ -8232,6 +8258,14 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false, prepare
      doMVCP: true,
      ...reusePositions ? { preparedRange, reusePositions } : void 0
    });

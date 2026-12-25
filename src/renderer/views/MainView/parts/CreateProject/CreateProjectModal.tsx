@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { FolderOpen, Plus } from "lucide-react";
-import { Button, Label, Modal } from "@heroui/react";
+import { Button, Label } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { Input } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import {
   buildScratchTargetPath,
   scratchKindForChoice,
@@ -41,18 +42,15 @@ export function CreateProjectModal() {
   const open = usePanelStore((s) => s.createProjectModalOpen);
 
   return (
-    <Modal.Backdrop
+    <Modal
       isOpen={open}
       onOpenChange={(next) => {
         if (!next) usePanelStore.getState().closeCreateProjectModal();
       }}
+      size="md"
     >
-      <Modal.Container>
-        <Modal.Dialog className="sm:max-w-[540px]">
-          {open ? <CreateProjectForm /> : null}
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+      {open ? <CreateProjectForm /> : null}
+    </Modal>
   );
 }
 
@@ -220,20 +218,17 @@ function CreateProjectForm() {
 
   return (
     <>
-      <Modal.CloseTrigger />
-      <Modal.Header>
-        <Modal.Heading>
-          <Trans>New project</Trans>
-        </Modal.Heading>
-        <p className="mt-1 text-xs text-muted">
-          {usesFolders ? (
+      <Modal.Header
+        title={<Trans>New project</Trans>}
+        description={
+          usesFolders ? (
             <Trans>Threads can work in every folder you add.</Trans>
           ) : (
             <Trans>Name your project and choose where to create it.</Trans>
-          )}
-        </p>
-      </Modal.Header>
-      <Modal.Body className="flex flex-col gap-3 p-4">
+          )
+        }
+      />
+      <Modal.Body className="flex flex-col gap-3">
         <div className="flex flex-col gap-1.5">
           <Label className="text-xs font-medium text-muted">
             <Trans>Project name</Trans>
@@ -312,17 +307,14 @@ function CreateProjectForm() {
         {inlineError ? <p className="text-xs text-danger">{inlineError}</p> : null}
       </Modal.Body>
       <Modal.Footer>
-        <Button slot="close" variant="ghost" className="text-muted">
-          <Trans>Cancel</Trans>
-        </Button>
-        <Button
-          variant="tertiary"
+        <Modal.CancelButton />
+        <Modal.ActionButton
           isDisabled={!!validationError || busy}
           isPending={busy}
           onPress={() => void handleSubmit()}
         >
           <Trans>Create project</Trans>
-        </Button>
+        </Modal.ActionButton>
       </Modal.Footer>
       {machinePicker && machineKey ? (
         <MachineFolderPicker

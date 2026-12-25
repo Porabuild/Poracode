@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Input, Label, Modal, Tabs, TextField } from "@heroui/react";
+import { Input, Label, Tabs, TextField } from "@heroui/react";
 import { Bug, CircleAlert, ExternalLink, Globe, Lightbulb, Search, Send } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { put } from "@vercel/blob/client";
@@ -11,6 +11,7 @@ import {
   resetFeedbackDraft,
 } from "@/renderer/state/feedbackDraftStore";
 import { Button } from "./Button";
+import { Modal } from "./Modal";
 import { PixelLoader } from "./PixelLoader";
 import { TextArea } from "./TextArea";
 import { FeedbackAttachments } from "./FeedbackAttachments";
@@ -125,7 +126,7 @@ export function FeedbackDialog({
     }
   }
   return (
-    <Modal.Backdrop
+    <Modal
       isOpen={isOpen}
       onOpenChange={(open) => {
         if (!busy || open) {
@@ -133,170 +134,159 @@ export function FeedbackDialog({
           onOpenChange(open);
         }
       }}
-      isDismissable={!busy}
-      isKeyboardDismissDisabled={busy}
+      size="sm"
+      isDismissLocked={busy}
     >
-      <Modal.Container>
-        <Modal.Dialog className="sm:max-w-[480px]">
-          <Modal.CloseTrigger isDisabled={busy} />
-          <Modal.Header>
-            <Modal.Heading>
-              {url ? <Trans>Feedback sent</Trans> : <Trans>Send feedback</Trans>}
-            </Modal.Heading>
-            <p className="mt-1 text-xs text-muted">
-              {url ? (
-                <Trans>Your report and attachments are now on GitHub.</Trans>
-              ) : (
-                <Trans>Report a bug or suggest an idea.</Trans>
-              )}
-            </p>
-          </Modal.Header>
-          {url ? (
-            <Modal.Footer>
-              <Button slot="close" variant="ghost" className="text-muted">
-                <Trans>Close</Trans>
-              </Button>
-              <Button variant="tertiary" onPress={() => void bridge.openExternal(url)}>
-                <ExternalLink className="size-3.5" />
-                <Trans>View GitHub issue</Trans>
-              </Button>
-            </Modal.Footer>
+      <Modal.Header
+        title={url ? <Trans>Feedback sent</Trans> : <Trans>Send feedback</Trans>}
+        description={
+          url ? (
+            <Trans>Your report and attachments are now on GitHub.</Trans>
           ) : (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                void send();
+            <Trans>Report a bug or suggest an idea.</Trans>
+          )
+        }
+      />
+      {url ? (
+        <Modal.Footer>
+          <Modal.CancelButton>
+            <Trans>Close</Trans>
+          </Modal.CancelButton>
+          <Modal.ActionButton onPress={() => void bridge.openExternal(url)}>
+            <ExternalLink className="size-3.5" />
+            <Trans>View GitHub issue</Trans>
+          </Modal.ActionButton>
+        </Modal.Footer>
+      ) : (
+        <form
+          className="contents"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send();
+          }}
+        >
+          <Modal.Body className="mt-4 flex flex-col gap-4">
+            <Tabs
+              isDisabled={locked}
+              selectedKey={kind}
+              onSelectionChange={(key) => {
+                if (key === "bug" || key === "idea") {
+                  setKind(key);
+                }
               }}
             >
-              <Modal.Body className="mt-4 flex flex-col gap-4">
-                <Tabs
-                  isDisabled={locked}
-                  selectedKey={kind}
-                  onSelectionChange={(key) => {
-                    if (key === "bug" || key === "idea") {
-                      setKind(key);
-                    }
-                  }}
-                >
-                  <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
-                    <Tabs.List aria-label={t`Type`}>
-                      <Tabs.Tab
-                        id="bug"
-                        isDisabled={locked}
-                        className="gap-1.5 whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
-                      >
-                        <Bug className="size-3.5 shrink-0" />
-                        <span>{t`Bug`}</span>
-                        <Tabs.Indicator />
-                      </Tabs.Tab>
-                      <Tabs.Tab
-                        id="idea"
-                        isDisabled={locked}
-                        className="gap-1.5 whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
-                      >
-                        <Lightbulb className="size-3.5 shrink-0" />
-                        <span>{t`Idea`}</span>
-                        <Tabs.Indicator />
-                      </Tabs.Tab>
-                    </Tabs.List>
-                  </Tabs.ListContainer>
-                </Tabs>
-                <TextField
-                  isRequired
-                  value={title}
-                  onChange={setTitle}
-                  isDisabled={locked}
-                  minLength={5}
-                  maxLength={160}
-                >
-                  <Label>
-                    <Trans>Title</Trans>
-                  </Label>
-                  <Input />
-                </TextField>
-                <TextField
-                  isRequired
-                  value={details}
-                  onChange={setDetails}
-                  isDisabled={locked}
-                  minLength={20}
-                  maxLength={5000}
-                >
-                  <Label>
-                    {kind === "bug" ? (
-                      <Trans>What happened?</Trans>
-                    ) : (
-                      <Trans>What would you like to see?</Trans>
-                    )}
-                  </Label>
-                  <TextArea
-                    rows={4}
-                    className="min-h-24 resize-y"
-                    onPaste={(event) => {
-                      const pasted = Array.from(event.clipboardData.files);
-                      if (pasted.length) {
-                        event.preventDefault();
-                        add(pasted);
-                      }
-                    }}
-                  />
-                </TextField>
-                <FeedbackAttachments
-                  files={files}
-                  locked={locked}
-                  onAdd={add}
-                  onRemove={(index) => setFiles(files.filter((_, i) => i !== index))}
-                />
-                <p className="flex items-start gap-2 text-xs text-muted">
-                  <Globe className="mt-px size-3.5 shrink-0" aria-hidden />
-                  <Trans>
-                    Valid feedback is posted publicly on GitHub with your app version and platform.
-                  </Trans>
-                </p>
-                <p
-                  role="status"
-                  className={`flex items-start gap-2 text-xs empty:hidden ${enabled ? "text-muted" : "text-warning"}`}
-                >
-                  {message && !busy ? (
-                    <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
-                  ) : null}
-                  {message}
-                </p>
-              </Modal.Body>
-              <Modal.Footer className="flex-wrap">
-                <Button
-                  variant="ghost"
-                  className="mr-auto text-muted max-[400px]:basis-full max-[400px]:justify-start"
-                  onPress={() =>
-                    void bridge.openExternal("https://github.com/Porabuild/Poracode/issues")
+              <Tabs.ListContainer className="form-tablist w-fit max-w-full self-start">
+                <Tabs.List aria-label={t`Type`}>
+                  <Tabs.Tab
+                    id="bug"
+                    isDisabled={locked}
+                    className="gap-1.5 whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+                  >
+                    <Bug className="size-3.5 shrink-0" />
+                    <span>{t`Bug`}</span>
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                  <Tabs.Tab
+                    id="idea"
+                    isDisabled={locked}
+                    className="gap-1.5 whitespace-nowrap max-sm:px-2 max-sm:text-[10px]"
+                  >
+                    <Lightbulb className="size-3.5 shrink-0" />
+                    <span>{t`Idea`}</span>
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                </Tabs.List>
+              </Tabs.ListContainer>
+            </Tabs>
+            <TextField
+              isRequired
+              value={title}
+              onChange={setTitle}
+              isDisabled={locked}
+              minLength={5}
+              maxLength={160}
+            >
+              <Label>
+                <Trans>Title</Trans>
+              </Label>
+              <Input />
+            </TextField>
+            <TextField
+              isRequired
+              value={details}
+              onChange={setDetails}
+              isDisabled={locked}
+              minLength={20}
+              maxLength={5000}
+            >
+              <Label>
+                {kind === "bug" ? (
+                  <Trans>What happened?</Trans>
+                ) : (
+                  <Trans>What would you like to see?</Trans>
+                )}
+              </Label>
+              <TextArea
+                rows={4}
+                className="min-h-24 resize-y"
+                onPaste={(event) => {
+                  const pasted = Array.from(event.clipboardData.files);
+                  if (pasted.length) {
+                    event.preventDefault();
+                    add(pasted);
                   }
-                >
-                  <Search className="size-3.5" />
-                  <Trans>Existing issues</Trans>
-                </Button>
-                <Button slot="close" variant="ghost" isDisabled={busy} className="text-muted">
-                  <Trans>Cancel</Trans>
-                </Button>
-                <Button
-                  type="submit"
-                  variant="tertiary"
-                  isPending={busy}
-                  isDisabled={
-                    busy || !enabled || title.trim().length < 5 || details.trim().length < 20
-                  }
-                >
-                  {({ isPending }) => (
-                    <>
-                      {isPending ? <PixelLoader size="xs" /> : <Send className="size-3.5" />}
-                      <Trans>Send</Trans>
-                    </>
-                  )}
-                </Button>
-              </Modal.Footer>
-            </form>
-          )}
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+                }}
+              />
+            </TextField>
+            <FeedbackAttachments
+              files={files}
+              locked={locked}
+              onAdd={add}
+              onRemove={(index) => setFiles(files.filter((_, i) => i !== index))}
+            />
+            <p className="flex items-start gap-2 text-xs text-muted">
+              <Globe className="mt-px size-3.5 shrink-0" aria-hidden />
+              <Trans>
+                Valid feedback is posted publicly on GitHub with your app version and platform.
+              </Trans>
+            </p>
+            <p
+              role="status"
+              className={`flex items-start gap-2 text-xs empty:hidden ${enabled ? "text-muted" : "text-warning"}`}
+            >
+              {message && !busy ? (
+                <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
+              ) : null}
+              {message}
+            </p>
+          </Modal.Body>
+          <Modal.Footer className="flex-wrap">
+            <Button
+              variant="ghost"
+              className="mr-auto text-muted max-[400px]:basis-full max-[400px]:justify-start"
+              onPress={() =>
+                void bridge.openExternal("https://github.com/Porabuild/Poracode/issues")
+              }
+            >
+              <Search className="size-3.5" />
+              <Trans>Existing issues</Trans>
+            </Button>
+            <Modal.CancelButton isDisabled={busy} />
+            <Modal.ActionButton
+              type="submit"
+              isPending={busy}
+              isDisabled={busy || !enabled || title.trim().length < 5 || details.trim().length < 20}
+            >
+              {({ isPending }) => (
+                <>
+                  {isPending ? <PixelLoader size="xs" /> : <Send className="size-3.5" />}
+                  <Trans>Send</Trans>
+                </>
+              )}
+            </Modal.ActionButton>
+          </Modal.Footer>
+        </form>
+      )}
+    </Modal>
   );
 }

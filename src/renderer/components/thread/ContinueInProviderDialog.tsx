@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Monitor, Settings2, Webhook } from "lucide-react";
-import { Modal, toast } from "@heroui/react";
+import { toast } from "@heroui/react";
 import { friendlyError } from "@/shared/messages";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type {
@@ -14,9 +14,8 @@ import type {
   ThreadPresentationMode,
 } from "@/shared/contracts";
 import { resolveLaunchPluginOverrides } from "@/shared/contracts";
-import { Button } from "@/renderer/components/common/Button";
+import { Modal } from "@/renderer/components/common/Modal";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
-import { useMobileBackHandler } from "@/renderer/components/common/mobileSheetStack";
 import { modelVisibilityKey } from "@/renderer/components/common/ProviderModelMenu/parts/providerIdentity";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { useAgentSlashCommandCatalog } from "@/renderer/hooks/useAgentSlashCommandCatalog";
@@ -986,300 +985,276 @@ export function ContinueInProviderDialog(props: {
   const showCompactModeTabs =
     !compactLayout || (supportsTargetGuiMode && supportsTargetTerminalMode);
 
-  useMobileBackHandler(compactLayout && props.isOpen, handleCancel);
-
   return (
-    <>
-      <Modal.Backdrop isOpen={props.isOpen} onOpenChange={(open) => !open && handleCancel()}>
-        <Modal.Container>
-          <div ref={setMentionPortalRoot} className="pointer-events-none fixed inset-0 z-50" />
-          <Modal.Dialog className="sm:max-w-[760px]">
-            <Modal.CloseTrigger />
-            <Modal.Header>
-              <div className="min-w-0">
-                <Modal.Heading>
-                  <Trans>Continue in another provider</Trans>
-                </Modal.Heading>
-                {compactLayout && phase === "select" && (
-                  <p className="mt-0.5 text-xs font-normal text-muted">
-                    <Trans>
-                      From {sourceAgentLabel} to {targetAgentLabel}
-                    </Trans>
-                  </p>
-                )}
+    <Modal
+      isOpen={props.isOpen}
+      onClose={handleCancel}
+      size="xl"
+      containerBeforeDialog={
+        <div ref={setMentionPortalRoot} className="pointer-events-none fixed inset-0 z-50" />
+      }
+    >
+      <Modal.Header
+        title={<Trans>Continue in another provider</Trans>}
+        description={
+          compactLayout && phase === "select" ? (
+            <Trans>
+              From {sourceAgentLabel} to {targetAgentLabel}
+            </Trans>
+          ) : undefined
+        }
+        descriptionClassName="font-normal"
+      />
+
+      <Modal.Body {...(compactLayout ? { className: "flex-1" } : {})}>
+        {phase === "select" && (
+          <div className={`flex flex-col ${compactLayout ? "gap-3" : "gap-1.5"}`}>
+            {showCompactModeTabs && (
+              <div className="flex items-center justify-end">
+                <PresentationModeTabs
+                  presentationMode={targetPresentationMode}
+                  supportsTerminal={supportsTargetTerminalMode}
+                  supportsGui={supportsTargetGuiMode}
+                  compact={compactLayout}
+                  onChange={handlePresentationModeChange}
+                />
               </div>
-            </Modal.Header>
-
-            <Modal.Body className={`px-5 pb-5 pt-2${compactLayout ? " flex-1" : ""}`}>
-              {phase === "select" && (
-                <div className={`flex flex-col ${compactLayout ? "gap-3" : "gap-1.5"}`}>
-                  {showCompactModeTabs && (
-                    <div className="flex items-center justify-end">
-                      <PresentationModeTabs
-                        presentationMode={targetPresentationMode}
-                        supportsTerminal={supportsTargetTerminalMode}
-                        supportsGui={supportsTargetGuiMode}
-                        compact={compactLayout}
-                        onChange={handlePresentationModeChange}
-                      />
-                    </div>
-                  )}
-                  <div
-                    ref={composerContainerRef}
-                    className={`relative flex flex-col gap-1.5${
-                      compactLayout ? " m-continue-provider-composer" : ""
-                    }`}
-                  >
-                    {commandPanelPosition && mentionPortalRoot
-                      ? createPortal(
-                          <div
-                            className="pointer-events-auto fixed"
-                            style={{
-                              left: commandPanelPosition.left,
-                              width: commandPanelPosition.width,
-                              top: commandPanelPosition.top,
-                              maxHeight: commandPanelPosition.maxHeight,
-                              transform:
-                                commandPanelPosition.placement === "above"
-                                  ? "translateY(-100%)"
-                                  : undefined,
-                            }}
-                          >
-                            <ThreadCommandPanel
-                              appearance="popover"
-                              commands={filteredCommands}
-                              query={slashQuery}
-                              activeIndex={slashActiveIndex}
-                              listId={commandListId}
-                              maxHeight={commandPanelPosition.maxHeight}
-                              onActiveIndexChange={setSlashActiveIndex}
-                              onSelect={(command) => {
-                                mentionRef.current?.insertSlashCommand(command);
-                                setSlashQuery(null);
-                              }}
-                            />
-                          </div>,
-                          mentionPortalRoot,
-                        )
-                      : null}
-                    <ThreadComposer
-                      autoFocus={!compactLayout} // eslint-disable-line jsx-a11y/no-autofocus -- desktop app, expected UX
-                      compact
-                      variant="draft"
-                      hideSubmitButton
-                      controls={dialogControls}
-                      toolbarLayoutKey={[
-                        selectedKind,
-                        targetPresentationMode,
-                        targetConfig.model,
-                        targetConfig.effort ?? "",
-                        targetConfig.contextSize ?? "",
-                        targetConfig.fast ? "fast" : "normal",
-                        targetConfig.thinking ? "thinking" : "standard",
-                        launchCrew
-                          ? `crew:${launchCrew.crewId ?? launchCrew.name ?? "custom"}:${launchCrew.roles.length}`
-                          : "no-crew",
-                      ].join("|")}
-                      attachmentBar={
-                        <AttachmentBar
-                          attachments={attachments.attachments}
-                          onRemove={attachments.removeAttachment}
-                          onPreviewImage={(att) => {
-                            const imageAttachments = attachments.attachments.filter(
-                              (a) => a.isImage,
-                            );
-                            const idx = imageAttachments.findIndex((a) => a.id === att.id);
-                            if (idx < 0) return;
-                            openAttachmentLightbox(
-                              imageAttachments,
-                              idx,
-                              undefined,
-                              undefined,
-                              composerImageTargetId,
-                            );
-                          }}
-                          onPreviewPdf={(att) => openPdfPreview(att)}
-                        />
-                      }
-                      inputContent={
-                        <MentionInput
-                          ref={mentionRef}
-                          autoFocus={!compactLayout} // eslint-disable-line jsx-a11y/no-autofocus -- desktop app, expected UX
-                          compact
-                          placeholder={t`Tell ${selectedAgent?.label ?? targetProviderFallback} what to do next...`}
-                          projectLocation={props.projectLocation}
-                          projectId={thread.projectId}
-                          slashCommands={availableCommands}
-                          mcpMentions={composerMcpMentions}
-                          pluginMentions={composerPluginMentions}
-                          threadMentions={threadMentions}
-                          onMcpMentionSelect={handleMcpMentionSelect}
-                          popoverPortalContainer={mentionPortalRoot}
-                          {...(showCommandPanel
-                            ? {
-                                commandListId,
-                                commandActiveDescendant: `${commandListId}-option-${slashActiveIndex}`,
-                              }
-                            : {})}
-                          onTextChange={() => undefined}
-                          onPasteImage={(file) => attachImage(file)}
-                          onInterceptKey={(e) => {
-                            if (!showCommandPanel) return false;
-                            return handleSlashCommandPanelKeyDown(e, {
-                              slashQuery,
-                              filteredCommands,
-                              slashActiveIndex,
-                              setSlashActiveIndex,
-                              setSlashQuery,
-                              mentionRef,
-                            });
-                          }}
-                          onSlashCommandChange={setSlashQuery}
-                          submitOnEnter={!showCommandPanel}
-                          submitsEmpty={attachments.attachments.some(
-                            (attachment) => attachment.prompt,
-                          )}
-                          onSubmit={(segments) => {
-                            void handleAction("switch", segments);
-                          }}
-                        />
-                      }
-                      placeholder={t`Tell the target provider what to do next...`}
-                      prompt=""
-                      submitDisabled={!canSubmit}
-                      submitLabel={t`Switch`}
-                      onPromptChange={() => undefined}
-                      onSubmit={() => {
-                        void handleAction("switch");
+            )}
+            <div
+              ref={composerContainerRef}
+              className={`relative flex flex-col gap-1.5${
+                compactLayout ? " m-continue-provider-composer" : ""
+              }`}
+            >
+              {commandPanelPosition && mentionPortalRoot
+                ? createPortal(
+                    <div
+                      className="pointer-events-auto fixed"
+                      style={{
+                        left: commandPanelPosition.left,
+                        width: commandPanelPosition.width,
+                        top: commandPanelPosition.top,
+                        maxHeight: commandPanelPosition.maxHeight,
+                        transform:
+                          commandPanelPosition.placement === "above"
+                            ? "translateY(-100%)"
+                            : undefined,
                       }}
-                      afterControls={
-                        <ComposerAddMenu
-                          planControl={targetControls.find(isPlanModeControl)}
-                          mcpServers={mcpMenuServers}
-                          customMcpServers={mcpMenuCustomServers}
-                          onManageMcpServers={() => {
-                            // Settings sit behind the modal — dismiss it first.
-                            handleCancel();
-                            openMcpServersSettings();
-                          }}
-                          onManageMemory={() => {
-                            // Settings sit behind the modal — dismiss it first.
-                            handleCancel();
-                            openMemorySettings();
-                          }}
-                          pluginLabels={composerPluginLabels}
-                          {...(providerOwnsMcp && mcpControlsAvailable
-                            ? {
-                                readOnly: true,
-                                readOnlyCaption: <Trans>Change servers in provider settings</Trans>,
-                              }
-                            : {})}
-                          showFileOption
-                          onPickFiles={() => {
-                            void (
-                              props.pickFiles ? props.pickFiles() : readBridge().pickFiles()
-                            ).then((paths) => {
-                              if (paths) attachments.addFiles(paths);
-                            });
-                          }}
-                          computerUse={{
-                            enabled: providerOwnsMcp
-                              ? providerComputerUseEnabled
-                              : targetConfig.computerUse === true,
-                            visible: showComputerUseMention,
-                            onToggle: (next) => {
-                              if (!providerOwnsMcp) handleTargetConfigPatch({ computerUse: next });
-                            },
-                          }}
-                        />
-                      }
-                    />
-                  </div>
-                  {switchOpensNewThread && (
-                    <p className="text-xs text-muted">
-                      <Trans>
-                        Switching starts a new thread with the same title, because the chat can only
-                        continue in place between two chat providers.
-                      </Trans>
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {phase === "extracting" && (
-                <div className="flex items-center gap-3 py-2">
-                  <PixelLoader size="sm" />
-                  <p className="text-sm text-muted">
-                    <Trans>
-                      Extracting context from {sourceAgent?.label ?? thread.agentKind}...
-                    </Trans>
-                  </p>
-                </div>
-              )}
-
-              {phase === "error" && (
-                <div className="flex flex-col gap-2">
-                  <p className="text-sm">
-                    <Trans>Could not extract context.</Trans>
-                  </p>
-                  {errorMessage && (
-                    <p className="max-h-20 overflow-y-auto text-xs text-muted">{errorMessage}</p>
-                  )}
-                </div>
-              )}
-            </Modal.Body>
-
-            <Modal.Footer>
-              {phase === "select" && (
-                <>
-                  <Button
-                    slot="close"
-                    variant="ghost"
-                    className={compactLayout ? "flex-1 text-muted" : "text-muted"}
-                  >
-                    <Trans>Cancel</Trans>
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    {...(compactLayout ? { className: "flex-1" } : {})}
-                    isDisabled={!canSubmit}
-                    onPress={() => {
-                      void handleAction("fork");
+                    >
+                      <ThreadCommandPanel
+                        appearance="popover"
+                        commands={filteredCommands}
+                        query={slashQuery}
+                        activeIndex={slashActiveIndex}
+                        listId={commandListId}
+                        maxHeight={commandPanelPosition.maxHeight}
+                        onActiveIndexChange={setSlashActiveIndex}
+                        onSelect={(command) => {
+                          mentionRef.current?.insertSlashCommand(command);
+                          setSlashQuery(null);
+                        }}
+                      />
+                    </div>,
+                    mentionPortalRoot,
+                  )
+                : null}
+              <ThreadComposer
+                autoFocus={!compactLayout} // eslint-disable-line jsx-a11y/no-autofocus -- desktop app, expected UX
+                compact
+                variant="draft"
+                hideSubmitButton
+                controls={dialogControls}
+                toolbarLayoutKey={[
+                  selectedKind,
+                  targetPresentationMode,
+                  targetConfig.model,
+                  targetConfig.effort ?? "",
+                  targetConfig.contextSize ?? "",
+                  targetConfig.fast ? "fast" : "normal",
+                  targetConfig.thinking ? "thinking" : "standard",
+                  launchCrew
+                    ? `crew:${launchCrew.crewId ?? launchCrew.name ?? "custom"}:${launchCrew.roles.length}`
+                    : "no-crew",
+                ].join("|")}
+                attachmentBar={
+                  <AttachmentBar
+                    attachments={attachments.attachments}
+                    onRemove={attachments.removeAttachment}
+                    onPreviewImage={(att) => {
+                      const imageAttachments = attachments.attachments.filter((a) => a.isImage);
+                      const idx = imageAttachments.findIndex((a) => a.id === att.id);
+                      if (idx < 0) return;
+                      openAttachmentLightbox(
+                        imageAttachments,
+                        idx,
+                        undefined,
+                        undefined,
+                        composerImageTargetId,
+                      );
                     }}
-                  >
-                    <Trans>Fork</Trans>
-                  </Button>
-                  <Button
-                    variant={compactLayout ? "primary" : "tertiary"}
-                    {...(compactLayout ? { className: "m-continue-provider-switch flex-1" } : {})}
-                    isDisabled={!canSubmit}
-                    onPress={() => {
-                      void handleAction("switch");
+                    onPreviewPdf={(att) => openPdfPreview(att)}
+                  />
+                }
+                inputContent={
+                  <MentionInput
+                    ref={mentionRef}
+                    autoFocus={!compactLayout} // eslint-disable-line jsx-a11y/no-autofocus -- desktop app, expected UX
+                    compact
+                    placeholder={t`Tell ${selectedAgent?.label ?? targetProviderFallback} what to do next...`}
+                    projectLocation={props.projectLocation}
+                    projectId={thread.projectId}
+                    slashCommands={availableCommands}
+                    mcpMentions={composerMcpMentions}
+                    pluginMentions={composerPluginMentions}
+                    threadMentions={threadMentions}
+                    onMcpMentionSelect={handleMcpMentionSelect}
+                    popoverPortalContainer={mentionPortalRoot}
+                    {...(showCommandPanel
+                      ? {
+                          commandListId,
+                          commandActiveDescendant: `${commandListId}-option-${slashActiveIndex}`,
+                        }
+                      : {})}
+                    onTextChange={() => undefined}
+                    onPasteImage={(file) => attachImage(file)}
+                    onInterceptKey={(e) => {
+                      if (!showCommandPanel) return false;
+                      return handleSlashCommandPanelKeyDown(e, {
+                        slashQuery,
+                        filteredCommands,
+                        slashActiveIndex,
+                        setSlashActiveIndex,
+                        setSlashQuery,
+                        mentionRef,
+                      });
                     }}
-                  >
-                    <Trans>Switch</Trans>
-                  </Button>
-                </>
-              )}
-              {phase === "extracting" && (
-                <Button variant="ghost" className="text-muted" onPress={handleCancel}>
-                  <Trans>Cancel</Trans>
-                </Button>
-              )}
-              {phase === "error" && (
-                <>
-                  <Button variant="ghost" className="text-muted" onPress={handleCancel}>
-                    <Trans>Cancel</Trans>
-                  </Button>
-                  <Button variant="secondary" onPress={handleStartWithoutContext}>
-                    <Trans>Start Without Context</Trans>
-                  </Button>
-                </>
-              )}
-            </Modal.Footer>
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
-    </>
+                    onSlashCommandChange={setSlashQuery}
+                    submitOnEnter={!showCommandPanel}
+                    submitsEmpty={attachments.attachments.some((attachment) => attachment.prompt)}
+                    onSubmit={(segments) => {
+                      void handleAction("switch", segments);
+                    }}
+                  />
+                }
+                placeholder={t`Tell the target provider what to do next...`}
+                prompt=""
+                submitDisabled={!canSubmit}
+                submitLabel={t`Switch`}
+                onPromptChange={() => undefined}
+                onSubmit={() => {
+                  void handleAction("switch");
+                }}
+                afterControls={
+                  <ComposerAddMenu
+                    planControl={targetControls.find(isPlanModeControl)}
+                    mcpServers={mcpMenuServers}
+                    customMcpServers={mcpMenuCustomServers}
+                    onManageMcpServers={() => {
+                      // Settings sit behind the modal — dismiss it first.
+                      handleCancel();
+                      openMcpServersSettings();
+                    }}
+                    onManageMemory={() => {
+                      // Settings sit behind the modal — dismiss it first.
+                      handleCancel();
+                      openMemorySettings();
+                    }}
+                    pluginLabels={composerPluginLabels}
+                    {...(providerOwnsMcp && mcpControlsAvailable
+                      ? {
+                          readOnly: true,
+                          readOnlyCaption: <Trans>Change servers in provider settings</Trans>,
+                        }
+                      : {})}
+                    showFileOption
+                    onPickFiles={() => {
+                      void (props.pickFiles ? props.pickFiles() : readBridge().pickFiles()).then(
+                        (paths) => {
+                          if (paths) attachments.addFiles(paths);
+                        },
+                      );
+                    }}
+                    computerUse={{
+                      enabled: providerOwnsMcp
+                        ? providerComputerUseEnabled
+                        : targetConfig.computerUse === true,
+                      visible: showComputerUseMention,
+                      onToggle: (next) => {
+                        if (!providerOwnsMcp) handleTargetConfigPatch({ computerUse: next });
+                      },
+                    }}
+                  />
+                }
+              />
+            </div>
+            {switchOpensNewThread && (
+              <p className="text-xs text-muted">
+                <Trans>
+                  Switching starts a new thread with the same title, because the chat can only
+                  continue in place between two chat providers.
+                </Trans>
+              </p>
+            )}
+          </div>
+        )}
+
+        {phase === "extracting" && (
+          <div className="flex items-center gap-3 py-2">
+            <PixelLoader size="sm" />
+            <p className="text-sm text-muted">
+              <Trans>Extracting context from {sourceAgent?.label ?? thread.agentKind}...</Trans>
+            </p>
+          </div>
+        )}
+
+        {phase === "error" && (
+          <div className="flex flex-col gap-2">
+            <p className="text-sm">
+              <Trans>Could not extract context.</Trans>
+            </p>
+            {errorMessage && (
+              <p className="max-h-20 overflow-y-auto text-xs text-muted">{errorMessage}</p>
+            )}
+          </div>
+        )}
+      </Modal.Body>
+
+      <Modal.Footer>
+        {phase === "select" && (
+          <>
+            <Modal.CancelButton {...(compactLayout ? { className: "flex-1" } : {})} />
+            <Modal.ActionButton
+              variant="secondary"
+              {...(compactLayout ? { className: "flex-1" } : {})}
+              isDisabled={!canSubmit}
+              onPress={() => {
+                void handleAction("fork");
+              }}
+            >
+              <Trans>Fork</Trans>
+            </Modal.ActionButton>
+            <Modal.ActionButton
+              variant={compactLayout ? "primary" : "tertiary"}
+              {...(compactLayout ? { className: "m-continue-provider-switch flex-1" } : {})}
+              isDisabled={!canSubmit}
+              onPress={() => {
+                void handleAction("switch");
+              }}
+            >
+              <Trans>Switch</Trans>
+            </Modal.ActionButton>
+          </>
+        )}
+        {phase === "extracting" && <Modal.CancelButton onPress={handleCancel} />}
+        {phase === "error" && (
+          <>
+            <Modal.CancelButton onPress={handleCancel} />
+            <Modal.ActionButton variant="secondary" onPress={handleStartWithoutContext}>
+              <Trans>Start Without Context</Trans>
+            </Modal.ActionButton>
+          </>
+        )}
+      </Modal.Footer>
+    </Modal>
   );
 }

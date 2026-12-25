@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Modal, toast, Tooltip } from "@heroui/react";
+import { toast, Tooltip } from "@heroui/react";
 import { GitFork, Info } from "lucide-react";
 import { plural } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -24,6 +24,7 @@ import {
 } from "@/renderer/actions/threadTransferActions";
 import { resolveSavedProviderDraftConfig } from "./threadDraftViewHelpers";
 import { Button, PixelLoader } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { MachineIcon } from "@/renderer/components/common/MachineIcon";
 import { useProjectEnvironmentMachineLookup } from "@/renderer/components/common/ProjectEnvironment";
 import {
@@ -327,208 +328,193 @@ export function MoveThreadDialog({ sourceThreadId }: { sourceThreadId: string })
   if (!thread) return null;
 
   return (
-    <Modal.Backdrop isOpen onOpenChange={(open) => !open && !pending && close()}>
-      <Modal.Container>
-        <Modal.Dialog className="sm:max-w-[760px]">
-          <Modal.CloseTrigger isDisabled={pending} />
-          <Modal.Header>
-            <div className="flex items-center gap-1">
-              <Modal.Heading>
-                <Trans>Move to another machine</Trans>
-              </Modal.Heading>
-              {/* What moves stays one press away instead of taking space above every move. */}
-              <Tooltip
-                delay={300}
-                isOpen={infoOpen}
-                onOpenChange={setInfoOpen}
-                shouldCloseOnPress={false}
-              >
+    <Modal isOpen onClose={close} isDismissLocked={pending} size="xl">
+      <Modal.Header>
+        <div className="flex items-center gap-1">
+          <Modal.Heading>
+            <Trans>Move to another machine</Trans>
+          </Modal.Heading>
+          {/* What moves stays one press away instead of taking space above every move. */}
+          <Tooltip
+            delay={300}
+            isOpen={infoOpen}
+            onOpenChange={setInfoOpen}
+            shouldCloseOnPress={false}
+          >
+            <Button
+              isIconOnly
+              size="sm"
+              variant="ghost"
+              aria-label={t`How moving works`}
+              aria-expanded={infoOpen}
+              className="size-7 min-h-7 min-w-7 text-muted"
+              onPress={() => setInfoOpen(!infoOpen)}
+            >
+              <Info className="size-3.5" aria-hidden />
+            </Button>
+            <Tooltip.Content placement="bottom" className="max-w-72 text-xs">
+              <Trans>
+                The conversation and its code — commits and uncommitted changes — move to the other
+                machine and continue there. Files ignored by Git, such as .env, stay here.
+              </Trans>
+            </Tooltip.Content>
+          </Tooltip>
+        </div>
+      </Modal.Header>
+      <Modal.Body className={`flex flex-col gap-3${compactLayout ? " min-h-0 flex-1" : ""}`}>
+        {candidates.length === 0 ? (
+          <p className="text-sm text-muted">
+            <Trans>
+              {projectName} isn't set up on another machine yet. Add it there to move this thread.
+            </Trans>
+          </p>
+        ) : (
+          <>
+            {preview && !blocker && !preview.source.git ? (
+              <p className="text-sm text-muted">
+                <Trans>Only the conversation moves: this folder isn't a Git repository.</Trans>
+              </p>
+            ) : null}
+            {warning ? <p className="text-sm text-warning">{warning}</p> : null}
+            {loaded?.error ? (
+              <div className="flex items-center gap-2">
+                <p role="alert" className="text-sm text-danger">
+                  {loaded.error}
+                </p>
                 <Button
-                  isIconOnly
                   size="sm"
                   variant="ghost"
-                  aria-label={t`How moving works`}
-                  aria-expanded={infoOpen}
-                  className="size-7 min-h-7 min-w-7 text-muted"
-                  onPress={() => setInfoOpen(!infoOpen)}
+                  onPress={() => setPreviewAttempt((attempt) => attempt + 1)}
                 >
-                  <Info className="size-3.5" aria-hidden />
+                  <Trans>Retry</Trans>
                 </Button>
-                <Tooltip.Content placement="bottom" className="max-w-72 text-xs">
-                  <Trans>
-                    The conversation and its code — commits and uncommitted changes — move to the
-                    other machine and continue there. Files ignored by Git, such as .env, stay here.
-                  </Trans>
-                </Tooltip.Content>
-              </Tooltip>
-            </div>
-          </Modal.Header>
-          <Modal.Body
-            className={`flex flex-col gap-3 pt-1 pb-2${compactLayout ? " min-h-0 flex-1" : ""}`}
-          >
-            {candidates.length === 0 ? (
-              <p className="text-sm text-muted">
-                <Trans>
-                  {projectName} isn't set up on another machine yet. Add it there to move this
-                  thread.
-                </Trans>
-              </p>
-            ) : (
-              <>
-                {preview && !blocker && !preview.source.git ? (
-                  <p className="text-sm text-muted">
-                    <Trans>Only the conversation moves: this folder isn't a Git repository.</Trans>
-                  </p>
+              </div>
+            ) : null}
+            {targetOnline && !loaded ? (
+              <div className="flex items-center gap-2 text-sm text-muted">
+                <PixelLoader size="sm" />
+                <Trans>Checking {targetLabel}…</Trans>
+              </div>
+            ) : null}
+            {targetMember && target ? (
+              <div {...(compactLayout ? { className: "flex min-h-0 flex-1 flex-col" } : {})}>
+                <div className="mb-1 flex items-center gap-1">
+                  <span className={PROJECT_CONTROL_LABEL_CLASS}>
+                    <ProjectSelectorIcon
+                      project={targetMember}
+                      remote={remoteServerFor(targetMember)}
+                      className={PROJECT_CONTROL_ICON_CLASS}
+                      showEnvironment={false}
+                    />
+                    <span className="min-w-0 truncate">{targetMember.name}</span>
+                  </span>
+                  {resolvedCandidates.length === 1 ? (
+                    // One destination reads as a plain label, like the
+                    // environment menu's single-machine row — never dimmed.
+                    <span
+                      className={`${PROJECT_CONTROL_LABEL_CLASS} shrink`}
+                      data-project-environment=""
+                    >
+                      {targetEnvironment?.machine ? (
+                        <MachineIcon
+                          machine={targetEnvironment.machine}
+                          className={PROJECT_CONTROL_ICON_CLASS}
+                        />
+                      ) : null}
+                      <span className="min-w-0 truncate">
+                        {targetEnvironment?.machine.label ?? target.label}
+                      </span>
+                    </span>
+                  ) : (
+                    <ProjectEnvironmentMenu
+                      currentProjectId={targetMember.id}
+                      onSelect={(id) => {
+                        setPickedMemberId(id);
+                        setError(undefined);
+                      }}
+                      filterProject={(id) => candidateIds.has(id)}
+                    />
+                  )}
+                </div>
+                {agentsReady && agentSelection && preview ? (
+                  <MoveThreadAgentComposer
+                    key={memberId}
+                    agents={preview.agents}
+                    value={agentSelection}
+                    onChange={setAgentSelection}
+                    carriesCrew={preview.targetCarriesCrew}
+                    prompt={prompt}
+                    onPromptChange={setPrompt}
+                    placeholder={
+                      working
+                        ? t`Continue where you left off`
+                        : t`Tell ${selectedAgentLabel} what to do next (optional)`
+                    }
+                    isDisabled={pending}
+                    fillHeight={compactLayout}
+                  />
                 ) : null}
-                {warning ? <p className="text-sm text-warning">{warning}</p> : null}
-                {loaded?.error ? (
-                  <div className="flex items-center gap-2">
-                    <p role="alert" className="text-sm text-danger">
-                      {loaded.error}
-                    </p>
+                {preview?.source.git && !blocker ? (
+                  // The draft composer's worktree row, read-only: a move always lands in a new
+                  // worktree on the source branch, so neither control can change here.
+                  <div
+                    data-move-worktree-row=""
+                    className="poracode-composer-shell--preserve-disabled-controls mt-1.5 flex flex-wrap items-center gap-1 px-1"
+                  >
                     <Button
+                      isDisabled
                       size="sm"
                       variant="ghost"
-                      onPress={() => setPreviewAttempt((attempt) => attempt + 1)}
+                      aria-label={t`Worktree mode`}
+                      className="poracode-composer-menu poracode-composer-menu--compact min-w-0 max-w-56 px-2"
                     >
-                      <Trans>Retry</Trans>
+                      <GitFork className="size-3 text-muted" />
+                      <span className="truncate">
+                        {preview.source.git.changedFiles > 0 ? t`Worktree + changes` : t`Worktree`}
+                      </span>
+                    </Button>
+                    <Button
+                      isDisabled
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t`Branch`}
+                      className="poracode-composer-menu poracode-composer-menu--compact min-w-0 max-w-48 px-2"
+                    >
+                      <span className="truncate">
+                        {preview.source.git.branch ?? t`Detached commit`}
+                      </span>
                     </Button>
                   </div>
                 ) : null}
-                {targetOnline && !loaded ? (
-                  <div className="flex items-center gap-2 text-sm text-muted">
-                    <PixelLoader size="sm" />
-                    <Trans>Checking {targetLabel}…</Trans>
-                  </div>
-                ) : null}
-                {targetMember && target ? (
-                  <div {...(compactLayout ? { className: "flex min-h-0 flex-1 flex-col" } : {})}>
-                    <div className="mb-1 flex items-center gap-1">
-                      <span className={PROJECT_CONTROL_LABEL_CLASS}>
-                        <ProjectSelectorIcon
-                          project={targetMember}
-                          remote={remoteServerFor(targetMember)}
-                          className={PROJECT_CONTROL_ICON_CLASS}
-                          showEnvironment={false}
-                        />
-                        <span className="min-w-0 truncate">{targetMember.name}</span>
-                      </span>
-                      {resolvedCandidates.length === 1 ? (
-                        // One destination reads as a plain label, like the
-                        // environment menu's single-machine row — never dimmed.
-                        <span
-                          className={`${PROJECT_CONTROL_LABEL_CLASS} shrink`}
-                          data-project-environment=""
-                        >
-                          {targetEnvironment?.machine ? (
-                            <MachineIcon
-                              machine={targetEnvironment.machine}
-                              className={PROJECT_CONTROL_ICON_CLASS}
-                            />
-                          ) : null}
-                          <span className="min-w-0 truncate">
-                            {targetEnvironment?.machine.label ?? target.label}
-                          </span>
-                        </span>
-                      ) : (
-                        <ProjectEnvironmentMenu
-                          currentProjectId={targetMember.id}
-                          onSelect={(id) => {
-                            setPickedMemberId(id);
-                            setError(undefined);
-                          }}
-                          filterProject={(id) => candidateIds.has(id)}
-                        />
-                      )}
-                    </div>
-                    {agentsReady && agentSelection && preview ? (
-                      <MoveThreadAgentComposer
-                        key={memberId}
-                        agents={preview.agents}
-                        value={agentSelection}
-                        onChange={setAgentSelection}
-                        carriesCrew={preview.targetCarriesCrew}
-                        prompt={prompt}
-                        onPromptChange={setPrompt}
-                        placeholder={
-                          working
-                            ? t`Continue where you left off`
-                            : t`Tell ${selectedAgentLabel} what to do next (optional)`
-                        }
-                        isDisabled={pending}
-                        fillHeight={compactLayout}
-                      />
-                    ) : null}
-                    {preview?.source.git && !blocker ? (
-                      // The draft composer's worktree row, read-only: a move always lands in a new
-                      // worktree on the source branch, so neither control can change here.
-                      <div
-                        data-move-worktree-row=""
-                        className="poracode-composer-shell--preserve-disabled-controls mt-1.5 flex flex-wrap items-center gap-1 px-1"
-                      >
-                        <Button
-                          isDisabled
-                          size="sm"
-                          variant="ghost"
-                          aria-label={t`Worktree mode`}
-                          className="poracode-composer-menu poracode-composer-menu--compact min-w-0 max-w-56 px-2"
-                        >
-                          <GitFork className="size-3 text-muted" />
-                          <span className="truncate">
-                            {preview.source.git.changedFiles > 0
-                              ? t`Worktree + changes`
-                              : t`Worktree`}
-                          </span>
-                        </Button>
-                        <Button
-                          isDisabled
-                          size="sm"
-                          variant="ghost"
-                          aria-label={t`Branch`}
-                          className="poracode-composer-menu poracode-composer-menu--compact min-w-0 max-w-48 px-2"
-                        >
-                          <span className="truncate">
-                            {preview.source.git.branch ?? t`Detached commit`}
-                          </span>
-                        </Button>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </>
-            )}
-            {progress ? (
-              <p role="status" className="text-sm text-muted">
-                {progressText(progress)}
-              </p>
+              </div>
             ) : null}
-            {error ? (
-              <p role="alert" className="text-sm text-danger">
-                {error}
-              </p>
-            ) : null}
-          </Modal.Body>
-          <Modal.Footer>
-            <Button
-              slot="close"
-              variant="ghost"
-              className={compactLayout ? "flex-1 text-muted" : "text-muted"}
-              isDisabled={pending}
-            >
-              <Trans>Cancel</Trans>
-            </Button>
-            <Button
-              variant="tertiary"
-              {...(compactLayout ? { className: "flex-1" } : {})}
-              isPending={pending}
-              isDisabled={!canMove}
-              onPress={() => void move()}
-            >
-              {working ? <Trans>Stop and move</Trans> : <Trans>Move</Trans>}
-            </Button>
-          </Modal.Footer>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+          </>
+        )}
+        {progress ? (
+          <p role="status" className="text-sm text-muted">
+            {progressText(progress)}
+          </p>
+        ) : null}
+        {error ? (
+          <p role="alert" className="text-sm text-danger">
+            {error}
+          </p>
+        ) : null}
+      </Modal.Body>
+      <Modal.Footer>
+        <Modal.CancelButton
+          {...(compactLayout ? { className: "flex-1" } : {})}
+          isDisabled={pending}
+        />
+        <Modal.ActionButton
+          {...(compactLayout ? { className: "flex-1" } : {})}
+          isPending={pending}
+          isDisabled={!canMove}
+          onPress={() => void move()}
+        >
+          {working ? <Trans>Stop and move</Trans> : <Trans>Move</Trans>}
+        </Modal.ActionButton>
+      </Modal.Footer>
+    </Modal>
   );
 }

@@ -1,12 +1,11 @@
 import { useState } from "react";
-import { Modal } from "@heroui/react";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { ROOT_REPOSITORY_ID, type Project } from "@/shared/contracts";
 import { friendlyError } from "@/shared/messages";
 import { moveThreadWithRepositories } from "@/renderer/actions/moveThreadRepositoriesActions";
 import { resolveSelections } from "@/renderer/actions/repositoryWorktreeActions";
 import { isRemoteCommandOutcomeUncertainError } from "@/renderer/actions/threadCommandOutcomeActions";
-import { Button } from "@/renderer/components/common/Button";
+import { Modal } from "@/renderer/components/common/Modal";
 import { useProjectRepositories } from "@/renderer/hooks/useProjectRepositories";
 import {
   changedFileCount,
@@ -35,26 +34,17 @@ export function MoveThreadDialog() {
   const project = useProject(thread?.projectId);
   const isOpen = request !== null && project !== undefined && !thread?.worktreePath;
   return (
-    <Modal.Backdrop isOpen={isOpen} onOpenChange={(open) => !open && closeMoveThreadDialog()}>
-      <Modal.Container size="sm">
-        <Modal.Dialog>
-          <Modal.CloseTrigger />
-          <Modal.Header>
-            <Modal.Heading>
-              <Trans>Move to a worktree?</Trans>
-            </Modal.Heading>
-          </Modal.Header>
-          {isOpen ? (
-            <MoveThreadForm
-              key={request.threadId}
-              project={project}
-              threadId={request.threadId}
-              withChanges={request.withChanges}
-            />
-          ) : null}
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+    <Modal isOpen={isOpen} onClose={closeMoveThreadDialog} size="sm">
+      <Modal.Header title={<Trans>Move to a worktree?</Trans>} />
+      {isOpen ? (
+        <MoveThreadForm
+          key={request.threadId}
+          project={project}
+          threadId={request.threadId}
+          withChanges={request.withChanges}
+        />
+      ) : null}
+    </Modal>
   );
 }
 
@@ -192,17 +182,14 @@ function MoveThreadForm(props: { project: Project; threadId: string; withChanges
         ) : null}
       </Modal.Body>
       <Modal.Footer>
-        <Button variant="ghost" className="text-muted" onPress={closeMoveThreadDialog}>
-          <Trans>Cancel</Trans>
-        </Button>
-        <Button
-          variant="tertiary"
+        <Modal.CancelButton onPress={closeMoveThreadDialog} />
+        <Modal.ActionButton
           isPending={isMoving || isReading}
           isDisabled={isMoving || isReading || moving.length === 0 || blocked.length > 0}
           onPress={() => void move()}
         >
           <Trans>Move thread</Trans>
-        </Button>
+        </Modal.ActionButton>
       </Modal.Footer>
     </>
   );

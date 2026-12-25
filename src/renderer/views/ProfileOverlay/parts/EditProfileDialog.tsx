@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Check } from "lucide-react";
-import { Label, Modal } from "@heroui/react";
+import { Label } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import { Button, Input } from "@/renderer/components/common";
+import { Input } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import type { ProfileIdentity } from "@/shared/contracts";
 import { initialsFor } from "../format";
 
@@ -61,77 +62,67 @@ export function EditProfileDialog(props: {
   }
 
   return (
-    <Modal.Backdrop isOpen={open} onOpenChange={(next) => !next && onClose()}>
-      <Modal.Container>
-        <Modal.Dialog className="sm:max-w-[420px]">
-          <div className="flex flex-col gap-5 p-5">
-            <div className="flex items-center gap-3">
-              <div
-                className="flex size-12 items-center justify-center rounded-full text-lg font-semibold text-white"
-                style={{ backgroundColor: avatarColor }}
-              >
-                {initialsFor(name || identity.name)}
-              </div>
-              <h2 className="text-base font-semibold text-foreground">
-                <Trans>Edit profile</Trans>
-              </h2>
-            </div>
+    <Modal
+      isOpen={open}
+      onClose={onClose}
+      size="sm"
+      title={<Trans>Edit profile</Trans>}
+      icon={
+        <div
+          className="flex size-10 items-center justify-center rounded-full text-sm font-semibold text-white"
+          style={{ backgroundColor: avatarColor }}
+        >
+          {initialsFor(name || identity.name)}
+        </div>
+      }
+      iconClassName="bg-transparent"
+      bodyClassName="gap-4"
+      footer={
+        <>
+          <Modal.CancelButton onPress={onClose} />
+          <Modal.ActionButton isPending={saving} onPress={() => void handleSave()}>
+            <Trans>Save</Trans>
+          </Modal.ActionButton>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-1.5">
+        <Label className="text-xs text-muted">
+          <Trans>Name</Trans>
+        </Label>
+        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t`Your name`} />
+      </div>
 
-            <div className="flex flex-col gap-1.5">
-              <Label className="text-xs text-muted">
-                <Trans>Name</Trans>
-              </Label>
-              <Input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={t`Your name`}
-              />
-            </div>
+      <div className="flex flex-col gap-1.5">
+        <Label className="text-xs text-muted">
+          <Trans>Handle</Trans>
+        </Label>
+        <Input
+          value={handle}
+          onChange={(e) => setHandle(e.target.value.replace(/[^a-zA-Z0-9]/g, "").toLowerCase())}
+          placeholder={t`handle`}
+        />
+      </div>
 
-            <div className="flex flex-col gap-1.5">
-              <Label className="text-xs text-muted">
-                <Trans>Handle</Trans>
-              </Label>
-              <Input
-                value={handle}
-                onChange={(e) =>
-                  setHandle(e.target.value.replace(/[^a-zA-Z0-9]/g, "").toLowerCase())
-                }
-                placeholder={t`handle`}
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <Label className="text-xs text-muted">
-                <Trans>Avatar color</Trans>
-              </Label>
-              <div className="flex gap-2">
-                {AVATAR_PALETTE.map((color) => (
-                  <button
-                    key={color}
-                    type="button"
-                    aria-label={t`Avatar color ${color}`}
-                    onClick={() => setAvatarColor(color)}
-                    className="flex size-7 items-center justify-center rounded-full transition-transform hover:scale-105"
-                    style={{ backgroundColor: color }}
-                  >
-                    {avatarColor === color ? <Check className="size-3.5 text-white" /> : null}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-1">
-              <Button variant="ghost" onPress={onClose} className="text-muted">
-                <Trans>Cancel</Trans>
-              </Button>
-              <Button variant="tertiary" isPending={saving} onPress={() => void handleSave()}>
-                <Trans>Save</Trans>
-              </Button>
-            </div>
-          </div>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+      <div className="flex flex-col gap-1.5">
+        <Label className="text-xs text-muted">
+          <Trans>Avatar color</Trans>
+        </Label>
+        <div className="flex gap-2">
+          {AVATAR_PALETTE.map((color) => (
+            <button
+              key={color}
+              type="button"
+              aria-label={t`Avatar color ${color}`}
+              onClick={() => setAvatarColor(color)}
+              className="flex size-7 items-center justify-center rounded-full transition-transform hover:scale-105"
+              style={{ backgroundColor: color }}
+            >
+              {avatarColor === color ? <Check className="size-3.5 text-white" /> : null}
+            </button>
+          ))}
+        </div>
+      </div>
+    </Modal>
   );
 }

@@ -59,8 +59,9 @@ export const BUILT_IN_USAGE_PROVIDER_DESCRIPTORS = {
     id: "muse",
     rings: { outer: ["session-5h"], inner: ["weekly"] },
     label: "Muse Code",
-    // `muse usage --json` owns quota and plan; a stored browser session is an
-    // optional source for 30-day billed spend only.
+    // `muse usage --json` owns quota and plan when reported; a stored browser
+    // session adds 30-day billed spend and supplements plan/quota when the CLI
+    // omits them (such as at 0% usage).
     mechanism: "cli-jsonrpc",
     needsLogin: true,
     browserSessionForDetails: true,

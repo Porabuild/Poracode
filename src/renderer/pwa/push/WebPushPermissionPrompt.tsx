@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Button, Modal } from "@heroui/react";
 import { Trans } from "@lingui/react/macro";
 import { Bell } from "lucide-react";
+import { Modal } from "@/renderer/components/common/Modal";
 import { requestBrowserNotificationPermission } from "@/renderer/browserNotificationPermission";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { supportsWebPushRegistration } from "./webPushRegistration";
@@ -43,35 +43,25 @@ export function WebPushPermissionPrompt({
   }
 
   return (
-    <Modal.Backdrop isOpen={open} onOpenChange={setOpen}>
-      <Modal.Container placement="center" size="sm">
-        <Modal.Dialog className="sm:max-w-[400px] !p-4">
-          <Modal.CloseTrigger />
-          <Modal.Header data-direct-modal-icon="">
-            <Modal.Icon className="bg-accent-soft text-accent-soft-foreground">
-              <Bell className="size-5" />
-            </Modal.Icon>
-            <Modal.Heading>
-              <Trans>Enable notifications</Trans>
-            </Modal.Heading>
-          </Modal.Header>
-          <Modal.Body>
-            <p>
-              <Trans>
-                Allow the browser to show notifications while the app is in the background.
-              </Trans>
-            </p>
-          </Modal.Body>
-          <Modal.Footer>
-            <Button variant="tertiary" onPress={() => setOpen(false)}>
-              <Trans>Cancel</Trans>
-            </Button>
-            <Button isPending={requesting} onPress={() => void allowNotifications()}>
-              <Trans>Allow</Trans>
-            </Button>
-          </Modal.Footer>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+    <Modal
+      isOpen={open}
+      onOpenChange={setOpen}
+      size="sm"
+      title={<Trans>Enable notifications</Trans>}
+      icon={<Bell className="size-5" />}
+      iconClassName="bg-accent-soft text-accent-soft-foreground"
+      footer={
+        <>
+          <Modal.CancelButton onPress={() => setOpen(false)} />
+          <Modal.ActionButton isPending={requesting} onPress={() => void allowNotifications()}>
+            <Trans>Allow</Trans>
+          </Modal.ActionButton>
+        </>
+      }
+    >
+      <p>
+        <Trans>Allow the browser to show notifications while the app is in the background.</Trans>
+      </p>
+    </Modal>
   );
 }

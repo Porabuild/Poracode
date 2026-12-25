@@ -8,8 +8,9 @@ import {
   GitPullRequest,
   Link2,
 } from "lucide-react";
-import { Button, Modal } from "@heroui/react";
+import { Button } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
+import { Modal } from "@/renderer/components/common/Modal";
 import type {
   GitBranchInfo,
   GitStatusResult,
@@ -1018,77 +1019,67 @@ export function GitReviewSidebar(props: {
           />
 
           {addRemoteOpen && (
-            <Modal.Backdrop isOpen={addRemoteOpen} onOpenChange={setAddRemoteOpen}>
-              <Modal.Container>
-                <Modal.Dialog className="sm:max-w-[420px]">
-                  <Modal.CloseTrigger />
-                  <Modal.Header>
-                    <Modal.Heading>
-                      <Trans>Add Remote</Trans>
-                    </Modal.Heading>
-                  </Modal.Header>
-                  <Modal.Body className="p-4">
-                    <div className="flex flex-col gap-3">
-                      <label
-                        htmlFor="git-add-remote-name"
-                        className="flex flex-col gap-1 text-xs text-muted"
-                      >
-                        <span>
-                          <Trans>Remote name</Trans>
-                        </span>
-                        <input
-                          id="git-add-remote-name"
-                          aria-label={t`Remote name`}
-                          className="h-8 rounded-md form-field px-2 text-xs text-foreground outline-none transition-colors placeholder:text-field-placeholder"
-                          value={remoteName}
-                          onChange={(event) => setRemoteName(event.target.value)}
-                        />
-                      </label>
-                      <label
-                        htmlFor="git-add-remote-url"
-                        className="flex flex-col gap-1 text-xs text-muted"
-                      >
-                        <span>
-                          <Trans>Remote URL</Trans>
-                        </span>
-                        <input
-                          id="git-add-remote-url"
-                          aria-label={t`Remote URL`}
-                          className="h-8 rounded-md form-field px-2 text-xs text-foreground outline-none transition-colors placeholder:text-field-placeholder"
-                          placeholder="git@github.com:owner/repo.git"
-                          value={remoteUrl}
-                          onChange={(event) => setRemoteUrl(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter") {
-                              event.preventDefault();
-                              void handleAddRemote();
-                            }
-                          }}
-                        />
-                      </label>
-                    </div>
-                  </Modal.Body>
-                  <Modal.Footer>
-                    <Button slot="close" variant="ghost" className="text-muted">
-                      <Trans>Cancel</Trans>
-                    </Button>
-                    <Button
-                      variant="tertiary"
-                      isDisabled={isAddingRemote || !remoteName.trim() || !remoteUrl.trim()}
-                      isPending={isAddingRemote}
-                      onPress={() => void handleAddRemote()}
-                    >
-                      {({ isPending }) => (
-                        <>
-                          {isPending ? <PixelLoader size="xs" /> : <Link2 className="size-3.5" />}
-                          <Trans>Add Remote</Trans>
-                        </>
-                      )}
-                    </Button>
-                  </Modal.Footer>
-                </Modal.Dialog>
-              </Modal.Container>
-            </Modal.Backdrop>
+            <Modal
+              isOpen={addRemoteOpen}
+              onOpenChange={setAddRemoteOpen}
+              size="sm"
+              title={<Trans>Add Remote</Trans>}
+              footer={
+                <>
+                  <Modal.CancelButton />
+                  <Modal.ActionButton
+                    isDisabled={isAddingRemote || !remoteName.trim() || !remoteUrl.trim()}
+                    isPending={isAddingRemote}
+                    onPress={() => void handleAddRemote()}
+                  >
+                    {({ isPending }) => (
+                      <>
+                        {isPending ? <PixelLoader size="xs" /> : <Link2 className="size-3.5" />}
+                        <Trans>Add Remote</Trans>
+                      </>
+                    )}
+                  </Modal.ActionButton>
+                </>
+              }
+            >
+              <label
+                htmlFor="git-add-remote-name"
+                className="flex flex-col gap-1 text-xs text-muted"
+              >
+                <span>
+                  <Trans>Remote name</Trans>
+                </span>
+                <input
+                  id="git-add-remote-name"
+                  aria-label={t`Remote name`}
+                  className="h-8 rounded-md form-field px-2 text-xs text-foreground outline-none transition-colors placeholder:text-field-placeholder"
+                  value={remoteName}
+                  onChange={(event) => setRemoteName(event.target.value)}
+                />
+              </label>
+              <label
+                htmlFor="git-add-remote-url"
+                className="flex flex-col gap-1 text-xs text-muted"
+              >
+                <span>
+                  <Trans>Remote URL</Trans>
+                </span>
+                <input
+                  id="git-add-remote-url"
+                  aria-label={t`Remote URL`}
+                  className="h-8 rounded-md form-field px-2 text-xs text-foreground outline-none transition-colors placeholder:text-field-placeholder"
+                  placeholder="git@github.com:owner/repo.git"
+                  value={remoteUrl}
+                  onChange={(event) => setRemoteUrl(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void handleAddRemote();
+                    }
+                  }}
+                />
+              </label>
+            </Modal>
           )}
 
           {mode !== "panel" && !hideFooterNav && <GitReviewFooterNav onClose={onClose} />}

@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Modal } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ProjectLocation, SkillEntry } from "@/shared/contracts";
 import { toWslUncPath } from "@/shared/wsl";
@@ -9,6 +8,7 @@ import {
   writeExternalFileForHost,
 } from "./skillHostBridge";
 import { Button, PixelLoader } from "@/renderer/components/common";
+import { Modal } from "@/renderer/components/common/Modal";
 import { MarkdownPreview } from "@/renderer/views/FileEditorOverlay/parts/MarkdownPreview";
 
 function skillMarkdownBody(content: string): string {
@@ -142,92 +142,86 @@ export function SkillViewModal(props: {
   }
 
   return (
-    <Modal.Backdrop isOpen onOpenChange={(open) => !open && props.onClose()}>
-      <Modal.Container placement="center" scroll="inside" size="lg">
-        <Modal.Dialog className="sm:max-w-3xl">
-          <Modal.CloseTrigger />
-          <Modal.Header>
-            <Modal.Heading>{props.displayName}</Modal.Heading>
-            <p className="mt-1 truncate font-mono text-xs text-muted">
-              {props.skill.skillFilePath}
+    <Modal
+      isOpen
+      onClose={props.onClose}
+      size="xl"
+      title={props.displayName}
+      description={props.skill.skillFilePath}
+      descriptionClassName="truncate font-mono"
+      bodyFlush
+      bodyClassName="h-[min(36rem,70vh)] min-h-80"
+      footer={
+        <>
+          {saveError ? (
+            <p className="mr-auto text-xs text-danger">
+              <Trans>Couldn't update the skill.</Trans>
             </p>
-          </Modal.Header>
-          <Modal.Body className="h-[min(36rem,70vh)] min-h-80 p-0">
-            {error ? (
-              <div className="flex min-h-80 items-center justify-center px-6 text-sm text-danger">
-                <Trans>Couldn't load the skill.</Trans>
-              </div>
-            ) : content === undefined ? (
-              <div className="flex min-h-80 items-center justify-center gap-2 text-sm text-muted">
-                <PixelLoader size="xs" />
-                <Trans>Loading skill…</Trans>
-              </div>
-            ) : editing ? (
-              <textarea
-                aria-label={props.displayName}
-                className="h-full w-full resize-none bg-transparent p-5 font-mono text-xs leading-5 text-foreground outline-none"
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
+          ) : null}
+          {editing ? (
+            <>
+              <Modal.CancelButton
+                isDisabled={saving}
+                onPress={() => {
+                  setSaveError(false);
+                  setEditing(false);
+                }}
               />
-            ) : raw ? (
-              <pre className="h-full overflow-auto whitespace-pre-wrap break-words p-5 font-mono text-xs leading-5 text-foreground">
-                {content}
-              </pre>
-            ) : (
-              <MarkdownPreview compact content={skillMarkdownBody(content)} />
-            )}
-          </Modal.Body>
-          <Modal.Footer>
-            {saveError ? (
-              <p className="mr-auto text-xs text-danger">
-                <Trans>Couldn't update the skill.</Trans>
-              </p>
-            ) : null}
-            {editing ? (
-              <>
+              <Modal.ActionButton
+                isDisabled={saving || modifiedAtMs === undefined}
+                onPress={() => void save()}
+              >
+                <Trans>Save</Trans>
+              </Modal.ActionButton>
+            </>
+          ) : (
+            <>
+              {props.skill.mutable && content !== undefined ? (
                 <Button
                   variant="ghost"
-                  isDisabled={saving}
                   onPress={() => {
+                    setDraft(content);
                     setSaveError(false);
-                    setEditing(false);
+                    setEditing(true);
                   }}
                 >
-                  <Trans>Cancel</Trans>
+                  <Trans>Edit</Trans>
                 </Button>
-                <Button
-                  variant="tertiary"
-                  isDisabled={saving || modifiedAtMs === undefined}
-                  onPress={() => void save()}
-                >
-                  <Trans>Save</Trans>
-                </Button>
-              </>
-            ) : (
-              <>
-                {props.skill.mutable && content !== undefined ? (
-                  <Button
-                    variant="ghost"
-                    onPress={() => {
-                      setDraft(content);
-                      setSaveError(false);
-                      setEditing(true);
-                    }}
-                  >
-                    <Trans>Edit</Trans>
-                  </Button>
-                ) : null}
-                <Button variant="ghost" onPress={() => setRaw((current) => !current)}>
-                  {raw ? <Trans>View rendered</Trans> : <Trans>View raw</Trans>}
-                </Button>
-              </>
-            )}
-            <Button slot="close" variant="ghost" aria-label={t`Close`}>
-              <Trans>Close</Trans>
-            </Button>
-          </Modal.Footer>
-        </Modal.Dialog>
-      </Modal.Container>
-    </Modal.Backdrop>
+              ) : null}
+              <Button variant="ghost" onPress={() => setRaw((current) => !current)}>
+                {raw ? <Trans>View rendered</Trans> : <Trans>View raw</Trans>}
+              </Button>
+            </>
+          )}
+          <Modal.CancelButton aria-label={t`Close`}>
+            <Trans>Close</Trans>
+          </Modal.CancelButton>
+        </>
+      }
+    >
+      {error ? (
+        <div className="flex min-h-80 items-center justify-center px-6 text-sm text-danger">
+          <Trans>Couldn't load the skill.</Trans>
+        </div>
+      ) : content === undefined ? (
+        <div className="flex min-h-80 items-center justify-center gap-2 text-sm text-muted">
+          <PixelLoader size="xs" />
+          <Trans>Loading skill…</Trans>
+        </div>
+      ) : editing ? (
+        <textarea
+          aria-label={props.displayName}
+          className="h-full w-full resize-none bg-transparent p-5 font-mono text-xs leading-5 text-foreground outline-none"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+      ) : raw ? (
+        <pre className="h-full overflow-auto whitespace-pre-wrap break-words p-5 font-mono text-xs leading-5 text-foreground">
+          {content}
+        </pre>
+      ) : (
+        <MarkdownPreview compact content={skillMarkdownBody(content)} />
+      )}
+    </Modal>
   );
 }
