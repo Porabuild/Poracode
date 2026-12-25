@@ -3,6 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::native_supervisor::crossagent_crew::model_tier;
+use crate::native_supervisor::crossagent_spawn::UNAVAILABLE_PROVIDER_GUIDANCE;
 
 fn providers(snapshot: &Value) -> Result<Vec<Value>, String> {
     let ranked = snapshot["ranked"]
@@ -98,7 +99,11 @@ pub(super) fn get_agent(args: &Value, snapshot: &Value) -> Result<Value, String>
     let provider = providers
         .iter()
         .find(|provider| provider["id"] == id)
-        .ok_or_else(|| format!("Unknown provider id: {id}"))?;
+        .ok_or_else(|| {
+            format!(
+                "Unknown provider id: {id}. It is not currently available in Crossagents (check list_agents). {UNAVAILABLE_PROVIDER_GUIDANCE}"
+            )
+        })?;
     let catalog = &snapshot["catalog"][id];
     let runtimes: Map<String, Value> = catalog["runtimes"]
         .as_object()

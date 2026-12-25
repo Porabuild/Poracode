@@ -60,6 +60,7 @@ const SHARED_OPTIONS: &[&str] = &[
 ];
 const WORKER_BRIEF: &str = "You are a delegated worker. Complete only the assigned scope, do not spawn nested agents, verify once with the narrowest relevant check, and return concise evidence (changed files or file:line findings, exact check commands/results, and any blockers).";
 const CREW_UPDATE: &str = "[crew update] The following role configuration replaces previous role instructions for this task, including editing restrictions.";
+pub(crate) const UNAVAILABLE_PROVIDER_GUIDANCE: &str = "Report this to the user and ask how to proceed (refresh discovery/auth, choose another Crossagents provider, or open a separate thread with poracode.create_thread) instead of silently falling back.";
 
 /// One agent a run may be tried on.
 #[derive(Clone, Debug)]
@@ -318,7 +319,13 @@ fn chosen_targets(
         provider_label,
         model_label,
         preferred,
-    } = select(options, catalog)?;
+    } = select(options, catalog).map_err(|err| {
+        if err.ends_with("is unavailable for delegation.") {
+            format!("{err} {UNAVAILABLE_PROVIDER_GUIDANCE}")
+        } else {
+            err
+        }
+    })?;
     let chosen = Chosen {
         target,
         provider_label,
@@ -771,6 +778,27 @@ mod tests {
         assert_eq!(
             one_of(json!({"prompt":"t","role":"scout"}), Some(&unusable)).expect_err("refused"),
             "Role Scout has no available agent right now (first/a and its fallbacks are unavailable). Crew first: you may spawn without a role. Options: first/a: reasoning \"max\" is not supported (supported: low, high); second:work/c: Fast unavailable; gone/z: provider unavailable; first/z: model unavailable."
+        );
+    }
+
+    #[test]
+    fn unavailable_named_provider_warns_against_separate_thread_fallback() {
+        let err = one_of(json!({"prompt":"review","provider":"absent"}), None)
+            .expect_err("unavailable provider");
+        assert!(
+            err.contains("Provider absent is unavailable for delegation."),
+            "{err}"
+        );
+        assert!(err.contains("poracode.create_thread"), "{err}");
+
+        let settings_err = check_selection(
+            json!({"provider":"absent"}).as_object().expect("object"),
+            &catalog(),
+        )
+        .expect_err("unavailable preference provider");
+        assert_eq!(
+            settings_err,
+            "Provider absent is unavailable for delegation."
         );
     }
 }
