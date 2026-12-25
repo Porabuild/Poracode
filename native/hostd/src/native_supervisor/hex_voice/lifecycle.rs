@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,13 @@ const HOST_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const REAP_INTERVAL: Duration = Duration::from_secs(10);
 
 type Jobs = Arc<Mutex<HashMap<String, HexVoiceJob>>>;
+
+/// A model load that runs while the user records.
+pub(super) struct Preload {
+    pub(super) daemon: Arc<HexDaemonClient>,
+    pub(super) loaded: mpsc::Receiver<Result<(), &'static str>>,
+    pub(super) cancellation: CancellationRegistration,
+}
 
 #[derive(Default)]
 pub(super) struct DaemonSlot {
@@ -146,9 +153,13 @@ fn model_ready(
     model: &str,
     language: &str,
 ) -> Result<bool, &'static str> {
-    let models = daemon
-        .list_models(Some(language))
-        .map_err(|_| "unavailable")?;
+    let models = daemon.list_models(Some(language)).map_err(|code| {
+        if code == "failed" {
+            "unavailable"
+        } else {
+            code
+        }
+    })?;
     let entry = models
         .iter()
         .find(|entry| entry["id"] == model)
@@ -172,6 +183,8 @@ impl HexVoiceRuntime {
     }
 
     pub(super) fn close_daemon(&self) {
+        // Nothing may join a load the closed helper was doing.
+        drop(lock(&self.preload).take());
         let client = lock(&self.daemon).client.take();
         if let Some(client) = client {
             client.shutdown();
@@ -207,6 +220,34 @@ impl HexVoiceRuntime {
         Ok(())
     }
 
+    /// Load the verified model while the user speaks. Best effort: without it the
+    /// transcription loads the model itself.
+    fn preload(&self, id: &str, model: &str, language: &str, daemon: Arc<HexDaemonClient>) {
+        let Some(cancellation) = self.register_cancellation(id) else {
+            return;
+        };
+        let (sender, loaded) = mpsc::channel();
+        let (model, language) = (model.to_owned(), language.to_owned());
+        let (helper, flag) = (Arc::clone(&daemon), Arc::clone(&cancellation.flag));
+        let spawned = thread::Builder::new()
+            .name(format!("poracode-hex-preload-{id}"))
+            .spawn(move || {
+                let _ =
+                    sender.send(helper.prepare_model(&model, Some(&language), |_| {}, Some(&flag)));
+            });
+        if spawned.is_ok() {
+            *lock(&self.preload) = Some(Preload {
+                daemon,
+                loaded,
+                cancellation,
+            });
+        }
+    }
+
+    pub(super) fn take_preload(&self, id: &str) -> Option<Preload> {
+        lock(&self.preload).take_if(|preload| preload.cancellation.id == id)
+    }
+
     /// Accept a recording only for a model that needs no download.
     pub(super) fn begin(
         &self,
@@ -221,13 +262,18 @@ impl HexVoiceRuntime {
         }
         let ready = self
             .ensure_daemon(search_path_override)
-            .and_then(|daemon| model_ready(&daemon, model, language))
-            .and_then(|ready| if ready { Ok(()) } else { Err("not_ready") });
+            .and_then(|daemon| match model_ready(&daemon, model, language)? {
+                true => Ok(daemon),
+                false => Err("not_ready"),
+            });
         match ready {
-            Ok(()) => json!({
-                "kind": "job",
-                "job": { "id": id, "phase": "uploading", "supportsWait": true }
-            }),
+            Ok(daemon) => {
+                self.preload(id, model, language, daemon);
+                json!({
+                    "kind": "job",
+                    "job": { "id": id, "phase": "uploading", "supportsWait": true }
+                })
+            }
             Err(code) => {
                 fail(jobs, id, code);
                 self.close_daemon();
@@ -337,11 +383,11 @@ fn run_preparation(
                 },
                 Some(&cancellation.flag),
             )
-            .map_err(|_| {
+            .map_err(|code| {
                 if started.elapsed() >= PREPARATION_TIMEOUT {
                     "timeout"
                 } else {
-                    "failed"
+                    code
                 }
             })?;
         match model_ready(daemon, model, language)? {
@@ -368,11 +414,10 @@ fn run_preparation(
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub(in crate::native_supervisor) mod tests {
     use super::*;
     use crate::native_supervisor::usage::collectors::test_server::server;
-    use std::sync::mpsc;
 
     const CATALOG: &str = r#"[
         {"id":"base","name":"Base","installed":true,"verified":true,"languages":["en"]},
@@ -444,7 +489,13 @@ pub(in crate::native_supervisor) mod tests {
             "a refused capture keeps no helper"
         );
         assert_eq!(voice.call("begin", "c", "base")["kind"], "job");
-        assert!(!seen.lock().unwrap().iter().any(|r| r.contains("/prepare")));
+        assert!(
+            !seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.contains("/large/prepare") || r.contains("/absent/prepare"))
+        );
     }
 
     #[test]
@@ -514,5 +565,90 @@ pub(in crate::native_supervisor) mod tests {
             now_ms()
         ));
         assert!(!helper.alive() && voice.helper().is_none());
+    }
+
+    /// What `id` ended with.
+    fn settle(voice: &Voice, id: &str) -> Value {
+        for _ in 0..500 {
+            let response = voice.call("status", id, "");
+            if response["kind"] != "job" || response["job"]["phase"] == "done" {
+                return response;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("{id} never settled");
+    }
+
+    fn record(voice: &Voice, id: &str) {
+        let mut wav = b"RIFF\x26\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00".to_vec();
+        wav.extend(16_000_u32.to_le_bytes());
+        wav.extend(32_000_u32.to_le_bytes());
+        wav.extend(b"\x02\x00\x10\x00data\x02\x00\x00\x00\x00\x00");
+        let audio = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, wav);
+        let request = json!({ "action": "append", "id": id, "offset": 0, "audioBase64": audio });
+        let appended = voice
+            .runtime
+            .handle(&request, &voice.jobs, Some(&[]))
+            .unwrap();
+        assert_eq!(appended["kind"], "job", "{appended}");
+    }
+
+    #[test]
+    fn the_model_loads_while_the_user_records_and_only_once() {
+        let (release, gate) = mpsc::channel();
+        let (url, seen) = mock_hex(Some(gate));
+        let voice = Voice::new(&url);
+        assert_eq!(voice.call("begin", "a", "base")["kind"], "job");
+        release.send(()).unwrap();
+        let prepares = || {
+            let seen = seen.lock().unwrap();
+            seen.iter().filter(|r| r.contains("/prepare")).count()
+        };
+        for _ in 0..500 {
+            if prepares() > 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(prepares(), 1, "recording starts the load");
+
+        record(&voice, "a");
+        assert_eq!(voice.call("finish", "a", "")["job"]["phase"], "loading");
+        assert_eq!(settle(&voice, "a")["job"]["transcript"], "hello");
+        assert_eq!(prepares(), 1, "finishing joins that load");
+    }
+
+    #[test]
+    fn a_failed_transcription_is_not_reported_as_a_missing_engine() {
+        let (url, _) = server(|request| {
+            if request.starts_with("GET /models") {
+                (200, CATALOG)
+            } else if request.contains("/prepare") {
+                (200, "data: {\"type\":\"ok\"}\n\n")
+            } else {
+                (500, "{}")
+            }
+        });
+        let voice = Voice::new(&url);
+        voice.call("begin", "a", "base");
+        record(&voice, "a");
+        voice.call("finish", "a", "");
+        assert_eq!(settle(&voice, "a")["code"], "failed");
+    }
+
+    #[test]
+    fn a_model_that_fails_to_load_is_not_reported_as_a_missing_engine() {
+        let (url, _) = server(|request| {
+            if request.starts_with("GET /models") {
+                (200, CATALOG)
+            } else {
+                (500, "{}")
+            }
+        });
+        let voice = Voice::new(&url);
+        voice.call("begin", "a", "base");
+        record(&voice, "a");
+        voice.call("finish", "a", "");
+        assert_eq!(settle(&voice, "a")["code"], "failed");
     }
 }

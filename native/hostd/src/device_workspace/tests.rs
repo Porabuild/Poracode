@@ -728,3 +728,45 @@ fn an_ios_host_without_its_tools_says_which_one_is_missing() {
     assert_eq!(broken["status"], "missing_xcode");
     assert_eq!(broken["diagnostic"].as_str().map(str::len), Some(2000));
 }
+
+#[test]
+fn an_android_host_says_what_is_missing_or_broken() {
+    assert_eq!(
+        android_platform(false, None),
+        json!({"platform":"android","status":"missing_sdk"})
+    );
+    assert_eq!(
+        android_platform(true, None),
+        json!({"platform":"android","status":"ready"})
+    );
+    assert_eq!(
+        android_platform(true, Some("adb: no permission".to_owned())),
+        json!({
+            "platform":"android","status":"unavailable","diagnostic":"adb: no permission",
+        })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_tool_reports_its_own_words() {
+    let run = |script: &str| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        run_device_command(command, 1024)
+    };
+    assert_eq!(
+        run("echo 'xcrun: error: no simctl' >&2; exit 72"),
+        Err("xcrun: error: no simctl".to_owned())
+    );
+    assert_eq!(run("exit 1"), Err("Device tool failed".to_owned()));
+    let long = run("head -c 100000 /dev/zero | tr '\\0' x >&2; exit 1").unwrap_err();
+    assert_eq!(long.len(), 2000);
+    // A process the tool leaves behind keeps stderr open.
+    let started = Instant::now();
+    assert_eq!(
+        run("echo late >&2; sleep 5 >/dev/null & exit 1"),
+        Err("late".to_owned())
+    );
+    assert!(started.elapsed() < Duration::from_secs(4));
+}

@@ -246,6 +246,46 @@ describe("managed loopback intake startup ownership", () => {
     ).rejects.toThrow(/not connected/i);
   });
 
+  it.each(["before", "after"])(
+    "re-attaches at once when the host restarts on another port, told %s the socket closes",
+    async (order) => {
+      const first = await startFixtureServer();
+      const successor = Promise.withResolvers<typeof first>();
+      let current: Promise<typeof first> | typeof first = first;
+      const resets = new Set<() => void>();
+      installElectronClientRuntime({
+        ...electronHost(async () => bootstrapPayloadFor(await current)),
+        onBackendSupervisorReset: (listener) => {
+          resets.add(listener);
+          return () => resets.delete(listener);
+        },
+      });
+      // Local retries never help here, so only the restart signal can recover.
+      __setDesktopLoopbackIntakeTestSeamsForTest({
+        socketFactory: wsSocketFactory,
+        retryDelayMs: 60_000,
+      });
+      await startDesktopLoopbackEventIntake();
+      await vi.waitFor(() => expect(isDesktopLoopbackIntakeActive()).toBe(true));
+      const reset = () => resets.forEach((listener) => listener());
+
+      current = successor.promise;
+      const retired = readManagedLoopbackActivation();
+      if (order === "before") reset();
+      expect(readManagedLoopbackActivation()).toBe(retired);
+      await first.dispose();
+      await vi.waitFor(() => expect(readManagedLoopbackActivation()).not.toBe(retired));
+      if (order === "after") reset();
+      const second = await startFixtureServer();
+      successor.resolve(second);
+
+      await vi.waitFor(() => expect(isDesktopLoopbackIntakeActive()).toBe(true), {
+        timeout: 3_000,
+      });
+      expect(readManagedLoopbackActivation()?.endpoint).toBe(second.getInfo().localHttpBaseUrl);
+    },
+  );
+
   it("retries an initial null bootstrap quickly with default backoff instead of stalling 30s", async () => {
     const server = await startFixtureServer();
     let asks = 0;

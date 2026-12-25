@@ -2666,6 +2666,15 @@ fn run_serve(options: ServeOptions) -> Result<(), String> {
         ));
     }
     let has_supervisor_bridge = supervisor_attachment.is_some();
+    if let Some(native) = &native_supervisor {
+        // Off the shutdown path: a request that asks an agent about itself would
+        // hold up the listeners that shutdown closes first.
+        let native = Arc::clone(native);
+        std::thread::spawn(move || {
+            SHUTDOWN_SIGNAL.wait();
+            native.begin_shutdown();
+        });
+    }
     let shutdown_services =
         |supervisor: &mut HelperSupervisor,
          push: Option<&mut poracode_hostd::push_coordinator::PushCoordinatorHandle>| {
@@ -3976,6 +3985,10 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
             remote_access_for_init.start_environment_reconnects();
             Ok(())
         }))
+        .with_on_begin_dispose({
+            let native = Arc::clone(&native_supervisor);
+            Arc::new(move || native.begin_shutdown())
+        })
         .with_on_drain({
             let scrollback = Arc::clone(&scrollback);
             let auth = Arc::clone(&auth);
@@ -4068,6 +4081,7 @@ fn run_desktop_ipc(options: ServeOptions) -> Result<(), String> {
         while !SHUTDOWN_SIGNAL.is_triggered() && !router.is_disposed() {
             SHUTDOWN_SIGNAL.wait();
         }
+        native_supervisor.begin_shutdown();
         listener.shutdown();
         Ok(())
     };

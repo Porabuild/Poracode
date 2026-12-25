@@ -77,20 +77,58 @@ pub struct ComputerUseMcpInfo {
     pub port: u16,
 }
 
+/// The helper lists windows with whole numbers; an agent should not see the same
+/// window as `2807` in one result and `2807.0` in the next.
+fn whole_number<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    // Every whole number of this size is exact in an `f64`.
+    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+        serializer.serialize_i64(*value as i64)
+    } else {
+        serializer.serialize_f64(*value)
+    }
+}
+
+fn optional_whole_number<S: serde::Serializer>(
+    value: &Option<f64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(value) => whole_number(value, serializer),
+        None => serializer.serialize_none(),
+    }
+}
+
 /// Target window object passed from discovery calls (`list_windows` / `get_window`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ComputerUseWindow {
     pub app: String,
+    #[serde(serialize_with = "whole_number")]
     pub id: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "optional_whole_number"
+    )]
     pub x: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "optional_whole_number"
+    )]
     pub y: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "optional_whole_number"
+    )]
     pub width: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "optional_whole_number"
+    )]
     pub height: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimized: Option<bool>,
@@ -541,4 +579,18 @@ pub trait ComputerUseDriver: Send + Sync {
     fn locked_use_status(&self) -> Result<ComputerUseLockedUseStatus, ComputerUseDriverError>;
     fn dispose(&self);
     fn close(&self);
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_window_reads_the_same_in_every_result() {
+        let listed = r#"{"app":"demo","id":2807,"title":"Demo","x":-80,"y":685,"width":420.5}"#;
+        let window: ComputerUseWindow = serde_json::from_str(listed).unwrap();
+        assert_eq!(serde_json::to_string(&window).unwrap(), listed);
+    }
 }

@@ -231,7 +231,7 @@ mod platform {
                 command.env_remove(key);
             }
         }
-        let output = binary_exec::run_command_with_timeout(command, timeout).ok()?;
+        let output = binary_exec::run_probe_command(command, timeout).ok()?;
         if !output.status.success() {
             return None;
         }
@@ -317,7 +317,7 @@ mod platform {
                 command.env_remove(key);
             }
         }
-        let output = binary_exec::run_command_with_timeout(command, timeout).ok()?;
+        let output = binary_exec::run_probe_command(command, timeout).ok()?;
         parse(&String::from_utf8_lossy(&output.stdout))
     }
 

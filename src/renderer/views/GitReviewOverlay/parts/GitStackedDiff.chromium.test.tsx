@@ -199,6 +199,7 @@ async function waitForTwoFrames(): Promise<void> {
 
 function PanelHarness(props: {
   files: GitFileChange[];
+  staged?: boolean;
   touch?: boolean;
   theme?: "light" | "dark";
 }) {
@@ -236,7 +237,7 @@ function PanelHarness(props: {
               <FileGroup
                 title="Changes"
                 count={props.files.length}
-                staged={false}
+                staged={props.staged ?? false}
                 files={props.files}
                 project={project}
                 selectedFile={null}
@@ -503,5 +504,35 @@ describe("GitStackedDiff layout and loading steadiness", () => {
 
     pendingRetry.resolve(makeDiffPayload("const oldFail = 1;", "const newFail = 2;"));
     await waitFor(() => expect(failingHeader.parentElement!.textContent).toContain("newFail"));
+  });
+
+  it.each([
+    { staged: true, titles: ["Unstage all"] },
+    { staged: false, titles: ["Stage all", "Revert all"] },
+  ])("lets the pointer reach $titles over the hidden line counts", async ({ staged, titles }) => {
+    const { userEvent } = (await import("vitest/browser")) as unknown as {
+      userEvent: {
+        hover: (element: Element) => Promise<void>;
+        unhover: (element: Element) => Promise<void>;
+      };
+    };
+    render(
+      <PanelHarness files={sampleFiles.map((file) => ({ ...file, staged }))} staged={staged} />,
+    );
+    const header = screen.getByText("Changes");
+    await userEvent.unhover(header);
+    const actions = screen.getByTitle(titles[0]!).parentElement!;
+    const counts = actions.previousElementSibling!;
+    await waitFor(() => expect(getComputedStyle(counts).opacity).toBe("1"));
+    expect(getComputedStyle(actions).opacity).toBe("0");
+
+    await userEvent.hover(header);
+    await waitFor(() => expect(getComputedStyle(actions).opacity).toBe("1"));
+    expect(getComputedStyle(counts).opacity).toBe("0");
+    for (const title of titles) {
+      const { left, top, width, height } = screen.getByTitle(title).getBoundingClientRect();
+      const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+      expect(hit?.closest("button")?.title).toBe(title);
+    }
   });
 });

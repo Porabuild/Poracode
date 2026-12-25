@@ -82,6 +82,19 @@ fn apply(tx: &Transaction<'_>, input: Recovery<'_>) -> OpResult<()> {
                 .map_err(sql_failed)?;
         }
     }
+    // The agent that asked is gone with the old supervisor, so nobody can take
+    // the answer. Runs before the statuses below are reset, on the same threads,
+    // plus those an older version cut off and left with an open request.
+    tx.execute(
+        "UPDATE thread_runtime_items SET state = 'completed'
+         WHERE type = 'pending_request' AND state != 'completed' AND thread_id IN (
+           SELECT id FROM threads
+           WHERE (status NOT IN ('inactive', 'error') OR (status = 'error' AND error_message = :reason)
+               OR (status = 'inactive' AND interrupted_turn = 'restart'))
+             AND id NOT IN (SELECT value FROM json_each(:blocked))
+             AND (:only IS NULL OR id IN (SELECT value FROM json_each(:only))))",
+        named_params!{":reason":EXECUTION_CUSTODY_ERROR, ":blocked":blocked, ":only":only},
+    ).map_err(sql_failed)?;
     // A private Stop must never appear as a resumable restart. A blocked
     // execution retains that intent until custody is resolved.
     tx.execute(
@@ -271,6 +284,7 @@ mod tests {
     fn projected_recovery_returns_committed_delta_and_masks_private_stop() -> Result<(), String> {
         let db = Connection::open_in_memory().map_err(|e| e.to_string())?;
         db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY,agent_kind TEXT,status TEXT,attention TEXT,error_message TEXT,active_turn_started_at TEXT,updated_at TEXT,interrupted_turn TEXT,can_resume_with_config INTEGER,sort_order INTEGER);
+        CREATE TABLE thread_runtime_items(thread_id TEXT,item_id TEXT,type TEXT,state TEXT);
         INSERT INTO threads VALUES ('live','codex','working','working',NULL,'now','now',NULL,1,2),('stop','claude','working','working',NULL,'now','now',NULL,1,1),('idle','codex','idle','none',NULL,NULL,'now',NULL,1,0);").map_err(|e|e.to_string())?;
         let reset = json!({"projection":"reset","blocked":["stop"],"pending":{"stop":{"stoppedBy":"claude"},"live":{"stoppedBy":"other"}}});
         let r = project(&db, &reset).map_err(|_| "reset")?;
@@ -298,6 +312,7 @@ mod tests {
         conn.execute_batch("
           CREATE TABLE threads(id TEXT PRIMARY KEY, status TEXT, agent_kind TEXT, attention TEXT,
             can_resume_with_config INTEGER, active_turn_started_at TEXT, error_message TEXT, interrupted_turn TEXT);
+          CREATE TABLE thread_runtime_items(thread_id TEXT, item_id TEXT, type TEXT, state TEXT);
           INSERT INTO threads VALUES
             ('live','working','codex','working',0,'now',NULL,NULL),
             ('private','working','codex','working',0,'now',NULL,'stopped'),

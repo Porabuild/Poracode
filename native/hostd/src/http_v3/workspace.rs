@@ -428,7 +428,17 @@ fn extract_project_location_path(loc: &Value) -> Result<&str, V3Response> {
         })
 }
 
-fn validate_regular_media_file(path: &Path) -> Result<(u64, u64), V3Response> {
+/// Exact modification time, as the editor's file reads report it. Clients
+/// compare the two, so neither may be rounded.
+fn modified_at_ms(meta: &std::fs::Metadata) -> f64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+fn validate_regular_media_file(path: &Path) -> Result<(u64, f64), V3Response> {
     let sym_meta = std::fs::symlink_metadata(path)
         .map_err(|_| V3Response::error(404, "file_not_found", "File not found."))?;
     if sym_meta.file_type().is_symlink() {
@@ -460,13 +470,7 @@ fn validate_regular_media_file(path: &Path) -> Result<(u64, u64), V3Response> {
             "File exceeds the maximum supported media size.",
         ));
     }
-    let modified_at_ms = sym_meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(0))
-        .unwrap_or(0);
-    Ok((size_bytes, modified_at_ms))
+    Ok((size_bytes, modified_at_ms(&sym_meta)))
 }
 
 fn open_regular_file_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
@@ -712,7 +716,7 @@ struct MediaTarget {
     content_type: String,
     attachment: bool,
     size_bytes: u64,
-    modified_at_ms: u64,
+    modified_at_ms: f64,
 }
 
 fn resolve_media_file_target(
@@ -2495,12 +2499,7 @@ fn try_read_local_project_file(payload: &Value) -> Option<Value> {
     if !meta.is_file() {
         return None;
     }
-    let modified_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs_f64() * 1000.0)
-        .unwrap_or(0.0);
+    let modified_ms = modified_at_ms(&meta);
     if meta.len() > MAX_EDITABLE_FILE_SIZE as u64 {
         return Some(json!({
             "path": req_path,

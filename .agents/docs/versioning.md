@@ -789,7 +789,7 @@ Custom native ACP registration uses closed local admin v16 (HOST_ADMIN_V16_VERSI
   - Mirrored copies / consumers: Optional lenient `deviceWorkspace.livePreview`, enumerated `/preview/v1` HTTP routes (including POST `close`), feature-only input/credit WS channels, shared client and generated/native contracts
   - Old artifacts: Snapshot-v1 readers strip the optional field. Each open/reconnect binds host generation, thread, principal, lease, preview ID and channel; a stale close cannot retire a replacement. Remote14/strict host-control2 and global media framing stay unchanged.
 - **Device Hub deployed artifact**
-  - Version constant: `src/shared/deviceHubArtifact.ts` `DEVICE_HUB_ARTIFACT_VERSION` (3), `DEVICE_HUB_CLIENT_ADAPTER_VERSION` (3); `native/hostd/src/device_workspace/artifact.rs` (checks both)
+  - Version constant: `src/shared/deviceHubArtifact.ts` `DEVICE_HUB_ARTIFACT_VERSION` (3), `DEVICE_HUB_CLIENT_ADAPTER_VERSION` (3); `native/hostd/src/device_workspace/artifact.rs` (checks both, and the platform, arch and ABIs in `DEVICE_HUB_QUALIFIED_TARGETS`)
   - Mirrored copies / consumers: `scripts/prepare-device-hub.mjs`, isolated Hub0.23.2 frozen package lock, public client1.12.2 maintained package patch, native-patch1 module/receipt, bootstrap, package/source/patch/scrcpy hashes and platform/runtime-ABI qualification
   - Old artifacts: Missing, pre-adapter, future, modified or unqualified artifacts cannot advertise live preview. Runtime never installs, downloads or compiles helpers. Native qualification is platform/ABI-specific.
 - **Remote bounded reads and notices**
